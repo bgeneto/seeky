@@ -231,6 +231,9 @@ pub struct ReadSnapshot {
     /// caller holds the lease (SPEC-0002-R31, SPEC-0006-R37).
     lease: std::sync::Arc<crate::GenerationLease>,
     indexes: GenerationIndexes,
+    /// The table of names, and the commit that this transaction reads.
+    names: names::NameTableCache,
+    names_commit: u64,
     #[cfg(debug_assertions)]
     opened: std::time::Instant,
 }
@@ -262,6 +265,8 @@ impl ReadSnapshot {
             pool,
             lease,
             indexes,
+            names: folded_filenames.clone(),
+            names_commit: commit_seq,
             #[cfg(debug_assertions)]
             opened: std::time::Instant::now(),
         }
@@ -410,7 +415,31 @@ impl ReadSnapshot {
     /// Typed store errors only.
     pub fn filter_file_set(&self, filter: &ResolvedFilter) -> Result<FileSet> {
         let ids = self.with(|connection| db::file_ids_matching(connection, filter))?;
-        Ok(FileSet::new(ids.into_iter().map(FileId).collect()))
+        let files = FileSet::new(ids.into_iter().map(FileId).collect());
+        if filter.folder_chains.is_empty() {
+            return Ok(files);
+        }
+        let below = self.name_table()?.files_below(&filter.folder_chains);
+        Ok(files.intersect(&below))
+    }
+
+    /// The folded names of a chain of folders, each directly inside the one
+    /// before, when a file of the index lies below such a folder
+    /// (SPEC-0010-R74).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn find_folder(&self, names: &[&str]) -> Result<Option<Vec<String>>> {
+        let chain: Vec<String> = names
+            .iter()
+            .map(|name| crate::bm25::fold_token(name))
+            .collect();
+        Ok(self.name_table()?.has_folder(&chain).then_some(chain))
+    }
+
+    fn name_table(&self) -> Result<std::sync::Arc<names::NameTable>> {
+        self.names.table(&self.connection, self.names_commit)
     }
 
     /// Hydrate passages in input order, dropping units absent from this state.

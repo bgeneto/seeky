@@ -998,7 +998,7 @@
   "search.tour.tips.ext.example": "ext:pdf budget",
   "search.tour.tips.ext.description": "ext: only files of this type (pdf, docx, xlsx, txt…).",
   "search.tour.tips.folder.example": "in:Reports minutes",
-  "search.tour.tips.folder.description": "in: only inside this folder.",
+  "search.tour.tips.folder.description": "in: takes the name of a folder, wherever it is.",
   "search.tour.tips.date.example": "report last month",
   "search.tour.tips.date.description": "Words like yesterday, last week, or after:2024-03-01 filter by modification date; a date alone is searched as text.",
   "search.tour.download.title": "One download to search by meaning",

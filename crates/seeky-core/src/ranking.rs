@@ -1518,7 +1518,7 @@ pub struct QueryAnalysis {
     /// Whether a filename-like token was detected.
     pub filename_like: bool,
     /// Metadata filter built from inline filter syntax.
-    pub filters: Option<crate::MetadataFilter>,
+    pub filters: Option<crate::InlineFilter>,
     /// Removed filter fragments, for diagnostics.
     pub filter_syntax: Vec<FilterFragment>,
     /// Deterministic query class.

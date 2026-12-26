@@ -4,7 +4,7 @@
 
 use crate::Result;
 use crate::error::sqlite_to_store_error;
-use crate::index::{MAX_INLINE_FILE_BINDS, push_file_predicate};
+use crate::index::{MAX_INLINE_FILE_BINDS, SharedConnection, push_file_predicate};
 use rusqlite::Connection;
 use seeky_core::{FileId, FileSet, NameHit, PassageId, UnitRef};
 use std::num::NonZeroI64;
@@ -109,7 +109,8 @@ pub(crate) fn filename_files(
 /// Each file is there once, with or without passages (R72). The first passage of
 /// a file is a seek in the partial index of the ordinal 0.
 const FILENAME_SCORED_SCAN_SQL: &str = "SELECT f.id, f.title, f.rel_path, f.ext, f.modified,
-            (SELECT MIN(p.id) FROM passages p WHERE p.file_id = f.id AND p.ordinal = 0)
+            (SELECT MIN(p.id) FROM passages p WHERE p.file_id = f.id AND p.ordinal = 0),
+            f.root_id
      FROM files f
      WHERE 1";
 
@@ -500,6 +501,7 @@ struct FoldedFileEntry {
     raw_title_len: u32,
     dir_id: u32,
     ext_id: u16,
+    root: u16,
 }
 
 impl FoldedFileEntry {
@@ -534,6 +536,8 @@ pub(crate) struct NameTable {
     dirs: Vec<String>,
     /// Interned lowercase ASCII file extensions (`exts[0] == ""`).
     exts: Vec<String>,
+    /// The folded last component of the path of each root (`roots[0] == ""`).
+    roots: Vec<String>,
 }
 
 impl NameTable {
@@ -555,6 +559,7 @@ impl NameTable {
         let mut ext_index: std::collections::HashMap<String, u16> =
             std::collections::HashMap::new();
         let mut dir_buf = String::new();
+        let (roots, root_index) = root_names(conn)?;
 
         while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
             let file_id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
@@ -564,6 +569,7 @@ impl NameTable {
             let modified: i64 = row.get(4).map_err(sqlite_to_store_error)?;
             let passage_id: Option<i64> = row.get(5).map_err(sqlite_to_store_error)?;
             let passage_id = passage_id.and_then(NonZeroI64::new);
+            let root = root_index.get(text_column(row, 6)?).copied().unwrap_or(0);
 
             let folded_start = folded_titles.len();
             crate::bm25::fold_into(raw_title, &mut folded_titles);
@@ -640,6 +646,7 @@ impl NameTable {
                 raw_title_len,
                 dir_id,
                 ext_id,
+                root,
             });
         }
 
@@ -650,7 +657,47 @@ impl NameTable {
             raw_titles,
             dirs,
             exts,
+            roots,
         })
+    }
+
+    /// The files below folders with every one of the chains (SPEC-0010-R74).
+    /// A chain is folded folder names, each directly inside the one before.
+    pub(crate) fn files_below(&self, chains: &[Vec<String>]) -> FileSet {
+        let folders: Vec<FolderMatch> = chains.iter().map(|chain| self.folder(chain)).collect();
+        FileSet::new(
+            self.entries
+                .iter()
+                .filter(|entry| folders.iter().all(|folder| folder.holds(entry)))
+                .map(|entry| FileId(entry.file_id))
+                .collect(),
+        )
+    }
+
+    /// Whether a file of the index lies below a folder with this chain.
+    pub(crate) fn has_folder(&self, chain: &[String]) -> bool {
+        let folder = self.folder(chain);
+        self.entries.iter().any(|entry| folder.holds(entry))
+    }
+
+    /// One pass over the interned folders and roots, not over the files.
+    fn folder(&self, chain: &[String]) -> FolderMatch {
+        let Some((first, rest)) = chain.split_first() else {
+            return FolderMatch::default();
+        };
+        FolderMatch {
+            below_root: self
+                .dirs
+                .iter()
+                .map(|dir| holds(components(dir), chain))
+                .collect(),
+            after_root: self
+                .dirs
+                .iter()
+                .map(|dir| starts(components(dir), rest))
+                .collect(),
+            root: self.roots.iter().map(|root| root == first).collect(),
+        }
     }
 
     /// Run `FilenameScoring::Scored` entirely in memory against this snapshot.
@@ -830,6 +877,69 @@ impl NameTable {
     }
 }
 
+/// Which interned folders and roots a chain of folder names fits.
+#[derive(Default)]
+struct FolderMatch {
+    /// Per folder: the chain stands in the path below the root.
+    below_root: Vec<bool>,
+    /// Per folder: its path starts with what follows the first name.
+    after_root: Vec<bool>,
+    /// Per root: its name is the first name.
+    root: Vec<bool>,
+}
+
+impl FolderMatch {
+    fn holds(&self, entry: &FoldedFileEntry) -> bool {
+        let dir = entry.dir_id as usize;
+        let is = |found: &[bool], index: usize| found.get(index).copied().unwrap_or(false);
+        is(&self.below_root, dir)
+            || (is(&self.root, usize::from(entry.root)) && is(&self.after_root, dir))
+    }
+}
+
+/// The names of an interned folder path, the outermost first.
+fn components(dir: &str) -> impl Iterator<Item = &str> + Clone {
+    dir.split(['/', '\\']).filter(|name| !name.is_empty())
+}
+
+/// Whether `words` are the first items of `items`.
+fn starts<'a>(mut items: impl Iterator<Item = &'a str>, words: &[String]) -> bool {
+    words.iter().all(|word| items.next() == Some(word.as_str()))
+}
+
+/// Whether `words` stand one behind the other somewhere in `items`.
+fn holds<'a>(mut items: impl Iterator<Item = &'a str> + Clone, words: &[String]) -> bool {
+    loop {
+        if starts(items.clone(), words) {
+            return true;
+        }
+        if items.next().is_none() {
+            return false;
+        }
+    }
+}
+
+/// The folded name of each root, and the index of each root ID. The name is the
+/// last component of its path; index 0 is no name.
+fn root_names(conn: &Connection) -> Result<(Vec<String>, std::collections::HashMap<String, u16>)> {
+    let mut statement = conn
+        .prepare("SELECT id, path FROM roots")
+        .map_err(sqlite_to_store_error)?;
+    let mut rows = statement.query([]).map_err(sqlite_to_store_error)?;
+    let mut names = vec![String::new()];
+    let mut index = std::collections::HashMap::new();
+    while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+        let path = text_column(row, 1)?.trim_end_matches(['/', '\\']);
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let Ok(next) = u16::try_from(names.len()) else {
+            break;
+        };
+        index.insert(text_column(row, 0)?.to_owned(), next);
+        names.push(crate::bm25::fold_token(name));
+    }
+    Ok((names, index))
+}
+
 /// Per-store cache holding the latest [`NameTable`], keyed by
 /// SQLite `commit_seq` so older snapshots never observe newer writes.
 #[derive(Clone, Default)]
@@ -838,7 +948,19 @@ pub(crate) struct NameTableCache {
 }
 
 impl NameTableCache {
-    pub(crate) fn get_or_load(
+    /// The table of the state that `connection` reads. Not to be called while
+    /// the connection is in use.
+    pub(crate) fn table(
+        &self,
+        connection: &SharedConnection,
+        commit_seq: u64,
+    ) -> Result<std::sync::Arc<NameTable>> {
+        self.get_or_load(commit_seq, || {
+            connection.with(|connection| NameTable::load(connection, commit_seq))
+        })
+    }
+
+    fn get_or_load(
         &self,
         commit_seq: u64,
         load: impl FnOnce() -> Result<NameTable>,
@@ -1376,8 +1498,10 @@ mod tests {
                      rel_path TEXT NOT NULL,
                      path TEXT NOT NULL,
                      ext TEXT NOT NULL,
-                     modified INTEGER NOT NULL
+                     modified INTEGER NOT NULL,
+                     root_id TEXT NOT NULL DEFAULT ''
                  );
+                 CREATE TABLE roots (id TEXT PRIMARY KEY, path TEXT NOT NULL);
                  CREATE TABLE passages (
                      id INTEGER PRIMARY KEY,
                      file_id INTEGER NOT NULL,
@@ -1401,6 +1525,120 @@ mod tests {
                 .unwrap();
         }
         connection
+    }
+
+    /// A table of names over registered folders. A file is its ID, the index
+    /// of its root, and its path below that root.
+    fn table_below(roots: &[&str], files: &[(i64, usize, &str)]) -> super::NameTable {
+        let connection = seed_scored_db(&[]);
+        for (index, path) in roots.iter().enumerate() {
+            connection
+                .execute(
+                    "INSERT INTO roots (id, path) VALUES (?1, ?2)",
+                    rusqlite::params![index.to_string(), path],
+                )
+                .unwrap();
+        }
+        for &(id, root, rel_path) in files {
+            let name = rel_path.rsplit('/').next().unwrap();
+            let (title, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+            connection
+                .execute(
+                    "INSERT INTO files (id, title, rel_path, path, ext, modified, root_id)
+                     VALUES (?1, ?2, ?3, ?3 || ?1, ?4, 0, ?5)",
+                    rusqlite::params![id, title, rel_path, ext, root.to_string()],
+                )
+                .unwrap();
+        }
+        super::NameTable::load(&connection, 1).unwrap()
+    }
+
+    /// The files below the folders that `in:` names with `/`.
+    fn files_in(table: &super::NameTable, typed: &str) -> Vec<i64> {
+        let chain: Vec<String> = typed.split('/').map(crate::bm25::fold_token).collect();
+        let files = table.files_below(std::slice::from_ref(&chain));
+        assert_eq!(table.has_folder(&chain), !files.is_empty(), "{typed}");
+        files.ids().iter().map(|file| file.0).collect()
+    }
+
+    #[test]
+    fn in_takes_the_name_of_a_folder_under_any_root() {
+        // SPEC-0010-R74: every folder with the name, at any depth, as a whole
+        // path component.
+        let table = table_below(
+            &["C:/work/alpha", "D:/beta"],
+            &[
+                (1, 0, "reports/q1.txt"),
+                (2, 0, "x/y/reports/deep/q2.txt"),
+                (3, 1, "reports/q3.txt"),
+                (4, 0, "report/q4.txt"),
+                (5, 1, "my reports/q5.txt"),
+                (6, 0, "reports.txt"),
+                (7, 1, "a/b/c/d.txt"),
+                (8, 1, "a/c/e.txt"),
+            ],
+        );
+        for (typed, expected) in [
+            ("reports", &[1, 2, 3][..]),
+            ("report", &[4]),
+            ("reports/deep", &[2]),
+            ("a/b/c", &[7]),
+            ("b/c", &[7]),
+            ("a/c", &[8]),
+            ("c", &[7, 8]),
+            ("c/a", &[]),
+            ("d.txt", &[]),
+        ] {
+            assert_eq!(files_in(&table, typed), expected, "{typed}");
+        }
+        // Every chain has to hold.
+        let chains = [vec!["reports".to_string()], vec!["deep".to_string()]];
+        assert_eq!(table.files_below(&chains).ids(), [seeky_core::FileId(2)]);
+    }
+
+    #[test]
+    fn in_ignores_case_and_accents() {
+        // SPEC-0010-R74: the fold of SPEC-0006-R45, also of a decomposed name.
+        let table = table_below(
+            &["C:/Relat\u{f3}rios"],
+            &[
+                (1, 0, "Presta\u{e7}\u{e3}o/\u{c1}REA/a.txt"),
+                (2, 0, "Reunia\u{303}o/b.txt"),
+            ],
+        );
+        for typed in [
+            "prestacao",
+            "PRESTA\u{c7}\u{c3}O/area",
+            "relatorios/Presta\u{e7}\u{e3}o",
+        ] {
+            assert_eq!(files_in(&table, typed), [1], "{typed}");
+        }
+        assert_eq!(files_in(&table, "reuni\u{e3}o"), [2]);
+    }
+
+    #[test]
+    fn in_with_the_name_of_a_registered_folder() {
+        // SPEC-0010-R74: the last component of the path of a root is a folder
+        // too. What lies above a root is not.
+        let table = table_below(
+            &[r"C:\docs\Projects", "D:/archive/"],
+            &[
+                (1, 0, "top.txt"),
+                (2, 0, "sub/a.txt"),
+                (3, 1, "b.txt"),
+                (4, 1, "Projects/c.txt"),
+            ],
+        );
+        for (typed, expected) in [
+            ("projects", &[1, 2, 4][..]),
+            ("projects/sub", &[2]),
+            ("archive", &[3, 4]),
+            ("archive/projects", &[4]),
+            ("docs", &[]),
+            ("docs/projects", &[]),
+        ] {
+            assert_eq!(files_in(&table, typed), expected, "{typed}");
+        }
     }
 
     /// What the table and the direct scan say of each file that they return:

@@ -998,7 +998,7 @@
   "search.tour.tips.ext.example": "ext:pdf orçamento",
   "search.tour.tips.ext.description": "ext: só arquivos desse tipo (pdf, docx, xlsx, txt…).",
   "search.tour.tips.folder.example": "in:Relatórios ata",
-  "search.tour.tips.folder.description": "in: só dentro dessa pasta.",
+  "search.tour.tips.folder.description": "in: aceita o nome de uma pasta, onde quer que ela esteja.",
   "search.tour.tips.date.example": "relatório mês passado",
   "search.tour.tips.date.description": "Palavras como ontem, semana passada ou after:2024-03-01 filtram pela data de modificação; uma data sozinha é buscada como texto.",
   "search.tour.download.title": "Um download para buscar por significado",

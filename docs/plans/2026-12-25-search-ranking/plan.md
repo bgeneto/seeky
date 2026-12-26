@@ -19,11 +19,9 @@
   `pool_drafter check-others` and `apply-review` of its rejections (D24), `review-questions`, `apply-review`,
   `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
-- **Wave 2** has begun on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1
-  (D25). Its records are accepted after three readings (D26). S2.6, S2.9, the dates of S2.10,
-  S2.15, S2.17, and S2.18 are done, and S2.2 too. Next, at the same time,
-  each in its own worktree (D25): S2.3 with S2.4, S2.7, S2.8, S2.16 with S2.20, S2.19, and the screens S2.5 and S2.13;
-  after them `in:`, S2.11, S2.12, and S2.14.
+- **Wave 2** is on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1 (D25). Its
+  records are accepted (D26). Open are S2.11, S2.12 with S2.13, and S2.14; their code exists and is being reviewed.
+  Then come the joined test run and the gates, which wait for the report of S1.9.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -277,7 +275,7 @@ are equal.
 - [x] S2.7 When one index is not available, the search answers with the others and says so
 - [x] S2.8 Typed filters act before the cut, in text, names, and meaning
 - [x] S2.9 "Today" is the day of the user: the shell sends its offset from UTC
-- [~] S2.10 (two commits: the dates with S2.9, and `in:`, which needs S2.8) `in:` takes the
+- [x] S2.10 (two commits: the dates with S2.9, and `in:`, which needs S2.8) `in:` takes the
   name of a folder, without regard to case and accents, with any number of folders. A bare date
   (`2024-03-15`) is text; `after:`, `before:`, and `date:` make it a filter (the screen already
   waits for the first two, and also for a `size:` that does not exist and leaves). `hoje`, `ontem`, `last week`, and the like stay filters, and appear as a
@@ -1175,3 +1173,7 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S2.5, with the screens of S2.7 and S2.13: the reasons, the copies, and the notice
   for an index that did not answer, in en and pt. The list of copies stays empty until S2.12 fills it. The manual check
   is in the queue of the maintainer.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.10, `in:`: the table of names knows the last component of each registered folder
+  and answers whether a chain of folder names exists, and which files lie below it. The analyzer asks through
+  `FolderNames`, so it still reads no index. What is typed is its own type, `InlineFilter`. Behind a backend that cannot
+  take a set of files the paths of the set decide after the cut. Order 8.

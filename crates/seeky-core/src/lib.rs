@@ -21,9 +21,10 @@ mod snippet;
 mod storage;
 pub use evaluation::{
     CandidateDepths, DeliveryStage, DepthReport, DocumentMetadata, FilterApplication, FilterKind,
-    FilterMode, FilterReport, FilterSupport, FilterValidationError, FolderFilter, MetadataFilter,
-    ModelIdentity, QueryEmbeddingProbe, QueryEmbeddingTiming, ResolvedFilter, SearchMode,
-    SearchOptions, SearchOutcome, SearchStage, SearchTelemetry, StageTiming, document_matches,
+    FilterMode, FilterReport, FilterSupport, FilterValidationError, FolderFilter, InlineFilter,
+    MetadataFilter, ModelIdentity, QueryEmbeddingProbe, QueryEmbeddingTiming, ResolvedFilter,
+    SearchMode, SearchOptions, SearchOutcome, SearchStage, SearchTelemetry, StageTiming,
+    document_matches,
 };
 pub use extraction::{
     Block, BlockKind, Chunk, ChunkRecipe, ChunkSource, ChunkStats, Coverage, DocumentFormat,

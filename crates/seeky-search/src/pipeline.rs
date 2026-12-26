@@ -70,7 +70,7 @@ pub struct SearchParameters<'a> {
 /// The config is authoritative for every knob, including the candidate depths.
 ///
 /// The analysis runs with the default [`QueryEnvironment`]: no supplied `now`,
-/// no extension registry, and no registered roots, so relative dates and `in:`
+/// no extension registry, and no folders, so relative dates and `in:`
 /// stay literal text. [`search_with_ranking_in`] passes what the engine
 /// resolved.
 ///
@@ -121,7 +121,7 @@ pub fn search_with_ranking_reranked(
 /// Run one ranking pass with the analyzer's external inputs (WP-4.2).
 ///
 /// `environment` supplies the UTC `now` for relative dates, the index's
-/// extension registry, and the registered roots for `in:`. Every input is
+/// extension registry, and the folders for `in:`. Every input is
 /// caller-supplied: the pass never reads the wall clock (R18) or the
 /// filesystem (R1).
 ///
@@ -288,7 +288,7 @@ fn run_layered(
 
     // Retrieve (§5.1: filename ∥ lexical in Instant, dense in Hybrid).
     let mut query_vector: Option<Vec<f32>> = params.query_vector.map(<[f32]>::to_vec);
-    let filters = SearchFilters::of(params, &depths, &analysis, environment);
+    let filters = SearchFilters::of(params, &depths, &analysis).map_err(RankingError::Store)?;
     // The one set of files of this search, made before the first list: that of
     // the request, cut with that of the typed filter (SPEC-0010-R17).
     let filter_files = filters.files(params).map_err(RankingError::Store)?;
@@ -2902,6 +2902,9 @@ struct SearchFilters<'a> {
     request: Option<(&'a ResolvedFilter, FilterMode)>,
     /// The filter that the query has.
     inline: Option<(ResolvedFilter, FilterMode)>,
+    /// For a typed `in:` that acts after the cut: the paths that pass the typed
+    /// filter. A candidate alone cannot say which folders hold it below its root.
+    typed_paths: Option<HashSet<String>>,
 }
 
 impl<'a> SearchFilters<'a> {
@@ -2909,8 +2912,7 @@ impl<'a> SearchFilters<'a> {
         params: &SearchParameters<'a>,
         depths: &RankingCandidateDepths,
         analysis: &QueryAnalysis,
-        environment: &QueryEnvironment<'_>,
-    ) -> Self {
+    ) -> std::result::Result<Self, StoreError> {
         let takes_sets = backends_take_files(params, depths);
         let mode = |filter: &ResolvedFilter| {
             let supported = filter
@@ -2932,11 +2934,23 @@ impl<'a> SearchFilters<'a> {
             };
             (filter, mode)
         });
-        let inline = inline_filter(analysis, environment).map(|filter| {
+        let inline = inline_filter(analysis).map(|filter| {
             let mode = mode(&filter);
             (filter, mode)
         });
-        Self { request, inline }
+        let typed_paths = match &inline {
+            Some((filter, FilterMode::Post)) if !filter.folder_chains.is_empty() => {
+                let matching = params.hydration.matching_files(filter)?;
+                let files = params.hydration.hydrate_files(matching.ids())?;
+                Some(files.into_iter().map(|file| file.path).collect())
+            }
+            _ => None,
+        };
+        Ok(Self {
+            request,
+            inline,
+            typed_paths,
+        })
     }
 
     fn iter(&self) -> impl Iterator<Item = (&ResolvedFilter, FilterMode)> {
@@ -2969,9 +2983,17 @@ impl<'a> SearchFilters<'a> {
 
     /// Whether a candidate passes the filters that no index applied.
     fn passes_after_cut(&self, context: &ChunkContext) -> bool {
-        self.iter()
-            .filter(|(_, mode)| *mode == FilterMode::Post)
-            .all(|(filter, _)| context_matches(filter, context))
+        let passes = |filter: &Option<(&ResolvedFilter, FilterMode)>| {
+            filter.is_none_or(|(filter, mode)| {
+                mode != FilterMode::Post || context_matches(filter, context)
+            })
+        };
+        let inline = self.inline.as_ref().map(|(filter, mode)| (filter, *mode));
+        passes(&self.request)
+            && match &self.typed_paths {
+                Some(paths) => paths.contains(&context.path),
+                None => passes(&inline),
+            }
     }
 
     fn report(
@@ -3062,46 +3084,17 @@ fn context_matches(filter: &ResolvedFilter, context: &ChunkContext) -> bool {
     )
 }
 
-/// The inline filter of the query in the pipeline's resolved shape (R17).
-///
-/// `ext:` and date predicates need no store lookup; `in:` uses the root the
-/// analyzer resolved against the caller's registry. A folder whose root is
-/// absent fails closed with a prefix no path can carry, so a filtered-out
-/// document is never resurrected (R20).
-fn inline_filter(
-    analysis: &seeky_core::QueryAnalysis,
-    environment: &QueryEnvironment<'_>,
-) -> Option<ResolvedFilter> {
+/// The inline filter of the query in the pipeline's resolved shape (R17). The
+/// store resolves the folder chains with the other predicates.
+fn inline_filter(analysis: &seeky_core::QueryAnalysis) -> Option<ResolvedFilter> {
     let filter = analysis.filters.as_ref()?;
-    let folder_absolute_prefix = filter.folder.as_ref().map(|folder| {
-        environment
-            .roots
-            .iter()
-            .find(|root| root.id == folder.root_id)
-            .map_or_else(
-                || format!("\u{0}/{}", folder.relative_prefix),
-                |root| {
-                    format!(
-                        "{}/{}",
-                        root.absolute_prefix.trim_end_matches('/'),
-                        folder.relative_prefix
-                    )
-                },
-            )
-    });
-    let resolved = ResolvedFilter {
+    Some(ResolvedFilter {
         extensions: filter.extensions.clone(),
         modified_after_ns: filter.modified_after_ns,
         modified_before_ns: filter.modified_before_ns,
-        folder_absolute_prefix,
-        min_bytes: filter.min_bytes,
-        max_bytes: filter.max_bytes,
-    };
-    if resolved.is_empty() {
-        None
-    } else {
-        Some(resolved)
-    }
+        folder_chains: filter.folders.clone(),
+        ..ResolvedFilter::default()
+    })
 }
 
 #[cfg(test)]
@@ -3328,7 +3321,7 @@ mod tests {
             now_ns: None,
             utc_offset_minutes: 0,
             extensions: &[],
-            roots: &[],
+            folders: None,
         };
         let mut observer = Collector::default();
         let mut dense = crate::progressive::NoDenseQuery;
@@ -3424,7 +3417,7 @@ mod tests {
             now_ns: None,
             utc_offset_minutes: 0,
             extensions: &[],
-            roots: &[],
+            folders: None,
         };
         let mut observer = Collector::default();
         let mut dense = crate::progressive::NoDenseQuery;

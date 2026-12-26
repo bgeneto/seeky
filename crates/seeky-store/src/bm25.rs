@@ -248,7 +248,7 @@ fn prune_scored_identifier_context<'a>(
 /// Latin scripts Seeky ships for: NFC-normalize, lowercase, then strip the
 /// diacritic that the tokenizer would remove. Unknown scripts keep their code
 /// points.
-fn fold_token(token: &str) -> String {
+pub(crate) fn fold_token(token: &str) -> String {
     let mut folded = String::with_capacity(token.len());
     fold_into(token, &mut folded);
     folded

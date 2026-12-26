@@ -17,26 +17,21 @@
 use crate::RankingError;
 use crate::query::classify::trim_token;
 use crate::query::normalize::{fold, nfc};
-use seeky_core::{
-    DateLocale, FilterFragment, FilterKind, FolderFilter, MetadataFilter, QueryConfig, QueryRule,
-    RootId,
-};
+use seeky_core::{DateLocale, FilterFragment, FilterKind, InlineFilter, QueryConfig, QueryRule};
 
 /// Nanoseconds in one UTC day.
 pub const NS_PER_DAY: i64 = 86_400_000_000_000;
 
 const NS_PER_MINUTE: i64 = 60_000_000_000;
 
-/// A registered corpus root the `in:` filter can resolve against.
+/// The folders that `in:` can name (SPEC-0010-R74).
 ///
-/// The analyzer never reads the filesystem: the caller supplies the registry the
-/// engine already resolved (SPEC-0002 §9.4.3).
-#[derive(Clone, Copy, Debug)]
-pub struct QueryRoot<'a> {
-    /// Root identity recorded in the index.
-    pub id: &'a str,
-    /// Absolute, forward-slash root prefix ending in `/`.
-    pub absolute_prefix: &'a str,
+/// The analyzer never reads the index or the filesystem: the caller answers.
+pub trait FolderNames: std::fmt::Debug {
+    /// The folded names of a chain of folders, each directly inside the one
+    /// before, when such a folder exists. The caller folds, so that a typed
+    /// name and a stored one go through the same fold.
+    fn find_folder(&self, names: &[&str]) -> Option<Vec<String>>;
 }
 
 /// Inputs of one filter pass.
@@ -50,8 +45,8 @@ pub struct FilterInput<'a> {
     /// Distance of the caller from UTC in minutes, positive to the east; days,
     /// weeks, months, and years begin at midnight of this offset (R72).
     pub utc_offset_minutes: i32,
-    /// Registered roots for `in:`.
-    pub roots: &'a [QueryRoot<'a>],
+    /// Folders for `in:`; `None` knows none, so the words stay text.
+    pub folders: Option<&'a dyn FolderNames>,
 }
 
 /// One scanned piece of the query.
@@ -108,7 +103,7 @@ pub struct ParsedFilters {
     /// Removed fragments, in query order.
     pub fragments: Vec<FilterFragment>,
     /// The filter the fragments built, when any predicate is active.
-    pub filter: Option<MetadataFilter>,
+    pub filter: Option<InlineFilter>,
     /// Filter rules that fired, in query order (diagnostics, no text).
     pub rules: Vec<QueryRule>,
 }
@@ -235,13 +230,13 @@ pub fn parse_lenient(query: &str, input: &FilterInput<'_>) -> ParsedFilters {
     }
 }
 
-/// Builder of one `MetadataFilter` from the removed fragments.
+/// Builder of one `InlineFilter` from the removed fragments.
 #[derive(Default)]
 struct Builder {
     extensions: Vec<String>,
     after: Option<i64>,
     before: Option<i64>,
-    folder: Option<FolderFilter>,
+    folders: Vec<Vec<String>>,
 }
 
 impl Builder {
@@ -251,24 +246,22 @@ impl Builder {
         self.before = self.before.into_iter().chain(before).min();
     }
 
-    fn finish(self) -> Option<MetadataFilter> {
+    fn finish(self) -> Option<InlineFilter> {
         if self.extensions.is_empty()
             && self.after.is_none()
             && self.before.is_none()
-            && self.folder.is_none()
+            && self.folders.is_empty()
         {
             return None;
         }
         let mut extensions = self.extensions;
         extensions.sort();
         extensions.dedup();
-        Some(MetadataFilter {
+        Some(InlineFilter {
             extensions,
+            folders: self.folders,
             modified_after_ns: self.after,
             modified_before_ns: self.before,
-            folder: self.folder,
-            min_bytes: None,
-            max_bytes: None,
         })
     }
 }
@@ -355,36 +348,21 @@ fn walk(
                     } else {
                         end
                     };
-                    match resolve_folder(&value, input.roots) {
-                        Some(folder) => {
-                            if builder.folder.is_some() {
-                                if strict {
-                                    return Err(RankingError::InvalidQueryFilter {
-                                        kind: FilterKind::Folder,
-                                    });
-                                }
-                                keep_literal(&mut kept, &segments, index, consumed);
-                            } else {
-                                builder.folder = Some(folder);
-                                parsed.fragments.push(FilterFragment {
-                                    kind: FilterKind::Folder,
-                                    text_span: (start, span_end),
-                                });
-                                parsed.rules.push(QueryRule::FilterFolder);
-                            }
+                    match resolve_folder(&value, input.folders) {
+                        Some(chain) => {
+                            builder.folders.push(chain);
+                            parsed.fragments.push(FilterFragment {
+                                kind: FilterKind::Folder,
+                                text_span: (start, span_end),
+                            });
+                            parsed.rules.push(QueryRule::FilterFolder);
                         }
-                        None if input.roots.is_empty() => {
-                            // No registry: `in:` cannot resolve and stays text.
-                            keep_literal(&mut kept, &segments, index, consumed);
+                        None if strict => {
+                            return Err(RankingError::InvalidQueryFilter {
+                                kind: FilterKind::Folder,
+                            });
                         }
-                        None => {
-                            if strict {
-                                return Err(RankingError::InvalidQueryFilter {
-                                    kind: FilterKind::Folder,
-                                });
-                            }
-                            keep_literal(&mut kept, &segments, index, consumed);
-                        }
+                        None => keep_literal(&mut kept, &segments, index, consumed),
                     }
                     index += consumed;
                     continue;
@@ -532,49 +510,16 @@ fn parse_extensions(value: &str) -> Option<Vec<String>> {
     Some(extensions)
 }
 
-/// Resolve an `in:` value against the registered roots of the pass.
-fn resolve_folder(value: &str, roots: &[QueryRoot<'_>]) -> Option<FolderFilter> {
-    let raw = value.trim().trim_matches('"');
-    let normalized = raw.replace('\\', "/");
-    let prefix = normalized.trim().trim_matches('/');
-    if prefix.is_empty() {
+/// The chain of folder names of an `in:` value, when such a folder exists.
+///
+/// `/` and `\` part the names. `.`, `..`, and an empty part are not names.
+fn resolve_folder(value: &str, folders: Option<&dyn FolderNames>) -> Option<Vec<String>> {
+    let normalized = value.trim().trim_matches('"').replace('\\', "/");
+    let names: Vec<&str> = normalized.trim().trim_matches('/').split('/').collect();
+    if names.iter().any(|name| matches!(*name, "" | "." | "..")) {
         return None;
     }
-    let mut segments = prefix.split('/');
-    let first = segments.next()?;
-    if first.is_empty() || first == "." || first == ".." {
-        return None;
-    }
-    if prefix
-        .split('/')
-        .any(|part| part == "." || part == ".." || part.is_empty())
-    {
-        return None;
-    }
-    let relative_prefix = format!("{prefix}/");
-    if roots.is_empty() {
-        return None;
-    }
-    if roots.len() == 1 {
-        return Some(FolderFilter {
-            root_id: RootId::from(roots[0].id),
-            relative_prefix,
-        });
-    }
-    let named: Vec<&QueryRoot<'_>> = roots
-        .iter()
-        .filter(|root| root.id.eq_ignore_ascii_case(first))
-        .collect();
-    match named.as_slice() {
-        [root] => {
-            let rest = prefix.split_once('/').map(|(_, rest)| rest)?;
-            Some(FolderFilter {
-                root_id: RootId::from(root.id),
-                relative_prefix: format!("{rest}/"),
-            })
-        }
-        _ => None,
-    }
+    folders?.find_folder(&names)
 }
 
 /// An inclusive lower and an exclusive upper bound in nanoseconds, in the
@@ -868,7 +813,7 @@ mod tests {
             config: default_config(),
             now_ns: now,
             utc_offset_minutes: 0,
-            roots: &[],
+            folders: None,
         }
     }
 
@@ -1247,7 +1192,7 @@ mod tests {
             config: &config,
             now_ns: Some(NOW),
             utc_offset_minutes: 0,
-            roots: &[],
+            folders: None,
         };
         assert_eq!(parse("hoje", &english_only).expect("pt").text, "hoje");
         assert!(parse("hoje", &english_only).expect("pt").filter.is_none());
@@ -1275,7 +1220,7 @@ mod tests {
             config: &config,
             now_ns: Some(NOW),
             utc_offset_minutes: 0,
-            roots: &[],
+            folders: None,
         };
         let parsed = parse("annual ext:pdf", &disabled).expect("parse");
         assert_eq!(parsed.text, "annual ext:pdf");
@@ -1325,69 +1270,97 @@ mod tests {
         assert_eq!(unknown.text, "foo:bar budget");
     }
 
-    #[test]
-    fn folder_filter_resolves_against_registered_roots() {
-        let roots = [QueryRoot {
-            id: "root-1",
-            absolute_prefix: "C:/corpus/",
-        }];
-        let with_roots = FilterInput {
-            config: default_config(),
-            now_ns: None,
-            utc_offset_minutes: 0,
-            roots: &roots,
-        };
-        let parsed = parse("in:Reports/2024 budget", &with_roots).expect("folder");
-        assert_eq!(parsed.text, "budget");
-        let filter = parsed.filter.expect("filter");
-        let folder = filter.folder.expect("folder");
-        assert_eq!(folder.root_id, "root-1");
-        assert_eq!(folder.relative_prefix, "Reports/2024/");
-        assert_eq!(parsed.fragments[0].kind, FilterKind::Folder);
+    /// Knows the folders whose chains are listed, already folded.
+    #[derive(Debug)]
+    struct Folders(&'static [&'static [&'static str]]);
 
-        // Quoted folder values work too.
-        let quoted = parse("in:\"annual reports\"", &with_roots).expect("quoted folder");
-        assert_eq!(quoted.text, "");
-        assert_eq!(
-            quoted
-                .filter
-                .expect("filter")
-                .folder
-                .expect("folder")
-                .relative_prefix,
-            "annual reports/"
-        );
+    impl FolderNames for Folders {
+        fn find_folder(&self, names: &[&str]) -> Option<Vec<String>> {
+            let chain: Vec<String> = names.iter().map(|name| fold(name)).collect();
+            self.0
+                .iter()
+                .any(|known| known.iter().copied().eq(chain.iter().map(String::as_str)))
+                .then_some(chain)
+        }
+    }
 
-        // A traversal segment is rejected as a typed filter error.
-        let traversal = parse("in:../secrets", &with_roots).expect_err("traversal");
-        assert!(matches!(
-            traversal,
-            RankingError::InvalidQueryFilter {
-                kind: FilterKind::Folder
-            }
-        ));
-        // Two folders in one query are ambiguous.
-        let twice = parse("in:Reports in:Contracts", &with_roots).expect_err("twice");
-        assert!(matches!(
-            twice,
-            RankingError::InvalidQueryFilter {
-                kind: FilterKind::Folder
-            }
-        ));
+    fn knowing(folders: &Folders) -> FilterInput<'_> {
+        FilterInput {
+            folders: Some(folders),
+            ..input(None)
+        }
+    }
+
+    fn chains(parsed: &ParsedFilters) -> Vec<Vec<&str>> {
+        let filter = parsed.filter.as_ref().expect("filter");
+        filter
+            .folders
+            .iter()
+            .map(|chain| chain.iter().map(String::as_str).collect())
+            .collect()
     }
 
     #[test]
-    fn folder_without_a_registry_stays_literal_text() {
-        // The engine path supplies no roots until the shell passes them; the
-        // token is text, never an error (R21).
-        let parsed = parse("in:Reports budget", &input(None)).expect("parse");
-        assert_eq!(parsed.text, "in:Reports budget");
-        assert!(parsed.filter.is_none());
-        // A quoted folder value is kept too, not silently dropped.
-        let quoted = parse("in:\"annual reports\" budget", &input(None)).expect("parse");
-        assert_eq!(quoted.text, "in: annual reports budget");
-        assert!(quoted.phrases.is_empty());
-        assert!(quoted.filter.is_none());
+    fn in_asks_for_the_chain_of_folders() {
+        // SPEC-0010-R74: the names of an `in:` value, however they are written.
+        let folders = Folders(&[
+            &["reports"],
+            &["reports", "2024"],
+            &["a", "b", "c"],
+            &["annual reports"],
+        ]);
+        let input = knowing(&folders);
+        for (query, expected) in [
+            ("in:Reports budget", &["reports"][..]),
+            ("in:Reports/2024 budget", &["reports", "2024"]),
+            (r"in:Reports\2024\ budget", &["reports", "2024"]),
+            ("in:a/b/c budget", &["a", "b", "c"]),
+            ("in:\"annual reports\" budget", &["annual reports"]),
+            ("in: \"Reports/2024\" budget", &["reports", "2024"]),
+        ] {
+            let parsed = parse(query, &input).unwrap_or_else(|error| panic!("{query}: {error}"));
+            assert_eq!(chains(&parsed), vec![expected.to_vec()], "{query}");
+            assert_eq!(parsed.text, "budget", "{query}");
+            assert_eq!(parsed.fragments[0].kind, FilterKind::Folder, "{query}");
+        }
+        // Several filters of one query must all hold.
+        let both = parse("in:reports in:a/b/c", &input).expect("two folders");
+        assert_eq!(chains(&both), vec![vec!["reports"], vec!["a", "b", "c"]]);
+    }
+
+    #[test]
+    fn in_with_an_unknown_folder_stays_text() {
+        // SPEC-0010-R74, R21: text in a search, a typed error for a caller that
+        // wants to know. `.`, `..`, and an empty part are not names.
+        let folders = Folders(&[&["reports"], &["..", "secrets"], &["reports", "", "2024"]]);
+        let input = knowing(&folders);
+        for query in [
+            "in:invoices budget",
+            "in:report budget",
+            "in:../secrets budget",
+            "in:./reports budget",
+            "in:reports//2024 budget",
+            "in:/ budget",
+            "in:",
+        ] {
+            let lenient = parse_lenient(query, &input);
+            assert_eq!(lenient.text, query);
+            assert!(lenient.filter.is_none(), "{query}");
+            assert!(
+                matches!(
+                    parse(query, &input),
+                    Err(RankingError::InvalidQueryFilter {
+                        kind: FilterKind::Folder
+                    })
+                ),
+                "{query}"
+            );
+        }
+        // Without anyone to ask no folder exists. A quoted value is kept too.
+        let none = parse_lenient("in:\"annual reports\" budget", &self::input(None));
+        assert_eq!(none.text, "in: annual reports budget");
+        assert!(none.phrases.is_empty());
+        assert!(none.filter.is_none());
     }
 
     #[test]

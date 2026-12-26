@@ -125,7 +125,7 @@ mod tests {
             now_ns: None,
             utc_offset_minutes: 0,
             extensions: &[],
-            roots: &[],
+            folders: None,
         };
         crate::query::analyze("renewal", &QueryConfig::default(), &environment)
     }

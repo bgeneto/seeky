@@ -45,8 +45,8 @@ use seeky_provision::{
     ProvisionSnapshot, SemanticParity, TargetProfile,
 };
 use seeky_search::{
-    DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
-    QueryEnvironment, QueryRoot, RerankWiring, SnippetWiring,
+    DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FolderNames,
+    ProgressiveOptions, QueryEnvironment, RerankWiring, SnippetWiring,
 };
 use seeky_store::{
     AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, NoTextRecord, ReadSnapshot,
@@ -719,8 +719,8 @@ const RERANKER_IDLE_MS: i64 = 120_000;
 ///   clock;
 /// - the extension registry is the `files.ext` set the index holds, never a
 ///   hardcoded list (R16, P8);
-/// - the roots are [`Engine::list_roots`] projected to the analyzer's
-///   [`QueryRoot`], absolute and forward-slashed (R17).
+/// - the folders that `in:` can name are those of the index, asked only when a
+///   query has an `in:` (R74).
 struct QueryEnvironmentSources {
     /// Supplied UTC instant in nanoseconds; `None` leaves relative dates
     /// literal, which is the documented behaviour of a caller with no clock.
@@ -729,52 +729,56 @@ struct QueryEnvironmentSources {
     utc_offset_minutes: i32,
     /// Lowercase, dotless extensions in the index, in sorted order.
     extensions: Arc<Vec<String>>,
-    /// `(root id, absolute prefix ending in '/')`, in listing order.
-    roots: Vec<(String, String)>,
+    folders: IndexFolders,
 }
 
 impl QueryEnvironmentSources {
-    /// The `in:` registry of this search, borrowing the owned prefixes.
-    fn query_roots(&self) -> Vec<QueryRoot<'_>> {
-        self.roots
-            .iter()
-            .map(|(id, absolute_prefix)| QueryRoot {
-                id,
-                absolute_prefix,
-            })
-            .collect()
-    }
-
-    /// The environment of this search over the roots of [`Self::query_roots`].
-    fn environment<'a>(&'a self, roots: &'a [QueryRoot<'a>]) -> QueryEnvironment<'a> {
+    /// The environment of this search.
+    fn environment(&self) -> QueryEnvironment<'_> {
         QueryEnvironment {
             now_ns: self.now_ns,
             utc_offset_minutes: self.utc_offset_minutes,
             extensions: self.extensions.as_slice(),
-            roots,
+            folders: Some(&self.folders),
         }
+    }
+}
+
+/// The folders that `in:` can name, from the table of names of the index
+/// (SPEC-0010-R74).
+struct IndexFolders(Store);
+
+impl std::fmt::Debug for IndexFolders {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("IndexFolders")
+    }
+}
+
+impl FolderNames for IndexFolders {
+    fn find_folder(&self, names: &[&str]) -> Option<Vec<String>> {
+        // A store that cannot answer leaves the words as text, as for a
+        // folder that does not exist.
+        self.0
+            .read()
+            .and_then(|snapshot| snapshot.find_folder(names))
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "the folders of `in:` could not be read");
+                None
+            })
     }
 }
 
 /// Resolve the analyzer's external inputs from the engine's own sources.
 ///
-/// One snapshot supplies the roots and the commit sequence the extension cache
-/// is keyed by; the readings are cheap (a handful of root rows, an index scan
-/// of `files.ext` only on a cache miss), and no lock is held across either.
+/// One snapshot supplies the commit sequence the extension cache is keyed by;
+/// the reading of `files.ext` is an index scan on a cache miss only, and no
+/// lock is held across it.
 /// The offset from UTC is the one input that the caller gives (SPEC-0002-R72).
 fn query_environment(
     state: &Inner,
     utc_offset_minutes: Option<i32>,
 ) -> Result<QueryEnvironmentSources> {
-    let (roots, commit) = {
-        let snapshot = state.store.read()?;
-        let roots = snapshot
-            .list_roots()?
-            .into_iter()
-            .map(|root| (root.id, root_prefix(&root.path)))
-            .collect();
-        (roots, snapshot.commit_seq().0)
-    };
+    let commit = state.store.read()?.commit_seq().0;
     // A poisoned clock lock is not a search failure: the documented behaviour of
     // a caller without an instant is that relative dates stay literal text.
     let now_ns = state
@@ -787,7 +791,7 @@ fn query_environment(
         now_ns,
         utc_offset_minutes: utc_offset_minutes.unwrap_or(0),
         extensions,
-        roots,
+        folders: IndexFolders(state.store.clone()),
     })
 }
 
@@ -816,18 +820,6 @@ fn corpus_extensions(state: &Inner, commit: u64) -> Result<Arc<Vec<String>>> {
         .map_err(|_| internal!("extension cache lock poisoned"))?;
     *cached = Some((commit, Arc::clone(&extensions)));
     Ok(extensions)
-}
-
-/// One registered root as the analyzer's `in:` prefix: absolute, forward
-/// slashes, exactly one trailing separator.
-fn root_prefix(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
-    let trimmed = normalized.trim_end_matches('/');
-    if trimmed.is_empty() {
-        "/".to_string()
-    } else {
-        format!("{trimmed}/")
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -6161,13 +6153,12 @@ impl Engine {
         // does not wait for indexing and indexing does not hold search back.
         let _query = self.inner.scheduler.query_guard();
         let ranking = self.ranking_config();
-        // WP-4.2: the analyzer's instant, extension registry, and roots come
+        // WP-4.2: the analyzer's instant, extension registry, and folders come
         // from the engine, so `ext:`, `in:`, and relative dates resolve instead
         // of staying literal text (SPEC-0010-R16, R17, R18), here and in the
         // text that the model reads (SPEC-0002-R69).
         let environment_sources = query_environment(&self.inner, request.utc_offset_minutes)?;
-        let environment_roots = environment_sources.query_roots();
-        let environment = environment_sources.environment(&environment_roots);
+        let environment = environment_sources.environment();
 
         // An embedding failure degrades to lexical search; it never fails the
         // pass (SPEC-0002-R35).
@@ -7841,8 +7832,7 @@ fn run_session_pass(
             EngineError::Storage(error) => SessionError::from_store(&error),
             _ => SessionError::Internal("query environment unavailable"),
         })?;
-    let environment_roots = environment_sources.query_roots();
-    let environment = environment_sources.environment(&environment_roots);
+    let environment = environment_sources.environment();
     let semantic_query = seeky_search::semantic_query(&job.query, &job.ranking.query, &environment);
     let mut dense = PassDense {
         inner,

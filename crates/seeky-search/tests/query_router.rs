@@ -19,8 +19,8 @@ use seeky_core::{
     StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace, document_matches,
 };
 use seeky_search::{
-    DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FirstStage, IndexState,
-    ProgressiveOptions, QueryEnvironment, QueryRoot, RankingOutcome, RerankWiring,
+    DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FirstStage, FolderNames,
+    IndexState, ProgressiveOptions, QueryEnvironment, RankingOutcome, RerankWiring,
     SearchParameters, SnippetWiring, analyze, search_with_ranking_in,
     search_with_ranking_progressive_in,
 };
@@ -270,8 +270,13 @@ impl Hydration for FakeHydration<'_> {
             .collect())
     }
 
-    fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
-        Ok(Vec::new())
+    fn hydrate_files(&self, files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
+        Ok(self
+            .corpus
+            .contexts()
+            .into_iter()
+            .filter(|context| files.contains(&FileId(context.unit.id())))
+            .collect())
     }
 
     fn matching_files(&self, filter: &ResolvedFilter) -> Result<FileSet, StoreError> {
@@ -280,15 +285,20 @@ impl Hydration for FakeHydration<'_> {
                 .contexts()
                 .iter()
                 .filter(|context| {
-                    document_matches(
-                        filter,
-                        &DocumentMetadata {
-                            ext: &context.ext,
-                            size: context.size,
-                            modified_ns: context.modified_ns,
-                            path: &context.path,
-                        },
-                    )
+                    let other = ResolvedFilter {
+                        folder_chains: Vec::new(),
+                        ..filter.clone()
+                    };
+                    below_folders(&context.path, &filter.folder_chains)
+                        && document_matches(
+                            &other,
+                            &DocumentMetadata {
+                                ext: &context.ext,
+                                size: context.size,
+                                modified_ns: context.modified_ns,
+                                path: &context.path,
+                            },
+                        )
                 })
                 .map(|context| FileId(context.unit.id()))
                 .collect(),
@@ -296,10 +306,32 @@ impl Hydration for FakeHydration<'_> {
     }
 }
 
+/// The folders of the fake corpus, all directly below its root.
+#[derive(Debug, Default)]
+struct KnownFolders(Vec<&'static str>);
+
+impl FolderNames for KnownFolders {
+    fn find_folder(&self, names: &[&str]) -> Option<Vec<String>> {
+        match names {
+            [name] if self.0.contains(name) => Some(vec![(*name).to_string()]),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the path holds every chain below the root of the fake corpus.
+fn below_folders(path: &str, chains: &[Vec<String>]) -> bool {
+    let relative = path.trim_start_matches("C:/corpus/");
+    let folders: Vec<&str> = relative.split('/').rev().skip(1).collect();
+    chains
+        .iter()
+        .all(|chain| chain.iter().all(|name| folders.contains(&name.as_str())))
+}
+
 struct Fixture {
     corpus: Corpus,
     extensions: Vec<String>,
-    roots: Vec<QueryRoot<'static>>,
+    folders: KnownFolders,
 }
 
 impl Fixture {
@@ -307,7 +339,7 @@ impl Fixture {
         Self {
             corpus: Corpus::new(),
             extensions: vec!["pdf".into(), "docx".into()],
-            roots: Vec::new(),
+            folders: KnownFolders::default(),
         }
     }
 
@@ -316,7 +348,7 @@ impl Fixture {
             now_ns: Some(NOW),
             utc_offset_minutes: 0,
             extensions: &self.extensions,
-            roots: &self.roots,
+            folders: Some(&self.folders),
         }
     }
 
@@ -510,7 +542,7 @@ fn relative_date_filter_uses_the_supplied_now() {
         now_ns: None,
         utc_offset_minutes: 0,
         extensions: &fixture.extensions,
-        roots: &fixture.roots,
+        folders: Some(&fixture.folders),
     };
     let literal = fixture.run("annual hoje", &config, &literal_environment);
     assert_eq!(literal.analysis.normalized, "annual hoje");
@@ -816,10 +848,7 @@ fn filtered_fixture() -> Fixture {
         },
     ];
     fixture.corpus.descriptor.supports_pushdown = true;
-    fixture.roots = vec![QueryRoot {
-        id: "corpus",
-        absolute_prefix: "C:/corpus/",
-    }];
+    fixture.folders = KnownFolders(vec!["archive", "drafts"]);
     fixture
 }
 
@@ -926,6 +955,23 @@ impl EmissionObserver for Shown {
         self.0.push((payload.hits.len(), payload.filter));
         true
     }
+}
+
+#[test]
+fn a_folder_behind_a_backend_without_file_sets_filters_after_the_cut() {
+    // SPEC-0010-R17, R74, SPEC-0006-R22: one candidate cannot say which folder
+    // holds it below its root, so the set of files of the store decides.
+    let mut fixture = filtered_fixture();
+    fixture.corpus.descriptor.supports_pushdown = false;
+    let outcome = fixture.run(
+        "budget in:archive",
+        &RankingConfig::default(),
+        &fixture.environment(),
+    );
+    assert_eq!(top_ids(&outcome), vec![5]);
+    let report = outcome.filter.expect("filter report");
+    assert_eq!(report.mode, seeky_core::FilterMode::Post);
+    assert_eq!((report.matched, report.returned), (1, 1));
 }
 
 /// Counts how often the pass asked for the vector of the query.

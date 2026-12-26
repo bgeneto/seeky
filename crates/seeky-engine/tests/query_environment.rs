@@ -3,9 +3,9 @@
 //!
 //! `seeky-search` reads no ambient state: the analyzer takes a caller-supplied
 //! [`QueryEnvironment`] with the UTC instant, the extension registry, and the
-//! registered roots. These tests prove the engine resolves all three from its
+//! folders that `in:` can name. These tests prove the engine resolves all three from its
 //! own sources — the clock seam (R18), the extensions the index actually holds
-//! (R16), and `Engine::list_roots` projected for `in:` (R17) — and passes the
+//! (R16), and the folders of the index for `in:` (R74) — and passes the
 //! environment at both call sites, [`Engine::search_ranked`] and the
 //! progressive session path.
 //!
@@ -24,8 +24,8 @@ use common::{NoopEvents, TestDir, lexical_engine};
 use seeky_core::{FilenameScoring, FilterKind, QueryClass, QueryRule, RankingConfig};
 use seeky_engine::indexing::{Clock, FakeClock};
 use seeky_engine::{
-    Engine, EngineError, RankedOutcome, SearchMode, SearchOptions, SearchPoll, SearchRequest,
-    SearchSession, SearchSessionOptions, SearchUpdate,
+    Engine, EngineError, FolderFilter, MetadataFilter, RankedOutcome, SearchMode, SearchOptions,
+    SearchPoll, SearchRequest, SearchSession, SearchSessionOptions, SearchUpdate,
 };
 use std::error::Error;
 use std::fs::FileTimes;
@@ -168,46 +168,90 @@ fn ext_filter_returns_only_the_matching_extension() -> TestResult {
     Ok(())
 }
 
-/// SPEC-0010-R17: `in:<folder>` resolves against the registered roots the
-/// engine supplies, so one root's subfolder is scoped out of a corpus with two
-/// registered roots.
+/// SPEC-0010-R17, R74: `in:` takes the name of a folder under every registered
+/// root, without regard to case and accents. Together with `ext:` and the
+/// filter of the request it is one set of files, in every emission.
 #[test]
-fn in_filter_scopes_to_one_registered_root() -> TestResult {
+fn in_takes_the_name_of_a_folder_in_every_emission() -> TestResult {
     let test_dir = TestDir::new("query-env-in")?;
     let alpha = test_dir.join("alpha");
     let beta = test_dir.join("beta");
     std::fs::create_dir_all(&alpha)?;
     std::fs::create_dir_all(&beta)?;
-    write(&alpha, "top.txt", &format!("{NEEDLE}alpha top"), TODAY_SECS)?;
-    write(
-        &alpha,
-        "reports/q1.txt",
-        &format!("{NEEDLE}alpha reports"),
-        TODAY_SECS,
-    )?;
-    write(&beta, "notes.txt", &format!("{NEEDLE}beta"), TODAY_SECS)?;
+    for (root, relative) in [
+        (&alpha, "top.txt"),
+        (&alpha, "Relat\u{f3}rios/q1.txt"),
+        (&alpha, "relatorios-antigos/q0.txt"),
+        (&beta, "notes.txt"),
+        (&beta, "x/relatorios/q2.txt"),
+        (&beta, "x/relatorios/q3.md"),
+    ] {
+        write(root, relative, &format!("{NEEDLE}{relative}"), TODAY_SECS)?;
+    }
     let clock = Arc::new(FakeClock::new(NOW_MS));
     let engine = engine_at(&test_dir, &clock)?;
     engine.index_path(&alpha)?;
     engine.index_path(&beta)?;
-
     let roots = engine.list_roots()?;
-    assert_eq!(roots.len(), 2, "two roots must be registered");
-    let alpha_root = roots
+    let beta_root = roots
         .iter()
-        .find(|root| root.path.contains("alpha"))
-        .ok_or("alpha root missing")?;
+        .find(|root| root.path.ends_with("beta"))
+        .ok_or("beta root missing")?;
+    let screen = MetadataFilter {
+        folder: Some(FolderFilter {
+            root_id: beta_root.id.as_str().into(),
+            relative_prefix: "x/".into(),
+        }),
+        ..MetadataFilter::default()
+    };
 
-    let all = ranked(&engine, "needle")?;
-    assert_eq!(all.outcome.response.hits.len(), 3, "corpus is not complete");
-
-    let scoped = ranked(&engine, &format!("needle in:{}/reports", alpha_root.id))?;
-    let hits = paths(&scoped);
-    assert_eq!(hits.len(), 1, "in: did not scope to one folder: {hits:?}");
-    assert!(
-        hits[0].contains("alpha") && hits[0].contains("reports"),
-        "in: resolved to the wrong root: {hits:?}"
-    );
+    let cases: [(&str, Option<&MetadataFilter>, &[&str]); 7] = [
+        ("needle in:RELATORIOS", None, &["q1.txt", "q2.txt", "q3.md"]),
+        ("needle in:alpha", None, &["q0.txt", "q1.txt", "top.txt"]),
+        ("needle in:alpha/relat\u{f3}rios", None, &["q1.txt"]),
+        ("needle in:beta/x/relatorios", None, &["q2.txt", "q3.md"]),
+        ("needle in:relatorios ext:txt", None, &["q1.txt", "q2.txt"]),
+        ("needle in:relatorios", Some(&screen), &["q2.txt", "q3.md"]),
+        ("needle in:relatorios ext:txt", Some(&screen), &["q2.txt"]),
+    ];
+    for (query, filters, expected) in cases {
+        let request = SearchRequest {
+            query: query.to_string(),
+            limit: Some(10),
+            utc_offset_minutes: None,
+        };
+        let options = SearchOptions {
+            filters: filters.cloned(),
+            ..eval_options()
+        };
+        let blocking = engine.search_with(&request, &options)?;
+        assert_eq!(
+            names(blocking.response.hits.into_iter().map(|hit| hit.path)),
+            expected,
+            "{query}"
+        );
+        let session = engine.start_search(
+            &request,
+            &SearchSessionOptions {
+                search: options,
+                ..SearchSessionOptions::default()
+            },
+        )?;
+        let (updates, ()) = drain(&session);
+        assert!(updates.len() > 1, "{query}: {} emissions", updates.len());
+        for update in updates {
+            assert_eq!(
+                names(update.response.hits.into_iter().map(|hit| hit.path)),
+                expected,
+                "{query} at {:?}",
+                update.stage
+            );
+        }
+    }
+    // No folder has this name, so the words are text and filter nothing.
+    let unknown = ranked(&engine, "needle in:invoices")?;
+    assert!(unknown.outcome.filter.is_none());
+    assert_eq!(unknown.outcome.response.hits.len(), 6);
     engine.shutdown()?;
     Ok(())
 }

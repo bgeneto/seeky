@@ -436,10 +436,7 @@ impl FilenameIndex for SqlFilenameIndex {
                 // the 100k-file filename channel well under the 30 ms S1 budget.
                 let table = self
                     .folded_cache
-                    .get_or_load(self.commit_seq, || {
-                        self.connection
-                            .with(|connection| names::NameTable::load(connection, self.commit_seq))
-                    })
+                    .table(&self.connection, self.commit_seq)
                     .map_err(|error| {
                         index_error(self.descriptor.backend, IndexKind::Filename, error)
                     })?;
