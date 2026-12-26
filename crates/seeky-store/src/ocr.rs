@@ -196,9 +196,12 @@ pub(crate) fn read(
         .map_err(sqlite_to_store_error)?;
     let mut pages = Vec::with_capacity(rows.len());
     for (mut page, stored) in rows {
-        page.stored_text = stored
-            .map(|compressed| crate::codec::decompress_passage(&compressed))
-            .transpose()?;
+        // A passage that cannot be read hides only its own text.
+        page.stored_text = stored.and_then(|compressed| {
+            crate::codec::decompress_passage(&compressed)
+                .inspect_err(|error| tracing::warn!(error = %error, "a page text was not read"))
+                .ok()
+        });
         pages.push(page);
     }
     Ok((file, pages))
@@ -251,7 +254,11 @@ pub(crate) fn reocr_candidates(
               AND j.lane = 'fast' AND j.generation_id = 0
              WHERE (j.last_error_kind = 'image_only'
                     OR (o.file_id IS NOT NULL
-                        AND (j.id IS NULL OR j.last_error_kind = 'empty')))
+                        AND (j.id IS NULL OR j.last_error_kind = 'empty'
+                             OR (j.state = 'done' AND j.last_error_kind IS NULL
+                                 AND NOT EXISTS (
+                                     SELECT 1 FROM passages t
+                                     WHERE t.file_id = f.id AND t.source <> 'ocr')))))
                AND (o.file_id IS NULL
                     OR o.outcome IN ('image_only', 'unavailable')
                     OR (o.outcome = 'partial_ocred'
@@ -343,11 +350,12 @@ pub(crate) fn commit(
     let chunking_id = active_text_chunking(conn)?;
     let previous_first = first_passage(conn, commit.file_id)?;
 
-    // 1. Remove the prior OCR text of the pages this commit replaces, in the
-    //    rows and in every lexical copy, so the file never carries two
-    //    versions of one page (SPEC-0009-R20).
+    // 1. Remove the prior OCR text of the pages this commit replaces or
+    //    records, in the rows and in every lexical copy, so the file never
+    //    carries two versions of one page (SPEC-0009-R20).
     let mut replaced = commit.replaced_pages.clone();
     replaced.extend(commit.passages.iter().map(|passage| passage.page));
+    replaced.extend(commit.pages.iter().map(|page| page.page));
     replaced.sort_unstable();
     replaced.dedup();
     let mut added = i64::try_from(commit.passages.len()).unwrap_or(0);
@@ -578,7 +586,7 @@ fn require_same_file(conn: &Connection, commit: &OcrCommit) -> Result<()> {
 }
 
 /// Whether the file has passages that are not recognized text.
-fn has_own_text(conn: &Connection, file_id: i64) -> Result<bool> {
+pub(crate) fn has_own_text(conn: &Connection, file_id: i64) -> Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM passages WHERE file_id = ?1 AND source <> 'ocr')",
         params![file_id],
@@ -842,7 +850,15 @@ pub(crate) fn stored_dates(conn: &Connection, file_id: i64) -> Result<Option<Sto
                 text: crate::codec::decompress_passage(&text)?,
             })
         })
-        .collect::<Result<_>>()?;
+        .collect::<Result<_>>();
+    // Such a file has had its turn: a later start cannot read it either.
+    let recognized = match recognized {
+        Ok(recognized) => recognized,
+        Err(error) => {
+            tracing::warn!(error = %error, "the dates of a document were not repaired");
+            return Ok(None);
+        }
+    };
     let Some(read) = dates_read(conn, file_id)? else {
         return Ok(None);
     };
@@ -1043,7 +1059,8 @@ pub(crate) fn merge_doc_context(existing: Option<&str>, incoming: Option<&str>) 
 }
 
 /// Write one passage's entry in every live FTS5 table again, with `doc_context`
-/// after its text when it has one. A passage that is gone is left alone.
+/// after its text when it has one. A passage that is gone, or whose text cannot
+/// be read, is left alone, so that the rest of the file can still be written.
 fn rewrite_full_text(
     conn: &Connection,
     passage_id: i64,
@@ -1063,7 +1080,9 @@ fn rewrite_full_text(
     let Some(text_zstd) = text_zstd else {
         return Ok(());
     };
-    let mut text = crate::codec::decompress_passage(&text_zstd)?;
+    let Ok(mut text) = crate::codec::decompress_passage(&text_zstd) else {
+        return Ok(());
+    };
     if let Some(doc_context) = doc_context {
         text.push('\n');
         text.push_str(doc_context);

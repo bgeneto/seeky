@@ -13,9 +13,9 @@ use seeky_core::{
 use seeky_engine::indexing::{
     Clock, FakeClock, NoMemoryPressure, OcrAvailability, OcrEngineSlot, OcrFileProvenance,
     OcrFinished, OcrInterrupt, OcrJobSummary, OcrMemorySignal, OcrOutcome, OcrPageProvenance,
-    OcrPageSource, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore, OcrRunConfig,
-    OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow, decode_provenance, outcome_label,
-    page_hashes,
+    OcrPageSource, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore, OcrReadError,
+    OcrRunConfig, OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow, decode_provenance,
+    outcome_label, page_hashes,
 };
 use seeky_extract::{
     OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrUnavailableReason, PageImage, RasterError,
@@ -218,6 +218,7 @@ struct FakeStore {
     pages: Mutex<Vec<RawOcrPageRow>>,
     writes: Mutex<Vec<OcrWrite>>,
     fail_writes: AtomicBool,
+    fail_reads: AtomicBool,
 }
 
 impl FakeStore {
@@ -231,6 +232,14 @@ impl FakeStore {
 
     fn writes(&self) -> Vec<OcrWrite> {
         self.writes.lock().expect("writes").clone()
+    }
+
+    fn readable(&self) -> Result<(), OcrReadError> {
+        if self.fail_reads.load(Ordering::SeqCst) {
+            Err(OcrReadError)
+        } else {
+            Ok(())
+        }
     }
 
     /// The file changes: every stored page is of the version before.
@@ -254,12 +263,14 @@ impl OcrProvenanceStore for FakeStore {
         }
     }
 
-    fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-        self.file.lock().expect("file").clone()
+    fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+        self.readable()?;
+        Ok(self.file.lock().expect("file").clone())
     }
 
-    fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-        self.pages.lock().expect("pages").clone()
+    fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+        self.readable()?;
+        Ok(self.pages.lock().expect("pages").clone())
     }
 
     fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
@@ -1608,7 +1619,7 @@ fn ocr_write_carries_only_provenance_and_ocr_passages() {
     // Nothing older to replace on a first pass.
     assert!(write.replaced_pages.is_empty());
     let as_port: &dyn OcrProvenanceStore = &store;
-    assert!(as_port.read_file_row(3).is_some());
+    assert!(as_port.read_file_row(3).expect("read").is_some());
 }
 
 // SPEC-0009-R14: a store fault leaves nothing written and does not panic; the
@@ -1766,7 +1777,7 @@ fn failed_ocr_page_is_not_retried_across_resumed_passes() {
     );
     assert_eq!(engine2.calls(), vec![1, 2]);
     assert_eq!(
-        store2.read_page_rows(2).len(),
+        store2.read_page_rows(2).expect("read").len(),
         2,
         "failed page 2 must be recorded in ocr_pages so later passes never retry it"
     );
@@ -1984,4 +1995,49 @@ fn without_an_engine_only_stored_pages_are_compared_and_the_job_ends() {
         assert_eq!(third.file_outcome, OcrFileOutcome::ImageOnly);
         assert!(store.pages().is_empty());
     }
+}
+
+// SPEC-0009-R19 (F123): when the store cannot be read, nobody knows what is stored: the
+// pass ends like one whose write failed, and writes nothing.
+#[test]
+fn a_read_error_of_the_store_ends_the_pass() {
+    let harness = Harness::plain();
+    let store = FakeStore::with_provenance(provenance_row(1), vec![page_row(1, raster_of(1), 24)]);
+    store.change_file();
+    store.fail_reads.store(true, Ordering::SeqCst);
+
+    let outcome = finished(harness.run(1, &[1], &[0], &store));
+
+    assert!(outcome.store_failed);
+    assert!(store.writes().is_empty());
+    assert!(harness.engine.calls().is_empty());
+}
+
+// SPEC-0009-R19, R40 (F123): a stored page whose text cannot be read neither counts nor
+// keeps its text, so it is recognized again, alone. Without an engine it is left alone.
+#[test]
+fn a_page_without_readable_text_is_read_again() {
+    let pages = || {
+        let unreadable = RawOcrPageRow {
+            stored_text: None,
+            ..page_row(2, raster_of(2), 24)
+        };
+        FakeStore::with_provenance(
+            provenance_row(2),
+            vec![page_row(1, raster_of(1), 24), unreadable],
+        )
+    };
+    let harness = Harness::plain();
+    let store = pages();
+    finished(harness.run(1, &[1, 2], &[0, 0], &store));
+    assert_eq!(harness.engine.calls(), vec![2]);
+    assert_eq!(store.writes()[0].replaced_pages, [2]);
+
+    let absent = OcrAvailability::NotReady(OcrUnavailableReason::PackAbsent);
+    let harness = Harness::with(OcrRunConfig::default(), absent, GovernorMode::Default, None);
+    let store = pages();
+    let source = FakePages::new();
+    finished(harness.run_with(1, &[1, 2], &[0, 0], Some("en"), &source, &store));
+    assert!(store.writes().is_empty());
+    assert!(source.rendered().is_empty());
 }

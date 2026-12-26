@@ -19,8 +19,8 @@ use seeky_core::{
     RelPath, TextEmbedder, band_for_change,
 };
 use seeky_engine::indexing::{
-    FakeClock, OcrLane, OcrPassHooks, OcrPassage, OcrRasterizers, OcrRunConfig, ReconcileScope,
-    now_ms, ocr_doc_context,
+    ChangeKind, FakeClock, FileChangeEvent, OcrLane, OcrPassHooks, OcrPassage, OcrRasterizers,
+    OcrRunConfig, ReconcileScope, now_ms, ocr_doc_context,
 };
 use seeky_engine::{Engine, SearchRequest, StandIns};
 use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
@@ -1232,6 +1232,8 @@ fn touch(path: &Path) -> std::io::Result<()> {
 /// opened.
 struct PagesFromFile {
     on_render: OnRender,
+    /// The library that reads pages does not load while this is set.
+    no_library: Arc<AtomicBool>,
 }
 
 /// Called before a page is rendered.
@@ -1241,6 +1243,9 @@ impl OcrRasterizers for PagesFromFile {
     fn rasterizer(&self, path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
         let html =
             std::fs::read_to_string(path).map_err(|error| RasterError::Unreadable(error.kind()))?;
+        if self.no_library.load(Ordering::SeqCst) {
+            return Err(RasterError::NoReader);
+        }
         if html.contains("no-reader") {
             return Err(RasterError::Render);
         }
@@ -1346,6 +1351,7 @@ struct Scans {
     folder: PathBuf,
     ocr: Arc<ReadsNames>,
     on_render: OnRender,
+    no_library: Arc<AtomicBool>,
 }
 
 impl Scans {
@@ -1358,6 +1364,7 @@ impl Scans {
             folder,
             ocr: ReadsNames::new(),
             on_render: OnRender::default(),
+            no_library: Arc::default(),
         })
     }
 
@@ -1370,6 +1377,7 @@ impl Scans {
             OcrRunConfig::default(),
             Arc::new(PagesFromFile {
                 on_render: Arc::clone(&self.on_render),
+                no_library: Arc::clone(&self.no_library),
             }),
             Arc::new(FakeClock::new(now_ms())),
             Arc::new(NoPressure(AtomicBool::new(false))),
@@ -1825,4 +1833,98 @@ fn commit_dated_scan(
         doc_context: Some(dates.to_string()),
     }))?;
     Ok(file_id)
+}
+
+/// Whether the fast lane has no work left.
+fn fast_lane_done(engine: &Engine) -> bool {
+    let control = engine.index_control();
+    wait_until(|| {
+        let status = control.status();
+        let mut fast = status.lanes.iter().filter(|lane| lane.lane == Lane::Fast);
+        fast.all(|lane| lane.pending == 0 && lane.in_flight == 0)
+    })
+}
+
+/// Walk the folder and wait until its files are read, not until they are embedded.
+fn walk_fast(engine: &Engine) {
+    let report = engine.index_control().reconcile(ReconcileScope::All);
+    assert!(report.failed.is_none(), "{report:?}");
+    assert!(fast_lane_done(engine));
+}
+
+// SPEC-0009-R40 (F121): a changed scan that is renamed while its pass waits still loses
+// its old text.
+#[test]
+fn a_changed_scan_that_is_renamed_before_its_pass_loses_its_old_text() -> TestResult {
+    let scans = Scans::new("ocr-renamed-before-pass")?;
+    write_scan(&scans.scan("scan.html"), &["one"])?;
+    let (reading, started) = std::sync::mpsc::channel();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    *scans.ocr.on_page.lock().unwrap() = Some(Box::new(move |shows| {
+        if shows == "six" {
+            reading.send(()).unwrap();
+            wait.recv().unwrap();
+        }
+    }));
+    let engine = scans.open_reading()?;
+    let root = engine.add_root(&scans.folder)?;
+    engine.set_root_watching(&root.id, false)?;
+    walk(&engine);
+
+    // Another scan holds the lane of the passes.
+    write_scan(&scans.scan("other.html"), &["six"])?;
+    walk_fast(&engine);
+    started.recv_timeout(LIMIT)?;
+    write_scan(&scans.scan("scan.html"), &["two"])?;
+    touch(&scans.scan("scan.html"))?;
+    walk_fast(&engine);
+    // As the watcher reports a rename. A walk knows a renamed file only on Unix.
+    std::fs::rename(scans.scan("scan.html"), scans.scan("moved.html"))?;
+    engine.submit_index_change_for_test(FileChangeEvent {
+        root_id: root.id,
+        rel_path: RelPath("moved.html".into()),
+        kind: ChangeKind::Renamed {
+            from: RelPath("scan.html".into()),
+        },
+        observed_at_ms: now_ms(),
+        file_key: None,
+    });
+    assert!(engine.wait_for_changes_for_test(LIMIT));
+    assert!(fast_lane_done(&engine));
+    go_on.send(())?;
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+
+    assert_eq!(scans.texts("moved.html")?, ["shows two"]);
+    assert_eq!(scans.ocr.calls(), ["one", "six", "two"]);
+    Ok(())
+}
+
+// SPEC-0009-R40 (F122): without the library that reads the pages no text is removed and
+// nothing is recorded. The next search for files finds the scans again.
+#[test]
+fn without_the_page_reader_no_text_is_removed() -> TestResult {
+    let scans = Scans::new("ocr-no-library")?;
+    write_scan(&scans.scan("scan.html"), &["one"])?;
+    let engine = scans.open_reading()?;
+    scans.index(&engine)?;
+    scans.no_library.store(true, Ordering::SeqCst);
+    write_scan(&scans.scan("scan.html"), &["two"])?;
+    touch(&scans.scan("scan.html"))?;
+    write_scan(&scans.scan("new.html"), &["six"])?;
+    walk(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.texts("scan.html")?, ["shows one"]);
+    assert_eq!(scans.texts("new.html")?, Vec::<String>::new());
+    assert_eq!(scans.ocr.calls(), ["one"]);
+
+    scans.no_library.store(false, Ordering::SeqCst);
+    let engine = scans.open_reading()?;
+    let read = || scans.ocr.calls() == ["one", "six", "two"];
+    assert!(wait_until(read), "{:?}", scans.ocr.calls());
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.texts("scan.html")?, ["shows two"]);
+    assert_eq!(scans.texts("new.html")?, ["shows six"]);
+    Ok(())
 }

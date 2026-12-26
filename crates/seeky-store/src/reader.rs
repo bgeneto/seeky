@@ -1220,6 +1220,11 @@ impl ReadSnapshot {
         self.with(crate::ocr::doc_context_backfill_needed)
     }
 
+    /// Whether the file has passages that are not recognized text.
+    pub fn has_own_text(&self, file: seeky_core::FileId) -> Result<bool> {
+        self.with(|conn| crate::ocr::has_own_text(conn, file.0))
+    }
+
     /// The files that a recognition has a record of.
     pub(crate) fn ocr_recognized_files(&self) -> Result<Vec<i64>> {
         self.with(crate::ocr::recognized_files)

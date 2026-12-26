@@ -29,8 +29,8 @@ use seeky_core::{
 };
 use seeky_engine::indexing::{
     NoMemoryPressure, OcrAvailability, OcrEngineSlot, OcrOutcome, OcrPageSource, OcrPass,
-    OcrPassRequest, OcrProvenanceStore, OcrRunConfig, OcrWrite, OcrWriteError, RawOcrFileRow,
-    RawOcrPageRow, SystemClock,
+    OcrPassRequest, OcrProvenanceStore, OcrReadError, OcrRunConfig, OcrWrite, OcrWriteError,
+    RawOcrFileRow, RawOcrPageRow, SystemClock,
 };
 use seeky_extract::{PageImage, RasterError};
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
@@ -116,12 +116,12 @@ impl OcrProvenanceStore for Store {
         VERSION
     }
 
-    fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-        self.file.lock().expect("file").clone()
+    fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+        Ok(self.file.lock().expect("file").clone())
     }
 
-    fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-        self.pages.lock().expect("pages").clone()
+    fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+        Ok(self.pages.lock().expect("pages").clone())
     }
 
     fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {

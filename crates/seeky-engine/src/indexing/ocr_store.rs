@@ -6,12 +6,14 @@
 //! not at all (R25).
 
 use super::ocr::{
-    OcrProvenanceStore, OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow, outcome_label,
+    OcrProvenanceStore, OcrReadError, OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow,
+    outcome_label,
 };
 use seeky_core::{FileId, FileSignature};
 use seeky_extract::OcrFileOutcome;
 use seeky_store::{
-    OcrCommit, OcrPageRecord, OcrPassageRecord, Pending, Store, StoreError, WriteCommand,
+    OcrCommit, OcrFileRow, OcrPageRecord, OcrPageRow, OcrPassageRecord, Pending, Store, StoreError,
+    WriteCommand,
 };
 
 /// One store, adapted to the OCR pass's persistence port.
@@ -37,32 +39,41 @@ impl StoreOcrProvenance {
     }
 }
 
+impl StoreOcrProvenance {
+    fn provenance(
+        &self,
+        file_id: i64,
+    ) -> Result<(Option<OcrFileRow>, Vec<OcrPageRow>), OcrReadError> {
+        self.store
+            .read()
+            .and_then(|snapshot| snapshot.ocr_provenance(FileId(file_id)))
+            .map_err(|error| {
+                tracing::warn!(error = %error, "the stored recognition of a file was not read");
+                OcrReadError
+            })
+    }
+}
+
 impl OcrProvenanceStore for StoreOcrProvenance {
     fn file_version(&self) -> FileSignature {
         self.version
     }
 
-    fn read_file_row(&self, file_id: i64) -> Option<RawOcrFileRow> {
-        let snapshot = self.store.read().ok()?;
-        let (file, _) = snapshot.ocr_provenance(FileId(file_id)).ok()?;
-        file.map(|row| RawOcrFileRow {
+    fn read_file_row(&self, file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+        let (file, _) = self.provenance(file_id)?;
+        Ok(file.map(|row| RawOcrFileRow {
             engine_id: row.engine_id,
             engine_revision: row.engine_revision,
             preprocessing_version: row.preprocessing_version,
             outcome: row.outcome,
             pages_total: row.pages_total,
             pages_ocred: row.pages_ocred,
-        })
+        }))
     }
 
-    fn read_page_rows(&self, file_id: i64) -> Vec<RawOcrPageRow> {
-        let Ok(snapshot) = self.store.read() else {
-            return Vec::new();
-        };
-        let Ok((_, pages)) = snapshot.ocr_provenance(FileId(file_id)) else {
-            return Vec::new();
-        };
-        pages
+    fn read_page_rows(&self, file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+        let (_, pages) = self.provenance(file_id)?;
+        Ok(pages
             .into_iter()
             .map(|row| RawOcrPageRow {
                 page: row.page,
@@ -76,7 +87,7 @@ impl OcrProvenanceStore for StoreOcrProvenance {
                 preprocessing_version: row.preprocessing_version,
                 source: row.source,
             })
-            .collect()
+            .collect())
     }
 
     fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {

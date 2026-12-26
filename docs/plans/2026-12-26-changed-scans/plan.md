@@ -38,6 +38,10 @@ asks for this plan); the others were found by reading the code for this one.
 | F118 | When page 1 of a longer scan is read again, the dates of the document are in no passage any more, so a search for them does not find it. The plan `2026-12-25-search-ranking` has solved this on its branch (page order, SPEC-0006-R72) |
 | F119 | When OCR is turned on again and its engine was still loaded, the scans that changed meanwhile are read only after the next start of Seeky (found in S1.3) |
 | F120 | A scan whose pass runs without an engine while OCR comes back is left out of the search for files, and is read only after the next start (found in S1.3) |
+| F121 | A changed scan that is renamed before its pass keeps its old text for good: the reading of the renamed file ends without the word "pictures only", so it gets no pass and no search finds it (review of the code) |
+| F122 | When PDFium cannot be loaded, each scan looks like a file that cannot be opened, and loses its text (review of the code) |
+| F123 | A read error of the store counts as "nothing stored": text of a page that is blank or gone now can stay, and a passage that cannot be read makes a long scan start at page 1 each time (review of the code) |
+| F124 | One passage that cannot be read makes the repair of old dates run at each start (review of the code) |
 
 They have one cause. **The index does not know from which version of the file, and by which engine,
 a stored page was read.** It guesses this from the reason of the job (`lanes.rs`, `ocr_step`) and
@@ -179,9 +183,10 @@ Rejected:
 - [x] S1.3 The pass: the rule above, also without an engine; which files get it; the guesses go;
   SPEC-0009 v0.14
 - [x] S1.4 The one repair of old dates
+- [x] S1.6 What the review of the code found: F121 to F124
 - [ ] S1.5 The rows F65 to F68 and D12 of the older plan, `CHANGELOG.md`, the whole suite, and CI
 
-**Acceptance:** F65 to F68 and F112 to F120 each have a test that failed before; no code of the
+**Acceptance:** F65 to F68 and F112 to F124 each have a test that failed before; no code of the
 engine asks for the reason of a job to decide about a stored page; every check of AGENTS.md §5
 passes.
 
@@ -203,6 +208,8 @@ passes.
 | SPEC-0009-R14, R40 | `a_scan_that_changes_while_ocr_is_off_loses_its_old_text_and_is_read_later` (F67; a touched scan keeps its text) | `seeky-engine/tests/ocr_integration.rs` |
 | SPEC-0009-R40 | `a_scan_that_loses_pages_loses_their_text` (F68), `a_scan_that_cannot_be_opened_any_more_loses_its_old_text` (F115), `a_scan_without_content_loses_its_old_text` (F114), `a_scan_that_changes_during_its_ocr_is_read_again` (F116) | same |
 | SPEC-0009-R14 | `a_scan_that_changed_while_ocr_was_off_is_read_when_it_is_on_again` (F119), `a_scan_is_read_when_ocr_comes_back_during_its_comparison` (F120) | same |
+| SPEC-0009-R40 | `a_changed_scan_that_is_renamed_before_its_pass_loses_its_old_text` (F121; also found by the search in an index that has it already), `without_the_page_reader_no_text_is_removed` (F122), `a_read_error_of_the_store_ends_the_pass`, `a_page_without_readable_text_is_read_again` (F123) | `seeky-engine/tests/`, `seeky-store/tests/` |
+| SPEC-0006-R56 | `an_unreadable_passage_does_not_repeat_the_repair` (F124) | `seeky-store/tests/ocr_provenance.rs` |
 | SPEC-0009-R33 | `resumed_ocr_pass_never_rasterizes_committed_pages`, `changed_identity_or_content_falls_back_to_raster_hash_reuse`, `modified_scanned_pdf_reuses_unchanged_ocr_pages` stay | exist |
 
 ## Affected files and modules
@@ -249,6 +256,21 @@ Changed:
 None for the maintainer.
 
 ## Decisions
+
+### D5 — What the review of the code changed (2026-12-26)
+
+- By: llm:claude-opus-5-6, after a delegated review of S1.1 to S1.4 (verdict: accept with changes)
+- Taken over, all four: F121 to F124, in step S1.6
+- F121: a file gets the pass also when its reading ended without an error, as long as it was
+  recognized before and has no text of its own. So an index that has such a file already is found too
+- F122: a page reader that is missing or does not load has an error of its own, and the file has no
+  pass. F123: a read error puts the job off, as any other error of the store
+- The whole suite then showed two older tests of `two_speed` that had to change.
+  `done_job_rearms_on_a_signature_change` asked for the same number of the semantic job; it has a new
+  one now, on purpose, and the test counts the rows instead.
+  `companions_commit_in_single_transaction_and_emit_job_finished` counted two transactions, but the
+  lane hands over the second commit while the first is on its way, and a slow writer joins them
+- Revert: —
 
 ### D4 — What the pass showed (2026-12-26)
 
@@ -313,3 +335,5 @@ None for the maintainer.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.4: the dates of the scans in an existing index are made
   once more from their stored text, one file at a time, and a scan without a first passage gets
   one. Next: S1.5.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.6: the four findings of the review of the code are
+  solved ([D5](#decisions)). Next: S1.5.

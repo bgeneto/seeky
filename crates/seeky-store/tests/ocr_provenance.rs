@@ -1723,3 +1723,81 @@ fn the_repair_of_dates_leaves_a_file_committed_meanwhile() {
     assert_eq!(doc_context(&store, redated).as_deref(), Some("dateNew"));
     assert!(!repair_needed(&store));
 }
+
+/// Make the stored text of one page one that cannot be read.
+fn spoil_passage(test_dir: &TestDir, file_id: i64, page: u32) {
+    raw(test_dir)
+        .execute(
+            "UPDATE passages SET text_zstd = X'00' WHERE file_id = ?1 AND page = ?2",
+            rusqlite::params![file_id, page],
+        )
+        .unwrap();
+}
+
+// SPEC-0009-R19 (F123): one passage that cannot be read does not hide what else is
+// stored, and a page of the file can still be written.
+#[test]
+fn a_passage_that_cannot_be_read_does_not_fail_the_read() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("scan.pdf", 900)]);
+    let file_id = ids[0];
+    commit_dated(
+        &store,
+        file_id,
+        &[(1, "alpha dateA"), (2, "beta dateB")],
+        Some("dateA ; dateB"),
+    );
+    spoil_passage(&test_dir, file_id, 1);
+
+    let pages = page_rows(&store, file_id);
+    assert_eq!(pages[0].stored_text, None);
+    assert!(pages[0].characters > 0);
+    assert_eq!(pages[1].stored_text.as_deref(), Some("beta dateB"));
+
+    // The first passage gets another context, and its text cannot be read.
+    commit_dated(&store, file_id, &[(2, "gamma dateC")], Some("dateC"));
+    assert_eq!(doc_context(&store, file_id).as_deref(), Some("dateC"));
+    assert_eq!(
+        page_rows(&store, file_id)[1].stored_text.as_deref(),
+        Some("gamma dateC")
+    );
+}
+
+// SPEC-0009-R40 (F123): a commit that records a page takes its old text, also when it
+// has no new one and does not name the page as replaced.
+#[test]
+fn a_recorded_page_without_text_takes_the_old_one() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("scan.pdf", 900)]);
+    let file_id = ids[0];
+    commit_ocr(&store, pages_commit(file_id, &[(1, "alpha"), (2, "beta")]));
+
+    let mut blank = pages_commit(file_id, &[]);
+    blank.pages = vec![page_record(1, 0, 3)];
+    commit_ocr(&store, blank);
+
+    let left: Vec<i64> = places(&test_dir, file_id)
+        .into_iter()
+        .map(|(_, page, _)| page)
+        .collect();
+    assert_eq!(left, vec![2]);
+    assert!(full_text(&store, "alpha").is_empty());
+}
+
+// SPEC-0006-R56 (F124): a file whose text cannot be read has had its turn; it does not
+// make the repair run again at each start.
+#[test]
+fn an_unreadable_passage_does_not_repeat_the_repair() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("broken.pdf", 900), ("stale.pdf", 900)]);
+    let [broken, stale] = [ids[0], ids[1]];
+    commit_dated(&store, broken, &[(1, "alpha dateA")], Some("dateOld"));
+    commit_dated(&store, stale, &[(1, "beta dateB")], Some("dateOld"));
+    spoil_passage(&test_dir, broken, 1);
+
+    assert_eq!(repair_dates(&store), 1);
+
+    assert!(!repair_needed(&store));
+    assert_eq!(doc_context(&store, stale).as_deref(), Some("dateB"));
+    assert_eq!(doc_context(&store, broken).as_deref(), Some("dateOld"));
+}

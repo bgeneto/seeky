@@ -416,19 +416,23 @@ pub enum OcrWriteError {
 /// The persistence port the pass writes through.
 ///
 /// Implemented by `seeky-store` over the `ocr_files`/`ocr_pages` tables and the
-/// text channel's `source = 'ocr'` passages. A read that fails, or a row this
-/// build cannot decode, is treated as absent — never as an error and never as a
-/// panic (SPEC-0009-R19).
+/// text channel's `source = 'ocr'` passages. A row this build cannot decode is
+/// treated as absent, never as an error and never as a panic (SPEC-0009-R19). A
+/// read that fails is an error: what is stored is not known then.
 pub trait OcrProvenanceStore: Send + Sync {
     /// The version of the file that this pass reads, taken before the file is opened.
     fn file_version(&self) -> FileSignature;
     /// The file-level row, or `None` when absent.
-    fn read_file_row(&self, file_id: i64) -> Option<RawOcrFileRow>;
+    fn read_file_row(&self, file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError>;
     /// The page-level rows, ascending; empty when absent.
-    fn read_page_rows(&self, file_id: i64) -> Vec<RawOcrPageRow>;
+    fn read_page_rows(&self, file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError>;
     /// Write the page rows, the passages, and the file row in one transaction.
     fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError>;
 }
+
+/// The store could not be read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OcrReadError;
 
 /// Where one candidate page's image comes from (SPEC-0009-R16).
 pub trait OcrPageSource: Send + Sync {
@@ -571,6 +575,8 @@ pub enum OcrInterrupt {
     /// The file cannot be read right now: another program holds it, or its disk
     /// went away.
     Unreadable(std::io::ErrorKind),
+    /// The library that reads the pages is missing or does not load.
+    NoReader,
 }
 
 /// One pass's request.
@@ -836,7 +842,13 @@ impl OcrPass {
         }
         self.release_on_pressure();
         let candidates = self.candidates(request.pages, request.chars_per_page);
-        let stored = Stored::read(request.store, request.file_id);
+        let Ok(stored) = Stored::read(request.store, request.file_id) else {
+            // What is stored is not known, as after a write that failed.
+            return OcrOutcome::Finished(OcrFinished {
+                store_failed: true,
+                ..OcrFinished::untouched(Vec::new(), OcrFileOutcome::ImageOnly, None)
+            });
+        };
         if candidates.is_empty() && stored.pages.is_empty() {
             // Every page carries a text layer: OCR never duplicates it (R11).
             return OcrOutcome::Finished(OcrFinished::untouched(
@@ -958,6 +970,16 @@ impl OcrPass {
                     .push(page_outcome_of_record(&known.record));
                 continue;
             }
+            // Without an engine a page whose text cannot be read is left alone:
+            // nothing can read it again.
+            if matches!(reader, Reader::Nothing { .. })
+                && let Some(known) = known.filter(|known| known.unreadable)
+            {
+                progress
+                    .outcomes
+                    .push(page_outcome_of_record(&known.record));
+                continue;
+            }
             // A stored page whose text stays when its picture is the same.
             let comparable = known.filter(|known| known.may_keep_text(identity));
             if let Reader::Nothing { page: outcome, .. } = reader
@@ -993,6 +1015,9 @@ impl OcrPass {
                     progress.stopped = true;
                     progress.pending = progress.pending.saturating_add(1);
                     continue;
+                }
+                Err(RasterError::NoReader) => {
+                    return Err(self.interrupted(OcrInterrupt::NoReader));
                 }
                 Err(RasterError::TooLarge) => Err(OcrFailure::MemoryLimit),
                 Err(RasterError::Render) => Err(OcrFailure::Render),
@@ -1313,19 +1338,24 @@ struct StoredPage {
     record: OcrPageProvenance,
     engine: OcrActiveIdentity,
     source: Option<FileSignature>,
+    /// The page has a text that cannot be read.
+    unreadable: bool,
 }
 
 impl StoredPage {
     /// Whether the page counts without a look at it: it is read from this version of
     /// the file, by this engine when there is one (SPEC-0009-R20).
     fn counts(&self, version: FileSignature, engine: Option<&OcrActiveIdentity>) -> bool {
-        self.source == Some(version) && engine.is_none_or(|engine| *engine == self.engine)
+        !self.unreadable
+            && self.source == Some(version)
+            && engine.is_none_or(|engine| *engine == self.engine)
     }
 
     /// Whether the same picture lets the page keep its text. A page that failed is
     /// recognized again (R27).
     fn may_keep_text(&self, engine: Option<&OcrActiveIdentity>) -> bool {
-        self.record.text_sha256 != FAILED_PAGE_TEXT_SENTINEL
+        !self.unreadable
+            && self.record.text_sha256 != FAILED_PAGE_TEXT_SENTINEL
             && engine.is_none_or(|engine| *engine == self.engine)
     }
 }
@@ -1346,6 +1376,7 @@ fn decode_page(row: &RawOcrPageRow) -> Option<StoredPage> {
             preprocessing_version: u32::try_from(row.preprocessing_version).ok()?,
         },
         source: row.source,
+        unreadable: row.characters > 0 && row.stored_text.is_none(),
     })
 }
 
@@ -1358,18 +1389,17 @@ struct Stored {
 }
 
 impl Stored {
-    fn read(store: &dyn OcrProvenanceStore, file_id: i64) -> Self {
-        let mut rows = store.read_page_rows(file_id);
-        let texts = take_stored_texts(&mut rows);
+    fn read(store: &dyn OcrProvenanceStore, file_id: i64) -> Result<Self, OcrReadError> {
+        let mut rows = store.read_page_rows(file_id)?;
         let pages = rows
             .iter()
             .filter_map(|row| Some((u32::try_from(row.page).ok()?, decode_page(row))))
             .collect();
-        Self {
-            file: store.read_file_row(file_id),
+        Ok(Self {
+            file: store.read_file_row(file_id)?,
             pages,
-            texts,
-        }
+            texts: take_stored_texts(&mut rows),
+        })
     }
 
     /// How many pages of the file have a stored one after the commit of `progress`,
@@ -1469,18 +1499,28 @@ pub(super) fn settled(
     store: &dyn OcrProvenanceStore,
     file_id: i64,
     engine: Option<&OcrActiveIdentity>,
-) -> Option<OcrJobSummary> {
-    let file = store.read_file_row(file_id)?;
+) -> Result<Option<OcrJobSummary>, OcrReadError> {
+    let Some(file) = store.read_file_row(file_id)? else {
+        return Ok(None);
+    };
     if engine.is_some_and(|engine| !engine.wrote(&file)) {
-        return None;
+        return Ok(None);
     }
-    let version = store.file_version();
-    let rows = store.read_page_rows(file_id);
+    let rows = store.read_page_rows(file_id)?;
+    Ok(all_counted(&file, &rows, store.file_version(), engine))
+}
+
+fn all_counted(
+    file: &RawOcrFileRow,
+    rows: &[RawOcrPageRow],
+    version: FileSignature,
+    engine: Option<&OcrActiveIdentity>,
+) -> Option<OcrJobSummary> {
     if rows.is_empty() || i64::try_from(rows.len()).ok() != Some(file.pages_total) {
         return None;
     }
     let outcomes = (1..)
-        .zip(&rows)
+        .zip(rows)
         .map(|(number, row)| {
             decode_page(row)
                 .filter(|page| page.record.page == number && page.counts(version, engine))

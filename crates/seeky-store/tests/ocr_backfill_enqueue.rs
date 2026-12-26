@@ -552,3 +552,33 @@ fn the_search_for_files_waits_for_schema_16() {
     assert_eq!(candidates(&store), Vec::<String>::new());
     store.shutdown().unwrap();
 }
+
+// SPEC-0009-R40 (F121): a changed scan whose last reading ended without a word about
+// pictures, as after a rename, is searched for. One whose reading waits or failed, or
+// which has text of its own, is not.
+#[test]
+fn a_changed_scan_whose_reading_ended_done_is_searched_for() {
+    let names = ["renamed.pdf", "waiting.pdf", "damaged.pdf", "typed.pdf"];
+    let test_dir = TestDir::new().unwrap();
+    let (store, _) = image_only_store(&test_dir, &names);
+    let connection = raw(&test_dir);
+    let changed = Page {
+        version: Some((1, 0)),
+        ..GOOD
+    };
+    for name in names {
+        insert_scan(&connection, name, changed);
+    }
+    connection
+        .execute_batch(
+            "DELETE FROM passages WHERE file_id IN
+                 (SELECT id FROM files WHERE rel_path <> 'typed.pdf');
+             UPDATE jobs SET last_error_kind = NULL;
+             UPDATE jobs SET state = 'pending' WHERE rel_path = 'waiting.pdf';
+             UPDATE jobs SET state = 'failed', last_error_kind = 'damaged'
+              WHERE rel_path = 'damaged.pdf';",
+        )
+        .unwrap();
+
+    assert_eq!(found(&store), vec!["renamed.pdf".to_string()]);
+}

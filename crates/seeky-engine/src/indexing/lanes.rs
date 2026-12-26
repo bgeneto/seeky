@@ -14,8 +14,8 @@ use super::{Control, IndexMetrics, JobExecution, JobKey, LaneExecutor};
 use crate::indexing::governor::Governor;
 use seeky_core::{
     Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature, GenerationId,
-    IndexJob, JobErrorKind, JobOutcome, Lane, LaneActivity, OcrFileOutcome, PartialReason,
-    TextEmbedder,
+    IndexJob, JobErrorKind, JobOutcome, JobState, Lane, LaneActivity, OcrFileOutcome,
+    PartialReason, TextEmbedder,
 };
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, PassageRecord, Store,
@@ -60,8 +60,10 @@ fn budget_semantic_misses(misses: &mut Vec<usize>) -> bool {
 /// The store already answers it, so no second extraction runs: a file whose
 /// fast job settled `ImageOnly` has no text layer at all, so every page is a
 /// candidate. A file that was recognized before gets the step too when its
-/// reading ended `Empty`, or when it has no reading job (a renamed file), so
-/// that old text leaves. A file with any text never gets one, so no page ever
+/// reading ended `Empty`, when it has no reading job, or, without text of its
+/// own, when its reading is done without an error (a renamed file), so that old
+/// text leaves. A waiting reading does not count: the file can be damaged. A file
+/// with any text never gets one, so no page ever
 /// carries both a text-layer passage and an OCR duplicate of itself, and a
 /// damaged or protected file keeps its earlier version (SPEC-0008-R10).
 fn ocr_candidate_in(
@@ -74,14 +76,16 @@ fn ocr_candidate_in(
         Lane::Fast,
         GenerationId(0),
     )?;
-    match fast.map(|row| row.last_error) {
-        Some(Some(JobErrorKind::ImageOnly)) => Ok(true),
-        Some(Some(JobErrorKind::Empty)) | None => {
-            let file = snapshot.file_id_by_rel_path(&job.root_id, job.rel_path.as_str())?;
-            file.map_or(Ok(false), |file| snapshot.has_ocr_record(file))
-        }
-        Some(_) => Ok(false),
-    }
+    let needs_no_own_text = match fast.map(|row| (row.state, row.last_error)) {
+        Some((_, Some(JobErrorKind::ImageOnly))) => return Ok(true),
+        Some((_, Some(JobErrorKind::Empty))) | None => false,
+        Some((JobState::Done, None)) => true,
+        Some(_) => return Ok(false),
+    };
+    let Some(file) = snapshot.file_id_by_rel_path(&job.root_id, job.rel_path.as_str())? else {
+        return Ok(false);
+    };
+    Ok(snapshot.has_ocr_record(file)? && !(needs_no_own_text && snapshot.has_own_text(file)?))
 }
 
 /// Where the file of one job is.

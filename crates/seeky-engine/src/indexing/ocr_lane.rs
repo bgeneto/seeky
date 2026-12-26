@@ -17,8 +17,8 @@ use super::Clock;
 use super::ocr::{
     OcrActiveIdentity, OcrAvailability, OcrAvailabilitySignal, OcrEngineSlot, OcrFileProvenance,
     OcrInterrupt, OcrMemorySignal, OcrOutcome, OcrPass, OcrPassHooks, OcrPassRequest,
-    OcrProvenanceStore, OcrRunConfig, OcrWrite, OcrWriteError, RasterPages, dates_after_commit,
-    settled, take_stored_texts,
+    OcrProvenanceStore, OcrReadError, OcrRunConfig, OcrWrite, OcrWriteError, RasterPages,
+    dates_after_commit, settled, take_stored_texts,
 };
 use seeky_core::{
     CancelToken, GovernorMode, ImageOcrFilterConfig, OcrEngine, OcrFailure, OcrFileOutcome,
@@ -246,7 +246,8 @@ impl<G: super::MemoryGauge> OcrMemorySignal for CeilingPressure<G> {
 /// What the step did for one file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OcrStep {
-    /// No OCR step ran: this build cannot rasterize the document. Nothing rides
+    /// No OCR step ran: this build cannot rasterize the document, or the library
+    /// that reads its pages does not load. Nothing rides
     /// `JobFinished`, because nothing was attempted.
     NotRun,
     /// The pass stopped before a page because the governor paused or the work
@@ -504,11 +505,15 @@ impl OcrLane {
         if !self.rasterizers.supports_path(path) {
             return OcrStep::NotRun;
         }
-        if let Some(summary) = settled(store, file_id, self.reading_identity().as_ref()) {
-            return OcrStep::Ran(summary);
+        match settled(store, file_id, self.reading_identity().as_ref()) {
+            Ok(Some(summary)) => return OcrStep::Ran(summary),
+            Ok(None) => {}
+            Err(OcrReadError) => return OcrStep::StoreFailed,
         }
         let (rasterizer, count) = match self.rasterizers.rasterizer(path) {
             Err(RasterError::Unreadable(kind)) => return OcrStep::Unreadable(kind),
+            // Nothing is known about the file, so the next search finds it again.
+            Err(RasterError::NoReader) => return OcrStep::NotRun,
             Err(RasterError::Render | RasterError::TooLarge) => {
                 return self.record_terminal_outcome(
                     file_id,
@@ -555,6 +560,9 @@ impl OcrLane {
             OcrOutcome::Deferred {
                 interrupt: OcrInterrupt::Unreadable(kind),
             } => OcrStep::Unreadable(kind),
+            OcrOutcome::Deferred {
+                interrupt: OcrInterrupt::NoReader,
+            } => OcrStep::NotRun,
             OcrOutcome::Deferred { .. } => OcrStep::Deferred,
             OcrOutcome::Finished(finished) if finished.stale => OcrStep::Stale,
             OcrOutcome::Finished(finished) if finished.store_failed => OcrStep::StoreFailed,
@@ -578,7 +586,9 @@ impl OcrLane {
             return OcrStep::NotRun;
         }
         let version = store.file_version();
-        let mut rows = store.read_page_rows(file_id);
+        let Ok(mut rows) = store.read_page_rows(file_id) else {
+            return OcrStep::StoreFailed;
+        };
         let texts = take_stored_texts(&mut rows);
         let (kept, gone): (Vec<_>, Vec<_>) = rows
             .into_iter()
@@ -600,7 +610,10 @@ impl OcrLane {
             // Without an engine only old pages are taken away, and the file waits
             // for OCR.
             None => {
-                let row = store.read_file_row(file_id).filter(|_| !gone.is_empty());
+                let Ok(row) = store.read_file_row(file_id) else {
+                    return OcrStep::StoreFailed;
+                };
+                let row = row.filter(|_| !gone.is_empty());
                 let Some(row) = row else {
                     return OcrStep::NotRun;
                 };
@@ -686,7 +699,9 @@ fn live_availability(ready: Arc<AtomicBool>, enabled: Arc<AtomicBool>) -> OcrAva
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::indexing::ocr::{OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow};
+    use crate::indexing::ocr::{
+        OcrReadError, OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow,
+    };
     use crate::indexing::{FakeClock, NoMemoryPressure, SystemClock};
     use seeky_core::{
         FileSignature, ImageInput, InferError, OcrCapabilityIdentity, OcrLine, OcrPageText,
@@ -751,11 +766,11 @@ mod tests {
             VERSION
         }
 
-        fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-            None
+        fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+            Ok(None)
         }
-        fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-            Vec::new()
+        fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+            Ok(Vec::new())
         }
         fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
             Err(OcrWriteError::Store)
@@ -827,11 +842,11 @@ mod tests {
                 VERSION
             }
 
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                None
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
             }
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                Vec::new()
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(Vec::new())
             }
             fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
                 if let Ok(mut passages) = self.passages.lock() {
@@ -906,11 +921,11 @@ mod tests {
                 VERSION
             }
 
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                None
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
             }
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                Vec::new()
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(Vec::new())
             }
             fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
                 Ok(())
@@ -1022,11 +1037,11 @@ mod tests {
                 VERSION
             }
 
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                None
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
             }
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                Vec::new()
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(Vec::new())
             }
             fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
                 self.writes.lock().expect("writes lock").push(write);
@@ -1112,11 +1127,11 @@ mod tests {
                 VERSION
             }
 
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                None
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
             }
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                Vec::new()
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(Vec::new())
             }
             fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
                 Err(OcrWriteError::Stale)
@@ -1148,22 +1163,24 @@ mod tests {
                 VERSION
             }
 
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                None
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
             }
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                vec![RawOcrPageRow {
-                    page: 1,
-                    mean_confidence: None,
-                    raster_sha256: vec![1; 32],
-                    text_sha256: vec![2; 32],
-                    characters: 15,
-                    stored_text: Some("Invoice 10/2025".into()),
-                    engine_id: "engine".into(),
-                    engine_revision: "1".into(),
-                    preprocessing_version: 1,
-                    source: Some(VERSION),
-                }]
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok({
+                    vec![RawOcrPageRow {
+                        page: 1,
+                        mean_confidence: None,
+                        raster_sha256: vec![1; 32],
+                        text_sha256: vec![2; 32],
+                        characters: 15,
+                        stored_text: Some("Invoice 10/2025".into()),
+                        engine_id: "engine".into(),
+                        engine_revision: "1".into(),
+                        preprocessing_version: 1,
+                        source: Some(VERSION),
+                    }]
+                })
             }
             fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
                 self.0.lock().expect("writes").push(write);
@@ -1259,11 +1276,11 @@ mod tests {
             VERSION
         }
 
-        fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-            None
+        fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+            Ok(None)
         }
-        fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-            Vec::new()
+        fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+            Ok(Vec::new())
         }
         fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
             Ok(())
@@ -1562,11 +1579,11 @@ mod tests {
                 VERSION
             }
 
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                None
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
             }
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                Vec::new()
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(Vec::new())
             }
             fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
                 self.writes.lock().expect("writes lock").push(write);
@@ -1722,12 +1739,12 @@ mod tests {
                 VERSION
             }
 
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                self.file_row.lock().expect("file_row").clone()
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(self.file_row.lock().expect("file_row").clone())
             }
 
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                self.page_rows.lock().expect("page_rows").clone()
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(self.page_rows.lock().expect("page_rows").clone())
             }
 
             fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
@@ -1828,5 +1845,62 @@ mod tests {
         assert!(matches!(step2, OcrStep::Ran(_)));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_file(&img_path);
+    }
+
+    // SPEC-0009-R19 (F123): a read of the store that fails is not "nothing stored",
+    // neither for a file that could be left unopened nor for one that cannot be
+    // opened. Both end as a failed write does, with nothing written.
+    #[test]
+    fn a_read_error_of_the_store_ends_the_step() {
+        /// The file row can be read when `file_row` says so; the page rows never.
+        struct Unread {
+            file_row: bool,
+        }
+        impl OcrProvenanceStore for Unread {
+            fn file_version(&self) -> FileSignature {
+                VERSION
+            }
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                if self.file_row {
+                    Ok(None)
+                } else {
+                    Err(OcrReadError)
+                }
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Err(OcrReadError)
+            }
+            fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
+                panic!("nothing is written")
+            }
+        }
+        struct CannotOpen;
+        impl OcrRasterizers for CannotOpen {
+            fn rasterizer(
+                &self,
+                _path: &Path,
+            ) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+                Err(RasterError::Render)
+            }
+        }
+        let step = |rasterizers: Arc<dyn OcrRasterizers>, file_row| {
+            let lane = OcrLane::production(
+                OcrRunConfig::default(),
+                rasterizers,
+                Arc::new(SystemClock),
+                Arc::new(NoMemoryPressure),
+                Arc::new(|| seeky_core::GovernorMode::Default),
+                OcrPassHooks::default(),
+            );
+            let store = Unread { file_row };
+            lane.step(1, Path::new("scan.pdf"), &store, &CancelToken::new())
+        };
+        // The file row decides whether the file is opened at all.
+        assert_eq!(
+            step(Arc::new(OnePageRasterizers), false),
+            OcrStep::StoreFailed
+        );
+        // A file that cannot be opened loses pages only when they can be read.
+        assert_eq!(step(Arc::new(CannotOpen), true), OcrStep::StoreFailed);
     }
 }

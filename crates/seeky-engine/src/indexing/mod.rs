@@ -48,9 +48,9 @@ pub use ocr::{
     MAX_OCR_CONCURRENCY, NoMemoryPressure, OcrActiveIdentity, OcrAvailability, OcrEngineSlot,
     OcrFileProvenance, OcrFinished, OcrInterrupt, OcrJobSummary, OcrMemorySignal, OcrOutcome,
     OcrPageProvenance, OcrPageSource, OcrPass, OcrPassHooks, OcrPassRequest, OcrPassage,
-    OcrProvenance, OcrProvenanceStore, OcrRunConfig, OcrWrite, OcrWriteError, RasterPages,
-    RawOcrFileRow, RawOcrPageRow, decode_provenance, ocr_doc_context, outcome_label, page_hashes,
-    write_error_kind,
+    OcrProvenance, OcrProvenanceStore, OcrReadError, OcrRunConfig, OcrWrite, OcrWriteError,
+    RasterPages, RawOcrFileRow, RawOcrPageRow, decode_provenance, ocr_doc_context, outcome_label,
+    page_hashes, write_error_kind,
 };
 pub use ocr_lane::{
     CeilingPressure, DocumentRasterizers, ImagePageRasterizer, ImagePages, OcrEngineFactory,

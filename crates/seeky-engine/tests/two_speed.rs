@@ -828,10 +828,12 @@ fn companions_commit_in_single_transaction_and_emit_job_finished() -> common::Te
         let status = control.status();
         status.lanes[1].pending == 0 && status.lanes[1].in_flight == 0
     }));
-    assert_eq!(
-        engine.store_commit_seq_for_test().0,
-        before.0 + 2,
-        "one original job commit and one shared commit for three whole files"
+    // The lane hands over the shared commit while the first one is on its way, so
+    // a slow writer can put both in one transaction.
+    let commits = engine.store_commit_seq_for_test().0 - before.0;
+    assert!(
+        (1..=2).contains(&commits),
+        "one original job commit and one shared commit for three whole files: {commits}"
     );
     engine.shutdown()?;
 
@@ -2047,6 +2049,14 @@ fn done_job_rearms_on_a_signature_change() -> common::TestResult {
         store.shutdown()?;
         Ok([fast, semantic])
     };
+    let job_rows = || -> Result<u64, Box<dyn std::error::Error>> {
+        let store = open_store(&test_dir)?;
+        let counts = store.read()?.job_counts()?;
+        store.shutdown()?;
+        let rows =
+            |lane: &seeky_core::JobCounts| lane.pending + lane.done + lane.skipped + lane.failed;
+        Ok(counts.iter().map(rows).sum())
+    };
     let report = |engine: &Engine| {
         submit(engine, &root, "renewal.txt", ChangeKind::Modified);
         assert!(engine.wait_for_changes_for_test(Duration::from_secs(60)));
@@ -2080,6 +2090,7 @@ fn done_job_rearms_on_a_signature_change() -> common::TestResult {
     );
     let ids = |rows: &[seeky_core::IndexJob; 2]| rows.each_ref().map(|row| row.id);
     assert_eq!(ids(&armed), ids(&indexed), "the same rows wait again");
+    assert_eq!(job_rows()?, 2, "and no row was added");
 
     let engine = open()?;
     engine.index_control().set_mode(GovernorMode::Default)?;
@@ -2091,7 +2102,11 @@ fn done_job_rearms_on_a_signature_change() -> common::TestResult {
     engine.shutdown()?;
     let again = rows()?;
     assert_eq!(again.each_ref().map(|row| row.state), [JobState::Done; 2]);
-    assert_eq!(ids(&again), ids(&indexed));
+    // The commit of the new text gave the semantic row a new number, so that a
+    // run of the old text ends nothing (SPEC-0009-R40). It is still one row.
+    assert_eq!(again[0].id, indexed[0].id);
+    assert!(again[1].id > indexed[1].id);
+    assert_eq!(job_rows()?, 2);
     let calls = recorder.calls.lock().unwrap().clone();
     let texts: Vec<String> = calls.into_iter().flatten().collect();
     assert_eq!(texts.len(), 2, "each version once: {texts:?}");
