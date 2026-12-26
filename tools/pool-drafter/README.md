@@ -290,7 +290,8 @@ The reply is validated against the OUTPUT schema of the prompt and the draft: th
 enum, grades 0–3, `draft_grade` equal to the draft, only ids from that query's
 draft, at least one evidence passage for a 2 or 3 with a positive passage
 grade, snake_case labels for an exploratory 2 or 3, an "accept" only when
-nothing changed and every check is true, and a non-empty `notes`. An invalid
+nothing changed (it may list the grades it confirms) and every check is true,
+and a non-empty `notes`. An invalid
 reply is retried with the correction up to three times.
 
 `--reviewed-by` must be `llm:<model-id>@<pinned revision or YYYY-MM-DD>`; the
