@@ -1,10 +1,10 @@
-"""The pooled files that are not synthetic: a rule drafts them, a model here checks it.
+"""The pooled files that are not synthetic: a rule drafts them, a model checks it.
 
-The questions of the pool are about invented files, and a hosted model reads
-synthetic files only (ADR-0028). So a rule drafts the other pairs: such a file
-does not answer, grade 0 (SPEC-0004 5.6). A model on this computer grades each
-pair without knowing the rule. A grade above 0 says that the rule is wrong for
-the question, and the question leaves the set.
+The questions of the pool are about invented files. So a rule drafts the other
+pairs: such a file does not answer, grade 0 (SPEC-0004 5.6). A model grades each
+pair without knowing the rule. It runs on this computer, or it is a hosted one
+when the maintainer has allowed it for the corpus (ADR-0108). A grade above 0
+says that the rule is wrong for the question, and the question leaves the set.
 
 The answers are appended to ``checks.jsonl`` as they arrive. Their key holds no
 ID of a set or a question, so they hold when the set changes around them.
@@ -40,8 +40,8 @@ CHECKS = "checks.jsonl"
 REJECTS = "rejects.jsonl"
 SUMMARY = "check-summary.json"
 NOTE = "a file of another source satisfies it"
-# Only the grade is read: the model lists every passage after it, which takes
-# most of the time, and the reply is cut there.
+# Only the grade is read. A model on this computer lists every passage after it,
+# which takes most of the time, so its reply is cut there.
 _GRADE = re.compile(r'"grade"\s*:\s*([0-3])(?![\d.])')
 _HOST = re.compile(r"(\[[0-9a-f:.]+\]|[^\[\]:]+)(:\d*)?")
 
@@ -58,7 +58,8 @@ def require_this_computer(url: str | None) -> str:
     if not local:
         raise DraftError(
             "check-others sends files that are not synthetic, so --base-url (or SEEKY_DRAFT_BASE_URL) "
-            "must be a server on this computer: localhost, 127.0.0.1, or [::1]. Nothing was sent"
+            "must be a server on this computer: localhost, 127.0.0.1, or [::1]. Nothing was sent. "
+            "After a decision of the maintainer, pass --all-sources"
         )
     return url
 
@@ -112,6 +113,19 @@ def check_key(context: DraftContext, checker: str, model: str, pair: tuple[str, 
     return reply_key(context.brief, model, context.shown(*pair), checked_by=checker, query_text=text)
 
 
+def grade_of(content: str) -> int | None:
+    """The grade of the file in a reply, which may be cut after it."""
+
+    try:
+        whole = json.loads(content)
+    except json.JSONDecodeError:
+        found = _GRADE.search(content)
+        return int(found[1]) if found else None
+    # A whole reply may have the grades of its passages first.
+    grade = whole.get("grade") if isinstance(whole, dict) else None
+    return grade if type(grade) is int and 0 <= grade <= 3 else None
+
+
 def check_pair(context: DraftContext, pair: tuple[str, str]) -> tuple[int, int] | None:
     """(grade, attempts) of the model for a pair; ``None`` when two replies have no grade."""
 
@@ -121,9 +135,9 @@ def check_pair(context: DraftContext, pair: tuple[str, str]) -> tuple[int, int] 
     ]
     for attempt in (1, 2):
         content = context.client.complete(messages).content
-        found = _GRADE.search(content)
-        if found:
-            return int(found[1]), attempt
+        grade = grade_of(content)
+        if grade is not None:
+            return grade, attempt
         messages = [
             *messages,
             {"role": "assistant", "content": content},

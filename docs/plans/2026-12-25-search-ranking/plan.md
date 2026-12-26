@@ -19,7 +19,8 @@
   `pool_drafter check-others` and `apply-review` of its rejections (D24, D28), `review-questions`, `apply-review`,
   `judgments trim`, `judgments freeze-split`; the lists again; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
-- **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
+- **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
+  maintainer (D16) does no more work; its 9,203 answers stay.
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -925,6 +926,30 @@ for new indexing; a tie keeps what exists.
   and it sees only parts of a long file.
 - (D25 to D27 are decisions of Wave 2.)
 
+### D29 — A hosted model checks the rest of the public files (2026-12-26)
+
+- By: the maintainer, for the endpoint; llm:claude-opus-5-6, for the limits
+- The model of D16 had worked for more than three hours on the graphics card of the maintainer, who was using the
+  computer, and nobody had asked them. It had done 9,203 of 18,332 pairs. They want the remote endpoint for this work.
+- Decision: the public texts of `sdc-desk` may go to a hosted model (ADR-0108). This takes back what D16 and D24 refused.
+  The files of a person stay on their computer. No model runs for hours on a computer in use without a question first.
+- What is done stays: the kinds *code* and *conceptual* are checked. Only *two languages* is left, and only as many of its
+  questions as the set needs.
+- How good the hosted model is, on the same 571 published pairs as in D24 (rows: published grade; columns: its grade):
+
+  | | 0 | 1 | 2 | 3 |
+  |---|---:|---:|---:|---:|
+  | 0 | 192 | 7 | 6 | 8 |
+  | 1 | 66 | 29 | 20 | 1 |
+  | 2 | 12 | 3 | 10 | 48 |
+  | 3 | 6 | 15 | 34 | 114 |
+
+  By the rule of D28 it misses 18 of 242 files that satisfy, where the local model misses 48. The same model took part in
+  the published grades, so part of this is agreement with itself.
+- Result: 3,503 pairs of 142 questions; 31 questions leave. With the reviews of the questions, 96 (dev) and 99 (test)
+  *code* questions are left, 60 and 52 *conceptual* ones, and 52 and 56 in *two languages*. Each kind was checked in the
+  order of its numbers until it had enough; the questions after that leave with `trim`, unchecked.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1068,3 +1093,7 @@ for new indexing; a tie keeps what exists.
   not whole, `trim` could leave too small a set, and a stored judgment did not say which text its question had (C49 to C52).
   The new test for the last one failed before. The readers accept SPEC-0003 0.18 to 0.20 and SPEC-0004 0.22 to 0.26.
   Next: the reviews of the questions.
+- 2026-12-26 — llm:claude-opus-5-6 — the remote endpoint checks the rest of the public files (ADR-0108, D29, SPEC-0004
+  v0.27, `check-others   --all-sources`): 3,503 pairs in the time in which the maintainer could use the computer again.
+  Every kind has 52 or more   usable questions in each split. Next: apply the checks and the reviews, `trim`,
+  `freeze-split`, the pool.

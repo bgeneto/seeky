@@ -16,8 +16,10 @@ redistributable corpora only**. Never point it at real or private documents.
 It also writes the questions of `sdc-desk-v1` that no rule can make
 (`draft-questions`, SPEC-0004 R31), about synthetic files only.
 
-For the pool of `sdc-desk-v1`, `check-others` asks a model on this computer
-about the files that are not synthetic (SPEC-0004 §5.6).
+For the pool of `sdc-desk-v1`, `check-others` asks a model about the files that
+are not synthetic (SPEC-0004 §5.6): one on this computer, or a hosted one with
+`--all-sources`. That flag needs a decision of the maintainer for the corpus, and
+never holds for the files of a person (ADR-0108).
 
 ## What it writes
 
@@ -154,7 +156,7 @@ $env:PYTHONPATH = "tools/pool-drafter"
 $pool = @("--judgment-set", "<draft set>", "--split", "all", "--corpus", "<sdc-desk tree>",
   "--kinds", "conceptual,two_languages,code", "--lists", "app=<lists.json>")   # one --lists per system
 
-# 1. A model on this computer checks the rule, one pair in each request.
+# 1. A model checks the rule, one pair in each request. A hosted model needs --all-sources.
 python -m pool_drafter check-others @pool --output <checks> `
   --base-url http://127.0.0.1:8099/v1 --model <model name> --checked-by llm:<model-id>@<revision>
   # --workers 1..16, --questions N (the first N of each kind and split, for a trial), --timeout
@@ -165,11 +167,12 @@ python -m pool_drafter draft @pool --output <out> --others-checked <checks> `
   --base-url <OpenAI-compatible URL ending in /v1>
 ```
 
-- `check-others` sends only files that are not synthetic, and only to a loopback
-  address (`localhost`, `127.x.x.x`, `[::1]`), past any proxy. No option changes
-  that. `SEEKY_DRAFT_API_KEY` is not sent. It refuses a set in which a question
+- `check-others` sends only files that are not synthetic. Without `--all-sources`
+  they go only to a loopback address (`localhost`, `127.x.x.x`, `[::1]`), past any
+  proxy, and `SEEKY_DRAFT_API_KEY` is not sent. It refuses a set in which a question
   has a judged target that is not synthetic.
-- Only the grade of a reply is read, and `max_tokens` is 16.
+- Only the grade of a reply is read. A model on this computer gets `max_tokens` 16
+  and does not reason first; a hosted one answers in full.
 - `<checks>/checks.jsonl` has one line for each answer, so a stopped run goes on.
   An answer holds for one brief, checker, model, question text, and file text.
 - When every pair has an answer, `<checks>/rejects.jsonl` has a `reject` row for
