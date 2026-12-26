@@ -44,7 +44,7 @@ Template: [`_template.md`](_template.md).
 | [0019](0019-single-inference-engine.md) | ONNX Runtime as the single inference engine, with a validation gate | Accepted |
 | [0020](0020-pluggable-index-backends.md) | Pluggable lexical/vector index backends; SQLite as metadata source of truth | Accepted |
 | [0021](0021-no-generative-models-in-product.md) | No generative models in the shipped product | Accepted (amended by 0026, 0028) |
-| [0022](0022-permissive-license-gate.md) | Permissive-license gate for code, models, and data | Accepted (amended by 0053) |
+| [0022](0022-permissive-license-gate.md) | Permissive-license gate for code, models, and data | Accepted (amended by 0053 and 0116) |
 | [0023](0023-multimodal-ready-engine.md) | Multimodal-ready engine; visual retrieval as an optional, gated pack | Accepted |
 | [0024](0024-source-code-indexing-opt-in.md) | Source-code indexing is opt-in; source files are never opened directly | Accepted |
 | [0025](0025-automatic-provider-opt-in-gpu-tier-full-speed.md) | Automatic provider selection, opt-in GPU quality tier, and full-speed indexing (amends 0016) | Accepted (amended by 0053; decision 1 refined by 0061; item 5 amended by 0073) |
@@ -125,3 +125,4 @@ Template: [`_template.md`](_template.md).
 | [0104](0104-function-words-leave-the-full-text-query.md) | Function words leave the full-text query: a Portuguese and English list gated by the corpus, and short wide prefixes searched as whole words (amends ADR-0070) | Accepted (maintainer directive, 2026-12-25; plan `2026-12-25-common-words-in-search`) |
 | [0108](0108-release-builds-without-lto.md) | Release builds do not use link-time optimization (amends ADR-0032 decision 1) | Accepted (maintainer directive, 2026-12-26; plan `2026-12-26-release-without-lto`) |
 | [0110](0110-a-release-is-checked-by-its-workflow.md) | A release is checked by its workflow alone, has a `release.json`, and every installer is built twice (amends 0042 and 0062) | Accepted (delegated review, 2026-12-26; plan `2026-12-26-one-release-tool`) |
+| [0116](0116-the-appimage-carries-system-libraries.md) | The AppImage carries the system's own libraries, also under the GPL (amends 0022 for this case only) | Accepted (maintainer directive, 2026-12-26) |

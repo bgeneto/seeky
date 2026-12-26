@@ -38,7 +38,7 @@ was built twice and compared.
   the old tool would call, and the findings F82 and F88 of the other plan, which waited for this one.
 - Not in scope: the signature code of `seeky-provision` that the client still has (SPEC-0013);
   signing the installers; the requirements of SPEC-0015 that are `Open` and need a person or an
-  inspection (R3, R4, R13, R15, R19); the GPL library in the AppImage (maintainer queue).
+  inspection (R3, R4, R13, R15, R19); the GPL library in the AppImage (since accepted: ADR-0116).
 
 ## Approach and rejected alternatives
 
