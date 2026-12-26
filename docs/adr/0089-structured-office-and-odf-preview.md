@@ -1,6 +1,6 @@
 # ADR-0089 — Structured Office and OpenDocument preview: zero-dependency bounded DTOs and pure-React rendering (amends ADR-0084)
 
-- **Status:** Accepted (maintainer approval, 2026-12-08)
+- **Status:** Accepted (maintainer approval, 2026-12-08); decision 3 changed by [ADR-0111](0111-the-screen-says-what-happened.md): a preview opens at the passage
 - **Date:** 2026-12-08
 - **Related:** amends [ADR-0084](0084-preview-rendering-boundary.md) (decision 5) alongside [ADR-0088](0088-markdown-and-html-preview.md); [ADR-0006](0006-narrow-webview-capabilities.md), [ADR-0012](0012-two-themes-minimal-ui-en-pt.md), [ADR-0015](0015-engine-first-architecture.md), [ADR-0022](0022-permissive-license-gate.md), [ADR-0062](0062-installer-budget-200-mb.md); [SPEC-0001](../specs/SPEC-0001-workspace-and-crate-boundaries.md), [SPEC-0002](../specs/SPEC-0002-engine-api.md) (R64, R68), [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) (R114, R117, R119, R123), [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md); plan [`2026-12-08-structured-office-and-odf-preview`](../plans/2026-12-08-structured-office-and-odf-preview/plan.md)
 
