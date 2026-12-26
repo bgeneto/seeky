@@ -1569,9 +1569,9 @@ fn rename_path(
     let root_path = std::path::Path::new(&root.path);
     let to_path = absolute_path(&root.path, to.as_str());
     let Ok(metadata) = crate::indexer::local_metadata(root_path, &to_path) else {
-        // The destination is already gone: only the source leaves.
+        // The new file is gone again, or nothing can be read about it now.
         remove_path(inner, root, from)?;
-        return Ok(());
+        return accept_path(inner, root, to, JobTrigger::Watcher, observed_at_ms, None);
     };
     if inner.control.exclusions.root(&root.id).blocked() {
         // Nothing new is taken in; the old path is gone all the same.
@@ -1788,25 +1788,24 @@ fn rearm_path(
     }
     let jobs = {
         let snapshot = inner.store.read()?;
-        let band = band_for_change(
-            JobTrigger::Watcher,
-            observed_at_ms,
-            observed.map(|signature| signature.modified_ns / 1_000_000),
-            observed.map(|signature| signature.size),
-        );
-        new_jobs(
-            inner,
-            &snapshot,
-            &root.id,
-            rel_path,
-            JobTrigger::Watcher,
-            band,
-        )?
+        let trigger = JobTrigger::Watcher;
+        let band = band_of(trigger, observed_at_ms, observed);
+        new_jobs(inner, &snapshot, &root.id, rel_path, trigger, band)?
     };
     if !jobs.is_empty() {
         queue_jobs(&inner.store, &inner.control, jobs, None)?;
     }
     Ok(())
+}
+
+/// The band of a change to a file with this signature, if it can be read now.
+fn band_of(trigger: JobTrigger, observed_at_ms: i64, file: Option<FileSignature>) -> i32 {
+    band_for_change(
+        trigger,
+        observed_at_ms,
+        file.map(|signature| signature.modified_ns / 1_000_000),
+        file.map(|signature| signature.size),
+    )
 }
 
 /// One accepted change: stat, compare the committed signature, enqueue.
@@ -1823,31 +1822,23 @@ fn accept_path(
         return Ok(());
     }
     let path = absolute_path(&root.path, rel_path.as_str());
-    let metadata = match crate::indexer::local_metadata(std::path::Path::new(&root.path), &path) {
-        Ok(metadata) if metadata.is_file() => metadata,
-        Ok(_) => {
-            remove_path(inner, root, rel_path)?;
-            return Ok(());
+    let observed = match crate::indexer::local_metadata(Path::new(&root.path), &path) {
+        Ok(metadata) if metadata.is_file() => Some(FileSignature::from_metadata(&metadata)),
+        // A folder has taken its name.
+        Ok(_) => return remove_path(inner, root, rel_path),
+        Err(error) if crate::indexer::is_gone(&error) => {
+            return remove_path(inner, root, rel_path);
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            remove_path(inner, root, rel_path)?;
-            return Ok(());
-        }
-        Err(_) => return Ok(()),
+        // The lane tries again, or says why it cannot read the file (R10, R36).
+        Err(_) => None,
     };
-    let observed = FileSignature::from_metadata(&metadata);
     let jobs = {
         let snapshot = inner.store.read()?;
         // A done row re-arms when the committed signature differs (§5.2).
-        if snapshot.document_signature(&path)? == Some(observed) {
+        if observed.is_some() && snapshot.document_signature(&path)? == observed {
             return Ok(());
         }
-        let band = band_for_change(
-            trigger,
-            observed_at_ms,
-            Some(observed.modified_ns / 1_000_000),
-            Some(observed.size),
-        );
+        let band = band_of(trigger, observed_at_ms, observed);
         new_jobs(inner, &snapshot, &root.id, rel_path, trigger, band)?
     };
     if !jobs.is_empty() {
@@ -1916,8 +1907,8 @@ fn remove_path(
     Ok(())
 }
 
-pub(super) fn absolute_path(root: &str, rel_path: &str) -> PathBuf {
-    let mut path = PathBuf::from(root);
+pub(super) fn absolute_path(root: impl AsRef<Path>, rel_path: &str) -> PathBuf {
+    let mut path = root.as_ref().to_path_buf();
     for component in rel_path.split('/') {
         if !component.is_empty() {
             path.push(component);
@@ -1967,49 +1958,52 @@ fn walk_root(
         if !goes_on() {
             return Ok(());
         }
-        // The size and time in a folder's listing can be old for a file that is
-        // open or has a second name, and the user asked for a full look.
-        let observed = files
-            .iter()
-            .filter_map(|file| {
-                let path = Path::new(&file.path);
-                let metadata = std::fs::metadata(path).ok()?;
-                Some((
-                    path,
-                    RelPath(file.rel_path.clone()),
-                    FileSignature::from_metadata(&metadata),
-                ))
-            })
-            .collect::<Vec<_>>();
-        let pending_jobs = {
-            let snapshot = inner.store.read()?;
-            let mut pending_jobs = Vec::with_capacity(observed.len() * 2);
-            for (path, rel_path, observed) in observed {
-                if snapshot.document_signature(path)? == Some(observed) {
-                    tracker.unchanged();
-                    continue;
-                }
-                let band = band_for_change(
-                    JobTrigger::BulkScan,
-                    inner.clock.now_ms(),
-                    Some(observed.modified_ns / 1_000_000),
-                    Some(observed.size),
-                );
-                pending_jobs.extend(new_jobs(
-                    inner,
-                    &snapshot,
-                    &root.id,
-                    &rel_path,
-                    JobTrigger::BulkScan,
-                    band,
-                )?);
+        queue_changed(inner, tracker, root, files)?;
+    }
+    Ok(())
+}
+
+/// Queue those of the files in a folder's listing that are not in the index as
+/// they are now.
+fn queue_changed(
+    inner: &Arc<Inner>,
+    tracker: &Arc<ScopeTracker>,
+    root: &seeky_core::Root,
+    files: &[super::reconcile::ObservedFile],
+) -> Result<(), IndexerError> {
+    // The size and time in a folder's listing can be old for a file that is
+    // open or has a second name, and the user asked for a full look.
+    let observed = files
+        .iter()
+        .map(|file| {
+            let path = Path::new(&file.path);
+            let metadata = std::fs::metadata(path).ok();
+            (
+                path,
+                RelPath(file.rel_path.clone()),
+                metadata.as_ref().map(FileSignature::from_metadata),
+            )
+        })
+        .collect::<Vec<_>>();
+    let pending_jobs = {
+        let snapshot = inner.store.read()?;
+        let mut pending_jobs = Vec::with_capacity(observed.len() * 2);
+        for (path, rel_path, observed) in observed {
+            // The lane finds out why nothing can be read about a file (R36).
+            if observed.is_some() && snapshot.document_signature(path)? == observed {
+                tracker.unchanged();
+                continue;
             }
-            pending_jobs
-        };
-        if !pending_jobs.is_empty() {
-            queue_jobs(&inner.store, &inner.control, pending_jobs, Some(tracker))?;
-            inner.control.wake();
+            let trigger = JobTrigger::BulkScan;
+            let band = band_of(trigger, inner.clock.now_ms(), observed);
+            let jobs = new_jobs(inner, &snapshot, &root.id, &rel_path, trigger, band)?;
+            pending_jobs.extend(jobs);
         }
+        pending_jobs
+    };
+    if !pending_jobs.is_empty() {
+        queue_jobs(&inner.store, &inner.control, pending_jobs, Some(tracker))?;
+        inner.control.wake();
     }
     Ok(())
 }

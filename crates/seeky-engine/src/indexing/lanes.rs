@@ -70,20 +70,84 @@ fn content_may_have_changed(trigger: JobTrigger) -> bool {
     )
 }
 
-fn ocr_candidate_in(snapshot: &seeky_store::ReadSnapshot, job: &IndexJob) -> bool {
-    let fast = snapshot
-        .job_row(
-            &job.root_id,
-            job.rel_path.as_str(),
-            Lane::Fast,
-            GenerationId(0),
-        )
-        .ok()
-        .flatten();
-    matches!(
-        fast.and_then(|row| row.last_error),
-        Some(JobErrorKind::ImageOnly)
-    )
+/// Whether this file gets an OCR step (SPEC-0009-R11, R14, R20).
+///
+/// The store already answers it, so no second extraction runs: a file whose
+/// fast job settled `ImageOnly` has no text layer at all, so every page is a
+/// candidate; a file that already carries OCR provenance keeps that reason too,
+/// and the pass's own rule re-transcribes only the pages whose raster hash
+/// changed. A file with any text never gets an OCR step here, so no page ever
+/// carries both a text-layer passage and an OCR duplicate of itself.
+fn ocr_candidate_in(
+    snapshot: &seeky_store::ReadSnapshot,
+    job: &IndexJob,
+) -> Result<bool, seeky_store::StoreError> {
+    let fast = snapshot.job_row(
+        &job.root_id,
+        job.rel_path.as_str(),
+        Lane::Fast,
+        GenerationId(0),
+    )?;
+    Ok(fast.and_then(|row| row.last_error) == Some(JobErrorKind::ImageOnly))
+}
+
+/// Where the file of one job is.
+struct JobFile {
+    root: PathBuf,
+    path: PathBuf,
+}
+
+impl JobFile {
+    fn of(
+        snapshot: &seeky_store::ReadSnapshot,
+        job: &IndexJob,
+    ) -> Result<Self, seeky_store::StoreError> {
+        // Without its folder the file is out of the index for good.
+        let gone = seeky_store::StoreError::NotFound(seeky_core::EntityKind::Root);
+        let root = snapshot.root_path(&job.root_id)?.ok_or(gone)?;
+        let path = super::scheduler::absolute_path(&root, job.rel_path.as_str());
+        Ok(Self { root, path })
+    }
+
+    /// The file as it is on the disk now, or why a lane cannot read it
+    /// (SPEC-0007-R36).
+    fn metadata(&self) -> Result<std::fs::Metadata, JobErrorKind> {
+        match crate::indexer::local_metadata(&self.root, &self.path) {
+            Ok(metadata) if metadata.is_file() => Ok(metadata),
+            // A folder has taken its name.
+            Ok(_) => Err(JobErrorKind::Vanished),
+            Err(error) if crate::indexer::is_gone(&error) => Err(JobErrorKind::Vanished),
+            Err(error) => Err(crate::extraction::io_error_kind(error.kind())),
+        }
+    }
+}
+
+/// What the index has of one file.
+#[derive(Default)]
+struct StoredVersion {
+    signature: Option<FileSignature>,
+    coverage: Option<Coverage>,
+    lossy_replacements: u32,
+    recipe: Option<seeky_core::ExtractRecipe>,
+}
+
+impl StoredVersion {
+    fn of(
+        snapshot: &seeky_store::ReadSnapshot,
+        job: &IndexJob,
+        path: &Path,
+    ) -> Result<Self, seeky_store::StoreError> {
+        let mut stored = Self {
+            signature: snapshot.document_signature(path)?,
+            ..Self::default()
+        };
+        if let Some(file) = snapshot.file_id_by_rel_path(&job.root_id, job.rel_path.as_str())? {
+            stored.coverage = snapshot.file_coverage(file)?;
+            stored.lossy_replacements = snapshot.file_lossy_replacements(file)?.unwrap_or(0);
+            stored.recipe = snapshot.file_extract_recipe(file)?;
+        }
+        Ok(stored)
+    }
 }
 
 /// Where the semantic lane gets its embedder (the engine's lazy slot).
@@ -127,10 +191,10 @@ pub struct FileLaneExecutor {
     /// Audited OS memory trim helper invoked in Stages 2 and 3 (overridable in tests).
     trim_memory: Arc<dyn Fn() + Send + Sync>,
     /// Files whose `Watcher | Reconcile | UserReindex` OCR pass already
-    /// revalidated stored provenance for `(job.enqueued_at_ms, size, modified_ns)`.
+    /// revalidated stored provenance for this `job.enqueued_at_ms` and version.
     /// Resumed passes on the same unchanged file version trust stored `ocr_pages`
     /// instead of re-rendering committed pages in O(N^2).
-    ocr_revalidated: std::sync::Mutex<std::collections::HashMap<i64, (i64, u64, u128)>>,
+    ocr_revalidated: std::sync::Mutex<std::collections::HashMap<i64, (i64, FileSignature)>>,
 }
 
 impl FileLaneExecutor {
@@ -299,21 +363,6 @@ impl FileLaneExecutor {
         self.control.yield_to_queries(LANE_POLL);
     }
 
-    fn absolute(&self, job: &IndexJob) -> Option<PathBuf> {
-        let snapshot = self.store.read().ok()?;
-        let root_path = snapshot.root_path(&job.root_id).ok()??;
-        drop(snapshot);
-        let mut path = root_path.clone();
-        for component in job.rel_path.as_str().split('/') {
-            if !component.is_empty() {
-                path.push(component);
-            }
-        }
-        crate::indexer::local_metadata(&root_path, &path)
-            .is_ok_and(|metadata| metadata.is_file())
-            .then_some(path)
-    }
-
     /// Commit the filename-bearing file row of a permanent skip (ADR-0058,
     /// SPEC-0008-R26). The row has no content and no passages; the filename
     /// component reads its title/path, and the job row keeps the typed reason.
@@ -354,65 +403,29 @@ impl FileLaneExecutor {
             return JobExecution::interrupted();
         }
         maybe_abort("fast-commit");
-        let (root_path, path, committed_sig, coverage, lossy_replacements, stored_recipe) = {
-            let Ok(snapshot) = self.store.read() else {
-                return JobExecution::uncommitted(JobOutcome::Skipped {
-                    reason: JobErrorKind::Vanished,
-                });
-            };
-            let Some(root_path) = snapshot.root_path(&job.root_id).ok().flatten() else {
-                return JobExecution::uncommitted(JobOutcome::Skipped {
-                    reason: JobErrorKind::Vanished,
-                });
-            };
-            let mut path = root_path.clone();
-            for component in job.rel_path.as_str().split('/') {
-                if !component.is_empty() {
-                    path.push(component);
-                }
-            }
-            let sig = snapshot.document_signature(&path).ok().flatten();
-            let (coverage, lossy, recipe) = snapshot
-                .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
-                .ok()
-                .flatten()
-                .map(|file| {
-                    let coverage = snapshot.file_coverage(file).ok().flatten();
-                    let lossy = snapshot
-                        .file_lossy_replacements(file)
-                        .ok()
-                        .flatten()
-                        .unwrap_or(0);
-                    let recipe = snapshot.file_extract_recipe(file).ok().flatten();
-                    (coverage, lossy, recipe)
-                })
-                .unwrap_or((None, 0, None));
-            (root_path, path, sig, coverage, lossy, recipe)
+        let known = self.store.read().and_then(|snapshot| {
+            let file = JobFile::of(&snapshot, job)?;
+            let stored = StoredVersion::of(&snapshot, job, &file.path)?;
+            Ok((file, stored))
+        });
+        let (file, stored) = match known {
+            Ok(known) => known,
+            Err(error) => return store_failure(&error, job.attempts),
         };
-        let metadata = match crate::indexer::local_metadata(&root_path, &path) {
-            Ok(metadata) if metadata.is_file() => metadata,
-            Ok(_) => {
-                return JobExecution::uncommitted(JobOutcome::Skipped {
-                    reason: JobErrorKind::Vanished,
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return JobExecution::uncommitted(JobOutcome::Skipped {
-                    reason: JobErrorKind::Vanished,
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                return JobExecution::uncommitted(JobOutcome::Skipped {
-                    reason: JobErrorKind::PermissionDenied,
-                });
-            }
-            Err(_) => {
-                return JobExecution::uncommitted(JobOutcome::Failed {
-                    reason: JobErrorKind::Io,
-                    attempts: job.attempts,
-                });
-            }
+        let metadata = match file.metadata() {
+            Ok(metadata) => metadata,
+            Err(reason) => return not_indexed(reason, job.attempts),
         };
+        let JobFile {
+            root: root_path,
+            path,
+        } = file;
+        let StoredVersion {
+            signature: committed_sig,
+            coverage,
+            lossy_replacements,
+            recipe: stored_recipe,
+        } = stored;
         let observed = FileSignature::from_metadata(&metadata);
         let same_version = matches!(committed_sig, Some(committed) if committed == observed);
         // SPEC-0007-R62, ADR-0091: a stored stamp older than the build's recipe
@@ -514,12 +527,9 @@ impl FileLaneExecutor {
                     && (empty_or_image_only || new_permanent_skip)
                     && let Err(store_error) = self.commit_empty_skip_row(job, &path, &metadata)
                 {
-                    return JobExecution::uncommitted(JobOutcome::Failed {
-                        reason: super::store_error_kind(&store_error),
-                        attempts: job.attempts,
-                    });
+                    return store_failure(&store_error, job.attempts);
                 }
-                return JobExecution::uncommitted(JobOutcome::Skipped { reason });
+                return not_indexed(reason, job.attempts);
             }
         };
         if same_version
@@ -597,7 +607,7 @@ impl FileLaneExecutor {
                     JobExecution::progress_with(outcome)
                 }
             }
-            Err(error) => commit_failure(&error, job.attempts),
+            Err(error) => store_failure(&error, job.attempts),
         }
     }
 
@@ -606,7 +616,7 @@ impl FileLaneExecutor {
         if let Some(pending) = batch.pending_commit
             && let Err(error) = pending.wait()
         {
-            return commit_failure(&error, job.attempts);
+            return store_failure(&error, job.attempts);
         }
         batch.head
     }
@@ -624,107 +634,78 @@ impl FileLaneExecutor {
         if self.interrupted(job) {
             return super::BatchExecution::single(JobExecution::interrupted());
         }
-        let mut ocr = None;
-        if let Some(lane) = &self.ocr
-            && self.ocr_candidate(job)
-        {
-            let Some(path) = self.absolute(job) else {
-                return super::BatchExecution::single(JobExecution::uncommitted(
-                    JobOutcome::Skipped {
-                        reason: JobErrorKind::Vanished,
-                    },
-                ));
-            };
-            let store = super::StoreOcrProvenance::new(self.store.clone());
-            let (cancel, _guard) = self.control.cancel_token(job);
-            let file_id = self.file_id_of(job);
-            let file_sig = std::fs::metadata(&path).ok().map(|meta| {
-                let mtime_ns = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos());
-                (job.enqueued_at_ms, meta.len(), mtime_ns)
-            });
-            let already_revalidated = file_sig.is_some()
-                && self
-                    .ocr_revalidated
-                    .lock()
-                    .ok()
-                    .and_then(|map| map.get(&file_id).copied())
-                    == file_sig;
-            let bulk_reindexing_existing_ocr = job.trigger == JobTrigger::BulkScan
-                && super::ocr::OcrProvenanceStore::read_file_row(&store, file_id)
-                    .is_some_and(|row| row.outcome != "partial_ocred");
-            let content_changed = (content_may_have_changed(job.trigger)
-                || bulk_reindexing_existing_ocr)
-                && !already_revalidated;
-            match lane.step(file_id, &path, &store, &cancel, content_changed) {
-                super::OcrStep::Deferred => {
-                    return super::BatchExecution::single(JobExecution::interrupted());
-                }
-                super::OcrStep::StoreFailed => {
-                    return super::BatchExecution::single(JobExecution::uncommitted(
-                        JobOutcome::Failed {
-                            reason: JobErrorKind::Io,
-                            attempts: job.attempts,
-                        },
-                    ));
-                }
-                super::OcrStep::NotRun => {}
-                super::OcrStep::Ran(summary) => {
-                    if let Ok(mut map) = self.ocr_revalidated.lock() {
-                        if summary.pages_deferred > 0 {
-                            if let Some(sig) = file_sig {
-                                map.insert(file_id, sig);
-                            }
-                        } else {
-                            map.remove(&file_id);
-                        }
-                    }
-                    ocr = Some(summary);
-                }
-            }
-            if self.interrupted(job)
-                || self.governor.status().mode == seeky_core::GovernorMode::Paused
-                || self.control.benchmark_quiesced()
-            {
-                return super::BatchExecution::single(JobExecution::interrupted().with_ocr(ocr));
-            }
-        }
+        let ocr = match self.ocr_step(job) {
+            Ok(ocr) => ocr,
+            Err(execution) => return super::BatchExecution::single(execution),
+        };
         let mut batch = self.semantic_windows_batch(job, ocr, skip_ids);
         batch.head = batch.head.with_ocr(ocr);
         batch
     }
 
-    /// The file id of one job's path, for the provenance rows (SPEC-0009-R19).
-    fn file_id_of(&self, job: &IndexJob) -> i64 {
-        self.store
-            .read()
-            .ok()
-            .and_then(|snapshot| {
-                snapshot
-                    .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
-                    .ok()
-                    .flatten()
-            })
-            .map_or(-1, |file| file.0)
-    }
-
-    /// Whether this file gets an OCR step (SPEC-0009-R11, R14, R20).
-    ///
-    /// The store already answers it, so no second extraction runs: a file whose
-    /// fast job settled `ImageOnly` has no text layer at all, so every page is
-    /// a candidate; a file that already carries OCR provenance keeps that
-    /// reason too, and the pass's own rule re-transcribes only the pages whose
-    /// raster hash changed. A file with any text never gets an OCR step here, so
-    /// no page ever carries both a text-layer passage and an OCR duplicate of
-    /// itself.
-    fn ocr_candidate(&self, job: &IndexJob) -> bool {
-        let Ok(snapshot) = self.store.read() else {
-            return false;
+    /// Transcribe the next pages of a file without a text layer. `Err` is how
+    /// the job ends before it reaches the vectors.
+    fn ocr_step(&self, job: &IndexJob) -> Result<Option<seeky_core::OcrJobSummary>, JobExecution> {
+        let Some(lane) = &self.ocr else {
+            return Ok(None);
         };
-        ocr_candidate_in(&snapshot, job)
+        let candidate = self.store.read().and_then(|snapshot| {
+            if !ocr_candidate_in(&snapshot, job)? {
+                return Ok(None);
+            }
+            let id = snapshot.file_id_by_rel_path(&job.root_id, job.rel_path.as_str())?;
+            let gone = seeky_store::StoreError::NotFound(seeky_core::EntityKind::File);
+            Ok(Some((id.ok_or(gone)?.0, JobFile::of(&snapshot, job)?)))
+        });
+        let (file_id, file) = match candidate {
+            Ok(Some(candidate)) => candidate,
+            Ok(None) => return Ok(None),
+            Err(error) => return Err(store_failure(&error, job.attempts)),
+        };
+        let metadata = file
+            .metadata()
+            .map_err(|reason| not_indexed(reason, job.attempts))?;
+        let store = super::StoreOcrProvenance::new(self.store.clone());
+        let (cancel, _guard) = self.control.cancel_token(job);
+        let version = (job.enqueued_at_ms, FileSignature::from_metadata(&metadata));
+        let already_revalidated = self
+            .ocr_revalidated
+            .lock()
+            .is_ok_and(|map| map.get(&file_id) == Some(&version));
+        let bulk_reindexing_existing_ocr = job.trigger == JobTrigger::BulkScan
+            && super::ocr::OcrProvenanceStore::read_file_row(&store, file_id)
+                .is_some_and(|row| row.outcome != "partial_ocred");
+        let content_changed = (content_may_have_changed(job.trigger)
+            || bulk_reindexing_existing_ocr)
+            && !already_revalidated;
+        let ocr = match lane.step(file_id, &file.path, &store, &cancel, content_changed) {
+            super::OcrStep::Deferred => return Err(JobExecution::interrupted()),
+            super::OcrStep::Unreadable(kind) => {
+                let reason = crate::extraction::io_error_kind(kind);
+                return Err(not_indexed(reason, job.attempts));
+            }
+            super::OcrStep::StoreFailed => {
+                return Err(not_indexed(JobErrorKind::Store, job.attempts));
+            }
+            super::OcrStep::NotRun => None,
+            super::OcrStep::Ran(summary) => {
+                if let Ok(mut map) = self.ocr_revalidated.lock() {
+                    if summary.pages_deferred > 0 {
+                        map.insert(file_id, version);
+                    } else {
+                        map.remove(&file_id);
+                    }
+                }
+                Some(summary)
+            }
+        };
+        if self.interrupted(job)
+            || self.governor.status().mode == seeky_core::GovernorMode::Paused
+            || self.control.benchmark_quiesced()
+        {
+            return Err(JobExecution::interrupted().with_ocr(ocr));
+        }
+        Ok(ocr)
     }
 
     fn semantic_windows_batch(
@@ -740,12 +721,7 @@ impl FileLaneExecutor {
             let snapshot = match self.store.read() {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
-                    return super::BatchExecution::single(JobExecution::uncommitted(
-                        JobOutcome::Failed {
-                            reason: super::store_error_kind(&error),
-                            attempts: job.attempts,
-                        },
-                    ));
+                    return super::BatchExecution::single(store_failure(&error, job.attempts));
                 }
             };
             // Bind-on-claim: generation `0` means "the active text generation"
@@ -770,12 +746,7 @@ impl FileLaneExecutor {
                 Ok(Some(info)) if info.live => info.space_key,
                 Ok(_) => None,
                 Err(error) => {
-                    return super::BatchExecution::single(JobExecution::uncommitted(
-                        JobOutcome::Failed {
-                            reason: super::store_error_kind(&error),
-                            attempts: job.attempts,
-                        },
-                    ));
+                    return super::BatchExecution::single(store_failure(&error, job.attempts));
                 }
             };
             let Some(space_key) = space_key else {
@@ -788,12 +759,7 @@ impl FileLaneExecutor {
             let file = match snapshot.file_id_by_rel_path(&job.root_id, job.rel_path.as_str()) {
                 Ok(file) => file,
                 Err(error) => {
-                    return super::BatchExecution::single(JobExecution::uncommitted(
-                        JobOutcome::Failed {
-                            reason: super::store_error_kind(&error),
-                            attempts: job.attempts,
-                        },
-                    ));
+                    return super::BatchExecution::single(store_failure(&error, job.attempts));
                 }
             };
             let Some(file) = file else {
@@ -807,26 +773,21 @@ impl FileLaneExecutor {
             let passages = match snapshot.passages_for_file(file) {
                 Ok(passages) => passages,
                 Err(error) => {
-                    return super::BatchExecution::single(JobExecution::uncommitted(
-                        JobOutcome::Failed {
-                            reason: super::store_error_kind(&error),
-                            attempts: job.attempts,
-                        },
-                    ));
+                    return super::BatchExecution::single(store_failure(&error, job.attempts));
                 }
             };
             let already_indexed = match snapshot.indexed_passage_ids_for_file(generation, file) {
                 Ok(ids) => ids,
                 Err(error) => {
-                    return super::BatchExecution::single(JobExecution::uncommitted(
-                        JobOutcome::Failed {
-                            reason: super::store_error_kind(&error),
-                            attempts: job.attempts,
-                        },
-                    ));
+                    return super::BatchExecution::single(store_failure(&error, job.attempts));
                 }
             };
-            let doc_context = snapshot.file_doc_context(file).ok().flatten();
+            let doc_context = match snapshot.file_doc_context(file) {
+                Ok(doc_context) => doc_context,
+                Err(error) => {
+                    return super::BatchExecution::single(store_failure(&error, job.attempts));
+                }
+            };
             (
                 generation,
                 space_key,
@@ -896,12 +857,7 @@ impl FileLaneExecutor {
             {
                 Ok(lookups) => lookups,
                 Err(error) => {
-                    return super::BatchExecution::single(JobExecution::uncommitted(
-                        JobOutcome::Failed {
-                            reason: super::store_error_kind(&error),
-                            attempts: job.attempts,
-                        },
-                    ));
+                    return super::BatchExecution::single(store_failure(&error, job.attempts));
                 }
             }
         };
@@ -1221,7 +1177,7 @@ impl FileLaneExecutor {
                 && !self
                     .control
                     .leaves_out(&candidate.root_id, candidate.rel_path.as_str())
-                && !ocr_candidate_in(&snapshot, candidate)
+                && matches!(ocr_candidate_in(&snapshot, candidate), Ok(false))
         });
         candidates.sort_by_key(|(candidate, _)| {
             (candidate.priority, candidate.enqueued_at_ms, candidate.id)
@@ -1243,14 +1199,17 @@ impl FileLaneExecutor {
             if all_requests.len() >= passage_cap {
                 break;
             }
-            let Ok(passages) = snapshot.passages_for_file(file) else {
+            // What cannot be read now stays in the queue as a job of its own.
+            let (Ok(passages), Ok(doc_context)) = (
+                snapshot.passages_for_file(file),
+                snapshot.file_doc_context(file),
+            ) else {
                 continue;
             };
             if passages.is_empty() {
                 continue;
             }
             let total_passages = passages.len();
-            let doc_context = snapshot.file_doc_context(file).ok().flatten();
             let inputs = semantic_inputs(
                 candidate.rel_path.as_str(),
                 &passages,
@@ -1364,7 +1323,7 @@ impl FileLaneExecutor {
                 companions: Vec::new(),
                 pending_commit: Some(pending),
             },
-            Err(error) => super::BatchExecution::single(commit_failure(&error, job.attempts)),
+            Err(error) => super::BatchExecution::single(store_failure(&error, job.attempts)),
         }
     }
 
@@ -1392,7 +1351,7 @@ impl FileLaneExecutor {
                 companions,
                 pending_commit: Some(pending),
             },
-            Err(error) => super::BatchExecution::single(commit_failure(&error, job.attempts)),
+            Err(error) => super::BatchExecution::single(store_failure(&error, job.attempts)),
         }
     }
 
@@ -1430,7 +1389,7 @@ impl FileLaneExecutor {
                     JobExecution::progress()
                 }
             },
-            Err(error) => commit_failure(&error, job.attempts),
+            Err(error) => store_failure(&error, job.attempts),
         }
     }
 
@@ -1755,18 +1714,26 @@ pub fn passage_records_of(prepared: &crate::indexer::PreparedFile) -> Vec<Passag
         .collect()
 }
 
-/// A stale job is a removal that won the race, not a data failure.
-fn commit_failure(error: &seeky_store::StoreError, attempts: u32) -> JobExecution {
-    if matches!(error, seeky_store::StoreError::StaleJob) {
-        JobExecution::uncommitted(JobOutcome::Skipped {
-            reason: JobErrorKind::Vanished,
-        })
+/// End a job that put nothing into the index. What can pass is a failure, which
+/// the scheduler tries again; anything else is a property of the file
+/// (SPEC-0007-R10, §5.2).
+fn not_indexed(reason: JobErrorKind, attempts: u32) -> JobExecution {
+    JobExecution::uncommitted(if reason.is_transient() {
+        JobOutcome::Failed { reason, attempts }
     } else {
-        JobExecution::uncommitted(JobOutcome::Failed {
-            reason: super::store_error_kind(error),
-            attempts,
-        })
-    }
+        JobOutcome::Skipped { reason }
+    })
+}
+
+/// End a job for which the store did not give or take something. A stale job is
+/// a removal that won the race, not a data failure.
+fn store_failure(error: &seeky_store::StoreError, attempts: u32) -> JobExecution {
+    let reason = if matches!(error, seeky_store::StoreError::StaleJob) {
+        JobErrorKind::Vanished
+    } else {
+        super::store_error_kind(error)
+    };
+    not_indexed(reason, attempts)
 }
 
 #[cfg(test)]
@@ -1780,6 +1747,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    mod outcomes;
     mod passes;
 
     const EXTRACTION_RANGES: [&str; 4] = [
@@ -1835,6 +1803,15 @@ mod tests {
     }
 
     fn with_fast_lane_file(test: impl FnOnce(Store, Control, IndexJob, PathBuf)) {
+        with_fast_lane_job("ranges.txt", &EXTRACTION_RANGES.join("\n"), test);
+    }
+
+    /// Run `test` with one file and its waiting job.
+    fn with_fast_lane_job(
+        name: &str,
+        content: &str,
+        test: impl FnOnce(Store, Control, IndexJob, PathBuf),
+    ) {
         let dir = std::env::temp_dir().join(format!(
             "seeky-fast-lane-{}-{}",
             std::process::id(),
@@ -1850,8 +1827,8 @@ mod tests {
             Arc::new(seeky_store::VolumeDiskSpace::new(data)),
         )
         .unwrap();
-        let path = dir.join("ranges.txt");
-        std::fs::write(&path, EXTRACTION_RANGES.join("\n")).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
         store
             .writer()
             .submit(WriteCommand::AddRoot {
@@ -1865,7 +1842,7 @@ mod tests {
             .writer()
             .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
                 root_id,
-                rel_path: seeky_core::RelPath("ranges.txt".into()),
+                rel_path: seeky_core::RelPath(name.into()),
                 lane: Lane::Fast,
                 trigger: seeky_core::JobTrigger::Watcher,
                 priority: seeky_core::BAND_WATCHER,
@@ -3420,8 +3397,9 @@ mod tests {
             fn rasterizer(
                 &self,
                 _path: &std::path::Path,
-            ) -> Option<(Arc<dyn seeky_extract::PageRasterizer>, u32)> {
-                Some((Arc::new(TwoPageRasterizer), 2))
+            ) -> Result<(Arc<dyn seeky_extract::PageRasterizer>, u32), seeky_extract::RasterError>
+            {
+                Ok((Arc::new(TwoPageRasterizer), 2))
             }
         }
         struct TriggerOnPageOneOcr {

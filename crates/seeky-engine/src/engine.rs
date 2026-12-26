@@ -8214,11 +8214,14 @@ fn rename_event(
         (true, true) => {
             let mut path = root_path.to_path_buf();
             path.extend(to_rel.as_str().split('/'));
-            match indexer::local_metadata(root_path, &path) {
-                Ok(metadata) if !exclusions.excludes(to_rel.as_str(), metadata.is_dir()) => {
-                    RenameMapping::Renamed(from_rel)
-                }
-                _ => RenameMapping::RemoveSource(from_rel),
+            let leaves = match indexer::local_metadata(root_path, &path) {
+                Ok(metadata) => exclusions.excludes(to_rel.as_str(), metadata.is_dir()),
+                Err(error) => indexer::is_gone(&error),
+            };
+            if leaves {
+                RenameMapping::RemoveSource(from_rel)
+            } else {
+                RenameMapping::Renamed(from_rel)
             }
         }
         (true, false) => RenameMapping::RemoveSource(from_rel),
@@ -9990,6 +9993,23 @@ mod tests {
             kind_of(&changes, "/r/b.txt"),
             Some(ChangeKind::Upsert { scan_dir: true })
         );
+    }
+
+    // SPEC-0007-R36, R52: a new name that is gone again only takes the old one out.
+    // One that cannot be looked at now may still be there.
+    #[test]
+    fn a_rename_to_a_file_that_cannot_be_looked_at_stays_a_rename() {
+        let root = scratch_dir("rename-unreadable");
+        let rename_to = |to: &str| {
+            let rules = RootExclusions::default();
+            rename_event(&root, &rules, &root.join("old.txt"), &root.join(to))
+        };
+        let old = || seeky_core::RelPath("old.txt".into());
+        assert_eq!(rename_to("gone.txt"), RenameMapping::RemoveSource(old()));
+        // No system takes a name of this length.
+        let unreadable = format!("{}.txt", "a".repeat(300));
+        assert_eq!(rename_to(&unreadable), RenameMapping::Renamed(old()));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

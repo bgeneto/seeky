@@ -9,7 +9,7 @@ use super::reconcile::ObservedFile;
 use super::scheduler::absolute_path;
 use super::{Control, FileKey, IndexerError, class_of_rel_path};
 use crate::exclusions::{RootExclusions, fold};
-use crate::indexer::{is_hidden_under, local_metadata};
+use crate::indexer::{is_gone, is_hidden_under, local_metadata};
 use seeky_core::Root;
 use seeky_store::{Store, WriteCommand};
 use std::cell::OnceCell;
@@ -161,9 +161,7 @@ fn look(
             Look::Stays
         }
         Ok(_) => Look::Leaves,
-        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            Look::Gone
-        }
+        Err(error) if is_gone(&error) => Look::Gone,
         Err(_) => Look::Stays,
     }
 }

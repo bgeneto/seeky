@@ -155,6 +155,13 @@ pub(crate) fn local_metadata(root: &Path, path: &Path) -> std::io::Result<std::f
     Ok(metadata)
 }
 
+/// Whether an error of [`local_metadata`] says that no file is there. Any other
+/// error says nothing about the file (SPEC-0007-R36).
+pub(crate) fn is_gone(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
 /// Stat, extract, and chunk one file for the fast lane.
 ///
 /// Extraction goes through the hardened seam, so one file is bounded by its
@@ -740,6 +747,21 @@ mod tests {
 
     fn is_ignored_under(root: &Path, path: &Path) -> bool {
         RootExclusions::default().excludes_path(root, path, false)
+    }
+
+    // SPEC-0007-R36: only these errors say that no file is there.
+    #[test]
+    fn a_file_is_gone_with_its_name_or_its_folder() {
+        let root = std::env::temp_dir().join(format!("seeky-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // This file has taken the name of the folder.
+        std::fs::write(root.join("folder"), "text").unwrap();
+        let look = |name: &str| local_metadata(&root, &root.join(name)).unwrap_err();
+        assert!(is_gone(&look("gone.txt")));
+        assert!(is_gone(&look("folder/file.txt")));
+        // No system takes a name of this length.
+        assert!(!is_gone(&look(&"a".repeat(300))));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

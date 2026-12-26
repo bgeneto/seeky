@@ -12,6 +12,8 @@ use seeky_core::{
     ExtractionService, FileClass, Locator,
 };
 use seeky_extract::InProcessExtraction;
+#[cfg(windows)]
+use seeky_extract::{PageRasterizer, PdfiumRasterizer, RasterError, RasterRequest};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -799,6 +801,43 @@ fn over_budget_pdf_stops_on_a_page_boundary() {
             );
         }
     }
+}
+
+// SPEC-0009 §5.6: PDFium reads each page from the file when it renders it. A page
+// is not broken because another program holds the file, and works later.
+#[cfg(windows)] // Only there does a lock keep other readers out.
+#[test]
+#[cfg_attr(
+    not(feature = "hw-tests"),
+    ignore = "needs a local PDFium library; run with --features hw-tests"
+)]
+fn a_page_of_a_held_pdf_is_not_a_broken_one() {
+    let directory = std::env::temp_dir().join(format!("seeky-held-pdf-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("temp dir");
+    let path = directory.join("four-pages.pdf");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/multi_page.pdf");
+    std::fs::copy(fixture, &path).expect("copy");
+    let scan = PdfiumRasterizer::new(pdfium_library(), path.clone());
+    let request = RasterRequest {
+        dpi: 72,
+        max_pixels: 16_777_216,
+        preprocessing_version: 1,
+        recipe: None,
+    };
+    let render = |page| scan.render(page, &request).map(|image| image.page);
+
+    assert_eq!(render(1), Ok(1));
+    let other_program = std::fs::File::options().write(true).open(&path);
+    let other_program = other_program.expect("open");
+    other_program.lock().expect("lock");
+    for page in [2, 3] {
+        let held = render(page);
+        assert!(matches!(held, Err(RasterError::Unreadable(_))), "{held:?}");
+    }
+    other_program.unlock().expect("unlock");
+    assert_eq!(render(2), Ok(2));
+    drop(scan);
+    std::fs::remove_dir_all(&directory).expect("clean");
 }
 
 /// The PDFium library for a PDF golden: the documented development override

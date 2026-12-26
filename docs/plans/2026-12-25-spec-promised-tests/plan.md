@@ -7,13 +7,13 @@
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
 - **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, §5.8, §5.9,
   R9, R12, R20, R21, R22, R36, R39, R41, R42, R63, R70, R73, R74), SPEC-0008 (§5.9, R3, R4, R36),
-  SPEC-0012 (§6.1),
-  SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34). Only test names: SPEC-0002 (R19, R22, R61,
-  R62), SPEC-0006 (R53, R59), SPEC-0009 (R36), SPEC-0010 (R17), SPEC-0011 (R32)
+  SPEC-0009 (§5.6, R13), SPEC-0012 (§6.1), SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34).
+  Only test names: SPEC-0002 (R19, R22, R61, R62), SPEC-0006 (R53, R59), SPEC-0009 (R36),
+  SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S2.16
+- **Next:** S2.18
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -185,6 +185,11 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F58 | A spreadsheet with the wrong extension, such as an `.xlsx` that a system saved as `.xls`, is called damaged: the library picks its reader by the extension, which SPEC-0008-R3 forbids | run | S2.15 |
 | F59 | A document of Word, Excel, or PowerPoint that is protected with a password is called damaged, not protected | run | not here: no line of this plan is about it. A small fix of its own, to be offered at the end. Before the next release, the spreadsheets need no further version for it ([D10](#decisions)) |
 | F60 | A job that failed once and waits for its next try is told as ended with an error. A reindex then answers too early, with an error for a file that is in the index half a second later | run: a test of S2.16 | S2.19 |
+| F61 | PDFium reads the pages of a PDF one by one and does not say when it could not read the file. A PDF whose disk goes away in the middle is called damaged, or loses its last pages, and each page of a scan counts as failed for good | run: with the real library and a PDF that is held | S2.16 |
+| F62 | A watched change, a rename, or a reindex drops a file without a word when nothing can be read about it at that moment | read | S2.16 |
+| F63 | When the disk of a folder goes away, the waiting jobs of its files end as "gone". For a scan that waits for its OCR, and for a file that has to be read once more after an update, nothing changes on the disk, so no check takes them up when the disk is back. The scans wait for the next start; the others are never taken up | read | S2.18 |
+| F64 | Two older tests read a job right after the engine ends. The watcher can have reported the file once more by then, so the job waits again and the test fails. One of them is switched off since 2026-12-09 for this reason | run: on a busy machine | S2.14 |
+| F65 | The pages of a scan that older versions recorded as failed while the file could not be read stay without text, also after S2.16 | read | S2.18 |
 
 ## Approach and rejected alternatives
 
@@ -261,11 +266,13 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
   damaged (F50), and a spreadsheet is read by what it is (F58). Spreadsheets and images are read
   once more after the update
 - [x] S2.19 A job that waits for its next try has not ended (F60)
-- [ ] S2.16 A file that cannot be read for a moment is tried again, also when it is the turn of the
-  OCR, and each end of a job has its own reason: line 12 (F49, F51, F54, F56)
+- [x] S2.16 A file that cannot be read for a moment is tried again, also when it is the turn of the
+  OCR, and each end of a job has its own reason: line 12 (F49, F51, F54, F56, F61, F62)
+- [ ] S2.18 What ended without an answer, because a disk was away, is taken up again when the disk
+  is back (F63), once also what older versions gave up (F65)
 - [ ] S2.17 A change that Seeky sees while the disk is full is not lost (F55, F57)
 - [ ] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
-- [ ] S2.14 The older unit tests that fail on a busy machine no longer depend on its speed (F44),
+- [ ] S2.14 The older tests that fail on a busy machine no longer depend on its speed (F44, F64),
   and a test that fails while it holds a lane ends (F45)
 
 **Acceptance:** SPEC-0007 has no line left. A manual reindex of 20,000 files is not slower than
@@ -323,15 +330,16 @@ No wave changes a budget. S2.1 is the only step that can change a speed.
   `crates/seeky-store` (`src/{db,exit,generations,history,jobs,lib,reader,writer}.rs`, `tests`),
   `crates/seeky-core/src/infer.rs`,
   `crates/seeky-infer` (tests), the `Cargo.toml` of these crates and of `tools/seeky-bench`
-- `crates/seeky-extract/src/{detect,read,recipe,registry,zip_support,ocr/image}.rs`, its
-  `formats/{image,office,sheets}.rs`, and its tests (S2.15)
+- `crates/seeky-extract/src/{detect,read,recipe,registry,zip_support}.rs`, its
+  `ocr/{image,pdfium,raster}.rs` and `formats/{image,office,pdf,sheets}.rs`, and its tests
+  (S2.15, S2.16)
 - `tools/spec-tests`, `tools/seeky-release`, `.github/workflows` (`release.yml`, `ci.yml`,
   `smoke-gate.yml`), `deny.toml`
 - the specs of the header, `AGENTS.md` §5 (one more command), `CHANGELOG.md`,
   `docs/plans/maintainer-queue.md`
 
 Shared with `2026-12-25-search-ranking`: `known-missing.txt`, `engine.rs`, `scheduler.rs`,
-SPEC-0008, and `smoke-gate.yml`. S4.3 changes the last one only after an agreement with the owner
+SPEC-0008, SPEC-0009, and `smoke-gate.yml`. S4.3 changes the last one only after an agreement with the owner
 of that plan.
 
 | Public contract | Change | An existing install or caller |
@@ -366,6 +374,21 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 
 ## Decisions
 
+### D11 — What S2.16 leaves as it is (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- A file that stays held is tried five times, for about 42 seconds, as R10 and the default ask
+  (F56). Then it waits for its next change or for the next check of its folder. A longer time
+  would change a default, which needs an ADR; it is offered to the maintainer at the end.
+- The files of a folder that is out of reach still end as "gone" at once. Trying each of them five
+  times would wait for the network again and again. S2.18 takes them up when the folder is back.
+- PDFs are not read once more after the update. An unchanged file gives the same text as before;
+  only one whose disk went away in the middle could differ, and nothing tells which one it was.
+- The preview of a PDF and the old functions of F52 still open the file in the old way. They store
+  nothing.
+- Revert: `OpenDocument` in `crates/seeky-extract/src/read.rs`, and `not_indexed` in
+  `crates/seeky-engine/src/indexing/lanes.rs`
+
 ### D10 — Which files are read once more after the update (2026-12-26)
 
 - By: llm:claude-opus-5-6
@@ -398,9 +421,10 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 
 - By: llm:claude-opus-5-6
 - Options: (1) keep the entry of the old name until the new name can be looked at; (2) take the
-  old entry out, and leave the new name to the next check
-- Chosen: (2), as the code does today. The old name exists no more, so a result with it would
-  open nothing. A new file that cannot be looked at waits for the next check in the same way
+  old entry out, and treat the new name as a new file
+- Chosen: (2). The old name exists no more, so a result with it would open nothing. Since S2.16,
+  the new name has a job, so the lane reads the file when it can. The text is read again, and the
+  vectors of a text that did not change are reused
 - Revert: `rename_path` in `crates/seeky-engine/src/indexing/scheduler.rs`
 
 ### D7 — What S2.3 and S2.13 leave as it is (2026-12-26)
@@ -579,3 +603,14 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   scope now hear of a job when it leaves the queue, as §5.2 says. The new test saw the wrong
   answer before the correction. Three older tests used the event of a failed try to know that
   the job waits; they now look at the queue.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.16: line 12 has its test. A file that is held, or whose
+  disk goes away, is tried again wherever Seeky reads it: when a change is reported, when a file
+  is renamed, in a reindex, in both lanes, in the middle of a PDF, and in the OCR of a scan
+  (F49, F54, F61, F62). Access that is denied has its own reason (F51), and a failed reading of
+  the database is no longer taken for a file that is gone. With the real PDFium and a real lock
+  of Windows, four tests saw the defect before the correction. On the whole engine, a file of
+  each of 22 formats was held while it was read, and is in the search about half a second after
+  it is free. Of 41 rules broken on purpose, the tests notice 38. Of the other three, one only
+  matters on Linux, one is repeated by the next step of a rename, and one needs a database that
+  fails for a single reading. What it leaves: D11. Reading the same code found F63 to F65. 66
+  lines left.

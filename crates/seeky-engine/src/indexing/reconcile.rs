@@ -101,7 +101,7 @@ type RenameOutcome<'a> = (
 pub(super) struct ObservedFile {
     pub(super) path: String,
     pub(super) rel_path: String,
-    signature: FileSignature,
+    pub(super) signature: FileSignature,
     pub(super) file_key: Option<FileKey>,
 }
 

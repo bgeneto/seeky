@@ -190,8 +190,8 @@ struct AlwaysSyntheticRasterizers {
 }
 
 impl OcrRasterizers for AlwaysSyntheticRasterizers {
-    fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-        Some((
+    fn rasterizer(&self, _path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+        Ok((
             Arc::new(SyntheticPageRasterizer { pages: self.pages }),
             self.pages,
         ))
@@ -944,8 +944,8 @@ fn watcher_added_multipage_pdf_resumes_without_rerendering_committed_pages() -> 
         renders: Arc<Mutex<Vec<u32>>>,
     }
     impl OcrRasterizers for CountingRasterizers {
-        fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-            Some((
+        fn rasterizer(&self, _path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+            Ok((
                 Arc::new(CountingRasterizer {
                     pages: self.pages,
                     renders: Arc::clone(&self.renders),
@@ -1070,8 +1070,8 @@ fn modified_scanned_pdf_reuses_unchanged_ocr_pages() -> TestResult {
         version: Arc<AtomicUsize>,
     }
     impl OcrRasterizers for VersionedRasterizers {
-        fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-            Some((
+        fn rasterizer(&self, _path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+            Ok((
                 Arc::new(VersionedRasterizer {
                     version: Arc::clone(&self.version),
                 }),

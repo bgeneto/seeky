@@ -125,6 +125,67 @@ fn removal_finishes_pending_jobs_as_vanished() -> TestResult {
     Ok(())
 }
 
+// SPEC-0007-R42: what a change says is old news when its file is gone by then, or
+// when a folder has taken its name.
+#[test]
+fn a_change_of_a_file_that_is_gone_takes_it_out() -> TestResult {
+    let harness = paused("gone-change", &[])?;
+    std::fs::create_dir_all(harness._dir.join("corpus").join("folder.txt"))?;
+    for name in ["gone.txt", "folder.txt"] {
+        commit(&harness, name)?;
+        report(&harness, name, ChangeKind::Modified);
+        let known = harness.store.read()?.known_rel_paths(&harness.root)?;
+        assert_eq!(known, [""; 0], "{name}");
+    }
+    harness.finish();
+    Ok(())
+}
+
+// SPEC-0007-R36: that nothing can be read about a file now does not mean that it
+// did not change. The lane tries again, or says why it cannot read it.
+#[test]
+fn a_change_of_a_file_that_cannot_be_looked_at_waits_for_the_lane() -> TestResult {
+    let harness = paused("unreadable-change", &[])?;
+    // No system takes a name of this length, so it answers every question with an
+    // error that does not say "there is no such file".
+    let unreadable = |letter: &str| RelPath(format!("{}.txt", letter.repeat(300)));
+    let (saved, renamed, listed) = (unreadable("a"), unreadable("b"), unreadable("c"));
+    commit(&harness, "old.txt")?;
+    report(&harness, &saved.0, ChangeKind::Modified);
+    let from = RelPath("old.txt".into());
+    report(&harness, &renamed.0, ChangeKind::Renamed { from });
+
+    // The walk of a reindex saw it a moment ago.
+    let root = harness
+        .store
+        .read()?
+        .get_root(&harness.root)?
+        .expect("a root");
+    let path = absolute_path(&root.path, &listed.0);
+    let file = crate::indexing::reconcile::ObservedFile {
+        path: path.to_string_lossy().into_owned(),
+        rel_path: listed.0.clone(),
+        signature: FileSignature {
+            size: 4,
+            modified_ns: 1,
+        },
+        file_key: None,
+    };
+    let (tracker, _summary) = ScopeTracker::new(ReindexScope::All);
+    queue_changed(&harness.scheduler.inner, &tracker, &root, &[file])?;
+
+    let snapshot = harness.store.read()?;
+    assert_eq!(snapshot.file_id_by_rel_path(&root.id, "old.txt")?, None);
+    for name in [saved, renamed, listed] {
+        let row = snapshot.job_row(&root.id, &name.0, Lane::Fast, GenerationId(0))?;
+        let state = row.map(|row| row.state);
+        assert_eq!(state, Some(JobState::Pending), "{}", &name.0[..1]);
+    }
+    drop(snapshot);
+    harness.finish();
+    Ok(())
+}
+
 // SPEC-0007 §5.2, "Latest change wins": a file that changed while a lane read it
 // stays in the queue. That is no failure, so it counts no attempt.
 #[test]

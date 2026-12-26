@@ -16,8 +16,9 @@ use chardetng::EncodingDetector;
 use encoding_rs::Encoding;
 use seeky_core::{CancelToken, ExtractError, ExtractLimits};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 /// Share of NUL bytes, or of decoded control characters, above which a file is
 /// binary (SPEC-0008 §4.5).
@@ -693,6 +694,81 @@ pub(crate) fn system_error<'a>(
     None
 }
 
+/// A document whose library reads the file block by block while the document is
+/// used.
+///
+/// PDFium takes a block that could not be read for missing content: the page
+/// comes out empty or broken, and nothing says that the file was the reason.
+/// So the reader notes it, and nothing read by then counts as content.
+pub(crate) struct OpenDocument<D> {
+    document: D,
+    failed: ReadFailure,
+}
+
+/// Why the first read that failed did so.
+type ReadFailure = Arc<OnceLock<ErrorKind>>;
+
+impl<D> OpenDocument<D> {
+    /// Let a library open the document of `file`.
+    ///
+    /// # Errors
+    ///
+    /// Why the file could not be read.
+    pub(crate) fn load<R, E>(
+        file: R,
+        load: impl FnOnce(NotingReader<R>) -> Result<D, E>,
+    ) -> Result<Result<Self, E>, ErrorKind> {
+        let failed = ReadFailure::default();
+        let loaded = load(NotingReader {
+            file,
+            failed: Arc::clone(&failed),
+        });
+        match failed.get() {
+            Some(kind) => Err(*kind),
+            None => Ok(loaded.map(|document| Self { document, failed })),
+        }
+    }
+
+    /// What `read` finds in the document.
+    ///
+    /// # Errors
+    ///
+    /// Why the file could not be read, now or earlier. The open file may be of no
+    /// use any more, so the document has to be opened again.
+    pub(crate) fn read<T>(&self, read: impl FnOnce(&D) -> T) -> Result<T, ErrorKind> {
+        let found = read(&self.document);
+        self.failed.get().map_or(Ok(found), |kind| Err(*kind))
+    }
+}
+
+/// The file of an [`OpenDocument`], in the hands of its library.
+pub(crate) struct NotingReader<R> {
+    file: R,
+    failed: ReadFailure,
+}
+
+impl<R> NotingReader<R> {
+    fn note<T>(&self, result: std::io::Result<T>) -> std::io::Result<T> {
+        result.inspect_err(|error| {
+            let _ = self.failed.set(error.kind());
+        })
+    }
+}
+
+impl<R: Read> Read for NotingReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.file.read(buffer);
+        self.note(read)
+    }
+}
+
+impl<R: Seek> Seek for NotingReader<R> {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        let found = self.file.seek(position);
+        self.note(found)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -710,6 +786,53 @@ mod tests {
         assert!(matches!(system, Err(ExtractError::Io { .. })), "{system:?}");
         // The file was read, and ends too early.
         assert_eq!(read(std::io::ErrorKind::UnexpectedEof.into()), Ok(None));
+    }
+
+    /// A file whose disk goes away after some blocks.
+    struct Blocks(u32);
+
+    impl Read for Blocks {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.0 = self.0.checked_sub(1).ok_or(ErrorKind::NotConnected)?;
+            Ok(buffer.len())
+        }
+    }
+
+    impl Seek for Blocks {
+        fn seek(&mut self, _position: SeekFrom) -> std::io::Result<u64> {
+            Err(ErrorKind::NotConnected.into())
+        }
+    }
+
+    // SPEC-0008 §5.9: PDFium takes a block that it cannot read for missing content.
+    #[test]
+    fn what_a_library_finds_after_a_failed_read_is_not_the_content() {
+        // Like PDFium, this library does not tell that a read failed.
+        let block = |file: &std::cell::RefCell<NotingReader<Blocks>>| {
+            file.borrow_mut().read(&mut [0; 4]).unwrap_or(0)
+        };
+        let open = |blocks| {
+            OpenDocument::load(Blocks(blocks), |file| {
+                let file = std::cell::RefCell::new(file);
+                block(&file);
+                Ok::<_, ()>(file)
+            })
+        };
+        let gone = Err(ErrorKind::NotConnected);
+
+        assert_eq!(open(0).map(|_| ()), gone);
+        let document = open(2).expect("the file opens").expect("so does the text");
+        assert_eq!(document.read(block), Ok(4));
+        assert_eq!(document.read(block), gone.map(|()| 0));
+        // The open file stays of no use, even if the disk is back.
+        assert_eq!(document.read(|_| ()), gone);
+
+        // The way to a block can fail too.
+        let document = open(2).expect("the file opens").expect("so does the text");
+        let seek = |file: &std::cell::RefCell<NotingReader<Blocks>>| {
+            let _ = file.borrow_mut().seek(SeekFrom::Start(0));
+        };
+        assert_eq!(document.read(seek), gone);
     }
 
     // SPEC-0008-R7: a file over the cap is refused before it is read.

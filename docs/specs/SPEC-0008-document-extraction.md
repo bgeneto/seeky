@@ -661,7 +661,8 @@ generation and a new cache key (SPEC-0007 R25).
 | memory cap, no block fits | `MemoryLimit` | `skipped: MemoryLimit` (permanent, §7 Q14) |
 | panic | `PanicContained` | `skipped: Panic` |
 | worker death | `WorkerExited` | `failed: Busy` then backoff (Q2) |
-| the system cannot read the file, or a part of it, in every format | `Io` | transient (SPEC-0007 R10) |
+| the system does not let Seeky open the file | `Io` with this reason | `skipped: PermissionDenied` |
+| the system cannot read the file, or a part of it, in every format. The pages of a PDF are read when they are used, so this can also end a PDF in the middle | `Io`, never a shorter text | transient (SPEC-0007 R10) |
 
 A partial result is not an error: it is a success with `PartialInfo` populated
 (PDF `failed_pages` below `max_failed_page_ratio`, MBOX `failed_messages` below
@@ -894,7 +895,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
-| 0.26 | 2026-12-26 | **A file that cannot be read is not a damaged one (plan `2026-12-25-spec-promised-tests`, step S2.15).** R4 and §5.9: when the system cannot read a file, the error is `Io` in every format, also for spreadsheets and images, which were called damaged; a container that does not unpack is `Malformed`, and was called unreadable. R3: a spreadsheet is opened by its content, not by its extension. R36: `xlsx`, `xls`, and `image` go to recipe version 2, so that the files with the wrong reason are read once more. Version 0.25 belongs to plan `2026-12-25-search-ranking` |
+| 0.26 | 2026-12-26 | **A file that cannot be read is not a damaged one (plan `2026-12-25-spec-promised-tests`, step S2.15).** R4 and §5.9: when the system cannot read a file, the error is `Io` in every format, also for spreadsheets and images, which were called damaged; a container that does not unpack is `Malformed`, and was called unreadable. R3: a spreadsheet is opened by its content, not by its extension. R36: `xlsx`, `xls`, and `image` go to recipe version 2, so that the files with the wrong reason are read once more. §5.9: a PDF whose file cannot be read any more is not a shorter or a broken document, and access that is denied has a reason of its own. Version 0.25 belongs to plan `2026-12-25-search-ranking` |
 | 0.24 | 2026-12-23 | **Class switches answer at once (plan `2026-12-22-large-index-responsiveness`, step S1.4).** Amends R6 and R33: the source-code and image switches answer once their value is persisted and live, and one background worker enqueues or removes the files. The last value wins, removal reads the store instead of walking the disk (so it also reaches unreadable folders and offline roots), several files share one transaction, and the lane gate now covers images as well as code, and files embedded together with another one. |
 | 0.23 | 2026-12-09 | **Extraction recipe versions (plan `2026-12-08-extractor-recipe-versions`, step S1.2, ADR-0091).** Adds R36 (`Open`): one recipe version per format, the bump rule, and the recipe pin; initial table `docx`/`pptx`/`odt` = 2. R36 is `Implemented` (plan step S5.2). |
 | 0.22 | 2026-12-09 | **Short-document floor (plan `2026-12-08-short-document-passages`, step S1.1, ADR-0090).** Adds R35 (Implemented in S2.1–S3.2; smoke gate held): `Empty` means no alphanumeric text; the `poc-v1` chunker emits a short document whole when no window survives its 40-character floor, byte-identical otherwise; a one-time `short_document_backfill_v1` re-enqueues `Empty`-skipped document-class files. R8 says what "no extractable text" means, and the §4.5 `extract.chunk.*` row names the floor. |

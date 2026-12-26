@@ -70,5 +70,4 @@ SPEC-0004-R19 snippet_spans_are_ordered_in_bounds_and_exact  # not written yet
 SPEC-0004-R16 split_assignment_is_stratified_deterministic_and_predates_pools  # not written yet
 SPEC-0004-R16 split_freeze_precedes_pool_rows_and_blocks_query_reassignment  # not written yet
 SPEC-0003-R21 test_never_loads_queries_in_index_or_perf  # not written yet
-SPEC-0007-R36 unreadable_and_vanished_files_yield_typed_outcomes  # not written yet
 SPEC-0004-R22 unverified_item_never_enters_test  # not written yet
