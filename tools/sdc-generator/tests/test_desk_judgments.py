@@ -162,12 +162,14 @@ class _Draft:
 
     def add_query(self, kind: str, split: str, index: int) -> dict[str, Any]:
         category, answer = KINDS[kind]
+        # Half of each kind in each main language, for the floor of a language (R31).
+        language, language_slice = ("en-US", "en") if index % 2 else ("pt-BR", "pt")
         query = {
             "_id": f"q-desk-{kind}-{split}-{index:03d}",
             "text": f"synthetic {kind} {split} {index}",
-            "language": "en-US",
-            "target_languages": ["en"],
-            "language_slice": "en",
+            "language": language,
+            "target_languages": [language_slice],
+            "language_slice": language_slice,
             "category": category,
             "configuration": "code_enabled" if kind == "code" else "default",
             "split": split,
@@ -442,6 +444,105 @@ class KindTests(DeskTestCase):
                     lambda: validate_judgment_set(root, self.corpus.root, allow_draft=True)
                 )
                 self.assertEqual(error.field, "split_by")
+
+
+def _set_slice(draft: _Draft, split: str, language_slice: str, count: int) -> None:
+    """Leave ``count`` questions of a language in a split; the others get "other"."""
+
+    found = [q for q in draft.queries if (q["split"], q["language_slice"]) == (split, language_slice)]
+    for query in found[count:]:
+        query["language_slice"] = "other"
+
+
+class LanguageFloorTests(DeskTestCase):
+    def assert_floor(self, language_slice: str, language: str, split: str) -> None:
+        # SPEC-0004-R31.
+        draft = _Draft(self.corpus)
+        _set_slice(draft, split, language_slice, 200)
+        self.freeze(draft, "at-the-floor")
+
+        draft = _Draft(self.corpus)
+        _set_slice(draft, split, language_slice, 199)
+        # A rejected question does not count.
+        draft.add_query("name", split, 51 if language_slice == "en" else 52)["provenance"] = _provenance("rejected")
+        error = self.assert_freeze_refused(
+            draft, "under", f"minimum not met for {language} in {split}: 199 < 200"
+        )
+        self.assertEqual(error.field, "language_slice")
+
+    def test_each_split_has_two_hundred_portuguese_questions(self) -> None:
+        self.assert_floor("pt", "Portuguese", "dev")
+
+    def test_each_split_has_two_hundred_english_questions(self) -> None:
+        self.assert_floor("en", "English", "test")
+
+
+class DisagreementTests(DeskTestCase):
+    """An open disagreement never enters a frozen set (SPEC-0004 5.5)."""
+
+    SECOND = "human:reviewer-b"
+
+    def dispute(self, rows: list[dict[str, Any]], query_id: str) -> None:
+        row = next(row for row in rows if row.get("query_id", row.get("_id")) == query_id)
+        row["provenance"] = row["provenance"] | {"disputed_by": [self.SECOND]}
+
+    def assert_named(self, action: Any, query_id: str, root: Path) -> None:
+        before = tree_digests(root)
+        error = self.assert_refused(action, "a third one", query_id)
+        self.assertEqual(error.field, "provenance.disputed_by")
+        self.assertEqual(tree_digests(root), before)
+
+    def test_trim_and_freeze_split_name_the_questions(self) -> None:
+        query_id = "q-desk-name-dev-001"
+        for part in ("queries", "documents", "passages", "negatives"):
+            with self.subTest(part):
+                draft = _Draft(self.corpus)
+                disputed = draft.negatives[0]["_id"] if part == "negatives" else query_id
+                self.dispute(getattr(draft, part), disputed)
+                root = draft.write(self.tmp / part)
+                validate_judgment_set(root, self.corpus.root, allow_draft=True)
+                self.assert_named(lambda: trim(root, per_kind=50), disputed, root)
+                self.assert_named(lambda: freeze_split(root, self.corpus.root), disputed, root)
+
+    def test_publish_names_the_questions(self) -> None:
+        draft = _Draft(self.corpus)
+        draft.pool_the_pooled_kinds()
+        pools, draft.pools = draft.pools, []
+        root = self.freeze(draft, "d")
+        draft.pools = pools
+        self.dispute(draft.documents, "q-desk-code-dev-001")
+        draft.write(self.tmp / "d", state="split_frozen")
+        output = self.tmp / "published"
+        self.assert_named(lambda: publish(root, output, self.corpus.root), "q-desk-code-dev-001", root)
+        self.assertFalse(output.exists())
+
+    def test_a_frozen_set_with_a_mark_does_not_validate(self) -> None:
+        draft = _Draft(self.corpus)
+        draft.pool_the_pooled_kinds()
+        published = self.publish_pooled(draft, "frozen")
+        name = "qrels.dev.documents.jsonl"
+        rows = _rows(published / name)
+        self.dispute(rows, rows[0]["query_id"])
+        _jsonl(published / name, rows)
+        manifest_file = _json(published / "judgment-set.json")
+        manifest_file["file_sha256"][name] = hashlib.sha256((published / name).read_bytes()).hexdigest()
+        _write_json(published / "judgment-set.json", manifest_file)
+        self.assert_refused(
+            lambda: validate_judgment_set(published, self.corpus.root), "a third one", rows[0]["query_id"]
+        )
+
+    def test_the_mark_is_checked(self) -> None:
+        for name, change in (
+            ("empty", {"disputed_by": []}),
+            ("not a reviewer", {"disputed_by": ["someone"]}),
+            ("twice", {"disputed_by": [self.SECOND, self.SECOND]}),
+            ("a verifier", {"disputed_by": ["human:reviewer-a"]}),
+            ("on a draft", {"disputed_by": [self.SECOND], "state": "draft"}),
+        ):
+            with self.subTest(name):
+                draft = _Draft(self.corpus, per_kind=1, negatives=1)
+                draft.queries[0]["provenance"] |= change
+                self.assert_refused(lambda: self.validate_draft(draft, name), "disputed_by")
 
 
 class FamilySplitTests(DeskTestCase):
@@ -1047,6 +1148,48 @@ class AddPoolTests(DeskTestCase):
                 pool = self.pool_dir(draft, f"case-{number}", change)
                 self.assert_refused(lambda: add_pool(root, pool, self.corpus.root), words)
                 self.assertEqual(files, {path.name: path.read_bytes() for path in root.iterdir()})
+
+    def test_an_open_disagreement_of_the_pool_stops_it(self) -> None:
+        # SPEC-0004 5.5: the log of the pool review marks the pool directory.
+        draft, root = self.frozen("disputed")
+        query = draft.query("conceptual", "dev")
+        mark = {"disputed_by": ["human:reviewer-b"]}
+        rejected = _provenance("rejected") | {"verified_by": ["human:reviewer-a"]}
+
+        def write(name: str, change: Any = None, question: dict[str, Any] | None = None) -> Path:
+            pool = self.pool_dir(draft, name, change)
+            _jsonl(pool / "queries.draft.jsonl", [query | {"provenance": question or query["provenance"]}])
+            return pool
+
+        files = tree_digests(root)
+        for name, pool in (
+            ("question", write("question", question=query["provenance"] | mark)),
+            ("judgment", write("judgment", lambda r, d, p: d[0]["provenance"].update(mark, state="verified"))),
+        ):
+            with self.subTest(name):
+                disputed = query["_id"] if name == "question" else _rows(pool / POOL_FILES[1])[0]["query_id"]
+                self.assert_refused(lambda: add_pool(root, pool, self.corpus.root), "a third one", disputed)
+                self.assertEqual(tree_digests(root), files)
+        # The third reviewer rejected a question that the frozen draft has.
+        pool = write("rejected", question=rejected)
+        self.assert_refused(lambda: add_pool(root, pool, self.corpus.root), "rejected", query["_id"], "new draft")
+        self.assertEqual(tree_digests(root), files)
+        # The third reviewer upheld it.
+        upheld = query["provenance"] | {
+            "state": "adjudicated",
+            "adjudicated_by": "human:reviewer-c",
+            "verified_by": ["human:reviewer-a", "human:reviewer-b", "human:reviewer-c"],
+        }
+        add_pool(root, write("upheld", question=upheld), self.corpus.root)
+        # A mark in the draft itself stops a pool too.
+        documents = _rows(root / "qrels.draft.documents.jsonl")
+        documents[0]["provenance"] |= mark
+        _jsonl(root / "qrels.draft.documents.jsonl", documents)
+        files = tree_digests(root)
+        self.assert_refused(
+            lambda: add_pool(root, write("in-the-draft"), self.corpus.root), "a third one", documents[0]["query_id"]
+        )
+        self.assertEqual(tree_digests(root), files)
 
     def test_only_a_split_frozen_draft_takes_a_pool(self) -> None:
         draft = _Draft(self.corpus)

@@ -378,7 +378,9 @@ class DeskDraftTest(unittest.TestCase):
                     for number in range(55):
                         target = targets[number % len(targets)]
                         text = f"{kind} {split} {number}"
-                        questions.append(_question(kind, text, [target], f"{target}:p:1"))
+                        # Half in each main language, for the floor of a language (R31).
+                        language = "en" if number % 2 else "pt"
+                        questions.append(_question(kind, text, [target], f"{target}:p:1", language))
             return questions
 
         without_answer = [

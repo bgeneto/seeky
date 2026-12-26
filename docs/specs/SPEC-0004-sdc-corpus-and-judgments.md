@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.19 (the words of a question that a rule makes: §5.4; plan `2026-12-25-search-ranking` S1.6); 0.18 (which words of a question without an answer count: §4.5); 0.17 (the smallest numbers of Portuguese and English questions in a set split by family: R17, R31); 0.16 (the questions that a model writes for `sdc-desk-v1`, and their pool); 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.20 (what may be sent to a model, and a disagreement of two reviewers: §5.5, §5.6; plan `2026-12-25-search-ranking` S1.16); 0.19 (the words of a question that a rule makes: §5.4; plan `2026-12-25-search-ranking` S1.6); 0.18 (which words of a question without an answer count: §4.5); 0.17 (the smallest numbers of Portuguese and English questions in a set split by family: R17, R31); 0.16 (the questions that a model writes for `sdc-desk-v1`, and their pool); 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -1045,6 +1045,10 @@ adjudicator. Rejected records stay in drafts and are never published. At least
 10% of test items should receive independent second review (a human or a
 second model) as a quality check;
 disagreements entering a frozen set must be adjudicated.
+An open disagreement stays in the draft: `disputed_by` in the provenance of the record names
+the reviewer who disagrees, and `trim`, `freeze-split`, `add-pool`, and `publish` refuse while
+there is one. A third reviewer, with no earlier verdict on the question, decides it in either
+direction.
 
 For corpora built from real, private, or restricted documents the LLM drafting
 workflow is entirely offline: no corpus text, prompt, query, or judgment is
@@ -1061,7 +1065,11 @@ never the reviewer of its own drafts. `sdc-desk` also holds text that is not syn
 (R29), so a hosted model reads its synthetic files only: it drafts questions about
 them, and it may check a question when every file that the request shows is synthetic.
 A local model or a person checks all other questions. A local model judges the pool,
-which can hold any file. `qrels-drafter` itself stays offline. Model ID, immutable
+which can hold any file. The tools that call a model send no file that is not synthetic,
+unless `--all-sources` is given for a local model or by a decision of the maintainer. For the
+kinds `name` and `no_text` the question is the name itself, so each file with that name has the
+grade by rule, and the reviewer checks the question with one of the files and the number of the
+others. `qrels-drafter` itself stays offline. Model ID, immutable
 revision, and prompt/input hash are provenance only; the model and its outputs never become
 a product component or a generated answer feature.
 
@@ -1103,7 +1111,7 @@ draft, and it refuses the whole pool when a pooled pair has no such judgment (R2
 `answer = "family"` the judge and the reviewer read one file of each family, the one with the
 smallest document ID, and every pooled copy takes that judgment. When the reviewer of the pool
 rejects a question that is already verified, two reviewers disagree: the log changes nothing of that
-question, and a third one decides.
+question but the mark of §5.5, and a third one decides.
 
 `sdc-m` retains the `sdc-s` targets and their text hashes. Its added distractors
 may enter depth-20 pools and therefore require new judgments. Those judgments
@@ -1271,6 +1279,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.20 | 2026-12-26 | §5.5: every tool that calls a model sends synthetic files only, unless `--all-sources` is given; before, only the check of questions held to it. An open disagreement of two reviewers is written in the draft (`disputed_by`), no set is published with one, and a third reviewer decides it. §5.6: the review of a pool uses the same mark (plan `2026-12-25-search-ranking` S1.16) |
 | 0.19 | 2026-12-26 | §5.4 says which words a question that a rule makes may have, and which language it has. A second model accepted 72 of 117 questions of the rule before, and 103 of 117 of this one (plan `2026-12-25-search-ranking` S1.6) |
 | 0.18 | 2026-12-26 | §4.5: in the lists of questions without an answer, a function word of Portuguese or English is no word of the question. A file that shared only `para` with it counted as one that has its words (plan `2026-12-25-search-ranking` S1.9) |
 | 0.17 | 2026-12-26 | R31 and §5.4: a set split by family has at least 200 Portuguese and 200 English questions in each split, and §5.4 says why the numbers of R16 and R17 are not used there (plan `2026-12-25-search-ranking` S1.16) |

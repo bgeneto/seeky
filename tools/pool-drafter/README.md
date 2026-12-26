@@ -84,6 +84,7 @@ python -m pool_drafter draft --judgment-set bench/qrels/sdc/sdc-v1 --split dev `
 
 # 3. Rebuild the files from the cache without calling the model.
 python -m pool_drafter emit ... (same arguments as draft, without --base-url)
+# emit writes nothing when a reply is missing; --partial writes what there is.
 
 # 4. Review every draft with the review prompt, offline-side effects only (the log).
 python -m pool_drafter review --judgment-set bench/qrels/sdc/sdc-v1 --split dev `
@@ -104,6 +105,30 @@ python -m pool_drafter review --judgment-set bench/qrels/sdc/sdc-v1 --split dev 
   endpoint alias (for example a LiteLLM model name) is refused as the revision
   (ADR-0028 decision 2).
 - Exit codes: 0 complete, 3 incomplete (pairs or queries still missing), 2 error.
+- **`emit` never loses judgments by accident.** A cached reply is for one brief,
+  drafter, model, and document text. When a requested reply is missing, `emit`
+  writes nothing and says how many are missing. `emit --partial` writes the
+  judgments that there are. `draft` writes what came from the model.
+  `bench/qrels/sdc/pool-drafts/README.md` says how to rebuild the committed
+  drafts.
+
+### What leaves the machine
+
+A hosted model reads synthetic files only (ADR-0028, SPEC-0004 §5.5). `draft`,
+`review`, `adjudicate`, and `review-questions` send a document only when its
+source set (`source_set_id` in `corpus.jsonl`) has only `synthetic` items in
+`bench/corpora/sdc/sources/`. An unknown or missing source set is an error.
+`draft`, `review`, and `adjudicate` then stop before the first request and name
+the number of files and their source sets; `review-questions` leaves the
+questions out. `--all-sources` sends all files and says so on standard error:
+use it only for a model on this computer, or after a decision of the maintainer.
+The pool of `sdc-desk-v1` can hold any file, so a local model judges and reviews
+it, with `--all-sources`. `draft-questions` reads synthetic files only and has no
+such option.
+
+The base URL must be `http://` or `https://` with a host, without a user name.
+No error of the client shows the URL or the key, and a redirect does not take
+the key to another host.
 
 ### draft-questions
 
@@ -362,6 +387,9 @@ python -m qrels_drafter apply-review --corpus <sdc-desk tree> --set $set `
   files of its list from `seeky-bench blind`; without `--lists` it is left out.
   A list with a file that is not in the corpus is refused, since it comes from
   another index.
+- **A third reviewer decides a disagreement.** A verified question with
+  `disputed_by` in its provenance is asked again when neither of the two
+  reviewers is `--reviewed-by`; `apply-review` writes the decision.
 - **Hosted models read synthetic files only** (ADR-0028, SPEC-0004 §5.5). A
   question is sent only when every file that it shows comes from a source set
   whose items are all `synthetic`. `desk-public-v1` and `desk-repository-v1`

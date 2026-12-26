@@ -145,10 +145,14 @@ A set whose manifest has `"split_by": "family"` follows SPEC-0004-R30 to R32:
 - the split goes by the family of a file (all files with the same bytes), so
   `freeze-split` and `publish` need `--corpus`;
 - in place of the minima above, every kind has the same number of questions, at
-  least 50, in both splits, and no two questions have the same text;
+  least 50, in both splits, each split has at least 200 Portuguese and 200 English
+  questions, and no two questions have the same text;
 - questions without an answer are in `negative_queries.draft.jsonl`, at least 50
   in each split. The manifest has `negative_query_counts` exactly when the set
-  has this file. The split of such a question comes from its ID.
+  has this file. The split of such a question comes from its ID;
+- `disputed_by` in the provenance of a record names a reviewer who disagrees with
+  it. `trim`, `freeze-split`, `add-pool`, and `publish` refuse the set until a
+  third reviewer has decided.
 
 The order of the work is: draft and review, `trim`, `freeze-split`, pooling,
 `add-pool`, `publish`. `freeze-split` refuses every pool row, so until then a question
@@ -179,7 +183,8 @@ files after the review. It adds the rows of the pool, a `known_target` row for
 each target of a `conceptual`, `two_languages`, or `code` question, and the
 `verified` or `adjudicated` judgments of the pooled pairs that the draft does
 not judge. It changes no judgment of the draft. It refuses the whole pool, and
-writes nothing, when a pooled pair has no such judgment, when the pool is of
+writes nothing, when a pooled pair has no such judgment, when the review of the
+pool rejected a question that the draft has, when the pool is of
 another corpus or names a question that the draft does not have or that has no
 pool, and when the result would not pass the checks of publication. A second
 run adds nothing.

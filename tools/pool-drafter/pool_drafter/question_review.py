@@ -22,7 +22,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .client import ChatClient
-from .draft import SOURCE_SETS, corpus_hash, load_jsonl, stream_jsonl, synthetic_set
+from .draft import (
+    ALL_SOURCES_HELP,
+    ALL_SOURCES_NOTE,
+    SOURCE_SETS,
+    corpus_hash,
+    load_jsonl,
+    stream_jsonl,
+    synthetic_set,
+)
 from .lists import listed_document, lists_data
 from .review import (
     DECIDED_STATES,
@@ -108,7 +116,7 @@ class QuestionEvidence:
     message: str  # the user message: one deterministic JSON object
 
 
-def load_draft(draft_dir: Path, corpus_dir: Path) -> Draft:
+def load_draft(draft_dir: Path, corpus_dir: Path, reviewed_by: str) -> Draft:
     manifest = json.loads((draft_dir / "judgment-set.json").read_text(encoding="utf-8"))
     if manifest["state"] != "draft":
         raise ReviewError("only a set in the state draft is checked")
@@ -130,7 +138,10 @@ def load_draft(draft_dir: Path, corpus_dir: Path) -> Draft:
         if row["kind"] not in KIND_MEANS:
             raise ReviewError(f"{query_id}: unknown kind")
         state = provenance_state(row, number, "queries")
-        if state == "draft":
+        # Of a question on which two reviewers disagree, a third one is asked (SPEC-0004 §5.5).
+        disputed_by = row["provenance"].get("disputed_by", [])
+        third = bool(disputed_by) and reviewed_by not in (*row["provenance"]["verified_by"], *disputed_by)
+        if state == "draft" or third:
             drafted_by.add(drafter_of(row, number, "queries"))
             questions.append(row)
         elif state in (*DECIDED_STATES, "adjudicated"):
@@ -360,12 +371,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--limit", type=int, help="check only the first N questions (trial run)")
     parser.add_argument("--cache", type=Path, help="resumable reply cache (default: <output>.responses.jsonl, without the suffix of the log)")
     parser.add_argument("--lists", type=Path, help="lists file of seeky-bench blind for the questions without an answer")
-    parser.add_argument(
-        "--all-sources",
-        action="store_true",
-        help="also send files that are not synthetic. Only for a model on this computer, "
-        "or after a decision of the maintainer: a hosted model reads synthetic files only",
-    )
+    parser.add_argument("--all-sources", action="store_true", help=ALL_SOURCES_HELP)
     parser.add_argument(
         "--disable-reasoning",
         action="store_true",
@@ -380,7 +386,7 @@ def command(args: argparse.Namespace, key: str | None, url: str | None, client_c
     if args.limit is not None and args.limit < 1:
         raise ReviewError("--limit must be 1 or higher")
     try:
-        draft = load_draft(args.draft, args.corpus)
+        draft = load_draft(args.draft, args.corpus, args.reviewed_by)
         # ADR-0026: a model never checks what its family wrote.
         check_self_review(args.reviewed_by, draft.drafted_by)
         files = load_corpus_files(args.corpus, draft)
@@ -399,6 +405,8 @@ def command(args: argparse.Namespace, key: str | None, url: str | None, client_c
     if evidences:
         if not key or not url:
             raise ReviewError("set SEEKY_DRAFT_API_KEY and --base-url (or SEEKY_DRAFT_BASE_URL); the key is never read from the command line")
+        if args.all_sources:
+            print(ALL_SOURCES_NOTE, file=sys.stderr)
         client = client_class(
             url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout, disable_reasoning=args.disable_reasoning
         )

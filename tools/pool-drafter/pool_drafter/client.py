@@ -8,9 +8,11 @@ SDC (ADR-0028 decision 4).
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Protocol
@@ -31,6 +33,22 @@ class FatalClientError(ClientError):
     A 401, 402, or 403 will answer the same way for every remaining request, so
     the runner stops instead of recording one failure per queued item.
     """
+
+
+class SettingError(ClientError, ValueError):
+    """The address or the key cannot be used. The message holds neither."""
+
+
+def _usable_url(url: str) -> bool:
+    if not url.isprintable() or " " in url:
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        parts.port  # raises for a port that is not a number
+    except ValueError:
+        return False
+    # A user name before the host would end up in errors about the host.
+    return parts.scheme in ("http", "https") and bool(parts.hostname) and "@" not in parts.netloc
 
 
 @dataclass(frozen=True)
@@ -59,6 +77,16 @@ class OpenAICompatibleClient:
     # Only an explicit opt-out sends reasoning_effort "none".
     disable_reasoning: bool = False
 
+    def __post_init__(self) -> None:
+        # Checked here because the errors of urllib and http.client quote the value.
+        if not _usable_url(self.base_url):
+            raise SettingError(
+                "the base URL (--base-url or SEEKY_DRAFT_BASE_URL) must be http:// or https://, "
+                "a host, and a path, without spaces or a user name"
+            )
+        if not (self.api_key.isascii() and self.api_key.isprintable()):
+            raise SettingError("SEEKY_DRAFT_API_KEY has a line break or another character that a header cannot carry")
+
     def complete(self, messages: list[dict]) -> Completion:
         body = {
             "model": self.model,
@@ -78,11 +106,10 @@ class OpenAICompatibleClient:
                 url,
                 data=data,
                 method="POST",
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self.api_key}",
-                },
+                headers={"Content-Type": "application/json"},
             )
+            # A redirect must not take the key to another host.
+            request.add_unredirected_header("Authorization", f"Bearer {self.api_key}")
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as response:
                     payload = json.loads(response.read().decode("utf-8"))
@@ -100,12 +127,15 @@ class OpenAICompatibleClient:
                     continue
                 if exc.code not in RETRY_STATUS or attempt == self.retries:
                     raise ClientError(f"the model endpoint answered HTTP {exc.code}") from None
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            except (OSError, http.client.HTTPException) as exc:
                 if attempt == self.retries:
                     raise ClientError(f"the model endpoint is unreachable: {type(exc).__name__}") from None
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 if attempt == self.retries:
                     raise ClientError("the model endpoint returned non-JSON") from None
+            except ValueError as exc:
+                # A redirect or a proxy setting that urllib cannot use; its message quotes it.
+                raise ClientError(f"the request could not be sent: {type(exc).__name__}") from None
             time.sleep(delay)
             delay = min(delay * 2, 60.0)
         try:

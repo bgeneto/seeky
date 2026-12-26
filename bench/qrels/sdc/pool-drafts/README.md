@@ -36,3 +36,21 @@ Next steps after a directory is complete:
 If a run is interrupted, re-run the same `pool-drafter draft` command: the
 cache resumes where it stopped. `emit` rebuilds the files without calling the
 model.
+
+### Rebuild the committed drafts
+
+Both directories were made with brief v1. The brief is part of the key of every
+cached reply, and the brief in `docs/benchmarks/` is newer. Take v1 from the Git
+history and give it to `emit`:
+
+```powershell
+git show 48ee48d8:docs/benchmarks/pool-judgment-brief.md > <temp>/brief-v1.md
+$env:PYTHONPATH = "tools/pool-drafter"
+python -m pool_drafter emit --brief <temp>/brief-v1.md --output <directory> ...
+```
+
+Take `--drafted-by`, `--model` (`endpoint_model_alias`), `--depth`, `--split`,
+`--new-set-id` (`judgment_set_id`), and the runs from `draft-summary.json`. For
+`sdc-v2/dev/`, `tools/pool-drafter/scripts/run-sdc-v2-dev.ps1 -Mode emit` does
+all of this. When a reply is missing, for example with the newer brief, `emit`
+writes nothing and says how many are missing.

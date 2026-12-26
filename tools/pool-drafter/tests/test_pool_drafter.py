@@ -45,7 +45,7 @@ def make_corpus(root: Path) -> Path:
     docs, passages = [], []
     for doc, texts in {"doc-a": ["Faraday induction.", "Coils and flux."], "doc-b": ["Invoice 42."]}.items():
         full = "\n\n".join(texts)
-        docs.append({"_id": doc, "title": doc, "text": full, "metadata": {"text_sha256": sha(full), "languages": ["en"]}})
+        docs.append({"_id": doc, "title": doc, "text": full, "metadata": {"text_sha256": sha(full), "languages": ["en"], "source_set_id": "synthetic-office-v1"}})
         offset = 0
         for index, text in enumerate(texts, 1):
             passages.append(
@@ -233,7 +233,12 @@ class DraftTests(unittest.TestCase):
 
     def test_partial_cache_emits_an_incomplete_summary(self):
         run_drafts(self.context(FakeClient([])), self.pool.targets[:1], self.out, workers=1, progress=None)
-        summary = emit(self.context(FakeClient([])), self.pool, self.pool.targets, self.out, "sdc-v2", [], "dev", 20)
+        with self.assertRaisesRegex(DraftError, "1 of 2 replies are missing"):
+            emit(self.context(FakeClient([])), self.pool, self.pool.targets, self.out, "sdc-v2", [], "dev", 20)
+        self.assertFalse((self.out / "draft-summary.json").exists())
+        summary = emit(
+            self.context(FakeClient([])), self.pool, self.pool.targets, self.out, "sdc-v2", [], "dev", 20, partial=True
+        )
         self.assertFalse(summary["complete"])
         self.assertEqual(summary["missing_pairs"], 1)
 

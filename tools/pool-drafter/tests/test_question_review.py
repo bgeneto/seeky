@@ -284,6 +284,11 @@ class QuestionReviewCase(unittest.TestCase):
 
 
 class MessageTests(QuestionReviewCase):
+    def test_all_sources_is_said_once(self):
+        note = "--all-sources: files that are not synthetic"
+        self.assertEqual(self.run_cli("--all-sources").err.count(note), 1)
+        self.assertNotIn(note, self.run_cli().err)
+
     def test_the_system_message_is_the_committed_prompt(self):
         run = self.run_cli("--all-sources")
         self.assertEqual(run.code, 0, run.err)
@@ -577,6 +582,24 @@ class DraftTests(QuestionReviewCase):
         run = self.run_cli()
         self.assertEqual(run.summary["already_decided"], 3)
         self.assertEqual(set(run.client.sent()), {"vence dia cinco"})
+
+    def test_a_question_with_a_disagreement_goes_to_a_third_reviewer_only(self):
+        others = ["llm:first-reviewer@2027-01-01", "llm:second-reviewer@2027-01-01"]
+
+        def dispute(row):
+            row["provenance"] = provenance(state="verified") | {"verified_by": others[:1]}
+            if row["_id"] == "q-lease":
+                row["provenance"]["disputed_by"] = others[1:]
+
+        self.change_rows("queries.draft.jsonl", dispute)
+        self.change_rows("negative_queries.draft.jsonl", dispute)
+        for reviewer in others:
+            run = self.run_cli(reviewer=reviewer)
+            self.assertEqual((run.code, run.client.messages), (0, []), run.err)
+        run = self.run_cli()
+        self.assertEqual(run.code, 0, run.err)
+        self.assertEqual(len(run.client.sent()), 1)
+        self.assertEqual([row["query_id"] for row in read_jsonl(self.output)], ["q-lease"])
 
     def test_a_decided_draft_needs_no_key(self):
         for name in ("queries.draft.jsonl", "negative_queries.draft.jsonl"):

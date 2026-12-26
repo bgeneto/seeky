@@ -84,6 +84,9 @@ ANSWERS = ("file", "family")
 NEGATIVE_REASONS = ("subject_missing", "value_changed")
 # SPEC-0004-R31: of each kind in each split, and without an answer in each split.
 FAMILY_SET_MINIMUM = 50
+# SPEC-0004-R31: questions in each split for each of the two main languages.
+FAMILY_SET_LANGUAGE_MINIMUM = 200
+MAIN_LANGUAGES = {"pt": "Portuguese", "en": "English"}
 # SPEC-0004-R24: pool every system's documents and passages through depth 20.
 POOL_DEPTH = 20
 
@@ -146,6 +149,8 @@ NEGATIVE_KEYS = {"_id", "text", "language", "kind", "reason", "split", "provenan
 PROVENANCE_KEYS = {"drafted_by", "verified_by", "state", "adjudicated_by"}
 LLM_PROVENANCE_KEY = "llm_prompt_sha256"
 TOOL_PROVENANCE_KEY = "tool_config_sha256"
+# The reviewers who disagree with a verified record, until a third one decides.
+DISPUTE_KEY = "disputed_by"
 FILTER_KEYS = {
     "extensions",
     "modified_after",
@@ -541,7 +546,7 @@ def _validate_provenance(
 ) -> dict[str, Any]:
     if not isinstance(value, dict):
         _prov("provenance must be an object", file=file, line=line, field=field)
-    unknown = set(value) - PROVENANCE_KEYS - {LLM_PROVENANCE_KEY, TOOL_PROVENANCE_KEY}
+    unknown = set(value) - PROVENANCE_KEYS - {LLM_PROVENANCE_KEY, TOOL_PROVENANCE_KEY, DISPUTE_KEY}
     if unknown:
         _bad(f"unknown provenance field(s): {sorted(unknown)}", file=file, line=line, field=field)
     missing = PROVENANCE_KEYS - set(value)
@@ -598,7 +603,44 @@ def _validate_provenance(
             _prov("adjudication needs two distinct reviewers", file=file, line=line, field="verified_by")
     elif adjudicated_by is not None:
         _prov("adjudicated_by must be null unless state is adjudicated", file=file, line=line, field="adjudicated_by")
+    if DISPUTE_KEY in value:
+        disputed_by = value[DISPUTE_KEY]
+        if not (
+            isinstance(disputed_by, list)
+            and disputed_by
+            and all(_is_reviewer(item) for item in disputed_by)
+            and len(set(disputed_by)) == len(disputed_by)
+            and not set(disputed_by) & set(verified_by)
+        ):
+            _prov(
+                "disputed_by must name distinct reviewers who did not verify the record",
+                file=file,
+                line=line,
+                field=DISPUTE_KEY,
+            )
+        if state != "verified":
+            _prov("disputed_by is valid only on a verified record", file=file, line=line, field=DISPUTE_KEY)
     return value
+
+
+def _require_agreement(rows: Iterable[_Row]) -> None:
+    """SPEC-0004 5.5: a disagreement is adjudicated before it enters a frozen set."""
+
+    disputed = [
+        row
+        for row in rows
+        if isinstance(row.data.get("provenance"), dict) and DISPUTE_KEY in row.data["provenance"]
+    ]
+    if not disputed:
+        return
+    questions = sorted({str(row.data.get("query_id", row.data.get("_id"))) for row in disputed})
+    _ineligible(
+        f"reviewers disagree on {len(questions)} question(s), and a third one has not decided: "
+        + ", ".join(questions),
+        file=disputed[0].file,
+        line=disputed[0].line,
+        field=f"provenance.{DISPUTE_KEY}",
+    )
 
 
 def _require_eligible(provenance: dict[str, Any], *, file: str, line: int | None = None) -> None:
@@ -1385,6 +1427,17 @@ def _validate_family_minima(
             file=file,
             field="kind",
         )
+    for language_slice, language in MAIN_LANGUAGES.items():
+        for split in SPLITS:
+            count = sum(
+                1 for query in included if (query["language_slice"], query["split"]) == (language_slice, split)
+            )
+            if count < FAMILY_SET_LANGUAGE_MINIMUM:
+                _bad(
+                    f"minimum not met for {language} in {split}: {count} < {FAMILY_SET_LANGUAGE_MINIMUM}",
+                    file=file,
+                    field="language_slice",
+                )
     seen: dict[str, str] = {}
     for question in included + without_answer:
         first = seen.setdefault(_question_text(question["text"]), question["_id"])
@@ -1613,6 +1666,7 @@ def _check_reviewers(root: Path, rows: Iterable[dict[str, Any]]) -> None:
         humans = [provenance["drafted_by"], *provenance["verified_by"]]
         if provenance["adjudicated_by"] is not None:
             humans.append(provenance["adjudicated_by"])
+        humans.extend(provenance.get(DISPUTE_KEY, []))
         for human in humans:
             if not human.startswith("human:"):
                 continue
@@ -1708,6 +1762,7 @@ def validate_judgment_set(
     if state == "frozen":
         _validate_file_hashes(root, manifest)
         _check_pool_coverage(names["pools"], document_judged, passage_ids)
+        _require_agreement(records)
         for row in records:
             if row.data["provenance"]["state"] == "rejected":
                 _ineligible("a frozen set must omit rejected records", file=row.file, line=row.line)
@@ -1819,6 +1874,7 @@ def freeze_split(draft_dir: Path, corpus_root: Path | None = None) -> dict[str, 
         _validate_document_qrels(
             names["documents"], manifest, queries, corpus, passage_grades, passage_ids
         )
+    _require_agreement(names["queries"] + names["negatives"] + names["documents"] + names["passages"])
     _validate_split(
         queries, manifest, names["documents"], [], corpus, file="queries.draft.jsonl"
     )
@@ -1871,6 +1927,7 @@ def publish(draft_dir: Path, output_dir: Path, corpus_root: Path | None = None) 
         names["documents"], manifest, queries, corpus, passage_grades, passage_ids
     )
     _validate_pools(names["pools"], manifest, queries, corpus)
+    _require_agreement(names["queries"] + names["negatives"] + names["documents"] + names["passages"])
     _check_reviewers(
         root,
         [
@@ -2029,6 +2086,7 @@ def trim(draft_dir: Path, *, per_kind: int | None = None) -> dict[str, Any]:
         names["documents"], manifest, queries, None, passage_grades, passage_ids
     )
     _validate_pools(names["pools"], manifest, queries, None)
+    _require_agreement(names["queries"] + names["negatives"] + names["documents"] + names["passages"])
 
     accepted: dict[tuple[str, str], list[str]] = {
         (kind, split): [] for kind in KINDS for split in SPLITS

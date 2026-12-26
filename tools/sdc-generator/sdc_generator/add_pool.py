@@ -28,6 +28,7 @@ from .judgments import (
     _pool,
     _pool_key,
     _read_rows,
+    _require_agreement,
     _require_str,
     _Row,
     _validate_document_qrels,
@@ -99,6 +100,28 @@ def add_pool(draft_dir: Path, pool_dir: Path, corpus_root: Path) -> dict[str, An
                 line=row.line,
                 field="query_id",
             )
+
+    # A review of the pool also writes to the questions of the pool directory:
+    # its disagreements, and what a third reviewer decided.
+    found_queries = _read_rows(Path(pool_dir) / _QUERIES, f"pool/{_QUERIES}", required=False)
+    for row in found_queries:
+        _require_str(row.data.get("_id"), "_id", file=row.file, line=row.line)
+        _validate_provenance(row.data.get("provenance"), file=row.file, line=row.line)
+    _require_agreement(
+        names["queries"] + names["documents"] + names["passages"]
+        + found_queries + found_documents + found_passages
+    )
+    rejected = sorted(
+        row.data["_id"]
+        for row in found_queries
+        if row.data["_id"] in included and row.data["provenance"]["state"] == "rejected"
+    )
+    if rejected:
+        _bad(
+            "the review of the pool rejected questions that the draft has; they need a new draft "
+            f"without them (SPEC-0004 5.4): {', '.join(rejected)}",
+            file=f"pool/{_QUERIES}",
+        )
 
     pools = {_pool_key(row.data): row.data for row in names["pools"]}
     before = len(pools)

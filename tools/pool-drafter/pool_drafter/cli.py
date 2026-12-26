@@ -39,6 +39,7 @@ from .adjudicate import (
 )
 from .client import FatalClientError, OpenAICompatibleClient
 from .draft import (
+    ALL_SOURCES_HELP,
     DraftContext,
     DraftError,
     check_drafted_by,
@@ -46,6 +47,7 @@ from .draft import (
     emit,
     load_documents,
     load_jsonl,
+    require_synthetic,
     run_drafts,
 )
 from .judge import load_brief
@@ -196,6 +198,7 @@ def _review_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--limit", type=int, help="review only the first N queries (trial run)")
     parser.add_argument("--prompt", type=Path, default=DEFAULT_REVIEW_PROMPT, help="committed review prompt")
+    parser.add_argument("--all-sources", action="store_true", help=ALL_SOURCES_HELP)
     parser.add_argument("--cache", type=Path, help=f"resumable reply cache (default: <pool>/{REVIEW_CACHE})")
     parser.add_argument("--document-chars", type=int, default=6000, help="per-document text sent to the reviewer")
     parser.add_argument("--passage-chars", type=int, default=1200, help="per-passage text sent to the reviewer")
@@ -310,6 +313,10 @@ def _review(args) -> int:
         if args.limit < 1:
             raise ReviewError("--limit must be 1 or higher")
         evidences = evidences[: args.limit]
+    require_synthetic(
+        [documents[name].metadata for name in sorted({d for e in evidences for d in e.draft_documents})],
+        args.all_sources,
+    )
     client = OpenAICompatibleClient(
         url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout, disable_reasoning=args.disable_reasoning
     )
@@ -361,6 +368,7 @@ def _adjudication_args(parser: argparse.ArgumentParser) -> None:
         help="concurrent requests; the default is one dispute at a time",
     )
     parser.add_argument("--limit", type=int, help="adjudicate only the first N disputed pairs (trial run)")
+    parser.add_argument("--all-sources", action="store_true", help=ALL_SOURCES_HELP)
     parser.add_argument("--cache", type=Path, help=f"resumable reply cache (default: <pool>/{ADJUDICATION_CACHE})")
     parser.add_argument("--document-chars", type=int, default=6000, help="document text sent to the adjudicator")
     parser.add_argument("--passage-chars", type=int, default=1200, help="per-passage text sent to the adjudicator")
@@ -459,6 +467,11 @@ def _adjudicate(args) -> int:
         if args.limit < 1:
             raise AdjudicationError("--limit must be 1 or higher")
         evidences = evidences[: args.limit]
+    # The later passes of this command ask about these documents again, and no others.
+    require_synthetic(
+        [documents[name].metadata for name in sorted({e.dispute.document_id for e in evidences})],
+        args.all_sources,
+    )
     client = OpenAICompatibleClient(url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout, json_mode=args.json_mode)
     context = AdjudicationContext(
         load_adjudication_prompt(), client, args.model, args.adjudicated_by, set_id, base_set_id, args.split
@@ -675,9 +688,15 @@ def main(argv: list[str] | None = None) -> int:
     draft.add_argument("--limit", type=int, help="draft only the first N pairs (trial run)")
     draft.add_argument("--max-tokens", type=int, default=4096)
     draft.add_argument("--timeout", type=float, default=180.0)
+    draft.add_argument("--all-sources", action="store_true", help=ALL_SOURCES_HELP)
     emit_cmd = sub.add_parser("emit", help="rebuild the draft files from responses.jsonl (no network)")
     _common(emit_cmd)
     _draft_args(emit_cmd)
+    emit_cmd.add_argument(
+        "--partial",
+        action="store_true",
+        help="write the judgments that there are when replies are missing; by default nothing is written",
+    )
     questions = sub.add_parser("draft-questions", help="a model writes the questions that no rule can make")
     add_question_arguments(questions)
     review = sub.add_parser("review", help="verify the pool's draft judgments with the review prompt and write the review log")
@@ -720,9 +739,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "draft":
             asked = [pair for pair in pool.targets if context.asked(*pair) == pair[1]]
             targets = asked[: args.limit] if args.limit else asked
+            require_synthetic(
+                [context.documents[name].metadata for name in sorted({doc for _, doc in targets})],
+                args.all_sources,
+            )
             stats = run_drafts(context, targets, args.output, workers=args.workers)
             print(json.dumps(stats, sort_keys=True), file=sys.stderr)
-        summary = emit(context, pool, pool.targets, args.output, args.new_set_id, run_files, args.split, args.depth)
+        # A draft run has just asked for the replies: it keeps what came.
+        partial = args.command == "draft" or args.partial
+        summary = emit(
+            context, pool, pool.targets, args.output, args.new_set_id, run_files, args.split, args.depth, partial=partial
+        )
         if judgment_set.one_copy_per_family:
             write_pool_draft(judgment_set, {row.query_id for row in pool.rows}, args.output)
         print(json.dumps({k: summary[k] for k in ("drafted_pairs", "missing_pairs", "grade_counts", "complete")}, sort_keys=True))

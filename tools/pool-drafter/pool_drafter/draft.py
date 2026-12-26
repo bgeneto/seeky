@@ -18,6 +18,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Iterable
 
 from .client import ChatClient, ClientError
 from .judge import FILES_WITHOUT_TEXT, Brief, Document, JudgmentError, parse_judgment, qrel_rows, twin_passages, user_message
@@ -66,6 +67,37 @@ def synthetic_set(source_set_id: object, sources_dir: Path) -> bool:
         raise DraftError(f"unknown source set {source_set_id!r}")
     items = json.loads(path.read_text(encoding="utf-8"))["items"]
     return bool(items) and all(item["origin"] == "synthetic" for item in items)
+
+
+ALL_SOURCES_NOTE = (
+    "pool-drafter: --all-sources: files that are not synthetic are sent to the model; "
+    "it must run on this computer, or the maintainer must have allowed it"
+)
+ALL_SOURCES_HELP = (
+    "also send files that are not synthetic. Only for a model on this computer, "
+    "or after a decision of the maintainer: a hosted model reads synthetic files only"
+)
+
+
+def require_synthetic(metadata: Iterable[dict], all_sources: bool, sources_dir: Path = SOURCE_SETS) -> None:
+    """Refuse a run that would send a file that is not synthetic (ADR-0028), before its first request.
+
+    ``metadata`` is that of every document that a request would show. The message
+    has numbers and source set names only.
+    """
+
+    if all_sources:
+        print(ALL_SOURCES_NOTE, file=sys.stderr)
+        return
+    counts = Counter(row.get("source_set_id") for row in metadata)
+    foreign = {name: count for name, count in counts.items() if not synthetic_set(name, sources_dir)}
+    if foreign:
+        listed = ", ".join(f"{name}: {count}" for name, count in sorted(foreign.items()))
+        raise DraftError(
+            f"{sum(foreign.values())} of {sum(counts.values())} documents of this run are not synthetic "
+            f"({listed}), and a hosted model reads synthetic files only (ADR-0028). Nothing was sent. "
+            "For a model on this computer, or after a decision of the maintainer, pass --all-sources"
+        )
 
 
 def corpus_hash(corpus_dir: Path) -> str:
@@ -252,10 +284,14 @@ def emit(
     run_files: list[dict],
     split: str,
     depth: int,
+    partial: bool = False,
 ) -> dict:
-    """Write the sorted draft files and a provenance summary from the cache."""
+    """Write the sorted draft files and a provenance summary from the cache.
 
-    output.mkdir(parents=True, exist_ok=True)  # emit can run before any draft
+    A missing reply writes nothing unless ``partial``: a new brief or a changed
+    document has no cached reply, and the files would lose their judgments.
+    """
+
     cache = load_cache(output)
     documents_rows, passage_rows = [], []
     grades = Counter()
@@ -282,6 +318,13 @@ def emit(
         grades[judgment.grade] += 1
         if entry.get("fingerprint"):
             fingerprints.add(entry["fingerprint"])
+    if missing and not partial:
+        raise DraftError(
+            f"{len(missing)} of {len(targets)} replies are missing from {RESPONSES}; nothing was written. "
+            "A reply is cached for one brief, drafter, model, and document text. Run draft, "
+            "or emit --partial to write the judgments that there are"
+        )
+    output.mkdir(parents=True, exist_ok=True)  # emit can run before any draft
     documents_rows.sort(key=lambda row: (row["query_id"], row["document_id"]))
     passage_rows.sort(key=lambda row: (row["query_id"], row["document_id"], row["passage_id"]))
 

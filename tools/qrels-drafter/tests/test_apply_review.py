@@ -215,7 +215,13 @@ class ApplyReview(unittest.TestCase):
             {"query_id": other, "verdict": "accept"},
         ], reviewer="llm:second-model@2026-12-26")
         self.assertEqual((summary["needs_adjudication"], summary["reject"]), ([target], 0))
-        self.assertEqual(self._rows(target), before)
+        self.assertEqual(summary["open_disagreements"], [target])
+        # Nothing changes but the mark of the disagreement.
+        self.assertEqual(before[0]["provenance"].pop("state"), "verified")
+        query, documents, passages = self._rows(target)
+        self.assertEqual(query["provenance"].pop("state"), "verified")
+        self.assertEqual(query["provenance"].pop("disputed_by"), ["llm:second-model@2026-12-26"])
+        self.assertEqual((query, documents, passages), before)
         self.assertEqual(self._rows(other)[0]["provenance"]["state"], "verified")
 
     def test_generator_accepts_the_reviewed_set(self):
@@ -246,6 +252,129 @@ class ApplyReview(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.directory.iterdir()), names)
         with self.assertRaises(ValueError):
             self._apply([{"query_id": "q-stray", "verdict": "accept"}])
+
+
+SECOND = "llm:second-model@2026-12-26"
+THIRD = "human:third"
+
+
+class Disagreement(unittest.TestCase):
+    """What a second reviewer disputes stays marked until a third one decides (SPEC-0004 5.5)."""
+
+    setUp = ApplyReview.setUp
+    tearDown = ApplyReview.tearDown
+    _apply = ApplyReview._apply
+    _rows = ApplyReview._rows
+
+    def _bytes(self) -> dict:
+        return {path.name: path.read_bytes() for path in self.directory.iterdir()}
+
+    def _records(self, query_id: str) -> list[dict]:
+        query, documents, passages = self._rows(query_id)
+        return [query, *documents, *passages]
+
+    def _disputed_query(self) -> str:
+        self._apply([{"query_id": self.ids[0], "verdict": "accept"}])
+        self._apply([{"query_id": self.ids[0], "verdict": "reject"}], reviewer=SECOND)
+        return self.ids[0]
+
+    def _disputed_grade(self) -> tuple[str, str]:
+        """A verified question, and the document whose grade the second reviewer disputes."""
+
+        query_id = self.ids[0]
+        self._apply([{"query_id": query_id, "verdict": "accept"}])
+        row = next(row for row in self._rows(query_id)[1] if row["grade"] >= 1)
+        summary = self._apply([self._grade(query_id, row, 0)], reviewer=SECOND)
+        self.assertEqual(summary["open_disagreements"], [query_id])
+        return query_id, row["document_id"]
+
+    def _grade(self, query_id: str, row: dict, grade: int) -> dict:
+        return {"query_id": query_id, "verdict": "fix_grades", "passage_grades": [], "document_grades": [
+            {"document_id": row["document_id"], "grade": grade,
+             "evidence_passage_ids": row["evidence_passage_ids"] if grade else [], "subtopic_labels": []}]}
+
+    def _document(self, query_id: str, document_id: str) -> dict:
+        return next(row for row in self._rows(query_id)[1] if row["document_id"] == document_id)
+
+    def test_another_grade_for_a_verified_row_marks_that_row(self):
+        self._apply([{"query_id": self.ids[0], "verdict": "accept"}])
+        before = self._rows(self.ids[0])
+        query_id, document_id = self._disputed_grade()
+        self.assertEqual(validate(self.directory).returncode, 0)
+        after = self._rows(query_id)
+        row = next(row for row in after[1] if row["document_id"] == document_id)
+        self.assertEqual(row["provenance"].pop("disputed_by"), [SECOND])
+        # The grade and the rest of the provenance stay.
+        self.assertEqual(after, before)
+
+    def test_the_third_reviewer_upholds_a_question(self):
+        query_id = self._disputed_query()
+        summary = self._apply([{"query_id": query_id, "verdict": "accept"}], reviewer=THIRD)
+        self.assertEqual((summary["open_disagreements"], summary["adjudicated_records"]), ([], 1))
+        provenance = self._rows(query_id)[0]["provenance"]
+        self.assertEqual(provenance["state"], "adjudicated")
+        self.assertEqual(provenance["adjudicated_by"], THIRD)
+        self.assertEqual(provenance["verified_by"], [REVIEWER, SECOND, THIRD])
+        self.assertNotIn("disputed_by", provenance)
+        finished = validate(self.directory)
+        self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
+
+    def test_the_third_reviewer_rejects_a_question(self):
+        query_id = self._disputed_query()
+        summary = self._apply([{"query_id": query_id, "verdict": "reject"}], reviewer=THIRD)
+        self.assertEqual((summary["open_disagreements"], summary["reject"]), ([], 1))
+        for row in self._records(query_id):
+            self.assertEqual(row["provenance"]["state"], "rejected")
+            self.assertIsNone(row["provenance"]["adjudicated_by"])
+            self.assertNotIn("disputed_by", row["provenance"])
+        self.assertEqual(self._rows(query_id)[0]["provenance"]["verified_by"], [REVIEWER, SECOND, THIRD])
+        finished = validate(self.directory)
+        self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
+
+    def test_the_third_reviewer_decides_a_grade_either_way(self):
+        for decided in ("the first grade", "another grade"):
+            with self.subTest(decided):
+                self.tearDown()
+                self.setUp()
+                query_id, document_id = self._disputed_grade()
+                row = self._document(query_id, document_id)
+                grade = row["grade"] if decided == "the first grade" else 0
+                entry = self._grade(query_id, row, grade)
+                summary = self._apply([entry], reviewer=THIRD)
+                self.assertEqual(summary["open_disagreements"], [])
+                self.assertEqual(summary["reviewer_drafts"], 0)
+                row = self._document(query_id, document_id)
+                self.assertEqual(row["grade"], grade)
+                self.assertEqual(row["provenance"]["state"], "adjudicated")
+                self.assertEqual(row["provenance"]["adjudicated_by"], THIRD)
+                self.assertEqual(row["provenance"]["verified_by"], [REVIEWER, SECOND, THIRD])
+
+    def test_a_reviewer_who_gave_a_verdict_is_not_the_third(self):
+        # The first reviewer, the second, and the one who drafted the question.
+        writer = "llm:writer@2026-12-26"
+        rows = read_jsonl(self.directory / "queries.draft.jsonl")
+        provenance = rows[0]["provenance"]
+        provenance.pop("tool_config_sha256", None)
+        provenance |= {"drafted_by": writer, "llm_prompt_sha256": "0" * 64}
+        write_bytes(self.directory / "queries.draft.jsonl", jsonl_bytes(rows))
+        query_id = self._disputed_query()
+        before = self._bytes()
+        for reviewer in (REVIEWER, SECOND, writer):
+            for verdict in ("accept", "reject"):
+                with self.subTest(reviewer=reviewer, verdict=verdict):
+                    summary = self._apply([{"query_id": query_id, "verdict": verdict}], reviewer=reviewer)
+                    self.assertEqual(summary["open_disagreements"], [query_id])
+                    self.assertEqual(summary["needs_adjudication"], [query_id])
+                    self.assertEqual(self._bytes(), before)
+
+    def test_a_rewrite_or_an_undecided_verdict_leaves_it_open(self):
+        query_id = self._disputed_query()
+        before = self._bytes()
+        for verdict in ("fix_query", "needs_adjudication"):
+            with self.subTest(verdict):
+                summary = self._apply([{"query_id": query_id, "verdict": verdict}], reviewer=THIRD)
+                self.assertEqual(summary["open_disagreements"], [query_id])
+                self.assertEqual(self._bytes(), before)
 
 
 class ApplyReviewToADeskDraft(unittest.TestCase):

@@ -79,7 +79,7 @@ def make_corpus(root: Path) -> Path:
         documents.append(
             {"_id": document_id, "title": document_id, "text": full,
              "metadata": {"text_sha256": sha(full), "format": format_, "languages": ["pt-BR"],
-                          "relative_path": f"files/{path}"}}
+                          "relative_path": f"files/{path}", "source_set_id": "synthetic-office-v1"}}
         )
         offset = 0
         for index, text in enumerate(texts, 1):
@@ -212,8 +212,8 @@ class PoolFromListsTests(ListsCase):
                 encoding="utf-8",
             )
             runs += ["--run", f"{system}={path}"]
-        self.assertEqual(self.tool("emit", "--depth", "2", *runs, output=self.tmp / "runs"), 3, self.stderr)
-        self.assertEqual(self.tool("emit", "--depth", "2", *self.arguments(), output=self.tmp / "lists"), 3, self.stderr)
+        self.assertEqual(self.tool("emit", "--partial", "--depth", "2", *runs, output=self.tmp / "runs"), 3, self.stderr)
+        self.assertEqual(self.tool("emit", "--partial", "--depth", "2", *self.arguments(), output=self.tmp / "lists"), 3, self.stderr)
         rows = read_jsonl(self.tmp / "lists" / "pools.draft.jsonl")
         self.assertEqual(rows, read_jsonl(self.tmp / "runs" / "pools.draft.jsonl"))
         self.assertEqual(len(rows), 7)  # doc-b is third for q-concept in "app"
@@ -224,7 +224,7 @@ class PoolFromListsTests(ListsCase):
         lists = lists_file(self.tmp, "l.json", {"q-code": ["doc-c"]})
         run = self.tmp / "r.trec"
         run.write_text("q-code Q0 doc-a 1 1.0 tag\n", encoding="utf-8")
-        self.assertEqual(self.tool("emit", "--lists", f"app:first={lists}", "--run", f"text={run}"), 3, self.stderr)
+        self.assertEqual(self.tool("emit", "--partial", "--lists", f"app:first={lists}", "--run", f"text={run}"), 3, self.stderr)
         rows = read_jsonl(self.tmp / "out" / "pools.draft.jsonl")
         self.assertEqual({(row["system_id"], row["run_id"]) for row in rows}, {("app", "first"), ("text", "tag")})
 
@@ -272,7 +272,7 @@ class DraftSetTests(ListsCase):
         return ["--lists", f"{system}={lists_file(self.tmp, system + '.json', self.ANSWERS)}"]
 
     def queries(self, *extra) -> list[str]:
-        self.assertEqual(self.tool("emit", *self.lists(), *extra), 3, self.stderr)
+        self.assertEqual(self.tool("emit", "--partial", *self.lists(), *extra), 3, self.stderr)
         return sorted({query for query, _ in self.pooled(self.tmp / "out")})
 
     def test_a_draft_set_and_a_frozen_split_work_as_the_set(self):

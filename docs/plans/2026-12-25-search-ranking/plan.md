@@ -13,8 +13,7 @@
 ## Current state
 
 - **Next:** repair what the independent review of the wave found (D22, [`findings.md`](findings.md)),
-  one commit for each group. Open: C36 and C38 (questions that a later wave can ask again), C42 and
-  C43 (what may be sent to a model).
+  one commit for each group. Open: C36 and C38 (questions that a later wave can ask again).
   Then the report (S1.9), with indexes and records made again by the last commit: those of the days
   before have the faults C33 to C35.
 - **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
@@ -949,3 +948,7 @@ for new indexing; a tie keeps what exists.
   pictures it leaves out, `--with-images` indexes them, and a record names the model that recognized its text.
   Recognition runs in the lane of the text model: without that model the flag stops the run, and no record
   says that scans were read.
+- 2026-12-26 — llm:claude-opus-5-6 — corrections of the review, third group (C42, C43): `draft`, `review`, and
+  `adjudicate` could have sent files that are not synthetic without a word; now they stop before the first
+  request, unless `--all-sources` is given. Nothing was sent this way. `emit` no longer writes over judgments when replies are
+  missing. Two reviewers who disagree leave a mark in the draft, and a third one decides.
