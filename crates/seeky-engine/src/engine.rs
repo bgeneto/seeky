@@ -3026,6 +3026,13 @@ fn log_webgpu_refusal(error: &seeky_provision::ProvisionError) {
     );
 }
 
+/// The memory gauge that the engine reads. A unit test has a fixed one, which
+/// never pauses, so that it does not depend on the free memory of the computer.
+#[cfg(not(test))]
+type Gauge = crate::extraction::ProcessMemory;
+#[cfg(test)]
+type Gauge = crate::indexing::UnknownMemory;
+
 impl Engine {
     #[allow(clippy::needless_pass_by_value)] // SPEC-0002 section 4.2 takes the config by value
     pub fn open(config: EngineConfig, events: Arc<dyn EngineEvents>) -> Result<Engine> {
@@ -3444,7 +3451,7 @@ impl Engine {
                 )),
                 Arc::new(crate::indexing::SystemClock),
                 Arc::new(crate::indexing::CeilingPressure::dynamic(
-                    Arc::new(crate::extraction::ProcessMemory),
+                    Arc::<Gauge>::default(),
                     // The governor's dynamic host-RAM ceiling, the same helper
                     // the indexing lanes size their windows with (ADR-0071,
                     // SPEC-0009-R26): read on every check, so the step stops at
@@ -3490,14 +3497,14 @@ impl Engine {
                     Arc::new(crate::extraction::GuardedExtraction::new(
                         extraction,
                         clock.clone(),
-                        Arc::new(crate::extraction::ProcessMemory),
+                        Arc::<Gauge>::default(),
                     )),
                     test_lexical,
                     chunk_plan,
                     control_channel.clone(),
                     Some(ocr.clone()),
                 )
-                .with_memory_gauge(Arc::new(crate::extraction::ProcessMemory))
+                .with_memory_gauge(Arc::<Gauge>::default())
                 .with_loaded_embedder(loaded_embedder)
                 .with_idle_reranker_evictor({
                     let state = Arc::clone(&engine_state);
@@ -3559,7 +3566,7 @@ impl Engine {
             scheduler_config,
             code_indexing,
             metrics,
-            Arc::new(crate::extraction::ProcessMemory),
+            Arc::<Gauge>::default(),
             reconcile,
         ));
         scheduler.set_image_ocr(image_ocr);
