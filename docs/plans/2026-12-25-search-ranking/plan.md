@@ -165,7 +165,7 @@ supersedes that decision, in part or whole, and that the index of ADRs says so.
 |---|---|---|
 | 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (R3, R4, R17, R25, R41, R42, R69, R70), 0003 (R17 to R19, R23, R24, R32, R41 to R49), 0004 (R15, R17, R20 to R22, R24, R28 to R32), 0005 (R19), 0006 (R23, R30, R44), 0008 (R8), 0009 (R2), 0010 (R1, R4, R17, R42, R45, R58, R70) |
 | 2 | [ADR-0106](../../adr/0106-every-file-can-be-found.md): every file can be found. Changes 0083 (the table of names also holds files without text), 0055 (quotes and minus read the name), 0078 (every page of a TIFF), and 0091 (a second recipe version for files without text). [ADR-0107](../../adr/0107-a-page-that-is-too-large-is-made-smaller.md), small: a page that is too large is made smaller, not refused; changes 0078 (its limit of pixels) | 0002 (R25, R41, R61, R64, R70 to R74), 0006 (R19, R57, R71, R72), 0007 (R62), 0008 (R8, R26, R27, R33, R36 to R38), 0009 (R17, R21, R38, R39), 0010 (R14, R17, R18, R28, R31 to R33, R61, R71 to R77), 0014 (R131 to R134) |
-| 3 | [ADR-0109](../../adr/0109-the-words-of-a-query-are-read-once.md): the words of a query are read once. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0070, 0084, and 0104 | 0001 (§5.3, `unsafe`), 0002 (R66, R67, R75, R76), 0006 (R44, R45, R57, R73), 0010 (R15, R16, R19, R63, R70, R78 to R83), 0011 (R9, R11, R13), 0014 (R118, R120, R123, R135) |
+| 3 | [ADR-0109](../../adr/0109-the-words-of-a-query-are-read-once.md): the words of a query are read once. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0046, 0055 (decision 3), 0070, 0084, and 0104 | 0001 (§5.3, `unsafe`), 0002 (R66, R67, R75, R76), 0006 (R44, R45, R57, R73, R74), 0010 (R15, R16, R19, R63, R70, R78 to R83), 0011 (R9, R11, R13), 0014 (R118, R120, R123, R135) |
 | 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
 | 5 | new, small: more rows on request. The setting of 0082 stays, for the first rows | 0014 |
 | 6 | none | 0002 and 0010 (when each stage starts) |
@@ -346,11 +346,11 @@ of names grows by a third.
 **Acceptance:** what is found is what is highlighted; full text p95 on the desk copy is not
 above today's.
 **Gates:** Q2 in every language (P5), with `miracl-es` for a language without rules; Q3; S1.
-**Tests:** `the_plural_table_of_the_plan_holds_both_ways` (11 pairs of a grammar table and 27
-hard ones, with and without accents), `no_form_is_a_prefix_match`,
+**Tests:** `the_plural_table_of_the_plan_holds_both_ways` (11 pairs of a grammar table and 44
+hard ones, with and without accents; section 8 of `evidence.md`), `no_form_is_a_prefix_match`,
 `function_words_are_never_a_concept`, `a_query_of_function_words_only_keeps_them`,
 `glued_names_split_at_case_and_digits`, `a_glued_word_still_finds_itself_in_the_text`,
-`an_extension_word_does_not_change_the_order_rule`,
+`an_extension_word_does_not_change_the_order_rule`, `an_extension_word_is_evidence_for_files_of_that_type`,
 `a_memo_of_other_rules_is_rebuilt` (S1.12),
 `search_snippet_and_preview_agree_on_every_form`, `quotes_stay_exact`,
 `half_a_word_still_finds_after_enter`, `a_word_without_forms_keeps_its_prefix_search`,

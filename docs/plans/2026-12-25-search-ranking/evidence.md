@@ -247,10 +247,18 @@ BM25 (`k1` 1.2, `b` 0.75), and all forms of a word count as one word, except in 
 | The chosen rule, each form as its own word in SQLite's `bm25()` | 57.1 | | | |
 
 - **Languages**, today and the chosen rule. Desk: Portuguese 55.2 and 55.8, English 63.0 and 62.9; German, Spanish, and
-  French 100 in both. Old sets: Portuguese wins 5.3, 2.9, and 1.7 points. No language loses, except French in
+  French 100 in both. In the old sets Portuguese wins 5.3, 2.9, and 1.7 points, and no language loses, except French in
   `sdc-v3` (92.5 and 90.6, 8 questions).
 - **Kinds of the desk.** Swapped number 90.6 and 92.7, an idea in other words 10.8 and 12.2, code 27.4 and 29.0, data 98.8 and
   99.4, function words 89.6 and 89.9. Two lose more than 2 points in the text alone: a name with a detail (66.5 and
   63.9) and scans (59.8 and 57.5). Gate Q2 looks at them in the whole search.
 - **Recall** in the first 100 of the desk is the same for all rules (73.0 to 73.1).
 - **Capitals.** Of 49,998 names of the real index, 492 have a function word in capitals that is not typed with Caps Lock.
+- **The pairs that the test of the rules holds**, in both directions, typed with and without accents. From a grammar table: sala
+  salas, animal animais, papel papéis, farol faróis, homem homens, flor flores, pão pães, coração corações, cidadão cidadãos, mal
+  males, lápis lápis. Hard ones: mão mãos, mãe mães, cão cães, alemão alemães, irmão irmãos, reunião reuniões, mês
+  meses, país países, pai pais, gás gases, português portugueses, herói heróis, réptil répteis, fácil fáceis, funil funis, barril
+  barris, imóvel imóveis, azul azuis, sol sóis, caráter caracteres, cônsul cônsules, juiz juízes, luz luzes, item itens, álbum
+  álbuns, hífen hifens, índice índices, nível níveis, órgão órgãos, vez vezes, analysis analyses, box boxes, city cities, child children,
+  person people, index indices, matrix matrices, leaf leaves, foot feet, class classes, process processes, man men, criterion
+  criteria, policy policies.
