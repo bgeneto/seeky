@@ -433,11 +433,11 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 
 - [x] S6.1 The records of this wave, reviewed
 - [ ] S6.2 Names, full text, and the embedding of the query start together; none waits for another
-- [ ] S6.3 The table of names and the list of extensions follow a commit by its difference
+- [x] S6.3 The table of names and the list of extensions follow a commit by its difference
 - [ ] S6.4 A replaced search stops inside SQLite and inside the vector scan; the same text is
   not searched twice; replaced searches never make the engine "busy"
 - [ ] S6.5 Equal passages take one place among the candidates, and one document only some
-- [ ] S6.6 A commit does not open again the vector files that did not change (B36). Equal vectors are
+- [x] S6.6 A commit does not open again the vector files that did not change (B36). Equal vectors are
   read once only when that saves at least 10 % of the scan without a new format of files; else D7 is
   refused, with the numbers
 - [ ] S6.7 A search for common words only, whatever their number, reads the newest 20,000 passages
@@ -1470,3 +1470,7 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — The records of Wave 6 are written and accepted (S6.1, ADR-0112). Their reader found
   thirteen points; the largest: a passage that only one list cut keeps its cosine, and a word of a search for common
   words only never counts as missing from a file.
+- 2026-12-26 — llm:claude-opus-5-6 — S6.3 and S6.6. With 100,000 names, the first search after a commit takes 6.9 ms
+  instead of 143 (p50, one changed file; 16.5 ms with 1,000). With 31 segments, opening the vectors again takes 1.0 ms
+  instead of 15.6. Equal vectors read once are refused (D7): with 9.5, 12.7, and 18.8 % of them skipped, the scan takes
+  28.2, 23.5, and 19.3 ms instead of 28.2, 24.5, and 23.0, and the map costs 83 to 265 ms when the index opens.

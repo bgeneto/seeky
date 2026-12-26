@@ -11,8 +11,8 @@ use std::sync::Arc;
 pub(super) struct Evidence {
     pub(super) table: Arc<NameTable>,
     pub(super) forms: NameForms,
-    /// One for each interned extension of the table.
-    pub(super) exts: Vec<ExtName>,
+    /// For each part of the table, one for each interned extension.
+    pub(super) exts: [Vec<ExtName>; 2],
     /// The concepts that match by their start too.
     pub(super) by_start: u64,
     /// For each concept, the files whose name or folders have it.
@@ -29,13 +29,13 @@ impl Evidence {
         in_folders: &mut [u32],
         buffer: &mut String,
     ) -> u32 {
-        let entry = &self.table.entries[at];
-        let ext = &self.exts[usize::from(entry.ext_id)];
-        let stem = self.table.stem(at);
+        let (side, part, local) = self.table.part(at);
+        let entry = &part.entries[local];
+        let ext = &self.exts[side][usize::from(entry.ext_id)];
+        let stem = part.stem(local);
         // The paths first: they use the buffer for their own text.
         let mut path = Found::default();
-        self.table
-            .scan_paths(&self.forms, entry, ext, stem, buffer, &mut path);
+        part.scan_paths(&self.forms, entry, ext, stem, buffer, &mut path);
         count(in_names, path.held(self.by_start) | ext.whole);
 
         // A form in a row can run from a word into the next ones, and into the
@@ -54,7 +54,7 @@ impl Evidence {
             count(in_names, found.held(self.by_start));
         }
 
-        for folder in components(self.table.dirs.name(entry.dir_id as usize)) {
+        for folder in components(part.dirs.name(entry.dir_id as usize)) {
             let mut found = Found::default();
             self.forms.inside.scan(folder, usize::MAX, &mut found);
             count(in_folders, found.held(self.by_start));
@@ -67,7 +67,7 @@ impl NameEvidence for Evidence {
     fn counts(&self, files: &[FileId]) -> Result<NameCounts, IndexError> {
         let concepts = self.with.len();
         let mut counts = NameCounts {
-            files: self.table.entries.len() as u64,
+            files: self.table.files as u64,
             average_words: self.table.average_words,
             files_with_text: self.table.with_text,
             with: self.with.clone(),
@@ -77,12 +77,7 @@ impl NameEvidence for Evidence {
         };
         let mut buffer = String::new();
         for (asked, file) in files.iter().enumerate() {
-            // The entries are in the order of the file IDs.
-            let Ok(at) = self
-                .table
-                .entries
-                .binary_search_by_key(&file.0, |entry| entry.file_id)
-            else {
+            let Some(at) = self.table.find(file.0) else {
                 continue;
             };
             let row = asked * concepts..(asked + 1) * concepts;

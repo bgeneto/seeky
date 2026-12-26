@@ -976,7 +976,7 @@ mod tests {
                 };
                 let found = crate::evidence::read(&connection, "bench_fts", &phrases)
                     .expect("bench query")
-                    .scores(seeky_core::Bm25Parameters::FTS5_DEFAULT);
+                    .scores(seeky_core::Bm25Parameters::FTS5_DEFAULT, || false);
                 let elapsed = started.elapsed().as_micros();
                 assert!(!found.is_empty());
                 samples.push(elapsed);

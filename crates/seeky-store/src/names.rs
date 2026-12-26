@@ -3,12 +3,16 @@
 //! cache (SPEC-0006-R45, R57, R72, SPEC-0010-R78 to R83).
 
 mod evidence;
+mod follow;
 mod places;
 
 use crate::Result;
 use crate::error::sqlite_to_store_error;
-use crate::index::{MAX_INLINE_FILE_BINDS, SharedConnection, push_file_predicate};
+use crate::index::{MAX_INLINE_FILE_BINDS, push_file_predicate};
 use evidence::Evidence;
+#[cfg(test)]
+use follow::FILENAME_SCORED_SCAN_SQL;
+pub(crate) use follow::{NameChanges, NameTableCache};
 use places::{Arena, Places};
 use rusqlite::Connection;
 use seeky_core::{
@@ -112,23 +116,6 @@ pub(crate) fn filename_files(
         .collect();
     Ok(hits)
 }
-
-/// The rows of the table of names for `FilenameScoring::Scored`
-/// (SPEC-0006-R57): only `title`, root-relative `rel_path`, `ext`, and
-/// `modified` — never `files.path` — so root and user home components never
-/// match.
-///
-/// Each file is there once, with or without passages (R72). The first passage of
-/// a file is a seek in the partial index of the ordinal 0. The identity is read
-/// for the copies of R76. The order is that of the table: a file is found by its
-/// ID without a map.
-const FILENAME_SCORED_SCAN_SQL: &str = "SELECT f.id, f.title, f.rel_path, f.ext, f.modified,
-            (SELECT MIN(p.id) FROM passages p WHERE p.file_id = f.id AND p.ordinal = 0),
-            f.root_id,
-            f.content_hash
-     FROM files f
-     WHERE 1
-     ORDER BY f.id";
 
 /// Weight of directory-segment IDF coverage relative to title IDF coverage.
 const SCORED_DIR_WEIGHT: f64 = 0.5;
@@ -730,16 +717,10 @@ struct FoldedFileEntry {
     root: u16,
 }
 
-/// Snapshot-pinned in-memory folded filename table for `FilenameScoring::Scored`
-/// (ADR-0083 Decision 5 fallback for the 30 ms S1 budget at 100k files).
-///
-/// Built lazily from one pass over `FILENAME_SCORED_SCAN_SQL` on the reader's
-/// own SQLite transaction, keyed by `commit_seq` so every snapshot observes
-/// only its committed state (SPEC-0006-R21), and cleared on memory pressure
-/// and shutdown. A search reads it by the places of the pieces of its names
-/// (`places`), not name by name.
-pub(crate) struct NameTable {
-    commit_seq: u64,
+/// Rows of the table of names, as one load or one join makes them. It does not
+/// change.
+struct Part {
+    /// In the order of the file IDs.
     entries: Vec<FoldedFileEntry>,
     /// The folded and marked title of each entry.
     titles: Arena,
@@ -751,8 +732,46 @@ pub(crate) struct NameTable {
     dir_places: Places,
     /// Interned lowercase ASCII file extensions (`exts[0] == ""`).
     exts: Vec<String>,
-    /// The folded last component of the path of each root (`roots[0] == ""`).
+    /// For each of `exts`, `files.ext` as the files of it have it.
+    raw_exts: Vec<String>,
+    /// For each of `exts`, the number of its entries.
+    ext_files: Vec<u32>,
+    /// The folded last components of the paths of the roots (`roots[0] == ""`).
     roots: Vec<String>,
+    /// The identity of each entry that has one, with its number, sorted.
+    identities: Vec<(IdentityPrefix, u32)>,
+    /// The words of all names without their extension.
+    words: u64,
+    /// The entries that have a passage.
+    with_text: u64,
+    /// The entries whose title ends in its extension, as `a.pdf.pdf` gives,
+    /// in their order. There are few, so nothing is kept for each file.
+    doubled: Vec<usize>,
+}
+
+/// Snapshot-pinned in-memory folded filename table for `FilenameScoring::Scored`
+/// (ADR-0083 Decision 5 fallback for the 30 ms S1 budget at 100k files).
+///
+/// Built lazily from one pass over `FILENAME_SCORED_SCAN_SQL` on the reader's
+/// own SQLite transaction, then made to follow each commit by the rows of the
+/// files that it changed (SPEC-0006-R77), so every snapshot observes only its
+/// committed state (R21), and cleared on memory pressure and shutdown. A search
+/// reads it by the places of the pieces of its names (`places`), not name by
+/// name.
+///
+/// An entry has one number in the table: those of the large part come first,
+/// then those of the small one. An entry of the large part whose file changed
+/// stands no more, and no answer counts it.
+pub(crate) struct NameTable {
+    large: Arc<Part>,
+    /// The rows of the files that changed since the large part was made.
+    small: Part,
+    /// Those files, sorted, also the removed ones.
+    changed: Vec<i64>,
+    /// The entries of the large part that stand no more, in their order.
+    gone: Vec<u32>,
+    /// The number of files of the table.
+    files: usize,
     /// The files that have copies.
     copies: CopyTable,
     /// The words of all names without their extension, divided by the number
@@ -760,162 +779,72 @@ pub(crate) struct NameTable {
     average_words: f64,
     /// The files that have a passage.
     with_text: u64,
-    /// The entries whose title ends in its extension, as `a.pdf.pdf` gives,
-    /// in their order. There are few, so nothing is kept for each file.
-    doubled: Vec<usize>,
 }
 
 impl NameTable {
-    /// Load every file's folded title, interned directory, and extension from
-    /// one pass over the reader's pinned SQLite transaction.
-    pub(crate) fn load(conn: &Connection, commit_seq: u64) -> Result<Self> {
-        let mut statement = conn
-            .prepare(FILENAME_SCORED_SCAN_SQL)
-            .map_err(sqlite_to_store_error)?;
-        let mut rows = statement.query([]).map_err(sqlite_to_store_error)?;
+    fn parts(&self) -> [&Part; 2] {
+        [&self.large, &self.small]
+    }
 
-        let mut entries: Vec<FoldedFileEntry> = Vec::new();
-        let mut titles = Arena::new();
-        let mut raw_titles = Arena::new();
-        let mut dirs = Arena::new();
-        // Number 0: an empty arena takes an empty name.
-        let _ = dirs.push(|_| {});
-        let mut dir_index: std::collections::HashMap<String, u32> =
-            std::collections::HashMap::new();
-        let mut exts: Vec<String> = vec![String::new()];
-        let mut ext_index: std::collections::HashMap<String, u16> =
-            std::collections::HashMap::new();
-        let (roots, root_index) = root_names(conn)?;
-        // The identity of each entry that has one.
-        let mut identities: Vec<(IdentityPrefix, u32)> = Vec::new();
-
-        while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
-            let file_id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
-            let raw_title = text_column(row, 1)?;
-            let rel_path = text_column(row, 2)?;
-            let raw_ext = text_column(row, 3)?.trim().trim_start_matches('.');
-            let modified: i64 = row.get(4).map_err(sqlite_to_store_error)?;
-            let passage_id: Option<i64> = row.get(5).map_err(sqlite_to_store_error)?;
-            let passage_id = passage_id.and_then(NonZeroI64::new);
-            let root = root_index.get(text_column(row, 6)?).copied().unwrap_or(0);
-
-            let dir_part = rel_path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
-            // Looked up as it is written, so that a folder of many files is
-            // folded once.
-            let dir_id = if dir_part.is_empty() {
-                0
-            } else if let Some(&existing) = dir_index.get(dir_part) {
-                existing
-            } else if let Ok(next_id) = u32::try_from(dirs.len())
-                && dirs.push(|folded| fold_name(dir_part, folded)).is_some()
-            {
-                dir_index.insert(dir_part.to_owned(), next_id);
-                next_id
-            } else {
-                0
-            };
-
-            let fallback_ext = if raw_ext.is_empty() {
-                let basename = rel_path
-                    .rsplit_once(['/', '\\'])
-                    .map_or(rel_path, |(_, base)| base);
-                split_trailing_extension(basename).1
-            } else {
-                None
-            };
-            let file_ext = fallback_ext.as_deref().unwrap_or(raw_ext);
-            let ext_id = if file_ext.is_empty() {
-                0
-            } else {
-                let lower = file_ext.to_ascii_lowercase();
-                if let Some(&existing) = ext_index.get(lower.as_str()) {
-                    existing
-                } else if let Ok(next_id) = u16::try_from(exts.len()) {
-                    ext_index.insert(lower.clone(), next_id);
-                    exts.push(lower);
-                    next_id
-                } else {
-                    0
-                }
-            };
-
-            let identity = row
-                .get_ref(7)
-                .map_err(sqlite_to_store_error)?
-                .as_blob_or_null()
-                .map_err(|error| sqlite_to_store_error(error.into()))?;
-            if let Some(prefix) = crate::db::stored_identity(identity)
-                .and_then(|hash| hash.first_chunk::<16>().copied())
-                && let Ok(entry) = u32::try_from(entries.len())
-            {
-                identities.push((prefix, entry));
-            }
-
-            // The titles of an entry have its number: the last steps that
-            // can end the load stand together.
-            if titles.push(|folded| fold_name(raw_title, folded)).is_none()
-                || raw_titles.push(|raw| raw.push_str(raw_title)).is_none()
-            {
-                break;
-            }
-            entries.push(FoldedFileEntry {
-                file_id,
-                passage_id,
-                modified,
-                dir_id,
-                ext_id,
-                root,
-            });
+    /// The part of the entry `at` (0 for the large one), and its number there.
+    #[inline]
+    fn part(&self, at: usize) -> (usize, &Part, usize) {
+        match at.checked_sub(self.large.entries.len()) {
+            Some(local) => (1, &self.small, local),
+            None => (0, &self.large, at),
         }
+    }
 
-        let copies = CopyTable::new(identities, &entries);
-        let title_places = Places::new(&titles);
-        let dir_places = Places::new(&dirs);
-        let mut table = Self {
-            commit_seq,
-            entries,
-            titles,
-            title_places,
-            raw_titles,
-            dirs,
-            dir_places,
-            exts,
-            roots,
-            copies,
-            average_words: 0.0,
-            with_text: 0,
-            doubled: Vec::new(),
-        };
-        table.with_text = table
+    #[inline]
+    fn entry(&self, at: usize) -> &FoldedFileEntry {
+        let (_, part, local) = self.part(at);
+        &part.entries[local]
+    }
+
+    fn raw_title(&self, at: usize) -> &str {
+        let (_, part, local) = self.part(at);
+        part.raw_titles.name(local)
+    }
+
+    /// The entries that stand, each with its number, in the order of the
+    /// numbers.
+    fn live(&self) -> impl Iterator<Item = (usize, &FoldedFileEntry)> {
+        let mut gone = self.gone.iter().copied().peekable();
+        self.large
             .entries
             .iter()
-            .filter(|entry| entry.passage_id.is_some())
-            .count() as u64;
-        let mut words = 0;
-        let mut doubled = Vec::new();
-        for at in 0..table.entries.len() {
-            let stem = table.stem(at);
-            words += name_words(stem).count();
-            if stem.len() < table.titles.name(at).len() {
-                doubled.push(at);
-            }
+            .enumerate()
+            .filter(move |&(at, _)| gone.next_if(|&out| out as usize == at).is_none())
+            .chain((self.large.entries.len()..).zip(&self.small.entries))
+    }
+
+    /// The number of the entry of a file.
+    fn find(&self, file: i64) -> Option<usize> {
+        if let Some(local) = self.small.find(file) {
+            return Some(self.large.entries.len() + local);
         }
-        table.doubled = doubled;
-        if !table.entries.is_empty() {
-            table.average_words = words as f64 / table.entries.len() as f64;
+        // A changed file that is not in the small part was removed.
+        if self.changed.binary_search(&file).is_ok() {
+            return None;
         }
-        Ok(table)
+        self.large.find(file)
     }
 
     /// The files below folders with every one of the chains (SPEC-0010-R74).
     /// A chain is folded folder names, each directly inside the one before.
     pub(crate) fn files_below(&self, chains: &[Vec<String>]) -> FileSet {
-        let folders: Vec<FolderMatch> = chains.iter().map(|chain| self.folder(chain)).collect();
+        let folders = self.parts().map(|part| {
+            let folders: Vec<FolderMatch> = chains.iter().map(|chain| part.folder(chain)).collect();
+            folders
+        });
         FileSet::new(
-            self.entries
-                .iter()
-                .filter(|entry| folders.iter().all(|folder| folder.holds(entry)))
-                .map(|entry| FileId(entry.file_id))
+            self.live()
+                .filter(|&(at, entry)| {
+                    folders[self.part(at).0]
+                        .iter()
+                        .all(|folder| folder.holds(entry))
+                })
+                .map(|(_, entry)| FileId(entry.file_id))
                 .collect(),
         )
     }
@@ -929,22 +858,25 @@ impl NameTable {
         }
         let fold = |text: &String| crate::fold::fold_token(text);
         let words: Vec<String> = words.iter().map(fold).collect();
-        let exts: Vec<String> = self.exts.iter().map(fold).collect();
+        let exts = self
+            .parts()
+            .map(|part| part.exts.iter().map(fold).collect::<Vec<_>>());
         // Once per interned folder, not per file.
-        let in_folder: Vec<bool> = self
-            .dirs
-            .names()
-            .map(|dir| components(dir).any(|name| holds(name_words(name), &words)))
-            .collect();
+        let in_folder = self.parts().map(|part| {
+            part.dirs
+                .names()
+                .map(|dir| components(dir).any(|name| holds(name_words(name), &words)))
+                .collect::<Vec<bool>>()
+        });
         FileSet::new(
-            self.entries
-                .iter()
-                .enumerate()
+            self.live()
                 .filter(|&(at, entry)| {
-                    let ext = exts.get(usize::from(entry.ext_id));
-                    let file_name = name_words(self.titles.name(at))
+                    let (side, part, local) = self.part(at);
+                    let ext = exts[side].get(usize::from(entry.ext_id));
+                    let file_name = name_words(part.titles.name(local))
                         .chain(name_words(ext.map_or("", String::as_str)));
-                    in_folder.get(entry.dir_id as usize) == Some(&true) || holds(file_name, &words)
+                    in_folder[side].get(entry.dir_id as usize) == Some(&true)
+                        || holds(file_name, &words)
                 })
                 .map(|(_, entry)| FileId(entry.file_id))
                 .collect(),
@@ -953,10 +885,13 @@ impl NameTable {
 
     /// Whether a file of the index lies below a folder with this chain.
     pub(crate) fn has_folder(&self, chain: &[String]) -> bool {
-        let folder = self.folder(chain);
-        self.entries.iter().any(|entry| folder.holds(entry))
+        let folders = self.parts().map(|part| part.folder(chain));
+        self.live()
+            .any(|(at, entry)| folders[self.part(at).0].holds(entry))
     }
+}
 
+impl Part {
     /// One pass over the interned folders and roots, not over the files.
     fn folder(&self, chain: &[String]) -> FolderMatch {
         let Some((first, rest)) = chain.split_first() else {
@@ -1058,31 +993,9 @@ impl NameTable {
         found
     }
 
-    /// What each interned folder path holds, in one folder name.
-    fn dirs_found(&self, query: &NameQuery<'_>) -> Vec<Found> {
-        let mut found = vec![Found::default(); self.dirs.len()];
-        query.forms.inside.look_up(
-            &self.dirs,
-            &self.dir_places,
-            &mut found,
-            |at, offset, form| {
-                let rest = &self.dirs.name(at)[offset..];
-                let end = rest.find(['/', '\\']).unwrap_or(rest.len());
-                form.stands_at(&rest[..end])
-            },
-        );
-        found
-    }
-
-    /// What all names say, before a file is scored: which words may be matched
-    /// by their start, decided by the names of the whole index
-    /// (SPEC-0010-R82), the weight of each concept among the files of `files`
-    /// (SPEC-0006-R57), and the files of the whole table that have each concept
-    /// (R75).
-    fn weigh(&self, query: &NameQuery<'_>, files: Option<&FileSet>) -> Weighed {
-        // Once per interned extension, not per file.
-        let exts: Vec<ExtName> = self
-            .exts
+    /// What each interned extension is to the query.
+    fn exts_asked(&self, query: &NameQuery<'_>) -> Vec<ExtName> {
+        self.exts
             .iter()
             .map(|ext| {
                 let mut marked = String::new();
@@ -1107,15 +1020,39 @@ impl NameTable {
                     marked,
                 }
             })
-            .collect();
-        let dirs = self.dirs_found(query);
-        let titles = self.titles_found(query, &exts);
-        let seen = exts
-            .iter()
-            .map(|ext| ext.found)
-            .chain(dirs.iter().copied())
-            .chain(titles.iter().copied())
-            .fold(Found::default(), Found::bitor);
+            .collect()
+    }
+
+    /// What each interned folder path holds, in one folder name.
+    fn dirs_found(&self, query: &NameQuery<'_>) -> Vec<Found> {
+        let mut found = vec![Found::default(); self.dirs.len()];
+        query.forms.inside.look_up(
+            &self.dirs,
+            &self.dir_places,
+            &mut found,
+            |at, offset, form| {
+                let rest = &self.dirs.name(at)[offset..];
+                let end = rest.find(['/', '\\']).unwrap_or(rest.len());
+                form.stands_at(&rest[..end])
+            },
+        );
+        found
+    }
+}
+
+impl NameTable {
+    /// What all names say, before a file is scored: which words may be matched
+    /// by their start, decided by the names of the whole index
+    /// (SPEC-0010-R82), the weight of each concept among the files of `files`
+    /// (SPEC-0006-R57), and the files of the whole table that have each concept
+    /// (R75).
+    fn weigh(&self, query: &NameQuery<'_>, files: Option<&FileSet>) -> Weighed {
+        // Once per interned extension, not per file.
+        let exts = self.parts().map(|part| part.exts_asked(query));
+        let dirs = self.parts().map(|part| part.dirs_found(query));
+        let mut titles = self.large.titles_found(query, &exts[0]);
+        titles.extend(self.small.titles_found(query, &exts[1]));
+        let seen = self.seen(&exts, &dirs, &titles);
         let mut weighed = Weighed {
             by_start: query.by_start(seen),
             titles,
@@ -1133,7 +1070,7 @@ impl NameTable {
         let mut only_ordered = [0_u64; MAX_CONCEPTS];
         let mut outside = [0_u64; MAX_CONCEPTS];
         let mut buffer = String::new();
-        for (at, entry) in self.entries.iter().enumerate() {
+        for (at, entry) in self.live() {
             let allowed = files.is_none_or(|set| set.contains(FileId(entry.file_id)));
             let (title, dir) = self.masks(&weighed, at);
             let held = title | dir;
@@ -1157,15 +1094,37 @@ impl NameTable {
         weighed
     }
 
+    /// What the names of the files that stand hold: a removed one counts
+    /// nowhere.
+    fn seen(&self, exts: &[Vec<ExtName>; 2], dirs: &[Vec<Found>; 2], titles: &[Found]) -> Found {
+        if self.gone.is_empty() {
+            // Every name is that of a file that stands.
+            return exts
+                .iter()
+                .flatten()
+                .map(|ext| ext.found)
+                .chain(dirs.iter().flatten().copied())
+                .chain(titles.iter().copied())
+                .fold(Found::default(), Found::bitor);
+        }
+        self.live().fold(Found::default(), |seen, (at, entry)| {
+            let side = self.part(at).0;
+            seen | exts[side][usize::from(entry.ext_id)].found
+                | dirs[side][entry.dir_id as usize]
+                | titles[at]
+        })
+    }
+
     /// The concepts of the title, the extension, and the paths of a file, and
     /// those of its folder names.
     #[inline]
     fn masks(&self, weighed: &Weighed, at: usize) -> (u64, u64) {
-        let entry = &self.entries[at];
-        let title = weighed.exts[usize::from(entry.ext_id)].found | weighed.titles[at];
+        let (side, part, local) = self.part(at);
+        let entry = &part.entries[local];
+        let title = weighed.exts[side][usize::from(entry.ext_id)].found | weighed.titles[at];
         (
             title.held(weighed.by_start),
-            weighed.dirs[entry.dir_id as usize].held(weighed.by_start),
+            weighed.dirs[side][entry.dir_id as usize].held(weighed.by_start),
         )
     }
 
@@ -1180,14 +1139,15 @@ impl NameTable {
         at: usize,
         buffer: &mut String,
     ) -> u64 {
-        let entry = &self.entries[at];
-        let ext = &weighed.exts[usize::from(entry.ext_id)];
+        let (side, part, local) = self.part(at);
+        let entry = &part.entries[local];
+        let ext = &weighed.exts[side][usize::from(entry.ext_id)];
         let mut title = weighed.titles[at].held(weighed.by_start);
         // What a title has can come from the extension that it ends in, which
         // is no word of the name.
-        if title != 0 && self.doubled.binary_search(&at).is_ok() {
-            title = self
-                .stem_found(&query.forms, entry, ext, self.stem(at), buffer)
+        if title != 0 && part.doubled.binary_search(&local).is_ok() {
+            title = part
+                .stem_found(&query.forms, entry, ext, part.stem(local), buffer)
                 .held(weighed.by_start);
         }
         title | ext.whole
@@ -1200,17 +1160,18 @@ impl NameTable {
         if title_mask | dir_mask == 0 {
             return None;
         }
-        let entry = &self.entries[at];
-        let file_ext = self.exts[usize::from(entry.ext_id)].as_str();
+        let (side, part, local) = self.part(at);
+        let entry = &part.entries[local];
+        let file_ext = part.exts[usize::from(entry.ext_id)].as_str();
         let title_stem = strip_folded_extension(
-            self.titles.name(at).trim(),
+            part.titles.name(local).trim(),
             query.ext.as_deref().unwrap_or(file_ext),
         );
         Some(compute_scored_filename_score(
             title_mask,
             dir_mask,
             last_character(title_stem) == query.last && stem_tokens_equal(title_stem, &query.stem),
-            weighed.exts[usize::from(entry.ext_id)].asked,
+            weighed.exts[side][usize::from(entry.ext_id)].asked,
             &weighed.idf[..query.concepts.len()],
             weighed.total_idf,
             query.ext.is_some(),
@@ -1245,24 +1206,20 @@ impl NameTable {
         };
         // A score and the number of its entry.
         let order = |left: &(f32, usize), right: &(f32, usize)| {
-            let left_entry = &self.entries[left.1];
-            let right_entry = &self.entries[right.1];
+            let left_entry = self.entry(left.1);
+            let right_entry = self.entry(right.1);
             codes(right.1)
                 .cmp(&codes(left.1))
                 .then_with(|| right.0.total_cmp(&left.0))
                 .then_with(|| right_entry.modified.cmp(&left_entry.modified))
-                .then_with(|| {
-                    self.raw_titles
-                        .name(left.1)
-                        .cmp(self.raw_titles.name(right.1))
-                })
+                .then_with(|| self.raw_title(left.1).cmp(self.raw_title(right.1)))
                 .then_with(|| left_entry.file_id.cmp(&right_entry.file_id))
         };
         // The best `cap` are kept while the files are scored: a file behind the
         // last of them is dropped at once.
         let mut best: Vec<(f32, usize)> = Vec::with_capacity(2 * cap);
         let mut last: Option<(f32, usize)> = None;
-        for (at, entry) in self.entries.iter().enumerate() {
+        for (at, entry) in self.live() {
             if files.is_some_and(|set| !set.contains(FileId(entry.file_id))) {
                 continue;
             }
@@ -1286,7 +1243,7 @@ impl NameTable {
         let hits = best
             .into_iter()
             .map(|(score, at)| {
-                let entry = &self.entries[at];
+                let entry = self.entry(at);
                 let file = FileId(entry.file_id);
                 NameHit {
                     file,
@@ -1377,10 +1334,10 @@ fn root_names(conn: &Connection) -> Result<(Vec<String>, std::collections::HashM
 struct Weighed {
     /// What the title of each entry holds, apart from its extension alone.
     titles: Vec<Found>,
-    /// One for each interned folder path.
-    dirs: Vec<Found>,
-    /// One for each interned extension.
-    exts: Vec<ExtName>,
+    /// For each part, one for each interned folder path.
+    dirs: [Vec<Found>; 2],
+    /// For each part, one for each interned extension.
+    exts: [Vec<ExtName>; 2],
     /// The concepts that match by their start too.
     by_start: u64,
     idf: [f64; MAX_CONCEPTS],
@@ -1417,22 +1374,29 @@ struct CopyTable {
 }
 
 impl CopyTable {
-    /// From the identity of each entry that has one.
-    fn new(mut identities: Vec<(IdentityPrefix, u32)>, entries: &[FoldedFileEntry]) -> Self {
-        identities.sort_unstable();
+    /// From the identity of each entry that has one, sorted by identity.
+    fn new(
+        identities: impl Iterator<Item = (IdentityPrefix, u32)>,
+        file_of: impl Fn(u32) -> i64,
+    ) -> Self {
         let mut table = Self::default();
-        for group in identities.chunk_by(|left, right| left.0 == right.0) {
-            if group.len() < 2 {
-                continue;
-            }
-            // Both are at most the number of entries, which fits.
-            let number = table.starts.len() as u32;
-            table.starts.push(table.members.len() as u32);
-            for &(_, entry) in group {
-                table.members.push(entry);
-                table
-                    .group_of
-                    .push((entries[entry as usize].file_id, number));
+        // The first entry of the identity at hand, and whether it has a group.
+        let mut first: Option<(IdentityPrefix, u32)> = None;
+        let mut grouped = false;
+        for (identity, entry) in identities {
+            match first {
+                Some((same, one)) if same == identity => {
+                    if !std::mem::replace(&mut grouped, true) {
+                        // Both are at most the number of entries, which fits.
+                        table.starts.push(table.members.len() as u32);
+                        table.add(one, file_of(one));
+                    }
+                    table.add(entry, file_of(entry));
+                }
+                _ => {
+                    first = Some((identity, entry));
+                    grouped = false;
+                }
             }
         }
         table.starts.push(table.members.len() as u32);
@@ -1441,6 +1405,12 @@ impl CopyTable {
         table.members.shrink_to_fit();
         table.starts.shrink_to_fit();
         table
+    }
+
+    /// Add an entry to the last group.
+    fn add(&mut self, entry: u32, file: i64) {
+        self.members.push(entry);
+        self.group_of.push((file, self.starts.len() as u32 - 1));
     }
 
     fn group(&self, file: FileId) -> Option<u32> {
@@ -1502,7 +1472,7 @@ impl NameTable {
                     .iter()
                     .map(|&entry| {
                         let entry_idx = entry as usize;
-                        let entry = &self.entries[entry_idx];
+                        let entry = self.entry(entry_idx);
                         CopyMember {
                             file: FileId(entry.file_id),
                             score: 0.0,
@@ -1546,60 +1516,6 @@ impl NameTable {
             });
         }
         found
-    }
-}
-
-/// Per-store cache holding the latest [`NameTable`], keyed by
-/// SQLite `commit_seq` so older snapshots never observe newer writes.
-#[derive(Clone, Default)]
-pub(crate) struct NameTableCache {
-    inner: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<NameTable>>>>,
-}
-
-impl NameTableCache {
-    /// The table of the state that `connection` reads. Not to be called while
-    /// the connection is in use.
-    pub(crate) fn table(
-        &self,
-        connection: &SharedConnection,
-        commit_seq: u64,
-    ) -> Result<std::sync::Arc<NameTable>> {
-        self.get_or_load(commit_seq, || {
-            connection.with(|connection| NameTable::load(connection, commit_seq))
-        })
-    }
-
-    fn get_or_load(
-        &self,
-        commit_seq: u64,
-        load: impl FnOnce() -> Result<NameTable>,
-    ) -> Result<std::sync::Arc<NameTable>> {
-        if let Ok(guard) = self.inner.read()
-            && let Some(table) = guard.as_ref()
-            && table.commit_seq == commit_seq
-        {
-            return Ok(std::sync::Arc::clone(table));
-        }
-        let built = std::sync::Arc::new(load()?);
-        if let Ok(mut guard) = self.inner.write()
-            && guard
-                .as_ref()
-                .is_none_or(|existing| existing.commit_seq < commit_seq)
-        {
-            *guard = Some(std::sync::Arc::clone(&built));
-        }
-        Ok(built)
-    }
-
-    pub(crate) fn clear(&self) {
-        if let Ok(mut guard) = self.inner.write() {
-            *guard = None;
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_populated(&self) -> bool {
-        self.inner.read().is_ok_and(|guard| guard.is_some())
     }
 }
 
@@ -1719,7 +1635,7 @@ mod tests {
         limit: usize,
         files: Option<&FileSet>,
     ) -> Vec<NameHit> {
-        let table = Arc::new(super::NameTable::load(conn, 1).unwrap());
+        let table = Arc::new(super::NameTable::load(conn).unwrap());
         let found = table.search(query, limit, files).files;
         assert_eq!(
             found,
@@ -2368,8 +2284,8 @@ mod tests {
                 let mut file = transaction
                     .prepare(
                         "INSERT INTO files (id, doc_id, root_id, rel_path, path, title, ext,
-                                            size, modified, indexed_at)
-                         VALUES (?1, ?2, 'r1', ?3, ?3, ?4, 'pdf', 1, ?5, 0)",
+                                            size, modified, indexed_at, content_hash)
+                         VALUES (?1, ?2, 'r1', ?3, ?3, ?4, 'pdf', 1, ?5, 0, ?6)",
                     )
                     .unwrap();
                 let mut passage = transaction
@@ -2392,7 +2308,8 @@ mod tests {
                         format!("doc-{id}"),
                         rel_path,
                         title,
-                        id % 5_000
+                        id % 5_000,
+                        blake3::hash(&id.to_le_bytes()).as_bytes().as_slice()
                     ])
                     .unwrap();
                     if id % 5 != 0 {
@@ -2406,23 +2323,18 @@ mod tests {
             let mut samples: Vec<f64> = (0..15)
                 .map(|_| {
                     let started = std::time::Instant::now();
-                    let table = super::NameTable::load(&connection, 1).unwrap();
+                    let table = super::NameTable::load(&connection).unwrap();
                     let elapsed = started.elapsed().as_secs_f64() * 1_000.0;
-                    std::hint::black_box(table.entries.len());
+                    std::hint::black_box(table.files);
                     elapsed
                 })
                 .collect();
             samples.sort_by(f64::total_cmp);
-            let table = Arc::new(super::NameTable::load(&connection, 1).unwrap());
-            let entries = table.entries.len();
-            let bytes = entries * std::mem::size_of::<super::FoldedFileEntry>()
-                + table.titles.bytes()
-                + table.raw_titles.bytes()
-                + table.dirs.bytes()
-                + table.title_places.bytes()
-                + table.dir_places.bytes();
+            let table = Arc::new(super::NameTable::load(&connection).unwrap());
             println!(
-                "{files} files: {entries} entries, {bytes} bytes, p50 {:.1} ms, max {:.1} ms",
+                "{files} files: {} entries, {} bytes, load p50 {:.1} ms, p95 {:.1} ms",
+                table.files,
+                bytes_of(&table),
                 samples[samples.len() / 2],
                 samples[samples.len() - 1]
             );
@@ -2485,6 +2397,105 @@ mod tests {
                     samples[189]
                 );
             }
+            follow_latency(&connection, &table, files, &queries);
+        }
+    }
+
+    /// The bytes of the lists of a table.
+    fn bytes_of(table: &super::NameTable) -> usize {
+        let parts: usize = table
+            .parts()
+            .map(|part| {
+                part.entries.len() * std::mem::size_of::<super::FoldedFileEntry>()
+                    + part.titles.bytes()
+                    + part.raw_titles.bytes()
+                    + part.dirs.bytes()
+                    + part.title_places.bytes()
+                    + part.dir_places.bytes()
+                    + part.identities.len() * std::mem::size_of::<(super::IdentityPrefix, u32)>()
+            })
+            .iter()
+            .sum();
+        parts + table.changed.len() * 8 + table.gone.len() * 4
+    }
+
+    /// The first search after a commit that changed some files, and the search
+    /// with a small part that is as full as it may get (SPEC-0006-R77).
+    #[allow(clippy::print_stdout)]
+    fn follow_latency(
+        connection: &Connection,
+        table: &Arc<super::NameTable>,
+        files: i64,
+        queries: &[FilenameQuery],
+    ) {
+        let limit = usize::try_from(files / 50).unwrap().max(1_000);
+        // As a commit that changed `count` files, spread over the table.
+        let change = |count: i64, offset: i64| -> Vec<i64> {
+            let changed: Vec<i64> = (0..count)
+                .map(|at| 1 + offset + at * (files / count))
+                .collect();
+            let transaction = connection.unchecked_transaction().unwrap();
+            for &id in &changed {
+                transaction
+                    .execute(
+                        "UPDATE files SET title = title || ' novo' WHERE id = ?1",
+                        [id],
+                    )
+                    .unwrap();
+            }
+            transaction.commit().unwrap();
+            changed
+        };
+        let timed = |label: &str, run: &mut dyn FnMut() -> usize| {
+            let mut samples: Vec<f64> = (0..40)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(run());
+                    started.elapsed().as_secs_f64() * 1_000.0
+                })
+                .collect();
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "  {label}: p50 {:.2} ms, p95 {:.2} ms",
+                samples[20], samples[37]
+            );
+        };
+        let query = &queries[0];
+        let first = |from: &super::NameTable, changed: &[i64]| {
+            // As on a read snapshot: one transaction over all the statements.
+            let _snapshot = connection.unchecked_transaction().unwrap();
+            let followed = Arc::new(from.follow(connection, changed, limit).unwrap());
+            followed.search(query, 40, None).files.len()
+        };
+        for count in [1, 100, 1_000] {
+            let changed = change(count, 0);
+            timed(
+                &format!("first search after {count} changed files"),
+                &mut || first(table, &changed),
+            );
+        }
+        // A small part at its limit, and then one more file, which joins.
+        let many = change(i64::try_from(limit).unwrap() - 1, 1);
+        let full = Arc::new(table.follow(connection, &many, limit).unwrap());
+        let one = change(1, 0);
+        assert!(!many.contains(&one[0]));
+        timed(
+            "first search after 1 more file, small part full",
+            &mut || first(&full, &one),
+        );
+        let full = Arc::new(full.follow(connection, &one, limit).unwrap());
+        assert_eq!(full.small.entries.len(), limit);
+        let past = change(1, 2);
+        timed(
+            "first search after the file that joins the parts",
+            &mut || first(&full, &past),
+        );
+        println!("  full small part: {} bytes", bytes_of(&full));
+        for query in queries {
+            timed(
+                &format!("search {:?}, small part full", query.text),
+                &mut || full.search(query, 40, None).files.len(),
+            );
         }
     }
 
@@ -2551,7 +2562,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        super::NameTable::load(&connection, 1).unwrap()
+        super::NameTable::load(&connection).unwrap()
     }
 
     /// The files below the folders that `in:` names with `/`.
@@ -3171,7 +3182,7 @@ mod tests {
         units: &[UnitRef],
         allowed: Option<&[i64]>,
     ) -> Vec<CopyGroup> {
-        let table = super::NameTable::load(conn, 1).unwrap();
+        let table = super::NameTable::load(conn).unwrap();
         let allowed = allowed.map(|ids| FileSet::new(ids.iter().map(|&id| FileId(id)).collect()));
         crate::db::copy_groups(conn, &table, &typed(query), units, allowed.as_ref()).unwrap()
     }
@@ -3206,7 +3217,7 @@ mod tests {
         ]);
 
         // Only files with another file of the same identity are in the table.
-        let table = super::NameTable::load(&conn, 1).unwrap();
+        let table = super::NameTable::load(&conn).unwrap();
         assert!(table.has_copies());
         let every: Vec<FileId> = (1..=10).map(FileId).collect();
         let kept: Vec<usize> = table
@@ -3472,7 +3483,7 @@ mod tests {
             }
         }
         transaction.commit().unwrap();
-        let table = super::NameTable::load(&connection, 1).unwrap();
+        let table = super::NameTable::load(&connection).unwrap();
         let bytes = table.copies.group_of.len() * std::mem::size_of::<(i64, u32)>()
             + (table.copies.members.len() + table.copies.starts.len()) * 4;
         println!(
@@ -3560,7 +3571,7 @@ mod tests {
                 300,
             ),
         ]);
-        let table = Arc::new(super::NameTable::load(&conn, 42).unwrap());
+        let table = Arc::new(super::NameTable::load(&conn).unwrap());
         let subset = seeky_core::FileSet::new(vec![
             seeky_core::FileId(1),
             seeky_core::FileId(3),
@@ -3613,7 +3624,7 @@ mod tests {
     /// The words and, for one concept, the words that have it, of the file
     /// with this path.
     fn in_name(path: &str, concept: &Concept) -> (u32, u32) {
-        let table = super::NameTable::load(&names_db(&[path]), 1).unwrap();
+        let table = super::NameTable::load(&names_db(&[path])).unwrap();
         let counts = counts_of(table, std::slice::from_ref(concept), None, &[1]);
         // The one file that has it is counted when its name does.
         assert_eq!(counts.with, [u64::from(counts.in_names[0] > 0)], "{path}");
@@ -3675,7 +3686,7 @@ mod tests {
         let concepts = [word(&["nota"]), word(&["pdf"])];
         let only = FileSet::new(vec![FileId(3)]);
         for filter in [None, Some(&only)] {
-            let table = super::NameTable::load(&names_db(&paths), 1).unwrap();
+            let table = super::NameTable::load(&names_db(&paths)).unwrap();
             let counts = counts_of(table, &concepts, filter, &[2, 9, 1]);
             assert_eq!(counts.files, 3);
             assert_eq!(counts.average_words, 2.0);
@@ -3684,7 +3695,7 @@ mod tests {
             assert_eq!(counts.in_names, [1, 0, 0, 0, 1, 1]);
             assert_eq!(counts.in_folders, [0; 6]);
         }
-        let empty = super::NameTable::load(&names_db(&[]), 1).unwrap();
+        let empty = super::NameTable::load(&names_db(&[])).unwrap();
         let counts = counts_of(empty, &concepts, None, &[1]);
         assert_eq!((counts.files, counts.average_words), (0, 0.0));
         assert_eq!(counts.words, [0]);
@@ -3783,7 +3794,7 @@ mod tests {
         assert!(found(&conn, &[word(&["otafis"])]).is_empty());
 
         // The exact searches read whole words.
-        let table = super::NameTable::load(&conn, 1).unwrap();
+        let table = super::NameTable::load(&conn).unwrap();
         assert_eq!(files_named(&table, "notafiscal123"), [1]);
         assert_eq!(files_named(&table, "aula10"), [3]);
         assert!(files_named(&table, "nota").is_empty());
@@ -4102,7 +4113,7 @@ mod tests {
             let mut query = asked(&concepts);
             query.text.push_str(suffix);
             let filter = kept(keep);
-            let table = Arc::new(super::NameTable::load(&conn, 1).unwrap());
+            let table = Arc::new(super::NameTable::load(&conn).unwrap());
             prop_assert_eq!(
                 table.search(&query, limit, filter.as_ref()).files,
                 reference(&conn, &query, limit, filter.as_ref()),
@@ -4127,7 +4138,7 @@ mod tests {
             let query = asked(&concepts);
             // Also a file that the table does not have.
             let asked_files: Vec<FileId> = (1..=names.len() as i64).rev().chain([99]).map(FileId).collect();
-            let table = Arc::new(super::NameTable::load(&conn, 1).unwrap());
+            let table = Arc::new(super::NameTable::load(&conn).unwrap());
             let filter = kept(keep).filter(|files| !files.is_empty());
             let counts = table
                 .search(&query, 1, filter.as_ref())

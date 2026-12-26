@@ -22,10 +22,10 @@ use crate::reader::{InstanceRef, ReaderPool};
 use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
-    BackendDescriptor, BooleanExpr, ChannelId, Concept, FileSet, FilenameIndex, FilenameQuery,
-    FilenameScoring, IndexError, IndexKind, LexicalAnswer, LexicalIndex, LexicalQuery,
-    MAX_CONCEPTS, Metric, Modality, NameAnswer, NameHit, PassageId, QueryVector, Scored,
-    UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    BackendDescriptor, BooleanExpr, CancelToken, ChannelId, Concept, FileSet, FilenameIndex,
+    FilenameQuery, FilenameScoring, IndexError, IndexKind, LexicalAnswer, LexicalIndex,
+    LexicalQuery, MAX_CONCEPTS, Metric, Modality, NameAnswer, NameHit, PassageId, QueryVector,
+    Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use std::cell::RefCell;
 use std::cmp::{Ordering as Rank, Reverse};
@@ -69,6 +69,10 @@ pub(crate) fn push_file_predicate(
     true
 }
 
+/// Virtual machine steps of SQLite between two looks at the token of a search
+/// (SPEC-0006-R78).
+const STEPS_BETWEEN_LOOKS: std::ffi::c_int = 100;
+
 /// The read snapshot's connection, shared with the adapters it opens.
 ///
 /// `rusqlite::Connection` is `Send` but not `Sync`, so they reach it through a
@@ -81,16 +85,24 @@ struct Lease {
     connection: Mutex<Option<Connection>>,
     /// Where the connection goes back to.
     pool: Option<Arc<ReaderPool>>,
+    /// The token of the search that reads, when it has one.
+    token: OnceLock<CancelToken>,
+    /// How often the handler looked at the token, for tests to wait on.
+    #[cfg(test)]
+    looks: Arc<AtomicUsize>,
 }
 
-/// The read transaction ends with its last owner.
+/// The read transaction ends with its last owner. The connection goes back
+/// without the token, and one that keeps it is closed (SPEC-0006-R78).
 impl Drop for Lease {
     fn drop(&mut self) {
         let Some(pool) = &self.pool else {
             return;
         };
         if let Ok(slot) = self.connection.get_mut()
-            && let Some(connection) = slot.take()
+            && let Some(mut connection) = slot.take()
+            && (self.token.get().is_none()
+                || connection.progress_handler(0, None::<fn() -> bool>).is_ok())
         {
             let _ = connection.execute_batch("ROLLBACK");
             pool.open_snapshots.fetch_sub(1, Ordering::Relaxed);
@@ -116,10 +128,63 @@ impl SharedConnection {
         Self(Arc::new(Lease {
             connection: Mutex::new(Some(connection)),
             pool,
+            token: OnceLock::new(),
+            #[cfg(test)]
+            looks: Arc::default(),
         }))
     }
 
-    /// Run one query on the snapshot's connection.
+    /// Make the reads of this connection stop when `token` is cancelled
+    /// (SPEC-0006-R78). The first token stays.
+    pub(crate) fn watch(&self, token: &CancelToken) -> Result<()> {
+        let mut guard = self
+            .0
+            .connection
+            .lock()
+            .map_err(|_| StoreError::WriterClosed)?;
+        let connection = guard.as_mut().ok_or(StoreError::WriterClosed)?;
+        if self.0.token.get().is_none() {
+            let seen = token.clone();
+            #[cfg(test)]
+            let looks = Arc::clone(&self.0.looks);
+            connection
+                .progress_handler(
+                    STEPS_BETWEEN_LOOKS,
+                    Some(move || {
+                        #[cfg(test)]
+                        looks.fetch_add(1, Ordering::SeqCst);
+                        seen.is_cancelled()
+                    }),
+                )
+                .map_err(sqlite_to_store_error)?;
+            // Only this function sets it, and the lock is still held.
+            let _ = self.0.token.set(token.clone());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn looks(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.0.looks)
+    }
+
+    /// Whether the search that reads was cancelled.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.token.get().is_some_and(CancelToken::is_cancelled)
+    }
+
+    /// `Err(Cancelled)` when the search that reads was cancelled.
+    pub(crate) fn check(&self) -> Result<()> {
+        if self.is_cancelled() {
+            return Err(StoreError::Cancelled);
+        }
+        Ok(())
+    }
+
+    /// Run one read on the snapshot's connection. When the search was
+    /// cancelled, the read ends as `Cancelled`, whatever it gave: what a
+    /// stopped read made is not kept, and the error of a stopped statement
+    /// does not say that something is broken (SPEC-0006-R78).
     pub(crate) fn with<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let guard = self
             .0
@@ -127,7 +192,10 @@ impl SharedConnection {
             .lock()
             .map_err(|_| StoreError::WriterClosed)?;
         let connection = guard.as_ref().ok_or(StoreError::WriterClosed)?;
-        run(connection)
+        self.check()?;
+        let made = run(connection);
+        self.check()?;
+        made
     }
 }
 
@@ -156,6 +224,7 @@ impl<T> Opened<T> {
 pub(crate) fn index_error(backend: &'static str, kind: IndexKind, error: StoreError) -> IndexError {
     match error {
         StoreError::Index(error) => error,
+        StoreError::Cancelled => IndexError::Cancelled,
         StoreError::Corrupt { .. } => IndexError::Corrupt { kind },
         StoreError::DiskFull => IndexError::DiskFull,
         StoreError::Io(kind) => IndexError::Io(kind),
@@ -320,7 +389,8 @@ impl SqliteLexicalIndex {
             concept_of: &expression.concept_of,
         };
         let found = evidence::read(connection, &table, &phrases)?;
-        let scores = found.scores(query.bm25);
+        let scores = found.scores(query.bm25, || self.connection.is_cancelled());
+        self.connection.check()?;
         // Those with more codes of the query first (SPEC-0010-R88); within one
         // number of codes by score, then by ID.
         let mut rows = Vec::new();
@@ -601,6 +671,10 @@ impl FilenameIndex for SqlFilenameIndex {
                     })?;
                 let mut answer = table.search(query, limit, files);
                 answer.files.truncate(limit);
+                // The scan of the table is not a statement of SQLite.
+                self.connection.check().map_err(|error| {
+                    index_error(self.descriptor.backend, IndexKind::Filename, error)
+                })?;
                 Ok(answer)
             }
         }
@@ -1133,6 +1207,177 @@ mod tests {
     use super::*;
     use rusqlite::params;
     use seeky_core::{ConceptKind, WordStart};
+
+    /// A statement that never ends by itself.
+    const ENDLESS: &str = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n)
+                           SELECT count(*) FROM n";
+
+    /// The terms of the start of a word that has many of them.
+    const TERMS: usize = 100_000;
+
+    // SPEC-0006-R78
+    #[test]
+    fn a_cancelled_search_leaves_sqlite_within_the_budget() {
+        const RUNS: usize = 41;
+        let mut left_after = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let shared = SharedConnection::new(Connection::open_in_memory().unwrap());
+            let token = CancelToken::new();
+            shared.watch(&token).unwrap();
+            let (end, ended) = std::sync::mpsc::channel();
+            let search = shared.clone();
+            std::thread::spawn(move || {
+                let made = search.with(|connection| {
+                    connection
+                        .query_row(ENDLESS, [], |row| row.get::<_, i64>(0))
+                        .map_err(sqlite_to_store_error)
+                });
+                end.send(made).unwrap();
+            });
+            let waiting = std::time::Instant::now();
+            while shared.0.looks.load(Ordering::SeqCst) < 10 {
+                assert!(
+                    waiting.elapsed().as_secs() < 30,
+                    "nothing looks at the token"
+                );
+                std::thread::yield_now();
+            }
+            let start = std::time::Instant::now();
+            token.cancel();
+            let looks = shared.0.looks.load(Ordering::SeqCst);
+            let made = ended
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the statement ends");
+            left_after.push(start.elapsed());
+            assert!(matches!(made, Err(StoreError::Cancelled)), "{made:?}");
+            assert!(
+                shared.0.looks.load(Ordering::SeqCst) <= looks + 1,
+                "the next look ends the statement"
+            );
+        }
+        // S4 is 5 ms at p95. The median does not fail on a busy machine.
+        left_after.sort_unstable();
+        println!(
+            "a_cancelled_search: p50 {:?}, p95 {:?}",
+            left_after[RUNS / 2],
+            left_after[RUNS * 95 / 100]
+        );
+        assert!(left_after[RUNS / 2] < std::time::Duration::from_millis(5));
+
+        // The merge of the terms of a start of a word is one step of SQLite: it
+        // ends by itself, and the statement stops after it.
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("CREATE VIRTUAL TABLE words USING fts5(text)")
+            .unwrap();
+        let insert = connection.transaction().unwrap();
+        for term in 0..TERMS {
+            insert
+                .execute("INSERT INTO words VALUES (?1)", [format!("a{term}")])
+                .unwrap();
+        }
+        insert.commit().unwrap();
+        let shared = SharedConnection::new(connection);
+        let token = CancelToken::new();
+        shared.watch(&token).unwrap();
+        let mut start = std::time::Instant::now();
+        let mut interrupted = false;
+        let made = shared.with(|connection| {
+            token.cancel();
+            start = std::time::Instant::now();
+            let count = connection.query_row(
+                "SELECT count(*) FROM words WHERE words MATCH 'a*'",
+                [],
+                |row| row.get::<_, i64>(0),
+            );
+            interrupted = count.as_ref().is_err_and(|error| {
+                error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+            });
+            count.map_err(sqlite_to_store_error)
+        });
+        println!(
+            "a_cancelled_search: a* of {TERMS} terms left after {:?}",
+            start.elapsed()
+        );
+        assert!(interrupted, "the statement was stopped");
+        assert!(matches!(made, Err(StoreError::Cancelled)), "{made:?}");
+    }
+
+    // SPEC-0006-R78: nothing that a stopped read made is kept.
+    #[test]
+    fn a_stopped_read_gives_nothing() {
+        let shared = SharedConnection::new(Connection::open_in_memory().unwrap());
+        let token = CancelToken::new();
+        shared.watch(&token).unwrap();
+        let made = shared.with(|_| {
+            token.cancel();
+            Ok(7)
+        });
+        assert!(matches!(made, Err(StoreError::Cancelled)), "{made:?}");
+        let later = shared.with(|_| -> Result<()> { panic!("a cancelled search reads no more") });
+        assert!(matches!(later, Err(StoreError::Cancelled)), "{later:?}");
+    }
+
+    /// What the token costs a full-text statement.
+    #[test]
+    #[ignore = "release microbenchmark; run with --release --ignored"]
+    fn cancel_token_microbenchmark() {
+        const PASSAGES: usize = 50_000;
+        const RUNS: usize = 200;
+        let database = || {
+            let mut connection = Connection::open_in_memory().unwrap();
+            evidence::register(&connection).unwrap();
+            connection
+                .execute_batch("CREATE VIRTUAL TABLE words USING fts5(text)")
+                .unwrap();
+            let insert = connection.transaction().unwrap();
+            for passage in 0..PASSAGES {
+                let text: Vec<String> = (0..100)
+                    .map(|word| format!("w{}", (passage * 31 + word * 7) % 997))
+                    .collect();
+                insert
+                    .execute("INSERT INTO words VALUES (?1)", [text.join(" ")])
+                    .unwrap();
+            }
+            insert.commit().unwrap();
+            SharedConnection::new(connection)
+        };
+        let without = database();
+        let with = database();
+        with.watch(&CancelToken::new()).unwrap();
+        let time = |shared: &SharedConnection| {
+            let start = std::time::Instant::now();
+            shared
+                .with(|connection| {
+                    let phrases = Phrases {
+                        expression: "\"w1\" OR \"w2\" OR \"w3\"",
+                        concept_of: &[0, 1, 2],
+                    };
+                    let found = evidence::read(connection, "words", &phrases)?;
+                    Ok(std::hint::black_box(
+                        found.scores(seeky_core::Bm25Parameters::FTS5_DEFAULT, || {
+                            shared.is_cancelled()
+                        }),
+                    ))
+                })
+                .unwrap();
+            start.elapsed().as_secs_f64() * 1e3
+        };
+        let (mut plain, mut watched) = (Vec::new(), Vec::new());
+        for _ in 0..RUNS {
+            plain.push(time(&without));
+            watched.push(time(&with));
+        }
+        for (name, mut times) in [("no token", plain), ("token", watched)] {
+            times.sort_by(f64::total_cmp);
+            println!(
+                "cancel_token_microbenchmark: {name}: min {:.3} ms, p50 {:.3} ms, p95 {:.3} ms",
+                times[0],
+                times[RUNS / 2],
+                times[RUNS * 95 / 100]
+            );
+        }
+    }
 
     // SPEC-0010-R79, R82: a form is a whole word. Only the word itself, or a
     // code, is searched by its start.

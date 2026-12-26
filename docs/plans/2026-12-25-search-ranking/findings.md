@@ -174,7 +174,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | D4 | A search that was replaced goes on inside SQLite and the vector scan | E | S6.4 |
 | D5 | Each pause in typing runs the whole search, vectors included | S R | S6.4: a pause is what starts a live search, and it stays so; a replaced one stops at once |
 | D6 | Equal passages, copies, and long files use up the places of the candidates | E M | S6.5 |
-| D7 | Equal vectors are read once per copy (19 %) | E M | S6.6 |
+| D7 | Equal vectors are read once per copy (19 %) | E M | S6.6: refused with numbers. It saves 0 to 3.7 ms of a scan, and the map of equal vectors costs 83 to 265 ms when the index opens |
 | D8 | A search for one function word alone takes about 400 ms | P E | S6.7 |
 | D9 | Searches with a filter read the text of every match | P E | S6.8 |
 | D10 | About 40 ms outside the full text; texts are cloned several times for 24 rows | E | S6.9 |

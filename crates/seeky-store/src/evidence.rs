@@ -64,6 +64,9 @@ struct State<'a> {
     evidence: Evidence,
 }
 
+/// Passages that are scored between two looks at the token of the search.
+const ROWS_BETWEEN_LOOKS: usize = 4_096;
+
 /// The places of the concepts in one passage. FTS5 gives them in the order of the
 /// text, so a place that counted already is always the last one of its concept.
 struct Tally {
@@ -166,8 +169,13 @@ impl Evidence {
         groups
     }
 
-    /// BM25 of every matched passage, larger is better.
-    pub(crate) fn scores(&self, parameters: Bm25Parameters) -> Vec<(i64, f64)> {
+    /// BM25 of every matched passage, larger is better. When `stopped` says
+    /// so, the passages that are left are not scored.
+    pub(crate) fn scores(
+        &self,
+        parameters: Bm25Parameters,
+        stopped: impl Fn() -> bool,
+    ) -> Vec<(i64, f64)> {
         let Bm25Parameters { k1, b } = parameters;
         let passages = self.instance_passages as f64;
         // The formula of FTS5's `bm25()`, in its order of operations.
@@ -178,7 +186,10 @@ impl Evidence {
         });
         let mut scores = Vec::with_capacity(self.rows.len());
         let mut start = 0;
-        for passage in &self.rows {
+        for (at, passage) in self.rows.iter().enumerate() {
+            if at % ROWS_BETWEEN_LOOKS == 0 && stopped() {
+                break;
+            }
             let end = passage.end as usize;
             let counts = self.counts.get(start..end).unwrap_or_default();
             start = end;
@@ -891,7 +902,7 @@ mod tests {
         let found = evidence(conn, expression, &concept_of).expect(expression);
         let got = best(
             conn,
-            found.scores(Bm25Parameters::FTS5_DEFAULT),
+            found.scores(Bm25Parameters::FTS5_DEFAULT, || false),
             None,
             usize::MAX,
         )
@@ -990,7 +1001,7 @@ mod tests {
         let found = evidence(conn, &expression, &concept_of).expect("evidence");
         let (expected, with) = reference(corpus);
         assert!(!expected.is_empty(), "the corpus has these words");
-        let got = found.scores(Bm25Parameters::FTS5_DEFAULT);
+        let got = found.scores(Bm25Parameters::FTS5_DEFAULT, || false);
         assert_scores(&got, &expected, "forms of one concept");
         for (concept, with) in (0..).zip(with) {
             assert_eq!(found.passages_with(concept), with, "concept {concept}");
@@ -1131,7 +1142,7 @@ mod tests {
         let found = evidence(&conn, "alfa", &[0]).expect("evidence");
         // 7 passages, 2 with the word, 14 tokens in all.
         let idf = (5.5_f64 / 2.5).ln();
-        let scores = |k1, b| found.scores(Bm25Parameters { k1, b });
+        let scores = |k1, b| found.scores(Bm25Parameters { k1, b }, || false);
 
         assert_scores(&scores(0.0, 0.75), &[(1, idf), (2, idf)], "k1 0");
         assert_scores(&scores(1.2, 0.0), &[(1, idf), (2, idf * 6.6 / 4.2)], "b 0");
@@ -1156,7 +1167,7 @@ mod tests {
         add(&conn, 4, 1, "nada aqui");
         let scores = |form: &str| {
             let found = evidence(&conn, &format!("\"{form}\""), &[0]).expect("evidence");
-            found.scores(Bm25Parameters::FTS5_DEFAULT)
+            found.scores(Bm25Parameters::FTS5_DEFAULT, || false)
         };
         let expected = scores("relatorio");
         assert_eq!(expected.len(), 3);
@@ -1292,7 +1303,7 @@ mod tests {
                         for (concept, times) in counts.iter().flat_map(|row| &row.1) {
                             prop_assert!(concept_of.contains(concept) && *times >= 1);
                         }
-                        for (_, score) in found.scores(Bm25Parameters::FTS5_DEFAULT) {
+                        for (_, score) in found.scores(Bm25Parameters::FTS5_DEFAULT, || false) {
                             prop_assert!(score.is_finite() && score >= 0.0);
                         }
                         if let Some(phrases) = phrases {
@@ -1392,7 +1403,9 @@ mod tests {
 
         let best: Vec<i64> = shared
             .with(|conn| {
-                let scores = found.evidence.scores(Bm25Parameters::FTS5_DEFAULT);
+                let scores = found
+                    .evidence
+                    .scores(Bm25Parameters::FTS5_DEFAULT, || false);
                 best(conn, scores, None, 200)
             })
             .expect("best")
@@ -1685,7 +1698,7 @@ mod tests {
             .collect();
         let new = |expression: &str, concept_of: &[u8]| {
             let found = evidence(&conn, expression, concept_of).expect("evidence");
-            let scores = found.scores(Bm25Parameters::FTS5_DEFAULT);
+            let scores = found.scores(Bm25Parameters::FTS5_DEFAULT, || false);
             best(&conn, scores, None, 200).expect("best")
         };
         let time = |run: &dyn Fn() -> Vec<(i64, f64)>| {

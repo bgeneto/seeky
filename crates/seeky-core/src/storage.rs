@@ -1574,6 +1574,10 @@ pub enum IndexError {
         /// Backend-specific error code.
         code: i32,
     },
+    /// The search that the read belongs to was cancelled. Nothing is wrong
+    /// with the index (SPEC-0006-R78).
+    #[error("index read cancelled")]
+    Cancelled,
     /// BM25 `k1`/`b` are outside their documented range, or the backend cannot
     /// honor an explicit pair for this query form (SPEC-0010-R34).
     #[error("BM25 parameters are invalid or unsupported for this query")]
@@ -1637,6 +1641,10 @@ pub enum StoreError {
     /// A commit named a job that a removal or another owner already finished.
     #[error("job is no longer pending")]
     StaleJob,
+    /// The search that the read belongs to was cancelled. Nothing is wrong
+    /// with the store (SPEC-0006-R78).
+    #[error("read cancelled")]
+    Cancelled,
     /// A SQLite failure, reduced to its extended result code.
     #[error("sqlite error code {0}")]
     Sqlite(i32),

@@ -14,10 +14,10 @@ use crate::names;
 use crate::{PublishedSnapshots, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use seeky_core::{
-    ChangeSeq, ChannelId, ChunkContext, CopyGroup, Coverage, FileId, FileSet, FilenameIndex,
-    FilenameQuery, GenerationId, GenerationRecipe, Hydration, IndexKind, LexicalIndex,
-    MetadataFilter, Metric, Modality, PassageId, ResolvedFilter, Root, StoreComponent,
-    UnavailableReason, UnitPlace, UnitRef, VectorIndex,
+    CancelToken, ChangeSeq, ChannelId, ChunkContext, CopyGroup, Coverage, FileId, FileSet,
+    FilenameIndex, FilenameQuery, GenerationId, GenerationRecipe, Hydration, IndexKind,
+    LexicalIndex, MetadataFilter, Metric, Modality, PassageId, ResolvedFilter, Root,
+    StoreComponent, UnavailableReason, UnitPlace, UnitRef, VectorIndex,
 };
 use std::collections::HashMap;
 
@@ -276,6 +276,19 @@ impl ReadSnapshot {
         }
     }
 
+    /// Stop the reads of this snapshot when `token` is cancelled
+    /// (SPEC-0006-R78). A statement that runs ends within 100 steps of SQLite
+    /// and the scan of the vectors before its next block; every read that was
+    /// stopped or comes later returns `Cancelled`. The connection loses the
+    /// token when the snapshot is dropped. The first token stays.
+    ///
+    /// # Errors
+    ///
+    /// A typed store failure.
+    pub fn cancel_with(&self, token: &CancelToken) -> Result<()> {
+        self.connection.watch(token)
+    }
+
     /// Run one query on this snapshot's transaction.
     pub(crate) fn with<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.connection.with(run)
@@ -309,7 +322,8 @@ impl ReadSnapshot {
     }
 
     /// The distinct file extensions the index holds, lowercase, dotless, sorted
-    /// (WP-4.2).
+    /// (WP-4.2). They come from the table of names, which follows each commit by
+    /// its difference (SPEC-0006-R77).
     ///
     /// This is the analyzer's extension registry (SPEC-0010 §5.2, R16): a
     /// filename-like rule recognizes an extension token only when the corpus
@@ -320,20 +334,7 @@ impl ReadSnapshot {
     ///
     /// A typed store failure.
     pub fn file_extensions(&self) -> Result<Vec<String>> {
-        self.with(|connection| {
-            let mut statement = connection
-                .prepare(
-                    "SELECT DISTINCT ext FROM files
-                     WHERE ext != ''
-                     ORDER BY ext",
-                )
-                .map_err(sqlite_to_store_error)?;
-            statement
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(sqlite_to_store_error)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(sqlite_to_store_error)
-        })
+        Ok(self.name_table()?.extensions())
     }
 
     /// The lexical backend of the text channel's active generation (R20).
@@ -442,7 +443,7 @@ impl ReadSnapshot {
         Ok(self.name_table()?.has_folder(&chain).then_some(chain))
     }
 
-    fn name_table(&self) -> Result<std::sync::Arc<names::NameTable>> {
+    pub(crate) fn name_table(&self) -> Result<std::sync::Arc<names::NameTable>> {
         self.names.table(&self.connection, self.names_commit)
     }
 
@@ -1701,5 +1702,74 @@ fn modality_from_str(value: &str) -> Option<Modality> {
         "text" => Some(Modality::Text),
         "image" => Some(Modality::Image),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::{Store, StoreConfig, VolumeDiskSpace};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    fn number(snapshot: &ReadSnapshot, sql: &str) -> Result<i64> {
+        snapshot.with(|connection| {
+            connection
+                .query_row(sql, [], |row| row.get(0))
+                .map_err(sqlite_to_store_error)
+        })
+    }
+
+    // SPEC-0006-R78
+    #[test]
+    fn a_connection_that_was_stopped_serves_the_next_search() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            StoreConfig::new(directory.path()),
+            Arc::new(VolumeDiskSpace::new(directory.path())),
+        )
+        .unwrap();
+        let snapshot = store.read().unwrap();
+        // A mark that only this connection has.
+        snapshot
+            .with(|connection| {
+                connection
+                    .execute_batch("PRAGMA cache_size = -1234")
+                    .map_err(sqlite_to_store_error)
+            })
+            .unwrap();
+        let token = CancelToken::new();
+        snapshot.cancel_with(&token).unwrap();
+        let looks = snapshot.connection.looks();
+        let stopped = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let waiting = std::time::Instant::now();
+                while looks.load(Ordering::SeqCst) < 10 && waiting.elapsed().as_secs() < 30 {
+                    std::thread::yield_now();
+                }
+                token.cancel();
+            });
+            number(
+                &snapshot,
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 100000000)
+                 SELECT count(*) FROM n",
+            )
+        });
+        assert!(matches!(stopped, Err(StoreError::Cancelled)), "{stopped:?}");
+        drop(snapshot);
+
+        let next = store.read().unwrap();
+        assert_eq!(number(&next, "PRAGMA cache_size").unwrap(), -1234);
+        // Many more steps than a connection with the old token would take.
+        let counted = number(
+            &next,
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 100000)
+             SELECT count(*) FROM n",
+        );
+        assert_eq!(counted.unwrap(), 100_000);
+        drop(next);
+        store.shutdown().unwrap();
     }
 }

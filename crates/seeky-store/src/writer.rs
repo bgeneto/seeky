@@ -13,6 +13,7 @@ use crate::error::sqlite_to_store_error;
 use crate::generations;
 use crate::high_df::Refresh;
 use crate::lexical_merge::LexicalDeletes;
+use crate::names::NameChanges;
 use crate::root_removal;
 use crate::status_rows::{self, Totals};
 use crate::{
@@ -458,6 +459,8 @@ struct UnitDelta {
     queue_changed: bool,
     /// Files whose status row may have changed; applied with the command.
     status: status_rows::Changes,
+    /// What the table of names has to read again (SPEC-0006-R77).
+    names: NameChanges,
     /// Deleted full-text rows of the whole transaction, not only of this unit.
     lexical: LexicalDeletes,
 }
@@ -479,6 +482,7 @@ impl UnitDelta {
         }
         self.recount |= other.recount;
         self.queue_changed |= other.queue_changed;
+        self.names.add(other.names);
         self.lexical = other.lexical;
     }
 }
@@ -1337,6 +1341,9 @@ fn commit_batch(
         return Err(StoreError::WriterClosed);
     }
     inner.announce_commit(crate::CommitStep::Committing);
+    // Before a reader can see the commit. When it fails, the files are read
+    // once more than needed.
+    inner.folded_filenames.note(new_seq.0, &delta.names);
     if let Err(error) = state.conn.execute_batch("COMMIT") {
         return Err(sqlite_to_store_error(error));
     }
@@ -1459,6 +1466,8 @@ fn apply_one(
                 .map(|instance| instance.id)
                 .collect();
             delta.status.recount(commit.file_id);
+            // The first passage and the identity may change.
+            delta.names.files.insert(commit.file_id);
             delta.passages += crate::ocr::commit(
                 conn,
                 commit,
@@ -1495,6 +1504,7 @@ fn apply_one(
             active_text_chunking(conn)?,
             inner.config.one_reading,
             *max_files,
+            &mut delta.names.files,
         ),
         WriteCommand::PrepareEncodingBackfill { file_ids, jobs } => {
             db::mark_files_need_encoding_repair(conn, file_ids)?;
@@ -1705,6 +1715,7 @@ fn apply_one(
             Ok(())
         }
         WriteCommand::AddRoot { path } => {
+            delta.names.roots = true;
             let root = db::insert_root(conn, path)?;
             if root_removal::forget(conn, &root)? {
                 // As if the removal had ended and the folder were new.
@@ -1722,10 +1733,12 @@ fn apply_one(
             delta.queue_changed = true;
             let files = file_ids_of_root(conn, id)?;
             delete_files_of_root(conn, &files, touched, touched_vectors, outbox, delta)?;
+            delta.names.roots = true;
             delete_empty_root(conn, id)
         }
         WriteCommand::RecordRootRemoval { id } => {
             delta.queue_changed = true;
+            delta.names.roots = true;
             root_removal::record(conn, id)
         }
         WriteCommand::FinishRootRemovals { max_passages } => {
@@ -1738,6 +1751,7 @@ fn apply_one(
             if !root_removal::next_files(conn, &root, 1)?.is_empty() {
                 return Ok(());
             }
+            delta.names.roots = true;
             match delete_empty_root(conn, &root) {
                 // An older version may have removed it already.
                 Err(StoreError::NotFound(_)) => root_removal::forget(conn, &root).map(|_| ()),
@@ -2123,6 +2137,7 @@ fn rename_file(
     .map_err(sqlite_to_store_error)?;
     touched.insert(id.0);
     delta.status.refresh(id.0);
+    delta.names.files.insert(id.0);
     Ok(())
 }
 
@@ -2536,6 +2551,7 @@ fn commit_file(
                 )?;
             }
             delta.status.refresh(id);
+            delta.names.files.insert(id);
             return Ok(());
         }
         delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
@@ -2678,6 +2694,7 @@ fn commit_file(
     delta.files += 1;
     delta.passages += i64::try_from(passages.len()).unwrap_or(0);
     delta.status.recount(file_id);
+    delta.names.files.insert(file_id);
     for id in jobs_done {
         jobs::finish(
             conn,
@@ -3095,6 +3112,7 @@ fn delete_file_with(
     delta.files -= i64::try_from(deleted).unwrap_or(0);
     delta.passages -= i64::try_from(passages.len()).unwrap_or(0);
     touched.insert(file_id);
+    delta.names.files.insert(file_id);
     Ok(())
 }
 

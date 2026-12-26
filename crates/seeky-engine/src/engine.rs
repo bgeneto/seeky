@@ -775,8 +775,8 @@ impl FolderNames for IndexFolders {
 /// Resolve the analyzer's external inputs from the engine's own sources.
 ///
 /// One snapshot supplies the commit sequence the extension cache is keyed by;
-/// the reading of `files.ext` is an index scan on a cache miss only, and no
-/// lock is held across it.
+/// on a cache miss the extensions come from the table of names, which follows
+/// each commit by its difference, and no lock is held across it.
 /// The offset from UTC is the one input that the caller gives (SPEC-0002-R72).
 fn query_environment(
     state: &Inner,

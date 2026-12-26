@@ -6,10 +6,10 @@ mod common;
 
 use common::*;
 use seeky_core::{
-    BackendChoice, FileSet, GenerationRecipe, Metric, Modality, PassageId, QueryVector, Scored,
-    UnitFilter, UnitRef,
+    BackendChoice, CancelToken, FileSet, FilenameQuery, GenerationRecipe, IndexError, LexicalQuery,
+    Metric, Modality, PassageId, QueryVector, Scored, UnitFilter, UnitRef, WordStart,
 };
-use seeky_store::{FLAT_INT8_MMAP, Store, StoreConfig, StoreError, WriteCommand};
+use seeky_store::{FLAT_INT8_MMAP, ReadSnapshot, Store, StoreConfig, StoreError, WriteCommand};
 
 fn flat_recipe(dimension: u32) -> GenerationRecipe {
     let mut recipe = semantic_recipe(dimension);
@@ -770,6 +770,159 @@ fn store_begin_generation_and_rebuild_preserve_configured_probe_width()
         (8, 128),
         "open_with_probe updates a stale manifest's probe width on the next commit"
     );
+    store.shutdown()?;
+    Ok(())
+}
+
+/// The names of the vector files of a component.
+fn vector_files(directory: &std::path::Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name.starts_with('v') {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+// SPEC-0006-R46/R79: a commit that merges lets go of the segments that it
+// replaced before it deletes their files, although it keeps the other ones
+// mapped. Windows may remove the name of a mapped file, but never lets its
+// content be cut: a second name for each file shows whether it is still mapped.
+#[test]
+fn a_retired_segment_is_let_go_before_the_sweep() -> Result<(), Box<dyn std::error::Error>> {
+    let dimension = 8;
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    store.ensure_text_generation(flat_recipe(dimension))?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    let root_id = add_root(&store, &root)?;
+    let mut units = Vec::new();
+    for row in 0..40 {
+        let path = root.join(format!("doc-{row}.txt"));
+        write_file(&store, &root_id, &path, &format!("doc-{row}"), "a passage")?;
+        let snapshot = store.read()?;
+        let file = snapshot.file_ids_under_path(&root_id, &path)?[0];
+        units.push(common::first_passage(&snapshot, file)?.expect("passage"));
+    }
+    let generation = store.read()?.text().expect("generation").generation;
+    let values = vector(999, dimension as usize);
+    let directory = component_directory(&test_dir)?;
+    let links = test_dir.join("links");
+    std::fs::create_dir_all(&links)?;
+    // One segment of eight rows, which stays, then one of one row each.
+    let batches = std::iter::once(&units[..8]).chain(units[8..].chunks(1));
+    let mut committed = 0;
+    for batch in batches {
+        let entries = batch
+            .iter()
+            .map(|unit| {
+                embedded(
+                    UnitRef::Passage(*unit),
+                    &format!("{unit:?}"),
+                    vector(unit.0 as usize, dimension as usize),
+                )
+            })
+            .collect();
+        store
+            .writer()
+            .submit(WriteCommand::CommitEmbeddings {
+                generation,
+                entries,
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+        committed += batch.len();
+        for name in vector_files(&links)? {
+            if !directory.join(&name).exists() {
+                std::fs::File::create(links.join(&name))
+                    .map_err(|error| format!("{name} is deleted and still mapped: {error}"))?;
+                std::fs::remove_file(links.join(&name))?;
+            }
+        }
+        for name in vector_files(&directory)? {
+            if !links.join(&name).exists() {
+                std::fs::hard_link(directory.join(&name), links.join(&name))?;
+            }
+        }
+        // The search maps every segment, and the cache keeps them.
+        let snapshot = store.read()?;
+        let index = snapshot.vector(Modality::Text)?.expect("flat");
+        let query = QueryVector {
+            space_key: &index.space().space_key,
+            values: &values,
+        };
+        assert_eq!(index.search(&query, UnitFilter::All, 40)?.len(), committed);
+    }
+    assert!(segment_count(&directory)? < 33, "a merge happened");
+    assert!(directory.join("v0.codes").exists(), "one segment stayed");
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R78: a stopped read says that it was cancelled, never that an index
+// is broken or not there, and the next snapshot reads as before.
+#[test]
+fn a_cancelled_snapshot_says_cancelled_and_a_new_one_serves()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dimension = 8;
+    let (_test_dir, store, units) = seed_flat(dimension, 8)?;
+    let values = vector(999, dimension as usize);
+    let passages: Vec<PassageId> = units.iter().map(|(unit, _)| *unit).collect();
+    let words = LexicalQuery::of_words("passage number", WordStart::Never);
+    let names = [
+        FilenameQuery::scored("doc"),
+        FilenameQuery::substring("doc"),
+    ];
+    let read = |snapshot: &ReadSnapshot| -> Result<Vec<usize>, IndexError> {
+        let vectors = snapshot.vector(Modality::Text).unwrap().expect("flat");
+        let query = QueryVector {
+            space_key: &vectors.space().space_key,
+            values: &values,
+        };
+        let text = snapshot.lexical().unwrap().expect("lexical");
+        let filenames = snapshot.filename().unwrap().expect("filename");
+        Ok(vec![
+            text.search(&words, UnitFilter::All, 8)?.passages.len(),
+            filenames.search(&names[0], UnitFilter::All, 8)?.files.len(),
+            filenames.search(&names[1], UnitFilter::All, 8)?.files.len(),
+            vectors.search(&query, UnitFilter::All, 8)?.len(),
+        ])
+    };
+
+    let token = CancelToken::new();
+    let snapshot = store.read()?;
+    snapshot.cancel_with(&token)?;
+    let before = read(&snapshot)?;
+    assert_eq!(before, [8, 8, 8, 8]);
+    token.cancel();
+
+    let text = snapshot.lexical()?.expect("lexical");
+    let filenames = snapshot.filename()?.expect("filename");
+    let vectors = snapshot.vector(Modality::Text)?.expect("flat");
+    let query = QueryVector {
+        space_key: &vectors.space().space_key,
+        values: &values,
+    };
+    let stopped = [
+        text.search(&words, UnitFilter::All, 8).err(),
+        filenames.search(&names[0], UnitFilter::All, 8).err(),
+        filenames.search(&names[1], UnitFilter::All, 8).err(),
+        vectors.search(&query, UnitFilter::All, 8).err(),
+    ];
+    for error in stopped {
+        assert!(matches!(error, Some(IndexError::Cancelled)), "{error:?}");
+    }
+    let hydrated = snapshot.hydrate_passages(&passages);
+    assert!(
+        matches!(hydrated, Err(StoreError::Cancelled)),
+        "{hydrated:?}"
+    );
+    drop(snapshot);
+
+    assert_eq!(read(&store.read()?)?, before);
     store.shutdown()?;
     Ok(())
 }

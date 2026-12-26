@@ -360,7 +360,8 @@ fn row(table: &[u32], at: usize, width: usize) -> Vec<u32> {
         .map_or_else(|| vec![0; width], <[u32]>::to_vec)
 }
 
-/// The counts of one index, or nothing when it did not answer.
+/// The counts of one index, or nothing when it did not answer. A cancelled
+/// search stops.
 pub(super) fn answered<T>(
     counts: Result<T, IndexError>,
     retriever: RetrieverKind,
@@ -368,9 +369,28 @@ pub(super) fn answered<T>(
 ) -> Result<Option<T>, RankingError> {
     match counts {
         Ok(counts) => Ok(Some(counts)),
+        Err(IndexError::Cancelled) => Err(RankingError::Cancelled),
         Err(error) => {
             unanswered.record(retriever, &error.into());
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // SPEC-0006-R78: a stopped count is no retriever that did not answer.
+    #[test]
+    fn a_cancelled_count_stops_the_search() {
+        let mut unanswered = Unanswered::default();
+        let made = answered::<()>(
+            Err(IndexError::Cancelled),
+            RetrieverKind::Dense,
+            &mut unanswered,
+        );
+        assert!(matches!(made, Err(RankingError::Cancelled)), "{made:?}");
+        assert!(!unanswered.contains(RetrieverKind::Dense));
     }
 }

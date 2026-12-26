@@ -1909,24 +1909,26 @@ fn passage_identity(conn: &Connection, chunking_id: i64, file_id: i64) -> Result
 }
 
 /// Replace the identity of a file by the one that its stored passages give, or
-/// by none. Such a text has no SimHash. A row that is right is not written.
+/// by none. Such a text has no SimHash. A row that is right is not written;
+/// `true` when the row was.
 pub(crate) fn write_passage_identity(
     conn: &Connection,
     chunking_id: i64,
     file_id: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let identity = passage_identity(conn, chunking_id, file_id)?;
-    conn.prepare_cached(
-        "UPDATE files SET content_hash = ?2, simhash = NULL
+    let written = conn
+        .prepare_cached(
+            "UPDATE files SET content_hash = ?2, simhash = NULL
          WHERE id = ?1 AND (content_hash IS NOT ?2 OR simhash IS NOT NULL)",
-    )
-    .map_err(sqlite_to_store_error)?
-    .execute(params![
-        file_id,
-        identity.as_ref().map(<[u8; 32]>::as_slice)
-    ])
-    .map_err(sqlite_to_store_error)?;
-    Ok(())
+        )
+        .map_err(sqlite_to_store_error)?
+        .execute(params![
+            file_id,
+            identity.as_ref().map(<[u8; 32]>::as_slice)
+        ])
+        .map_err(sqlite_to_store_error)?;
+    Ok(written > 0)
 }
 
 /// The version of the rules of the set `file_identities` (SPEC-0002-R70).
@@ -1968,6 +1970,7 @@ pub(crate) fn repair_file_identities(
     chunking_id: i64,
     one_reading: crate::OneReading,
     max_files: usize,
+    changed: &mut std::collections::BTreeSet<i64>,
 ) -> Result<()> {
     if !file_identity_repair_needed(conn)? {
         return Ok(());
@@ -2005,7 +2008,9 @@ pub(crate) fn repair_file_identities(
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;
     for file_id in &files {
-        write_passage_identity(conn, chunking_id, *file_id)?;
+        if write_passage_identity(conn, chunking_id, *file_id)? {
+            changed.insert(*file_id);
+        }
     }
     let (key, value) = match files.last() {
         Some(last) if files.len() == max_files => (FILE_IDENTITY_CURSOR_META_KEY, last.to_string()),

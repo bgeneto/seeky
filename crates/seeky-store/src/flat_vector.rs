@@ -6,6 +6,9 @@
 //! `MANIFEST.json`, written to a temporary name and renamed, publishes a
 //! commit atomically; no mapped file is ever extended or renamed in place.
 //!
+//! The files of a segment never change, so a new snapshot takes over the
+//! mapped segments of the one before and opens only the new ones.
+//!
 //! Reads map the snapshots, scan the codes sequentially, and rescore the best
 //! `probe` candidates against the exact `f16le` vectors in `embedding_cache`,
 //! so the final ranking matches an exact f32 top-k over the probed set and no
@@ -44,6 +47,9 @@ const MAGIC: &[u8; 4] = b"SKFV";
 const PROBE_MULTIPLIER: usize = 4;
 /// Candidates always kept, however small the request.
 const PROBE_FLOOR: usize = 64;
+/// Vectors that a thread of the scan compares between two looks at the token
+/// of the search (SPEC-0006-R78).
+const SCAN_BLOCK: usize = 4_096;
 /// Live rows above which the scan splits into slabs.
 const PARALLEL_THRESHOLD: usize = 100_000;
 /// Active segments above which a commit merges one size tier, so a long
@@ -64,7 +70,7 @@ const MANIFEST: &str = "MANIFEST.json";
 
 /// One checksummed file of a segment, cached in the manifest so refreshing
 /// `GENERATION.json` never re-reads the component's payload.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct SegmentArtifact {
     name: String,
     bytes: u64,
@@ -85,6 +91,29 @@ struct Segment {
     /// streaming the files once.
     #[serde(default)]
     files: Vec<SegmentArtifact>,
+}
+
+impl Segment {
+    /// Whether `other` names the same three files, with the same recorded
+    /// lengths and checksums, and as many rows (SPEC-0006-R79). Where the
+    /// segment starts is not a part of it, and one without recorded checksums
+    /// is the same as none.
+    fn same_files(&self, other: &Self) -> bool {
+        fn recorded<'a>(segment: &'a Segment, name: &str) -> Option<&'a SegmentArtifact> {
+            segment.files.iter().find(|file| file.name == name)
+        }
+        self.row_count == other.row_count
+            && [
+                (&self.header, &other.header),
+                (&self.rows, &other.rows),
+                (&self.codes, &other.codes),
+            ]
+            .into_iter()
+            .all(|(mine, theirs)| {
+                let file = recorded(self, mine);
+                mine == theirs && file.is_some() && file == recorded(other, theirs)
+            })
+    }
 }
 
 /// First-pass probe width: how many candidates one requested hit keeps.
@@ -438,6 +467,16 @@ fn validate_space(
     Ok(())
 }
 
+/// What one scan of the codes looks for.
+#[derive(Clone, Copy)]
+struct Wanted<'a> {
+    codes: &'a [i8],
+    scale: f32,
+    norm: f32,
+    files: Option<&'a FileSet>,
+    probe: usize,
+}
+
 /// One first-pass candidate; greater means better (score desc, unit asc).
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
@@ -481,10 +520,17 @@ fn keep_candidate(
     }
 }
 
-/// One mapped segment.
-struct MappedSegment {
+/// The checked and mapped files of one segment. Snapshots share them.
+struct SegmentFiles {
+    /// The manifest entry they were opened from.
+    entry: Segment,
     rows: ReadOnlyMap,
     codes: ReadOnlyMap,
+}
+
+/// One segment of a snapshot.
+struct MappedSegment {
+    files: Arc<SegmentFiles>,
     row_count: usize,
     base: usize,
 }
@@ -495,10 +541,12 @@ struct FlatSnapshot {
     tombstones: Vec<u64>,
 }
 
-/// One cached snapshot and the manifest fingerprint it was built from.
-struct CachedSnapshot {
-    fingerprint: [u8; 32],
-    snapshot: Arc<FlatSnapshot>,
+/// What the cache holds of one component.
+struct CachedComponent {
+    /// The mapped segments that a snapshot can take over.
+    segments: Vec<Arc<SegmentFiles>>,
+    /// The last snapshot and the fingerprint of its manifest.
+    snapshot: Option<([u8; 32], Arc<FlatSnapshot>)>,
 }
 
 /// Process-wide snapshot cache state, serialized with per-directory and
@@ -511,7 +559,7 @@ struct SnapshotCache {
     clear_epoch: u64,
     dir_epochs: HashMap<PathBuf, u64>,
     prefix_epochs: HashMap<PathBuf, u64>,
-    entries: HashMap<PathBuf, CachedSnapshot>,
+    entries: HashMap<PathBuf, CachedComponent>,
 }
 
 impl SnapshotCache {
@@ -533,14 +581,37 @@ impl SnapshotCache {
         epoch
     }
 
-    fn invalidate(&mut self, directory: &Path) {
+    /// Refuse the snapshots that are being opened for `directory`.
+    fn advance(&mut self, directory: &Path) {
         let epoch = self.bump_epoch();
-        self.entries.remove(directory);
         if self.dir_epochs.len() >= 256 && !self.dir_epochs.contains_key(directory) {
             self.clear_epoch = epoch;
             self.dir_epochs.clear();
         } else {
             self.dir_epochs.insert(directory.to_path_buf(), epoch);
+        }
+    }
+
+    fn invalidate(&mut self, directory: &Path) {
+        self.advance(directory);
+        self.entries.remove(directory);
+    }
+
+    /// Keep only the segments that `manifest` takes over (SPEC-0006-R79).
+    fn publish(&mut self, directory: &Path, manifest: &Manifest) {
+        self.advance(directory);
+        let Some(cached) = self.entries.get_mut(directory) else {
+            return;
+        };
+        cached.snapshot = None;
+        cached.segments.retain(|files| {
+            manifest
+                .segments
+                .iter()
+                .any(|segment| files.entry.same_files(segment))
+        });
+        if cached.segments.is_empty() {
+            self.entries.remove(directory);
         }
     }
 
@@ -581,9 +652,13 @@ impl SnapshotCache {
         }
         self.entries.insert(
             directory.to_path_buf(),
-            CachedSnapshot {
-                fingerprint,
-                snapshot: Arc::clone(snapshot),
+            CachedComponent {
+                segments: snapshot
+                    .segments
+                    .iter()
+                    .map(|segment| Arc::clone(&segment.files))
+                    .collect(),
+                snapshot: Some((fingerprint, Arc::clone(snapshot))),
             },
         );
         true
@@ -620,10 +695,19 @@ fn insert_cached_snapshot(
     cache.insert_if_current(directory, fingerprint, snapshot, observed_epoch)
 }
 
-/// Drop a directory's cached snapshot after it is rebuilt or removed.
+/// Drop every handle of a directory that is rebuilt or removed: its file names
+/// can come back with other content.
 pub(crate) fn invalidate_snapshot_cache(directory: &Path) {
     if let Ok(mut cache) = snapshot_cache().lock() {
         cache.invalidate(directory);
+    }
+}
+
+/// Let go of what a commit replaced. An open mapping keeps a file from being
+/// deleted on Windows, so this comes before the sweep (SPEC-0006-R46).
+fn publish_to_snapshot_cache(directory: &Path, manifest: &Manifest) {
+    if let Ok(mut cache) = snapshot_cache().lock() {
+        cache.publish(directory, manifest);
     }
 }
 
@@ -686,13 +770,18 @@ fn current_snapshot(
             break;
         }
         manifest.validate(space).map_err(|_| corrupt_vectors())?;
+        let mut mapped = Vec::new();
         if let Ok(cache) = snapshot_cache().lock()
             && let Some(cached) = cache.entries.get(directory)
-            && cached.fingerprint == fingerprint
         {
-            return Ok((Arc::clone(&cached.snapshot), manifest.probe()));
+            if let Some((known, snapshot)) = &cached.snapshot
+                && *known == fingerprint
+            {
+                return Ok((Arc::clone(snapshot), manifest.probe()));
+            }
+            mapped.clone_from(&cached.segments);
         }
-        let Ok(snapshot) = map_segments(directory, space, &manifest) else {
+        let Ok(snapshot) = map_segments(directory, space, &manifest, &mapped) else {
             failed = Some(fingerprint);
             continue;
         };
@@ -705,53 +794,78 @@ fn current_snapshot(
     Err(corrupt_vectors())
 }
 
-/// Map every segment that `manifest` names and check it against `space`.
+/// The segments that `manifest` names: taken over from `mapped` where they are
+/// the same files, and else opened and checked against `space`.
 fn map_segments(
     directory: &Path,
     space: &VectorSpace,
     manifest: &Manifest,
+    mapped: &[Arc<SegmentFiles>],
 ) -> std::result::Result<FlatSnapshot, IndexError> {
     let mut tombstones = manifest.tombstones.clone();
     tombstones.sort_unstable();
     let mut segments = Vec::with_capacity(manifest.segments.len());
     let mut expected_base = 0_u64;
-    let dimension = usize::try_from(space.dimension).unwrap_or(0);
     for segment in &manifest.segments {
         if segment.base_row != expected_base {
             return Err(corrupt_vectors());
         }
         expected_base = expected_base.saturating_add(segment.row_count);
-        let count = usize::try_from(segment.row_count).unwrap_or(0);
-        let rows = ReadOnlyMap::open(
-            &directory.join(&segment.rows),
-            count.checked_mul(ROW_BYTES).ok_or_else(corrupt_vectors)?,
-        )
-        .map_err(|_| corrupt_vectors())?;
-        let codes = ReadOnlyMap::open(
-            &directory.join(&segment.codes),
-            count.checked_mul(dimension).ok_or_else(corrupt_vectors)?,
-        )
-        .map_err(|_| corrupt_vectors())?;
-        let header =
-            read_header(&directory.join(&segment.header)).map_err(|_| corrupt_vectors())?;
-        if header.dimension != space.dimension
-            || header.metric != space.metric
-            || header.modality != space.modality
-            || header.row_count != segment.row_count
-            || header.space_key_hash != header_hash(&space.space_key)
-        {
-            return Err(corrupt_vectors());
-        }
+        let files = match mapped.iter().find(|files| files.entry.same_files(segment)) {
+            Some(files) => Arc::clone(files),
+            None => Arc::new(open_segment(directory, space, segment)?),
+        };
         segments.push(MappedSegment {
-            rows,
-            codes,
-            row_count: count,
+            files,
+            row_count: usize::try_from(segment.row_count).unwrap_or(0),
             base: usize::try_from(segment.base_row).unwrap_or(0),
         });
     }
     Ok(FlatSnapshot {
         segments,
         tombstones,
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The segments that this thread opened, for the tests of SPEC-0006-R79.
+    static OPENED_SEGMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Map the files of one segment and check its header.
+fn open_segment(
+    directory: &Path,
+    space: &VectorSpace,
+    segment: &Segment,
+) -> std::result::Result<SegmentFiles, IndexError> {
+    #[cfg(test)]
+    OPENED_SEGMENTS.set(OPENED_SEGMENTS.get() + 1);
+    let count = usize::try_from(segment.row_count).unwrap_or(0);
+    let dimension = usize::try_from(space.dimension).unwrap_or(0);
+    let rows = ReadOnlyMap::open(
+        &directory.join(&segment.rows),
+        count.checked_mul(ROW_BYTES).ok_or_else(corrupt_vectors)?,
+    )
+    .map_err(|_| corrupt_vectors())?;
+    let codes = ReadOnlyMap::open(
+        &directory.join(&segment.codes),
+        count.checked_mul(dimension).ok_or_else(corrupt_vectors)?,
+    )
+    .map_err(|_| corrupt_vectors())?;
+    let header = read_header(&directory.join(&segment.header)).map_err(|_| corrupt_vectors())?;
+    if header.dimension != space.dimension
+        || header.metric != space.metric
+        || header.modality != space.modality
+        || header.row_count != segment.row_count
+        || header.space_key_hash != header_hash(&space.space_key)
+    {
+        return Err(corrupt_vectors());
+    }
+    Ok(SegmentFiles {
+        entry: segment.clone(),
+        rows,
+        codes,
     })
 }
 
@@ -802,17 +916,14 @@ impl FlatInt8MmapIndex {
     fn collect_candidates(
         &self,
         range: std::ops::Range<usize>,
-        query_codes: &[i8],
-        query_scale: f32,
-        query_norm: f32,
-        files: Option<&FileSet>,
-        probe: usize,
+        wanted: Wanted<'_>,
+        stopped: impl Fn() -> bool,
     ) -> Vec<Candidate> {
         let dimension = usize::try_from(self.space.dimension).unwrap_or(0);
         let mut heap = BinaryHeap::new();
         let start = u64::try_from(range.start).unwrap_or(u64::MAX);
         let mut tombstone_cursor = self.snapshot.tombstones.partition_point(|row| *row < start);
-        for segment in &self.snapshot.segments {
+        'scan: for segment in &self.snapshot.segments {
             let segment_start = segment.base;
             let segment_end = segment.base.saturating_add(segment.row_count);
             if segment_end <= range.start || segment_start >= range.end {
@@ -820,7 +931,14 @@ impl FlatInt8MmapIndex {
             }
             let local_start = range.start.saturating_sub(segment_start);
             let local_end = range.end.min(segment_end).saturating_sub(segment_start);
+            let mut block_end = local_start;
             for local in local_start..local_end {
+                if local == block_end {
+                    if stopped() {
+                        break 'scan;
+                    }
+                    block_end = local.saturating_add(SCAN_BLOCK);
+                }
                 let global = u64::try_from(segment.base.saturating_add(local)).unwrap_or(u64::MAX);
                 while tombstone_cursor < self.snapshot.tombstones.len()
                     && self.snapshot.tombstones[tombstone_cursor] < global
@@ -836,7 +954,12 @@ impl FlatInt8MmapIndex {
                     continue;
                 }
                 let row_bytes = local.saturating_mul(ROW_BYTES);
-                let Some(bytes) = segment.rows.bytes().get(row_bytes..row_bytes + ROW_BYTES) else {
+                let Some(bytes) = segment
+                    .files
+                    .rows
+                    .bytes()
+                    .get(row_bytes..row_bytes + ROW_BYTES)
+                else {
                     continue;
                 };
                 let Ok(row) = Row::decode(bytes) else {
@@ -845,23 +968,24 @@ impl FlatInt8MmapIndex {
                 if row.tombstoned() {
                     continue;
                 }
-                if let Some(files) = files
+                if let Some(files) = wanted.files
                     && !files.contains(FileId(row.file_id))
                 {
                     continue;
                 }
                 let code_start = local.saturating_mul(dimension);
                 let Some(codes) = segment
+                    .files
                     .codes
                     .bytes()
                     .get(code_start..code_start + dimension)
                 else {
                     continue;
                 };
-                let dot = dot_codes(codes, query_codes) as f32;
-                let mut score = dot * row.scale * query_scale;
+                let dot = dot_codes(codes, wanted.codes) as f32;
+                let mut score = dot * row.scale * wanted.scale;
                 if self.space.metric == Metric::Cosine {
-                    let denominator = row.norm * query_norm;
+                    let denominator = row.norm * wanted.norm;
                     score = if denominator == 0.0 {
                         0.0
                     } else {
@@ -875,7 +999,7 @@ impl FlatInt8MmapIndex {
                             score,
                             unit_id: row.unit_id,
                         },
-                        probe,
+                        wanted.probe,
                     );
                 }
             }
@@ -952,8 +1076,11 @@ impl FlatInt8MmapIndex {
                         })?;
                     Ok(rows)
                 })
-                .map_err(|_| IndexError::Corrupt {
-                    kind: IndexKind::Vector,
+                .map_err(|error| match error {
+                    StoreError::Cancelled => IndexError::Cancelled,
+                    _ => IndexError::Corrupt {
+                        kind: IndexKind::Vector,
+                    },
                 })?;
             for (unit_id, encoding, bytes) in rows {
                 let decoded = codec::decode_cached_vector(&encoding, &bytes, self.space.dimension)
@@ -1017,10 +1144,10 @@ impl VectorIndex for FlatInt8MmapIndex {
         let mut found = vec![false; wanted.len()];
         let mut left = wanted.len();
         for segment in &self.snapshot.segments {
-            if left == 0 {
+            if left == 0 || self.connection.is_cancelled() {
                 break;
             }
-            let rows = segment.rows.bytes().as_chunks::<ROW_BYTES>().0;
+            let rows = segment.files.rows.bytes().as_chunks::<ROW_BYTES>().0;
             for (local, bytes) in rows.iter().take(segment.row_count).enumerate() {
                 let Some(Ok(id)) = bytes
                     .first_chunk::<8>()
@@ -1038,6 +1165,9 @@ impl VectorIndex for FlatInt8MmapIndex {
                 found[id] = true;
                 left -= 1;
             }
+        }
+        if self.connection.is_cancelled() {
+            return Err(IndexError::Cancelled);
         }
         Ok(Some(
             units
@@ -1072,6 +1202,14 @@ impl VectorIndex for FlatInt8MmapIndex {
         let query_codes = quantize(query.values, query_scale);
         let query_norm = norm(query.values);
         let probe = self.probe(limit);
+        let wanted = Wanted {
+            codes: &query_codes,
+            scale: query_scale,
+            norm: query_norm,
+            files,
+            probe,
+        };
+        let stopped = || self.connection.is_cancelled();
         let total = self
             .snapshot
             .segments
@@ -1085,7 +1223,6 @@ impl VectorIndex for FlatInt8MmapIndex {
                 .clamp(1, 4);
             let slab = total.div_ceil(threads);
             let mut merged = Vec::new();
-            let query_codes = &query_codes;
             std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(threads);
                 for thread in 0..threads {
@@ -1094,16 +1231,9 @@ impl VectorIndex for FlatInt8MmapIndex {
                     if start >= end {
                         continue;
                     }
-                    handles.push(scope.spawn(move || {
-                        self.collect_candidates(
-                            start..end,
-                            query_codes,
-                            query_scale,
-                            query_norm,
-                            files,
-                            probe,
-                        )
-                    }));
+                    handles.push(
+                        scope.spawn(move || self.collect_candidates(start..end, wanted, stopped)),
+                    );
                 }
                 for handle in handles {
                     if let Ok(mut local) = handle.join() {
@@ -1115,15 +1245,12 @@ impl VectorIndex for FlatInt8MmapIndex {
             merged.truncate(probe);
             merged
         } else {
-            self.collect_candidates(
-                0..total,
-                &query_codes,
-                query_scale,
-                query_norm,
-                files,
-                probe,
-            )
+            self.collect_candidates(0..total, wanted, stopped)
         };
+        // A scan that was stopped has a part of the candidates only.
+        if self.connection.is_cancelled() {
+            return Err(IndexError::Cancelled);
+        }
         candidates.truncate(probe);
         self.rescore(&candidates, query, limit)
     }
@@ -1624,11 +1751,10 @@ impl FlatInt8MmapWriter {
         // The manifest is durable before any payload is unlinked; a crash leaves
         // only unreferenced files, which the next writer open sweeps.
         //
-        // The cached snapshot maps the segments this commit retired, and an open
-        // mapping keeps them from being reclaimed on Windows, so it is dropped
-        // first: live readers hold their own `Arc`, and the next reader rebuilds
-        // from the new manifest.
-        invalidate_snapshot_cache(&self.directory);
+        // The cache lets go of the segments that this commit retired; live
+        // readers hold their own `Arc`, and a later sweep deletes what they
+        // still map.
+        publish_to_snapshot_cache(&self.directory, &self.manifest);
         self.sweep_unreferenced();
         Ok(())
     }
@@ -2649,6 +2775,29 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_look_for_vectors_stops() -> Result<()> {
+        // SPEC-0006-R78
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        let mut writer = FlatInt8MmapWriter::open(directory.path(), &space)?;
+        add(&mut writer, &space, 0..3)?;
+        let (snapshot, _) = committed(directory.path(), &space);
+        let connection = no_database();
+        let index = over(&space, snapshot, connection.clone());
+        let token = seeky_core::CancelToken::new();
+        connection.watch(&token)?;
+        token.cancel();
+        // Also a unit that no row has: no part of an answer is given.
+        let units = [1, 9].map(|id| UnitRef::Passage(PassageId(id)));
+        assert!(matches!(
+            index.has_vectors(&units),
+            Err(IndexError::Cancelled)
+        ));
+        invalidate_snapshot_cache(directory.path());
+        Ok(())
+    }
+
+    #[test]
     fn disk_full_stays_typed_for_the_writer_pause() {
         assert!(matches!(
             store_error_to_index(StoreError::DiskFull),
@@ -3008,6 +3157,344 @@ mod tests {
             14,
             "the shipped 4x/64 defaults no longer override the manifest"
         );
+        Ok(())
+    }
+
+    /// The first search after a commit that added one small segment
+    /// (SPEC-0006-R79): open the new manifest and scan it, with the segments of
+    /// the one before already mapped and read.
+    #[test]
+    #[ignore = "release microbenchmark; run with --release --ignored"]
+    fn flat_int8_mmap_first_search_microbenchmark() -> Result<()> {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const DIMENSION: u32 = 384;
+        const ROWS: i64 = 62_000;
+        const RUNS: usize = 200;
+        let space = space(DIMENSION);
+        let values: Vec<f32> = (0..DIMENSION).map(|at| (at % 7) as f32 - 3.0).collect();
+        let codes = quantize(&values, quantization_scale(&values));
+        for segments in [1_i64, 10, 31] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut writer = FlatInt8MmapWriter::open(directory.path(), &space)?;
+            let mut unit = 0_i64;
+            for segment in 0..=segments {
+                let rows = if segment == segments {
+                    10
+                } else {
+                    ROWS / segments
+                };
+                for _ in 0..rows {
+                    writer.upsert(
+                        UnitRef::Passage(PassageId(unit)),
+                        FileId(1),
+                        &values,
+                        &space.space_key,
+                    )?;
+                    unit += 1;
+                }
+                writer.commit(ChangeSeq(u64::try_from(segment).unwrap() + 1))?;
+                if segment + 1 == segments {
+                    std::fs::copy(
+                        directory.path().join(MANIFEST),
+                        directory.path().join("before.json"),
+                    )
+                    .unwrap();
+                }
+            }
+            let before = std::fs::read(directory.path().join("before.json")).unwrap();
+            let before = || -> Result<(Manifest, [u8; 32])> {
+                Ok((
+                    serde_json::from_slice(&before).unwrap(),
+                    *blake3::hash(&before).as_bytes(),
+                ))
+            };
+            let index = |snapshot| over(&space, snapshot, no_database());
+            let scan = |index: &FlatInt8MmapIndex| {
+                let total = index
+                    .snapshot
+                    .segments
+                    .iter()
+                    .map(|part| part.row_count)
+                    .sum();
+                black_box(index.collect_candidates(0..total, everything(&codes, 200), || false));
+            };
+            let mut open = Vec::with_capacity(RUNS);
+            let mut first = Vec::with_capacity(RUNS);
+            for _ in 0..RUNS {
+                invalidate_snapshot_cache(directory.path());
+                let primed = index(
+                    current_snapshot(directory.path(), &space, before)
+                        .unwrap()
+                        .0,
+                );
+                scan(&primed);
+                let start = Instant::now();
+                let (snapshot, _) = current_snapshot(directory.path(), &space, || {
+                    read_manifest_with_fingerprint(directory.path())
+                })
+                .unwrap();
+                open.push(start.elapsed().as_secs_f64() * 1_000.0);
+                let after = index(snapshot);
+                let scan_start = Instant::now();
+                scan(&after);
+                first.push(open[open.len() - 1] + scan_start.elapsed().as_secs_f64() * 1_000.0);
+                drop(primed);
+            }
+            open.sort_by(f64::total_cmp);
+            first.sort_by(f64::total_cmp);
+            println!(
+                "first_search segments={segments} rows={ROWS} open_p50_ms={:.3} open_p95_ms={:.3} search_p50_ms={:.3} search_p95_ms={:.3}",
+                open[RUNS / 2],
+                open[RUNS * 95 / 100],
+                first[RUNS / 2],
+                first[RUNS * 95 / 100],
+            );
+            invalidate_snapshot_cache(directory.path());
+        }
+        Ok(())
+    }
+
+    /// A scan for `codes` over all files that keeps `probe` candidates.
+    fn everything(codes: &[i8], probe: usize) -> Wanted<'_> {
+        Wanted {
+            codes,
+            scale: 1.0,
+            norm: 1.0,
+            files: None,
+            probe,
+        }
+    }
+
+    /// The snapshot of the committed manifest, and how many segments it opened.
+    fn committed(directory: &Path, space: &VectorSpace) -> (Arc<FlatSnapshot>, usize) {
+        let before = OPENED_SEGMENTS.get();
+        let (snapshot, _) = current_snapshot(directory, space, || {
+            read_manifest_with_fingerprint(directory)
+        })
+        .unwrap();
+        (snapshot, OPENED_SEGMENTS.get() - before)
+    }
+
+    /// An index over `snapshot` that reads with `connection`.
+    fn over(
+        space: &VectorSpace,
+        snapshot: Arc<FlatSnapshot>,
+        connection: SharedConnection,
+    ) -> FlatInt8MmapIndex {
+        FlatInt8MmapIndex {
+            space: space.clone(),
+            descriptor: descriptor(),
+            connection,
+            instance_id: 1,
+            probe_config: ProbeConfig::DEFAULT,
+            snapshot,
+        }
+    }
+
+    fn no_database() -> SharedConnection {
+        SharedConnection::new(Connection::open_in_memory().unwrap())
+    }
+
+    /// The units that a scan of `snapshot` finds, in order.
+    fn scanned(space: &VectorSpace, snapshot: &Arc<FlatSnapshot>) -> Vec<i64> {
+        let index = over(space, Arc::clone(snapshot), no_database());
+        let total = snapshot.segments.iter().map(|part| part.row_count).sum();
+        let codes = vec![1_i8; space.dimension as usize];
+        let mut units: Vec<i64> = index
+            .collect_candidates(0..total, everything(&codes, total), || false)
+            .iter()
+            .map(|candidate| candidate.unit_id)
+            .collect();
+        units.sort_unstable();
+        units
+    }
+
+    /// One segment with a row for each of `units`.
+    fn add(
+        writer: &mut FlatInt8MmapWriter,
+        space: &VectorSpace,
+        units: std::ops::Range<i64>,
+    ) -> Result<()> {
+        for unit in units.clone() {
+            writer.upsert(
+                UnitRef::Passage(PassageId(unit)),
+                FileId(1),
+                &[0.5_f32; 8],
+                &space.space_key,
+            )?;
+        }
+        writer.commit(ChangeSeq(u64::try_from(units.end).unwrap()))
+    }
+
+    #[test]
+    fn a_new_snapshot_takes_over_the_segments_it_has() -> Result<()> {
+        // SPEC-0006-R79
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        let mut writer = FlatInt8MmapWriter::open(directory.path(), &space)?;
+        for unit in 1..=30 {
+            add(&mut writer, &space, unit..unit + 1)?;
+        }
+        add(&mut writer, &space, 100..110)?;
+        add(&mut writer, &space, 200..210)?;
+        let (first, opened) = committed(directory.path(), &space);
+        assert_eq!(opened, 32);
+
+        writer.delete(UnitRef::Passage(PassageId(1)));
+        writer.commit(ChangeSeq(300))?;
+        let (second, opened) = committed(directory.path(), &space);
+        assert_eq!(opened, 0, "a commit of a removal alone adds no file");
+        assert!(!scanned(&space, &second).contains(&1));
+
+        // One more segment than the limit merges the thirty of one row. The
+        // two larger ones stay, and start one row earlier than before.
+        let retired = Arc::downgrade(&first.segments[0].files);
+        let kept = Arc::clone(&second.segments[30].files);
+        drop((first, second));
+        add(&mut writer, &space, 301..302)?;
+        assert!(retired.upgrade().is_none(), "a replaced segment is let go");
+        let (third, opened) = committed(directory.path(), &space);
+        assert_eq!(third.segments.len(), 4);
+        assert_eq!(opened, 2, "the merged segment and the new one");
+        assert!(Arc::ptr_eq(&third.segments[1].files, &kept));
+        let bases: Vec<usize> = third.segments.iter().map(|part| part.base).collect();
+        assert_eq!(bases, [0, 29, 39, 49]);
+
+        // A tombstone counts from where the segment starts now.
+        writer.delete(UnitRef::Passage(PassageId(200)));
+        writer.commit(ChangeSeq(400))?;
+        let (fourth, opened) = committed(directory.path(), &space);
+        assert_eq!(opened, 0);
+        let live: Vec<i64> = (2..=30)
+            .chain(100..110)
+            .chain(201..210)
+            .chain([301])
+            .collect();
+        assert_eq!(scanned(&space, &fourth), live);
+        Ok(())
+    }
+
+    #[test]
+    fn a_rebuilt_component_takes_over_no_segment() -> Result<()> {
+        // SPEC-0006-R79: a rebuild can use the same file names again.
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("component");
+        let space = space(8);
+        component(&directory, &space, 1)?;
+        drop(committed(&directory, &space));
+
+        let database = Connection::open_in_memory().unwrap();
+        database
+            .execute_batch(
+                "CREATE TABLE store_meta (key TEXT, value TEXT);
+                 CREATE TABLE index_instances (id INTEGER, space_key TEXT);
+                 CREATE TABLE vector_entries (
+                     instance_id INTEGER, unit_kind TEXT, unit_id INTEGER, embed_key TEXT);
+                 CREATE TABLE embedding_cache (
+                     embed_key TEXT, space_key TEXT, encoding TEXT, vector BLOB);
+                 CREATE TABLE passages (id INTEGER, file_id INTEGER);
+                 CREATE TABLE visual_units (id INTEGER, file_id INTEGER);
+                 INSERT INTO index_instances VALUES (1, 'space');
+                 INSERT INTO vector_entries VALUES (1, 'passage', 1, 'key');
+                 INSERT INTO passages VALUES (1, 1);",
+            )
+            .unwrap();
+        let other: Vec<u8> = [-0.5_f32; 8]
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        database
+            .execute(
+                "INSERT INTO embedding_cache VALUES ('key', 'space', 'f32le', ?1)",
+                [other],
+            )
+            .unwrap();
+        let meta = InstanceMeta {
+            backend: FLAT_INT8_MMAP.into(),
+            dimension: Some(8),
+            encoding: Some("int8".into()),
+            metric: Some("dot".into()),
+            modality: Some("text".into()),
+            space_key: Some("space".into()),
+            parity_group: Some("pg".into()),
+            location: "component".into(),
+        };
+        let applier = FlatInt8MmapApplier::new(root.path().into(), PathBuf::new(), true);
+        applier.rebuild(&database, 1, &meta, &|| false)?;
+
+        let (rebuilt, opened) = committed(&directory, &space);
+        assert_eq!(opened, 1);
+        let codes = rebuilt.segments[0].files.codes.bytes();
+        assert_eq!(codes[0] as i8, -127, "the vector of the rebuild");
+
+        // Also a cache that still has a segment of that name takes it only
+        // with the same checksums.
+        let (mut manifest, _) = read_manifest_with_fingerprint(&directory)?;
+        manifest.segments[0].files[2].blake3 = "other".into();
+        let before = OPENED_SEGMENTS.get();
+        current_snapshot(&directory, &space, || Ok((manifest.clone(), [1; 32]))).unwrap();
+        assert_eq!(OPENED_SEGMENTS.get() - before, 1);
+        invalidate_snapshot_cache(&directory);
+        Ok(())
+    }
+
+    #[test]
+    fn a_segment_without_checksums_is_mapped_again() -> Result<()> {
+        // SPEC-0006-R79: nothing says that it is the same segment.
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        component(directory.path(), &space, 1)?;
+        let (mut manifest, _) = read_manifest_with_fingerprint(directory.path())?;
+        manifest.segments[0].files.clear();
+        let before = OPENED_SEGMENTS.get();
+        for fingerprint in [[1; 32], [2; 32]] {
+            current_snapshot(directory.path(), &space, || {
+                Ok((manifest.clone(), fingerprint))
+            })
+            .unwrap();
+        }
+        assert_eq!(OPENED_SEGMENTS.get() - before, 2);
+        invalidate_snapshot_cache(directory.path());
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancelled_scan_stops_at_the_next_block() -> Result<()> {
+        // SPEC-0006-R78
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        let mut writer = FlatInt8MmapWriter::open(directory.path(), &space)?;
+        add(&mut writer, &space, 0..10_000)?;
+        add(&mut writer, &space, 10_000..10_100)?;
+        let (snapshot, _) = committed(directory.path(), &space);
+        let connection = no_database();
+        let index = over(&space, snapshot, connection.clone());
+
+        // The third look says stop: two blocks of the first segment are
+        // compared, and nothing after them.
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let found = index.collect_candidates(0..10_100, everything(&[1; 8], 10_100), || {
+            looks.fetch_add(1, Ordering::SeqCst) == 2
+        });
+        assert_eq!(found.len(), 2 * 4_096);
+        assert_eq!(looks.load(Ordering::SeqCst), 3);
+
+        // A search whose token is cancelled says so and gives no part of a
+        // list, also when it has nothing to rescore.
+        let token = seeky_core::CancelToken::new();
+        connection.watch(&token)?;
+        token.cancel();
+        let query = QueryVector {
+            space_key: "space",
+            values: &[0.5; 8],
+        };
+        assert!(matches!(
+            index.search(&query, UnitFilter::All, 10),
+            Err(IndexError::Cancelled)
+        ));
+        invalidate_snapshot_cache(directory.path());
         Ok(())
     }
 
