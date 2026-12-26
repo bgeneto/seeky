@@ -764,6 +764,8 @@ for new indexing; a tie keeps what exists.
   the server that the maintainer set up for them, with a key of its own, and that server is off. Nobody
   starts it or reads its key without the word of the maintainer. The step that needs it is the check of
   the questions about public text (S1.6, S1.16).
+- The other way is to let a hosted model read text that is public and free for every use. The text of
+  such a decision is written ([draft](adr-draft-public-text.md)) and waits for the maintainer.
 
 ### D17 — How the questions of a desk are made (2026-12-26)
 
