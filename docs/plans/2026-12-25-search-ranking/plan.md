@@ -12,10 +12,9 @@
 
 ## Current state
 
-- **Next:** repair what the independent review of the wave found (D22, [`findings.md`](findings.md)),
-  one commit for each group. Open: C36 and C38 (questions that a later wave can ask again).
-  Then the report (S1.9), with indexes and records made again by the last commit: those of the days
-  before have the faults C33 to C35.
+- **Next:** what the second reading of the wave found (two readers, nothing that blocks), then the
+  corpus (S1.18), the questions (S1.6, S1.16), and the report (S1.9), with indexes and records made
+  again by the last commit: those of the days before have the faults C33 to C35.
 - **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
   `pool_drafter draft-questions`, `judgments draft`, `review-questions`, `apply-review`, `judgments trim`,
   `judgments freeze-split`; then `seeky-bench blind --lists`, `pool_drafter draft` and `review`,
@@ -985,3 +984,7 @@ for new indexing; a tie keeps what exists.
   text came from them. Next: the build, when the download is allowed.
 - 2026-12-26 — llm:claude-opus-5-6 — the CI step of S1.17 is repaired: it asked for a package that the CI machine does
   not have (D10). The results of the CI are read after each push from now on.
+- 2026-12-26 — llm:claude-opus-5-6 — corrections of the review, last group (C36, C38): the questions of the desk
+  check depend on the files and not on how an index was made, so a later wave can ask the same ones. They can be
+  made from an older copy and asked in a newer one, and the files of a folder can be left out. Another version of a
+  document no longer counts as a wrong answer. Errors put back on purpose were found by the tests that name them.

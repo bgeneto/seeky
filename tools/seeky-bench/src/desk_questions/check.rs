@@ -53,7 +53,7 @@ impl Lookup {
                 let Some((_, (_, ids))) = rarest else {
                     continue;
                 };
-                let lists = if candidate.draft.rule == Rule::File {
+                let lists = if matches!(candidate.draft.rule, Rule::File | Rule::Spread) {
                     &mut lookup.by_file
                 } else {
                     &mut lookup.by_place
@@ -183,7 +183,7 @@ impl Checker<'_> {
                 for (wording, variant) in candidate.draft.variants.iter_mut().enumerate() {
                     if variant.alive && self.place.all_of(variant, slots) {
                         match candidate.draft.rule {
-                            Rule::Family | Rule::File => variant.alive = false,
+                            Rule::Family | Rule::Spread | Rule::File => variant.alive = false,
                             Rule::Extension => {
                                 if file.extension == &*candidate.extension {
                                     variant.alive = false;
@@ -227,7 +227,14 @@ impl Checker<'_> {
         for id in &self.file.present {
             for &at in &self.lookup.by_file[*id as usize] {
                 let candidate = &mut self.candidates[at as usize];
-                if candidate.number == file.number {
+                // A copy of the target answers a question too, unless the
+                // question asks for one file.
+                let is_target = if candidate.draft.rule == Rule::Spread {
+                    candidate.own.binary_search(&file.family).is_ok()
+                } else {
+                    candidate.number == file.number
+                };
+                if is_target {
                     continue;
                 }
                 let slots = &self.lookup.slots[at as usize];
@@ -296,7 +303,7 @@ pub(super) fn check(
         let rule = candidate.draft.rule;
         for variant in &mut candidate.draft.variants {
             match rule {
-                Rule::Family | Rule::File => {}
+                Rule::Family | Rule::Spread | Rule::File => {}
                 // Without such a file the filter would not be needed.
                 Rule::Extension => variant.alive &= variant.elsewhere,
                 Rule::Minus => {

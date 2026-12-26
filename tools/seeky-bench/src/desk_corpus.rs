@@ -121,6 +121,7 @@ impl DeskSource for CorpusFiles<'_> {
                 language: file.language,
                 bytes: file.bytes,
                 passages: &file.passages,
+                may_be_asked_about: true,
             });
         }
         Ok(())

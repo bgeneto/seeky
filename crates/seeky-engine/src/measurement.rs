@@ -26,8 +26,6 @@ pub struct IndexedFile {
     pub extension: String,
     /// Size of the file.
     pub bytes: i64,
-    /// Hash of its text. `None` also for the empty text, which makes no copy.
-    pub content_hash: Option<String>,
     /// Language tag, when one was identified.
     pub language: Option<String>,
     /// Its text comes from text recognition, wholly or in part.
@@ -90,7 +88,6 @@ impl Engine {
                 root_name: root_name.clone(),
                 extension: file.ext,
                 bytes: file.size,
-                content_hash: file.content_hash,
                 language: file.language,
                 recognized: file.recognized,
                 recognizer: file.recognizer,

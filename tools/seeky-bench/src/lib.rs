@@ -153,7 +153,7 @@ const BOOL_FLAGS: [&str; 7] = [
     "--with-images",
 ];
 
-const REPEATABLE: [&str; 3] = ["--candidate", "--pair", "--gate-id"];
+const REPEATABLE: [&str; 4] = ["--candidate", "--pair", "--gate-id", "--leave-out"];
 
 pub(crate) fn parse_flags(args: &[String], allowed: &[&str]) -> Result<Parsed> {
     let mut parsed = Parsed::default();
@@ -245,7 +245,7 @@ fn print_usage() {
            seeky-bench blind   --score <answers.json> --key <key.json>\n\
            seeky-bench ocr     --pages <dir> --output <dir> [--repetitions <n>] [--no-text <n>] [--backend <cpu|webgpu|auto>] [--corpus <id> --config <path> --data-dir <dir>]\n\
            seeky-bench idle    --config <path> --data-dir <empty dir> --output <dir> [--seconds <n>] [--samples <n>] [--soak-seconds <n>]\n\
-           seeky-bench desk-check --index <dir> --output <dir> [--config <path>] [--per-kind <1..=1000>] [--baseline <desk-check.json>] [--allow-config-change <ADR-NNNN>] [--seed <seed>]\n\
+           seeky-bench desk-check --index <dir> --output <dir> [--config <path>] [--per-kind <1..=1000>] [--baseline <desk-check.json>] [--allow-config-change <ADR-NNNN>] [--seed <seed>] [--questions-from <dir>] [--leave-out <folder> ...]\n\
            seeky-bench desk-questions --corpus <id> --per-kind <n> --output <file> [--seed <seed>] [--missing <file.jsonl>] [--changed <n>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\
          All commands emit exit code 0 only on success."

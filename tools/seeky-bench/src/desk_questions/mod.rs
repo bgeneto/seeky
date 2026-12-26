@@ -20,6 +20,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub(crate) use census::has_no_text;
 pub use unanswered::{ValueChange, in_one_place, long_words, text_key, value_changes};
 pub(crate) use words::is_function_word;
 
@@ -98,6 +99,10 @@ pub struct DeskFile<'a> {
     pub language: Option<&'a str>,
     pub bytes: u64,
     pub passages: &'a [&'a str],
+    /// A question may be made from this file. A file where this is `false` is
+    /// still a rival of every question: its words count, and a search can give
+    /// it.
+    pub may_be_asked_about: bool,
 }
 
 /// The files, in the same order every time; the maker reads them more than
@@ -178,7 +183,8 @@ pub fn make_questions(
 }
 
 /// The proportions of a set of files, to compare a corpus with a real desk
-/// (SPEC-0004-R28). The shares are from 0 to 1.
+/// (SPEC-0004-R28). The shares are from 0 to 1. The files that no question may
+/// be made from are not of the set.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct DeskProportions {
     pub files: u64,
@@ -210,6 +216,9 @@ pub fn proportions(source: &dyn DeskSource) -> Result<DeskProportions> {
     // Family to its files, and its files with text.
     let mut families: std::collections::HashMap<u64, (u64, u64)> = Default::default();
     source.visit(&mut |file| {
+        if !file.may_be_asked_about {
+            return;
+        }
         let passages = file.passages.len() as u64;
         let has_text = !census::has_no_text(file.passages);
         found.files += 1;

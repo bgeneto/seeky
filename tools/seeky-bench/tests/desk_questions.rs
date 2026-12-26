@@ -26,9 +26,15 @@ struct File {
     recognized: bool,
     language: Option<String>,
     passages: Vec<String>,
+    left_out: bool,
 }
 
 impl File {
+    fn left_out(mut self) -> Self {
+        self.left_out = true;
+        self
+    }
+
     fn family(mut self, family: u64) -> Self {
         self.family = family;
         self
@@ -57,6 +63,7 @@ fn file(number: u32, name: &str, language: &str, passages: &[&str]) -> File {
         recognized: false,
         language: (!language.is_empty()).then(|| language.to_string()),
         passages: passages.iter().map(ToString::to_string).collect(),
+        left_out: false,
     }
 }
 
@@ -85,6 +92,7 @@ impl DeskSource for Source {
                 language: file.language.as_deref(),
                 bytes: passages.iter().map(|p| p.len() as u64).sum(),
                 passages: &passages,
+                may_be_asked_about: !file.left_out,
             });
         }
         Ok(())
@@ -243,6 +251,158 @@ fn a_title_and_detail_question_adds_words_from_the_middle() {
     let words = words_of(&question.text);
     assert!(words.ends_with(&["hidráulica", "vazamento"]));
     assert!(in_order(TITLE, &words[..words.len() - 2].join(" ")));
+}
+
+// SPEC-0004-R31
+#[test]
+fn a_question_of_two_places_has_no_rival_with_the_words_apart() {
+    // Each rival has the words of the name or title and the detail, but never
+    // all of them in one name or one passage.
+    for (kind, name) in [
+        (QueryKind::NameAndDetail, "parecer trator.pdf"),
+        (QueryKind::TitleAndDetail, "d.pdf"),
+    ] {
+        let first = if kind == QueryKind::NameAndDetail {
+            "Capa."
+        } else {
+            TITLE
+        };
+        let apart = if kind == QueryKind::NameAndDetail {
+            "parecer trator"
+        } else {
+            TITLE
+        };
+        let files = || {
+            let mut files = detail_files(name, first);
+            files.push(title_vocabulary());
+            files
+        };
+        let asked = |more: File| {
+            let mut all = files();
+            all.push(more);
+            of(&questions(all), kind, 1).len()
+        };
+        let detail = ["Troca hidráulica.", "Vazamento."];
+
+        // In three passages, in the name, and in a folder. The words of the
+        // title are not in the first passage, where they would be its title
+        // too.
+        let passages = ["Capa.", apart, detail[0], detail[1]];
+        assert_eq!(asked(file(2, "antigo.pdf", "pt", &passages)), 0, "{kind:?}");
+        let in_name = file(2, &format!("{apart}.pdf"), "pt", &detail);
+        assert_eq!(asked(in_name), 0, "{kind:?}");
+        let in_folder = file(2, "antigo.pdf", "pt", &detail).folders(&["R", apart]);
+        assert_eq!(asked(in_folder), 0, "{kind:?}");
+        // Without a word of the detail it is no rival.
+        let half = file(2, "antigo.pdf", "pt", &["Capa.", apart, detail[0]]);
+        assert_eq!(asked(half), 1, "{kind:?}");
+
+        // A copy of the target stays a target.
+        let mut all = files();
+        let mut copy = all[0].clone();
+        copy.number = 2;
+        all.push(copy);
+        let made = questions(all);
+        assert_eq!(one(&made, kind, 1).targets, [1, 2], "{kind:?}");
+    }
+}
+
+// SPEC-0004-R31
+#[test]
+fn a_file_that_is_left_out_gives_no_question_and_stays_a_rival() {
+    // No question from it, though no other file has its words.
+    let made = questions(vec![
+        file(1, "orçamento piscina.pdf", "pt", &["texto"]).left_out(),
+        file(2, "piscina coberta.pdf", "pt", &["texto"]),
+    ]);
+    assert!(of(&made, QueryKind::Name, 1).is_empty());
+    // `piscina` alone is also the other file.
+    assert_ne!(one(&made, QueryKind::Name, 2).text, "piscina");
+
+    // A family on both sides: the file outside gives the question, and each
+    // copy is a target.
+    let made = questions(vec![
+        file(1, "ata obra.pdf", "pt", &["texto"])
+            .family(7)
+            .left_out(),
+        file(2, "ata obra.pdf", "pt", &["texto"]).family(7),
+    ]);
+    let asked: Vec<_> = made.iter().filter(|q| q.kind == QueryKind::Name).collect();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].targets, [1, 2]);
+
+    // Its words are known words.
+    let body = format!("\n{TITLE}\n\nTexto.");
+    let made = questions(vec![
+        file(1, "doc.pdf", "pt", &[&body]),
+        title_vocabulary().left_out(),
+    ]);
+    assert_eq!(of(&made, QueryKind::Title, 1).len(), 1);
+}
+
+// The languages of the questions are those of the files that can give one.
+#[test]
+fn a_file_that_is_left_out_has_no_share_of_the_languages() {
+    let mut files = large(600);
+    for file in &mut files {
+        if file.language.as_deref() != Some("es") {
+            file.language = Some(if file.family % 2 == 0 { "en" } else { "pt" }.into());
+        }
+    }
+    let number = u32::try_from(files.len()).unwrap();
+    files.extend((1..=3000).map(|at| file(number + at, "zz.txt", "en", &["outro"]).left_out()));
+    let made = make_questions(&Source(files.clone()), 10, SEED).unwrap();
+    let english = made
+        .iter()
+        .filter(|q| q.kind == QueryKind::Content)
+        .filter(|q| {
+            let target = files.iter().find(|f| f.number == q.targets[0]);
+            target.unwrap().language.as_deref() == Some("en")
+        })
+        .count();
+    assert_eq!(english, 5);
+}
+
+// SPEC-0003-R46
+#[test]
+fn the_order_of_the_files_changes_no_question() {
+    let mut random = Random(23);
+    for seed in 0..300 {
+        let extra: Vec<String> = (0..seed % 7 * 12)
+            .map(|i| format!("termo{}", letters(i)))
+            .collect();
+        let words: Vec<&str> = SMALL
+            .iter()
+            .copied()
+            .chain(extra.iter().map(String::as_str))
+            .collect();
+        let shape = Shape {
+            files: 4 + seed as usize % 20,
+            words: &words,
+            passages: 5,
+            sentence: 24,
+        };
+        let mut files = generated(seed, &shape);
+        // A copy can have another language than the file that it copies, and
+        // some files are left out.
+        for file in &mut files {
+            if file.family != u64::from(file.number) && random.below(2) == 0 {
+                file.language = Some(random.pick(&["pt", "en", "es"]).to_string());
+            }
+            file.left_out = random.below(8) == 0;
+        }
+        let first = make_questions(&Source(files.clone()), 8, SEED).unwrap();
+        for _ in 0..3 {
+            for i in (1..files.len()).rev() {
+                files.swap(i, random.below(i + 1));
+            }
+            assert_eq!(
+                first,
+                make_questions(&Source(files.clone()), 8, SEED).unwrap(),
+                "desk {seed}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -789,8 +949,11 @@ fn check_only_answer(files: &[File], question: &DeskQuestion) {
             || f.passages.iter().any(|p| words.is_subset(&tokens(p)))
     };
     for other in files {
+        let two_places = matches!(kind, QueryKind::NameAndDetail | QueryKind::TitleAndDetail);
         let rival = if question.answer == AnswerUnit::File {
             other.number != question.targets[0] && words.is_subset(&everything(other))
+        } else if two_places {
+            targets.iter().all(|t| t.family != other.family) && words.is_subset(&everything(other))
         } else {
             targets.iter().all(|t| t.family != other.family)
                 && extension.is_none_or(|wanted| other.extension == wanted)
@@ -1432,6 +1595,17 @@ fn proportions_are_the_shares_of_the_files() {
     assert_eq!(found.passages_in_long_files, 120.0 / 124.0);
     assert_eq!(found.glued_names, 1.0 / 3.0);
     assert_eq!(found.letters_and_digits_names, 1.0 / 3.0);
+}
+
+#[test]
+fn a_file_that_is_left_out_is_in_no_proportion() {
+    let files = vec![
+        file(1, "a.pdf", "pt", &["texto"]),
+        file(2, "main.rs", "", &["fn main() {}"]).left_out(),
+    ];
+    let found = proportions(&Source(files)).unwrap();
+    assert_eq!((found.files, found.passages), (1, 1));
+    assert_eq!((found.documents, found.code), (1.0, 0.0));
 }
 
 #[test]

@@ -237,6 +237,9 @@ impl<'a> Pools<'a> {
     }
 
     pub(super) fn offer(&mut self, census: &Census, file: &DeskFile<'_>) {
+        if !file.may_be_asked_about {
+            return;
+        }
         let view = View::new(file, census, self.seed_key);
         for way in Way::ALL {
             if !way.suits(&view) {

@@ -90,13 +90,35 @@ impl Desk {
 
     /// Index the files into `data`.
     fn index(&self) {
+        self.index_into("data");
+    }
+
+    fn index_into(&self, data: &str) {
         let config = EngineConfig {
-            data_dir: self.path("data"),
+            data_dir: self.path(data),
             resource_dir: None,
         };
         let engine = Engine::open_without_model(config, Arc::new(NoopEvents)).unwrap();
         engine.index_path(&self.path("vruxal")).unwrap();
         engine.shutdown().unwrap();
+    }
+
+    /// Index the same files into `data` in another order: those of the folder
+    /// `last` come last, so the index numbers them otherwise. The files of
+    /// `without` are not in this index.
+    fn index_otherwise(&self, data: &str, last: &str, without: &[&str]) {
+        let aside = |name: &str| self.path("aside").join(name);
+        let moved: Vec<&str> = without.iter().copied().chain([last]).collect();
+        for name in &moved {
+            std::fs::create_dir_all(aside(name).parent().unwrap()).unwrap();
+            std::fs::rename(self.path("vruxal").join(name), aside(name)).unwrap();
+        }
+        self.index_into(data);
+        std::fs::rename(aside(last), self.path("vruxal").join(last)).unwrap();
+        self.index_into(data);
+        for name in without {
+            std::fs::rename(aside(name), self.path("vruxal").join(name)).unwrap();
+        }
     }
 
     /// The program with `args` after `desk-check`, in an environment of its
@@ -134,7 +156,12 @@ impl Desk {
     }
 
     fn check_with(&self, config: &str, name: &str, more: &[&str]) -> Output {
-        let (data, output, config) = (self.path("data"), self.path(name), self.path(config));
+        self.check_index("data", config, name, more)
+    }
+
+    /// The same on the index in `data`.
+    fn check_index(&self, data: &str, config: &str, name: &str, more: &[&str]) -> Output {
+        let (data, output, config) = (self.path(data), self.path(name), self.path(config));
         let mut args = vec![
             "--index",
             text(&data),
@@ -302,6 +329,17 @@ fn desk_check_writes_numbers_only() {
 
     assert_eq!(record["comparison"], Value::Null);
 
+    // With the questions of another index and a folder that is left out.
+    let data = desk.path("data");
+    let options = ["--questions-from", text(&data), "--leave-out", "tislo"];
+    let run = desk.check("options", &options);
+    ok(&run);
+    assert_run_private(&desk, "options", &run);
+    assert_eq!(
+        files_of(&desk.path("options")),
+        ["checksums.sha256", "desk-check.json", "summary.md"]
+    );
+
     // A run that fails after its copy is open: the index has no vectors, and
     // a run with the model of the application needs them.
     let (data, output) = (desk.path("data"), desk.path("with-model"));
@@ -412,6 +450,173 @@ fn desk_check_compares_only_the_same_queries() {
     assert!(!desk.record_path("grown").exists());
 }
 
+fn made(record: &Value) -> u64 {
+    let made = record["questions"]["made"].as_object().unwrap();
+    made.values().map(|count| count.as_u64().unwrap()).sum()
+}
+
+/// The kind and number of each question that a run asked.
+fn asked(record: &Value) -> Vec<(String, u64)> {
+    record["queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|query| {
+            let kind = query["kind"].as_str().unwrap().to_string();
+            (kind, query["number"].as_u64().unwrap())
+        })
+        .collect()
+}
+
+// SPEC-0003-R46
+#[test]
+fn desk_check_makes_the_same_questions_of_the_files_indexed_in_another_order() {
+    let desk = Desk::new();
+    desk.index_otherwise("other-data", "quembo", &[]);
+
+    ok(&desk.check("first", &[]));
+    ok(&desk.check_index("other-data", "lexical.json", "other", &[]));
+
+    let (first, other) = (desk.record("first"), desk.record("other"));
+    assert_eq!(first["index"]["files"], other["index"]["files"]);
+    assert_eq!(first["questions"], other["questions"]);
+}
+
+// SPEC-0003-R46
+#[test]
+fn desk_check_asks_the_questions_of_another_index() {
+    let desk = Desk::new();
+    // An index of the same files but one, which numbers them otherwise.
+    desk.index_otherwise("other-data", "quembo", &["tislo/garden zyxomma.md"]);
+    ok(&desk.check("before", &[]));
+    let (data, other) = (desk.path("data"), desk.path("other-data"));
+    let baseline = desk.record_path("before");
+    let kept = (tree(&data), tree(&other));
+
+    let more = [
+        "--questions-from",
+        text(&data),
+        "--baseline",
+        text(&baseline),
+    ];
+    let run = desk.check_index("other-data", "lexical.json", "after", &more);
+
+    ok(&run);
+    assert_run_private(&desk, "after", &run);
+    assert_eq!((tree(&data), tree(&other)), kept);
+    assert!(!desk.path("after/scratch-index").exists());
+    let (before, after) = (desk.record("before"), desk.record("after"));
+    // The questions are those of the baseline, all of them.
+    assert_eq!(after["questions"]["digest"], before["questions"]["digest"]);
+    assert_eq!(after["questions"]["made"], before["questions"]["made"]);
+    assert_eq!(after["index"]["files"], 5);
+    assert_eq!(before["questions"]["from_another_index"], false);
+    assert_eq!(before["questions"]["not_asked"], 0);
+    assert_eq!(after["questions"]["from_another_index"], true);
+    let not_asked = after["questions"]["not_asked"].as_u64().unwrap();
+    assert!(not_asked > 0);
+    let count = asked(&after).len() as u64;
+    assert_eq!(count + not_asked, made(&after));
+    assert_eq!(after["result"]["all"]["questions"], count);
+    // A question keeps its number, so it is compared with itself.
+    let of_baseline = asked(&before);
+    assert!(asked(&after).iter().all(|id| of_baseline.contains(id)));
+    let comparison = &after["comparison"];
+    assert_eq!(comparison["paired_queries"], count);
+    // Each target is found again under its other number.
+    assert_eq!(comparison["targets"]["worse"], 0, "{comparison}");
+    let summary = std::fs::read_to_string(desk.path("after/summary.md")).unwrap();
+    let line = format!("The questions come from another index; {not_asked} of them are not asked");
+    assert!(summary.contains(&line), "{summary}");
+
+    // The other way round: what the baseline did not ask is not compared.
+    let partial = desk.record_path("after");
+    ok(&desk.check("whole", &["--baseline", text(&partial)]));
+    let whole = desk.record("whole");
+    assert_eq!(asked(&whole).len() as u64, made(&whole));
+    let comparison = &whole["comparison"];
+    assert_eq!(comparison["paired_queries"], count);
+    let moved: u64 = ["better", "worse", "same"]
+        .iter()
+        .map(|way| comparison["targets"][way].as_u64().unwrap())
+        .sum();
+    assert_eq!(moved, count);
+}
+
+// SPEC-0003-R46
+#[test]
+fn desk_check_leaves_out_the_files_of_a_folder() {
+    let desk = Desk::new();
+    ok(&desk.check("all", &[]));
+    let all = desk.record("all");
+    assert_eq!(all["index"]["left_out_files"], 0);
+    let summary = std::fs::read_to_string(desk.path("all/summary.md")).unwrap();
+    assert!(!summary.contains("left out"), "{summary}");
+
+    let run = desk.check("left", &["--leave-out", "TiSlO"]);
+
+    ok(&run);
+    assert_run_private(&desk, "left", &run);
+    let left = desk.record("left");
+    // The index is whole, and what is said about the files is of those that
+    // stay: the file without text is one of the three that are left out.
+    assert_eq!(left["index"]["files"], 6);
+    assert_eq!(left["index"]["passages"], all["index"]["passages"]);
+    assert_eq!(left["index"]["left_out_files"], 3);
+    assert_eq!(left["index"]["language_shares"], json!({"other": 1.0}));
+    assert_eq!(left["proportions"]["values"]["without_text"]["index"], 0.0);
+    assert_eq!(left["questions"]["made"]["no_text"], 0);
+    assert!(left["questions"]["made"]["name"].as_u64().unwrap() > 0);
+    let summary = std::fs::read_to_string(desk.path("left/summary.md")).unwrap();
+    assert!(
+        summary.contains("6 files (3 of them left out of the questions)"),
+        "{summary}"
+    );
+
+    // Each folder that is named.
+    let two = ["--leave-out", "tislo", "--leave-out", "copia"];
+    ok(&desk.check("two", &two));
+    assert_eq!(desk.record("two")["index"]["left_out_files"], 4);
+
+    // A name that no file has, such as a typing error, is not silent.
+    let typo = ["--leave-out", "tislo", "--leave-out", "blorptak"];
+    let run = desk.check("typo", &typo);
+    failed(&run, 2, "--leave-out number 2 ");
+    assert_run_private(&desk, "typo", &run);
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(!said.contains("making the questions"), "{said}");
+    assert!(!desk.record_path("typo").exists());
+
+    // The indexed folder is a folder of each path too.
+    let run = desk.check("root", &["--leave-out", "vruxal"]);
+    failed(&run, 3, "NO_QUESTIONS");
+
+    // Another choice makes other questions.
+    let baseline = desk.record_path("all");
+    let more = ["--leave-out", "tislo", "--baseline", text(&baseline)];
+    let run = desk.check("choice", &more);
+    failed(&run, 5, "STATS_INPUT_MISMATCH");
+    failed(&run, 5, "--leave-out");
+
+    // Enough files of one language to be named: they are not of the share.
+    for number in 0..20 {
+        desk.file(
+            &format!("Blorptak/ata {number}.txt"),
+            "A comissão aprovou o orçamento da escola e não houve outras questões.",
+        );
+    }
+    desk.index();
+    ok(&desk.check("many", &["--per-kind", "1"]));
+    let shares = &desk.record("many")["index"]["language_shares"];
+    assert!(shares["pt"].as_f64().unwrap() > 0.5, "{shares}");
+    ok(&desk.check(
+        "without-many",
+        &["--per-kind", "1", "--leave-out", "blorptak"],
+    ));
+    let record = desk.record("without-many");
+    assert_eq!(record["index"]["language_shares"], json!({"other": 1.0}));
+}
+
 // SPEC-0003-R46
 #[test]
 fn desk_check_asks_for_as_many_results_as_the_application() {
@@ -506,6 +711,39 @@ fn desk_check_does_not_write_to_the_index_and_deletes_its_copy() {
     failed(&run, 4, "INDEX_INCOMPATIBLE");
     assert_eq!(tree(&data), before);
     assert!(!output.join("scratch-index").exists());
+
+    // The index of the questions is one more index to keep and to copy.
+    let from = ["--questions-from", text(&data)];
+    ok(&desk.check("from", &from));
+    assert_eq!(tree(&data), before);
+    assert!(!desk.path("from/scratch-index").exists());
+
+    // Its copy is made first, and must not delete `--index` on the way.
+    let inside = desk.path("overlap/scratch-index");
+    write(&inside.join("seeky.db"), "kept");
+    let config = desk.path("lexical.json");
+    let overlap = desk.path("overlap");
+    let run = desk.run(&[
+        "--index",
+        text(&inside),
+        "--output",
+        text(&overlap),
+        "--config",
+        text(&config),
+        "--questions-from",
+        text(&data),
+    ]);
+    failed(&run, 2, "--output must not be inside --index");
+    assert_eq!(
+        std::fs::read_to_string(inside.join("seeky.db")).unwrap(),
+        "kept"
+    );
+
+    std::fs::create_dir_all(desk.path("empty")).unwrap();
+    let empty = desk.path("empty");
+    let run = desk.check("no-index", &["--questions-from", text(&empty)]);
+    failed(&run, 2, "--questions-from holds no index");
+    assert!(!desk.path("no-index/scratch-index").exists());
 }
 
 // SPEC-0003-R48
@@ -530,9 +768,21 @@ fn desk_check_refuses_the_folder_of_the_application() {
     assert_private(&desk, &run.stderr, "stderr");
     assert!(!output.exists());
 
+    let data = desk.path("data");
+    let run = desk.run(&[
+        "--index",
+        text(&data),
+        "--output",
+        text(&output),
+        "--questions-from",
+        text(&live),
+    ]);
+    failed(&run, 2, "LIVE_INDEX: --questions-from");
+    assert_private(&desk, &run.stderr, "stderr");
+    assert!(!output.exists());
+
     let inside = live.join("check");
     std::fs::create_dir_all(desk.path("data")).unwrap();
-    let data = desk.path("data");
     let run = desk.run(&["--index", text(&data), "--output", text(&inside)]);
     failed(&run, 2, "LIVE_INDEX: --output");
     assert_eq!(tree(&live), before);

@@ -6,7 +6,7 @@ use crate::engine::EngineAdapter;
 use crate::environment::RunConfig;
 use crate::{Failure, Result};
 use seeky_engine::{
-    Engine, IndexedFile, RootCoverage, SearchOptions, SearchOutcome, SearchRequest,
+    Engine, IndexedFile, RankingConfig, RootCoverage, SearchOptions, SearchOutcome, SearchRequest,
 };
 use seeky_eval::IndexReaders;
 use std::collections::BTreeSet;
@@ -58,22 +58,13 @@ impl ScratchIndex {
     /// `LIVE_INDEX`, `INSIDE_REPOSITORY`, a folder without an index, an output
     /// that overlaps the index, and a copy that fails.
     pub fn copy(index: &Path, output: &Path) -> Result<Self> {
-        refuse_live_index(index)?;
-        refuse_live_folder(output, "--output")?;
-        refuse_repository(output, "--output")?;
-        let source = resolve(index, "--index")?;
-        if !source.join(DATABASE).is_file() {
-            return Err(Failure::usage(
-                "--index holds no index: there is no database in it",
-            ));
-        }
-        let folder = resolve(output, "--output")?.join(SCRATCH_NAME);
-        // The copy is deleted, and so is a leftover: neither may be the index.
-        if holds(&source, &folder) || holds(&folder, &source) {
-            return Err(Failure::usage(
-                "--output must not be inside --index, and --index not inside its scratch folder",
-            ));
-        }
+        Self::copy_of(index, "--index", output)
+    }
+
+    /// [`ScratchIndex::copy`] of the index that `flag` names. All copies of an
+    /// output use one folder, so one is closed before the next is made.
+    pub(crate) fn copy_of(index: &Path, flag: &str, output: &Path) -> Result<Self> {
+        let (source, folder) = check_copy(index, flag, output)?;
         remove(&folder)?;
         // From here on, `Drop` deletes what a failed copy leaves.
         let scratch = Self {
@@ -140,6 +131,40 @@ impl Drop for ScratchIndex {
             // next run with the same output deletes the leftover.
             let _ = writeln!(std::io::stderr(), "seeky-bench: {}", failure.message);
         }
+    }
+}
+
+/// Refuse what [`ScratchIndex::copy`] refuses, and give the folder of the
+/// index and that of its copy. Nothing is written.
+pub(crate) fn check_copy(index: &Path, flag: &str, output: &Path) -> Result<(PathBuf, PathBuf)> {
+    refuse_live_folder(index, flag)?;
+    refuse_live_folder(output, "--output")?;
+    refuse_repository(output, "--output")?;
+    let source = resolve(index, flag)?;
+    if !source.join(DATABASE).is_file() {
+        return Err(Failure::usage(format!(
+            "{flag} holds no index: there is no database in it"
+        )));
+    }
+    let folder = resolve(output, "--output")?.join(SCRATCH_NAME);
+    // The copy is deleted, and so is a leftover: neither may be the index.
+    if holds(&source, &folder) || holds(&folder, &source) {
+        return Err(Failure::usage(format!(
+            "--output must not be inside {flag}, and {flag} not inside its scratch folder"
+        )));
+    }
+    Ok((source, folder))
+}
+
+/// To read the files of an index, which needs no model. The ranking that is
+/// saved in the index does not apply: it can ask for a reranker.
+pub(crate) fn reading() -> RunConfig {
+    RunConfig {
+        name: "read".to_string(),
+        backend: "cpu".to_string(),
+        semantic: false,
+        measured_auto: false,
+        ranking: Some(RankingConfig::default()),
     }
 }
 
@@ -520,7 +545,6 @@ mod tests {
             root_name: "root".to_string(),
             extension: extension.to_string(),
             bytes: 1,
-            content_hash: None,
             language: None,
             recognized: recognizer.is_some(),
             recognizer: recognizer.map(ToString::to_string),

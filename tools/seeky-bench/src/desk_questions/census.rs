@@ -76,7 +76,9 @@ pub(super) struct Census {
     in_texts: HashKeyMap<(u64, u32)>,
     /// Language to its families with text.
     text_families: HashKeyMap<u32>,
-    /// Families whose text is counted: their copies have the same text.
+    /// Family and language whose text is counted: the copies of a family have
+    /// the same text. A copy can have another language tag, so the family
+    /// counts in each of its languages, and no file that comes first decides.
     counted: HashKeySet,
     pub(super) files: std::collections::BTreeMap<u32, FileFacts>,
     /// Folded stem to the numbers of the files that have it.
@@ -89,6 +91,7 @@ pub(super) struct Census {
     folders: HashKeyMap<u32>,
     /// Title line to (family, whether another family has it too).
     titles: HashKeyMap<(u64, bool)>,
+    /// The files of each language that a question may be made from.
     pub(super) portuguese: usize,
     pub(super) english: usize,
     pub(super) unknown: usize,
@@ -134,11 +137,13 @@ impl Census {
         if self.files.contains_key(&file.number) {
             return false;
         }
-        match Language::of(file.language) {
-            Language::Portuguese => self.portuguese += 1,
-            Language::English => self.english += 1,
-            Language::Unknown => self.unknown += 1,
-            Language::Other(_) | Language::Foreign(_) => {}
+        if file.may_be_asked_about {
+            match Language::of(file.language) {
+                Language::Portuguese => self.portuguese += 1,
+                Language::English => self.english += 1,
+                Language::Unknown => self.unknown += 1,
+                Language::Other(_) | Language::Foreign(_) => {}
+            }
         }
         for word in words::name_words(file.stem)
             .into_iter()
@@ -147,7 +152,8 @@ impl Census {
             count(&mut self.words, words::key(word), file.family);
         }
         let language = language_group(file.language);
-        let first = !has_no_text(file.passages) && self.counted.insert(file.family);
+        let first =
+            !has_no_text(file.passages) && self.counted.insert(words::mix(file.family ^ language));
         if first {
             *self.text_families.entry(language).or_default() += 1;
         }
@@ -320,6 +326,6 @@ pub(super) fn folder_paths<'a>(folders: &'a [&str]) -> impl Iterator<Item = u64>
 }
 
 /// Whether a file has no text.
-pub(super) fn has_no_text(passages: &[&str]) -> bool {
+pub(crate) fn has_no_text(passages: &[&str]) -> bool {
     passages.iter().all(|passage| passage.trim().is_empty())
 }

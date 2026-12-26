@@ -460,8 +460,7 @@ fn every_file_of_the_index_is_visited_once() {
     );
 
     let copy = named("copy.txt");
-    assert!(copy.content_hash.is_some());
-    assert_eq!(copy.content_hash, report.content_hash);
+    assert_eq!(copy.passages, report.passages);
     assert_ne!(copy.document_id, report.document_id);
 
     let empty = named("empty.txt");
@@ -478,7 +477,6 @@ fn every_file_of_the_index_is_visited_once() {
         named_by_it.is_some_and(|document| document.path.ends_with("empty.txt")),
         "the identifier names the file"
     );
-    assert_eq!(empty.content_hash, None);
 
     let scan = named("scan.bmp");
     assert!(scan.recognized);

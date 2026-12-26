@@ -21,6 +21,10 @@ const PLACE_WORDS: usize = 40;
 pub(super) enum Rule {
     /// No file outside the target families, in one name or one passage.
     Family,
+    /// No file outside the target families, in its folders, name, and text
+    /// together: for words that come from two places of the target, which
+    /// another version of it has in two places too.
+    Spread,
     /// No other file, not even a copy, in its folders, name, and text.
     File,
     /// As `Family`, among the files with the extension of the target.
@@ -417,7 +421,7 @@ impl<'a, 'f> View<'a, 'f> {
             });
             (detail.len() >= 2).then(|| texts(&longest(&detail, 2)))
         })?;
-        let mut draft = Draft::new(Rule::Family).at(at);
+        let mut draft = Draft::new(Rule::Spread).at(at);
         for count in 1..=known.len() {
             let mut typed = texts(&longest(&known, count));
             typed.extend(&detail);

@@ -21,9 +21,6 @@ pub struct FileText {
     pub ext: String,
     /// Size in bytes.
     pub size: i64,
-    /// `blake3` of the text, in hexadecimal; `None` when none is recorded or
-    /// the text is empty.
-    pub content_hash: Option<String>,
     /// Language tag, when the extractor identified one.
     pub language: Option<String>,
     /// A passage of the file comes from text recognition.
@@ -39,7 +36,7 @@ pub struct FileText {
 /// that of the two indexes that the join walks, so SQLite sorts nothing and
 /// the rows of one file arrive together.
 const FILE_TEXTS_SQL: &str = "SELECT f.id, f.doc_id, f.root_id, f.rel_path, f.ext, f.size,
-            f.content_hash, f.language, p.text_zstd, p.source,
+            f.language, p.text_zstd, p.source,
             o.engine_id || '@' || o.engine_revision || '/' || o.preprocessing_version
        FROM files f
        LEFT JOIN ocr_files o ON o.file_id = f.id
@@ -63,7 +60,6 @@ impl ReadSnapshot {
 
 fn visit(conn: &Connection, each: &mut dyn FnMut(FileText) -> ControlFlow<()>) -> Result<()> {
     let chunking = writer::active_text_chunking(conn)?;
-    let empty_text = blake3::hash(b"");
     let mut statement = conn
         .prepare(FILE_TEXTS_SQL)
         .map_err(sqlite_to_store_error)?;
@@ -74,7 +70,6 @@ fn visit(conn: &Connection, each: &mut dyn FnMut(FileText) -> ControlFlow<()>) -
     while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
         let file_id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
         if current.as_ref().is_none_or(|file| file.file_id != file_id) {
-            let hash: Option<Vec<u8>> = row.get(6).map_err(sqlite_to_store_error)?;
             let next = FileText {
                 file_id,
                 doc_id: row.get(1).map_err(sqlite_to_store_error)?,
@@ -82,12 +77,7 @@ fn visit(conn: &Connection, each: &mut dyn FnMut(FileText) -> ControlFlow<()>) -
                 rel_path: row.get(3).map_err(sqlite_to_store_error)?,
                 ext: row.get(4).map_err(sqlite_to_store_error)?,
                 size: row.get(5).map_err(sqlite_to_store_error)?,
-                content_hash: hash
-                    .and_then(|hash| <[u8; 32]>::try_from(hash).ok())
-                    .map(blake3::Hash::from)
-                    .filter(|hash| *hash != empty_text)
-                    .map(|hash| hash.to_hex().to_string()),
-                language: row.get(7).map_err(sqlite_to_store_error)?,
+                language: row.get(6).map_err(sqlite_to_store_error)?,
                 recognized: false,
                 recognizer: None,
                 passages: Vec::new(),
@@ -98,14 +88,14 @@ fn visit(conn: &Connection, each: &mut dyn FnMut(FileText) -> ControlFlow<()>) -
                 return Ok(());
             }
         }
-        let text: Option<Vec<u8>> = row.get(8).map_err(sqlite_to_store_error)?;
+        let text: Option<Vec<u8>> = row.get(7).map_err(sqlite_to_store_error)?;
         let (Some(file), Some(text)) = (current.as_mut(), text) else {
             continue;
         };
-        let source: String = row.get(9).map_err(sqlite_to_store_error)?;
+        let source: String = row.get(8).map_err(sqlite_to_store_error)?;
         if source == "ocr" {
             file.recognized = true;
-            file.recognizer = row.get(10).map_err(sqlite_to_store_error)?;
+            file.recognizer = row.get(9).map_err(sqlite_to_store_error)?;
         }
         file.passages.push(codec::decompress_passage(&text)?);
     }
