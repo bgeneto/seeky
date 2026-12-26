@@ -1,9 +1,9 @@
 # The tests that the specs promise: indexing, providers, installation, release
 
-- **Status:** draft
+- **Status:** in progress
 - **Owner:** llm:claude-opus-5-6
-- **Approved:**
-- **Updated:** 2026-12-25
+- **Approved:** maintainer (bgeneto) via session directive, 2026-12-26
+- **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
 - **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, R9, R22, R42), SPEC-0012 (§6.1),
   SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34). Only test names: SPEC-0002 (R61, R62),
@@ -11,8 +11,7 @@
 
 ## Current state
 
-- **Next:** the maintainer approves the plan and answers the three
-  [open questions](#open-questions). No test is written before that. Then S1.1.
+- **Next:** S1.1
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -273,6 +272,8 @@ Shared with `2026-12-25-search-ranking`: `known-missing.txt`, `engine.rs`, and
 
 ## Open questions
 
+Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decisions)).
+
 | # | Question | Options | Recommendation | Blocks |
 |---|---|---|---|---|
 | 1 | Does each release build everything twice and compare (F5)? | (a) yes, now; (b) the spec says that this part is not done (`Open`), and it waits for a plan of its own | (b). The installers carry their own dates, so someone would have to explain differences at each release, and the user gains little | S4.7 |
@@ -280,6 +281,15 @@ Shared with `2026-12-25-search-ranking`: `known-missing.txt`, `engine.rs`, and
 | 3 | What happens to `tools/seeky-release`, which no release uses (F11)? | (a) a plan of its own: connect it or remove it, and correct the status of its requirements; (b) leave it | (a), after this plan. The 18 tests of this plan check the real workflow and do not need the answer | nothing here |
 
 ## Decisions
+
+### D3 — The three open questions (2026-12-26)
+
+- By: maintainer (bgeneto), with the approval of the plan
+- Options: the table above
+- Chosen: the recommendations. (1) SPEC-0015 says that the second build is not done (`Open`);
+  (2) every exception of `deny.toml` is valid until 2027-03-31; (3) `tools/seeky-release` gets a
+  plan of its own after this one
+- Revert: a new answer of the maintainer
 
 ### D2 — F1 enters this plan although no line names it (2026-12-25)
 
@@ -302,3 +312,5 @@ Shared with `2026-12-25-search-ranking`: `known-missing.txt`, `engine.rs`, and
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after reading the 47 requirements next to the
   code. F1 was confirmed with a throwaway test that is not in the repository.
+- 2026-12-26 — llm:claude-opus-5-6 — approved by the maintainer, with the three recommendations.
+  Work starts at S1.1.
