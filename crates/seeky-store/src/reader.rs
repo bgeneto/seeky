@@ -632,6 +632,16 @@ impl ReadSnapshot {
         self.with(|connection| db::document_signature(connection, path))
     }
 
+    /// Size and time in the row of `file`, which an OCR pass compares when it
+    /// commits (SPEC-0009-R40).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn file_signature(&self, file: FileId) -> Result<Option<seeky_core::FileSignature>> {
+        self.with(|connection| db::file_signature(connection, file.0))
+    }
+
     /// Committed file signatures of one root, for the startup reconcile
     /// (SPEC-0007 §5.6, R27-R28).
     ///
@@ -1204,16 +1214,25 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::short_document_backfill_candidates(connection, exts))
     }
 
-    /// Whether the one-shot existing-DB OCR `doc_context` backfill is pending (ADR-0081).
+    /// Whether the one-shot repair of the dates of recognized documents is
+    /// pending (SPEC-0006-R56).
     pub fn ocr_doc_context_backfill_needed(&self) -> Result<bool> {
         self.with(crate::ocr::doc_context_backfill_needed)
     }
 
-    /// OCR files with `files.doc_context IS NULL` and their stored OCR texts (ADR-0081).
-    pub fn ocr_files_missing_doc_context(
-        &self,
-    ) -> Result<Vec<crate::ocr::OcrDocContextBackfillItem>> {
-        self.with(crate::ocr::files_missing_doc_context)
+    /// Whether the file has passages that are not recognized text.
+    pub fn has_own_text(&self, file: seeky_core::FileId) -> Result<bool> {
+        self.with(|conn| crate::ocr::has_own_text(conn, file.0))
+    }
+
+    /// The files that a recognition has a record of.
+    pub(crate) fn ocr_recognized_files(&self) -> Result<Vec<i64>> {
+        self.with(crate::ocr::recognized_files)
+    }
+
+    /// One recognized document as the repair of dates reads it.
+    pub(crate) fn ocr_stored_dates(&self, file_id: i64) -> Result<Option<crate::ocr::StoredDates>> {
+        self.with(|conn| crate::ocr::stored_dates(conn, file_id))
     }
 
     /// Passage ids for `file` that already have a vector entry in `generation`.
@@ -1268,6 +1287,15 @@ impl ReadSnapshot {
         file: FileId,
     ) -> Result<(Option<crate::OcrFileRow>, Vec<crate::OcrPageRow>)> {
         self.with(|connection| crate::ocr::read(connection, file.0))
+    }
+
+    /// Whether the file was recognized before. Also answers below schema 16.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure.
+    pub fn has_ocr_record(&self, file: FileId) -> Result<bool> {
+        self.with(|connection| crate::ocr::has_record(connection, file.0))
     }
 
     /// Files whose OCR text can differ from what the active engine would

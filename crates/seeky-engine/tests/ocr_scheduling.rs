@@ -7,15 +7,15 @@
 //! pixel byte, so a call count per page is observable.
 
 use seeky_core::{
-    CancelToken, GovernorMode, ImageInput, InferError, OcrCapabilityIdentity, OcrEngine, OcrLine,
-    OcrPageText, OcrTier,
+    CancelToken, FileSignature, GovernorMode, ImageInput, InferError, OcrCapabilityIdentity,
+    OcrEngine, OcrLine, OcrPageText, OcrTier,
 };
 use seeky_engine::indexing::{
     Clock, FakeClock, NoMemoryPressure, OcrAvailability, OcrEngineSlot, OcrFileProvenance,
     OcrFinished, OcrInterrupt, OcrJobSummary, OcrMemorySignal, OcrOutcome, OcrPageProvenance,
-    OcrPageSource, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore, OcrRunConfig,
-    OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow, decode_provenance, outcome_label,
-    page_hashes,
+    OcrPageSource, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore, OcrReadError,
+    OcrRunConfig, OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow, decode_provenance,
+    outcome_label, page_hashes,
 };
 use seeky_extract::{
     OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrUnavailableReason, PageImage, RasterError,
@@ -36,6 +36,8 @@ struct FakePages {
     advance: Option<(Arc<FakeClock>, i64)>,
     /// Observe each rendered page, to flip a governor mode between pages.
     on_page: Option<Arc<dyn Fn(u32) + Send + Sync>>,
+    /// The file cannot be read at this page, one time.
+    unreadable_once: Mutex<Option<u32>>,
 }
 
 impl FakePages {
@@ -46,6 +48,7 @@ impl FakePages {
             cancel: None,
             advance: None,
             on_page: None,
+            unreadable_once: Mutex::new(None),
         }
     }
 
@@ -100,6 +103,15 @@ impl OcrPageSource for FakePages {
             && let Some(cancel) = &self.cancel
         {
             cancel.cancel();
+        }
+        if self
+            .unreadable_once
+            .lock()
+            .expect("unreadable")
+            .take_if(|unreadable| *unreadable == page)
+            .is_some()
+        {
+            return Err(RasterError::Unreadable(std::io::ErrorKind::NotFound));
         }
         if let Some(hook) = &self.on_page {
             hook(page);
@@ -188,13 +200,25 @@ impl OcrEngine for FakeEngine {
     }
 }
 
+/// The version of the file that a pass of these tests reads, and the one after a change.
+const VERSION: FileSignature = FileSignature {
+    size: 40,
+    modified_ns: 1_000_000_000,
+};
+const CHANGED: FileSignature = FileSignature {
+    size: 41,
+    modified_ns: 2_000_000_000,
+};
+
 /// A provenance store in memory.
 #[derive(Default)]
 struct FakeStore {
+    changed: AtomicBool,
     file: Mutex<Option<RawOcrFileRow>>,
     pages: Mutex<Vec<RawOcrPageRow>>,
     writes: Mutex<Vec<OcrWrite>>,
     fail_writes: AtomicBool,
+    fail_reads: AtomicBool,
 }
 
 impl FakeStore {
@@ -209,15 +233,44 @@ impl FakeStore {
     fn writes(&self) -> Vec<OcrWrite> {
         self.writes.lock().expect("writes").clone()
     }
+
+    fn readable(&self) -> Result<(), OcrReadError> {
+        if self.fail_reads.load(Ordering::SeqCst) {
+            Err(OcrReadError)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The file changes: every stored page is of the version before.
+    fn change_file(&self) {
+        self.changed.store(true, Ordering::SeqCst);
+    }
+
+    fn pages(&self) -> Vec<RawOcrPageRow> {
+        let mut pages = self.pages.lock().expect("pages").clone();
+        pages.sort_by_key(|row| row.page);
+        pages
+    }
 }
 
 impl OcrProvenanceStore for FakeStore {
-    fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-        self.file.lock().expect("file").clone()
+    fn file_version(&self) -> FileSignature {
+        if self.changed.load(Ordering::SeqCst) {
+            CHANGED
+        } else {
+            VERSION
+        }
     }
 
-    fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-        self.pages.lock().expect("pages").clone()
+    fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+        self.readable()?;
+        Ok(self.file.lock().expect("file").clone())
+    }
+
+    fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+        self.readable()?;
+        Ok(self.pages.lock().expect("pages").clone())
     }
 
     fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
@@ -240,8 +293,17 @@ impl OcrProvenanceStore for FakeStore {
                 .replaced_pages
                 .contains(&u32::try_from(row.page).unwrap_or(0))
         });
+        for row in pages.iter_mut() {
+            let page = u32::try_from(row.page).unwrap_or(0);
+            if write.confirmed_pages.contains(&page) {
+                row.source = Some(self.file_version());
+            }
+        }
         for page in &write.pages {
-            pages.push(page_row_of(page, &write));
+            pages.push(RawOcrPageRow {
+                source: Some(self.file_version()),
+                ..page_row_of(page, &write)
+            });
         }
         drop(pages);
         self.writes.lock().expect("writes").push(write);
@@ -361,28 +423,6 @@ impl Harness {
             cancel: &cancel,
         })
     }
-
-    /// A pass whose job reports that the file's content may have changed, so
-    /// stored provenance is revalidated against the page rasters (R33).
-    fn run_revalidating(
-        &self,
-        file_id: i64,
-        pages: &[u32],
-        chars: &[u32],
-        source: &FakePages,
-        store: &FakeStore,
-    ) -> OcrOutcome {
-        let cancel = CancelToken::new();
-        self.pass.run_revalidating(OcrPassRequest {
-            file_id,
-            pages,
-            chars_per_page: chars,
-            language: Some("en"),
-            source,
-            store,
-            cancel: &cancel,
-        })
-    }
 }
 
 // SPEC-0007-R50 / SPEC-0009-R26: the pause boundary releases the OCR session
@@ -417,6 +457,10 @@ fn page_row_of(page: &OcrPageProvenance, write: &OcrWrite) -> RawOcrPageRow {
             .iter()
             .find(|passage| passage.page == page.page)
             .map(|passage| passage.text.clone()),
+        engine_id: write.file.engine_id.clone(),
+        engine_revision: write.file.engine_revision.clone(),
+        preprocessing_version: i64::from(write.file.preprocessing_version),
+        source: Some(VERSION),
     }
 }
 
@@ -448,6 +492,10 @@ fn page_row(page: u32, raster: [u8; 32], characters: i64) -> RawOcrPageRow {
         text_sha256: [1_u8; 32].to_vec(),
         characters,
         stored_text: Some(format!("page {page} verbatim text")),
+        engine_id: "ocr/ppocrv6-tiny".into(),
+        engine_revision: "2ba1506".into(),
+        preprocessing_version: 1,
+        source: Some(VERSION),
     }
 }
 
@@ -987,6 +1035,10 @@ fn malformed_provenance_is_treated_as_absent() {
                 text_sha256: vec![3],
                 characters: -5,
                 stored_text: None,
+                engine_id: String::new(),
+                engine_revision: String::new(),
+                preprocessing_version: -1,
+                source: None,
             }],
         );
         let outcome = finished(harness.run(1, &[1], &[0], &store));
@@ -1021,7 +1073,7 @@ fn malformed_provenance_is_treated_as_absent() {
     assert!(decode_provenance(None, Vec::new()).is_none());
 }
 
-// SPEC-0009-R20: on the revalidation path an unchanged page reuses its stored
+// SPEC-0009-R20: a page of a changed file whose picture is the same keeps its stored
 // text without any engine call.
 #[test]
 fn unchanged_pages_reuse_stored_text_without_engine_calls() {
@@ -1030,8 +1082,8 @@ fn unchanged_pages_reuse_stored_text_without_engine_calls() {
         provenance_row(2),
         vec![page_row(1, raster_of(1), 20), page_row(2, [9_u8; 32], 20)],
     );
-    let outcome =
-        finished(harness.run_revalidating(1, &[1, 2], &[0, 0], &FakePages::new(), &store));
+    store.change_file();
+    let outcome = finished(harness.run(1, &[1, 2], &[0, 0], &store));
     // Page 1's raster hash matches: page 2 alone is transcribed.
     assert_eq!(harness.engine.calls(), vec![2]);
     assert_eq!(
@@ -1047,9 +1099,10 @@ fn unchanged_pages_reuse_stored_text_without_engine_calls() {
     assert_eq!(writes[0].pages.len(), 1);
     assert_eq!(writes[0].pages[0].page, 2);
     assert_eq!(writes[0].replaced_pages, vec![2]);
+    assert_eq!(writes[0].confirmed_pages, vec![1]);
 }
 
-// SPEC-0009-R20: after a reported content change a changed page alone is
+// SPEC-0009-R20: after a change of the file a changed page alone is
 // re-transcribed, and its old passages are replaced in the one write.
 #[test]
 fn changed_page_is_reocred_alone_and_its_old_passages_replaced() {
@@ -1059,8 +1112,8 @@ fn changed_page_is_reocred_alone_and_its_old_passages_replaced() {
         // Page 1's recorded raster is stale; page 2's is current.
         vec![page_row(1, [4_u8; 32], 20), page_row(2, raster_of(2), 20)],
     );
-    let outcome =
-        finished(harness.run_revalidating(1, &[1, 2], &[0, 0], &FakePages::new(), &store));
+    store.change_file();
+    let outcome = finished(harness.run(1, &[1, 2], &[0, 0], &store));
     assert_eq!(harness.engine.calls(), vec![1]);
     let writes = store.writes();
     let write = &writes[0];
@@ -1085,7 +1138,10 @@ fn engine_change_reocrs_only_affected_files() {
             engine_revision: "old-revision".into(),
             ..active_identity_row()
         },
-        vec![page_row(1, raster_of(1), 20)],
+        vec![RawOcrPageRow {
+            engine_revision: "old-revision".into(),
+            ..page_row(1, raster_of(1), 20)
+        }],
     );
     let outcome = finished(first.run(1, &[1], &[0], &stale));
     assert_eq!(first.engine.calls(), vec![1]);
@@ -1349,9 +1405,9 @@ fn resumed_ocr_pass_never_rasterizes_committed_pages() {
     assert_eq!(harness.engine.calls(), vec![1, 2, 3, 4, 5]);
 }
 
-// SPEC-0009-R33, R20: an identity change, or a job that reports the file may
-// have changed, falls back to raster-hash reuse — a page is rendered and its
-// stored text reused only while its pixels hash the same.
+// SPEC-0009-R33, R20: a page of another engine is rendered and read again, and a
+// page of another version of the file is rendered and keeps its stored text only
+// while its pixels hash the same.
 #[test]
 fn changed_identity_or_content_falls_back_to_raster_hash_reuse() {
     // A changed identity re-OCRs the file: every page is rendered and
@@ -1362,7 +1418,12 @@ fn changed_identity_or_content_falls_back_to_raster_hash_reuse() {
             engine_revision: "old-revision".into(),
             ..provenance_row(2)
         },
-        vec![page_row(1, raster_of(1), 20), page_row(2, raster_of(2), 20)],
+        [1, 2]
+            .map(|page| RawOcrPageRow {
+                engine_revision: "old-revision".into(),
+                ..page_row(page, raster_of(page), 20)
+            })
+            .into(),
     );
     let source = FakePages::new();
     let outcome = finished(harness.run_with(1, &[1, 2], &[0, 0], Some("en"), &source, &stale));
@@ -1370,7 +1431,7 @@ fn changed_identity_or_content_falls_back_to_raster_hash_reuse() {
     assert_eq!(harness.engine.calls(), vec![1, 2]);
     assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 2 });
 
-    // A reported content change revalidates the rasters: page 1's pixels are
+    // A changed file compares the rasters: page 1's pixels are
     // unchanged and its stored text is reused, page 2 is transcribed again.
     let revalidating = Harness::plain();
     let changed = FakeStore::with_provenance(
@@ -1378,7 +1439,9 @@ fn changed_identity_or_content_falls_back_to_raster_hash_reuse() {
         vec![page_row(1, raster_of(1), 20), page_row(2, [4_u8; 32], 20)],
     );
     let source = FakePages::new();
-    let outcome = finished(revalidating.run_revalidating(1, &[1, 2], &[0, 0], &source, &changed));
+    changed.change_file();
+    let outcome =
+        finished(revalidating.run_with(1, &[1, 2], &[0, 0], Some("en"), &source, &changed));
     assert_eq!(
         source.rendered(),
         vec![1, 2],
@@ -1556,7 +1619,7 @@ fn ocr_write_carries_only_provenance_and_ocr_passages() {
     // Nothing older to replace on a first pass.
     assert!(write.replaced_pages.is_empty());
     let as_port: &dyn OcrProvenanceStore = &store;
-    assert!(as_port.read_file_row(3).is_some());
+    assert!(as_port.read_file_row(3).expect("read").is_some());
 }
 
 // SPEC-0009-R14: a store fault leaves nothing written and does not panic; the
@@ -1714,8 +1777,267 @@ fn failed_ocr_page_is_not_retried_across_resumed_passes() {
     );
     assert_eq!(engine2.calls(), vec![1, 2]);
     assert_eq!(
-        store2.read_page_rows(2).len(),
+        store2.read_page_rows(2).expect("read").len(),
         2,
         "failed page 2 must be recorded in ocr_pages so later passes never retry it"
     );
+}
+
+/// Two pages at most of one pass are recognized.
+fn two_pages_a_pass() -> Harness {
+    Harness::with(
+        OcrRunConfig {
+            max_pages_per_pass: 2,
+            ..OcrRunConfig::default()
+        },
+        OcrAvailability::Ready,
+        GovernorMode::Default,
+        None,
+    )
+}
+
+fn four_stored_pages() -> Vec<RawOcrPageRow> {
+    (1..=4)
+        .map(|page| page_row(page, raster_of(page), 20))
+        .collect()
+}
+
+/// The pages whose row is of this version of the file.
+fn current_pages(store: &FakeStore) -> Vec<i64> {
+    store
+        .pages()
+        .iter()
+        .filter(|row| row.source == Some(store.file_version()))
+        .map(|row| row.page)
+        .collect()
+}
+
+// SPEC-0009-R33: every page of a changed scan is compared, also when the scan is too
+// long for one pass.
+#[test]
+fn changed_scan_longer_than_one_pass_is_compared_page_by_page() {
+    let harness = two_pages_a_pass();
+    let mut pages = four_stored_pages();
+    for changed in [0, 2, 3] {
+        pages[changed].raster_sha256 = vec![4; 32];
+    }
+    let store = FakeStore::with_provenance(provenance_row(4), pages);
+    store.change_file();
+    let source = FakePages::new();
+    let pages = [1, 2, 3, 4];
+    let pass = || finished(harness.run_with(1, &pages, &[0; 4], Some("en"), &source, &store));
+
+    let first = pass();
+    assert_eq!(first.summary.pages_deferred, 1);
+    assert_eq!(current_pages(&store), [1, 2, 3]);
+    assert_eq!(store.writes()[0].file.pages_ocred, 3);
+
+    let second = pass();
+    assert_eq!(second.file_outcome, OcrFileOutcome::Ocred { pages: 4 });
+    assert_eq!(source.rendered(), [1, 2, 3, 4]);
+    assert_eq!(harness.engine.calls(), [1, 3, 4]);
+    assert_eq!(current_pages(&store), [1, 2, 3, 4]);
+    assert_eq!(store.writes()[1].file.pages_ocred, 4);
+}
+
+// SPEC-0009-R33, R20: a new engine reads every page, also of a scan that is too long
+// for one pass.
+#[test]
+fn a_new_engine_reads_every_page_of_a_long_scan() {
+    let harness = two_pages_a_pass();
+    let old = four_stored_pages()
+        .into_iter()
+        .map(|row| RawOcrPageRow {
+            engine_revision: "old-revision".into(),
+            ..row
+        })
+        .collect();
+    let row = RawOcrFileRow {
+        engine_revision: "old-revision".into(),
+        ..provenance_row(4)
+    };
+    let store = FakeStore::with_provenance(row, old);
+    let first = finished(harness.run(1, &[1, 2, 3, 4], &[0; 4], &store));
+    assert_eq!(first.summary.pages_deferred, 2);
+    let second = finished(harness.run(1, &[1, 2, 3, 4], &[0; 4], &store));
+    assert_eq!(second.summary.pages_deferred, 0);
+    assert_eq!(harness.engine.calls(), [1, 2, 3, 4]);
+    assert!(
+        store
+            .pages()
+            .iter()
+            .all(|page| page.engine_revision == "2ba1506")
+    );
+}
+
+// SPEC-0009-R27: a page that failed is read again when the file changes, also when
+// its picture is the same.
+#[test]
+fn a_failed_page_of_a_changed_scan_is_read_again() {
+    let harness = Harness::plain();
+    let failed = RawOcrPageRow {
+        text_sha256: vec![0; 32],
+        characters: 0,
+        stored_text: None,
+        ..page_row(1, raster_of(1), 0)
+    };
+    let store = FakeStore::with_provenance(provenance_row(1), vec![failed]);
+    store.change_file();
+    let outcome = finished(harness.run(1, &[1], &[0], &store));
+    assert_eq!(harness.engine.calls(), [1]);
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 1 });
+}
+
+// SPEC-0009-R32, R34: the time limit, a pause, and a file that cannot be read any more
+// end a pass that compares, and what it compared is stored.
+#[test]
+fn a_page_of_a_changed_scan_is_rendered_once() {
+    for stopped_by in ["time", "pause", "unreadable"] {
+        let paused = Arc::new(AtomicBool::new(false));
+        let mode = Arc::clone(&paused);
+        let harness = Harness::with_mode_hooks(
+            OcrRunConfig {
+                max_pass_ms: 1_000,
+                ..OcrRunConfig::default()
+            },
+            OcrAvailability::Ready,
+            Arc::new(move || {
+                if mode.load(Ordering::SeqCst) {
+                    GovernorMode::Paused
+                } else {
+                    GovernorMode::Default
+                }
+            }),
+            OcrPassHooks::default(),
+            None,
+        );
+        let mut source = FakePages::new();
+        match stopped_by {
+            "time" => source.advance = Some((Arc::clone(&harness.clock), 600)),
+            "pause" => {
+                let paused = Arc::clone(&paused);
+                source.on_page = Some(Arc::new(move |page| {
+                    if page == 2 {
+                        paused.store(true, Ordering::SeqCst);
+                    }
+                }));
+            }
+            _ => source.unreadable_once = Mutex::new(Some(3)),
+        }
+        let store = FakeStore::with_provenance(provenance_row(4), four_stored_pages());
+        store.change_file();
+        let pages = [1, 2, 3, 4];
+        let pass = || finished(harness.run_with(1, &pages, &[0; 4], Some("en"), &source, &store));
+
+        let first = pass();
+        assert_eq!(first.summary.pages_deferred, 2, "{stopped_by}");
+        assert_eq!(current_pages(&store), [1, 2], "{stopped_by}");
+
+        paused.store(false, Ordering::SeqCst);
+        let second = pass();
+        assert_eq!(second.summary.pages_deferred, 0, "{stopped_by}");
+        assert_eq!(source.rendered(), [1, 2, 3, 4], "{stopped_by}");
+        assert!(harness.engine.calls().is_empty(), "{stopped_by}");
+    }
+}
+
+// SPEC-0009-R14, R40: without an engine only stored pages of another version are
+// rendered: the same picture keeps its text and any other goes. The job ends.
+#[test]
+fn without_an_engine_only_stored_pages_are_compared_and_the_job_ends() {
+    let absent = OcrAvailability::NotReady(OcrUnavailableReason::PackAbsent);
+    let harnesses = [
+        Harness::with(OcrRunConfig::default(), absent, GovernorMode::Default, None),
+        Harness::with(
+            OcrRunConfig::default(),
+            OcrAvailability::Ready,
+            GovernorMode::Default,
+            Some(Arc::new(|| None)),
+        ),
+    ];
+    for harness in harnesses {
+        // Page 2 has another picture, page 3 had failed, and page 4 is new.
+        let mut stored = four_stored_pages();
+        stored.truncate(3);
+        stored[1].raster_sha256 = vec![4; 32];
+        stored[2].text_sha256 = vec![0; 32];
+        let store = FakeStore::with_provenance(provenance_row(3), stored);
+        store.change_file();
+        let source = FakePages::new();
+        let pages = [1, 2, 3, 4];
+        let pass = || finished(harness.run_with(1, &pages, &[0; 4], Some("en"), &source, &store));
+
+        let first = pass();
+        assert_eq!(first.summary.pages_deferred, 0);
+        let write = &store.writes()[0];
+        assert_eq!(write.confirmed_pages, [1]);
+        assert_eq!(write.replaced_pages, [2, 3]);
+        assert!(write.pages.is_empty() && write.passages.is_empty());
+        assert!(matches!(
+            write.file.outcome,
+            Some(OcrFileOutcome::PartialOcred { .. })
+        ));
+        assert_eq!(write.file.pages_total, 4);
+        assert_eq!(write.file.pages_ocred, 1);
+        assert_eq!(write.file.engine_revision, "2ba1506");
+
+        let second = pass();
+        assert_eq!(second.summary.pages_deferred, 0);
+        assert_eq!(store.writes().len(), 1, "nothing is left to do");
+        assert_eq!(source.rendered(), [1, 2]);
+        assert!(harness.engine.calls().is_empty());
+
+        // With no page left the file is one that waits for OCR.
+        store.change_file();
+        store.pages.lock().expect("pages")[0].source = Some(VERSION);
+        store.pages.lock().expect("pages")[0].raster_sha256 = vec![4; 32];
+        let third = pass();
+        assert_eq!(third.file_outcome, OcrFileOutcome::ImageOnly);
+        assert!(store.pages().is_empty());
+    }
+}
+
+// SPEC-0009-R19 (F123): when the store cannot be read, nobody knows what is stored: the
+// pass ends like one whose write failed, and writes nothing.
+#[test]
+fn a_read_error_of_the_store_ends_the_pass() {
+    let harness = Harness::plain();
+    let store = FakeStore::with_provenance(provenance_row(1), vec![page_row(1, raster_of(1), 24)]);
+    store.change_file();
+    store.fail_reads.store(true, Ordering::SeqCst);
+
+    let outcome = finished(harness.run(1, &[1], &[0], &store));
+
+    assert!(outcome.store_failed);
+    assert!(store.writes().is_empty());
+    assert!(harness.engine.calls().is_empty());
+}
+
+// SPEC-0009-R19, R40 (F123): a stored page whose text cannot be read neither counts nor
+// keeps its text, so it is recognized again, alone. Without an engine it is left alone.
+#[test]
+fn a_page_without_readable_text_is_read_again() {
+    let pages = || {
+        let unreadable = RawOcrPageRow {
+            stored_text: None,
+            ..page_row(2, raster_of(2), 24)
+        };
+        FakeStore::with_provenance(
+            provenance_row(2),
+            vec![page_row(1, raster_of(1), 24), unreadable],
+        )
+    };
+    let harness = Harness::plain();
+    let store = pages();
+    finished(harness.run(1, &[1, 2], &[0, 0], &store));
+    assert_eq!(harness.engine.calls(), vec![2]);
+    assert_eq!(store.writes()[0].replaced_pages, [2]);
+
+    let absent = OcrAvailability::NotReady(OcrUnavailableReason::PackAbsent);
+    let harness = Harness::with(OcrRunConfig::default(), absent, GovernorMode::Default, None);
+    let store = pages();
+    let source = FakePages::new();
+    finished(harness.run_with(1, &[1, 2], &[0, 0], Some("en"), &source, &store));
+    assert!(store.writes().is_empty());
+    assert!(source.rendered().is_empty());
 }

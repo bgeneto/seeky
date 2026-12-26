@@ -17,7 +17,8 @@ use super::Clock;
 use super::ocr::{
     OcrActiveIdentity, OcrAvailability, OcrAvailabilitySignal, OcrEngineSlot, OcrFileProvenance,
     OcrInterrupt, OcrMemorySignal, OcrOutcome, OcrPass, OcrPassHooks, OcrPassRequest,
-    OcrProvenanceStore, OcrRunConfig, OcrWrite, RasterPages,
+    OcrProvenanceStore, OcrReadError, OcrRunConfig, OcrWrite, OcrWriteError, RasterPages,
+    dates_after_commit, settled, take_stored_texts,
 };
 use seeky_core::{
     CancelToken, GovernorMode, ImageOcrFilterConfig, OcrEngine, OcrFailure, OcrFileOutcome,
@@ -245,7 +246,8 @@ impl<G: super::MemoryGauge> OcrMemorySignal for CeilingPressure<G> {
 /// What the step did for one file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OcrStep {
-    /// No OCR step ran: this build cannot rasterize the document. Nothing rides
+    /// No OCR step ran: this build cannot rasterize the document, or the library
+    /// that reads its pages does not load. Nothing rides
     /// `JobFinished`, because nothing was attempted.
     NotRun,
     /// The pass stopped before a page because the governor paused or the work
@@ -257,6 +259,9 @@ pub enum OcrStep {
     /// `commit_ocr` failed with a store error; caller must defer with backoff
     /// instead of settling the job as `Skipped { Empty }`.
     StoreFailed,
+    /// The file changed or went while it was read: nothing was stored, and the
+    /// job starts again (SPEC-0009-R40).
+    Stale,
     /// The pass finished and resolved a typed file outcome (R13).
     Ran(OcrJobSummary),
 }
@@ -489,22 +494,26 @@ impl OcrLane {
     ///
     /// `cancel` is the job's token: it is checked before the first page and
     /// inside the decoder, so a cancelled scope commits neither passages nor
-    /// provenance (R25). `content_changed` says the job came from a change that
-    /// may have altered the file's pixels, so the pass revalidates the stored
-    /// provenance instead of trusting it (R33).
+    /// provenance (R25). A file whose stored pages all count is not opened.
     pub fn step(
         &self,
         file_id: i64,
         path: &Path,
         store: &dyn OcrProvenanceStore,
         cancel: &CancelToken,
-        content_changed: bool,
     ) -> OcrStep {
         if !self.rasterizers.supports_path(path) {
             return OcrStep::NotRun;
         }
+        match settled(store, file_id, self.reading_identity().as_ref()) {
+            Ok(Some(summary)) => return OcrStep::Ran(summary),
+            Ok(None) => {}
+            Err(OcrReadError) => return OcrStep::StoreFailed,
+        }
         let (rasterizer, count) = match self.rasterizers.rasterizer(path) {
             Err(RasterError::Unreadable(kind)) => return OcrStep::Unreadable(kind),
+            // Nothing is known about the file, so the next search finds it again.
+            Err(RasterError::NoReader) => return OcrStep::NotRun,
             Err(RasterError::Render | RasterError::TooLarge) => {
                 return self.record_terminal_outcome(
                     file_id,
@@ -542,18 +551,20 @@ impl OcrLane {
             store,
             cancel,
         };
-        // A pass that only resumes trusts the stored provenance and rasterizes
-        // no committed page; a change revalidates it against the rasters (R33).
         // Standalone images additionally apply the ADR-0078 relevance filter (R38).
         let image_filter = is_supported_image_path(path).then(ImageOcrFilterConfig::default);
-        let outcome =
-            self.pass
-                .run_with_image_filter(request, !content_changed, image_filter.as_ref());
+        let outcome = self
+            .pass
+            .run_with_image_filter(request, image_filter.as_ref());
         match outcome {
             OcrOutcome::Deferred {
                 interrupt: OcrInterrupt::Unreadable(kind),
             } => OcrStep::Unreadable(kind),
+            OcrOutcome::Deferred {
+                interrupt: OcrInterrupt::NoReader,
+            } => OcrStep::NotRun,
             OcrOutcome::Deferred { .. } => OcrStep::Deferred,
+            OcrOutcome::Finished(finished) if finished.stale => OcrStep::Stale,
             OcrOutcome::Finished(finished) if finished.store_failed => OcrStep::StoreFailed,
             OcrOutcome::Finished(finished) => OcrStep::Ran(finished.summary),
         }
@@ -562,48 +573,103 @@ impl OcrLane {
     /// Persist a terminal `ocr_files` row when a supported document has zero
     /// pages or cannot be opened by the rasterizer, so `reocr_candidates`
     /// converges instead of re-enqueuing the file on every startup.
+    ///
+    /// Stored pages of another version of the file go, with an engine or without;
+    /// those of this version stay (SPEC-0009-R40).
     fn record_terminal_outcome(
         &self,
         file_id: i64,
         store: &dyn OcrProvenanceStore,
         outcome: OcrFileOutcome,
     ) -> OcrStep {
-        if file_id < 0 || !self.enabled.load(Ordering::SeqCst) || !self.ready.load(Ordering::SeqCst)
-        {
+        if file_id < 0 {
             return OcrStep::NotRun;
         }
-        let Some(active) = self.active_identity().or_else(|| {
-            self.last_identity
-                .lock()
-                .ok()
-                .and_then(|identity| identity.clone())
-        }) else {
-            return OcrStep::NotRun;
+        let version = store.file_version();
+        let Ok(mut rows) = store.read_page_rows(file_id) else {
+            return OcrStep::StoreFailed;
         };
-        let write = OcrWrite {
-            file_id,
-            file: OcrFileProvenance {
+        let texts = take_stored_texts(&mut rows);
+        let (kept, gone): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .partition(|row| row.source == Some(version));
+        let gone: Vec<u32> = gone
+            .iter()
+            .filter_map(|row| u32::try_from(row.page).ok())
+            .collect();
+        let kept = u32::try_from(kept.len()).unwrap_or(u32::MAX);
+        let file = match self.reading_identity() {
+            Some(active) => OcrFileProvenance {
                 engine_id: active.engine_id,
                 engine_revision: active.engine_revision,
                 preprocessing_version: active.preprocessing_version,
                 outcome: Some(outcome),
                 pages_total: 0,
-                pages_ocred: 0,
+                pages_ocred: kept,
             },
+            // Without an engine only old pages are taken away, and the file waits
+            // for OCR.
+            None => {
+                let Ok(row) = store.read_file_row(file_id) else {
+                    return OcrStep::StoreFailed;
+                };
+                let row = row.filter(|_| !gone.is_empty());
+                let Some(row) = row else {
+                    return OcrStep::NotRun;
+                };
+                let outcome = if kept == 0 {
+                    OcrFileOutcome::ImageOnly
+                } else {
+                    OcrFileOutcome::PartialOcred {
+                        pages: kept,
+                        pages_skipped: 0,
+                    }
+                };
+                OcrFileProvenance {
+                    engine_id: row.engine_id,
+                    engine_revision: row.engine_revision,
+                    preprocessing_version: u32::try_from(row.preprocessing_version).unwrap_or(0),
+                    outcome: Some(outcome),
+                    pages_total: u32::try_from(row.pages_total).unwrap_or(0),
+                    pages_ocred: kept,
+                }
+            }
+        };
+        let outcome = file.outcome.unwrap_or(outcome);
+        let doc_context = dates_after_commit(texts, &[], &gone);
+        let write = OcrWrite {
+            file_id,
+            file,
             pages: Vec::new(),
             passages: Vec::new(),
-            replaced_pages: Vec::new(),
-            doc_context: None,
+            replaced_pages: gone,
+            confirmed_pages: Vec::new(),
+            doc_context,
         };
-        if store.commit_ocr(write).is_err() {
-            return OcrStep::StoreFailed;
+        match store.commit_ocr(write) {
+            Ok(()) => OcrStep::Ran(OcrJobSummary {
+                pages_total: 0,
+                pages_ocrd: 0,
+                pages_skipped: 0,
+                pages_deferred: 0,
+                outcome,
+            }),
+            Err(OcrWriteError::Stale) => OcrStep::Stale,
+            Err(OcrWriteError::Store) => OcrStep::StoreFailed,
         }
-        OcrStep::Ran(OcrJobSummary {
-            pages_total: 0,
-            pages_ocrd: 0,
-            pages_skipped: 0,
-            pages_deferred: 0,
-            outcome,
+    }
+
+    /// The engine that would read a page now, also while its sessions are
+    /// released; `None` while OCR cannot run.
+    pub(crate) fn reading_identity(&self) -> Option<OcrActiveIdentity> {
+        if !self.enabled.load(Ordering::SeqCst) || !self.ready.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.active_identity().or_else(|| {
+            self.last_identity
+                .lock()
+                .ok()
+                .and_then(|identity| identity.clone())
         })
     }
 }
@@ -633,10 +699,20 @@ fn live_availability(ready: Arc<AtomicBool>, enabled: Arc<AtomicBool>) -> OcrAva
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::indexing::ocr::{OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow};
+    use crate::indexing::ocr::{
+        OcrReadError, OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow,
+    };
     use crate::indexing::{FakeClock, NoMemoryPressure, SystemClock};
-    use seeky_core::{ImageInput, InferError, OcrCapabilityIdentity, OcrLine, OcrPageText};
+    use seeky_core::{
+        FileSignature, ImageInput, InferError, OcrCapabilityIdentity, OcrLine, OcrPageText,
+    };
     use seeky_extract::{PageImage, RasterError, RasterRequest};
+
+    /// The version of the file that each pass of these tests reads.
+    const VERSION: FileSignature = FileSignature {
+        size: 70,
+        modified_ns: 1_000_000_000,
+    };
 
     struct OnePageRasterizer;
     impl PageRasterizer for OnePageRasterizer {
@@ -686,11 +762,15 @@ mod tests {
     }
     struct FailingOcrStore;
     impl OcrProvenanceStore for FailingOcrStore {
-        fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-            None
+        fn file_version(&self) -> FileSignature {
+            VERSION
         }
-        fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-            Vec::new()
+
+        fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+            Ok(None)
+        }
+        fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+            Ok(Vec::new())
         }
         fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
             Err(OcrWriteError::Store)
@@ -716,7 +796,6 @@ mod tests {
             Path::new("scan.pdf"),
             &FailingOcrStore,
             &CancelToken::new(),
-            false,
         );
         assert_eq!(
             step,
@@ -759,11 +838,15 @@ mod tests {
             passages: Mutex<Vec<String>>,
         }
         impl OcrProvenanceStore for CapturingOcrStore {
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                None
+            fn file_version(&self) -> FileSignature {
+                VERSION
             }
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                Vec::new()
+
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(Vec::new())
             }
             fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
                 if let Ok(mut passages) = self.passages.lock() {
@@ -792,7 +875,7 @@ mod tests {
         let store = CapturingOcrStore {
             passages: Mutex::new(Vec::new()),
         };
-        let step = lane.step(1, Path::new("scan.pdf"), &store, &CancelToken::new(), false);
+        let step = lane.step(1, Path::new("scan.pdf"), &store, &CancelToken::new());
         assert!(matches!(step, OcrStep::Ran(summary) if summary.pages_ocrd == 1));
         let passages = store.passages.lock().expect("captured passages").clone();
         assert_eq!(
@@ -834,11 +917,15 @@ mod tests {
         }
         struct OkStore;
         impl OcrProvenanceStore for OkStore {
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                None
+            fn file_version(&self) -> FileSignature {
+                VERSION
             }
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                Vec::new()
+
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(Vec::new())
             }
             fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
                 Ok(())
@@ -865,12 +952,12 @@ mod tests {
             },
             calls: Arc::clone(&calls_v1),
         }));
-        let disabled_step = lane.step(1, Path::new("a.pdf"), &OkStore, &CancelToken::new(), false);
+        let disabled_step = lane.step(1, Path::new("a.pdf"), &OkStore, &CancelToken::new());
         assert_eq!(calls_v1.load(Ordering::SeqCst), 0, "disabled initially");
         assert!(matches!(disabled_step, OcrStep::Ran(s) if s.pages_ocrd == 0));
 
         lane.set_enabled(true);
-        let enabled_step = lane.step(1, Path::new("a.pdf"), &OkStore, &CancelToken::new(), false);
+        let enabled_step = lane.step(1, Path::new("a.pdf"), &OkStore, &CancelToken::new());
         assert_eq!(
             calls_v1.load(Ordering::SeqCst),
             1,
@@ -888,7 +975,7 @@ mod tests {
             },
             calls: Arc::clone(&calls_v2),
         }));
-        let _ = lane.step(2, Path::new("b.pdf"), &OkStore, &CancelToken::new(), false);
+        let _ = lane.step(2, Path::new("b.pdf"), &OkStore, &CancelToken::new());
         assert_eq!(
             calls_v2.load(Ordering::SeqCst),
             1,
@@ -901,7 +988,7 @@ mod tests {
         );
 
         lane.set_enabled(false);
-        let _ = lane.step(3, Path::new("c.pdf"), &OkStore, &CancelToken::new(), false);
+        let _ = lane.step(3, Path::new("c.pdf"), &OkStore, &CancelToken::new());
         assert_eq!(
             calls_v2.load(Ordering::SeqCst),
             1,
@@ -946,11 +1033,15 @@ mod tests {
             writes: Mutex<Vec<OcrWrite>>,
         }
         impl OcrProvenanceStore for RecordingStore {
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                None
+            fn file_version(&self) -> FileSignature {
+                VERSION
             }
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                Vec::new()
+
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(Vec::new())
             }
             fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
                 self.writes.lock().expect("writes lock").push(write);
@@ -974,13 +1065,7 @@ mod tests {
             OcrPassHooks::default(),
         );
         failing_lane.install(Arc::new(FixedOcrEngine(identity.clone())));
-        let step = failing_lane.step(
-            42,
-            Path::new("corrupt.pdf"),
-            &store,
-            &CancelToken::new(),
-            false,
-        );
+        let step = failing_lane.step(42, Path::new("corrupt.pdf"), &store, &CancelToken::new());
         assert!(matches!(
             step,
             OcrStep::Ran(OcrJobSummary {
@@ -1015,13 +1100,7 @@ mod tests {
             OcrPassHooks::default(),
         );
         zero_lane.install(Arc::new(FixedOcrEngine(identity)));
-        let step = zero_lane.step(
-            43,
-            Path::new("empty.pdf"),
-            &zero_store,
-            &CancelToken::new(),
-            false,
-        );
+        let step = zero_lane.step(43, Path::new("empty.pdf"), &zero_store, &CancelToken::new());
         assert!(matches!(
             step,
             OcrStep::Ran(OcrJobSummary {
@@ -1036,6 +1115,105 @@ mod tests {
             writes[0].file.outcome,
             Some(OcrFileOutcome::Ocred { pages: 0 })
         );
+    }
+
+    // SPEC-0009-R40: a result that the store refuses because the file changed is no
+    // failure of the store: the job starts again.
+    #[test]
+    fn a_result_of_an_older_file_is_no_failure() {
+        struct Outrun;
+        impl OcrProvenanceStore for Outrun {
+            fn file_version(&self) -> FileSignature {
+                VERSION
+            }
+
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(Vec::new())
+            }
+            fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
+                Err(OcrWriteError::Stale)
+            }
+        }
+        let lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(OnePageRasterizers),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        lane.install(Arc::new(FixedOcrEngine(OcrCapabilityIdentity::Asset {
+            asset_id: "fake".into(),
+            revision: "r1".into(),
+        })));
+        let step = lane.step(1, Path::new("scan.pdf"), &Outrun, &CancelToken::new());
+        assert_eq!(step, OcrStep::Stale);
+    }
+
+    // SPEC-0006-R56: a commit that stores no page keeps the dates of the pages
+    // that the file has.
+    #[test]
+    fn a_terminal_outcome_keeps_the_dates_of_the_stored_pages() {
+        struct DatedPages(Mutex<Vec<OcrWrite>>);
+        impl OcrProvenanceStore for DatedPages {
+            fn file_version(&self) -> FileSignature {
+                VERSION
+            }
+
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok({
+                    vec![RawOcrPageRow {
+                        page: 1,
+                        mean_confidence: None,
+                        raster_sha256: vec![1; 32],
+                        text_sha256: vec![2; 32],
+                        characters: 15,
+                        stored_text: Some("Invoice 10/2025".into()),
+                        engine_id: "engine".into(),
+                        engine_revision: "1".into(),
+                        preprocessing_version: 1,
+                        source: Some(VERSION),
+                    }]
+                })
+            }
+            fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+                self.0.lock().expect("writes").push(write);
+                Ok(())
+            }
+        }
+        struct NoPages;
+        impl OcrRasterizers for NoPages {
+            fn rasterizer(
+                &self,
+                _path: &Path,
+            ) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+                Err(RasterError::Render)
+            }
+        }
+        let lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(NoPages),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        lane.install(Arc::new(FixedOcrEngine(OcrCapabilityIdentity::Asset {
+            asset_id: "fake".into(),
+            revision: "r1".into(),
+        })));
+        let store = DatedPages(Mutex::new(Vec::new()));
+        lane.step(1, Path::new("scan.pdf"), &store, &CancelToken::new());
+
+        let writes = store.0.lock().expect("writes");
+        let dates = writes[0].doc_context.as_deref().unwrap_or_default();
+        assert!(dates.contains("2025-10"), "{dates:?}");
     }
 
     /// An engine whose drop is observable, so "the last reference went away" is
@@ -1094,11 +1272,15 @@ mod tests {
 
     struct OkayStore;
     impl OcrProvenanceStore for OkayStore {
-        fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-            None
+        fn file_version(&self) -> FileSignature {
+            VERSION
         }
-        fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-            Vec::new()
+
+        fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+            Ok(None)
+        }
+        fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+            Ok(Vec::new())
         }
         fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
             Ok(())
@@ -1180,13 +1362,7 @@ mod tests {
         }));
         lane.install(droppable_engine("ocr/installed", &drops, &calls));
         assert!(matches!(
-            lane.step(
-                1,
-                Path::new("scan.pdf"),
-                &OkayStore,
-                &CancelToken::new(),
-                false
-            ),
+            lane.step(1, Path::new("scan.pdf"), &OkayStore, &CancelToken::new()),
             OcrStep::Ran(_)
         ));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -1203,13 +1379,7 @@ mod tests {
 
         // The next job reloads through the factory and serves normally.
         assert!(matches!(
-            lane.step(
-                2,
-                Path::new("scan.pdf"),
-                &OkayStore,
-                &CancelToken::new(),
-                false
-            ),
+            lane.step(2, Path::new("scan.pdf"), &OkayStore, &CancelToken::new()),
             OcrStep::Ran(_)
         ));
         assert_eq!(builds.load(Ordering::SeqCst), 1, "one reload");
@@ -1225,13 +1395,7 @@ mod tests {
         assert!(lane.release_if_idle(), "idle for longer than the ceiling");
         assert_eq!(drops.load(Ordering::SeqCst), 2);
         assert!(matches!(
-            lane.step(
-                3,
-                Path::new("scan.pdf"),
-                &OkayStore,
-                &CancelToken::new(),
-                false
-            ),
+            lane.step(3, Path::new("scan.pdf"), &OkayStore, &CancelToken::new()),
             OcrStep::Ran(_)
         ));
         assert_eq!(builds.load(Ordering::SeqCst), 2);
@@ -1257,13 +1421,7 @@ mod tests {
             move || Some(droppable_engine("ocr/pressed", &drops, &calls))
         }));
         pressed.install(droppable_engine("ocr/pressed", &drops, &calls));
-        let _ = pressed.step(
-            4,
-            Path::new("scan.pdf"),
-            &OkayStore,
-            &CancelToken::new(),
-            false,
-        );
+        let _ = pressed.step(4, Path::new("scan.pdf"), &OkayStore, &CancelToken::new());
         assert!(
             pressed.release_on_pressure(),
             "a pressed signal releases the engine"
@@ -1375,13 +1533,7 @@ mod tests {
         // must still drop `installed` and free the last `Arc`.
         pressed.store(false, Ordering::SeqCst);
         assert!(matches!(
-            lane.step(
-                1,
-                Path::new("scan.pdf"),
-                &OkayStore,
-                &CancelToken::new(),
-                false
-            ),
+            lane.step(1, Path::new("scan.pdf"), &OkayStore, &CancelToken::new()),
             OcrStep::Ran(_)
         ));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -1423,11 +1575,15 @@ mod tests {
             writes: Mutex<Vec<OcrWrite>>,
         }
         impl OcrProvenanceStore for RecordingStore {
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                None
+            fn file_version(&self) -> FileSignature {
+                VERSION
             }
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                Vec::new()
+
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(Vec::new())
             }
             fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
                 self.writes.lock().expect("writes lock").push(write);
@@ -1461,13 +1617,7 @@ mod tests {
         let store = RecordingStore {
             writes: Mutex::new(Vec::new()),
         };
-        let step = lane.step(
-            99,
-            Path::new("corrupt.pdf"),
-            &store,
-            &CancelToken::new(),
-            false,
-        );
+        let step = lane.step(99, Path::new("corrupt.pdf"), &store, &CancelToken::new());
         assert!(matches!(
             step,
             OcrStep::Ran(OcrJobSummary {
@@ -1585,15 +1735,24 @@ mod tests {
         }
 
         impl OcrProvenanceStore for StatefulStore {
-            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-                self.file_row.lock().expect("file_row").clone()
+            fn file_version(&self) -> FileSignature {
+                VERSION
             }
 
-            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-                self.page_rows.lock().expect("page_rows").clone()
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(self.file_row.lock().expect("file_row").clone())
+            }
+
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(self.page_rows.lock().expect("page_rows").clone())
             }
 
             fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+                let (engine_id, engine_revision, preprocessing_version) = (
+                    write.file.engine_id.clone(),
+                    write.file.engine_revision.clone(),
+                    i64::from(write.file.preprocessing_version),
+                );
                 *self.file_row.lock().expect("file_row") = Some(RawOcrFileRow {
                     engine_id: write.file.engine_id,
                     engine_revision: write.file.engine_revision,
@@ -1612,6 +1771,10 @@ mod tests {
                         text_sha256: p.text_sha256.to_vec(),
                         characters: i64::from(p.characters),
                         stored_text: None,
+                        engine_id: engine_id.clone(),
+                        engine_revision: engine_revision.clone(),
+                        preprocessing_version,
+                        source: Some(VERSION),
                     })
                     .collect();
                 *self.page_rows.lock().expect("page_rows") = pages;
@@ -1665,7 +1828,7 @@ mod tests {
         };
 
         // Pass 1: OCR runs, relevance filter rejects "EXIT SIGN" -> NoText, 0 passages.
-        let step1 = lane.step(7, &img_path, &store, &CancelToken::new(), false);
+        let step1 = lane.step(7, &img_path, &store, &CancelToken::new());
         assert!(matches!(
             step1,
             OcrStep::Ran(OcrJobSummary {
@@ -1678,9 +1841,66 @@ mod tests {
         assert!(store.file_row.lock().expect("file_row").is_some());
 
         // Pass 2 (resumed / unchanged): provenance is reused, OCR engine is NOT called again.
-        let step2 = lane.step(7, &img_path, &store, &CancelToken::new(), false);
+        let step2 = lane.step(7, &img_path, &store, &CancelToken::new());
         assert!(matches!(step2, OcrStep::Ran(_)));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_file(&img_path);
+    }
+
+    // SPEC-0009-R19 (F123): a read of the store that fails is not "nothing stored",
+    // neither for a file that could be left unopened nor for one that cannot be
+    // opened. Both end as a failed write does, with nothing written.
+    #[test]
+    fn a_read_error_of_the_store_ends_the_step() {
+        /// The file row can be read when `file_row` says so; the page rows never.
+        struct Unread {
+            file_row: bool,
+        }
+        impl OcrProvenanceStore for Unread {
+            fn file_version(&self) -> FileSignature {
+                VERSION
+            }
+            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+                if self.file_row {
+                    Ok(None)
+                } else {
+                    Err(OcrReadError)
+                }
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Err(OcrReadError)
+            }
+            fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
+                panic!("nothing is written")
+            }
+        }
+        struct CannotOpen;
+        impl OcrRasterizers for CannotOpen {
+            fn rasterizer(
+                &self,
+                _path: &Path,
+            ) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+                Err(RasterError::Render)
+            }
+        }
+        let step = |rasterizers: Arc<dyn OcrRasterizers>, file_row| {
+            let lane = OcrLane::production(
+                OcrRunConfig::default(),
+                rasterizers,
+                Arc::new(SystemClock),
+                Arc::new(NoMemoryPressure),
+                Arc::new(|| seeky_core::GovernorMode::Default),
+                OcrPassHooks::default(),
+            );
+            let store = Unread { file_row };
+            lane.step(1, Path::new("scan.pdf"), &store, &CancelToken::new())
+        };
+        // The file row decides whether the file is opened at all.
+        assert_eq!(
+            step(Arc::new(OnePageRasterizers), false),
+            OcrStep::StoreFailed
+        );
+        // A file that cannot be opened loses pages only when they can be read.
+        assert_eq!(step(Arc::new(CannotOpen), true), OcrStep::StoreFailed);
     }
 }

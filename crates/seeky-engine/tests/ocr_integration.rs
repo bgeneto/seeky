@@ -13,16 +13,21 @@ use common::ocr::{CountingEmbedder, CountingOcrEngine, NoPressure, ocr_lane};
 use common::volume::Volume;
 use common::{RecordingEvents, TestDir, TestResult, config};
 use seeky_core::{
-    CancelToken, GenerationId, GovernorMode, ImageInput, IndexerEvent, InferError, JobErrorKind,
-    JobOutcome, JobState, JobTrigger, Lane, NewJob, OcrCapabilityIdentity, OcrEngine,
-    OcrFileOutcome, OcrPageText, PauseReason, ReindexScope, RelPath, TextEmbedder, band_for_change,
+    CancelToken, FileId, FileSignature, GenerationId, GovernorMode, ImageInput, IndexerEvent,
+    InferError, JobErrorKind, JobOutcome, JobState, JobTrigger, Lane, NewJob,
+    OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrPageText, PauseReason, ReindexScope,
+    RelPath, TextEmbedder, band_for_change,
 };
 use seeky_engine::indexing::{
-    FakeClock, OcrLane, OcrPassHooks, OcrRasterizers, OcrRunConfig, ReconcileScope, now_ms,
+    ChangeKind, FakeClock, FileChangeEvent, OcrLane, OcrPassHooks, OcrPassage, OcrRasterizers,
+    OcrRunConfig, ReconcileScope, now_ms, ocr_doc_context,
 };
 use seeky_engine::{Engine, SearchRequest, StandIns};
 use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
-use seeky_store::{Store, StoreConfig, VolumeDiskSpace, WriteCommand};
+use seeky_store::{
+    FileRecord, OcrCommit, OcrPageRecord, OcrPassageRecord, Store, StoreConfig, VolumeDiskSpace,
+    WriteCommand,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,8 +35,11 @@ use std::time::{Duration, Instant};
 
 /// Wait for a condition the scheduler reaches asynchronously. Yields between
 /// checks instead of sleeping; fails after a generous deadline.
+const LIMIT: Duration = Duration::from_secs(120);
+
 fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Long, because it only ends a test that hangs: a busy machine is slow.
+    let deadline = Instant::now() + LIMIT;
     while Instant::now() < deadline {
         if condition() {
             return true;
@@ -1198,5 +1206,758 @@ fn unsupported_image_only_html_is_not_reenqueued_on_ocr_activation() -> common::
         "repeated OCR activation must not re-enqueue non-PDF image-only HTML"
     );
     assert!(ocr_engine.calls().is_empty());
+    Ok(())
+}
+
+/// A scan in HTML with one picture for each page; the name of a picture is what its page
+/// shows. Names have three letters, one for each colour of the one-pixel page.
+fn write_scan(path: &Path, pages: &[&str]) -> std::io::Result<()> {
+    let images: String = pages
+        .iter()
+        .map(|page| format!("<img src=\"{page}.png\" alt=\"\">"))
+        .collect();
+    std::fs::write(path, format!("<html><body>{images}</body></html>"))
+}
+
+/// A later time of change, so that a walk sees the file also when its size stays.
+fn touch(path: &Path) -> std::io::Result<()> {
+    let later = std::time::SystemTime::now() + Duration::from_secs(120);
+    std::fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_modified(later)
+}
+
+/// Reads the pages of a scan from its HTML. A file that says `no-reader` cannot be
+/// opened.
+struct PagesFromFile {
+    on_render: OnRender,
+    /// The library that reads pages does not load while this is set.
+    no_library: Arc<AtomicBool>,
+}
+
+/// Called before a page is rendered.
+type OnRender = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
+
+impl OcrRasterizers for PagesFromFile {
+    fn rasterizer(&self, path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+        let html =
+            std::fs::read_to_string(path).map_err(|error| RasterError::Unreadable(error.kind()))?;
+        if self.no_library.load(Ordering::SeqCst) {
+            return Err(RasterError::NoReader);
+        }
+        if html.contains("no-reader") {
+            return Err(RasterError::Render);
+        }
+        let pages: Vec<String> = html
+            .split("src=\"")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(".png").map(|(name, _)| name.to_owned()))
+            .collect();
+        let count = u32::try_from(pages.len()).unwrap();
+        let pages = NamedPages {
+            pages,
+            on_render: Arc::clone(&self.on_render),
+        };
+        Ok((Arc::new(pages), count))
+    }
+}
+
+struct NamedPages {
+    pages: Vec<String>,
+    on_render: OnRender,
+}
+
+impl PageRasterizer for NamedPages {
+    fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+        if let Some(on_render) = self.on_render.lock().unwrap().as_ref() {
+            on_render();
+        }
+        let shows = self
+            .pages
+            .get(usize::try_from(page).unwrap() - 1)
+            .ok_or(RasterError::Render)?;
+        let (dpi, version) = (request.dpi, request.preprocessing_version);
+        PageImage::new(page, 1, 1, shows.as_bytes().to_vec(), dpi, version)
+    }
+
+    fn page_count(&self) -> Result<u32, RasterError> {
+        Ok(u32::try_from(self.pages.len()).unwrap())
+    }
+}
+
+type OnPage = Box<dyn Fn(&str) + Send>;
+
+/// Reads the name that a page shows, and keeps the names in the order of the calls.
+struct ReadsNames {
+    identity: OcrCapabilityIdentity,
+    calls: Mutex<Vec<String>>,
+    on_page: Mutex<Option<OnPage>>,
+}
+
+impl ReadsNames {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            identity: OcrCapabilityIdentity::Asset {
+                asset_id: "reads-names".into(),
+                revision: "rev-1".into(),
+            },
+            calls: Mutex::new(Vec::new()),
+            on_page: Mutex::new(None),
+        })
+    }
+
+    fn calls(&self) -> Vec<String> {
+        let mut calls = self.calls.lock().unwrap().clone();
+        calls.sort();
+        calls
+    }
+}
+
+impl OcrEngine for ReadsNames {
+    fn identity(&self) -> &OcrCapabilityIdentity {
+        &self.identity
+    }
+
+    fn supported_languages(&self) -> &[String] {
+        &[]
+    }
+
+    fn recognize_page_detailed(
+        &self,
+        image: ImageInput<'_>,
+        _cancel: &CancelToken,
+    ) -> Result<OcrPageText, InferError> {
+        let ImageInput::Rgb8 { bytes, .. } = image else {
+            return Err(InferError::Cancelled);
+        };
+        let shows = String::from_utf8_lossy(bytes).into_owned();
+        self.calls.lock().unwrap().push(shows.clone());
+        if let Some(on_page) = self.on_page.lock().unwrap().as_ref() {
+            on_page(&shows);
+        }
+        Ok(OcrPageText {
+            text: format!("shows {shows}"),
+            lines: Vec::new(),
+            mean_confidence: Some(0.95),
+            stage_timings: None,
+        })
+    }
+}
+
+/// A folder of scans whose only root is walked by hand, so that nothing runs unasked.
+struct Scans {
+    test_dir: TestDir,
+    folder: PathBuf,
+    ocr: Arc<ReadsNames>,
+    on_render: OnRender,
+    no_library: Arc<AtomicBool>,
+}
+
+impl Scans {
+    fn new(name: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let test_dir = TestDir::new(name)?;
+        let folder = test_dir.join("corpus");
+        std::fs::create_dir_all(&folder)?;
+        Ok(Self {
+            test_dir,
+            folder,
+            ocr: ReadsNames::new(),
+            on_render: OnRender::default(),
+            no_library: Arc::default(),
+        })
+    }
+
+    fn scan(&self, name: &str) -> PathBuf {
+        self.folder.join(name)
+    }
+
+    fn lane(&self, ready: bool) -> Arc<OcrLane> {
+        let lane = Arc::new(OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(PagesFromFile {
+                on_render: Arc::clone(&self.on_render),
+                no_library: Arc::clone(&self.no_library),
+            }),
+            Arc::new(FakeClock::new(now_ms())),
+            Arc::new(NoPressure(AtomicBool::new(false))),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        ));
+        if ready {
+            lane.install(Arc::clone(&self.ocr) as Arc<dyn OcrEngine>);
+        }
+        lane
+    }
+
+    fn open(&self, stand_ins: StandIns) -> Result<Engine, Box<dyn std::error::Error>> {
+        Ok(Engine::open_with_stand_ins_for_test(
+            config(&self.test_dir),
+            Arc::new(common::NoopEvents),
+            StandIns {
+                embedder: Some(Arc::new(CountingEmbedder::new())),
+                ..stand_ins
+            },
+        )?)
+    }
+
+    fn open_reading(&self) -> Result<Engine, Box<dyn std::error::Error>> {
+        self.open(StandIns {
+            ocr: Some(self.lane(true)),
+            ..StandIns::default()
+        })
+    }
+
+    /// The first walk: the folder becomes a root and is read.
+    fn index(&self, engine: &Engine) -> TestResult {
+        let root = engine.add_root(&self.folder)?;
+        engine.set_root_watching(&root.id, false)?;
+        walk(engine);
+        Ok(())
+    }
+
+    /// Rename a file, as the watcher reports it. A walk knows a renamed file only on
+    /// Unix.
+    fn rename(&self, engine: &Engine, root_id: &str, from: &str, to: &str) -> TestResult {
+        std::fs::rename(self.scan(from), self.scan(to))?;
+        engine.submit_index_change_for_test(FileChangeEvent {
+            root_id: root_id.to_owned(),
+            rel_path: RelPath(to.into()),
+            kind: ChangeKind::Renamed {
+                from: RelPath(from.into()),
+            },
+            observed_at_ms: now_ms(),
+            file_key: None,
+        });
+        assert!(engine.wait_for_changes_for_test(LIMIT));
+        assert!(fast_lane_done(engine));
+        Ok(())
+    }
+
+    /// The text of each page of a file, from a closed index.
+    fn texts(&self, name: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let snapshot = open_store(&self.test_dir).read()?;
+        let root = snapshot.list_roots()?.into_iter().next().ok_or("a root")?;
+        let file = snapshot
+            .file_id_by_rel_path(&root.id, name)?
+            .ok_or("the file")?;
+        Ok(snapshot
+            .passages_for_file(file)?
+            .into_iter()
+            .map(|passage| passage.text)
+            .collect())
+    }
+}
+
+fn walk(engine: &Engine) {
+    let report = engine.index_control().reconcile(ReconcileScope::All);
+    assert!(report.failed.is_none(), "{report:?}");
+    wait_for_idle(engine);
+}
+
+// SPEC-0009-R14, R40: a scan that changes while OCR is off loses the text of its changed
+// page and gets it when OCR is back. One that was only touched keeps its text.
+#[test]
+fn a_scan_that_changes_while_ocr_is_off_loses_its_old_text_and_is_read_later() -> TestResult {
+    let scans = Scans::new("ocr-changes-while-off")?;
+    write_scan(&scans.scan("changed.html"), &["one", "two"])?;
+    write_scan(&scans.scan("touched.html"), &["six"])?;
+    let engine = scans.open_reading()?;
+    scans.index(&engine)?;
+    assert_eq!(scans.ocr.calls(), ["one", "six", "two"]);
+
+    engine.set_ocr_enabled(false)?;
+    write_scan(&scans.scan("changed.html"), &["one", "new"])?;
+    touch(&scans.scan("changed.html"))?;
+    touch(&scans.scan("touched.html"))?;
+    walk(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.texts("changed.html")?, ["shows one"]);
+    assert_eq!(scans.texts("touched.html")?, ["shows six"]);
+    assert_eq!(scans.ocr.calls(), ["one", "six", "two"]);
+
+    // No engine at the open, so that no job is queued before OCR is on again. Reading
+    // the texts above made the next open check the pages first, and the search can
+    // run after that check, so the test waits for the page to be read.
+    let engine = scans.open(StandIns {
+        ocr: Some(scans.lane(false)),
+        ..StandIns::default()
+    })?;
+    engine.set_ocr_enabled(true)?;
+    engine.install_ocr_engine(Arc::clone(&scans.ocr) as Arc<dyn OcrEngine>)?;
+    let read = || scans.ocr.calls() == ["new", "one", "six", "two"];
+    assert!(wait_until(read), "{:?}", scans.ocr.calls());
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.texts("changed.html")?, ["shows one", "shows new"]);
+    assert_eq!(scans.ocr.calls(), ["new", "one", "six", "two"]);
+    Ok(())
+}
+
+// SPEC-0009-R14: the switch alone brings back the page that changed while OCR was off,
+// without a new start.
+#[test]
+fn a_scan_that_changed_while_ocr_was_off_is_read_when_it_is_on_again() -> TestResult {
+    let scans = Scans::new("ocr-off-and-on")?;
+    write_scan(&scans.scan("scan.html"), &["one", "two"])?;
+    let engine = scans.open_reading()?;
+    scans.index(&engine)?;
+    engine.set_ocr_enabled(false)?;
+    write_scan(&scans.scan("scan.html"), &["one", "two", "new"])?;
+    walk(&engine);
+    assert_eq!(scans.ocr.calls(), ["one", "two"]);
+
+    engine.set_ocr_enabled(true)?;
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.ocr.calls(), ["new", "one", "two"]);
+    let texts = scans.texts("scan.html")?;
+    assert_eq!(texts, ["shows one", "shows two", "shows new"]);
+    Ok(())
+}
+
+// SPEC-0009-R14: OCR that comes back while a scan is compared without it reads the scan
+// too: the search leaves out a file whose job has not ended (R31).
+#[test]
+fn a_scan_is_read_when_ocr_comes_back_during_its_comparison() -> TestResult {
+    let scans = Scans::new("ocr-back-during")?;
+    write_scan(&scans.scan("scan.html"), &["one"])?;
+    let engine = scans.open_reading()?;
+    scans.index(&engine)?;
+    engine.set_ocr_enabled(false)?;
+    write_scan(&scans.scan("scan.html"), &["one", "new"])?;
+
+    let (rendering, rendered) = std::sync::mpsc::channel();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    *scans.on_render.lock().unwrap() = Some(Box::new(move || {
+        // Only the first time: the test ends its side then.
+        if rendering.send(()).is_ok() {
+            let _ = wait.recv();
+        }
+    }));
+    let report = engine.index_control().reconcile(ReconcileScope::All);
+    assert!(report.failed.is_none(), "{report:?}");
+    rendered.recv_timeout(LIMIT)?;
+    drop(rendered);
+    engine.set_ocr_enabled(true)?;
+    drop(go_on);
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.texts("scan.html")?, ["shows one", "shows new"]);
+    Ok(())
+}
+
+// SPEC-0009-R40: the pages that a scan loses take their text with them.
+#[test]
+fn a_scan_that_loses_pages_loses_their_text() -> TestResult {
+    let scans = Scans::new("ocr-loses-pages")?;
+    write_scan(&scans.scan("scan.html"), &["one", "two", "six"])?;
+    let engine = scans.open_reading()?;
+    scans.index(&engine)?;
+    write_scan(&scans.scan("scan.html"), &["one"])?;
+    walk(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.texts("scan.html")?, ["shows one"]);
+    assert_eq!(scans.ocr.calls(), ["one", "six", "two"]);
+    Ok(())
+}
+
+// SPEC-0009-R40: a changed scan that the page reader cannot open loses its old text,
+// with OCR and without it.
+#[test]
+fn a_scan_that_cannot_be_opened_any_more_loses_its_old_text() -> TestResult {
+    for ocr_on in [true, false] {
+        let scans = Scans::new("ocr-cannot-open")?;
+        write_scan(&scans.scan("scan.html"), &["one"])?;
+        let engine = scans.open_reading()?;
+        scans.index(&engine)?;
+        engine.set_ocr_enabled(ocr_on)?;
+        write_scan(&scans.scan("scan.html"), &["no-reader"])?;
+        walk(&engine);
+        engine.shutdown()?;
+        assert_eq!(
+            scans.texts("scan.html")?,
+            Vec::<String>::new(),
+            "OCR on: {ocr_on}"
+        );
+    }
+    Ok(())
+}
+
+// SPEC-0009-R40: a scan that changes into a file without any content loses its old text.
+#[test]
+fn a_scan_without_content_loses_its_old_text() -> TestResult {
+    let scans = Scans::new("ocr-no-content")?;
+    write_scan(&scans.scan("scan.html"), &["one"])?;
+    let engine = scans.open_reading()?;
+    scans.index(&engine)?;
+    write_scan(&scans.scan("scan.html"), &[])?;
+    walk(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.texts("scan.html")?, Vec::<String>::new());
+    Ok(())
+}
+
+// SPEC-0009-R40: a scan that changes while its OCR runs is read again, and nothing of the
+// old version stays.
+#[test]
+fn a_scan_that_changes_during_its_ocr_is_read_again() -> TestResult {
+    let scans = Scans::new("ocr-changes-during")?;
+    write_scan(&scans.scan("scan.html"), &["one"])?;
+    let (reading, started) = std::sync::mpsc::channel();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    *scans.ocr.on_page.lock().unwrap() = Some(Box::new(move |shows| {
+        if shows == "one" {
+            reading.send(()).unwrap();
+            wait.recv().unwrap();
+        }
+    }));
+    let engine = scans.open_reading()?;
+    let root = engine.add_root(&scans.folder)?;
+    engine.set_root_watching(&root.id, false)?;
+    let report = engine.index_control().reconcile(ReconcileScope::All);
+    assert!(report.failed.is_none(), "{report:?}");
+    started.recv_timeout(LIMIT)?;
+
+    write_scan(&scans.scan("scan.html"), &["two", "six"])?;
+    let report = engine.index_control().reconcile(ReconcileScope::All);
+    assert!(report.failed.is_none(), "{report:?}");
+    let control = engine.index_control();
+    let fast_done = || {
+        let status = control.status();
+        let mut fast = status.lanes.iter().filter(|lane| lane.lane == Lane::Fast);
+        fast.all(|lane| lane.pending == 0 && lane.in_flight == 0)
+    };
+    assert!(wait_until(fast_done), "{:?}", control.status());
+    go_on.send(())?;
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.texts("scan.html")?, ["shows two", "shows six"]);
+    assert_eq!(scans.ocr.calls(), ["one", "six", "two"]);
+    Ok(())
+}
+
+/// Writer hooks that take a closed index back to a schema 15 that cannot be upgraded,
+/// and give the upgrade its way again, when the test says so.
+struct OldSchema {
+    take_back: AtomicBool,
+    give_way: AtomicBool,
+    commits: AtomicUsize,
+}
+
+impl OldSchema {
+    fn hooks(self: &Arc<Self>) -> seeky_store::TestHooks {
+        let sql = Arc::clone(self);
+        let count = Arc::clone(self);
+        let mut hooks = seeky_store::TestHooks {
+            before_commit_sql: Some(Arc::new(move || {
+                if sql.take_back.swap(false, Ordering::SeqCst) {
+                    return Some(
+                        "ALTER TABLE ocr_pages DROP COLUMN source_size;
+                         ALTER TABLE ocr_pages DROP COLUMN source_modified_ns;
+                         PRAGMA user_version = 15;
+                         ALTER TABLE ocr_pages RENAME TO ocr_pages_kept;
+                         CREATE VIEW ocr_pages AS SELECT * FROM ocr_pages_kept;
+                         CREATE TRIGGER ocr_pages_delete INSTEAD OF DELETE ON ocr_pages
+                             BEGIN SELECT 1; END;"
+                            .to_owned(),
+                    );
+                }
+                sql.give_way.swap(false, Ordering::SeqCst).then(|| {
+                    "DROP VIEW ocr_pages; ALTER TABLE ocr_pages_kept RENAME TO ocr_pages;"
+                        .to_owned()
+                })
+            })),
+            before_commit: Some(Arc::new(move || {
+                count.commits.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..seeky_store::TestHooks::default()
+        };
+        hooks.counting.retry = Duration::from_millis(10);
+        hooks
+    }
+}
+
+/// Whether nothing is written for a while, as when no job is taken again and again.
+fn writes_stop(commits: &AtomicUsize) -> bool {
+    let mut seen = (commits.load(Ordering::SeqCst), Instant::now());
+    wait_until(|| {
+        let now = commits.load(Ordering::SeqCst);
+        if now != seen.0 {
+            seen = (now, Instant::now());
+        }
+        seen.1.elapsed() >= Duration::from_millis(200)
+    })
+}
+
+// SPEC-0006-R80: no OCR runs while the store cannot say from which version a page was
+// read. The job waits, other jobs go on, and the search for files runs after the upgrade.
+#[test]
+fn no_ocr_runs_before_schema_16() -> TestResult {
+    let scans = Scans::new("ocr-before-16")?;
+    write_scan(&scans.scan("old.html"), &["one"])?;
+    let schema = Arc::new(OldSchema {
+        take_back: AtomicBool::new(false),
+        give_way: AtomicBool::new(false),
+        commits: AtomicUsize::new(0),
+    });
+    let volume = || {
+        let disk = VolumeDiskSpace::new(config(&scans.test_dir).data_dir);
+        Some((Arc::new(disk) as _, schema.hooks()))
+    };
+    // Without OCR the scan stays to be read.
+    let engine = scans.open(StandIns {
+        ocr: Some(scans.lane(false)),
+        volume: volume(),
+        ..StandIns::default()
+    })?;
+    scans.index(&engine)?;
+    schema.take_back.store(true, Ordering::SeqCst);
+    engine.set_ocr_enabled(true)?;
+    engine.shutdown()?;
+
+    let engine = scans.open(StandIns {
+        ocr: Some(scans.lane(true)),
+        volume: volume(),
+        ..StandIns::default()
+    })?;
+    write_scan(&scans.scan("new.html"), &["two"])?;
+    std::fs::write(scans.scan("note.txt"), "A note that is read at once.\n")?;
+    let report = engine.index_control().reconcile(ReconcileScope::All);
+    assert!(report.failed.is_none(), "{report:?}");
+    let control = engine.index_control();
+    let only_the_scan_waits = || {
+        let status = control.status();
+        status.lanes.iter().all(|lane| {
+            let waiting = u64::from(lane.lane == Lane::Semantic);
+            lane.pending == waiting && lane.in_flight == 0
+        })
+    };
+    assert!(wait_until(only_the_scan_waits), "{:?}", control.status());
+    assert!(writes_stop(&schema.commits), "the waiting job spins");
+    assert_eq!(scans.ocr.calls(), Vec::<String>::new());
+
+    schema.give_way.store(true, Ordering::SeqCst);
+    engine.set_ocr_enabled(true)?;
+    let read = || scans.ocr.calls() == ["one"];
+    assert!(wait_until(read), "{:?}", scans.ocr.calls());
+    engine.shutdown()?;
+    assert_eq!(scans.texts("old.html")?, ["shows one"]);
+    Ok(())
+}
+
+// SPEC-0006-R56: a start makes the dates of a scan again from its stored text,
+// as a pass makes them. The folder is away: no user file is read.
+#[test]
+fn a_start_repairs_the_dates_of_a_scan() -> TestResult {
+    let test_dir = TestDir::new("ocr-r56-repair")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let texts = ["Invoice of 05/10/2025", "Paid on 09/05/2026"];
+    let file_id = {
+        let store = open_store(&test_dir);
+        let file_id = commit_dated_scan(&store, &corpus, &texts, "1999-01")?;
+        store.shutdown()?;
+        file_id
+    };
+    std::fs::remove_dir_all(&corpus)?;
+
+    let engine = Engine::open_lexical_for_test(config(&test_dir), Arc::new(common::NoopEvents))?;
+    // Waits for the one-time backfills.
+    let _ = engine.store_commit_seq_for_test();
+    engine.shutdown()?;
+
+    let pages: Vec<_> = (1..)
+        .zip(texts)
+        .map(|(page, text)| OcrPassage {
+            page,
+            text: text.to_string(),
+        })
+        .collect();
+    let dates = open_store(&test_dir).read()?.file_doc_context(file_id)?;
+    assert_eq!(dates, ocr_doc_context(&pages));
+    assert!(dates.is_some());
+    Ok(())
+}
+
+/// A scan of these pages in `corpus`, recognized with `dates`, whatever its
+/// text says.
+fn commit_dated_scan(
+    store: &Store,
+    corpus: &Path,
+    texts: &[&str],
+    dates: &str,
+) -> Result<FileId, Box<dyn std::error::Error>> {
+    let write = |command| store.writer().submit(command)?.wait();
+    write(WriteCommand::AddRoot {
+        path: corpus.to_string_lossy().into_owned(),
+    })?;
+    let root = store.read()?.list_roots()?[0].id.clone();
+    write(WriteCommand::CommitFile {
+        file: FileRecord {
+            root_id: root.clone(),
+            path: corpus.join("scan.pdf"),
+            title: "scan".into(),
+            ext: "pdf".into(),
+            size: 10,
+            modified: 1,
+            modified_ns: 1,
+            file_key: None,
+            language: None,
+            doc_context: None,
+            lossy_replacements: 0,
+            extract_recipe: None,
+            content: String::new(),
+        },
+        passages: Vec::new(),
+        jobs_done: Vec::new(),
+    })?;
+    let file_id = store
+        .read()?
+        .file_id_by_rel_path(&root, "scan.pdf")?
+        .expect("the scan is committed");
+    let pages = u32::try_from(texts.len())?;
+    write(WriteCommand::CommitOcr(OcrCommit {
+        file_id: file_id.0,
+        engine_id: "ocr/fake".into(),
+        engine_revision: "1".into(),
+        preprocessing_version: 1,
+        outcome: "ocred".into(),
+        pages_total: pages,
+        pages_ocred: pages,
+        pages: (1..=pages)
+            .map(|page| OcrPageRecord {
+                page,
+                mean_confidence: None,
+                raster_sha256: [1; 32],
+                text_sha256: [2; 32],
+                characters: 1,
+            })
+            .collect(),
+        passages: (1..)
+            .zip(texts)
+            .map(|(page, text)| OcrPassageRecord {
+                page,
+                text: (*text).to_string(),
+            })
+            .collect(),
+        version: FileSignature {
+            size: 10,
+            modified_ns: 1,
+        },
+        confirmed_pages: Vec::new(),
+        expected_row: None,
+        replaced_pages: Vec::new(),
+        doc_context: Some(dates.to_string()),
+    }))?;
+    Ok(file_id)
+}
+
+/// Whether the fast lane has no work left.
+fn fast_lane_done(engine: &Engine) -> bool {
+    let control = engine.index_control();
+    wait_until(|| {
+        let status = control.status();
+        let mut fast = status.lanes.iter().filter(|lane| lane.lane == Lane::Fast);
+        fast.all(|lane| lane.pending == 0 && lane.in_flight == 0)
+    })
+}
+
+/// Walk the folder and wait until its files are read, not until they are embedded.
+fn walk_fast(engine: &Engine) {
+    let report = engine.index_control().reconcile(ReconcileScope::All);
+    assert!(report.failed.is_none(), "{report:?}");
+    assert!(fast_lane_done(engine));
+}
+
+// SPEC-0009-R40 (F121): a changed scan that is renamed while its pass waits still loses
+// its old text.
+#[test]
+fn a_changed_scan_that_is_renamed_before_its_pass_loses_its_old_text() -> TestResult {
+    let scans = Scans::new("ocr-renamed-before-pass")?;
+    write_scan(&scans.scan("scan.html"), &["one"])?;
+    let (reading, started) = std::sync::mpsc::channel();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    *scans.ocr.on_page.lock().unwrap() = Some(Box::new(move |shows| {
+        if shows == "six" {
+            reading.send(()).unwrap();
+            wait.recv().unwrap();
+        }
+    }));
+    let engine = scans.open_reading()?;
+    let root = engine.add_root(&scans.folder)?;
+    engine.set_root_watching(&root.id, false)?;
+    walk(&engine);
+
+    // Another scan holds the lane of the passes.
+    write_scan(&scans.scan("other.html"), &["six"])?;
+    walk_fast(&engine);
+    started.recv_timeout(LIMIT)?;
+    write_scan(&scans.scan("scan.html"), &["two"])?;
+    touch(&scans.scan("scan.html"))?;
+    walk_fast(&engine);
+    scans.rename(&engine, &root.id, "scan.html", "moved.html")?;
+    go_on.send(())?;
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+
+    assert_eq!(scans.texts("moved.html")?, ["shows two"]);
+    assert_eq!(scans.ocr.calls(), ["one", "six", "two"]);
+    Ok(())
+}
+
+// SPEC-0009-R14, R40 (F125): a scan that changes while OCR is off, and gets another name
+// and then its old one again, is read when OCR is back.
+#[test]
+fn a_changed_scan_that_gets_its_old_name_again_is_read() -> TestResult {
+    let scans = Scans::new("ocr-renamed-and-back")?;
+    write_scan(&scans.scan("scan.html"), &["one"])?;
+    let engine = scans.open_reading()?;
+    let root = engine.add_root(&scans.folder)?;
+    engine.set_root_watching(&root.id, false)?;
+    walk(&engine);
+    engine.set_ocr_enabled(false)?;
+    write_scan(&scans.scan("scan.html"), &["one", "two"])?;
+    walk(&engine);
+    for (from, to) in [("scan.html", "moved.html"), ("moved.html", "scan.html")] {
+        scans.rename(&engine, &root.id, from, to)?;
+        wait_for_idle(&engine);
+    }
+    assert_eq!(scans.ocr.calls(), ["one"]);
+
+    engine.set_ocr_enabled(true)?;
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.ocr.calls(), ["one", "two"]);
+    assert_eq!(scans.texts("scan.html")?, ["shows one", "shows two"]);
+    Ok(())
+}
+
+// SPEC-0009-R40 (F122): without the library that reads the pages no text is removed and
+// nothing is recorded. The next search for files finds the scans again.
+#[test]
+fn without_the_page_reader_no_text_is_removed() -> TestResult {
+    let scans = Scans::new("ocr-no-library")?;
+    write_scan(&scans.scan("scan.html"), &["one"])?;
+    let engine = scans.open_reading()?;
+    scans.index(&engine)?;
+    scans.no_library.store(true, Ordering::SeqCst);
+    write_scan(&scans.scan("scan.html"), &["two"])?;
+    touch(&scans.scan("scan.html"))?;
+    write_scan(&scans.scan("new.html"), &["six"])?;
+    walk(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.texts("scan.html")?, ["shows one"]);
+    assert_eq!(scans.texts("new.html")?, Vec::<String>::new());
+    assert_eq!(scans.ocr.calls(), ["one"]);
+
+    scans.no_library.store(false, Ordering::SeqCst);
+    let engine = scans.open_reading()?;
+    let read = || scans.ocr.calls() == ["one", "six", "two"];
+    assert!(wait_until(read), "{:?}", scans.ocr.calls());
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.texts("scan.html")?, ["shows two"]);
+    assert_eq!(scans.texts("new.html")?, ["shows six"]);
     Ok(())
 }
