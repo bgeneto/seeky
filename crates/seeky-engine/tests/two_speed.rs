@@ -2425,15 +2425,44 @@ fn disk_full_pauses_indexing_and_search_continues() -> common::TestResult {
     Ok(())
 }
 
-// SPEC-0007-R45, ADR-0058: the partial-coverage fixture keeps the file
-// lexically searchable while vectors are missing, and repeated passes reach
-// complete coverage. The work below is the existing partial-batch scenario.
+// SPEC-0007-R45: while a file still lacks vectors, all its words are found, also
+// those of a passage that the model has not seen yet.
 #[test]
 fn partial_semantic_coverage_keeps_lexical_results() -> common::TestResult {
-    partial_batch_reports_partial_coverage()
-}
+    let test_dir = TestDir::new("two-speed-partial-words")?;
+    let corpus = test_dir.join("corpus");
+    let last_line = "O epílogo menciona a zirconita.";
+    let text = format!("{}\n\n{last_line}", long_document(800));
+    write(&corpus.join("long.txt"), &text)?;
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    let embedder = FakeEmbedder::new(Arc::clone(&recorder)).park_at(1, gate.clone());
+    let engine = fake_engine(&test_dir, Arc::new(embedder))?;
+    let root = engine.add_root(&corpus)?;
+    engine.set_root_watching(&root.id, false)?;
+    let control = engine.index_control();
+    let handle = control.reindex(ReindexScope::Root(root.id))?;
+    assert!(gate.wait_entered(Duration::from_secs(60)));
+    let found = || -> Result<bool, Box<dyn std::error::Error>> {
+        let request = SearchRequest {
+            query: "zirconita".into(),
+            limit: Some(5),
+        };
+        let hits = engine.search(&request)?.hits;
+        Ok(hits.iter().any(|hit| hit.snippet.contains("zirconita")))
+    };
+    let embedded = || {
+        let calls = recorder.calls.lock().unwrap();
+        let mut texts = calls.iter().flatten();
+        texts.any(|text| text.contains("zirconita"))
+    };
+    assert!(!embedded() && !coverage_complete(&engine, 1));
+    assert!(found()?, "the words of a passage without a vector");
 
-#[test]
-fn semantic_coverage_reaches_complete_over_multiple_passes() -> common::TestResult {
-    partial_batch_reports_partial_coverage()
+    gate.release();
+    assert!(!handle.wait().cancelled);
+    assert!(wait_until(|| coverage_complete(&engine, 1)));
+    assert!(embedded() && found()?);
+    engine.shutdown()?;
+    Ok(())
 }

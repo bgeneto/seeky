@@ -13,7 +13,7 @@
 
 ## Current state
 
-- **Next:** S2.5
+- **Next:** S2.6
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -138,7 +138,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F11 | No release uses `tools/seeky-release`. It still asks for macOS and for the old signing keys, so it would refuse a release of today. Many requirements of SPEC-0015 are `Implemented` only there | read | question 3 |
 | F12 | The checker takes the "R3" of "gate (R3, §6.2)" for requirement R3 of the spec | run: the correction changes lines 21 and 22 and no other of 2,026 names | S1.2 |
 | F13 | The checker does not see 315 names: those that are only in the column Verification, in the tables of the extensions of SPEC-0002, or in a sentence. Of these, 303 exist, nine are old names of tests that exist (SPEC-0002-R19, R22, and R61, SPEC-0006-R53 and R59, SPEC-0009-R36, SPEC-0010-R17, SPEC-0011-R32, SPEC-0013-R23), one is a second name of a test that is in the list (SPEC-0004-R20), and two do not exist (SPEC-0008-R4, SPEC-0015-R30) | run | S1.4; SPEC-0015-R30 in S4.5 |
-| F14 | Three tests prove less than their names: one never looks at the pending jobs (SPEC-0007-R12); two only call a third one (SPEC-0007-R45) | read | S2.3, S2.5 |
+| F14 | Four tests prove less than their names: one never looks at the pending jobs (SPEC-0007-R12); two only call a third one, and one only compares two lists of numbers (SPEC-0007-R45) | read | S2.3, S2.5 |
 | F15 | A walk keeps one small record per file of the folder in memory. SPEC-0007-R20 asks for no buffer without a limit | read | S2.6 |
 | F16 | SPEC-0007 does not list two kinds of error (§4.5), and describes a removal with commands that the code no longer uses (R42) | read | S2.4, S2.7 |
 | F17 | A file that arrives, or comes back, while the automatic check or a reindex walks its folder leaves the index again: the walk had listed the folder before, so the file counts as missing. Nothing brings it back until the next check | run | S2.9 |
@@ -169,6 +169,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F42 | R42 and §5.2 "Latest change wins" describe a comparison with the job row that the code does not make: the lane looks at the file again after it has read it, and a file that changed stays in the queue | read | S2.4 |
 | F43 | A file that a cancel reaches while it is read, and that is asked for again before the reading ends, enters the index with the text that was read so far, as if that were all | run | S2.13 |
 | F44 | On a very busy machine, five older unit tests fail at times. One looks at a counter before the lane has raised it, one gives a step of the exit one second, one expects that a search never ends before it is cancelled, and two failed once and left no message | run: five copies of the unit tests at once | S2.14 |
+| F45 | Some older tests hold a lane until the test lets it go. When such a test fails, nobody lets it go, and the run never ends instead of showing the failure | run: a rule broken on purpose | S2.14 |
 
 ## Approach and rejected alternatives
 
@@ -236,12 +237,13 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 - [x] S2.13 A cancel reaches all that it covers and nothing else, and a reindex ends when its jobs
   are gone, whatever ended them. Then it gives its memory back (F22, F34 to F41, F43)
 - [x] S2.4 Removal: lines 17, 18, and 19; R42 describes the commands of today (F16)
-- [ ] S2.5 Status and writes: lines 6 and 7; the two tests of R45 prove their own names (F14)
+- [x] S2.5 Status and writes: lines 6 and 7; the two tests of R45 prove their own names (F14)
 - [ ] S2.6 Limits: line 8. The step also measures the memory of a walk (F15), and the result
   becomes a fix with its own step or a clearer R20
 - [ ] S2.7 Events and errors: lines 10, 11, 12, and 14; §4.5 lists every kind of error (F16)
 - [ ] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
-- [ ] S2.14 The older unit tests that fail on a busy machine no longer depend on its speed (F44)
+- [ ] S2.14 The older unit tests that fail on a busy machine no longer depend on its speed (F44),
+  and a test that fails while it holds a lane ends (F45)
 
 **Acceptance:** SPEC-0007 has no line left. A manual reindex of 20,000 files is not slower than
 today, measured before and after S2.1.
@@ -483,3 +485,10 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   raised one doubt, whether a file that is saved again while its vectors are computed can stay
   without vectors. It cannot: the engine queues it when the fast lane has no more work, and an
   older test proves that. 73 lines left.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.5: lines 6 and 7 have their tests, and both tests of R45
+  prove their own names; no defect found. The status test compares the status before and after
+  the folder is gone. The test of R16 counts the transactions of a file. The one of R45 gives a
+  file 4,001 passages and follows it through two passes; it also replaces a fourth test that
+  only compared two lists of numbers (F14). `index_status_matches_job_rows` now reads the rows
+  on disk; before, it only saw zeros. Each rule was broken on purpose once, and a new test
+  failed each time. That showed F45. 71 lines left.

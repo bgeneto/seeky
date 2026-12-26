@@ -219,8 +219,8 @@ fn advisory_lock_is_released_on_shutdown_and_on_kill() -> common::TestResult {
     Ok(())
 }
 
-// SPEC-0007-R14: the status snapshot is consistent with the durable job rows and
-// computed without reading a user file.
+// SPEC-0007-R14: the status says what the job rows on disk say, about the files
+// that are done and the files that wait.
 #[test]
 fn index_status_matches_job_rows() -> common::TestResult {
     let test_dir = TestDir::new("status-rows")?;
@@ -236,12 +236,64 @@ fn index_status_matches_job_rows() -> common::TestResult {
     assert_eq!(status.lanes[0].failed, 0);
     assert_eq!(status.queued_since_ms, None);
 
-    // Deleting the corpus proves the snapshot reads no user file: it still
-    // reports the same committed counts.
-    std::fs::remove_dir_all(&corpus)?;
-    let after = control.status();
-    assert_eq!(after.coverage, status.coverage);
-    assert_eq!(after.lanes[0].pending, 0);
+    let other = unwatched_folder(&engine, &test_dir.join("other"), 3)?;
+    control.set_mode(GovernorMode::Paused)?;
+    drop(control.reindex(other)?);
+    assert!(engine.wait_for_changes_for_test(PATIENCE));
+    let status = control.status();
+    assert_eq!(status.lanes[0].pending, 3);
+    engine.shutdown()?;
+
+    let store = seeky_store::Store::open(
+        seeky_store::StoreConfig::new(test_dir.join("data")),
+        Arc::new(seeky_store::VolumeDiskSpace::new(test_dir.join("data"))),
+    )?;
+    let snapshot = store.read()?;
+    let rows = snapshot.job_counts()?[0];
+    assert_eq!((rows.pending, rows.done, rows.failed), (3, 2, 0));
+    assert_eq!(snapshot.queued_since_ms()?, status.queued_since_ms);
+    drop(snapshot);
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R14: the status comes from the store alone. When the folder is gone from
+// the disk, with files done and files waiting, it says the same, and no file is read.
+#[test]
+fn index_status_reads_no_user_files() -> common::TestResult {
+    let test_dir = TestDir::new("status-no-reads")?;
+    let reads = GatedExtraction::new();
+    let engine = gated_engine(&test_dir, Arc::new(common::NoopEvents), &reads)?;
+    let control = engine.index_control();
+    let folder = test_dir.join("corpus");
+    let scope = unwatched_folder(&engine, &folder, 2)?;
+    assert_eq!(control.reindex(scope.clone())?.wait().files, 2);
+    control.set_mode(GovernorMode::Paused)?;
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        write(
+            &folder.join(name),
+            "This text waits until the lane goes on.",
+        )?;
+    }
+    drop(control.reindex(scope)?);
+    assert!(engine.wait_for_changes_for_test(PATIENCE));
+
+    // All but the measured speed, which falls with time.
+    let facts = || {
+        let status = control.status();
+        let lanes = status
+            .lanes
+            .map(|lane| (lane.pending, lane.in_flight, lane.failed, lane.paused));
+        let stored = (status.coverage, status.queued_since_ms);
+        (lanes, stored, status.cache, status.reconcile)
+    };
+    let before = facts();
+    assert_eq!(before.0[0].0, 3, "three files wait");
+    assert_eq!(before.1.0[0].files_total, 2, "two files are done");
+    let read = reads.given();
+    std::fs::rename(&folder, test_dir.join("gone"))?;
+    assert_eq!(facts(), before);
+    assert_eq!(reads.given(), read);
     engine.shutdown()?;
     Ok(())
 }

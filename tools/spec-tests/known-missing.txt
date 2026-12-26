@@ -21,9 +21,7 @@ SPEC-0015-R26 deny_ignores_have_justification_and_expiry  # not written yet
 SPEC-0015-R30 dev_overrides_absent_from_release  # not written yet; the provision signature test covers R14, not the release scan
 SPEC-0004-R18 document_qrels_validate_grades_and_references  # not written yet
 SPEC-0004-R22 draft_judgment_set_is_not_benchmark_eligible  # not written yet
-SPEC-0007-R16 fast_commit_uses_one_writer_transaction_per_batch  # not written yet
 SPEC-0008-R8 image_only_pdf_keeps_its_filename_entry_with_a_typed_reason  # not written yet
-SPEC-0007-R14 index_status_reads_no_user_files  # not written yet
 SPEC-0007-R35 indexer_progress_events_carry_ids_and_counts_only  # not written yet
 SPEC-0007-R39 indexer_spans_contain_no_sentinels  # likely renamed: closest existing test infer_spans_contain_no_sentinels
 SPEC-0010-R17 inline_filter_reaches_every_retriever_before_cap  # not written yet

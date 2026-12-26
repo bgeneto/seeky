@@ -1780,6 +1780,8 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    mod passes;
+
     const EXTRACTION_RANGES: [&str; 4] = [
         "Atlas marks the beginning of this synthetic document for search.",
         "Boreal marks the second range of this synthetic document for search.",
@@ -2087,19 +2089,6 @@ mod tests {
         let mut rest: Vec<usize> = (4_000..4_001).collect();
         assert!(!budget_semantic_misses(&mut rest));
         assert_eq!(rest, vec![4_000]);
-    }
-
-    // SPEC-0007-R45: the two pass selections are disjoint; the next pass
-    // starts after the first pass's last index.
-    #[test]
-    fn semantic_backfill_never_duplicates_a_passage() {
-        let all: Vec<usize> = (0..4_001).collect();
-        let mut first = all.clone();
-        assert!(budget_semantic_misses(&mut first));
-        let mut second = all[first.len()..].to_vec();
-        assert!(!budget_semantic_misses(&mut second));
-        assert!(first.iter().all(|index| !second.contains(index)));
-        assert_eq!(second, vec![4_000]);
     }
 
     /// The text a newer recipe extracts.
