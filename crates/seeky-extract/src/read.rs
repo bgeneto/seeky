@@ -659,9 +659,58 @@ pub(crate) fn io_error(error: &std::io::Error) -> ExtractError {
     ExtractError::Io { kind: error.kind() }
 }
 
+/// What a reader found, or `None` when the content is not what it expected.
+///
+/// # Errors
+///
+/// The system could not read the file. That says nothing about its content, and the
+/// next try may work (SPEC-0008 §5.9).
+pub(crate) fn readable<T, E>(result: Result<T, E>) -> Result<Option<T>, ExtractError>
+where
+    E: std::error::Error + 'static,
+{
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => system_error(&error).map_or(Ok(None), |error| Err(io_error(error))),
+    }
+}
+
+/// The error of the system behind the error of a library, if there is one.
+pub(crate) fn system_error<'a>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a std::io::Error> {
+    let mut next = Some(error);
+    while let Some(error) = next {
+        let found = error.downcast_ref::<std::io::Error>().or_else(|| {
+            let shared = error.downcast_ref::<std::sync::Arc<std::io::Error>>();
+            shared.map(AsRef::as_ref)
+        });
+        if let Some(found) = found.filter(|found| found.raw_os_error().is_some()) {
+            return Some(found);
+        }
+        next = error.source();
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The library for XML passes an error of the system on like this.
+    #[derive(Debug, thiserror::Error)]
+    #[error("reader")]
+    struct Shared(#[source] std::sync::Arc<std::io::Error>);
+
+    // SPEC-0008 §5.9: a library wraps an error of the system in one of its own.
+    #[test]
+    fn a_system_error_is_found_behind_the_error_of_a_library() {
+        let read = |error: std::io::Error| readable::<(), _>(Err(Shared(error.into())));
+        let system = read(std::io::Error::from_raw_os_error(5));
+        assert!(matches!(system, Err(ExtractError::Io { .. })), "{system:?}");
+        // The file was read, and ends too early.
+        assert_eq!(read(std::io::ErrorKind::UnexpectedEof.into()), Ok(None));
+    }
 
     // SPEC-0008-R7: a file over the cap is refused before it is read.
     #[test]

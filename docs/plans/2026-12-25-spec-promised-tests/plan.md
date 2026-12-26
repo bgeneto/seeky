@@ -6,14 +6,14 @@
 - **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
 - **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, §5.8, §5.9,
-  R9, R12, R20, R21, R22, R36, R39, R41, R42, R63, R70, R73, R74), SPEC-0008 (§5.9),
+  R9, R12, R20, R21, R22, R36, R39, R41, R42, R63, R70, R73, R74), SPEC-0008 (§5.9, R3, R4, R36),
   SPEC-0012 (§6.1),
   SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34). Only test names: SPEC-0002 (R19, R22, R61,
   R62), SPEC-0006 (R53, R59), SPEC-0009 (R36), SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S2.15
+- **Next:** S2.16
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -78,7 +78,7 @@ that read the workflow file ([D1](#decisions)).
 | 9 | R22 `cache_hit_skips_inference` | other name | `no_inference_on_hit` | S1.1 |
 | 10 | R35 `indexer_progress_events_carry_ids_and_counts_only` | write | every kind of event, so that a new kind does not compile without a decision | S2.7 |
 | 11 | R36 `pipeline_errors_are_typed_without_free_text` | write | every kind of error, in the same way | S2.7 |
-| 12 | R36 `unreadable_and_vanished_files_yield_typed_outcomes` | write | a reason for each case, no panic | S2.15 |
+| 12 | R36 `unreadable_and_vanished_files_yield_typed_outcomes` | write | a reason for each case, no panic | S2.16 |
 | 13 | R39 `indexer_spans_contain_no_sentinels` | write | the test of today misses file names, the data folder, and the semantic lane | S2.8 |
 | 14 | R39 `v1_index_progress_payload_is_the_only_path_bearing_event` | write | `only_the_v1_payloads_may_carry_a_path`: the health of the index names a folder too (F53), and no other event carries a path | S2.7 |
 | 15 | R41 `index_path_runs_through_the_scheduler_and_is_single_flight` | write | the test of today does not look at the scheduler | S2.3 |
@@ -173,13 +173,17 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F46 | What the folder watchers report waits in a list without a limit: 20 MB for 20,000 new files that arrive at once. The worker that empties it also looks through its whole batch again for each event | run | S2.6 |
 | F47 | Each change that a watcher reports is a transaction of its own: 13 s for 20,000 new files, against 0.4 s for a walk that finds them | run | not done. The limit of F46 keeps this to about 10,000 files (7 s), after which a walk takes over. It runs in the background, no search waits for it, and reading the files takes far longer |
 | F48 | The error type of the pipeline can hold a message with a path in it, against R36. Nothing in the program makes such an error today | read; the test does not compile with that type | S2.7 |
-| F49 | A file that another program holds while Seeky wants to read it is given up: it stays out of the search until it changes, or until the next start. R10 asks for a new try. The lane that reads files also takes a failure of the database for a file that is gone | read | S2.15 |
-| F50 | A spreadsheet or an image that another program holds is called damaged. The other 23 formats say that they cannot read it | run: all 25 formats, with a file that is held | S2.15 |
-| F51 | A file whose access is denied is recorded as "could not be read", although the engine and the screen have a text for "access was denied" | read | S2.15 |
+| F49 | A file that another program holds while Seeky wants to read it is given up: it stays out of the search until it changes, or until the next start. R10 asks for a new try. The lane that reads files also takes a failure of the database for a file that is gone | read | S2.16 |
+| F50 | A spreadsheet or an image that another program holds is called damaged. The other 22 formats say that they cannot read it. The other way round, a broken container (Word, PowerPoint, OpenDocument, EPUB) is called unreadable, not damaged | run: all 25 formats, with a file that is held | S2.15 |
+| F51 | A file whose access is denied is recorded as "could not be read", although the engine and the screen have a text for "access was denied" | read | S2.16 |
 | F52 | The old functions of `seeky-extract` that read a file (`extract.rs`) are still there. SPEC-0008-R6 says that they are gone. Only one tool still uses them | read | a small plan of its own, after pull request 234, which changes the spec of that tool |
 | F53 | R39 says that only one payload of v1 may hold a path. The health of the index names the folder that has a problem, as ADR-0092 decided | read | S2.7: R39 now says so |
-| F54 | A scanned page that cannot be opened at the instant of the OCR counts as failed for good. The text of the same file was read just before, so this is rare | read | S2.15 |
-| F55 | A change that Seeky sees while the disk is full is lost: it is written nowhere, and nothing looks for that file again when there is room | read | S2.15 |
+| F54 | A scanned page that cannot be opened at the instant of the OCR counts as failed for good. With many scans in the queue, the OCR comes hours after the file was read | read | S2.16 |
+| F55 | A change that Seeky sees while the disk is full is lost: it is written nowhere, and nothing looks for that file again when there is room | read | S2.17 |
+| F56 | A passing failure is tried five times, for about 42 seconds. A file that a program holds for longer waits for its next change or for the next start | read | S2.16 |
+| F57 | While the disk is full, each lane reads one file again every second, and cannot write what it found | read | S2.17 |
+| F58 | A spreadsheet with the wrong extension, such as an `.xlsx` that a system saved as `.xls`, is called damaged: the library picks its reader by the extension, which SPEC-0008-R3 forbids | run | S2.15 |
+| F59 | A document of Word, Excel, or PowerPoint that is protected with a password is called damaged, not protected | run | not here: no line of this plan is about it. A small fix of its own, to be offered at the end. Before the next release, the spreadsheets need no further version for it ([D10](#decisions)) |
 
 ## Approach and rejected alternatives
 
@@ -252,9 +256,12 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
   it the folder is walked (F46). The memory of a walk is measured, and R20 names it (F15)
 - [x] S2.7 Events and errors: lines 10, 11, and 14; §4.5 lists every kind of error (F16), and
   none of them can hold a message (F48, F53)
-- [ ] S2.15 A file that cannot be read for a moment is tried again and is never called damaged:
-  line 12 (F49, F50, F51). What happens to a change when the disk is full, and to a page that
-  the OCR cannot open for a moment (F54, F55)
+- [x] S2.15 No reader calls a file damaged that it could not read, or unreadable when it is
+  damaged (F50), and a spreadsheet is read by what it is (F58). Spreadsheets and images are read
+  once more after the update
+- [ ] S2.16 A file that cannot be read for a moment is tried again, also when it is the turn of the
+  OCR, and each end of a job has its own reason: line 12 (F49, F51, F54, F56)
+- [ ] S2.17 A change that Seeky sees while the disk is full is not lost (F55, F57)
 - [ ] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
 - [ ] S2.14 The older unit tests that fail on a busy machine no longer depend on its speed (F44),
   and a test that fails while it holds a lane ends (F45)
@@ -314,21 +321,23 @@ No wave changes a budget. S2.1 is the only step that can change a speed.
   `crates/seeky-store` (`src/{db,exit,generations,history,jobs,lib,reader,writer}.rs`, `tests`),
   `crates/seeky-core/src/infer.rs`,
   `crates/seeky-infer` (tests), the `Cargo.toml` of these crates and of `tools/seeky-bench`
-- `crates/seeky-extract/src/{zip_support,ocr/image,formats/sheets,formats/image}.rs` and its
-  tests (S2.15)
+- `crates/seeky-extract/src/{detect,read,recipe,registry,zip_support,ocr/image}.rs`, its
+  `formats/{image,office,sheets}.rs`, and its tests (S2.15)
 - `tools/spec-tests`, `tools/seeky-release`, `.github/workflows` (`release.yml`, `ci.yml`,
   `smoke-gate.yml`), `deny.toml`
 - the specs of the header, `AGENTS.md` §5 (one more command), `CHANGELOG.md`,
   `docs/plans/maintainer-queue.md`
 
-Shared with `2026-12-25-search-ranking`: `known-missing.txt`, `engine.rs`, and
-`smoke-gate.yml`. S4.3 changes the last one only after an agreement with the owner of that plan.
+Shared with `2026-12-25-search-ranking`: `known-missing.txt`, `engine.rs`, `scheduler.rs`,
+SPEC-0008, and `smoke-gate.yml`. S4.3 changes the last one only after an agreement with the owner
+of that plan.
 
 | Public contract | Change | An existing install or caller |
 |---|---|---|
 | Reindex of a folder | out of reach: an error that exists today, not an empty index | the screen shows today's message "Couldn't start reindexing" |
 | Variables for tests and measurements | no effect in the released program | `seeky-bench` and the tests: no change |
 | Release workflow | refuses more: a red smoke gate, an unexpected file, an expired exception | a tag that passes today can be refused, with the reason |
+| Recipe version of spreadsheets and images (ADR-0091) | from 1 to 2 | these files are read once more in the background after the update ([D10](#decisions)) |
 | Database, settings, manifests | none | none |
 
 ## Risks and rollback
@@ -354,6 +363,19 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 | 3 | What happens to `tools/seeky-release`, which no release uses (F11)? | (a) a plan of its own: connect it or remove it, and correct the status of its requirements; (b) leave it | (a), after this plan. The 18 tests of this plan check the real workflow and do not need the answer | nothing here |
 
 ## Decisions
+
+### D10 — Which files are read once more after the update (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Options: (1) none, so that a file that was called damaged by mistake stays so until it changes;
+  (2) spreadsheets and images, as ADR-0091 describes; (3) also the formats whose broken
+  containers were called unreadable
+- Chosen: (2). The wrong word was written together with the version of the file, so nothing else
+  opens it again. The files of (3) have no such entry: each start tries them again
+- Cost: once, in the background. A spreadsheet is read again, and text that did not change keeps
+  its vectors. Of an image only the size is read: the text that the OCR found stays, and no OCR
+  runs. Images are in the index only when the user asked for them
+- Revert: the versions in `crates/seeky-extract/src/recipe.rs`
 
 ### D9 — What R20 limits, and what happens past the limit (2026-12-26)
 
@@ -541,3 +563,12 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   and their text shows none of them in an event. The checks were seen refusing a text in an
   event, a text in an error, and a path in the name of a device. Reading the same code found F49
   to F55; line 12 moves to S2.15 with them. 67 lines left.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.15 done. The first reading of a file, which finds its
+  format, hid every error of the system, so each reader had to tell by itself, and those of
+  spreadsheets and images did not. One function now decides for all of them. Three tests saw the
+  defect before the correction: a held file, a container that does not unpack, and an `.xlsx`
+  with the name of an `.xls` (F58). A property test damages containers, old spreadsheets, and
+  images at random and sees none of them called unreadable. Of 18 rules broken on purpose, the
+  tests notice 15. The other three need a file that becomes unreadable in the middle of a
+  reading that has already begun: no test can do that from outside. S2.15 was too large, and
+  what is left of it is now S2.16 and S2.17.

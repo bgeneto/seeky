@@ -136,9 +136,9 @@ impl PageRasterizer for ImagePageRasterizer {
         };
         let doc = decode_image_file(&bytes, &caps).map_err(|err| match err {
             ImageDecodeError::ImageTooLarge => RasterError::TooLarge,
-            ImageDecodeError::UnsupportedImage | ImageDecodeError::DecodeFailed => {
-                RasterError::Render
-            }
+            ImageDecodeError::UnsupportedImage
+            | ImageDecodeError::DecodeFailed
+            | ImageDecodeError::Unreadable(_) => RasterError::Render,
         })?;
         PageImage::new(
             1,

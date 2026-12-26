@@ -45,7 +45,7 @@ const PINS: &[(DocumentFormat, u32, &str)] = &[
     ),
     (
         DocumentFormat::Xlsx,
-        1,
+        2,
         "4fbd28d4b842a3880e5168ebaaf9183796cc5c1f8179006ffc183a8b0d6487b9",
     ),
     (
@@ -135,7 +135,7 @@ const PINS: &[(DocumentFormat, u32, &str)] = &[
     ),
     (
         DocumentFormat::Image,
-        1,
+        2,
         "986a6eca890e665878b530330ea7b9672bb94307a2d1555fbc471cc532517907",
     ),
 ];

@@ -8,8 +8,8 @@ mod common;
 
 use common::{NoopEvents, TestDir, config, write_stored_zip};
 use seeky_core::{
-    CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractRecipe,
-    ExtractedDocument, ExtractionService, FileSignature,
+    CancelToken, Coverage, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
+    ExtractRecipe, ExtractedDocument, ExtractionService, FileSignature, PartialReason,
 };
 use seeky_engine::{Engine, SearchRequest};
 use seeky_store::{FileRecord, PassageRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
@@ -455,10 +455,49 @@ fn upgraded_0_7_3_store_reextracts_glued_docx_words_once() {
     assert_eq!(second.total(), 0, "a second open does no recipe work");
 }
 
-/// Commit `path` as 0.7.3 left it: its real signature, `text`, no stamp.
-fn seed_legacy(store: &Store, root_id: &str, path: &Path, ext: &str, text: &str) {
+// SPEC-0007-R62, SPEC-0008-R26: an older build said that the file is damaged. That is
+// written with the version of the file, so only a newer recipe opens it again.
+#[test]
+fn a_file_that_an_older_build_called_damaged_is_read_once_more() {
+    let test_dir = TestDir::new("recipe-damaged").unwrap();
+    let (root, root_id) = corpus(&test_dir);
+    let docx = |version| {
+        Some(ExtractRecipe {
+            format: DocumentFormat::Docx,
+            version,
+        })
+    };
+    {
+        let store = open_store(&test_dir);
+        let mut file = legacy_record(&root_id, &root.join("memo.docx"), "docx", "");
+        file.extract_recipe = docx(1);
+        store
+            .writer()
+            .submit(WriteCommand::CommitFileWithCoverage {
+                file,
+                passages: Vec::new(),
+                coverage: Coverage::partial(PartialReason::HardSkip),
+                pending_job: None,
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        store.shutdown().unwrap();
+    }
+    let counting = Counting::new(&[]);
+    let engine = open(&test_dir, counting.clone());
+    settle(&engine);
+    assert_eq!(hits(&engine, "quarterly"), ["memo"]);
+    assert_eq!(counting.count(DocumentFormat::Docx), 1);
+    engine.shutdown().unwrap();
+    assert_eq!(stamp(&test_dir, &root_id, "memo.docx"), docx(2));
+}
+
+/// The row of `path` as 0.7.3 wrote it: its real signature, `text`, no stamp.
+fn legacy_record(root_id: &str, path: &Path, ext: &str, text: &str) -> FileRecord {
     let sig = FileSignature::from_metadata(&std::fs::metadata(path).unwrap());
-    let record = FileRecord {
+    FileRecord {
         root_id: root_id.to_string(),
         path: path.to_path_buf(),
         title: path.file_stem().unwrap().to_string_lossy().into_owned(),
@@ -472,11 +511,14 @@ fn seed_legacy(store: &Store, root_id: &str, path: &Path, ext: &str, text: &str)
         lossy_replacements: 0,
         extract_recipe: None,
         content: text.to_string(),
-    };
+    }
+}
+
+fn seed_legacy(store: &Store, root_id: &str, path: &Path, ext: &str, text: &str) {
     store
         .writer()
         .submit(WriteCommand::CommitFile {
-            file: record,
+            file: legacy_record(root_id, path, ext, text),
             passages: vec![PassageRecord {
                 ordinal: 0,
                 text: text.to_string(),

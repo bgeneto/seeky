@@ -5,6 +5,7 @@
 //! error and does not panic on malformed bytes. Channel normalization stays
 //! with the OCR session: the buffer returned here is RGB8.
 
+use crate::read::system_error;
 use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 
@@ -74,6 +75,14 @@ pub enum ImageDecodeError {
     ImageTooLarge,
     /// The bytes are empty, truncated, or not a decodable image.
     DecodeFailed,
+    /// The system could not read the file, so its bytes are not known.
+    Unreadable(std::io::ErrorKind),
+}
+
+impl From<std::io::Error> for ImageDecodeError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Unreadable(error.kind())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,19 +102,15 @@ pub fn probe_image_dimensions(
     path: &Path,
     caps: &ImageDecodeCaps,
 ) -> Result<(u32, u32), ImageDecodeError> {
-    let metadata = std::fs::metadata(path).map_err(|_| ImageDecodeError::DecodeFailed)?;
-    let len = metadata.len();
+    let len = std::fs::metadata(path)?.len();
     if len == 0 {
         return Err(ImageDecodeError::DecodeFailed);
     }
     if len > caps.max_bytes || caps.max_pixels == 0 {
         return Err(ImageDecodeError::ImageTooLarge);
     }
-    let mut file = std::fs::File::open(path).map_err(|_| ImageDecodeError::DecodeFailed)?;
     let mut header = [0u8; 32];
-    let read = file
-        .read(&mut header)
-        .map_err(|_| ImageDecodeError::DecodeFailed)?;
+    let read = std::fs::File::open(path)?.read(&mut header)?;
     let header = &header[..read];
     let Some(format) = sniff_supported(header) else {
         return Err(if sniff_unsupported(header) {
@@ -123,8 +128,8 @@ pub fn probe_image_dimensions(
         }
         return Ok((width, height));
     }
-    let file = std::fs::File::open(path).map_err(|_| ImageDecodeError::DecodeFailed)?;
-    let mut reader = image::ImageReader::with_format(BufReader::new(file), to_image_format(format));
+    let file = BufReader::new(std::fs::File::open(path)?);
+    let mut reader = image::ImageReader::with_format(file, to_image_format(format));
     let mut limits = image::Limits::default();
     let side = caps.max_pixels.max(1);
     limits.max_image_width = Some(side);
@@ -274,10 +279,15 @@ fn decode_rgb(
 }
 
 fn map_decode_error(error: &image::ImageError) -> ImageDecodeError {
-    match error {
-        image::ImageError::Limits(_) => ImageDecodeError::ImageTooLarge,
-        _ => ImageDecodeError::DecodeFailed,
-    }
+    let system = match error {
+        image::ImageError::Limits(_) => return ImageDecodeError::ImageTooLarge,
+        // The library does not name this one as the source of its own error.
+        image::ImageError::IoError(error) => system_error(error),
+        error => system_error(error),
+    };
+    system.map_or(ImageDecodeError::DecodeFailed, |error| {
+        ImageDecodeError::Unreadable(error.kind())
+    })
 }
 
 #[cfg(test)]
@@ -383,6 +393,18 @@ mod tests {
                 Err(ImageDecodeError::UnsupportedImage)
             );
         }
+    }
+
+    // SPEC-0008 §5.9: an image that the system could not read is not a broken image.
+    #[test]
+    fn a_read_error_is_not_a_broken_image() {
+        let system = std::io::Error::from_raw_os_error(5);
+        let expected = ImageDecodeError::Unreadable(system.kind());
+        let error = image::ImageError::IoError(system);
+        assert_eq!(map_decode_error(&error), expected);
+        // The decoder itself finds that the file ends too early.
+        let error = image::ImageError::IoError(std::io::ErrorKind::UnexpectedEof.into());
+        assert_eq!(map_decode_error(&error), ImageDecodeError::DecodeFailed);
     }
 
     // SPEC-0009-R17: malformed and truncated images are typed, never a panic.

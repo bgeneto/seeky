@@ -334,7 +334,7 @@ pub fn no_text_reason(image_only: bool) -> ExtractError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -660,6 +660,122 @@ mod tests {
                 ExtractError::PanicContained
             ),
             Err(_) => panic!("the panic escaped the service boundary"),
+        }
+    }
+
+    /// Files that nobody else can read, each with what holds it. None for a user of
+    /// Unix who may read every file.
+    #[cfg(windows)]
+    fn held_files(directory: &Path) -> Vec<(PathBuf, std::fs::File)> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let closed = held_file(directory, "closed.bin");
+        let holder = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&closed)
+            .expect("hold");
+        // This one opens and does not read.
+        let locked = held_file(directory, "locked.bin");
+        let lock = std::fs::File::open(&locked).expect("open");
+        lock.lock().expect("lock");
+        vec![(closed, holder), (locked, lock)]
+    }
+
+    #[cfg(unix)]
+    fn held_files(directory: &Path) -> Vec<(PathBuf, std::fs::File)> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = held_file(directory, "closed.bin");
+        let file = std::fs::File::open(&path).expect("open");
+        file.set_permissions(std::fs::Permissions::from_mode(0))
+            .expect("mode");
+        let readable = std::fs::File::open(&path).is_ok();
+        if readable {
+            Vec::new()
+        } else {
+            vec![(path, file)]
+        }
+    }
+
+    /// Large enough for an image.
+    fn held_file(directory: &Path, name: &str) -> PathBuf {
+        let path = directory.join(name);
+        std::fs::write(&path, [b'a'; 8_192]).expect("write");
+        path
+    }
+
+    // SPEC-0007-R10, SPEC-0008 §5.9: nothing is known about the content of a file that
+    // cannot be read now, so that failure passes and the file is not called damaged.
+    // Another program can take the file after its format was found, so each reader is
+    // also called directly.
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_called_damaged() {
+        let directory =
+            std::env::temp_dir().join(format!("seeky-registry-{}-held", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let held = held_files(&directory);
+        let gone = directory.join("gone.bin");
+        let paths: Vec<&PathBuf> = held.iter().map(|(path, _)| path).chain([&gone]).collect();
+        let service = InProcessExtraction::with_pdfium(PathBuf::from("not-loaded"));
+        let cancel = CancelToken::new();
+        for format in DocumentFormat::ALL {
+            let limits = ExtractLimits::for_format(format);
+            let reader = service.find(format).expect("a reader");
+            for path in &paths {
+                let input = ExtractInput {
+                    path,
+                    format,
+                    class: FileClass::Document,
+                };
+                for result in [
+                    service.extract(&input, &limits, &cancel),
+                    reader.extract(&input, &limits, &cancel),
+                ] {
+                    let name = path.file_name().expect("name");
+                    assert!(
+                        matches!(result, Err(ExtractError::Io { .. })),
+                        "{format:?} {name:?} {:?}",
+                        result.err()
+                    );
+                }
+            }
+        }
+        drop(held);
+        std::fs::remove_dir_all(&directory).expect("clean up");
+    }
+
+    // SPEC-0008-R3: a spreadsheet is read by what it is, whatever its name says.
+    #[test]
+    fn a_spreadsheet_with_the_wrong_extension_is_read() {
+        let entries: [(&str, &[u8]); 5] = [
+            (
+                "[Content_Types].xml",
+                br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>"#,
+            ),
+            (
+                "_rels/.rels",
+                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Licence renewal</t></is></c></row></sheetData></worksheet>"#,
+            ),
+        ];
+        for (name, declared) in [
+            ("export.xls", DocumentFormat::Xls),
+            ("export.docx", DocumentFormat::Docx),
+            ("EXPORT.XLSX", DocumentFormat::Xlsx),
+        ] {
+            let document = extract_service(&zip_fixture(name, &entries), declared);
+            assert_eq!(document.format, DocumentFormat::Xlsx, "{name}");
+            assert!(document.text.contains("Licence renewal"), "{name}");
         }
     }
 
