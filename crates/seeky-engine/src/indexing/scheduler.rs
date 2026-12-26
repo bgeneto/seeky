@@ -2035,6 +2035,8 @@ fn left_queue(inner: &Inner, job: &seeky_core::IndexJob, outcome: JobOutcome) ->
     )
 }
 
+/// The lane is done with these jobs for now. What is told about them is how they
+/// ended: a job that waits for its next try has not (SPEC-0007 §5.2).
 fn finalize_settled_jobs(
     inner: &Arc<Inner>,
     lane: Lane,
@@ -2057,35 +2059,28 @@ fn finalize_settled_jobs(
             ids.remove(&comp.id);
         }
     }
-    // Throughput counts jobs that left the queue, in wall-clock time, so the
-    // figure divides into `pending` (SPEC-0007-R43).
-    let settled = std::iter::once(left_queue(inner, job, outcome))
-        .chain(
-            companions
-                .iter()
-                .map(|(comp, comp_outcome)| left_queue(inner, comp, *comp_outcome)),
-        )
-        .filter(|left| *left)
-        .count();
-    if settled > 0
+    let companions = companions
+        .iter()
+        .map(|(job, outcome)| (job, *outcome, None));
+    let settled: Vec<_> = std::iter::once((job, outcome, ocr))
+        .chain(companions)
+        .filter(|(job, outcome, _)| left_queue(inner, job, *outcome))
+        .collect();
+    // Throughput is in wall-clock time, so the figure divides into `pending`
+    // (SPEC-0007-R43).
+    if !settled.is_empty()
         && let Ok(mut meters) = inner.rates.lock()
     {
         meters[lane_slot(lane)].settle(
             inner.clock.now_ms(),
-            u32::try_from(settled).unwrap_or(u32::MAX),
+            u32::try_from(settled.len()).unwrap_or(u32::MAX),
         );
     }
-    inner
-        .events
-        .emit(IndexerEvent::JobFinished { lane, outcome, ocr });
-    inner.job_ended(job, outcome);
-    for (comp, comp_outcome) in companions {
-        inner.events.emit(IndexerEvent::JobFinished {
-            lane,
-            outcome: *comp_outcome,
-            ocr: None,
-        });
-        inner.job_ended(comp, *comp_outcome);
+    for (job, outcome, ocr) in settled {
+        inner
+            .events
+            .emit(IndexerEvent::JobFinished { lane, outcome, ocr });
+        inner.job_ended(job, outcome);
     }
 }
 
@@ -2245,15 +2240,6 @@ fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit
                     (comp.clone(), o)
                 })
                 .collect();
-            if commit.partial && !left_queue(inner, &commit.job, head_outcome) {
-                if let Ok(mut ids) = inner.in_flight.lock() {
-                    ids.remove(&commit.job.id);
-                    for (comp, _) in &commit.companions {
-                        ids.remove(&comp.id);
-                    }
-                }
-                return;
-            }
             finalize_settled_jobs(
                 inner,
                 lane,
@@ -4706,7 +4692,6 @@ mod tests {
             Some(gate.clone()),
             false,
         )?;
-        let events = harness.scheduler.subscribe();
         harness
             .store
             .writer()
@@ -4721,13 +4706,20 @@ mod tests {
             }]))?
             .wait()?;
         gate.release();
-        assert!(
-            wait_for_finished(&events, |outcome| matches!(
-                outcome,
-                JobOutcome::Failed { .. }
-            )),
-            "the second job fails and is deferred"
-        );
+        let deferred = || {
+            harness
+                .counts()
+                .is_ok_and(|counts| counts[0].in_backoff == 1)
+        };
+        assert!(wait_until(deferred), "the second job fails and is deferred");
+        // The lane is done with it when it looks for the next one.
+        let looked = || harness.scheduler.lane_wakes()[0].announced;
+        let before = looked();
+        let looks_again = || {
+            harness.scheduler.wake();
+            looked() > before
+        };
+        assert!(wait_until(looks_again), "the lane goes on");
         Ok(harness)
     }
 

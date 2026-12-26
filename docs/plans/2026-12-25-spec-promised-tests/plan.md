@@ -184,6 +184,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F57 | While the disk is full, each lane reads one file again every second, and cannot write what it found | read | S2.17 |
 | F58 | A spreadsheet with the wrong extension, such as an `.xlsx` that a system saved as `.xls`, is called damaged: the library picks its reader by the extension, which SPEC-0008-R3 forbids | run | S2.15 |
 | F59 | A document of Word, Excel, or PowerPoint that is protected with a password is called damaged, not protected | run | not here: no line of this plan is about it. A small fix of its own, to be offered at the end. Before the next release, the spreadsheets need no further version for it ([D10](#decisions)) |
+| F60 | A job that failed once and waits for its next try is told as ended with an error. A reindex then answers too early, with an error for a file that is in the index half a second later | run: a test of S2.16 | S2.19 |
 
 ## Approach and rejected alternatives
 
@@ -259,6 +260,7 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 - [x] S2.15 No reader calls a file damaged that it could not read, or unreadable when it is
   damaged (F50), and a spreadsheet is read by what it is (F58). Spreadsheets and images are read
   once more after the update
+- [x] S2.19 A job that waits for its next try has not ended (F60)
 - [ ] S2.16 A file that cannot be read for a moment is tried again, also when it is the turn of the
   OCR, and each end of a job has its own reason: line 12 (F49, F51, F54, F56)
 - [ ] S2.17 A change that Seeky sees while the disk is full is not lost (F55, F57)
@@ -572,3 +574,8 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   tests notice 15. The other three need a file that becomes unreadable in the middle of a
   reading that has already begun: no test can do that from outside. S2.15 was too large, and
   what is left of it is now S2.16 and S2.17.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.19: the first test of S2.16 on the whole engine held a
+  file of each format, and the reindex answered before the second try (F60). An event and a
+  scope now hear of a job when it leaves the queue, as §5.2 says. The new test saw the wrong
+  answer before the correction. Three older tests used the event of a failed try to know that
+  the job waits; they now look at the queue.

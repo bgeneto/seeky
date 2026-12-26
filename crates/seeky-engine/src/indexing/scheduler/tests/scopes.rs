@@ -128,6 +128,35 @@ fn a_scope_that_ended_is_forgotten() -> TestResult {
     Ok(())
 }
 
+// SPEC-0007-R10, R41: a job that waits for its next try is not over. The scope
+// waits with it, and only how the job ended is told.
+#[test]
+fn a_scope_waits_for_the_next_try_of_its_job() -> TestResult {
+    let harness = paused("scope-retry", &["a.txt"])?;
+    let events = harness.scheduler.subscribe();
+    let handle = harness.scheduler.reindex(ReindexScope::All)?;
+    *harness.executor.replies.lock().expect("replies") =
+        VecDeque::from([Reply::Fail(JobErrorKind::Busy)]);
+    set_mode(&harness, GovernorMode::Default);
+    let failed_once = || {
+        let snapshot = harness.store.read().ok()?;
+        let row = snapshot.job_row(&harness.root, "a.txt", Lane::Fast, GenerationId(0));
+        Some(row.ok()??.attempts == 1)
+    };
+    assert!(wait_until(|| failed_once() == Some(true)));
+
+    harness
+        .clock
+        .advance(SchedulerConfig::default().backoff_cap_ms);
+    harness.scheduler.wake();
+    let summary = answer(handle);
+    assert_eq!((summary.files, summary.errors), (1, 0));
+    let ended = |event: &IndexerEvent| matches!(event, IndexerEvent::JobFinished { .. });
+    assert_eq!(events.try_iter().filter(ended).count(), 1);
+    harness.finish();
+    Ok(())
+}
+
 // SPEC-0007-R12: a cancel can come while the walk prepares its next jobs.
 #[test]
 fn nothing_is_queued_for_a_cancelled_scope() -> TestResult {
