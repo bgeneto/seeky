@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S1.4, then the trial of S2.4
-- **Work in progress:** none
+- **Next:** S2.4: the trial of the commit of S1.4
+- **Work in progress:** correction of the races that the whole suite showed under load (F106, F107), under review
 - **Verify before continuing:** `python -m unittest discover -s tools/seeky-release/tests`
 - **Notes for the next agent:** `known-missing.txt` gets no new line. The digests of the packers are in `packers.py` once S2.3 is done
 
@@ -107,7 +107,7 @@ Rejected:
   one constant (R5). Same result as today, plus the tools and the digests of the lock files (R10)
 - [x] S1.3 `assemble` writes `release.json`; it is uploaded and verified with the other files (R1,
   R6, R7, R9, R10, R14, R17, R30). The files that the program downloads must be public (R18)
-- [ ] S1.4 The old tool, its settings, examples, and tests leave, and the helper of `seeky-provision`
+- [x] S1.4 The old tool, its settings, examples, and tests leave, and the helper of `seeky-provision`
   that only it would call. SPEC-0015 v0.10 says what is left. No test of a requirement that stays is
   lost: each one is written against the real tool first. The tests of `tools/seeky-pdfium`, which
   CI does not run today, run there from now on
@@ -199,3 +199,8 @@ None that stops the work.
   exact files. The rules were broken one by one, 14 in all, and a test noticed each. The links
   of the notes to files of the repository lead to the commit of the release now; the page of a
   trial showed that they led nowhere.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.4 done: the old release tool is gone, with its tests,
+  its configuration, and the helper in `seeky-provision` that only it called. SPEC-0015 v0.10
+  says what the workflow does. CI runs the tests of `tools/seeky-pdfium` now; two of them had
+  failed since the last PDFium, unnoticed. The first trial (51971156967) built Windows twice and
+  stopped on Linux: Tauri fetches a fifth file, a GStreamer plugin, which `packers.py` knows now

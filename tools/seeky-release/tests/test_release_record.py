@@ -435,6 +435,9 @@ class ReleaseRecordTest(unittest.TestCase):
         for path in configs:
             config = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(config.get("version", version), version, path.name)
+        shell = support.REPO_ROOT / "apps" / "desktop" / "src-tauri" / "Cargo.toml"
+        package = tomllib.loads(shell.read_text(encoding="utf-8"))["package"]
+        self.assertEqual(package["version"], {"workspace": True})
 
     def test_rebuild_comparison_classifies_identical_and_differs(self) -> None:
         """R35: equal builds pass; a declared difference is one, and never `reproduced`."""

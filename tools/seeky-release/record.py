@@ -44,10 +44,7 @@ PINS = Path("tools/seeky-pdfium/pins.json")
 LOCKFILES = {"cargo": Path("Cargo.lock"), "npm": Path("apps/desktop/package-lock.json")}
 TOOLS = ("rust", "node", "npm", "python")
 SUFFIX = {"msi": ".msi", "nsis": ".exe", "appimage": ".AppImage", "deb": ".deb", "rpm": ".rpm"}
-UNSIGNED = (
-    "no signing certificate was supplied; declared unsigned under "
-    "release.signature_policy=declared (SPEC-0015-R14)"
-)
+UNSIGNED = "Seeky has no signing certificate yet (SPEC-0015-R14)"
 # SPEC-0015 §4.1: what must be on the system already (R6). The AppImage brings its libraries.
 MINIMUM_OS = {"windows": "10.0.17763", "linux": "ubuntu-24.04"}
 NEEDS = {
