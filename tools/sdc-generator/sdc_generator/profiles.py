@@ -31,6 +31,20 @@ RENDERERS = (
     "code",
 )
 
+# The renderers that only the desk corpus adds (SPEC-0004-R28). Their lock is
+# renderers.desk.lock.json: the hash of the first lock is in the manifest of the
+# committed sdc-smoke.
+DESK_RENDERERS = (
+    "json",
+    "xml",
+    "csv",
+    "yaml",
+    "toml",
+    "log",
+    "picture",
+    "empty-pdf",
+)
+
 INJECTION_KEYS = (
     "exact_byte_copies",
     "exact_text_copies",

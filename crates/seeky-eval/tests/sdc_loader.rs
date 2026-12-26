@@ -769,3 +769,159 @@ fn the_published_line_of_judgment_sets_is_known() {
         assert_eq!(replaced_judgment_sets(&root.join(set)).unwrap(), replaced);
     }
 }
+
+fn read_rows(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Put one more document, `doc-4`, into the corpus and publish both again.
+fn add_document(
+    fixture: &SdcFixture,
+    format: &str,
+    text: &str,
+    passage: Option<&str>,
+    truth: Option<&str>,
+) {
+    let path = "files/documents/doc-4.bin";
+    let content = b"the bytes of doc-4";
+    write(&fixture.corpus.join(path), "the bytes of doc-4");
+    let corpus = fixture.corpus.join("corpus.jsonl");
+    let mut rows = read_rows(&corpus);
+    let mut row = rows[0].clone();
+    row["_id"] = json!("doc-4");
+    row["title"] = json!("doc-4");
+    row["text"] = json!(text);
+    let metadata = &mut row["metadata"];
+    metadata["relative_path"] = json!(path);
+    metadata["format"] = json!(format);
+    metadata["content_sha256"] = json!(sha256(content));
+    metadata["byte_count"] = json!(content.len());
+    metadata["text_sha256"] = json!(sha256(text.as_bytes()));
+    metadata["duplicate_cluster_ids"] = json!([]);
+    metadata["version_group_id"] = Value::Null;
+    metadata["version_number"] = Value::Null;
+    metadata["is_latest"] = Value::Null;
+    rows.push(row);
+    write_jsonl(&corpus, &rows);
+
+    let passages = fixture.corpus.join("passages.jsonl");
+    let mut passage_rows = read_rows(&passages);
+    if let Some(passage) = passage {
+        let mut row = passage_rows[0].clone();
+        row["_id"] = json!("doc-4:p:1");
+        row["document_id"] = json!("doc-4");
+        row["text"] = json!(passage);
+        row["start_utf8"] = json!(0);
+        row["end_utf8"] = json!(passage.len());
+        row["text_sha256"] = json!(sha256(passage.as_bytes()));
+        passage_rows.push(row);
+        write_jsonl(&passages, &passage_rows);
+    }
+    if let Some(truth) = truth {
+        let path = fixture.corpus.join("extraction-truth.jsonl");
+        let mut rows = read_rows(&path);
+        rows.push(json!({
+            "document_id": "doc-4",
+            "locator": {"page": 1},
+            "text": truth,
+            "text_sha256": sha256(truth.as_bytes()),
+            "truth_origin": "generator-known"
+        }));
+        write_jsonl(&path, &rows);
+    }
+
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(fixture.corpus.join("manifest.json")).unwrap()).unwrap();
+    let mut files = manifest["files"].as_array().unwrap().clone();
+    files.push(json!({"path": path, "byte_count": content.len(), "sha256": sha256(content)}));
+    write_manifest(&fixture.corpus, files);
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(fixture.corpus.join("manifest.json")).unwrap()).unwrap();
+    manifest["document_count"] = json!(rows.len());
+    manifest["passage_count"] = json!(passage_rows.len());
+    write(
+        &fixture.corpus.join("manifest.json"),
+        &serde_json::to_string_pretty(&manifest).unwrap(),
+    );
+    write_judgment_manifest(&fixture.qrels);
+}
+
+/// Judge `doc-4` for the question `q1` and publish the set again.
+fn judge_doc_4(fixture: &SdcFixture, text: &str, grade: u8, evidence: &[&str]) {
+    let path = fixture.qrels.join("qrels.dev.documents.jsonl");
+    let mut rows = read_rows(&path);
+    rows.retain(|row| row["document_id"] != "doc-4");
+    let mut row = rows[0].clone();
+    row["document_id"] = json!("doc-4");
+    row["document_text_sha256"] = json!(sha256(text.as_bytes()));
+    row["grade"] = json!(grade);
+    row["evidence_passage_ids"] = json!(evidence);
+    rows.push(row);
+    write_jsonl(&path, &rows);
+    write_judgment_manifest(&fixture.qrels);
+}
+
+// SPEC-0004-R28
+#[test]
+fn only_a_file_without_text_may_have_an_empty_text() {
+    let refused = |format: &str, text: &str, passage: Option<&str>, truth: Option<&str>| {
+        let fixture = make_fixture();
+        add_document(&fixture, format, text, passage, truth);
+        load_dev(&fixture).unwrap_err().code()
+    };
+    for format in ["picture", "empty-pdf"] {
+        let fixture = make_fixture();
+        add_document(&fixture, format, "", None, None);
+        let dataset = load_dev(&fixture).unwrap();
+        assert_eq!(dataset.document("doc-4").unwrap().text, "", "{format}");
+
+        assert_eq!(refused(format, "words", None, None), "SCHEMA", "{format}");
+        assert_eq!(
+            refused(format, "", Some("words"), None),
+            "SCHEMA",
+            "{format}"
+        );
+        assert_eq!(
+            refused(format, "", None, Some("words")),
+            "SCHEMA",
+            "{format}"
+        );
+    }
+    for format in ["txt", "pdf", "json"] {
+        assert_eq!(refused(format, "", None, None), "SCHEMA", "{format}");
+    }
+}
+
+// SPEC-0004-R28
+#[test]
+fn a_file_without_text_is_judged_by_its_name() {
+    let fixture = make_fixture();
+    add_document(&fixture, "picture", "", None, None);
+    for grade in 0..=3 {
+        judge_doc_4(&fixture, "", grade, &[]);
+        let dataset = load_dev(&fixture).unwrap();
+        assert!(
+            dataset
+                .document_judgments("q1")
+                .iter()
+                .any(|judgment| judgment.document_id == "doc-4" && judgment.grade == grade),
+            "{grade}"
+        );
+    }
+    for grade in 1..=3 {
+        judge_doc_4(&fixture, "", grade, &["doc-1:p:1"]);
+        let error = load_dev(&fixture).unwrap_err();
+        assert_eq!(error.code(), "SCHEMA", "{grade}");
+        assert!(error.to_string().contains("without text"), "{error}");
+    }
+
+    // A file with text still needs its evidence.
+    let fixture = make_fixture();
+    add_document(&fixture, "txt", "words", Some("words"), None);
+    judge_doc_4(&fixture, "words", 2, &[]);
+    assert_eq!(load_dev(&fixture).unwrap_err().code(), "SCHEMA");
+}

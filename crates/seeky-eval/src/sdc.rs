@@ -18,6 +18,10 @@ use crate::util::{
     sha256_file, sha256_hex, value_sha256,
 };
 
+/// A picture without words and a PDF with one empty page: only their name says
+/// what they are (SPEC-0004-R28). Every other format has a text.
+const TEXTLESS_FORMATS: [&str; 2] = ["picture", "empty-pdf"];
+
 const SIDECARS: [&str; 5] = [
     "corpus.jsonl",
     "passages.jsonl",
@@ -619,14 +623,21 @@ fn validate_document(
     location: &str,
     manifest: &SdcManifest,
 ) -> Result<()> {
-    if record.id.trim().is_empty() || record.text.is_empty() {
+    if record.id.trim().is_empty() {
         return Err(EvalError::data(
             "SCHEMA",
             location,
-            "document ID and text must be nonempty",
+            "document ID must be nonempty",
         ));
     }
     let metadata = &record.metadata;
+    if record.text.is_empty() != TEXTLESS_FORMATS.contains(&metadata.format.as_str()) {
+        return Err(EvalError::data(
+            "SCHEMA",
+            location,
+            "only a picture or an empty PDF is without text, and it must be",
+        ));
+    }
     let relative = normalize_relative_path(&metadata.relative_path)?;
     let file = manifest
         .files
@@ -725,11 +736,15 @@ fn validate_extraction_truth(
     documents: &BTreeMap<DocumentId, Document>,
 ) -> Result<()> {
     let location = format!("extraction-truth.jsonl:{line}");
-    if !documents.contains_key(&record.document_id) {
+    let document = documents.get(&record.document_id).ok_or_else(|| {
+        EvalError::data("DANGLING_REFERENCE", &location, "unknown truth document")
+    })?;
+    // Only a file without text has an empty one (`validate_document`).
+    if document.text.is_empty() {
         return Err(EvalError::data(
-            "DANGLING_REFERENCE",
+            "SCHEMA",
             location,
-            "unknown truth document",
+            "a file without text has no extraction truth",
         ));
     }
     if sha256_hex(record.text.as_bytes()) != record.text_sha256 {
@@ -1255,7 +1270,16 @@ fn validate_document_qrels(
                 "grade 0 must not carry evidence passages",
             ));
         }
-        if record.grade >= 2 && record.evidence_passage_ids.is_empty() {
+        // Its name is the evidence of a file without text (SPEC-0004-R28).
+        let without_text = all_document.text.is_empty();
+        if without_text && !record.evidence_passage_ids.is_empty() {
+            return Err(EvalError::data(
+                "SCHEMA",
+                &location,
+                "a file without text has no evidence passage to cite",
+            ));
+        }
+        if record.grade >= 2 && !without_text && record.evidence_passage_ids.is_empty() {
             return Err(EvalError::data(
                 "SCHEMA",
                 &location,

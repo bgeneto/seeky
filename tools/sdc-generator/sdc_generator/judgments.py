@@ -148,6 +148,7 @@ TOOL_DRAFT_CATEGORIES = frozenset(
     }
 )
 _LABEL = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
+_EMPTY_TEXT_SHA256 = sha256_bytes(b"")
 
 
 @dataclass(frozen=True)
@@ -752,7 +753,12 @@ def _validate_document_qrels(
             _bad("evidence_passage_ids must be distinct", file=row.file, line=row.line, field="evidence_passage_ids")
         if grade == 0 and evidence:
             _bad("grade 0 must not carry evidence passages", file=row.file, line=row.line, field="evidence_passage_ids")
-        if grade in (2, 3) and not evidence:
+        # The hash of the empty text marks a file without text (R28): its name
+        # is the evidence. Publishing has no corpus to ask for the format.
+        without_text = data["document_text_sha256"] == _EMPTY_TEXT_SHA256
+        if without_text and evidence:
+            _bad("a file without text has no evidence passage to cite", file=row.file, line=row.line, field="evidence_passage_ids")
+        if grade in (2, 3) and not evidence and not without_text:
             _bad("grades 2 and 3 need at least one evidence passage", file=row.file, line=row.line, field="evidence_passage_ids")
         if corpus is not None:
             expected = corpus.documents.get(document_id)

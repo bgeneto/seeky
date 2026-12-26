@@ -29,6 +29,7 @@ lines, the oldest released versions move to
 - For contributors: a record of `seeky-bench eval` says in how many questions a typed filter (`ext:pdf`) acted after the candidates were cut. A question that declares its filters fails the run in that case; it passed for a complete list.
 - For contributors: the check of the tests that specs promise knows fuzz targets, and the promised tests of the reranker exist.
 - For contributors: CI runs the tests of the tools that make corpora, datasets, and judgments. The 22 tests that SPEC-0004 promised for them exist now.
+- For contributors: the corpus generator writes data files (JSON, XML, CSV, YAML, TOML, logs), pictures, and PDF files without text. A file without text is judged by its name ([SPEC-0004](docs/specs/SPEC-0004-sdc-corpus-and-judgments.md) R28).
 
 ### Fixed
 

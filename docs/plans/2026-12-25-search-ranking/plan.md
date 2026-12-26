@@ -12,7 +12,8 @@
 
 ## Current state
 
-- **Next:** S1.5 and S1.15 (the corpus) are being written, in parts; then S1.7.
+- **Next:** S1.15 (the texts and the plan of the corpus) and S1.7 are being written, at the same
+  time; then S1.8 and S1.6.
 - **Work in progress:** none is pushed. A step that stays `[~]` without a commit starts again.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
@@ -197,17 +198,18 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   the pull request names the ADR of S1.1, and the maintainer applies the label (queue)
 - [x] S1.4 A table under `docs/benchmarks/` lists the decisions that rest on measurements and
   says which have expired (ADR-0030, 0035, 0043, 0048, 0051, 0054, 0069, 0070, 0077, 0081, 0083)
-- [ ] S1.5 Corpus, first half: a profile `sdc-desk` of `tools/sdc-generator`, with the names,
-  folders, copies, data files, pictures, and files without text of a real desk. Only sources that
-  the project already accepted; built on demand, not committed
-- [ ] S1.15 Corpus, second half: long files, source code, scans, and texts of public datasets,
-  with their pins and notices; the proportions of a real desk are checked by a test
+- [x] S1.5 Corpus, first half: the parts of `sdc-desk` that need no source from outside. The
+  generator makes the names, folders, data files, pictures, and files without text of a real
+  desk, and every reader of a corpus accepts a file without text
+- [~] S1.15 Corpus, second half: the profile `sdc-desk`, built on demand and not committed. It
+  puts these parts together with long files, copies, source code, scans, and texts of public
+  datasets, with their pins and notices; a test checks the proportions of a real desk
 - [ ] S1.6 Queries of `sdc-desk` that are made from their target, at least 50 distinct ones of
   each kind in `dev` and in `test`, split by document, with the lengths of real use: name; name
   and detail; title; title and detail; content; number swapped; function words; folder; file
   without text; scan; copies; data file; code number, also in lower case; quotes and minus; typed
   filter; other languages; without an answer
-- [ ] S1.7 `seeky-bench desk-check`: the same kinds of queries, made from a copy of the user's
+- [~] S1.7 `seeky-bench desk-check`: the same kinds of queries, made from a copy of the user's
   own index. It searches in a scratch copy, which it deletes, writes numbers only, and refuses
   the folder of the application and any path inside a repository. It also gives the proportions
   of that index beside those of `sdc-desk`, so that a set that no longer looks like real use is
@@ -702,6 +704,18 @@ for new indexing; a tie keeps what exists.
 - With the text of the PDF files, the application scores nDCG@10 69.77 on the 40 questions of the
   gate, not 57.00; first place 72.5 %, not 65; recall@100 83.8 %, not 67.7.
 
+### D14 — How the corpus is divided between S1.5 and S1.15 (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The two steps were divided by what a file is. The profile, though, can only be built when all of its
+  parts exist: one plan decides the kind, length, format, name, folder, and copies of every file.
+- Decision: S1.5 brings the parts that need no source from outside, S1.15 the sources, the texts, and
+  the plan of the whole corpus. Nothing was dropped.
+- The renderers of the data files and pictures have a lock file of their own. The hash of the first
+  one is in the manifest of `sdc-smoke`, which is committed, and does not change.
+- A judgment of a file without text cites no passage. The tools know such a file by its format, or by
+  the hash of the empty text where they have no corpus.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -747,3 +761,7 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.3: the configurations measure the search of the application, also in
   the gate of the CI, and a run without a model reads PDF files (D13). Twenty errors put back on
   purpose were found by the tests that name them. Next: S1.5.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.5: the generator makes names, folders, data files in six formats,
+  pictures, and PDF files without text, all from synthetic words, and the tools that read a corpus accept a
+  file without text, judged by its name (D14). `sdc-smoke` is byte for byte the same. Errors put back on
+  purpose, one at a time, were found by the tests that name them. Next: S1.15 and S1.7.
