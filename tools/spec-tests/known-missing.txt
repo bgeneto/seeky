@@ -22,7 +22,6 @@ SPEC-0015-R30 dev_overrides_absent_from_release  # not written yet; the provisio
 SPEC-0004-R18 document_qrels_validate_grades_and_references  # not written yet
 SPEC-0004-R22 draft_judgment_set_is_not_benchmark_eligible  # not written yet
 SPEC-0008-R8 image_only_pdf_keeps_its_filename_entry_with_a_typed_reason  # not written yet
-SPEC-0007-R35 indexer_progress_events_carry_ids_and_counts_only  # not written yet
 SPEC-0007-R39 indexer_spans_contain_no_sentinels  # likely renamed: closest existing test infer_spans_contain_no_sentinels
 SPEC-0010-R17 inline_filter_reaches_every_retriever_before_cap  # not written yet
 SPEC-0015-R12 installer_and_asset_signatures_are_distinct  # not written yet
@@ -42,7 +41,6 @@ SPEC-0009-R17 ocr_image_decode_never_panics  # not written yet
 SPEC-0004-R16 odd_split_stratum_is_rejected_before_freeze  # not written yet
 SPEC-0009-R2 os_component_tier_loads_no_graph_and_no_session  # not written yet
 SPEC-0004-R19 passage_qrels_validate_grades_and_target_hashes  # not written yet
-SPEC-0007-R36 pipeline_errors_are_typed_without_free_text  # not written yet
 SPEC-0003-R32 post_filtering_does_not_hide_truncated_depth  # not written yet
 SPEC-0004-R20 promotion_rejects_missing_provenance  # not written yet
 SPEC-0004-R20 provenance_is_complete_for_human_and_llm_drafts  # not written yet
@@ -74,4 +72,3 @@ SPEC-0004-R16 split_freeze_precedes_pool_rows_and_blocks_query_reassignment  # n
 SPEC-0003-R21 test_never_loads_queries_in_index_or_perf  # not written yet
 SPEC-0007-R36 unreadable_and_vanished_files_yield_typed_outcomes  # not written yet
 SPEC-0004-R22 unverified_item_never_enters_test  # not written yet
-SPEC-0007-R39 v1_index_progress_payload_is_the_only_path_bearing_event  # not written yet

@@ -94,7 +94,7 @@ pub enum IndexerError {
     Inference(#[from] seeky_infer::Error),
     /// An extraction failure.
     #[error("extraction error: {0}")]
-    Extraction(#[from] seeky_extract::Error),
+    Extraction(#[from] seeky_core::ExtractError),
     /// An I/O failure, reduced to its kind (never its path).
     #[error("io error: {0:?}")]
     Io(std::io::ErrorKind),

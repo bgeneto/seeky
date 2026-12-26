@@ -5,15 +5,15 @@
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-26
 - **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
-- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, §5.8, R9, R12, R20,
-  R21, R22, R41, R42, R63, R70, R73, R74),
+- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, §5.8, §5.9,
+  R9, R12, R20, R21, R22, R36, R39, R41, R42, R63, R70, R73, R74), SPEC-0008 (§5.9),
   SPEC-0012 (§6.1),
   SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34). Only test names: SPEC-0002 (R19, R22, R61,
   R62), SPEC-0006 (R53, R59), SPEC-0009 (R36), SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S2.7
+- **Next:** S2.15
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -78,9 +78,9 @@ that read the workflow file ([D1](#decisions)).
 | 9 | R22 `cache_hit_skips_inference` | other name | `no_inference_on_hit` | S1.1 |
 | 10 | R35 `indexer_progress_events_carry_ids_and_counts_only` | write | every kind of event, so that a new kind does not compile without a decision | S2.7 |
 | 11 | R36 `pipeline_errors_are_typed_without_free_text` | write | every kind of error, in the same way | S2.7 |
-| 12 | R36 `unreadable_and_vanished_files_yield_typed_outcomes` | write | a reason for each case, no panic | S2.7 |
+| 12 | R36 `unreadable_and_vanished_files_yield_typed_outcomes` | write | a reason for each case, no panic | S2.15 |
 | 13 | R39 `indexer_spans_contain_no_sentinels` | write | the test of today misses file names, the data folder, and the semantic lane | S2.8 |
-| 14 | R39 `v1_index_progress_payload_is_the_only_path_bearing_event` | write | no other event carries a path | S2.7 |
+| 14 | R39 `v1_index_progress_payload_is_the_only_path_bearing_event` | write | `only_the_v1_payloads_may_carry_a_path`: the health of the index names a folder too (F53), and no other event carries a path | S2.7 |
 | 15 | R41 `index_path_runs_through_the_scheduler_and_is_single_flight` | write | the test of today does not look at the scheduler | S2.3 |
 | 16 | R41 `cancel_indexing_cancels_the_scope_and_unblocks_index_path` | write | the call returns, and the rest stays pending | S2.3 |
 | 17 | R42 `deleted_file_is_absent_from_the_next_snapshot` | write | name, words, and vectors leave together | S2.4 |
@@ -172,6 +172,14 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F45 | Some older tests hold a lane until the test lets it go. When such a test fails, nobody lets it go, and the run never ends instead of showing the failure | run: a rule broken on purpose | S2.14 |
 | F46 | What the folder watchers report waits in a list without a limit: 20 MB for 20,000 new files that arrive at once. The worker that empties it also looks through its whole batch again for each event | run | S2.6 |
 | F47 | Each change that a watcher reports is a transaction of its own: 13 s for 20,000 new files, against 0.4 s for a walk that finds them | run | not done. The limit of F46 keeps this to about 10,000 files (7 s), after which a walk takes over. It runs in the background, no search waits for it, and reading the files takes far longer |
+| F48 | The error type of the pipeline can hold a message with a path in it, against R36. Nothing in the program makes such an error today | read; the test does not compile with that type | S2.7 |
+| F49 | A file that another program holds while Seeky wants to read it is given up: it stays out of the search until it changes, or until the next start. R10 asks for a new try. The lane that reads files also takes a failure of the database for a file that is gone | read | S2.15 |
+| F50 | A spreadsheet or an image that another program holds is called damaged. The other 23 formats say that they cannot read it | run: all 25 formats, with a file that is held | S2.15 |
+| F51 | A file whose access is denied is recorded as "could not be read", although the engine and the screen have a text for "access was denied" | read | S2.15 |
+| F52 | The old functions of `seeky-extract` that read a file (`extract.rs`) are still there. SPEC-0008-R6 says that they are gone. Only one tool still uses them | read | a small plan of its own, after pull request 234, which changes the spec of that tool |
+| F53 | R39 says that only one payload of v1 may hold a path. The health of the index names the folder that has a problem, as ADR-0092 decided | read | S2.7: R39 now says so |
+| F54 | A scanned page that cannot be opened at the instant of the OCR counts as failed for good. The text of the same file was read just before, so this is rare | read | S2.15 |
+| F55 | A change that Seeky sees while the disk is full is lost: it is written nowhere, and nothing looks for that file again when there is room | read | S2.15 |
 
 ## Approach and rejected alternatives
 
@@ -242,7 +250,11 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 - [x] S2.5 Status and writes: lines 6 and 7; the two tests of R45 prove their own names (F14)
 - [x] S2.6 Limits: line 8. What waits between the watchers and their worker gets a limit, and past
   it the folder is walked (F46). The memory of a walk is measured, and R20 names it (F15)
-- [ ] S2.7 Events and errors: lines 10, 11, 12, and 14; §4.5 lists every kind of error (F16)
+- [x] S2.7 Events and errors: lines 10, 11, and 14; §4.5 lists every kind of error (F16), and
+  none of them can hold a message (F48, F53)
+- [ ] S2.15 A file that cannot be read for a moment is tried again and is never called damaged:
+  line 12 (F49, F50, F51). What happens to a change when the disk is full, and to a page that
+  the OCR cannot open for a moment (F54, F55)
 - [ ] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
 - [ ] S2.14 The older unit tests that fail on a busy machine no longer depend on its speed (F44),
   and a test that fails while it holds a lane ends (F45)
@@ -302,6 +314,8 @@ No wave changes a budget. S2.1 is the only step that can change a speed.
   `crates/seeky-store` (`src/{db,exit,generations,history,jobs,lib,reader,writer}.rs`, `tests`),
   `crates/seeky-core/src/infer.rs`,
   `crates/seeky-infer` (tests), the `Cargo.toml` of these crates and of `tools/seeky-bench`
+- `crates/seeky-extract/src/{zip_support,ocr/image,formats/sheets,formats/image}.rs` and its
+  tests (S2.15)
 - `tools/spec-tests`, `tools/seeky-release`, `.github/workflows` (`release.yml`, `ci.yml`,
   `smoke-gate.yml`), `deny.toml`
 - the specs of the header, `AGENTS.md` §5 (one more command), `CHANGELOG.md`,
@@ -520,3 +534,10 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   walk of 20,000 files holds 0.5 KB for each (F15). Nine rules were broken on purpose, and a new
   test failed each time. Each new test ran 400 times or more on a busy machine without a
   failure. 70 lines left.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.7: every field of every event and of every error is
+  checked by its type, so a new event or a new error does not compile without a decision. The
+  test refused the error type of the pipeline, which could hold a message with a path (F48); it
+  now has the typed error. A run with private names in the data folder, the folder, the files,
+  and their text shows none of them in an event. The checks were seen refusing a text in an
+  event, a text in an error, and a path in the name of a device. Reading the same code found F49
+  to F55; line 12 moves to S2.15 with them. 67 lines left.

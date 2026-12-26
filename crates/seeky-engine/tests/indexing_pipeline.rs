@@ -10,12 +10,18 @@ mod common;
 
 use common::{GatedExtraction, RecordingEvents, TestDir, lexical_engine, write_documents};
 use seeky_core::{
-    GovernorMode, IndexerEvent, JobTrigger, Lane, PauseReason, ReindexScope, RelPath,
+    CancelToken, DocumentFormat, ExtractInput, ExtractLimits, ExtractionService, FileClass,
+    GenerationConflict, GovernorMode, GovernorStatus, IndexError, IndexerEvent, InferError,
+    JobTrigger, Lane, PauseReason, ProviderIdentity, ProviderPolicy, ReindexScope, RelPath,
+    StoreError,
 };
 use seeky_engine::indexing::{
-    ChangeKind, FileChangeEvent, IndexerError, InstanceLock, InstanceLockError,
+    ChangeKind, FileChangeEvent, IndexerError, InstanceLock, InstanceLockError, ReconcileScope,
 };
-use seeky_engine::{Engine, EngineError, EngineEvents, IndexSummary, SearchRequest};
+use seeky_engine::{
+    Engine, EngineError, EngineEvents, IndexSummary, SearchRequest, TestWatchError,
+};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -618,29 +624,286 @@ fn indexer_events_are_typed_and_carry_lane_and_reason() -> common::TestResult {
     Ok(())
 }
 
-// SPEC-0007-R39: no indexer error carries a path or user text.
+/// The names of the folders and of the files in the tests below, and their text.
+const PRIVATE: &str = "zz-private-7f3a";
+
+/// A number, a flag, a typed kind, or a word that is written in the program. Text
+/// that is made while it runs is a `String` or a path, which is not `Copy`, so an
+/// event or an error with such a field does not compile here.
+fn no_text<T: Copy + 'static>(_: T) {}
+
+/// Every field of every event. No `_` and no `..`: a new event, or a new field,
+/// does not compile without a decision here.
+fn ids_and_counts_only(event: &IndexerEvent) {
+    match event {
+        IndexerEvent::ModeChanged { status, reason } => {
+            let GovernorStatus {
+                mode,
+                reason: last,
+                power,
+                indexing_provider: ProviderIdentity { kind, device, ep },
+                ceilings,
+                allow_discrete_gpu,
+            } = status;
+            no_text((*mode, *last, *reason, *power, *kind));
+            no_text((*ceilings, *allow_discrete_gpu));
+            // The hardware, such as `"0"` or `"openvino"`.
+            for id in device.iter().chain(ep) {
+                assert!(id.chars().all(char::is_alphanumeric), "{id}");
+            }
+        }
+        IndexerEvent::Progress { lane, done, total } => no_text((*lane, *done, *total)),
+        IndexerEvent::JobFinished { lane, outcome, ocr } => no_text((*lane, *outcome, *ocr)),
+        IndexerEvent::LanePaused { lane, reason } => no_text((*lane, *reason)),
+        IndexerEvent::LaneResumed { lane } | IndexerEvent::BacklogDrained { lane } => {
+            no_text(*lane);
+        }
+        IndexerEvent::ReconcileFinished {
+            scanned,
+            enqueued,
+            duration_ms,
+        } => no_text((*scanned, *enqueued, *duration_ms)),
+    }
+}
+
+/// What the engine tells its listeners in one run: the payloads of v1, and the
+/// events. All kinds happen but the pause of a lane, which depends on the machine.
+fn what_a_run_tells()
+-> Result<(Arc<RecordingEvents>, Vec<IndexerEvent>), Box<dyn std::error::Error>> {
+    // The data folder is in this folder too.
+    let test_dir = TestDir::new(PRIVATE)?;
+    let corpus = test_dir.join("corpus");
+    let v1 = Arc::new(RecordingEvents::default());
+    let engine = lexical_engine(&test_dir, v1.clone())?;
+    let control = engine.index_control();
+    let receiver = control.subscribe();
+
+    std::fs::create_dir_all(&corpus)?;
+    write(&corpus.join(format!("{PRIVATE}.txt")), PRIVATE)?;
+    write(&corpus.join(format!("{PRIVATE}.docx")), "not a document")?;
+    let root = engine.add_root(&corpus)?;
+    engine.index_path(&corpus)?;
+    engine.inject_watch_error_for_test(
+        &root.id,
+        &TestWatchError::PermissionDenied(corpus.join("closed")),
+    )?;
+    // A change that cannot be taken in, because it is outside the folder.
+    engine.submit_index_change_for_test(FileChangeEvent {
+        root_id: root.id,
+        rel_path: RelPath(format!("../{PRIVATE}.txt")),
+        kind: ChangeKind::Modified,
+        observed_at_ms: seeky_engine::indexing::now_ms(),
+        file_key: None,
+    });
+    assert_eq!(control.reconcile(ReconcileScope::All).scanned, 2);
+    control.set_mode(GovernorMode::Paused)?;
+
+    let (mut events, mut kinds) = (Vec::new(), HashSet::new());
+    while kinds.len() < 5 {
+        let event = receiver
+            .recv_timeout(PATIENCE)
+            .map_err(|_| format!("a kind of event is missing: {events:?}"))?;
+        if !matches!(
+            event,
+            IndexerEvent::LanePaused { .. } | IndexerEvent::LaneResumed { .. }
+        ) {
+            kinds.insert(std::mem::discriminant(&event));
+        }
+        events.push(event);
+    }
+    engine.shutdown()?;
+    events.extend(receiver.try_iter());
+    Ok((v1, events))
+}
+
+// SPEC-0007-R35: an event holds ids, counts, durations, and typed reasons.
 #[test]
-fn indexer_errors_contain_no_sentinels() {
-    let sentinel = "SENTINEL-7f3a-contract-text";
-    let errors = vec![
-        IndexerError::InstanceBusy,
+fn indexer_progress_events_carry_ids_and_counts_only() -> common::TestResult {
+    let (_, events) = what_a_run_tells()?;
+    events.iter().for_each(ids_and_counts_only);
+    Ok(())
+}
+
+// SPEC-0007-R39: the health of v1 names the folder that cannot be watched, for the
+// screen (ADR-0092). Nothing that v2 tells holds a name or a text.
+#[test]
+fn only_the_v1_payloads_may_carry_a_path() -> common::TestResult {
+    let (v1, events) = what_a_run_tells()?;
+    let health = format!("{:?}", v1.health.lock().unwrap());
+    assert!(health.contains(PRIVATE), "{health}");
+    for event in &events {
+        let event = format!("{event:?}");
+        assert!(!event.contains(PRIVATE), "{event}");
+    }
+    Ok(())
+}
+
+/// One error of each kind. Where the engine reads something, its name and its
+/// text hold `PRIVATE`.
+fn one_error_of_each_kind() -> Result<Vec<IndexerError>, Box<dyn std::error::Error>> {
+    let test_dir = TestDir::new(PRIVATE)?;
+    let missing = test_dir.join("missing");
+
+    let data_dir = common::config(&test_dir).data_dir;
+    std::fs::create_dir_all(&data_dir)?;
+    let held = InstanceLock::acquire(&data_dir).map_err(|_| "the first lock")?;
+    let busy = InstanceLock::acquire(&data_dir).err().ok_or("two locks")?;
+    drop(held);
+
+    write(&data_dir.join("seeky.db"), &PRIVATE.repeat(1_000))?;
+    let opened =
+        Engine::open_lexical_for_test(common::config(&test_dir), Arc::new(common::NoopEvents));
+    let Err(EngineError::Storage(store)) = opened else {
+        return Err("a file that is no database was opened".into());
+    };
+
+    let document = test_dir.join("private.docx");
+    write(&document, PRIVATE)?;
+    let input = ExtractInput {
+        path: &document,
+        format: DocumentFormat::Docx,
+        class: FileClass::Document,
+    };
+    let extraction = seeky_extract::InProcessExtraction::new()
+        .extract(
+            &input,
+            &ExtractLimits::for_format(input.format),
+            &CancelToken::new(),
+        )
+        .err()
+        .ok_or("a broken document was read")?;
+
+    let model = seeky_infer::describe_model(
+        &missing,
+        ProviderPolicy::Auto,
+        &seeky_infer::SessionConfig::default(),
+    );
+    let inference = model.err().ok_or("a missing model was read")?;
+    let io = std::fs::read_dir(&missing)
+        .err()
+        .ok_or("a missing folder")?;
+    Ok(vec![
+        busy.into(),
         IndexerError::ModeRejected,
         IndexerError::InvalidScope,
-        IndexerError::Io(std::io::ErrorKind::NotFound),
-        IndexerError::Store(seeky_store::StoreError::DiskFull),
-    ];
-    for error in errors {
+        IndexerError::InvalidRelPath,
+        IndexerError::ExclusionsUnreadable,
+        store.into(),
+        inference.into(),
+        extraction.into(),
+        io.into(),
+    ])
+}
+
+/// Every field of every error, as in [`ids_and_counts_only`].
+fn typed_error(error: &IndexerError) {
+    match error {
+        IndexerError::InstanceBusy
+        | IndexerError::ModeRejected
+        | IndexerError::InvalidScope
+        | IndexerError::InvalidRelPath
+        | IndexerError::ExclusionsUnreadable => {}
+        IndexerError::Store(error) => typed_store_error(error),
+        IndexerError::Inference(error) => typed_inference_error(error),
+        IndexerError::Extraction(error) => no_text(*error),
+        IndexerError::Io(kind) => no_text(*kind),
+    }
+}
+
+fn typed_store_error(error: &StoreError) {
+    match error {
+        StoreError::UnrecognizedSchema
+        | StoreError::DiskFull
+        | StoreError::WriterClosed
+        | StoreError::WritesPaused
+        | StoreError::StaleJob => {}
+        StoreError::SchemaTooNew { found, supported } => no_text((*found, *supported)),
+        StoreError::MigrationFailed { from, to } => no_text((*from, *to)),
+        StoreError::Corrupt { component } => no_text(*component),
+        StoreError::InsufficientDisk { needed, available } => no_text((*needed, *available)),
+        StoreError::GenerationConflict(conflict) => match conflict {
+            // The channel is `"text"` or `"visual"`.
+            GenerationConflict::ChannelActive(_) | GenerationConflict::NoActive(_) => {}
+            GenerationConflict::NotBuilding(id)
+            | GenerationConflict::NotActive(id)
+            | GenerationConflict::NotCaughtUp(id)
+            | GenerationConflict::BelowCoverage(id) => no_text(*id),
+            GenerationConflict::ComponentNotAllowed {
+                channel: _,
+                component,
+            }
+            | GenerationConflict::ComponentRequired {
+                channel: _,
+                component,
+            } => no_text(*component),
+        },
+        StoreError::NotFound(entity) => no_text(*entity),
+        StoreError::Sqlite(code) => no_text(*code),
+        StoreError::Io(kind) => no_text(*kind),
+        StoreError::Index(error) => match error {
+            IndexError::NonFiniteVector
+            | IndexError::SpaceMismatch
+            | IndexError::DiskFull
+            | IndexError::InvalidBm25Parameters => {}
+            IndexError::DimensionMismatch { expected, got } => no_text((*expected, *got)),
+            IndexError::Corrupt { kind } | IndexError::Unavailable { kind } => no_text(*kind),
+            IndexError::Io(kind) => no_text(*kind),
+            IndexError::Backend { backend, code } => no_text((*backend, *code)),
+        },
+    }
+}
+
+fn typed_inference_error(error: &InferError) {
+    match error {
+        // The licence that a model file names, and the shapes of two tensors.
+        InferError::LicenseRejected { spdx: _ }
+        | InferError::ShapeMismatch {
+            expected: _,
+            got: _,
+        } => {}
+        InferError::InvalidAssetPath | InferError::NonFiniteOutput | InferError::Cancelled => {}
+        InferError::ManifestInvalid { reason, field } => no_text((*reason, *field)),
+        InferError::MissingAsset { kind } | InferError::ChecksumMismatch { kind } => {
+            no_text(*kind);
+        }
+        InferError::ComponentNotFound { component } => no_text(*component),
+        InferError::NoCompatibleVariant { provider }
+        | InferError::ProviderUnavailable { provider } => no_text(*provider),
+        InferError::InvalidTruncationDimension { requested } => no_text(*requested),
+        InferError::ParityFailed {
+            provider,
+            measured,
+            required,
+        } => no_text((*provider, *measured, *required)),
+        InferError::Tokenizer { kind } => no_text(*kind),
+        InferError::InvalidImage { reason } => no_text(*reason),
+        InferError::Runtime { provider, code } => no_text((*provider, *code)),
+        InferError::Io(kind) => no_text(*kind),
+    }
+}
+
+// SPEC-0007-R36: a failure is one of the kinds, never a message.
+#[test]
+fn pipeline_errors_are_typed_without_free_text() -> common::TestResult {
+    one_error_of_each_kind()?.iter().for_each(typed_error);
+    Ok(())
+}
+
+// SPEC-0007-R39: no indexer error carries a path or user text.
+#[test]
+fn indexer_errors_contain_no_sentinels() -> common::TestResult {
+    for error in one_error_of_each_kind()? {
         let rendered = format!("{error} {error:?}");
-        assert!(!rendered.contains(sentinel), "leaked sentinel: {rendered}");
+        assert!(!rendered.contains(PRIVATE), "leaked sentinel: {rendered}");
         assert!(
             !rendered.contains('\\') && !rendered.contains('/'),
             "{rendered}"
         );
     }
+    Ok(())
 }
 
-// SPEC-0007-R35/R39: the frozen v1 payload keeps its fields and is the only
-// path-bearing event surface.
+// SPEC-0007-R35: the frozen v1 payload keeps its fields.
 #[test]
 fn v1_index_progress_keeps_file_and_message() {
     let progress = seeky_engine::IndexProgress {
