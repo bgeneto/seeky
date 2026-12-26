@@ -1,0 +1,75 @@
+# Decisions that rest on a measurement
+
+A number is valid only as long as the search, the corpus, and the kinds of questions are those that it
+measured ([ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), decision 6).
+This table says which decisions still have a valid number behind them.
+
+**An expired number does not switch a decision off.** The decision stays in force until it is measured
+again. But nobody may use the number as a reason for a new decision, as a baseline, or to say how
+good Seeky is.
+
+| State | Meaning |
+|---|---|
+| not affected | The measurement did not run the ranking, and what it did run has not changed |
+| expired | The search, the corpus, or the kinds of questions are no longer those of the measurement |
+| replaced | A later ADR decides it |
+
+A decision with two measurements has a state for each.
+
+Two searches are named below. The **first search** is the one of the prototype. The application left it
+when the search sessions came (SPEC-0002 v2), but `seeky-bench` still measured it whenever a
+configuration had no `ranking` section. The **application of a day** is the ranking that a user had on
+that day.
+
+The old sets are parts of one another: `sdc-v1` has 322 questions about documents, `sdc-v2` has 226 of
+them, and `sdc-v3` has 168 of those. None has code beside the documents, data files, files without
+text, or a question with singular and plural swapped.
+
+## Order of the results, and what goes into the index
+
+State on 2026-12-25. Steps are those of the plan
+[`2026-12-25-search-ranking`](../plans/2026-12-25-search-ranking/plan.md).
+
+| ADR | What it decides | What was measured | State | Measured again in |
+|---|---|---|---|---|
+| [0027](../adr/0027-progressive-reranking-budget.md), [0081](../adr/0081-rerank-reaggregation-s6-budget-and-ocr-context.md) | The reranker is optional. It reads 10 documents, 512 tokens each | Application of 2026-12-07; 40 to 168 questions of the old sets. Its time for 10 documents was measured apart | quality expired; time not affected | S4.10, S7.1 to S7.3 |
+| [0030](../adr/0030-lexical-engine-and-analyzer.md) | The text index ignores accents and does not reduce words to a stem | The text index alone; 40 questions. None had singular and plural swapped | expired | S3.3 and S3.8 bring the word forms with the query and measure them, so a stem in the index would add nothing. Accents need no measurement: people type without them |
+| [0031](../adr/0031-filename-index.md) | How a file name matches | | replaced by 0083 | |
+| [0033](../adr/0033-chunking-recipe-and-context-header.md), [0068](../adr/0068-structure-aware-chunking-default.md) | Longer passages that follow the structure of a document | | replaced by 0069 | |
+| [0035](../adr/0035-fusion-default.md) | The lists are joined by position, not by score | The first search; 40 questions | expired; its weights are replaced by 0054 | S4.5, S4.8 |
+| [0043](../adr/0043-default-text-embedding-model.md), [0048](../adr/0048-1-0-default-stack-confirmed-on-dev.md) | The embedding model `bekko-a8m` | Vectors alone, on `mldr-pt` and `beir-scifact`. The comparison of the three finalists in the application was planned and never made: its [report](results/2026-11-30-embedding-stage-c/report.md) is an empty form | vectors alone: not affected; as the choice for a real desk: expired | S8.2 |
+| [0048](../adr/0048-1-0-default-stack-confirmed-on-dev.md) | The set of defaults of version 1.0 | The first search; `sdc-v2` | expired; parts replaced by 0051, 0054, 0067, 0083 | S4.12 |
+| [0051](../adr/0051-progressive-ranking-default.md) | No step that spreads the results over more subjects | Application of 2026-11-30; `sdc-v2` | expired | S8.5 |
+| [0054](../adr/0054-query-class-weighted-fusion-default.md) | The weight of names, text, and meaning depends on the type of the query | Application of 2026-12-01; `sdc-v3` and 40 questions | expired | S4.5 to S4.8, where one score takes its place |
+| [0069](../adr/0069-defer-structure-chunking-default.md) | Passages of 1,200 characters that share 200 | The first search, text only; 40 questions, and the loss came from a group of 5 | expired | S8.1 |
+| [0070](../adr/0070-query-time-high-df-lexical-pruning.md) | A word that is in more than half of the passages leaves the text query | The first search, text only; `sdc-v1`, `mldr-pt`, `beir-scifact` | expired; amended by 0104 | S4.8 |
+| [0075](../adr/0075-code-semantic-distillation.md) | Source code gets vectors for comments and declarations only | Number of vectors and time. Its effect on the results was never measured | size not affected; quality never measured | S8.4 |
+| [0077](../adr/0077-document-context-enrichment.md) | Dates in words and table headers are added to the first passage | A program outside the engine, with one passage for each document; 48 and 40 questions | expired | S8.5 |
+| [0083](../adr/0083-relevance-funnel-filename-scoring-and-identifier-clause.md) | Names match by the number of words covered; words around a code are optional | Application of 2026-12-07; `sdc-v3` | expired | S3.8, S4.3, S4.8 |
+| [0085](../adr/0085-navigational-filename-fusion-weight.md) | More weight for names, tried and not adopted | Application of 2026-12-08; `sdc-v3` and three small sets | expired; no default rests on it | |
+| [0086](../adr/0086-filename-digit-terms-and-navigational-rerun.md) | A digit is a word of a name; more weight for names when the query looks like a name | Application of 2026-12-08; `sdc-v3` and three small sets | expired | S3.6, S4.6 |
+| [0090](../adr/0090-short-document-passage-floor.md) | A very short document gets one passage | The reason needs no ranking: before, no search found these files. Its effect on the order was guarded with the first search | reason not affected; effect on the order expired | S8.5 |
+| [0104](../adr/0104-function-words-leave-the-full-text-query.md) | Prepositions and articles leave the text query | Application of 2026-12-25; the old sets. Time on a real index | expired as to quality, since the old sets are no longer the picture of real use; time not affected | S3.5, S4.8 |
+
+The reason of [0044](../adr/0044-structured-extraction-default.md) (one extractor for every format) is that
+it reads 2,521 files that the old one skipped. That does not depend on the ranking: not affected.
+
+## Not affected
+
+These measured something other than the order of the results. Each one expires when the thing in the
+second column changes.
+
+| ADR | What was measured |
+|---|---|
+| [0067](../adr/0067-mmap-int8-flat-vector-backend.md) (replaced 0034) | How many of the nearest vectors the small index finds, its size, and its time |
+| [0056](../adr/0056-indexing-batch-window-default.md), [0057](../adr/0057-webgpu-pack-ships-at-measured-ratio.md), [0061](../adr/0061-speed-test-methodology-and-auto-tie-rule.md), [0073](../adr/0073-first-run-webgpu-and-onboarding-calibration.md), [0103](../adr/0103-the-cpu-takes-over-from-a-busy-card.md) | Speed of the CPU and of the graphics card, and equal vectors from both |
+| [0058](../adr/0058-large-document-work-budgets.md), [0060](../adr/0060-incremental-ocr-passes.md) | Time and memory for large files and for text recognition |
+| [0064](../adr/0064-memory-pressure-relief.md), [0066](../adr/0066-compact-sqlite-v11-storage.md), [0071](../adr/0071-memory-footprint-and-pressure-liveness.md), [0095](../adr/0095-startup-critical-path.md) to [0102](../adr/0102-idle-lanes-sleep-until-an-event-or-a-deadline.md) | Memory, size on disk, and time to open, index, idle, and exit |
+
+## How to keep this table
+
+- The commit that moves the golden files, or a default of the ranking, updates the rows that it touches
+  (ADR-0105, decision 7).
+- A row leaves *expired* only with a link to a report that names its pipeline, its corpus, and its
+  questions.
+- A new decision with a number gets a row in the commit that accepts it.

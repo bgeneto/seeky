@@ -71,20 +71,30 @@ independent review of this plan.
 
 | # | Finding | From | Step |
 |---|---|---|---|
-| C1 | Without a `ranking` section the evaluator measures the frozen pipeline; written down on 2026-12-07 and not fixed | M | S1.2 |
+| C1 | Without a `ranking` section the evaluator measures the frozen pipeline; written down on 2026-12-07 and not fixed | M | S1.13 |
 | C2 | The quality gate of the CI and eight more configurations measure the frozen pipeline | M | S1.3 |
 | C3 | The frozen pipeline is not frozen: it runs the shared code of the application with old weights, so each change of the application changes it as well | R | S1.2 |
-| C4 | An index used for a test can carry a list of common words computed by another version (it happened on 2026-12-25) | M | S1.2, S3.4 |
+| C4 | An index used for a test can carry a list of common words computed by another version (it happened on 2026-12-25) | M | S1.12, S3.4 |
 | C5 | Decisions rest on measurements of a pipeline and a corpus that no longer exist | U M | S1.1, S1.4 |
-| C6 | Gate Q2 is decided by groups of 13 to 37 questions | M | S1.1, S1.6 |
-| C7 | `sdc-v1`, `sdc-v2` and `sdc-v3` ask the same questions; counted three times, their intervals are too narrow | R M | S1.1 |
-| C8 | The test sets do not look like a real desk | U M | S1.5, S1.6 |
+| C6 | Gate Q2 is decided by groups of 13 to 37 questions | M | S1.1, S1.6, S1.14 |
+| C7 | `sdc-v1`, `sdc-v2` and `sdc-v3` ask the same questions; counted three times, their intervals are too narrow | R M | S1.1, S1.14 |
+| C8 | The test sets do not look like a real desk | U M | S1.5, S1.6, S1.15, S1.16 |
 | C9 | There is no safe way to measure on the maintainer's own index | U | S1.7 |
 | C10 | Searches made from the documents favor text; a person must judge | M | S1.8, S4.12 |
 | C11 | The history does not know which result was opened | M R | **No** for now: ADR-0045 forbids it, to protect the user. S1.7 and S1.8 give the evidence without it (open question 1) |
-| C12 | 84 tests that specs promise do not exist; two of the defects above are in that list | M | S1.10 for the eight of search, S1.11 for the 29 of the evaluation. The other 47 are of other areas: **No** here, they need their own plan |
+| C12 | 84 tests that specs promise do not exist; two of the defects above are in that list | M | S1.10 for the eight of search, S1.11 and S1.17 for the 29 of the evaluation. The other 47 are of other areas: **No** here, they need their own plan |
 | C13 | No comparison with other products, so "the best" is not shown | M | **No** here: a person must install and run them. Maintainer queue, after Wave 4 |
 | C14 | The report of PR 233 measured the frozen pipeline | P | Corrected in PR 233 |
+| C15 | `search_ranked`, the entry point for evaluation, gives a typed folder (`in:`) or date (`yesterday`) to the model as part of the question; the application does not | E | S1.2 |
+| C16 | `ocr`, `idle`, and the probe of `perf` search with the frozen pipeline, too | E | S1.13 |
+| C17 | An old ranking document in a configuration measures old modes without a word: a field that it does not name takes the value of before ADR-0083 | E | S1.13 |
+| C18 | `compare` asks for an ADR to compare any two configurations, also two variants of the ranking; so the permission is given each time and protects nothing | E | S1.13 |
+| C19 | The application shows one copy of a file, and the evaluator counts the other copies as missing; with three copies a perfect answer gets 47 of 100 points | M | S1.14 |
+| C20 | With source code on, `eval` asks only the code questions and counts every other one as zero: 5.12 instead of 46.12 on `sdc-smoke` | M R | S1.13 |
+| C21 | A variant of the ranking needs an index of its own, although the ranking changes nothing in an index | E | S1.13 |
+| C22 | When the code changes the order and the configuration stays, nothing in a record says so: two builds look like one | R | S1.2, S1.13 |
+| C23 | The sets of one line judge the same question differently: 206 of the 264 questions of `sdc-v2` have other judgments than in `sdc-v1` | M R | S1.14 |
+| C24 | The index of ADRs had no line for four accepted ones (0082, 0085, 0086, 0092) | R | Corrected with S1.1 |
 
 ## D. Speed and wasted work
 

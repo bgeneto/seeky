@@ -12,13 +12,16 @@
 
 ## Current state
 
-- **Next:** S1.1, the ADR and the spec amendments of Wave 1, reviewed before the code.
+- **Next:** S1.2, the engine has one search: tests first, then the golden files again, once.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
+  and `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** [`findings.md`](findings.md) ties every finding to a step;
   a step may not be dropped without changing its line there. [`evidence.md`](evidence.md)
   holds the measurements. Pull request 233 is on `main`: this plan uses its list of function
   words. Measure on a copy of an index, never on the data folder of the maintainer.
+  In the specs, a requirement that this wave changes says "text open until S1.x". That step
+  removes these words, and puts the new names of tests in the table §6.1 of the spec.
 
 ## Context and goal
 
@@ -151,7 +154,7 @@ supersedes that decision, in part or whole, and that the index of ADRs says so.
 
 | Wave | ADR | Specs |
 |---|---|---|
-| 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (§10.5.5), 0003 (R18, R29), 0004, 0006 (R23, R30), 0010 (R1, R42) |
+| 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (R3, R4, R17, R25, R41, R69, R70), 0003 (R17 to R19, R41 to R49), 0004 (R24, R28 to R32), 0006 (R23, R30, R44), 0010 (R1, R4, R42, R58, R70) |
 | 2 | new: every file can be found. Changes 0083 (the table of names also holds files without text) and 0055 (quotes and minus read the name) | 0002, 0006 (R19, R57), 0008 (R8, R26), 0009 (R21), 0010 (R14, R17, R18, R28, R31 to R33, R61), 0014 |
 | 3 | new: one reading of the query. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0070, 0084, and 0104 | 0006 (R44, R57), 0010 (R14 to R16, R19, R63), 0014 |
 | 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0001 (§5.3, `unsafe`), 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
@@ -170,52 +173,72 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
 
 ### Wave 1 — A ruler that looks like a real desk
 
-- [ ] S1.1 The ADR of this wave (Records). A measurement names its pipeline, its corpus, and
+- [x] S1.1 The ADR of this wave (Records). A measurement names its pipeline, its corpus, and
   its kinds of queries, and expires when one of them changes. A question that is in several
   sets counts once. A group with fewer than 50 distinct questions is reported and joined with
   its parent, and does not decide Q2 alone
-- [ ] S1.2 `seeky-bench eval` and `bakeoff` run the pipeline of the application, always. The
-  "frozen" pipeline shares its code with the application, so every wave of this plan would
-  change it as well; it is removed, and the golden files are made again, once. The record names
-  the pipeline and the version of each derived set. `compare` refuses two different ones,
-  unless an ADR is named. "Today" is a build of the last commit before Wave 2
+- [~] S1.2 The engine has one search. The "frozen" pipeline shares its code with the
+  application, so every wave of this plan would change it as well; it is removed, and the golden
+  files are made again, once. Every entry point gives the same list as a session. The pipeline
+  gets a version number, which the golden files carry and which rises whenever the order
+  changes. "Today" is a build of the last commit before Wave 2
+- [ ] S1.12 A derived set stores the version of its rules, and a caller can wait until it is
+  current (brings this part of S3.4 forward: without it a record cannot name the set)
+- [ ] S1.13 `seeky-bench` runs the search of the application, always, and asks every question
+  that a run selects. The `ranking` section of a configuration names only what it changes, and
+  variants of the ranking share one index. The record names the pipeline and the version of each
+  derived set. `compare` refuses two different ones, unless an ADR is named, and says which
+  knobs of the ranking differ, and which commits
+- [ ] S1.14 `compare` joins several sets and counts a question once, with the judgments of the
+  newest set; small groups are joined with their parent; an exact copy counts as the file it
+  copies where the set says so. The record gives the kind of each question
 - [ ] S1.3 The nine configurations that measure the frozen pipeline by accident are repaired or
   deleted, and the quality gate of the CI measures the application. This moves its baseline:
   the pull request names the ADR of S1.1, and the maintainer applies the label (queue)
-- [ ] S1.4 A table under `docs/benchmarks/` lists the decisions that rest on measurements and
+- [x] S1.4 A table under `docs/benchmarks/` lists the decisions that rest on measurements and
   says which have expired (ADR-0030, 0035, 0043, 0048, 0051, 0054, 0069, 0070, 0077, 0081, 0083)
-- [ ] S1.5 Corpus: a profile `sdc-desk` of `tools/sdc-generator`, with the proportions of a
-  real desk (kinds of files, copies, scans, files without text, long files, glued names,
-  dates in names). Only sources that the project already accepted; built on demand, not committed
-- [ ] S1.6 Queries of `sdc-desk`, at least 50 distinct ones of each kind in `dev` and in `test`,
-  split by document, with the lengths of real use, and verified as ADR-0026 asks: name; name
+- [ ] S1.5 Corpus, first half: a profile `sdc-desk` of `tools/sdc-generator`, with the names,
+  folders, copies, data files, pictures, and files without text of a real desk. Only sources that
+  the project already accepted; built on demand, not committed
+- [ ] S1.15 Corpus, second half: long files, source code, scans, and texts of public datasets,
+  with their pins and notices; the proportions of a real desk are checked by a test
+- [ ] S1.6 Queries of `sdc-desk` that are made from their target, at least 50 distinct ones of
+  each kind in `dev` and in `test`, split by document, with the lengths of real use: name; name
   and detail; title; title and detail; content; number swapped; function words; folder; file
-  without text; scan; copies; code; data file; code number, also in lower case; quotes and
-  minus; typed filter; *conceptual* (an idea in other words); two languages; other languages;
-  without an answer
+  without text; scan; copies; data file; code number, also in lower case; quotes and minus; typed
+  filter; other languages; without an answer
 - [ ] S1.7 `seeky-bench desk-check`: the same kinds of queries, made from a copy of the user's
-  own index. It opens the copy read-only, prints totals only, and refuses to write into a
-  repository. It also prints the proportions of that index beside those of `sdc-desk`, so that
-  a set that no longer looks like real use is noticed
+  own index. It searches in a scratch copy, which it deletes, writes numbers only, and refuses
+  the folder of the application and any path inside a repository. It also gives the proportions
+  of that index beside those of `sdc-desk`, so that a set that no longer looks like real use is
+  noticed
 - [ ] S1.8 `seeky-bench blind`: writes one HTML file, which opens without a server, with two lists
   for each query, sides at random, "left / right / the same". The file has names of the user, so
-  it follows the rules of S1.7: never inside a repository, and only totals can be exported
-- [ ] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
-  It is the reference of every later wave
+  it follows the rules of S1.7, stays on that computer, and only totals can be exported
+- [ ] S1.16 Queries that a model writes: *conceptual* (an idea in other words), two languages,
+  and code, with the lists of S1.8 as their pool. A second model checks every question, as
+  ADR-0026 asks. A hosted model reads the synthetic files only; the local one reads the others.
+  The set is published
 - [ ] S1.10 The eight tests of search, extraction, text recognition, and reranker that specs
   promise and nobody wrote. One that fails today goes to its step in Wave 2 or 7
-- [ ] S1.11 The 29 promised tests of the evaluation itself (SPEC-0003 and SPEC-0004), such as
-  "a document with copies can be judged" and "a filter does not hide a cut list": written, or
-  the requirement is amended with the reason
+- [ ] S1.11 The promised tests of SPEC-0003 (the evaluation), such as "a filter does not hide a
+  cut list": written, or the requirement is amended with the reason
+- [ ] S1.17 The promised tests of SPEC-0004 (the test data), such as "a document with copies can
+  be judged": the same rule
+- [ ] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
+  It is the reference of every later wave
 
 **Acceptance:** the record of every run says what was measured; the desk check gives the
 order of size of [`evidence.md`](evidence.md) section 2; no private text in any output.
 **Gates:** the search does not change: the lists of the application before and after this wave
 are equal.
-**Tests:** `eval_and_bakeoff_run_the_app_pipeline`, `compare_refuses_two_pipelines_without_an_adr`,
-`a_question_in_two_sets_counts_once`, `the_desk_profile_is_deterministic`,
-`desk_check_prints_totals_only`, `desk_check_does_not_write_to_the_index`,
-`desk_check_and_blind_refuse_a_repository_as_output`, `blind_pairs_hide_which_side_is_new`.
+**Tests:** `every_entry_point_returns_the_list_of_the_session`,
+`a_capture_of_another_order_needs_a_new_version`,
+`every_command_that_searches_runs_the_app_pipeline`, `a_code_enabled_run_asks_every_question`,
+`compare_refuses_two_pipelines_without_an_adr`, `a_question_in_two_sets_counts_once`,
+`the_desk_profile_is_deterministic`, `desk_check_writes_numbers_only`,
+`desk_check_and_blind_do_not_write_to_the_index`, `desk_check_and_blind_refuse_a_repository`,
+`blind_pairs_hide_which_side_is_new`, and the others that the amended specs name.
 
 ### Wave 2 — No file is hidden
 
@@ -537,9 +560,37 @@ for new indexing; a tie keeps what exists.
   cases without a value have rules; the opened result leaves the plan because of ADR-0045; the
   reranker adds to the score before the new default; every wave names its records and gates.
 
+### D4 — How the steps of Wave 1 were split (2026-12-25)
+
+- By: llm:claude-opus-5-6
+- S1.2, S1.5, S1.6, and S1.11 were each more than one commit can hold (AGENTS §4.7). They became
+  S1.2 + S1.12 + S1.13 + S1.14, S1.5 + S1.15, S1.6 + S1.16, and S1.11 + S1.17. Nothing was dropped.
+  The version of a derived set comes from S3.4, because the records of this wave need it; the rest of
+  S3.4 stays there.
+- Found while reading the code for S1.1: `search_ranked`, the entry point for evaluation, gave a
+  typed folder or date to the model as part of the question, and the application does not. S1.2 closes
+  it: one search.
+
+### D5 — What the review of S1.1 changed (2026-12-25)
+
+- By: llm:claude-opus-5-6, after a review by an agent that did not write the ADR (17 points; each
+  one checked in the code or in the data, and accepted).
+- The main ones: the pipeline has a version number, because a record could not say that the code
+  had changed the order; a question that is in several sets takes the judgments of the newest one, not
+  a mean; a run with code asks every question (it counted the others as zero); `desk-check` and
+  `blind` search in a scratch copy, since opening an index writes to it; the questions that a model
+  writes have a pool.
+- Considered and refused: letting a hosted model read text that is public but not synthetic. ADR-0026
+  and ADR-0028 forbid it, this plan was approved with them, and the local model is enough. Only the
+  maintainer should loosen a limit of this kind.
+- S1.16 comes after S1.8, because its pool is made with the lists of `blind`.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
   screen, and changed after an independent review (D3); waits for approval.
 - 2026-12-25 — llm:claude-opus-5-6 — approved by the maintainer, with the recommendations of the
   three open questions. Pull request 233 is merged. Next: S1.1.
+- 2026-12-25 — llm:claude-opus-5-6 — S1.1 and S1.4: ADR-0105, the amendments of five specs, and
+  the table of decisions, accepted after two readings by an independent reviewer (D5). Nearly
+  every decision about the order of results rests on an expired number. Next: S1.2.

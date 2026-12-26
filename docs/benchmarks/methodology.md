@@ -62,6 +62,9 @@ Seeky's own corpus, built to resemble a real user's folders.
 - **Scales:** `sdc-smoke` (~200 files, committed, used in CI), `sdc-s`
   (~10k files / ~100k passages), `sdc-m` (~100k files / ~1M passages, extended
   with distractors).
+- **The desk:** `sdc-desk` (6,000 files, SPEC-0004-R28) has the proportions of a real
+  desk: code, data, and pictures beside the documents, many copies, files without
+  text, and long files. It decides changes of the ranking ([ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md)).
 - **Generator:** `bench/corpora/sdc/` builds the corpus deterministically from
   pinned source manifests (URL + SHA-256). Bulk data is never committed.
 
@@ -102,6 +105,11 @@ Seeky's own corpus, built to resemble a real user's folders.
 - **Splits:** `dev` (tuning allowed) and `test` (gate decisions only; never used
   for tuning). Target ≥ 600 queries total, ≥ 60 per category, ≥ 100 per primary
   language.
+- **Kinds:** `sdc-desk-v1` also says how a person asked (words of a name, of a title, of
+  the text, with the plural swapped, and so on; SPEC-0004-R30), with at least 50 distinct
+  questions of each kind in `dev` and in `test`.
+- **A question counts once.** `sdc-v2` and `sdc-v3` are parts of `sdc-v1`. Joined, their
+  questions are counted by query ID, not by row ([ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), SPEC-0003-R44).
 
 Source-code documents and `code_search` queries run only in the `code_enabled`
 configuration (ADR-0024). Default Q1/Q2 reporting and the WP-1.8 smoke gate
@@ -124,7 +132,9 @@ verified before WP-1.8 starts.
 | COCO Captions, Flickr30k *(visual pack)* | Classic text ↔ image retrieval | en | Research terms — internal use only |
 
 Public datasets complement SDC; the **SDC test split is the deciding dataset**
-for product defaults. **Release 1.0 exception
+for product defaults. For the ranking this is `sdc-desk-v1` ([ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md)): `dev` to choose,
+and `test` once for each decision, through the confirmation of SPEC-0003-R21. The `test`
+splits of `sdc-v1` to `sdc-v3` stay sealed. **Release 1.0 exception
 ([ADR-0047](../adr/0047-release-1-0-decides-on-dev.md)):** 1.0 defaults are
 decided and confirmed on the SDC `dev` split, and `test` stays sealed.
 A candidate that wins SDC but collapses on public sets is
@@ -133,7 +143,8 @@ investigated before selection.
 ### 2.4 Private corpora
 
 Developers may run `seeky-bench` on their own folders. Only aggregate metrics
-may be committed — never content, file names, or paths.
+may be committed — never content, file names, or paths. `seeky-bench desk-check` and
+`blind` (SPEC-0003-R46 to R48) do this on a copy of an index. They are a check, never a gate.
 
 ### 2.5 Extraction and OCR ground truth
 
@@ -277,8 +288,8 @@ starts. Conditions: A4 page at 300 dpi, T1 CPU-only, background priority.
 
 | ID | Gate |
 |---|---|
-| Q1 | The default pipeline beats BM25-only, the PoC baseline (B0), and the best single retriever on SDC-test weighted nDCG@10, statistically significant |
-| Q2 | No language slice or query category regresses by more than 2.0 nDCG@10 points versus the current default; code search is compared only between `code_enabled` configurations |
+| Q1 | The default pipeline beats BM25-only, the PoC baseline (B0), and the best single retriever on SDC-test weighted nDCG@10, statistically significant. B0 is the first search; since ADR-0105 it is a build (tag `v0.7.9`, configuration `b0-poc-cpu`), no longer a mode of the engine |
+| Q2 | No language slice or query category regresses by more than 2.0 nDCG@10 points versus the current default, read on groups with at least 50 distinct questions; a smaller group is reported and joined with its parent (SPEC-0003-R45, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md)); code search is compared only between `code_enabled` configurations |
 | Q3 | Candidate generation document Recall@100 ≥ 0.95 on known-item, identifier, and needle slices |
 | Q4 | Collapsible duplicate rate@10 ≤ 5 % on the duplicate-heavy slice, with family Recall@10 not lower than the same system with dedupe off ([ADR-0036](../adr/0036-q4-gate-counts-collapsible-duplicates.md); metrics in SPEC-0003-R33). The all-kinds duplicate rate and literal Recall@10 are still reported, but do not decide the gate |
 | Q5 | Vector quantization/ANN: Recall@100 ≥ 0.99 versus exact f32 after rescoring |
@@ -310,6 +321,7 @@ background priority, photos up to 12 MP.
 - Latency: ≥ 1,000 queries per stage or ≥ 30 repetitions of a fixed query set;
   percentiles with bootstrap CIs; never compare runs from different tiers.
 - A difference inside the confidence interval is a tie.
+- The unit is the distinct question, also when several sets are joined.
 
 ## 7. Decision rule for bake-offs
 
@@ -559,7 +571,8 @@ Governed by [ADR-0023](../adr/0023-multimodal-ready-engine.md); candidates in
 ## 9. Tooling
 
 - `tools/seeky-bench` drives the real engine crates headlessly:
-  `index`, `eval`, `perf`, `compare`, `report`, `bakeoff` (§8).
+  `index`, `eval`, `perf`, `compare`, `report`, `bakeoff` (§8), `desk-check`, `blind`.
+  Every one of them searches as the application does (SPEC-0003-R41).
 - `crates/seeky-eval` implements loaders (BEIR-style `corpus/queries/qrels`
   layout plus SDC metadata), metrics, statistics, and report writers.
 - Microbenchmarks for hot paths use Rust benchmark harnesses (criterion/divan
@@ -583,3 +596,6 @@ Governed by [ADR-0023](../adr/0023-multimodal-ready-engine.md); candidates in
 - Raw run outputs larger than a few MB are not committed; the report records how
   to regenerate them.
 - A report never contains document content from private corpora.
+- A report names its pipeline, and a number is valid only as long as the pipeline, the
+  corpus, and the kinds of questions are those that it measured ([ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md)). The table
+  [`decisions.md`](decisions.md) says which decisions rest on expired numbers.

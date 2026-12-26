@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.9 (text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.10 (the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -72,7 +72,7 @@ All requirements are open. The WP column is the implementation owner.
 | SPEC-0004-R12 | WP-1.3 | Where a profile contains source code, the generator shall label it `file_class = "source_code"`, place it under a disjoint code root, and emit `default` and `code_enabled` roots such that `default` excludes all source code and `code_enabled` includes it, consistent with ADR-0024 and the conflict recorded in §7. | `default_root_contains_no_source_code`; `code_enabled_root_adds_only_code`; `code_queries_require_code_enabled_configuration` | Implemented (WP-1.3) |
 | SPEC-0004-R13 | WP-1.3 | If a source manifest, cached source, profile, canonical document, or output sidecar is malformed, then the generator shall stop with a typed, location-bearing error and no panic, shall not silently skip the item, and shall leave any pre-existing output tree unchanged. | malformed-input matrix; `failed_build_is_atomic`; fuzz targets for JSON/JSONL and source-cache readers | Implemented (WP-1.3) |
 | SPEC-0004-R14 | WP-1.3 | The generator shall be development-only tooling under `tools/sdc-generator/`, with the command interface in §4.1; only `fetch` may use the network, and `build`, `verify`, `stamp-mtimes`, and judgment validation shall work with networking disabled. | `build_and_verify_never_access_network`; command smoke tests; dependency/license inspection | Implemented (WP-1.3) |
-| SPEC-0004-R15 | WP-1.4 | The query set shall represent exactly the nine category values in §4.5 in the query schema, and each query shall carry language, target-language, split, evaluation-configuration, and provenance fields; mixed metadata queries shall additionally carry structured filters rather than encoding them only in prose. | `query_schema_accepts_all_nine_categories`; `mixed_metadata_queries_have_structured_filters`; malformed-query tests | Implemented (WP-1.4) |
+| SPEC-0004-R15 | WP-1.4 | The query set shall represent exactly the nine category values in §4.5 in the query schema, and each query shall carry language, target-language, split, evaluation-configuration, and provenance fields; mixed metadata queries shall additionally carry structured filters rather than encoding them only in prose (the kind `typed_filter` of R30 is the exception). | `query_schema_accepts_all_nine_categories`; `mixed_metadata_queries_have_structured_filters`; malformed-query tests | Implemented (WP-1.4) |
 | SPEC-0004-R16 | WP-1.4 | The full `sdc-v1` judgment set shall contain at least 600 distinct queries, at least 300 in each of `dev` and `test`, and at least 30 queries per category per split, assigned by the frozen stratified procedure in §5.4 before any system output is inspected. | `full_query_set_meets_category_and_split_minima`; `split_assignment_is_stratified_deterministic_and_predates_pools` | Implemented (WP-1.4) |
 | SPEC-0004-R17 | WP-1.4 | The full query set shall contain at least 100 Portuguese and 100 English monolingual queries overall and at least 40 of each per split, at least 30 cross-language queries per split, at least 20 queries each for Spanish, French, and German overall, and at least 10 non-Latin non-regression queries. | `language_and_cross_lingual_slices_meet_minima`; `non_latin_queries_are_non_regression_only` | Implemented (WP-1.4) |
 | SPEC-0004-R18 | WP-1.4 | Document judgments shall use the graded schema in §4.6 with integer relevance 0–3 and the rubric in §5.5, and shall allow a known-item target, its explicitly judged duplicates, and multiple relevant exploratory documents without collapsing them into an assumed single answer. | `document_qrels_validate_grades_and_references`; `known_item_duplicates_and_multiple_relevant_docs_are_representable` | Implemented (WP-1.4) |
@@ -81,10 +81,15 @@ All requirements are open. The WP column is the implementation owner.
 | SPEC-0004-R21 | WP-1.4 | When an LLM drafts queries or candidate judgments, it shall run as development tooling, offline for any corpus that is not synthetic and redistributable (a hosted model may draft only for synthetic, redistributable corpora such as SDC, ADR-0028), and a human or model reviewer (ADR-0026) shall verify the query intent and every relevance grade against the referenced corpus text before the item can enter a benchmark-eligible split. | workflow inspection; `llm_draft_cannot_be_promoted_without_human_verification`; `model_reviewer_may_verify_but_not_its_own_draft`; network-boundary test of drafting tool | Implemented (WP-1.4) |
 | SPEC-0004-R22 | WP-1.4 | If an item is unverified or lacks required provenance, then the publisher shall refuse its promotion and the SDC loader shall reject any benchmark set containing it; rejected and draft records may retain an intended split only in the quarantined draft area and shall never enter `test`. | `draft_judgment_set_is_not_benchmark_eligible`; `unverified_item_never_enters_test`; `promotion_rejects_missing_provenance` | Implemented (WP-1.4) |
 | SPEC-0004-R23 | WP-1.4 | Once a judgment set has been used on `test`, the publisher shall keep its query membership and split assignments immutable and shall write corrections or additional judgments under a new judgment-set version rather than moving, deleting, or silently rewriting test history. | `frozen_test_membership_and_splits_are_immutable`; `correction_creates_new_judgment_set_version`; audit-trail inspection | Open |
-| SPEC-0004-R24 | WP-1.4 | For each system under test, the pooling workflow shall union document and passage candidates through depth 20, include known targets and manually discovered candidates, and require every pooled candidate to have an explicit verified or adjudicated judgment before the judgment set is frozen; the `test` pooling panel shall be predeclared before the first test exposure and later candidates shall not expand it under the same judgment-set version. | `pool_is_depth_20_union_of_all_systems`; `known_targets_and_manual_candidates_are_pooled`; `frozen_pool_has_no_unjudged_candidate`; `test_pool_panel_precedes_exposure` | Implemented (WP-1.4; sdc-v2 published) |
+| SPEC-0004-R24 | WP-1.4 | For each system under test, the pooling workflow shall union document and passage candidates through depth 20, include known targets and manually discovered candidates, and require every pooled candidate to have an explicit verified or adjudicated judgment before the judgment set is frozen; the `test` pooling panel shall be predeclared before the first test exposure and later candidates shall not expand it under the same judgment-set version. A question that asks for one known file by construction (R31) has no pool: that file and its copies are its only relevant files. | `pool_is_depth_20_union_of_all_systems`; `known_targets_and_manual_candidates_are_pooled`; `frozen_pool_has_no_unjudged_candidate`; `test_pool_panel_precedes_exposure` | Implemented (WP-1.4; sdc-v2 published) |
 | SPEC-0004-R25 | WP-1.4 | The judgment schema shall distinguish an explicit grade 0 from an absent judgment and shall bind each judged target to its document or passage text SHA-256 so that stale judgments fail validation instead of silently attaching to changed content. | `explicit_zero_is_distinct_from_unjudged`; `changed_target_text_invalidates_qrel` | Implemented (WP-1.4) |
 | SPEC-0004-R26 | WP-1.4 | The committed `sdc-smoke-v1` set shall provide at least five verified `dev` queries per category with document and passage judgments and no benchmark-eligible `test` split; its eight non-code categories shall support the default WP-1.8 run and its code category shall require a separate code-enabled run. | `smoke_queries_cover_every_category_five_times`; `smoke_has_no_test_split`; `smoke_default_and_code_runs_use_disjoint_configurations` | Implemented (WP-1.4, H6: `sdc-smoke-v1` published 2026-11-28) |
 | SPEC-0004-R27 | WP-1.4 | Where `sdc-m` reuses the `sdc-s` query and judgment lineage, it shall preserve every judged target byte-for-byte and shall complete a new depth-20 pool top-up for candidates introduced at that scale before a new `test` gate is frozen. | `medium_profile_preserves_small_judged_targets`; `medium_test_freeze_requires_scale_specific_pool_topup` | Open |
+| SPEC-0004-R28 | S1.5, S1.15 | The generator shall provide the profile `sdc-desk`, a corpus with the proportions of a real desk that §4.4 gives, within 2 points for each: kinds of files, exact copies, files without text, passages in long files, names with glued words, and names with letters and digits. It shall be generated on demand, never committed, and byte-identical for the same seed and sources (R3). A picture without words and a PDF with one empty page (`format` `picture` and `empty-pdf`) are files without text: only their rows may have an empty `text`, they have no passage, and a judgment of them cites none, since their name is the evidence. | `the_desk_profile_is_deterministic`; `the_desk_profile_has_the_proportions_of_a_desk`; `only_a_file_without_text_may_have_an_empty_text`; `a_file_without_text_is_judged_by_its_name` | Open (v0.10, ADR-0105) |
+| SPEC-0004-R29 | S1.15 | Where the corpus of a profile is never committed (§4.4), a source item may be a prepared public dataset of SPEC-0003 §4.2 (`origin = "dataset"`: dataset ID, fingerprint, license) or a set of files of this repository (`origin = "repository"`: commit, paths, hash). Its class shall be `permissive-core` or `sharealike-extension` (§4.2), and, since the corpus is not committed, this repository redistributes nothing of it (ADR-0022). The notice of the source shall go to the notices of the corpus. The generator shall read them from the local copy, and shall refuse a copy whose hash is not the pinned one, and such a source in the profile of a committed corpus. | `a_dataset_source_is_refused_when_its_hash_differs`; `a_committed_corpus_refuses_a_dataset_source` | Open (v0.10, ADR-0105) |
+| SPEC-0004-R30 | S1.6 | A query may carry a `kind`, from the closed list of §4.5, that says how a person asked. Each kind of a question that has an answer belongs to one category. It may carry `answer`: `file` (only the judged files count, the default) or `family` (an exact copy counts as the file that it copies, SPEC-0003-R49). Sets without these fields stay valid, with the same query-set hash. | `every_kind_has_one_category`; `a_set_without_kinds_keeps_its_hash` | Open (v0.10, ADR-0105) |
+| SPEC-0004-R31 | S1.6, S1.16 | The set `sdc-desk-v1` shall have the same number of distinct questions, at least 50, of each kind that has an answer in `dev` and in `test` (R32 has the rule for the others). No file, and no copy of it, shall be the target of questions in both splits. The number of words shall follow the lengths of real use (§5.4). Each question has a known target. For the kinds built from words of the target, the generator shall check that no other file outside its family has all of these words in the same place (its name, its title, or one passage), so the target and its copies are the only relevant files. Questions of the kinds `conceptual`, `two_languages`, and `code` shall be drafted by a model or a person, not by a rule, and shall have the pool of R24 in both splits, made before any variant of the ranking runs on the set; a hosted model drafts them about synthetic files only (R21). Every question shall be verified as R20 to R22 say. | `the_desk_set_has_fifty_questions_of_each_kind_in_each_split`; `no_family_is_a_target_in_both_splits`; `the_target_is_the_only_family_with_the_words` | Open (v0.10, ADR-0105) |
+| SPEC-0004-R32 | S1.6 | Questions without an answer shall be in a file of their own, `negative_queries.<split>.jsonl`, with the reason why nothing answers them, at least 50 in each split; the split is drawn from the ID of the question, since it has no target. They have no judgments, enter no average, and are reported by the number of results shown and how many of them have none of the words. | `questions_without_an_answer_never_enter_an_average` | Open (v0.10, ADR-0105) |
 
 Status: `Open` → `Implemented` (code/data and tests merged, tagged with the WP)
 → `Verified` (applicable benchmark gate passed with a linked report). The
@@ -201,6 +206,14 @@ another declared permissive license. The generator records the resulting
 canonical source bytes in each corpus row's `source_sha256`. Every other item
 uses `origin = "external"` and the complete external pin shown above.
 
+**Local origins (v0.10, R29).** A profile whose corpus is never committed may also name
+`origin = "dataset"` (a public dataset that `seeky-bench` has prepared: `dataset_id`,
+`fingerprint`, and the license of its manifest) and `origin = "repository"` (files of
+this repository: `commit`, a sorted list of `paths`, and the SHA-256 of their joined
+bytes, read with `git show`, never from the working tree). Neither uses the network. Such an
+item carries the class of its license, `permissive-core` or `sharealike-extension`, as any
+other item does; `local-only` stays refused.
+
 `redistribution_class` is one of:
 
 | Value | Meaning |
@@ -256,6 +269,10 @@ the needle's code with one unique to the work (`XT-<4471 + work index>`), so
 every long report holds its own needle passage and a `needle_in_haystack` query
 can name one report family. `sdc-s` and `sdc-m` use `"per_document"`;
 `sdc-smoke` keeps `"shared"`.
+
+`sdc-desk` (v0.10) adds the renderer IDs `json`, `xml`, `csv`, `yaml`, `ini`, `log`,
+`picture`, and `empty-pdf`, and a `desk` object with the counts of its parts: kinds of
+files, copies, names, folders, and lengths. No other profile accepts these keys.
 
 ### 4.3 Corpus output and JSONL records
 
@@ -341,7 +358,8 @@ SDC metadata:
 the §4.2 renderer IDs; scanned images use `scanned-image`, and scanned PDFs use
 `scanned-pdf`. `languages` contains BCP-47 tags. `file_class` is `document` or
 `source_code`. `content_sha256` hashes the exact bytes at `relative_path`;
-`text_sha256` hashes the exact `text` string encoded as UTF-8. Synthetic
+`text_sha256` hashes the exact `text` string encoded as UTF-8. `text` is empty only
+where `format` is `picture` or `empty-pdf` (R28). Synthetic
 `modified_at` values support metadata queries and do not describe generation
 time. Version fields are either all null or all populated for a versioned
 record. The loader must not derive relevance or identity from a path or title.
@@ -469,6 +487,20 @@ hashes the canonical JSON array of `{source_set_id, file_sha256}`, sorted by
 | `sdc-smoke` | Exactly 200, including code root | At least 2,000 | Committed; the generated tree plus its `sdc-smoke-v1` judgments is at most **67,108,864 bytes (64 MiB)**; CI/dev only |
 | `sdc-s` | 9,500–10,500 | 90,000–110,000 | Generated, never committed in bulk; full `sdc-v1` judgments |
 | `sdc-m` | 95,000–105,000 | 900,000–1,100,000 | Generated, never committed in bulk; extends `sdc-s` with distractors |
+| `sdc-desk` | 6,000 | 50,000–100,000 | Generated, never committed; the deciding corpus of the ranking (ADR-0105) |
+
+`sdc-desk` follows the proportions of a real index, measured on 2026-12-25
+([`evidence.md`](../plans/2026-12-25-search-ranking/evidence.md) section 1). `seeky-bench desk-check`
+(SPEC-0003-R46) prints them again for any index, beside those of this corpus.
+
+| Proportion | `sdc-desk` | How it is counted |
+|---|---:|---|
+| Documents / code / data / images | 28 / 9 / 34 / 29 % of the files | by extension; data are `json`, `xml`, `csv`, `yaml`, `ini`, `log`, and the like |
+| Files with an exact copy | 60 % | files whose bytes another file also has |
+| Files without text | 26 % | pictures, and PDF files that hold only an empty page |
+| Passages in long files | 79 % | passages of files with more than 50 passages, over all passages |
+| Names with glued words | 10 % | `RelatorioFinalObra.pdf` |
+| Names with letters and digits | 21 % | codes, versions, dates |
 
 Rendered-file counts include all document and code files, not JSONL or notices.
 The smoke corpus includes every required renderer, at least one file in each of
@@ -568,6 +600,40 @@ defined below. A cross-language query need not be the only query whose
 `language_slice` is `cross_lingual`; category and language slice are separate
 reporting dimensions.
 
+**Kinds (v0.10, R30).** A kind says how a person asked; a category says what the
+answer is. A kind is optional. The list is closed:
+
+| Kind | A question of this kind | Category | `answer` |
+|---|---|---|---|
+| `name` | two or three words of the file name | `filename_partial` | `family` |
+| `no_text` | words of the name of a file without text | `filename_partial` | `family` |
+| `name_and_detail` | the name, and a word of the text | `known_item` | `family` |
+| `title` | words of the title | `known_item` | `family` |
+| `title_and_detail` | the title, and a word of the text | `known_item` | `family` |
+| `folder` | the name of a folder, and words of a file in it | `known_item` | `file` |
+| `copies` | words that only the name or the folder of one copy has | `known_item` | `file` |
+| `scan` | words of a scanned page | `known_item` | `family` |
+| `data` | words and values of a data file | `known_item` | `family` |
+| `quotes_and_minus` | a phrase in quotes, or a word with a minus | `known_item` | `family` |
+| `other_languages` | words of a file in Spanish, French, or German | `known_item` | `family` |
+| `content` | three or four words of one passage | `needle_in_haystack` | `family` |
+| `number_swapped` | the same, singular and plural swapped | `needle_in_haystack` | `family` |
+| `function_words` | the same, with prepositions and articles | `needle_in_haystack` | `family` |
+| `code_number` | the number of an invoice, a process, a part, also in lower case | `exact_identifier` | `family` |
+| `typed_filter` | words with a filter typed by the user (`ext:pdf`) | `mixed_semantic_metadata` | `family` |
+| `conceptual` | an idea, in words that the file does not use | `conceptual` | `family` |
+| `two_languages` | a question in one language, the file in another | `cross_language` | `family` |
+| `code` | what a piece of source code does | `code_search` | `family` |
+| `no_answer` | something that no file has | none: in a file of its own (R32) | none |
+
+A query of the kind `typed_filter` has its filter in `text`, as the user types it, and
+`filters` stays null: this is the only exception to the rule of R15. `sdc-desk-v1` is
+evaluated in the configuration `code_enabled`, since a real desk has documents and code
+together. Only its `code` questions carry `configuration = "code_enabled"`, and a run in that
+configuration asks all of them (SPEC-0003-R18). Where `answer` is `file`, the words
+of the question single out one copy: the generator takes only a target whose folder, or whose name,
+no other copy shares.
+
 ### 4.6 Judgment and provenance records
 
 A row in `qrels.<split>.documents.jsonl` is:
@@ -615,7 +681,7 @@ A row in `qrels.<split>.passages.jsonl` is:
 
 `grade` is an integer in `0..=3`; Boolean, float, and out-of-range grades are
 invalid. `evidence_passage_ids` is empty for grade 0 and nonempty for document
-grades 2 and 3. Every evidence passage must belong to the document and have its
+grades 2 and 3, except for a file without text (R28), which has no passage to cite. Every evidence passage must belong to the document and have its
 own positive passage judgment for the same query. `subtopic_labels` is empty
 outside `exploratory`; for exploratory grade 2/3 documents it contains one or
 more stable, query-local ASCII snake-case labels. Passage `evidence_spans` may
@@ -830,6 +896,13 @@ enter the weighted primary score. Code-search queries are likewise separate
 from the default configuration, as required by ADR-0024; see resolved question
 1 in §7.
 
+**`sdc-desk-v1` (v0.10, R31).** This set is split by family of files, not by query: the
+families are ordered with the digest of §4.4 (purpose `desk-family-split`), and every
+other one goes to `test`. A question then takes the split of its target. Its lengths follow
+69 searches that a person really made (words in the query, without half-typed ones): one
+word 9 %, two 23 %, three 25 %, four 23 %, five or more 20 %, as far as the kind allows. The
+old sets have a median of seven words, and a real desk three.
+
 ### 5.5 Relevance rubric and verification
 
 | Grade | Document meaning | Passage meaning |
@@ -871,7 +944,10 @@ hosted drafter is identified by its provider's pinned snapshot ID, works from a
 committed, versioned drafting instruction whose SHA-256 is the record's
 `llm_prompt_sha256` (today
 [`query-drafting-brief.md`](../benchmarks/query-drafting-brief.md)), and is
-never the reviewer of its own drafts. `qrels-drafter` itself stays offline. Model ID, immutable revision, and
+never the reviewer of its own drafts. `sdc-desk` also holds text that is not synthetic
+(R29), so a hosted model reads its synthetic files only: it drafts questions about
+them, and a local model verifies the questions and judges the pool, which can hold any
+file. `qrels-drafter` itself stays offline. Model ID, immutable revision, and
 prompt/input hash are provenance only; the model and its outputs never become
 a product component or a generated answer feature.
 
@@ -901,6 +977,11 @@ frozen `dev` set may be extended only under a new version as well, preventing
 silent baseline drift. Once `test` is exposed, even a corrected typo in a query
 or judgment creates a new judgment-set ID linked by `supersedes`; reports name
 the exact version used.
+
+The pool of `sdc-desk-v1` (R31) covers the kinds `conceptual`, `two_languages`, and
+`code`, in both splits, from three systems: the application, its text search alone, and its
+search by meaning alone. Their lists are written without any metric, before a variant of
+the ranking runs on the set. The other kinds ask for one known file and need none.
 
 `sdc-m` retains the `sdc-s` targets and their text hashes. Its added distractors
 may enter depth-20 pools and therefore require new judgments. Those judgments
@@ -985,6 +1066,18 @@ comments its requirement IDs.
 | `medium_profile_preserves_small_judged_targets` | R27 |
 | `medium_test_freeze_requires_scale_specific_pool_topup` | R24, R27 |
 | Fuzz source/profile/corpus/query/qrel/pool readers with arbitrary bytes; no panic, no partial output, bounded diagnostics | R13, R25 |
+| `the_desk_profile_is_deterministic` | R28 |
+| `the_desk_profile_has_the_proportions_of_a_desk` | R28 |
+| `only_a_file_without_text_may_have_an_empty_text` | R28 |
+| `a_file_without_text_is_judged_by_its_name` | R28 |
+| `a_dataset_source_is_refused_when_its_hash_differs` | R29 |
+| `a_committed_corpus_refuses_a_dataset_source` | R29 |
+| `every_kind_has_one_category` | R30 |
+| `a_set_without_kinds_keeps_its_hash` | R30 |
+| `the_desk_set_has_fifty_questions_of_each_kind_in_each_split` | R31 |
+| `no_family_is_a_target_in_both_splits` | R31 |
+| `the_target_is_the_only_family_with_the_words` | R31 |
+| `questions_without_an_answer_never_enter_an_average` | R32 |
 
 No unit test asserts ranking quality. Quality is measured only by
 `seeky-bench` under SPEC-0003 and the methodology.
@@ -1054,6 +1147,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.10 | 2026-12-25 | **The desk ([ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, step S1.1).** Adds the profile `sdc-desk` with the proportions of a real desk (R28), sources from a prepared dataset or from this repository for corpora that are never committed (R29), the kinds of questions and the rule for copies (R30), the set `sdc-desk-v1` with the same number of distinct questions, at least 50, of each kind in each split (R31), and questions without an answer (R32). Amends R24 (a question for one known file has no pool) and §5.5 (who reads which text of `sdc-desk`). |
 | 0.9 | 2026-12-08 | Plan `2026-12-08-declared-mtimes-and-navigational-fusion` step S1.1: §4.1 and R14 add the offline `stamp-mtimes` command, which restores declared `modified_at` mtimes on an existing tree (decision D-0095; SPEC-0003-R40 makes `seeky-bench index` require them). No requirement status changes; reviewed under ADR-0029 with the plan. |
 | 0.8 | 2026-11-28 | Maintainer decision 2026-11-28: `sdc-v1` is published before run pooling (§5.6) so engine work is not held by it; second H6 pass by `llm:deepseek-flash@2026-11-28` and Opus, then `bench/qrels/sdc/sdc-v1/` (720 queries, 360 dev / 360 test, empty pools, panel `b0-poc-cpu` and `b0-poc-lexical`). The depth-20 top-up (R24) ships as `sdc-v2` |
 | 0.7 | 2026-11-28 | Maintainer decision 2026-11-28 (WP-1.4 C3): optional profile field `needle_mode` (§4.2); `sdc-s` and `sdc-m` use `per_document`, so each long report carries a unique needle code. `sdc-s` rebuilt: same IDs, 85 long-report documents and 85 needle passages changed, corpus hash `3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4`; `sdc-smoke` unchanged |
