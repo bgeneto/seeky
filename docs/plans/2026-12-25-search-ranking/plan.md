@@ -12,14 +12,12 @@
 
 ## Current state
 
-- **Next:** `desk-check` (S1.7) is written and in its trial on a private copy. The questions of
-  `sdc-desk-v1` (S1.6) are being drafted; then a second model checks them, and S1.16 adds its three kinds.
-- **Work in progress:** S1.6 has its tools: sets split by family, questions without an answer, `judgments trim`.
-  Missing: the questions. S1.7 has two of its three parts on this branch: a private copy of an index is
-  opened, searched, and deleted (`tools/seeky-bench/src/private_index.rs`), and the questions are made
-  (`tools/seeky-bench/src/desk_questions/`). Missing: the command `desk-check`. Nothing of the other steps
-  is pushed. `sdc-desk` is built with the commands of [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md)
-  (about 80 seconds, 450 MB).
+- **Next:** the questions of `sdc-desk-v1` (S1.6, S1.16): the commands that draft and check them, then the
+  draft, then its check by a second model. The report (S1.9) can start: `desk-check` and `blind` work.
+- **Work in progress:** S1.6 has a part of its tools: sets split by family, questions without an answer,
+  `judgments trim`. Missing: the commands `desk-questions`, `judgments draft`, `draft-questions`, and
+  `review-questions`, and the questions. Nothing of S1.9 is pushed. `sdc-desk` is built with the commands of
+  [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** [`findings.md`](findings.md) ties every finding to a step;
@@ -214,7 +212,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   and detail; title; title and detail; content; number swapped; function words; folder; file
   without text; scan; copies; data file; code number, also in lower case; quotes and minus; typed
   filter; other languages; without an answer
-- [~] S1.7 `seeky-bench desk-check`: the same kinds of queries, made from a copy of the user's
+- [x] S1.7 `seeky-bench desk-check`: the same kinds of queries, made from a copy of the user's
   own index. It searches in a scratch copy, which it deletes, writes numbers only, and refuses
   the folder of the application and any path inside a repository. It also gives the proportions
   of that index beside those of `sdc-desk`, so that a set that no longer looks like real use is
@@ -244,7 +242,7 @@ are equal.
 `every_command_that_searches_runs_the_app_pipeline`, `a_code_enabled_run_asks_every_question`,
 `compare_refuses_two_pipelines_without_an_adr`, `a_question_in_two_sets_counts_once`,
 `the_desk_profile_is_deterministic`, `desk_check_writes_numbers_only`,
-`desk_check_and_blind_do_not_write_to_the_index`, `desk_check_and_blind_refuse_a_repository`,
+`desk_check_does_not_write_to_the_index_and_deletes_its_copy`, `desk_check_refuses_a_path_in_a_repository`,
 `blind_pairs_hide_which_side_is_new`, and the others that the amended specs name.
 
 ### Wave 2 — No file is hidden
@@ -437,7 +435,8 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 ### Wave 7 — A reranker that adds
 
 - [ ] S7.1 Compare, within S6: 10, 20, 30 documents; one or two passages; with and without the
-  name and folder in what it reads
+  name and folder in what it reads. The order is measured without the time limit (D20). Then count,
+  on the emulated T1 machine and on a busy one, how many searches the limit leaves without it (E11)
 - [ ] S7.2 The promised tests of SPEC-0010-R45 and R49, for the new rule. The blocking search
   gives its snapshot back before the reranker, as a session does
 - [ ] S7.3 ADR: on or off by default, by gate Q6 (at least 3.0 points, significant, within S6)
@@ -774,6 +773,47 @@ for new indexing; a tie keeps what exists.
   health, and money in English. No report, contract, or e-mail of a real person is in it: those of the
   corpus are written for it.
 
+### D19 — The desk check asks some kinds in an easier way than the evidence did (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The check of a copy of the real index (2,928 questions, whole index), without the reranker, as the
+  evidence was measured, gives the numbers of [`evidence.md`](evidence.md) section 2 for words of the content
+  (57.5 % in the first ten, there 59 %), words of the file name (82 %, there 82 %), and files without
+  text (0.5 %, there 0 %). Three kinds find more: singular and plural swapped (52.5 %, there 29 %), title
+  and detail (40.5 %, there 14 %), and file name and detail (46 %, there 32 %).
+- The reason is in the two makers. The evidence swapped every word, took its words at random, and did not
+  check that only one document has them. `desk-check` swaps one or two words, takes the longest ones, and
+  asks only what one family of files answers (D17). That is nearer to a person who remembers a document.
+- Consequence: later waves are compared with the desk check of today (S1.9), and not with the
+  percentages of the evidence, which came from other questions.
+
+### D20 — A measurement of the order gives the reranker no time limit (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The application gives the reranker what is left of 500 ms, and skips it or cuts what it reads when a rolling
+  estimate of its cost says that this does not fit. The estimate depends on how busy the computer is.
+  187 questions asked twice, with the reranker that the settings of the index have on, did not get the same
+  places. Without the limit, 127 questions got the same places in 8 rounds of 8, with one to four
+  searches at the same time.
+- Options: count in the record how often the reranker ran; no limit; keep it as it is
+- Chosen: no limit, because a comparison before and after a change would else measure the load of
+  the computer. `desk-check` and `blind` set it when the saved settings rerank; a `ranking` section
+  that reranks has to name the limit itself, and is refused when it does not (SPEC-0003-R42, R48). `perf`
+  measures the time with the limit of the application.
+- What it says about the application (E11): with the reranker on, the same search can come in
+  another order from one time to the next. Wave 7 decides what to do about it.
+
+### D21 — The desk check does not read the search history (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- R46 also asked for the number of words of the searches in the history of the index, and the first version
+  counted them. SPEC-0002-R58 forbids the harness to call the history API, and its test
+  (`bench_does_not_reference_the_history_api`) stopped the change.
+- Options: amend SPEC-0002-R58 to allow a count; leave the count out
+- Chosen: leave it out. ADR-0105 does not ask for it, and a tool that never reads what a person searched
+  cannot leak it. The questions keep the lengths that were counted once, by hand, in 69 searches
+  (SPEC-0004 §5.4). When use changes, that count is made again in the same way.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -841,3 +881,9 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.8: `seeky-bench blind` makes the page with two lists for each search. Nothing
   in it says which side is new. What an index of the application has read is taken from its files, since nobody
   recorded it; `desk-check` does the same. Nine errors put back on purpose were found by the tests.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.7: `seeky-bench desk-check` asks a copy of the user's index the questions
+  that are made from its own files, and writes numbers only. First check of the whole real index, in two
+  minutes and without the reranker: the target is first in 40 % of 2,928 questions, and in the first ten in
+  63 % (D19 compares it with the evidence). It showed that the reranker's time limit makes the order depend on
+  how busy the computer is (D20). Fifteen errors put back on purpose were found by the tests. An older test
+  stopped it from reading the search history (D21). Next: the questions of `sdc-desk-v1`.

@@ -10,13 +10,18 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The value of each knob, by its path (`fusion.k`). A list is one knob.
 pub type Knobs = BTreeMap<String, Value>;
 
+/// No search reaches this time limit of the reranker: one hour.
+pub const NO_TIME_LIMIT_MS: u64 = 3_600_000;
+const TIME_LIMIT: [&str; 2] = ["rerank", "latency_budget_ms"];
+
 /// Lay the `ranking` section of a run configuration over the ranking that
 /// ships. The engine checks the ranges when it takes the result.
 ///
 /// # Errors
 ///
-/// A usage error for the version of another build, and one that names a knob
-/// that does not exist or that does not take its value.
+/// A usage error for the version of another build, one that names a knob that
+/// does not exist or that does not take its value, and one for a section that
+/// reranks and does not say how long the reranker may take.
 pub fn over_shipped(section: &Value) -> Result<RankingConfig> {
     if !section.is_object() {
         return Err(Failure::usage(
@@ -49,7 +54,26 @@ pub fn over_shipped(section: &Value) -> Result<RankingConfig> {
             Failure::usage(format!("--config ranking: `{}`: {error}", path.join(".")))
         })?;
     }
+    if ranking.rerank.enabled && !leaves(section).iter().any(|(path, _)| *path == TIME_LIMIT) {
+        return Err(Failure::usage(format!(
+            "--config ranking: with `rerank.enabled`, name `rerank.latency_budget_ms` too. \
+             `null` is the time limit of the application: with it, how busy the computer is \
+             decides which searches are reranked. A run that compares orders needs one that no \
+             search reaches, for example {NO_TIME_LIMIT_MS}"
+        )));
+    }
     Ok(ranking)
+}
+
+/// The ranking that the saved settings of an index ask for, in a run that
+/// compares orders. The limit of the application would let the load of the
+/// computer decide which searches are reranked.
+#[must_use]
+pub fn without_time_limit(mut ranking: RankingConfig) -> RankingConfig {
+    if ranking.rerank.enabled {
+        ranking.rerank.latency_budget_ms = Some(NO_TIME_LIMIT_MS);
+    }
+    ranking
 }
 
 /// `ranking` as a JSON document with every knob.
@@ -143,6 +167,25 @@ mod tests {
                 "query.date_locales": ["en"],
             })
         );
+    }
+
+    // SPEC-0003-R42
+    #[test]
+    fn a_ranking_that_reranks_names_its_time_limit() {
+        let failure = over_shipped(&json!({"rerank": {"enabled": true}})).expect_err("no limit");
+        assert_eq!(failure.code, 2);
+        assert!(
+            failure.message.contains("`rerank.latency_budget_ms`"),
+            "{}",
+            failure.message
+        );
+
+        for limit in [json!(null), json!(NO_TIME_LIMIT_MS)] {
+            let section = json!({"rerank": {"enabled": true, "latency_budget_ms": limit}});
+            let ranking = over_shipped(&section).expect("a named limit");
+            assert_eq!(json!(ranking.rerank.latency_budget_ms), limit);
+        }
+        over_shipped(&json!({"rerank": {"enabled": false}})).expect("nothing is reranked");
     }
 
     // SPEC-0003-R42

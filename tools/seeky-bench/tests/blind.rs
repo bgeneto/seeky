@@ -1017,7 +1017,7 @@ fn the_scratch_copy_is_gone_after_lists_that_fail() {
     write(
         &config,
         r#"{"schema_version": 1, "name": "rerank", "semantic": false,
-            "ranking": {"rerank": {"enabled": true}}}"#,
+            "ranking": {"rerank": {"enabled": true, "latency_budget_ms": null}}}"#,
     );
     let output = work.path().join("output");
     let before = tree(&data);

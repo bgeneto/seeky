@@ -8,6 +8,7 @@ use seeky_engine::{Engine, IndexedFile};
 use seeky_eval::IndexReaders;
 use std::io::{ErrorKind, Write};
 use std::ops::ControlFlow;
+use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use tracing_subscriber::filter::LevelFilter;
@@ -180,6 +181,40 @@ pub(crate) fn unsaid(what: &str, failure: Failure) -> Failure {
     ))
 }
 
+type PanicHook = Box<dyn Fn(&PanicHookInfo<'_>) + Sync + Send>;
+
+/// While this lives, a panic says where it was and not what it said: its text
+/// can quote what it worked on.
+pub(crate) struct QuietPanics(Option<PanicHook>);
+
+impl QuietPanics {
+    pub(crate) fn set() -> Self {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|panic| {
+            let place = panic
+                .location()
+                .map(|at| format!("{}:{}", at.file(), at.line()))
+                .unwrap_or_default();
+            let _ = writeln!(
+                std::io::stderr(),
+                "seeky-bench: internal error at {place}; its text is left out"
+            );
+        }));
+        Self(Some(before))
+    }
+}
+
+impl Drop for QuietPanics {
+    fn drop(&mut self) {
+        // A panicking thread cannot set the hook, and the process is ending.
+        if !std::thread::panicking()
+            && let Some(before) = self.0.take()
+        {
+            std::panic::set_hook(before);
+        }
+    }
+}
+
 /// Refuse the data folder that the application uses for this user, a parent of
 /// it, and a folder inside it. Links are followed. A data folder that does not
 /// exist refuses nothing.
@@ -191,7 +226,7 @@ pub fn refuse_live_index(index: &Path) -> Result<()> {
     refuse_live_folder(index, "--index")
 }
 
-fn refuse_live_folder(path: &Path, flag: &str) -> Result<()> {
+pub(crate) fn refuse_live_folder(path: &Path, flag: &str) -> Result<()> {
     let path = resolve(path, flag)?;
     for data in application_data_folders() {
         let data = match data.canonicalize() {
@@ -400,5 +435,38 @@ mod tests {
         assert_eq!(shown(&[file("pdf", false, &["text"])]), (true, false));
         assert_eq!(shown(&[file("png", true, &["text"])]), (false, true));
         assert_eq!(shown(&[file("pdf", true, &["text"])]), (true, true));
+    }
+
+    const PANIC_CHILD: &str = "SEEKY_TEST_QUIET_PANIC";
+
+    #[test]
+    fn a_panic_does_not_say_its_text() {
+        let child = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .args([
+                "--exact",
+                "private_index::tests::panicking_child",
+                "--nocapture",
+            ])
+            .env(PANIC_CHILD, "1")
+            .output()
+            .expect("the child");
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        let stdout = String::from_utf8_lossy(&child.stdout);
+
+        assert!(stderr.contains("internal error at"), "{stderr}");
+        assert!(!stderr.contains("zyzzyva"), "{stderr}");
+        assert!(!stdout.contains("zyzzyva"), "{stdout}");
+    }
+
+    /// The body of `a_panic_does_not_say_its_text`, in the process that it
+    /// starts. It does nothing in the usual run.
+    #[test]
+    fn panicking_child() {
+        if std::env::var_os(PANIC_CHILD).is_none() {
+            return;
+        }
+        let _quiet = QuietPanics::set();
+        let caught = std::panic::catch_unwind(|| panic!("zyzzyva"));
+        assert!(caught.is_err());
     }
 }

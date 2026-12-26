@@ -9,7 +9,9 @@
 use crate::corpus::BenchPaths;
 use crate::engine::{EngineAdapter, relative_path};
 use crate::environment::{self, RunConfig};
-use crate::private_index::{self, ScratchIndex, refuse_live_index, refuse_repository, unsaid};
+use crate::private_index::{
+    self, QuietPanics, ScratchIndex, refuse_live_index, refuse_repository, unsaid,
+};
 use crate::{Failure, Parsed, Result, parse_flags, perf};
 use seeky_engine::{
     ComponentRole, ComponentStatus, SearchHit, SearchOptions, SearchRequest, SearchResponse,
@@ -158,6 +160,7 @@ struct Given {
 
 /// Run one of the three forms of `blind`.
 pub(crate) fn command(paths: &BenchPaths, args: &[String]) -> Result<()> {
+    let _quiet = QuietPanics::set();
     let has = |flag: &str| args.iter().any(|argument| argument == flag);
     if has("--score") {
         score(&parse_flags(args, &["--score", "--key"])?)

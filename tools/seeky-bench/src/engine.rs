@@ -260,7 +260,8 @@ impl EngineAdapter {
 
     /// The engine of the copy of a private index, which
     /// [`crate::private_index::ScratchIndex`] owns: it searches, and starts no
-    /// background work (SPEC-0003-R48).
+    /// background work (SPEC-0003-R48). When the settings that are saved in the
+    /// index rerank, the reranker has no time limit (R42).
     pub(crate) fn open_for_measurement(data_dir: &Path, config: &RunConfig) -> Result<Self> {
         let engine_config = engine_config(data_dir);
         let events = Arc::new(NoopEvents);
@@ -276,7 +277,15 @@ impl EngineAdapter {
             Engine::open_for_measurement_without_model(engine_config, events)
         }
         .map_err(engine_failure)?;
-        match configure(&engine, config) {
+        let configured = configure(&engine, config).and_then(|ranking| {
+            if config.ranking.is_some() {
+                return Ok(ranking);
+            }
+            let saved = ranking::without_time_limit(engine.ranking_config());
+            BenchInputs { engine: &engine }.apply_ranking(&saved)?;
+            Ok(saved.sha256())
+        });
+        match configured {
             Ok(ranking) => Ok(Self { engine, ranking }),
             Err(failure) => {
                 // The files of the copy have to be closed before it is deleted.
@@ -1079,6 +1088,33 @@ mod tests {
             ..post
         };
         assert!(!depth_is_insufficient(&depth, Some(&pushdown), 100, true));
+    }
+
+    // SPEC-0003-R48
+    #[test]
+    fn the_saved_reranker_of_an_index_has_no_time_limit() {
+        let folder = tempfile::tempdir().expect("folder");
+        let lexical = RunConfig {
+            semantic: false,
+            ..crate::private_index::application()
+        };
+        let limit_with = |saved: bool| {
+            let index =
+                Engine::open_without_model(engine_config(folder.path()), Arc::new(NoopEvents))
+                    .expect("index");
+            index.set_reranking_enabled(saved).expect("setting");
+            index.shutdown().expect("shutdown");
+            let copy =
+                EngineAdapter::open_for_measurement(folder.path(), &lexical).expect("the copy");
+            let ranking = copy.engine().ranking_config();
+            assert_eq!(ranking.rerank.enabled, saved);
+            // Each list is compared with the hash that the adapter holds.
+            assert_eq!(copy.ranking, ranking.sha256());
+            copy.shutdown().expect("shutdown");
+            ranking.rerank.latency_budget_ms
+        };
+        assert_eq!(limit_with(true), Some(ranking::NO_TIME_LIMIT_MS));
+        assert_eq!(limit_with(false), None);
     }
 
     #[test]

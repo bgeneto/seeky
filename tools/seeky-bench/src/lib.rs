@@ -10,6 +10,7 @@ pub mod artifact;
 pub mod bakeoff;
 mod blind;
 pub mod corpus;
+pub mod desk_check;
 pub mod desk_questions;
 pub mod engine;
 pub mod environment;
@@ -219,6 +220,7 @@ pub fn run_with_paths(paths: &BenchPaths, args: Vec<String>) -> Result<()> {
         "bakeoff" => bakeoff::command(paths, rest),
         "blind" => blind::command(paths, rest),
         "idle" => idle::command(rest),
+        "desk-check" => desk_check::command(paths, rest),
         "report" => command_report(rest),
         perf::startup::PROBE_COMMAND => command_startup_probe(rest),
         other => Err(Failure::usage(format!("unknown subcommand {other}"))),
@@ -240,6 +242,7 @@ fn print_usage() {
            seeky-bench blind   --score <answers.json> --key <key.json>\n\
            seeky-bench ocr     --pages <dir> --output <dir> [--repetitions <n>] [--no-text <n>] [--backend <cpu|webgpu|auto>] [--corpus <id> --config <path> --data-dir <dir>]\n\
            seeky-bench idle    --config <path> --data-dir <empty dir> --output <dir> [--seconds <n>] [--samples <n>] [--soak-seconds <n>]\n\
+           seeky-bench desk-check --index <dir> --output <dir> [--config <path>] [--per-kind <1..=1000>] [--baseline <desk-check.json>] [--allow-config-change <ADR-NNNN>] [--seed <seed>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\
          All commands emit exit code 0 only on success."
     );

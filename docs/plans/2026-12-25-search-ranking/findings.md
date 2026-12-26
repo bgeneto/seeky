@@ -133,6 +133,7 @@ independent review of this plan.
 | E8 | It helped today's order (words of the content in first place: 21 → 39 %). On the new score it takes away 1.2 points on average when it is added, and 9.7 when it replaces the order | M | S4.10, S7.3 |
 | E9 | The blocking search keeps its read snapshot while the reranker works; whoever clears the history waits. The screen uses sessions, which do not | M | S7.2 |
 | E10 | On WebGPU a call of the reranker takes at least 10 pairs, whatever the configuration says, and no spec said so | M | S1.10: SPEC-0010-R45 says it |
+| E11 | With the reranker on, the same search can give another order: when the computer is busy, the time limit (S6) skips the reranker or cuts what it reads. 187 questions asked again got other places; without the limit, 127 questions got the same places in 8 rounds of 8 | M | S1.7: a measurement of the order has no limit. S7.1 counts how often the limit skips it, S7.3 decides with it |
 
 ## F. What goes into the index
 

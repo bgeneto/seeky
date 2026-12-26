@@ -148,7 +148,7 @@ fn a_ranking_that_reranks_needs_the_reranker() {
     let config = fixture.config("reranked.json");
     support::write(
         &config,
-        r#"{"schema_version":1,"name":"reranked","backend":"cpu","semantic":false,"ranking":{"rerank":{"enabled":true}}}"#,
+        r#"{"schema_version":1,"name":"reranked","backend":"cpu","semantic":false,"ranking":{"rerank":{"enabled":true,"latency_budget_ms":null}}}"#,
     );
     let record = fixture.output("no-reranker");
     let output = binary()
