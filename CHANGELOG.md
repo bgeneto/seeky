@@ -64,6 +64,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- A file that was indexed while a folder was scanned, for example right after turning on text recognition or source code, was taken out again by that scan until the next one.
 - A pause of the indexing also holds a file that a queue was just about to start. In rare cases that one file was still read.
 - The technical configuration in Settings names the reranking model when reranking is on, with its version and provider. It showed only the text model.
 - For contributors: in a run of `seeky-bench` with source code, a question that declares a folder found nothing, because the folder was looked up in the root of the source code.

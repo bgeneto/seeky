@@ -59,6 +59,23 @@ pub fn rename_on_disk(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Poll until `condition` holds; false when it never does.
+///
+/// The limit is only there so that a broken program does not hang the suite:
+/// on a busy computer the work takes much longer than alone. The sleep is a
+/// poll, not a synchronization; a busy loop takes processor time from the
+/// engine that it waits for.
+pub fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    condition()
+}
+
 #[derive(Clone, Copy)]
 pub enum Mode {
     Lexical,
