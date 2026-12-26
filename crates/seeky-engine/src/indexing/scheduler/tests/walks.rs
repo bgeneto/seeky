@@ -1,9 +1,10 @@
-//! What a walk queues for files that it finds as they were (SPEC-0007-R75).
+//! What a walk queues (SPEC-0007 §5.6, R75).
 
 use super::changes::commit;
 use super::scopes::{TestResult, answer, job, paused};
 use super::*;
 use crate::indexing::ReconcileScope;
+use seeky_core::GovernorMode;
 
 // SPEC-0007-R75: a walk asks again what the last jobs of a file could not read, for the
 // same lane and index and with the same trigger. The text that comes needs vectors. What
@@ -84,6 +85,49 @@ fn a_walk_asks_again_only_what_a_job_could_not_read() -> TestResult {
         ];
         assert_eq!(waiting, expected, "by hand: {by_hand}");
         drop(snapshot);
+        harness.finish();
+    }
+    Ok(())
+}
+
+// SPEC-0007 §5.6: the fast lane takes the files of a folder in the order of their paths,
+// after a reindex by hand and after a reconcile.
+#[test]
+fn the_files_of_a_folder_reach_the_lane_in_the_order_of_their_paths() -> TestResult {
+    let files = ["a.txt", "b/1.txt", "b/a/2.txt", "c.txt", "d/3.txt", "e.txt"];
+    for by_hand in [false, true] {
+        let harness = paused("lane-order", &[])?;
+        for name in files {
+            let path = harness._dir.join("corpus").join(name);
+            std::fs::create_dir_all(path.parent().expect("parent"))?;
+            std::fs::write(path, "a note")?;
+        }
+        let go = || {
+            let governor = &harness.scheduler.inner.governor;
+            governor.set_mode(GovernorMode::Default).expect("mode");
+            harness.scheduler.wake();
+        };
+
+        if by_hand {
+            let handle = harness.scheduler.reindex(ReindexScope::All)?;
+            go();
+            answer(handle);
+        } else {
+            let reconcile = harness.scheduler.inner.reconcile.clone();
+            reconcile.run_locked(&ReconcileScope::All);
+            go();
+            let waiting = || harness.counts().map_or(1, |counts| counts[0].pending);
+            assert!(wait_until(|| waiting() == 0), "the jobs end");
+        }
+
+        let ran = harness.executor.ran.lock().expect("ran").clone();
+        // The harness has a job of its own from its start.
+        let ran: Vec<&str> = ran
+            .iter()
+            .map(|job| job.rel_path.as_str())
+            .filter(|name| *name != "job.txt")
+            .collect();
+        assert_eq!(ran, files, "by hand: {by_hand}");
         harness.finish();
     }
     Ok(())

@@ -3193,6 +3193,14 @@ impl Engine {
             extraction: injected_extraction,
             volume,
         } = stand_ins;
+        // The memory that other programs leave free decides nothing in a test with a
+        // made-up model.
+        let made_up = injected_embedder.is_some() || models.is_some();
+        let memory: Arc<dyn crate::indexing::MemoryGauge> = if made_up {
+            Arc::new(crate::indexing::UnknownMemory)
+        } else {
+            Arc::new(crate::extraction::ProcessMemory)
+        };
         let make_registry = models.map(|(model_dir, make)| {
             config.model_dir = Some(model_dir);
             make
@@ -3443,7 +3451,7 @@ impl Engine {
                     control_channel.clone(),
                     Some(ocr.clone()),
                 )
-                .with_memory_gauge(Arc::new(crate::extraction::ProcessMemory))
+                .with_memory_gauge(memory.clone())
                 .with_loaded_embedder(loaded_embedder)
                 .with_idle_reranker_evictor({
                     let state = Arc::clone(&engine_state);
@@ -3505,7 +3513,7 @@ impl Engine {
             scheduler_config,
             code_indexing,
             metrics,
-            Arc::new(crate::extraction::ProcessMemory),
+            memory,
             reconcile,
         ));
         scheduler.set_image_ocr(image_ocr);
