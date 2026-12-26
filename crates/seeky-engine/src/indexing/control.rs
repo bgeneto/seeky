@@ -138,6 +138,21 @@ impl IndexControl {
         self.scheduler.reindex(scope)
     }
 
+    /// How often everything was cancelled so far (SPEC-0007-R41).
+    pub(crate) fn cancels(&self) -> u64 {
+        self.scheduler.cancels()
+    }
+
+    /// [`Self::reindex`] for a caller that read [`Self::cancels`] before it had to
+    /// wait: a cancel since then is for this scope too.
+    pub(crate) fn reindex_since(
+        &self,
+        scope: ReindexScope,
+        cancels: u64,
+    ) -> Result<JobHandle, IndexerError> {
+        self.scheduler.reindex_since(scope, cancels)
+    }
+
     /// Subscribe to the typed indexer events (SPEC-0007-R35).
     #[must_use]
     pub fn subscribe(&self) -> IndexerEventReceiver {

@@ -116,15 +116,9 @@ pub(super) fn remove_files(
         Ok(())
     };
     let result = remove();
-    // Their jobs are gone, so nobody may wait for them. The keys are not
-    // cancelled: a path can be wanted again at any time.
-    if !removed.is_empty()
-        && let Ok(scopes) = control.scopes.lock()
-    {
-        for scope in scopes.iter() {
-            let _ = scope
-                .drop_keys(|key| key.root_id == root.id && removed.contains(key.rel_path.as_str()));
-        }
+    if !removed.is_empty() {
+        control
+            .forget_jobs(|key| key.root_id == root.id && removed.contains(key.rel_path.as_str()));
     }
     result.map(|()| removed.len())
 }

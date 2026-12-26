@@ -29,6 +29,7 @@ lines, the oldest released versions move to
 - A file that arrives, or that a program saves again, while Seeky checks its folder stays in the search. Until now the check could take it out until the next start.
 - Opening an index again in the same process no longer loses its search history; two tests failed at times for this reason.
 - On Linux, ejecting a disk while Seeky watches it no longer takes its files out of the search.
+- **Reindex all folders** goes on when you remove one of them meanwhile; until now it stopped with an error. Removing a folder during its first scan no longer slows down the indexing of the others, and a folder that answers late (a network drive) can no longer take a file of the next folder out of the search. A reindex gives its memory back when it ends.
 - For contributors: a change of the embedding model ends without a restart, also when files arrive or leave meanwhile, and a model no longer writes vectors into the index of another one. No released version has a second model.
 
 ## 0.7.9 - 2026-12-24

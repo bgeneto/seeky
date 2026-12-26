@@ -158,18 +158,52 @@ pub struct ShutdownReport {
 }
 
 struct TrackerState {
+    /// The jobs that the scope waits for.
     keys: HashSet<JobKey>,
-    outstanding: usize,
     summary: IndexSummary,
-    resolved: bool,
-    /// Set when the scope's walk finished enqueuing; only then can the scope
-    /// resolve with zero outstanding jobs.
+    ended: bool,
+    /// Set when the scope's walk has queued everything; only then can the scope
+    /// end with no job left.
     walk_finished: bool,
 }
 
-/// The scopes that callers wait for. Whatever finishes a job or takes it away
-/// tells them (SPEC-0007-R41).
-pub(crate) type Scopes = Arc<Mutex<Vec<Arc<ScopeTracker>>>>;
+/// The scopes that callers wait for, until they end. Whatever finishes a job or
+/// takes it away tells them (SPEC-0007-R41).
+#[derive(Default)]
+pub(crate) struct Scopes(Mutex<Vec<Arc<ScopeTracker>>>);
+
+impl Scopes {
+    fn add(&self, scope: Arc<ScopeTracker>) {
+        if let Ok(mut scopes) = self.0.lock() {
+            scopes.push(scope);
+        }
+    }
+
+    /// Show each scope to `tell`, and forget the ones that ended.
+    pub(super) fn tell(&self, tell: impl Fn(&ScopeTracker)) {
+        if let Ok(mut scopes) = self.0.lock() {
+            scopes.retain(|scope| {
+                tell(scope);
+                scope.unless_ended(|_| ())
+            });
+        }
+    }
+
+    /// The scopes that have queued everything and wait for the lanes.
+    fn walked(&self) -> Vec<Arc<ScopeTracker>> {
+        let mut walked = Vec::new();
+        if let Ok(scopes) = self.0.lock() {
+            for scope in scopes.iter() {
+                scope.unless_ended(|state| {
+                    if state.walk_finished {
+                        walked.push(scope.clone());
+                    }
+                });
+            }
+        }
+        walked
+    }
+}
 
 /// One reindex scope's progress.
 pub(crate) struct ScopeTracker {
@@ -187,9 +221,8 @@ impl ScopeTracker {
                 scope,
                 state: Mutex::new(TrackerState {
                     keys: HashSet::new(),
-                    outstanding: 0,
                     summary: IndexSummary::default(),
-                    resolved: false,
+                    ended: false,
                     walk_finished: false,
                 }),
                 cancelled: AtomicBool::new(false),
@@ -199,159 +232,136 @@ impl ScopeTracker {
         )
     }
 
-    /// Register the keys a batch will enqueue, **before** the enqueue, so a lane
-    /// that finishes a job immediately still finds it (SPEC-0007 §5.2).
-    fn add(&self, keys: impl IntoIterator<Item = JobKey>) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
-        for key in keys {
-            if state.keys.insert(key) {
-                state.outstanding += 1;
+    /// Change the state of a scope that has not ended, and return whether it was
+    /// so. A cancel comes before or after the change, never in the middle.
+    fn unless_ended(&self, change: impl FnOnce(&mut TrackerState)) -> bool {
+        match self.state.lock() {
+            Ok(mut state) if !state.ended => {
+                change(&mut state);
+                true
             }
+            _ => false,
         }
+    }
+
+    /// Wait for jobs that are about to be queued: a lane can finish one before
+    /// the enqueue returns (SPEC-0007 §5.2). Returns false when the scope has
+    /// ended, and nothing may be queued for it then (R12).
+    fn add(&self, control: &Control, keys: impl IntoIterator<Item = JobKey>) -> bool {
+        self.unless_ended(|state| {
+            for key in keys {
+                control.uncancel(&key);
+                state.keys.insert(key);
+            }
+        })
     }
 
     /// Note the files the walk visited.
     fn scanned(&self, count: usize) {
-        if let Ok(mut state) = self.state.lock() {
-            state.summary.scanned += count;
-        }
+        self.unless_ended(|state| state.summary.scanned += count);
     }
 
-    /// The walk enqueued everything; resolve now if nothing is outstanding.
+    /// The walk queued everything; the scope ends now if no job is left.
     fn finish_walk(&self) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
-        state.walk_finished = true;
-        Self::resolve_locked(&mut state, &self.sender, false);
+        self.unless_ended(|state| {
+            state.walk_finished = true;
+            self.end_when_done(state);
+        });
     }
 
-    fn on_job(&self, key: &JobKey, outcome: &JobOutcome) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
-        if state.resolved || !state.keys.remove(key) {
-            return;
-        }
-        match outcome {
-            JobOutcome::Done { passages, .. } => {
-                state.summary.files += 1;
-                state.summary.chunks += usize::try_from(*passages).unwrap_or(0);
+    fn on_job(&self, key: &JobKey, outcome: JobOutcome) {
+        self.unless_ended(|state| {
+            if !state.keys.remove(key) {
+                return;
             }
-            JobOutcome::Skipped { .. } => state.summary.skipped += 1,
-            JobOutcome::Failed { .. } => state.summary.errors += 1,
-        }
-        state.outstanding = state.outstanding.saturating_sub(1);
-        Self::resolve_locked(&mut state, &self.sender, false);
+            match outcome {
+                JobOutcome::Done { passages, .. } => {
+                    state.summary.files += 1;
+                    state.summary.chunks += usize::try_from(passages).unwrap_or(0);
+                }
+                JobOutcome::Skipped { .. } => state.summary.skipped += 1,
+                JobOutcome::Failed { .. } => state.summary.errors += 1,
+            }
+            self.end_when_done(state);
+        });
     }
+
     fn removed(&self, count: usize) {
-        if let Ok(mut state) = self.state.lock()
-            && !state.resolved
-        {
-            state.summary.removed += count;
-        }
+        self.unless_ended(|state| state.summary.removed += count);
     }
 
     fn unchanged(&self) {
-        if let Ok(mut state) = self.state.lock()
-            && !state.resolved
-        {
-            state.summary.unchanged += 1;
-        }
+        self.unless_ended(|state| state.summary.unchanged += 1);
     }
 
     /// Folders of the scope that could not be read.
     fn folders_failed(&self, count: usize) {
-        if let Ok(mut state) = self.state.lock()
-            && !state.resolved
-        {
-            state.summary.errors += count;
-        }
+        self.unless_ended(|state| state.summary.errors += count);
     }
 
-    fn cancel(&self) {
+    /// Do not wait for these jobs any more: they are gone.
+    pub(super) fn drop_keys(&self, gone: impl Fn(&JobKey) -> bool) {
+        self.unless_ended(|state| {
+            state.keys.retain(|key| !gone(key));
+            self.end_when_done(state);
+        });
+    }
+
+    /// End the scope before its work is done. Returns the jobs that it still
+    /// waited for.
+    fn cancel(&self) -> HashSet<JobKey> {
         self.cancelled.store(true, Ordering::SeqCst);
-        if let Ok(mut state) = self.state.lock() {
-            Self::resolve_locked(&mut state, &self.sender, true);
-        }
+        let mut left = HashSet::new();
+        self.unless_ended(|state| {
+            left = std::mem::take(&mut state.keys);
+            state.summary.cancelled = true;
+            self.end(state);
+        });
+        left
     }
 
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
 
-    fn drop_root(&self, root_id: &str) -> Vec<JobKey> {
-        let Ok(mut state) = self.state.lock() else {
-            return Vec::new();
-        };
-        if state.resolved {
-            return Vec::new();
+    fn end_when_done(&self, state: &mut TrackerState) {
+        if state.walk_finished && state.keys.is_empty() {
+            self.end(state);
         }
-        let mut dropped = Vec::new();
-        state.keys.retain(|key| {
-            if key.root_id == root_id {
-                dropped.push(key.clone());
-                false
-            } else {
-                true
-            }
-        });
-        state.outstanding = state.keys.len();
-        Self::resolve_locked(&mut state, &self.sender, false);
-        dropped
     }
 
-    fn drop_path(&self, root_id: &str, rel_path: &str) -> Vec<JobKey> {
-        let prefix = format!("{}/", rel_path.trim_end_matches('/'));
-        self.drop_keys(|key| {
-            key.root_id == root_id
-                && (key.rel_path.as_str() == rel_path || key.rel_path.as_str().starts_with(&prefix))
-        })
-    }
-
-    pub(super) fn drop_keys(&self, drop: impl Fn(&JobKey) -> bool) -> Vec<JobKey> {
-        let Ok(mut state) = self.state.lock() else {
-            return Vec::new();
-        };
-        if state.resolved {
-            return Vec::new();
-        }
-        let mut dropped = Vec::new();
-        state.keys.retain(|key| {
-            if drop(key) {
-                dropped.push(key.clone());
-                false
-            } else {
-                true
-            }
-        });
-        state.outstanding = state.keys.len();
-        Self::resolve_locked(&mut state, &self.sender, false);
-        dropped
-    }
-
-    fn resolve_locked(
-        state: &mut TrackerState,
-        sender: &Mutex<Option<Sender<IndexSummary>>>,
-        cancelled: bool,
-    ) {
-        if state.resolved {
-            return;
-        }
-        if cancelled {
-            state.summary.cancelled = true;
-        } else if state.outstanding > 0 || !state.walk_finished {
-            return;
-        }
-        state.resolved = true;
-        if let Ok(mut sender) = sender.lock()
+    fn end(&self, state: &mut TrackerState) {
+        state.ended = true;
+        if let Ok(mut sender) = self.sender.lock()
             && let Some(sender) = sender.take()
         {
             let _ = sender.send(state.summary.clone());
         }
     }
+}
+
+/// Queue jobs. Whoever queues a job wants it done, so a cancel from before does
+/// not hold it back any more (SPEC-0007 §5.2). Nothing is queued for a scope that
+/// was cancelled meanwhile (R12).
+pub(super) fn queue_jobs(
+    store: &Store,
+    control: &Control,
+    jobs: Vec<NewJob>,
+    scope: Option<&ScopeTracker>,
+) -> seeky_store::Result<()> {
+    let keys = jobs.iter().map(JobKey::of_new);
+    if let Some(scope) = scope {
+        if !scope.add(control, keys) {
+            return Ok(());
+        }
+    } else {
+        keys.for_each(|key| control.uncancel(&key));
+    }
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(jobs))?
+        .wait()?;
+    Ok(())
 }
 
 /// What the ingest thread receives.
@@ -396,8 +406,8 @@ struct Inner {
     disk: std::sync::mpsc::Sender<Option<seeky_core::StorageEvent>>,
     disk_rx: Mutex<Option<Receiver<Option<seeky_core::StorageEvent>>>>,
     /// In-flight jobs and their lanes, so the status reports each lane's own
-    /// count (SPEC-0007-R14).
-    in_flight: Mutex<std::collections::HashMap<JobId, Lane>>,
+    /// count (SPEC-0007-R14), and so a lane stops when its job is gone.
+    in_flight: Mutex<std::collections::HashMap<JobId, (Lane, JobKey)>>,
     /// Per-lane wall-clock throughput: jobs settled per second, so it divides
     /// into `pending` (SPEC-0007-R43).
     rates: Mutex<[RateMeter; 3]>,
@@ -467,6 +477,26 @@ impl Inner {
             queued_since: snapshot.queued_since_ms()?,
             coverage: snapshot.coverage()?,
         })
+    }
+
+    /// Tell the scopes how a job ended.
+    fn job_ended(&self, job: &seeky_core::IndexJob, outcome: JobOutcome) {
+        let key = JobKey::of(job);
+        self.control.uncancel(&key);
+        self.control
+            .scopes
+            .tell(|scope| scope.on_job(&key, outcome));
+    }
+
+    /// These jobs left the queue with their files. A lane that has one of them
+    /// stops at its next boundary.
+    fn forget_jobs(&self, gone: impl Fn(&JobKey) -> bool) {
+        self.control.forget_jobs(&gone);
+        if let Ok(in_flight) = self.in_flight.lock() {
+            let keys = in_flight.values().map(|(_, key)| key);
+            self.control
+                .cancel_keys(keys.filter(|key| gone(key)).cloned());
+        }
     }
 }
 
@@ -943,17 +973,21 @@ impl Scheduler {
     /// semantic batch stops at its next window and its job keeps `pending`
     /// state (R12), while unrelated jobs keep running.
     pub fn cancel(&self, scope: &ReindexScope) {
-        if let Ok(trackers) = self.inner.control.scopes.lock() {
-            for tracker in trackers.iter() {
-                if scope_covers(scope, &tracker.scope) {
-                    tracker.cancel();
-                    if let Ok(state) = tracker.state.lock() {
-                        self.inner.control.cancel_keys(state.keys.iter().cloned());
-                    }
-                }
-            }
+        let control = &self.inner.control;
+        if *scope == ReindexScope::All {
+            // First, so that a scope that starts now sees it or is found here.
+            control.note_cancel();
         }
-        self.inner.control.wake();
+        control.scopes.tell(|tracker| {
+            if scope_covers(scope, &tracker.scope) {
+                control.cancel_keys(tracker.cancel());
+            }
+        });
+        // Another scope can wait for the same jobs.
+        control.scopes.tell(|tracker| {
+            tracker.unless_ended(|state| state.keys.iter().for_each(|key| control.uncancel(key)));
+        });
+        control.wake();
     }
 
     /// Enqueue a scope and return its completion handle (SPEC-0007 §4.5).
@@ -964,38 +998,66 @@ impl Scheduler {
     /// folders can be read (their entries stay), and typed store errors;
     /// `Corrupt { Database }` once the page check found damage (R64).
     pub fn reindex(&self, scope: ReindexScope) -> Result<super::JobHandle, IndexerError> {
+        self.reindex_since(scope, self.cancels())
+    }
+
+    /// How often everything was cancelled so far.
+    pub(crate) fn cancels(&self) -> u64 {
+        self.inner.control.cancels()
+    }
+
+    /// [`Self::reindex`] for a caller that had to wait before it could ask for its
+    /// scope: a cancel since `cancels` was read is for that scope too
+    /// (SPEC-0007-R41).
+    pub(crate) fn reindex_since(
+        &self,
+        scope: ReindexScope,
+        cancels: u64,
+    ) -> Result<super::JobHandle, IndexerError> {
+        let control = &self.inner.control;
         let (tracker, receiver) = ScopeTracker::new(scope.clone());
-        // A new scope revives the jobs it selects (SPEC-0007-R12).
-        self.inner.control.uncancel_scope(&scope);
-        self.inner.control.wake();
-        // Register before walking so a lane that finishes a job immediately
-        // still finds the scope (the tracker's keys are added per batch).
-        if let Ok(mut trackers) = self.inner.control.scopes.lock() {
-            // A cancelled scope is superseded by this one; its rows stay
-            // pending and this scope's keys drive the new tracking
-            // (SPEC-0007-R12).
-            trackers.retain(|existing| !existing.is_cancelled());
-            trackers.push(tracker.clone());
+        // Before the walk, so that a cancel, and a lane that finishes a job at
+        // once, find the scope.
+        control.scopes.add(tracker.clone());
+        let started = self.start_scope(&scope, &tracker, cancels);
+        if started.is_ok() {
+            tracker.finish_walk();
+        } else {
+            // Nobody gets a handle. What the walk has queued is done anyway.
+            let _ = tracker.cancel();
         }
-        // Looked at after the registration, so damage found meanwhile either
-        // cancels this scope or is seen here.
-        if self.inner.control.pages() == Pages::Damaged {
-            tracker.cancel();
+        control.scopes.tell(|_| ());
+        control.wake();
+        started.map(|()| super::JobHandle::new(scope, receiver))
+    }
+
+    fn start_scope(
+        &self,
+        scope: &ReindexScope,
+        tracker: &Arc<ScopeTracker>,
+        cancels: u64,
+    ) -> Result<(), IndexerError> {
+        let control = &self.inner.control;
+        // Looked at after the registration, so damage, a cancel, or an exit
+        // meanwhile either cancels this scope or is seen here.
+        if control.pages() == Pages::Damaged {
             return Err(seeky_store::StoreError::Corrupt {
                 component: seeky_core::StoreComponent::Database,
             }
             .into());
         }
+        if control.cancels() != cancels || control.is_stopping() {
+            let _ = tracker.cancel();
+        }
+        // A new scope revives the jobs it selects (SPEC-0007-R12).
+        if !tracker.unless_ended(|_| control.uncancel_scope(scope)) {
+            return Ok(());
+        }
+        control.wake();
         // One discovery pass at a time: a v1 `index_path` racing the startup
         // walk waits instead of walking the same root twice (SPEC-0007-R27).
         let _walk_guard = self.inner.reconcile.lock_run();
-        if let Err(error) = self.enqueue_scope(&scope, &tracker) {
-            tracker.cancel();
-            return Err(error);
-        }
-        tracker.finish_walk();
-        self.inner.control.wake();
-        Ok(super::JobHandle::new(scope, receiver))
+        self.enqueue_scope(scope, tracker)
     }
 
     fn enqueue_scope(
@@ -1065,6 +1127,10 @@ impl Scheduler {
                 Err(error @ IndexerError::Io(_)) => {
                     tracker.folders_failed(1);
                     out_of_reach = Some(error);
+                }
+                Err(_) if self.inner.store.read()?.get_root(&root.id)?.is_none() => {
+                    // The user removed this folder meanwhile. The others go on.
+                    tracker.drop_keys(|key| key.root_id == root.id);
                 }
                 Err(error) => return Err(error),
             }
@@ -1226,25 +1292,14 @@ impl Scheduler {
         remove_files(&inner.store, &inner.control, root, rel_paths, &[], wanted)
     }
 
-    /// Settle any `ScopeTracker` keys belonging to a removed root so callers
-    /// blocked on [`JobHandle::wait`] unblock cleanly.
+    /// Queue jobs that no caller waits for.
+    pub(crate) fn queue_jobs(&self, jobs: Vec<NewJob>) -> seeky_store::Result<()> {
+        queue_jobs(&self.inner.store, &self.inner.control, jobs, None)
+    }
+
+    /// Nobody waits for the jobs of a removed root, and no lane goes on with one.
     pub(crate) fn on_root_removed(&self, root_id: &str) {
-        let mut dropped = Vec::new();
-        if let Ok(mut trackers) = self.inner.control.scopes.lock() {
-            for tracker in trackers.iter() {
-                dropped.extend(tracker.drop_root(root_id));
-            }
-            trackers.retain(|tracker| {
-                tracker
-                    .state
-                    .lock()
-                    .map(|state| !state.resolved)
-                    .unwrap_or(false)
-            });
-        }
-        if !dropped.is_empty() {
-            self.inner.control.cancel_keys(dropped);
-        }
+        self.inner.forget_jobs(|key| key.root_id == root_id);
     }
 
     /// A cheap status snapshot (SPEC-0007-R14).
@@ -1287,7 +1342,7 @@ impl Scheduler {
     ) -> [LaneStatus; 3] {
         let mut in_flight = [0_u64; 3];
         if let Ok(ids) = self.inner.in_flight.lock() {
-            for lane in ids.values() {
+            for (lane, _) in ids.values() {
                 in_flight[lane_slot(*lane)] += 1;
             }
         }
@@ -1371,6 +1426,8 @@ impl Scheduler {
     /// Stop the lanes within `budget` (SPEC-0007-R38, §5.7).
     pub fn shutdown(&self, budget: Duration) -> ShutdownReport {
         self.inner.control.stop();
+        // Nobody finishes a scope any more, so whoever waits for one goes on.
+        self.cancel(&ReindexScope::All);
         // A full queue wakes the ingest thread too, which then sees the stop.
         let _ = self.inner.intake.try_send(Intake::Stop);
         let _ = self.inner.disk.send(None);
@@ -1746,17 +1803,9 @@ fn rearm_path(
             band,
         )?
     };
-    if jobs.is_empty() {
-        return Ok(());
+    if !jobs.is_empty() {
+        queue_jobs(&inner.store, &inner.control, jobs, None)?;
     }
-    for job in &jobs {
-        inner.control.uncancel(&JobKey::of_new(job));
-    }
-    inner
-        .store
-        .writer()
-        .submit(WriteCommand::EnqueueJobs(jobs))?
-        .wait()?;
     Ok(())
 }
 
@@ -1767,7 +1816,7 @@ fn accept_path(
     rel_path: &RelPath,
     trigger: JobTrigger,
     observed_at_ms: i64,
-    tracker: Option<&Arc<ScopeTracker>>,
+    tracker: Option<&ScopeTracker>,
 ) -> Result<(), IndexerError> {
     if !path_accepted(inner, root, rel_path) {
         // No job, no file row, no filename entry.
@@ -1801,23 +1850,9 @@ fn accept_path(
         );
         new_jobs(inner, &snapshot, &root.id, rel_path, trigger, band)?
     };
-    if jobs.is_empty() {
-        return Ok(());
+    if !jobs.is_empty() {
+        queue_jobs(&inner.store, &inner.control, jobs, tracker)?;
     }
-    // A re-armed key is no longer part of a cancelled scope (SPEC-0007-R12).
-    for job in &jobs {
-        inner.control.uncancel(&JobKey::of_new(job));
-    }
-    if let Some(tracker) = tracker {
-        // Registered before the enqueue: a lane may finish a job before the
-        // enqueue returns (SPEC-0007 §5.2).
-        tracker.add(jobs.iter().map(JobKey::of_new));
-    }
-    inner
-        .store
-        .writer()
-        .submit(WriteCommand::EnqueueJobs(jobs))?
-        .wait()?;
     Ok(())
 }
 
@@ -1869,18 +1904,15 @@ fn remove_path(
             rel_path: rel_path.as_str().to_string(),
         })?
         .wait()?;
-    if let Ok(trackers) = inner.control.scopes.lock() {
-        let mut dropped = Vec::new();
-        for tracker in trackers.iter() {
-            if !files.is_empty() {
-                tracker.removed(files.len());
-            }
-            dropped.extend(tracker.drop_path(&root.id, rel_path.as_str()));
-        }
-        if !dropped.is_empty() {
-            inner.control.cancel_keys(dropped);
-        }
-    }
+    inner
+        .control
+        .scopes
+        .tell(|tracker| tracker.removed(files.len()));
+    // The path was a file or a folder.
+    let below = format!("{}/", rel_path.as_str().trim_end_matches('/'));
+    inner.forget_jobs(|key| {
+        key.root_id == root.id && (key.rel_path == *rel_path || key.rel_path.0.starts_with(&below))
+    });
     Ok(())
 }
 
@@ -1975,17 +2007,7 @@ fn walk_root(
             pending_jobs
         };
         if !pending_jobs.is_empty() {
-            for job in &pending_jobs {
-                inner.control.uncancel(&JobKey::of_new(job));
-            }
-            // Register before publishing the work: a lane can finish before
-            // the writer wakes this caller (SPEC-0007 §5.2).
-            tracker.add(pending_jobs.iter().map(JobKey::of_new));
-            inner
-                .store
-                .writer()
-                .submit(WriteCommand::EnqueueJobs(pending_jobs))?
-                .wait()?;
+            queue_jobs(&inner.store, &inner.control, pending_jobs, Some(tracker))?;
             inner.control.wake();
         }
     }
@@ -2053,29 +2075,17 @@ fn finalize_settled_jobs(
             u32::try_from(settled).unwrap_or(u32::MAX),
         );
     }
-    let key = JobKey::of(job);
     inner
         .events
         .emit(IndexerEvent::JobFinished { lane, outcome, ocr });
-    inner.control.uncancel(&key);
-    if let Ok(trackers) = inner.control.scopes.lock() {
-        for tracker in trackers.iter() {
-            tracker.on_job(&key, &outcome);
-        }
-    }
+    inner.job_ended(job, outcome);
     for (comp, comp_outcome) in companions {
-        let comp_key = JobKey::of(comp);
         inner.events.emit(IndexerEvent::JobFinished {
             lane,
             outcome: *comp_outcome,
             ocr: None,
         });
-        inner.control.uncancel(&comp_key);
-        if let Ok(trackers) = inner.control.scopes.lock() {
-            for tracker in trackers.iter() {
-                tracker.on_job(&comp_key, comp_outcome);
-            }
-        }
+        inner.job_ended(comp, *comp_outcome);
     }
 }
 
@@ -2126,6 +2136,23 @@ fn defer_or_finish_failed_job(
     }
 }
 
+/// The lane gives a job back that is not over. When the job left the queue with
+/// its file meanwhile, there is nothing to hold back any more.
+fn give_back(inner: &Arc<Inner>, job: &seeky_core::IndexJob) {
+    if let Ok(mut ids) = inner.in_flight.lock() {
+        ids.remove(&job.id);
+    }
+    let key = JobKey::of(job);
+    if inner.control.is_cancelled(&key)
+        && inner
+            .store
+            .read()
+            .is_ok_and(|snapshot| !job_still_pending(&snapshot, job))
+    {
+        inner.control.uncancel(&key);
+    }
+}
+
 fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit>) {
     let Some(commit) = slot.take() else {
         return;
@@ -2133,11 +2160,9 @@ fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit
     match commit.pending.wait() {
         Ok(_) => {
             if commit.partial {
-                if let Ok(mut ids) = inner.in_flight.lock() {
-                    ids.remove(&commit.job.id);
-                    for (comp, _) in &commit.companions {
-                        ids.remove(&comp.id);
-                    }
+                give_back(inner, &commit.job);
+                for (comp, _) in &commit.companions {
+                    give_back(inner, comp);
                 }
                 return;
             }
@@ -2204,21 +2229,9 @@ fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit
                 let stale_outcome = JobOutcome::Skipped {
                     reason: seeky_core::JobErrorKind::Vanished,
                 };
-                let key = JobKey::of(&commit.job);
-                inner.control.uncancel(&key);
-                if let Ok(trackers) = inner.control.scopes.lock() {
-                    for tracker in trackers.iter() {
-                        tracker.on_job(&key, &stale_outcome);
-                    }
-                }
+                inner.job_ended(&commit.job, stale_outcome);
                 for (comp, _) in &commit.companions {
-                    let comp_key = JobKey::of(comp);
-                    inner.control.uncancel(&comp_key);
-                    if let Ok(trackers) = inner.control.scopes.lock() {
-                        for tracker in trackers.iter() {
-                            tracker.on_job(&comp_key, &stale_outcome);
-                        }
-                    }
+                    inner.job_ended(comp, stale_outcome);
                 }
                 return;
             }
@@ -3049,7 +3062,7 @@ fn claim_fast(
                 if ids.contains_key(&job.id) {
                     continue;
                 }
-                ids.insert(job.id, Lane::Fast);
+                ids.insert(job.id, (Lane::Fast, JobKey::of(&job)));
             }
             return Ok(Some(job));
         }
@@ -3089,7 +3102,7 @@ fn claim_fast(
     prefetch.0 = seq_before;
     prefetch.1.extend(iter);
     if let Ok(mut ids) = inner.in_flight.lock() {
-        ids.insert(first.id, Lane::Fast);
+        ids.insert(first.id, (Lane::Fast, JobKey::of(&first)));
     }
     Ok(Some(first))
 }
@@ -3179,7 +3192,7 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> seeky_store::Result<Option<seeky_cor
         return Ok(None);
     };
     if let Ok(mut ids) = inner.in_flight.lock() {
-        ids.insert(cursor.id, lane);
+        ids.insert(cursor.id, (lane, JobKey::of(&cursor)));
     }
     Ok(Some(cursor))
 }
@@ -3244,7 +3257,7 @@ fn run_job(
             && let Ok(mut ids) = inner.in_flight.lock()
         {
             for (comp, _) in &batch.companions {
-                ids.insert(comp.id, lane);
+                ids.insert(comp.id, (lane, JobKey::of(comp)));
             }
         }
         // Complete the previous overlapped commit before storing this one
@@ -3261,10 +3274,11 @@ fn run_job(
         return;
     }
     flush_commit(inner, lane, in_flight_commit);
-    if execution.interrupted || execution.partial {
-        if let Ok(mut ids) = inner.in_flight.lock() {
-            ids.remove(&job.id);
-        }
+    // Nothing is recorded for a cancelled job. It may be gone, and its number may
+    // belong to a file of another folder by now.
+    let cancelled = !execution.completion_committed && inner.control.is_cancelled(&JobKey::of(job));
+    if execution.interrupted || execution.partial || cancelled {
+        give_back(inner, job);
         if execution.interrupted {
             // The job is still ready; what interrupted it may not be over.
             let pause = INTERRUPTED_PAUSE_MS.min(inner.config.longest_sleep_ms[lane_slot(lane)]);
@@ -3349,6 +3363,8 @@ fn backoff_ms(config: SchedulerConfig, job: &seeky_core::IndexJob, attempts: u32
 }
 
 fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
+    // Before the look at the queue, which then holds all that they wait for.
+    let walked = inner.control.scopes.walked();
     let backlog = inner
         .store
         .read()
@@ -3360,10 +3376,18 @@ fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
     }) && inner
         .in_flight
         .lock()
-        .map(|ids| !ids.values().any(|in_flight_lane| *in_flight_lane == lane))
+        .map(|ids| {
+            !ids.values()
+                .any(|(in_flight_lane, _)| *in_flight_lane == lane)
+        })
         .unwrap_or(false);
     if !idle {
         return;
+    }
+    // A job can leave the queue without a lane: its generation ends, or it is
+    // asked for too late.
+    for scope in walked {
+        scope.drop_keys(|key| key.lane == lane);
     }
     if lane == Lane::Semantic {
         warn_if_stranded(inner);
@@ -3489,7 +3513,7 @@ fn diagnostics_tick(inner: &Arc<Inner>) {
     if let Ok((counts, coverage)) = stored {
         let mut in_flight = [0_u64; 3];
         if let Ok(ids) = inner.in_flight.lock() {
-            for lane in ids.values() {
+            for (lane, _) in ids.values() {
                 in_flight[lane_slot(*lane)] += 1;
             }
         }
@@ -3686,6 +3710,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     mod idle;
+    mod scopes;
 
     static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -3746,6 +3771,8 @@ mod tests {
         Done,
         Fail(JobErrorKind),
         Skip(JobErrorKind),
+        /// The lane stops at a boundary, and the job stays in the queue.
+        Stop,
     }
 
     type Meanwhile = Box<dyn Fn(&IndexJob) + Send>;
@@ -3836,6 +3863,7 @@ mod tests {
                     attempts: job.attempts,
                 },
                 Reply::Skip(reason) => JobOutcome::Skipped { reason },
+                Reply::Stop => return JobExecution::interrupted(),
             };
             self.completed.fetch_add(1, Ordering::SeqCst);
             JobExecution::uncommitted(outcome)
@@ -5346,15 +5374,10 @@ mod tests {
             reconcile,
         );
         let (tracker, _summary_rx) = ScopeTracker::new(ReindexScope::All);
-        tracker.add([JobKey::of(&job)]);
+        let control = &scheduler.inner.control;
+        assert!(tracker.add(control, [JobKey::of(&job)]));
         tracker.finish_walk();
-        scheduler
-            .inner
-            .control
-            .scopes
-            .lock()
-            .unwrap()
-            .push(tracker.clone());
+        control.scopes.add(tracker.clone());
 
         let pending = store.writer().submit(WriteCommand::CommitEmbeddings {
             generation: GenerationId(1),
@@ -5375,7 +5398,7 @@ mod tests {
             .in_flight
             .lock()
             .unwrap()
-            .insert(job.id, Lane::Semantic);
+            .insert(job.id, (Lane::Semantic, JobKey::of(&job)));
         let mut slot: Option<InFlightCommit> = None;
         if let Some(pending) = batch.pending_commit {
             slot = Some(InFlightCommit {
@@ -5398,7 +5421,7 @@ mod tests {
             "partial overlapped commit must not emit JobFinished"
         );
         assert!(
-            !tracker.state.lock().unwrap().resolved,
+            tracker.unless_ended(|_| ()),
             "partial overlapped commit must not resolve ScopeTracker"
         );
         assert!(
@@ -5499,7 +5522,7 @@ mod tests {
             .in_flight
             .lock()
             .unwrap()
-            .insert(job.id, Lane::Semantic);
+            .insert(job.id, (Lane::Semantic, JobKey::of(&job)));
         let mut slot = Some(InFlightCommit {
             pending,
             job: job.clone(),
@@ -5641,15 +5664,10 @@ mod tests {
             reconcile,
         );
         let (tracker, _summary_rx) = ScopeTracker::new(ReindexScope::All);
-        tracker.add([JobKey::of(&job)]);
+        let control = &scheduler.inner.control;
+        assert!(tracker.add(control, [JobKey::of(&job)]));
         tracker.finish_walk();
-        scheduler
-            .inner
-            .control
-            .scopes
-            .lock()
-            .unwrap()
-            .push(tracker.clone());
+        control.scopes.add(tracker.clone());
 
         let pending = store.writer().submit(WriteCommand::CommitEmbeddings {
             generation: GenerationId(99),
@@ -5666,7 +5684,7 @@ mod tests {
             .in_flight
             .lock()
             .unwrap()
-            .insert(job.id, Lane::Semantic);
+            .insert(job.id, (Lane::Semantic, JobKey::of(&job)));
         let mut slot = Some(InFlightCommit {
             pending,
             job: job.clone(),
@@ -5682,7 +5700,7 @@ mod tests {
         flush_commit(&scheduler.inner, Lane::Semantic, &mut slot);
 
         assert!(
-            tracker.state.lock().unwrap().resolved,
+            !tracker.unless_ended(|_| ()),
             "flush_commit error must settle ScopeTracker so callers never hang"
         );
         let row = store
@@ -6323,6 +6341,34 @@ mod tests {
         Ok(())
     }
 
+    /// The recipe of a text generation whose vectors are in this space.
+    fn space_recipe(space_id: &str) -> seeky_core::GenerationRecipe {
+        let defaults = seeky_store::BackendDefaults::default();
+        seeky_core::GenerationRecipe {
+            format: seeky_core::GenerationRecipe::FORMAT,
+            channel: seeky_core::ChannelId::text(),
+            space: Some(seeky_core::SpaceRecipe {
+                space_id: space_id.into(),
+                model_id: "test-model".into(),
+                revision: "rev-1".into(),
+                dimension: 4,
+                tokenizer_revision: "tok-1".into(),
+                input_recipe_version: seeky_store::TEXT_INPUT_RECIPE_VERSION,
+                parity_group: "cpu".into(),
+                image_preprocessing: None,
+            }),
+            chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.into()),
+            lexical: Some(defaults.lexical),
+            filename: Some(defaults.filename),
+            vectors: vec![seeky_core::VectorChoice {
+                modality: seeky_core::Modality::Text,
+                backend: defaults.vector,
+                encoding: "f32le".into(),
+                metric: seeky_core::Metric::Dot,
+            }],
+        }
+    }
+
     // SPEC-0007-R21: a build ends without a restart. The lane takes a file that
     // has no job, tries once a file that cannot get a vector, and needs no job to
     // see that the last file without one has left.
@@ -6337,33 +6383,7 @@ mod tests {
             false,
         )?;
         let write = |command| harness.store.writer().submit(command)?.wait();
-        let recipe = |space_id: &str| {
-            let defaults = seeky_store::BackendDefaults::default();
-            seeky_core::GenerationRecipe {
-                format: seeky_core::GenerationRecipe::FORMAT,
-                channel: seeky_core::ChannelId::text(),
-                space: Some(seeky_core::SpaceRecipe {
-                    space_id: space_id.into(),
-                    model_id: "test-model".into(),
-                    revision: "rev-1".into(),
-                    dimension: 4,
-                    tokenizer_revision: "tok-1".into(),
-                    input_recipe_version: seeky_store::TEXT_INPUT_RECIPE_VERSION,
-                    parity_group: "cpu".into(),
-                    image_preprocessing: None,
-                }),
-                chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.into()),
-                lexical: Some(defaults.lexical),
-                filename: Some(defaults.filename),
-                vectors: vec![seeky_core::VectorChoice {
-                    modality: seeky_core::Modality::Text,
-                    backend: defaults.vector,
-                    encoding: "f32le".into(),
-                    metric: seeky_core::Metric::Dot,
-                }],
-            }
-        };
-        harness.store.ensure_text_generation(recipe("one"))?;
+        harness.store.ensure_text_generation(space_recipe("one"))?;
         write(WriteCommand::CommitFile {
             file: FileRecord {
                 root_id: harness.root.clone(),
@@ -6393,7 +6413,7 @@ mod tests {
             jobs_done: Vec::new(),
         })?;
         // Nobody queues the file for the new generation.
-        write(WriteCommand::BeginGeneration(recipe("two")))?;
+        write(WriteCommand::BeginGeneration(space_recipe("two")))?;
         let building = harness.store.read()?.building_generations()?;
         let [generation] = building.as_slice() else {
             return Err(format!("one build: {building:?}").into());

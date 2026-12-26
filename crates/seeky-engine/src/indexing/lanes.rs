@@ -468,12 +468,14 @@ impl FileLaneExecutor {
             )
         });
         // Publish only against the version the extractor read. A changed
-        // file stays pending so the next pass starts at its own beginning.
+        // file stays pending so the next pass starts at its own beginning. So
+        // does a pass that was told to stop, also when somebody asked for the
+        // file again since: its text may be cut off (SPEC-0007-R12).
         let still_current =
             crate::indexer::local_metadata(&root_path, &path).is_ok_and(|current| {
                 current.is_file() && FileSignature::from_metadata(&current) == observed
             });
-        if !still_current || self.interrupted(job) {
+        if !still_current || cancel.is_cancelled() || self.interrupted(job) {
             return JobExecution::interrupted();
         }
         let prepared = match extracted {
@@ -1978,6 +1980,47 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+        });
+    }
+
+    // SPEC-0007-R12: whoever is told to stop returns what it has. That is not the
+    // file, also when the file was asked for again since.
+    #[test]
+    fn a_pass_that_was_told_to_stop_commits_nothing() {
+        struct ToldToStop(Control, JobKey);
+
+        impl ExtractionService for ToldToStop {
+            fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
+                Some(1)
+            }
+
+            fn extract(
+                &self,
+                input: &seeky_core::ExtractInput<'_>,
+                limits: &ExtractLimits,
+                cancel: &CancelToken,
+            ) -> Result<seeky_core::ExtractedDocument, ExtractError> {
+                self.0.cancel_keys([self.1.clone()]);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while !cancel.is_cancelled() {
+                    assert!(std::time::Instant::now() < deadline, "no signal to stop");
+                    std::thread::yield_now();
+                }
+                self.0.uncancel(&self.1);
+                ShortExtractionPasses(|| {}).extract(input, limits, cancel)
+            }
+        }
+
+        with_fast_lane_file(|store, control, job, _| {
+            let extraction = ToldToStop(control.clone(), JobKey::of(&job));
+            let executor = fast_lane_for_test(store.clone(), control, Arc::new(extraction));
+            assert!(executor.fast(&job).interrupted);
+            let file = store
+                .read()
+                .unwrap()
+                .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
+                .unwrap();
+            assert_eq!(file, None);
         });
     }
 

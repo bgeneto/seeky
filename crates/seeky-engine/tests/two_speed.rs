@@ -1445,6 +1445,41 @@ fn cancel_stops_semantic_between_windows_and_resumes_without_rework() -> common:
     Ok(())
 }
 
+// SPEC-0007-R12: the job that a cancel stopped goes on in the next session, and
+// nobody asks for the folder again. The vectors from before stay.
+#[test]
+fn cancelled_lane_resumes_without_rework() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-cancel-restart")?;
+    let corpus = long_document_corpus(&test_dir)?;
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    let embedder = FakeEmbedder::new(recorder.clone()).park_at(1, gate.clone());
+    let engine = fake_engine(&test_dir, Arc::new(embedder))?;
+    let cancelled = std::thread::scope(|scope| {
+        let index = scope.spawn(|| engine.index_path(&corpus));
+        assert!(gate.wait_entered(Duration::from_secs(60)));
+        engine.cancel_indexing();
+        gate.release();
+        index.join().expect("index thread")
+    })?;
+    assert!(cancelled.cancelled);
+    let lane = || engine.index_control().status().lanes[1];
+    assert!(wait_until(|| lane().in_flight == 0));
+    assert_eq!((lane().pending, lane().failed), (1, 0));
+    engine.shutdown()?;
+    let before = recorder.passages.load(Ordering::SeqCst);
+
+    let engine = fake_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())))?;
+    assert!(wait_until(|| coverage_complete(&engine, 1)));
+    engine.shutdown()?;
+    let calls = recorder.calls.lock().unwrap();
+    let passages: Vec<&String> = calls.iter().flatten().collect();
+    let once: HashSet<&&String> = passages.iter().collect();
+    assert!(before > 0 && passages.len() > before, "both sessions work");
+    assert_eq!(passages.len(), once.len(), "no passage is embedded twice");
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // R22/R24: a cache hit still materializes the vector for a new passage id
 // ---------------------------------------------------------------------------

@@ -411,7 +411,6 @@ struct Inner {
     watcher: Arc<WatchManager>,
     health: Arc<Mutex<IndexHealth>>,
     index_lock: Arc<Mutex<()>>,
-    cancel_index: Arc<AtomicBool>,
     model_dir: Option<PathBuf>,
     ort_lib: Option<PathBuf>,
     webgpu_lib: Option<PathBuf>,
@@ -3382,7 +3381,6 @@ impl Engine {
             watcher,
             health,
             index_lock: Arc::new(Mutex::new(())),
-            cancel_index: Arc::new(AtomicBool::new(false)),
             model_dir: config.model_dir,
             ort_lib: config.ort_lib,
             webgpu_lib: config.webgpu_lib,
@@ -5626,7 +5624,8 @@ impl Engine {
     pub fn index_path(&self, path: &Path) -> Result<IndexSummary> {
         // SPEC-0007-R41: the v1 method is a façade over the scheduler.
         let _span = tracing::info_span!("index.path").entered();
-        self.inner.cancel_index.store(false, Ordering::SeqCst);
+        // A cancel can come while this call waits for a model or for another call.
+        let cancels = self.inner.control.cancels();
         let canonical = canonical_local_root(path)?;
         // SPEC-0013-R17/R24: missing or unusable neural assets cannot block
         // the fast lane. A present model still prepares semantic jobs.
@@ -5691,7 +5690,7 @@ impl Engine {
         let result = match self
             .inner
             .control
-            .reindex(ReindexScope::Root(root.id.clone()))
+            .reindex_since(ReindexScope::Root(root.id.clone()), cancels)
         {
             Ok(handle) => {
                 // Emitted after the scope exists, so a cancel triggered from a
@@ -5758,7 +5757,6 @@ impl Engine {
     pub fn cancel_indexing(&self) {
         // R41: cancelling `All` unblocks a waiting `index_path` with
         // `cancelled` set; unfinished jobs stay pending.
-        self.inner.cancel_index.store(true, Ordering::SeqCst);
         self.inner.control.cancel(&ReindexScope::All);
     }
 

@@ -595,8 +595,11 @@ pub(crate) struct Control {
     /// it is non-zero; a query never takes this as a token and never waits on
     /// it (SPEC-0007-R6, R18, R32).
     queries: Arc<std::sync::atomic::AtomicUsize>,
-    /// The job keys a cancelled scope still owns (SPEC-0007-R12).
+    /// The jobs that wait in the queue and that a cancel holds back
+    /// (SPEC-0007-R12).
     cancelled: Arc<Mutex<std::collections::HashSet<JobKey>>>,
+    /// How often everything was cancelled.
+    cancels: Arc<std::sync::atomic::AtomicU64>,
     /// What each lane's in-flight job is doing (SPEC-0007-R49). In memory only:
     /// no path, file name, or text, and nothing persisted.
     activity: Arc<Mutex<[Option<LaneActivity>; 3]>>,
@@ -609,7 +612,7 @@ pub(crate) struct Control {
     /// What no lane, scan, or watched change takes in (SPEC-0007-R69).
     pub(crate) exclusions: crate::exclusions::LiveExclusions,
     /// The scopes that callers wait for (SPEC-0007-R41).
-    pub(crate) scopes: scheduler::Scopes,
+    pub(crate) scopes: Arc<scheduler::Scopes>,
     /// What is known about the store's pages (SPEC-0007-R64).
     pages: Arc<(Mutex<Pages>, std::sync::Condvar)>,
 }
@@ -645,6 +648,7 @@ impl Control {
             signal: Arc::default(),
             queries: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             cancelled: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            cancels: Arc::default(),
             activity: Arc::new(Mutex::new([None; 3])),
             benchmark_quiesce: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             class_switches: Arc::new(std::sync::OnceLock::new()),
@@ -800,7 +804,16 @@ impl Control {
         }
     }
 
-    /// Record the keys a cancelled scope still owns.
+    pub(crate) fn note_cancel(&self) {
+        self.cancels
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn cancels(&self) -> u64 {
+        self.cancels.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Hold these jobs back, and stop a lane that has one.
     pub(crate) fn cancel_keys(&self, keys: impl IntoIterator<Item = JobKey>) {
         if let Ok(mut cancelled) = self.cancelled.lock() {
             cancelled.extend(keys);
@@ -811,6 +824,15 @@ impl Control {
     pub(crate) fn uncancel(&self, key: &JobKey) {
         if let Ok(mut cancelled) = self.cancelled.lock() {
             cancelled.remove(key);
+        }
+    }
+
+    /// These jobs left the queue with their files: nobody waits for them, and
+    /// none is held back.
+    pub(crate) fn forget_jobs(&self, gone: impl Fn(&JobKey) -> bool) {
+        self.scopes.tell(|scope| scope.drop_keys(&gone));
+        if let Ok(mut cancelled) = self.cancelled.lock() {
+            cancelled.retain(|key| !gone(key));
         }
     }
 

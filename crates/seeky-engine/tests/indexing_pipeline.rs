@@ -8,22 +8,26 @@
 
 mod common;
 
-use common::{RecordingEvents, TestDir, lexical_engine, write_documents};
+use common::{GatedExtraction, RecordingEvents, TestDir, lexical_engine, write_documents};
 use seeky_core::{
     GovernorMode, IndexerEvent, JobTrigger, Lane, PauseReason, ReindexScope, RelPath,
 };
 use seeky_engine::indexing::{
     ChangeKind, FileChangeEvent, IndexerError, InstanceLock, InstanceLockError,
 };
-use seeky_engine::{Engine, EngineError, SearchRequest};
+use seeky_engine::{Engine, EngineError, EngineEvents, IndexSummary, SearchRequest};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+/// The deadline is for a hang: a loaded machine can be very slow.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 /// Wait for a condition the scheduler reaches asynchronously. Yields between
-/// checks instead of sleeping; fails after a generous deadline.
+/// checks instead of sleeping.
 fn wait_until(condition: impl FnMut() -> bool) -> bool {
-    wait_until_timeout(Duration::from_secs(10), condition)
+    wait_until_timeout(PATIENCE, condition)
 }
 
 fn wait_until_timeout(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
@@ -40,6 +44,44 @@ fn wait_until_timeout(timeout: Duration, mut condition: impl FnMut() -> bool) ->
 fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(path, text)?;
     Ok(())
+}
+
+/// A lexical engine that reads files only while the test lets it.
+fn gated_engine(
+    test_dir: &TestDir,
+    events: Arc<dyn EngineEvents>,
+    reads: &Arc<GatedExtraction>,
+) -> Result<Engine, EngineError> {
+    Engine::open_lexical_with_extraction_for_test(common::config(test_dir), events, reads.clone())
+}
+
+/// Add a folder and then write `files` notes in it. Nobody watches it, so only the
+/// test says when they are read.
+fn unwatched_folder(
+    engine: &Engine,
+    folder: &Path,
+    files: usize,
+) -> Result<ReindexScope, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(folder)?;
+    let root = engine.add_root(folder)?;
+    engine.set_root_watching(&root.id, false)?;
+    write_documents(folder, files)?;
+    Ok(ReindexScope::Root(root.id))
+}
+
+/// Call `index_path` on its own thread. The channel gives the answer, so a call
+/// that never returns fails the test instead of holding it.
+fn index_in_background(engine: &Engine, folder: &Path) -> Receiver<Result<IndexSummary, String>> {
+    let (sender, answer) = std::sync::mpsc::channel();
+    let (engine, folder) = (engine.clone(), folder.to_path_buf());
+    std::thread::spawn(move || {
+        sender.send(
+            engine
+                .index_path(&folder)
+                .map_err(|error| error.to_string()),
+        )
+    });
+    answer
 }
 
 // SPEC-0007-R13: a refused open creates only the lock file.
@@ -566,38 +608,123 @@ fn v1_index_progress_keeps_file_and_message() {
     assert!(!format!("{event:?}").contains("C:/docs"));
 }
 
-// SPEC-0007-R12: cancelling stops at a batch boundary and leaves jobs pending.
+// SPEC-0007-R12: a cancel stops the lane at the file that it has. Every file that
+// is not done stays queued, none has failed, and the next session does them.
 #[test]
 fn cancel_stops_at_a_batch_boundary_and_leaves_jobs_pending() -> common::TestResult {
     let test_dir = TestDir::new("cancel-pending")?;
-    let corpus = test_dir.join("corpus");
-    write_documents(&corpus, 8)?;
-    let events = Arc::new(RecordingEvents::default());
-    let engine = lexical_engine(&test_dir, events.clone())?;
+    let reads = GatedExtraction::new();
+    let engine = gated_engine(&test_dir, Arc::new(common::NoopEvents), &reads)?;
     let control = engine.index_control();
-    std::thread::scope(|scope| {
-        let engine = engine.clone();
-        let corpus = corpus.clone();
-        let handle = scope.spawn(move || engine.index_path(&corpus));
-        // Cancel as soon as the scope's jobs exist, then keep re-cancelling so
-        // the decision cannot be missed (the lanes check between jobs).
-        let cancelled = wait_until(|| {
-            let status = control.status();
-            if status.lanes[0].pending > 0 {
-                control.cancel(&ReindexScope::All);
-                true
-            } else {
-                false
-            }
-        });
-        let summary = handle.join().expect("index thread")?;
-        if cancelled {
-            assert!(summary.cancelled, "a cancelled scope reports it");
-        }
-        Ok::<(), Box<dyn std::error::Error>>(())
-    })?;
-    // Whatever happened, nothing is marked failed because of the cancellation.
-    assert_eq!(engine.index_control().status().lanes[0].failed, 0);
+    let cancelled = unwatched_folder(&engine, &test_dir.join("corpus"), 8)?;
+    let other = unwatched_folder(&engine, &test_dir.join("other"), 1)?;
+
+    let held = reads.gate.lock().unwrap();
+    let handle = control.reindex(cancelled.clone())?;
+    assert!(
+        wait_until(|| reads.given().len() == 1),
+        "the lane has a file"
+    );
+    control.cancel(&cancelled);
+    assert!(handle.wait().cancelled);
+    drop(held);
+
+    // The lane goes on with what was not cancelled, and only with that.
+    assert_eq!(control.reindex(other)?.wait().files, 1);
+    assert_eq!(reads.given().len(), 2);
+    let lane = control.status().lanes[0];
+    assert_eq!((lane.pending, lane.failed), (8, 0));
+    engine.shutdown()?;
+
+    let engine = gated_engine(&test_dir, Arc::new(common::NoopEvents), &reads)?;
+    let control = engine.index_control();
+    assert!(wait_until(|| {
+        let lane = control.status().lanes[0];
+        lane.pending + lane.in_flight == 0
+    }));
+    assert_eq!(reads.given().len(), 2 + 8);
+    assert_eq!(control.status().lanes[0].failed, 0);
+    let roots = engine.status()?.roots;
+    let files: i64 = roots.iter().map(|root| root.documents).sum();
+    assert_eq!(files, 8 + 1);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R41: `index_path` queues the files for the lanes and waits. A second
+// call waits for its turn: there is never a second pipeline.
+#[test]
+fn index_path_runs_through_the_scheduler_and_is_single_flight() -> common::TestResult {
+    let test_dir = TestDir::new("single-flight")?;
+    let corpus = test_dir.join("corpus");
+    let reads = GatedExtraction::new();
+    let events = Arc::new(RecordingEvents::default());
+    let engine = gated_engine(&test_dir, events.clone(), &reads)?;
+    unwatched_folder(&engine, &corpus, 4)?;
+
+    let held = reads.gate.lock().unwrap();
+    let first = index_in_background(&engine, &corpus);
+    assert!(wait_until(|| reads.given().len() == 1), "a file is read");
+    let lane = engine.index_control().status().lanes[0];
+    assert_eq!((lane.pending, lane.in_flight), (4, 1), "by the lane");
+    let second = index_in_background(&engine, &corpus);
+    assert!(first.try_recv().is_err(), "the call waits for the lane");
+    drop(held);
+
+    let first = first.recv_timeout(PATIENCE)??;
+    let second = second.recv_timeout(PATIENCE)??;
+    assert_eq!((first.files, first.unchanged), (4, 0));
+    assert_eq!((second.files, second.unchanged), (0, 4));
+    assert_eq!(reads.given().len(), 4, "no file is read twice");
+    let progress = events.progress.lock().unwrap();
+    let phases: Vec<&str> = progress.iter().map(|event| event.phase.as_str()).collect();
+    assert_eq!(phases, ["queued", "done", "queued", "done"]);
+    drop(progress);
+    assert_eq!(engine.status()?.roots.len(), 1);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R41: a cancel answers at once the call whose file a lane has, and the
+// call that still waits for its turn. What was queued stays queued.
+#[test]
+fn cancel_indexing_cancels_the_scope_and_unblocks_index_path() -> common::TestResult {
+    let test_dir = TestDir::new("cancel-unblocks")?;
+    let (corpus, other) = (test_dir.join("corpus"), test_dir.join("other"));
+    let reads = GatedExtraction::new();
+    let engine = gated_engine(&test_dir, Arc::new(common::NoopEvents), &reads)?;
+    let control = engine.index_control();
+    unwatched_folder(&engine, &corpus, 4)?;
+    std::fs::create_dir_all(&other)?;
+
+    let held = reads.gate.lock().unwrap();
+    let first = index_in_background(&engine, &corpus);
+    assert!(
+        wait_until(|| reads.given().len() == 1),
+        "the lane has a file"
+    );
+    let second = index_in_background(&engine, &other);
+    // A call adds its folder before it waits for its turn.
+    let folders = || engine.status().map_or(0, |status| status.roots.len());
+    assert!(wait_until(|| folders() == 2));
+    engine.cancel_indexing();
+    for call in [first, second] {
+        let summary = call.recv_timeout(PATIENCE)??;
+        assert_eq!((summary.files, summary.cancelled), (0, true));
+    }
+    drop(held);
+    assert!(wait_until(|| control.status().lanes[0].in_flight == 0));
+    let lane = control.status().lanes[0];
+    assert_eq!((lane.pending, lane.failed), (4, 0));
+
+    // The cancel was for the calls of that time. The lane takes up what it held
+    // back at once, so the walk can find a file that is done.
+    for (folder, files) in [(&corpus, 4), (&other, 0)] {
+        let summary = index_in_background(&engine, folder).recv_timeout(PATIENCE)??;
+        let done = summary.files + summary.unchanged;
+        assert_eq!((done, summary.cancelled), (files, false));
+    }
+    assert_eq!(reads.given().len(), 1 + 4);
     engine.shutdown()?;
     Ok(())
 }

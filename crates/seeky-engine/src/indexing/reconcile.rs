@@ -13,6 +13,7 @@
 
 use super::governor::Governor;
 use super::removal::{check_in_reach, remove_files};
+use super::scheduler::queue_jobs;
 use super::{Clock, EventBus, FileKey, IndexerError, Pages};
 use crate::exclusions::RootExclusions;
 use seeky_core::{
@@ -798,10 +799,8 @@ impl ReconcileCoordinator {
             if cancel.load(Ordering::SeqCst) {
                 return Ok(());
             }
-            self.store
-                .writer()
-                .submit(WriteCommand::EnqueueJobs(batch.to_vec()))?
-                .wait()?;
+            let control = self.governor.control();
+            queue_jobs(&self.store, control, batch.to_vec(), None)?;
             report.enqueued += u64::try_from(batch.len()).unwrap_or(u64::MAX);
             std::thread::yield_now();
         }
@@ -907,10 +906,8 @@ impl ReconcileCoordinator {
                 report.cancelled = true;
                 return Ok(());
             }
-            self.store
-                .writer()
-                .submit(WriteCommand::EnqueueJobs(batch.to_vec()))?
-                .wait()?;
+            let control = self.governor.control();
+            queue_jobs(&self.store, control, batch.to_vec(), None)?;
             report.enqueued += u64::try_from(batch.len()).unwrap_or(u64::MAX);
             *batches += 1;
             maybe_abort_after_batch(*batches);

@@ -5,15 +5,15 @@
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-26
 - **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
-- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.3, §5.6, R9, R21, R22, R42,
-  R70, R73, R74),
+- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, R9, R12, R21, R22,
+  R41, R42, R70, R73, R74),
   SPEC-0012 (§6.1),
   SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34). Only test names: SPEC-0002 (R19, R22, R61,
   R62), SPEC-0006 (R53, R59), SPEC-0009 (R36), SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S2.3
+- **Next:** S2.4
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -157,6 +157,18 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F30 | The jobs of a build that was given up count as waiting for ever, so the lane never counts as finished | read | S2.12 |
 | F31 | Going back to the model that is in use does not give up the build of the other one. When the analyzer changes too, each start gives up the build of the new model | read | S2.12 |
 | F32 | A code file that changed after its job in the new index is not looked for again | read | S2.12 |
+| F33 | A cancel is lost while `index_path` still waits for the model or for another call: the call goes on as if nobody had asked. F33 to F36 and F43 reach no user today, because the app has no button for a cancel | run | S2.3 |
+| F34 | A cancel during a walk misses the files that the walk is preparing: they are queued after it | run | S2.13 |
+| F35 | The automatic check and a change of the kinds of files queue again what a cancel had stopped, but the lanes still read past it until a restart | run | S2.13 |
+| F36 | A cancel of one folder also stops the jobs that a reindex of all folders waits for, and that one then waits for ever | run | S2.13 |
+| F37 | A folder that is removed during its first scan leaves the names of its waiting files in memory until a restart, and each choice of a file for the vectors reads past all of them. Measured with 100,000 files that wait: 0.1 ms for a choice without such names, 10.5 ms with 10,000, 132 ms with 200,000 | run | S2.13 |
+| F38 | A folder that is removed while **Reindex all folders** runs ends the whole reindex with an error, so the other folders are not looked at | run | S2.13 |
+| F39 | A reindex waits for ever for a job that ends without running, because its index is no longer used | run | S2.13 |
+| F40 | An exit does not answer who waits for a reindex | run | S2.13 |
+| F41 | What a lane finds about a cancelled job is still written down, as failed or as gone. The numbers of removed jobs are given again, so a late answer about a file of a removed folder (a network drive that is down) can end the job of a file of the next folder, which then stays out of the search until the next start | run | S2.13 |
+| F42 | R42 and §5.2 "Latest change wins" describe a comparison with the job row that the code does not make: the lane looks at the file again after it has read it, and a file that changed stays in the queue | read | S2.4 |
+| F43 | A file that a cancel reaches while it is read, and that is asked for again before the reading ends, enters the index with the text that was read so far, as if that were all | run | S2.13 |
+| F44 | On a very busy machine, five older unit tests fail at times. One looks at a counter before the lane has raised it, one gives a step of the exit one second, one expects that a search never ends before it is cancelled, and two failed once and left no message | run: five copies of the unit tests at once | S2.14 |
 
 ## Approach and rejected alternatives
 
@@ -219,14 +231,17 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 - [x] S2.12 A change of the embedding model ends without a restart, and no index gets vectors of
   another model (F27 to F32)
 - [x] S2.2 Jobs and modes: lines 2, 3, 4, and 20
-- [ ] S2.3 Cancel, `index_path`, and `cancel_indexing`: lines 5, 15, and 16, and the existing test
-  of R12 looks at the pending jobs (F14). A reindex that ended gives its memory back (F22)
+- [x] S2.3 Cancel, `index_path`, and `cancel_indexing`: lines 5, 15, and 16, and the existing test
+  of R12 looks at the pending jobs (F14, F33)
+- [x] S2.13 A cancel reaches all that it covers and nothing else, and a reindex ends when its jobs
+  are gone, whatever ended them. Then it gives its memory back (F22, F34 to F41, F43)
 - [ ] S2.4 Removal: lines 17, 18, and 19; R42 describes the commands of today (F16)
 - [ ] S2.5 Status and writes: lines 6 and 7; the two tests of R45 prove their own names (F14)
 - [ ] S2.6 Limits: line 8. The step also measures the memory of a walk (F15), and the result
   becomes a fix with its own step or a clearer R20
 - [ ] S2.7 Events and errors: lines 10, 11, 12, and 14; §4.5 lists every kind of error (F16)
 - [ ] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
+- [ ] S2.14 The older unit tests that fail on a busy machine no longer depend on its speed (F44)
 
 **Acceptance:** SPEC-0007 has no line left. A manual reindex of 20,000 files is not slower than
 today, measured before and after S2.1.
@@ -240,8 +255,8 @@ today, measured before and after S2.1.
 `a_scope_does_not_wait_for_a_file_that_a_reconcile_removed`,
 `a_watched_change_does_not_empty_a_folder_out_of_reach`,
 `a_listing_that_ends_with_an_error_is_not_complete`,
-`a_rename_that_is_old_news_does_not_fail_the_run`, and for S2.12 the names that SPEC-0007-R21
-gained.
+`a_rename_that_is_old_news_does_not_fail_the_run`, and for S2.12 and S2.13 the names that
+SPEC-0007 gained in R21, R12, and R41.
 
 ### Wave 3 — Providers and installation (SPEC-0012, SPEC-0013)
 
@@ -319,6 +334,19 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 | 3 | What happens to `tools/seeky-release`, which no release uses (F11)? | (a) a plan of its own: connect it or remove it, and correct the status of its requirements; (b) leave it | (a), after this plan. The 18 tests of this plan check the real workflow and do not need the answer | nothing here |
 
 ## Decisions
+
+### D7 — What S2.3 and S2.13 leave as it is (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- A lane that is choosing a job in the instant of a pause still takes it, as if the pause had
+  come a moment later. The tests wait until the lanes have seen the pause.
+- A cancelled `index_path` that waits for the model returns when the model is loaded, not at
+  once. Nobody waits for that call today.
+- The jobs that a cancel holds back count as waiting, so **Full speed** does not end by itself
+  while there are some. Without a button for a cancel, this cannot happen in the app.
+- When the check sees a rename, the job of the old name stays, and a lane ends it as gone.
+- The commands `DeleteFile` and `PruneJobs` of the store are used by its tests only. SPEC-0006
+  names them, and pull request 234 is changing that spec, so they stay for now.
 
 ### D6 — A file that cannot get a vector still holds back a new model (2026-12-26)
 
@@ -433,3 +461,9 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 - 2026-12-26 — llm:claude-opus-5-6 — S2.2: the four tests exist and pass with the code of S2.12;
   each rule was broken on purpose once, and each time only the test of that rule failed. They
   found no other defect: the ones of line 2 are F27 to F32. 79 lines left.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.3 and S2.13: a cancel reaches all that it covers and
+  nothing else, and a reindex ends as soon as none of its jobs is left. Writing the three tests
+  showed F33 to F43. Each new test was seen failing with its rule broken, and ran 200 times or
+  more on a busy machine without a failure. Measured in release mode with 20,000 small files,
+  old and new code in turns, on a machine that was also doing other work: a reindex without
+  changes takes 0.83 s (0.86 s before). 76 lines left.

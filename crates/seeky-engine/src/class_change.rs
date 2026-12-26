@@ -421,10 +421,7 @@ impl Shared {
             }
         }
         if !jobs.is_empty() {
-            self.store
-                .writer()
-                .submit(WriteCommand::EnqueueJobs(jobs))?
-                .wait()?;
+            self.scheduler.queue_jobs(jobs)?;
         }
         Ok(queued)
     }
