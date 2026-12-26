@@ -16,6 +16,7 @@ from .judgments import (
     DRAFT_FILES,
     PASSAGE_QREL_KEYS,
     POOL_KEYS,
+    POOLED_KINDS,
     _bad,
     _check_keys,
     _check_manifest,
@@ -40,8 +41,6 @@ from .judgments import (
     unjudged_pool_rows,
 )
 
-# The kinds with a pool (SPEC-0004 5.6). The others ask for one known file.
-POOLED_KINDS = ("conceptual", "two_languages", "code")
 _QUERIES, _DOCUMENTS, _PASSAGES, _POOLS = DRAFT_FILES
 _ELIGIBLE = ("verified", "adjudicated")
 
@@ -191,7 +190,9 @@ def add_pool(draft_dir: Path, pool_dir: Path, corpus_root: Path) -> dict[str, An
     pool_rows = [_Row(pools[key], _POOLS, line) for line, key in enumerate(sorted(pools), 1)]
     # What publication checks of these files, before one of them is written.
     passage_grades, passage_ids = _validate_passage_qrels(passage_rows, manifest, queries, corpus)
-    _validate_document_qrels(document_rows, manifest, queries, corpus, passage_grades, passage_ids)
+    _validate_document_qrels(
+        document_rows, manifest, queries, corpus, passage_grades, passage_ids, pool_rows
+    )
     _validate_pools(pool_rows, manifest, queries, corpus)
     _validate_split(queries, manifest, document_rows, pool_rows, corpus, file=_QUERIES)
 

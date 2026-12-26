@@ -184,6 +184,10 @@ TOOL_DRAFT_CATEGORIES = frozenset(
         "code_search",
     }
 )
+# The kinds with a pool (SPEC-0004 5.6). The others ask for one known file.
+POOLED_KINDS = ("conceptual", "two_languages", "code")
+# The tool of the one rule that grades a pooled file, always 0 (SPEC-0004 5.6).
+_POOL_RULE_TOOL = "tool:pool-drafter@"
 _LABEL = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
 _EMPTY_TEXT_SHA256 = sha256_bytes(b"")
 
@@ -794,10 +798,19 @@ def _validate_query_row(row: _Row, manifest: dict[str, Any]) -> None:
 
 
 def _check_tool_scope(
-    provenance: dict[str, Any], query: dict[str, Any], *, file: str, line: int | None
+    provenance: dict[str, Any],
+    query: dict[str, Any],
+    *,
+    file: str,
+    line: int | None,
+    pooled_zero: bool = False,
 ) -> None:
-    """Keep tool drafts out of semantic paraphrase and pt<->en (SPEC-0004 4.6)."""
-    if not str(provenance["drafted_by"]).startswith("tool:"):
+    """Keep tool drafts out of semantic paraphrase and pt<->en (SPEC-0004 4.6).
+
+    ``pooled_zero``: a grade 0 of a pooled file, which the pool rule may write.
+    """
+    drafted_by = str(provenance["drafted_by"])
+    if not drafted_by.startswith("tool:") or (pooled_zero and drafted_by.startswith(_POOL_RULE_TOOL)):
         return
     if query["category"] not in TOOL_DRAFT_CATEGORIES or query["language_slice"] == "cross_lingual":
         _bad(
@@ -934,12 +947,19 @@ def _validate_document_qrels(
     corpus: _Corpus | None,
     passage_grades: dict[tuple[str, str, str], int],
     passage_ids: set[tuple[str, str, str]],
+    pools: list[_Row],
 ) -> set[tuple[str, str]]:
     _check_ordering(
         rows,
         lambda data: (data["query_id"], data["document_id"]),
         "document qrels must be sorted by query and document without duplicates",
     )
+    # Read before the pool rows are validated, so any value must do.
+    known = {
+        (str(row.data.get("query_id")), str(row.data.get("document_id")))
+        for row in pools
+        if row.data.get("origin") == "known_target"
+    }
     judged: set[tuple[str, str]] = set()
     for row in rows:
         data = row.data
@@ -989,7 +1009,13 @@ def _validate_document_qrels(
         if any(not isinstance(label, str) or not _LABEL.match(label) for label in labels):
             _bad("subtopic labels must be ASCII snake_case", file=row.file, line=row.line, field="subtopic_labels")
         _validate_provenance(data["provenance"], file=row.file, line=row.line)
-        _check_tool_scope(data["provenance"], query, file=row.file, line=row.line)
+        pooled_zero = (
+            grade == 0
+            and "split_by" in manifest
+            and query.get("kind") in POOLED_KINDS
+            and (data["query_id"], document_id) not in known
+        )
+        _check_tool_scope(data["provenance"], query, file=row.file, line=row.line, pooled_zero=pooled_zero)
         judged.add((data["query_id"], document_id))
     return judged
 
@@ -1742,7 +1768,7 @@ def validate_judgment_set(
         names["passages"], manifest, queries, corpus
     )
     document_judged = _validate_document_qrels(
-        names["documents"], manifest, queries, corpus, passage_grades, passage_ids
+        names["documents"], manifest, queries, corpus, passage_grades, passage_ids, names["pools"]
     )
     _validate_pools(names["pools"], manifest, queries, corpus)
     records = names["queries"] + names["negatives"] + names["documents"] + names["passages"]
@@ -1872,7 +1898,7 @@ def freeze_split(draft_dir: Path, corpus_root: Path | None = None) -> dict[str, 
             names["passages"], manifest, queries, corpus
         )
         _validate_document_qrels(
-            names["documents"], manifest, queries, corpus, passage_grades, passage_ids
+            names["documents"], manifest, queries, corpus, passage_grades, passage_ids, names["pools"]
         )
     _require_agreement(names["queries"] + names["negatives"] + names["documents"] + names["passages"])
     _validate_split(
@@ -1924,7 +1950,7 @@ def publish(draft_dir: Path, output_dir: Path, corpus_root: Path | None = None) 
         names["passages"], manifest, queries, corpus
     )
     _validate_document_qrels(
-        names["documents"], manifest, queries, corpus, passage_grades, passage_ids
+        names["documents"], manifest, queries, corpus, passage_grades, passage_ids, names["pools"]
     )
     _validate_pools(names["pools"], manifest, queries, corpus)
     _require_agreement(names["queries"] + names["negatives"] + names["documents"] + names["passages"])
@@ -2083,7 +2109,7 @@ def trim(draft_dir: Path, *, per_kind: int | None = None) -> dict[str, Any]:
         names["passages"], manifest, queries, None
     )
     _validate_document_qrels(
-        names["documents"], manifest, queries, None, passage_grades, passage_ids
+        names["documents"], manifest, queries, None, passage_grades, passage_ids, names["pools"]
     )
     _validate_pools(names["pools"], manifest, queries, None)
     _require_agreement(names["queries"] + names["negatives"] + names["documents"] + names["passages"])

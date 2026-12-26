@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from .draft import DraftError, load_jsonl
+from .draft import DraftError, load_jsonl, stream_jsonl
 from .pool import PoolError, load_judged
 
 SPLITS = ("dev", "test")
@@ -33,14 +33,27 @@ class JudgmentSet:
 
         return self.is_draft and self.manifest.get("split_by") == "family"
 
-    def judged(self) -> set[tuple[str, str]]:
-        """The pairs that the set already judges."""
-
+    def judgment_files(self) -> list[Path]:
         if self.is_draft:
             # A draft has no judgment file before its first judgment.
             path = self.root / "qrels.draft.documents.jsonl"
-            return load_judged(path) if path.exists() else set()
-        return set().union(*(load_judged(self.root / f"qrels.{split}.documents.jsonl") for split in self.splits))
+            return [path] if path.exists() else []
+        return [self.root / f"qrels.{split}.documents.jsonl" for split in self.splits]
+
+    def judged(self) -> set[tuple[str, str]]:
+        """The pairs that the set already judges."""
+
+        return set().union(*(load_judged(path) for path in self.judgment_files()))
+
+    def targets(self) -> set[tuple[str, str]]:
+        """The judged pairs with a grade above 0, of the queries in scope."""
+
+        return {
+            (row["query_id"], row["document_id"])
+            for path in self.judgment_files()
+            for row in stream_jsonl(path)
+            if row["grade"] > 0 and row["query_id"] in self.scope
+        }
 
 
 def load_set(root: Path, split: str, kinds: tuple[str, ...] | None = None) -> JudgmentSet:

@@ -1221,6 +1221,81 @@ class AddPoolTests(DeskTestCase):
         self.assertEqual(tree_digests(root), tree_digests(clean))
 
 
+def _tool_provenance(tool: str = "tool:pool-drafter@0.4.0") -> dict[str, Any]:
+    return {
+        "drafted_by": tool,
+        "tool_config_sha256": "a" * 64,
+        "verified_by": ["llm:local-model@1"],
+        "state": "verified",
+        "adjudicated_by": None,
+    }
+
+
+class ToolZeroTests(DeskTestCase):
+    """The one judgment of a tool outside the categories that a template copies (SPEC-0004 5.6)."""
+
+    def small_draft(self, kind: str = "conceptual") -> tuple[_Draft, dict[str, Any], dict[str, Any]]:
+        """A draft, one of its questions, and a tool's zero for a file that is not its target."""
+
+        draft = _Draft(self.corpus, per_kind=1, negatives=1)
+        query = draft.query(kind, "dev")
+        other = self.corpus.targets("test")[0]
+        draft.judge(query, other, 0)
+        draft.passages.pop()
+        row = draft.documents[-1]
+        row["provenance"] = _tool_provenance()
+        return draft, query, row
+
+    def test_a_tool_may_write_the_zero_of_a_pooled_file(self) -> None:
+        # SPEC-0004-R20, R24, R31.
+        for number, kind in enumerate(POOLED_KINDS):
+            with self.subTest(kind):
+                draft, _, _ = self.small_draft(kind)
+                self.validate_draft(draft, f"zero-{number}")
+
+    def assert_tool_refused(self, draft: _Draft, name: str) -> None:
+        self.assert_refused(lambda: self.validate_draft(draft, name), "a tool may not draft")
+
+    def test_a_tool_writes_no_other_judgment_of_a_meaning_question(self) -> None:
+        # SPEC-0004-R20.
+        for name, change in (
+            ("grade-1", lambda draft, query, row: row.update(grade=1)),
+            ("other-tool", lambda d, q, row: row.update(provenance=_tool_provenance("tool:qrels-drafter@1"))),
+            ("question", lambda d, query, row: query.update(provenance=_tool_provenance())),
+        ):
+            for kind in ("conceptual", "two_languages"):
+                with self.subTest(name, kind=kind):
+                    draft, query, row = self.small_draft(kind)
+                    change(draft, query, row)
+                    self.assert_tool_refused(draft, f"{name}-{kind}")
+
+    def test_a_tool_writes_no_passage_judgment_of_a_meaning_question(self) -> None:
+        # SPEC-0004-R20.
+        draft, query, row = self.small_draft()
+        draft.judge(query, self.corpus.targets("test")[1], 0)
+        draft.passages[-1]["provenance"] = _tool_provenance()
+        self.assert_tool_refused(draft, "passage")
+
+    def test_a_tool_writes_no_zero_without_a_pool_or_for_a_known_target(self) -> None:
+        # SPEC-0004-R20, R24.
+        draft, query, _ = self.small_draft("title")
+        query.update(language_slice="cross_lingual")
+        self.assert_tool_refused(draft, "kind-without-a-pool")
+
+        draft, query, row = self.small_draft()
+        draft.pool(query, row["document_id"])
+        self.assert_tool_refused(draft, "known-target")
+
+        draft, _, _ = self.small_draft()
+        root = draft.write(self.tmp / "no-family")
+        value = _json(root / "judgment-set.json")
+        del value["split_by"]
+        _write_json(root / "judgment-set.json", value)
+        self.assert_refused(
+            lambda: validate_judgment_set(root, self.corpus.root, allow_draft=True), "a tool may not draft"
+        )
+
+
 def draft_kind(draft: _Draft, query_id: str) -> str:
     return next(row["kind"] for row in draft.queries if row["_id"] == query_id)
 

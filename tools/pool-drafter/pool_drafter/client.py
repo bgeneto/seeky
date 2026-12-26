@@ -3,7 +3,7 @@
 This is the only module that opens a socket. The API key comes from an
 environment variable and is never written to disk, logged, or put in an
 error message. Use it only for synthetic, redistributable corpora such as
-SDC (ADR-0028 decision 4).
+SDC (ADR-0028 decision 4), or for a model on this computer.
 """
 
 from __future__ import annotations
@@ -76,6 +76,9 @@ class OpenAICompatibleClient:
     # Off by default: the endpoint keeps its own reasoning budget (D-0130).
     # Only an explicit opt-out sends reasoning_effort "none".
     disable_reasoning: bool = False
+    # Past the proxies of the environment, which would take a request for this
+    # computer to another one.
+    direct: bool = False
 
     def __post_init__(self) -> None:
         # Checked here because the errors of urllib and http.client quote the value.
@@ -100,6 +103,9 @@ class OpenAICompatibleClient:
             body["reasoning_effort"] = "none"
         data = json.dumps(body).encode("utf-8")
         url = self.base_url.rstrip("/") + "/chat/completions"
+        send = urllib.request.urlopen
+        if self.direct:
+            send = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
         delay = 2.0
         for attempt in range(self.retries + 1):
             request = urllib.request.Request(
@@ -111,7 +117,7 @@ class OpenAICompatibleClient:
             # A redirect must not take the key to another host.
             request.add_unredirected_header("Authorization", f"Bearer {self.api_key}")
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                with send(request, timeout=self.timeout) as response:
                     payload = json.loads(response.read().decode("utf-8"))
                 break
             except urllib.error.HTTPError as exc:

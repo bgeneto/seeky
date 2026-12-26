@@ -15,10 +15,10 @@
 - **Next:** the questions of `sdc-desk-v1` (S1.6, S1.16), then the report (S1.9), with indexes and records made by the
   last commit of the wave: those of the days before have the faults C33 to C35.
 - **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
-  `pool_drafter draft-questions`, `judgments draft`, `review-questions`, `apply-review`, `judgments trim`,
-  `judgments freeze-split`; then `seeky-bench blind --lists`, `pool_drafter draft` and `review`,
-  `apply-review`, `judgments add-pool`, `judgments publish`. The 772 questions that a model wrote are about synthetic
-  files, which did not change with the new corpus. Those that a rule makes are made again for it.
+  `pool_drafter draft-questions`, `judgments draft`, `seeky-bench blind --lists` for the three systems of the pool,
+  `pool_drafter check-others` and `apply-review` of its rejections (D24), `review-questions`, `apply-review`,
+  `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
+  `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -879,6 +879,37 @@ for new indexing; a tie keeps what exists.
   short post brought a heading, and the generator counts headings. 46 % of the text of documents is Portuguese
   and 54 % English. The 4,011 synthetic files are the same, byte for byte.
 
+### D24 — Who judges the pooled files that are not synthetic (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The questions of the kinds *conceptual*, *two languages*, and *code* are about invented files. Their pool, the first
+  20 files of three systems (the application, the text alone, the meaning alone), also has public files. A hosted model
+  may not read those. The local one (D16) had to judge them, with evidence for each grade, in the form that the hosted
+  ones use.
+- It did not work: 92 % of its answers broke a rule of that form, most often a grade 0 with passages. So its judgment
+  was measured without the form, on 583 pairs of `sdc-v2` (`dev`) whose grades are published. It read them without
+  reasoning, and only its grade was taken:
+
+  | Published grade | Model: 0 | 1 | 2 | 3 |
+  |---|---:|---:|---:|---:|
+  | 0 | 194 | 7 | 0 | 12 |
+  | 1 | 66 | 35 | 5 | 10 |
+  | 2 | 28 | 1 | 0 | 44 |
+  | 3 | 9 | 10 | 13 | 137 |
+
+  "Does this file satisfy the question?", grade 2 or more, is right for 194 of 242 files that do and for 302 of 329 that
+  do not. Often it does not tell 0 from 1, or 2 from 3. Reasoning did not help (102 pairs). An answer that stops
+  after the grade agrees with the whole one in 550 of 571 pairs, and takes less than a quarter of the time.
+- Decision: a rule judges these pairs, and the model only checks it. A file of another source does not answer a question
+  about an invented file: grade 0. The model grades each pair without knowing that. At 2 or 3 the rule is wrong for
+  the question, and the question leaves the set.
+- What this does to the set: in a trial with 36 questions, 5 of 12 *conceptual* ones left, and one of 12 of each other
+  kind. They were vague, such as a wish that many articles of an encyclopedia satisfy. The model is wrong at times
+  too: it gave 2 or 3 to 27 of the 329 files that do not satisfy. Such a mistake takes a good question out. That
+  makes the set smaller, and favors no way of ranking.
+- The check comes before the reviews of the questions are applied, because only a draft question can be rejected.
+- Refused: to send public text to a hosted model; to publish the grades 1 to 3 of the local model as judgments.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1014,3 +1045,6 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.6: two kinds of questions that a rule makes had too few for a set (`title_and_detail` 62
   of 200, `other_languages` 113). A long file counted as another answer because it has almost every word somewhere (C45). Now
   200 and 175. The questions of the desk check change with them, so its numbers of the days before cannot be compared.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.16, second part: `pool_drafter check-others`. A rule judges the pooled files that are not
+  synthetic, a model on this computer checks each pair, and a question that such a file satisfies leaves the set (D24). The
+  command sends nothing to another computer, neither the files nor the key. Errors put back on purpose were found by the tests.

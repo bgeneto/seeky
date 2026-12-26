@@ -16,6 +16,9 @@ redistributable corpora only**. Never point it at real or private documents.
 It also writes the questions of `sdc-desk-v1` that no rule can make
 (`draft-questions`, SPEC-0004 R31), about synthetic files only.
 
+For the pool of `sdc-desk-v1`, `check-others` asks a model on this computer
+about the files that are not synthetic (SPEC-0004 §5.6).
+
 ## What it writes
 
 Into `--output` for `plan`/`draft`/`emit`:
@@ -127,13 +130,56 @@ source set (`source_set_id` in `corpus.jsonl`) has only `synthetic` items in
 the number of files and their source sets; `review-questions` leaves the
 questions out. `--all-sources` sends all files and says so on standard error:
 use it only for a model on this computer, or after a decision of the maintainer.
-The pool of `sdc-desk-v1` can hold any file, so a local model judges and reviews
-it, with `--all-sources`. `draft-questions` reads synthetic files only and has no
-such option.
+The pool of `sdc-desk-v1` can hold any file: see the next section for the two
+commands that send no file of another source to a hosted model. `draft-questions`
+reads synthetic files only and has no such option.
 
 The base URL must be `http://` or `https://` with a host, without a user name.
 No error of the client shows the URL or the key, and a redirect does not take
 the key to another host.
+
+### The pool of a question about an invented file
+
+The `conceptual`, `two_languages`, and `code` questions of `sdc-desk-v1` are
+about synthetic files. A rule drafts every pooled pair with a file that is not
+synthetic: it does not answer, grade 0 (SPEC-0004 §5.6). Two commands, in this
+order, with the same set, lists, corpus, and `--file-chars`:
+
+```powershell
+$env:PYTHONPATH = "tools/pool-drafter"
+$pool = @("--judgment-set", "<draft set>", "--split", "all", "--corpus", "<sdc-desk tree>",
+  "--kinds", "conceptual,two_languages,code", "--lists", "app=<lists.json>")   # one --lists per system
+
+# 1. A model on this computer checks the rule, one pair in each request.
+python -m pool_drafter check-others @pool --output <checks> `
+  --base-url http://127.0.0.1:8099/v1 --model <model name> --checked-by llm:<model-id>@<revision>
+  # --workers 1..16, --questions N (the first N of each kind and split, for a trial), --timeout
+
+# 2. The hosted drafter reads the synthetic files; the other pairs get the grade of the rule.
+python -m pool_drafter draft @pool --output <out> --others-checked <checks> `
+  --new-set-id <set id> --drafted-by llm:<model-id>@<revision> --model <endpoint model name> `
+  --base-url <OpenAI-compatible URL ending in /v1>
+```
+
+- `check-others` sends only files that are not synthetic, and only to a loopback
+  address (`localhost`, `127.x.x.x`, `[::1]`), past any proxy. No option changes
+  that. `SEEKY_DRAFT_API_KEY` is not sent. It refuses a set in which a question
+  has a judged target that is not synthetic.
+- Only the grade of a reply is read, and `max_tokens` is 16.
+- `<checks>/checks.jsonl` has one line for each answer, so a stopped run goes on.
+  An answer holds for one brief, checker, model, question text, and file text.
+- When every pair has an answer, `<checks>/rejects.jsonl` has a `reject` row for
+  each question with a grade of 2 or 3, for `qrels-drafter apply-review`, and
+  `<checks>/check-summary.json` has the numbers. Such a question leaves the set.
+  On a question that is already verified, `apply-review` records a disagreement,
+  and a third reviewer decides it. When answers are missing, the exit code is 3
+  and neither file is written.
+- `draft` and `emit` take `--others-checked`. They stop before the first request
+  when such a pair has no answer or a grade of 2 or 3. `--questions` is for a
+  trial only: `draft` needs an answer for every pair.
+- The rows of the rule have `drafted_by: tool:pool-drafter@<version>`, `state:
+  verified`, and the checker in `verified_by`. `review` reads drafts only, so a
+  hosted model can review the pool.
 
 ### draft-questions
 
@@ -438,6 +484,7 @@ Hermetic: synthetic fixtures in a temporary directory and a fake model client;
 no network. `test_question_drafts.py` covers `draft-questions`; `test_lists.py`
 covers lists, draft sets, long files, and files without text. `test_chain.py`
 runs a desk draft from the lists to the published set.
+`test_check_others.py` covers `check-others` and `--others-checked`.
 `test_pool_drafter.py` covers pooling and drafting;
 `test_review.py` covers the one-query prompt (its query, its drafts, its
 inline evidence, no paths), the prompt-v1 row shape, the invalid-reply matrix,

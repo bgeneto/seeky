@@ -974,6 +974,15 @@ def run_reviews(
     return {"cached": len(evidences) - len(todo), "requested": len(todo), "ok": counts["ok"], "failed": counts["failed"]}
 
 
+def write_rows(output: Path, rows: list[dict]) -> None:
+    """A log that ``qrels-drafter apply-review`` reads."""
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("w", encoding="utf-8", newline="\n") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
 def write_log(
     context: ReviewContext,
     evidences: list[QueryEvidence],
@@ -999,10 +1008,7 @@ def write_log(
         verdicts[row["verdict"]] += 1
         if entry.get("fingerprint"):
             fingerprints.add(entry["fingerprint"])
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w", encoding="utf-8", newline="\n") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    write_rows(output, rows)
     return {
         "reviewed_queries": len(rows),
         "missing_queries": len(missing),

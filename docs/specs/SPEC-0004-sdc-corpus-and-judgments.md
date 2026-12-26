@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.24 (when the words of two places make another file a rival, two ways to ask in other languages, and no question about a file that the application does not read: R31, §5.4; plan `2026-12-25-search-ranking` S1.6); 0.23 (a second reviewer who does not accept a verified question disagrees with it: §5.5, §5.6; plan `2026-12-25-search-ranking` S1.16); 0.22 (which other file makes a question with words of two places useless: R31, §5.4; plan `2026-12-25-search-ranking` S1.9); 0.21 (the license of a dataset is that of its authors: §4.2, R29; plan `2026-12-25-search-ranking` S1.18), 0.11 to 0.21 accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); 0.20 (what may be sent to a model, and a disagreement of two reviewers: §5.5, §5.6; plan `2026-12-25-search-ranking` S1.16); 0.19 (the words of a question that a rule makes: §5.4; plan `2026-12-25-search-ranking` S1.6); 0.18 (which words of a question without an answer count: §4.5); 0.17 (the smallest numbers of Portuguese and English questions in a set split by family: R17, R31); 0.16 (the questions that a model writes for `sdc-desk-v1`, and their pool); 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.25 (a rule judges the pooled files that are not synthetic, and a model on this computer checks it: R20, §5.6; plan `2026-12-25-search-ranking` S1.16); 0.24 (when the words of two places make another file a rival, two ways to ask in other languages, and no question about a file that the application does not read: R31, §5.4; plan `2026-12-25-search-ranking` S1.6); 0.23 (a second reviewer who does not accept a verified question disagrees with it: §5.5, §5.6; plan `2026-12-25-search-ranking` S1.16); 0.22 (which other file makes a question with words of two places useless: R31, §5.4; plan `2026-12-25-search-ranking` S1.9); 0.21 (the license of a dataset is that of its authors: §4.2, R29; plan `2026-12-25-search-ranking` S1.18), 0.11 to 0.21 accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); 0.20 (what may be sent to a model, and a disagreement of two reviewers: §5.5, §5.6; plan `2026-12-25-search-ranking` S1.16); 0.19 (the words of a question that a rule makes: §5.4; plan `2026-12-25-search-ranking` S1.6); 0.18 (which words of a question without an answer count: §4.5); 0.17 (the smallest numbers of Portuguese and English questions in a set split by family: R17, R31); 0.16 (the questions that a model writes for `sdc-desk-v1`, and their pool); 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -77,7 +77,7 @@ All requirements are open. The WP column is the implementation owner.
 | SPEC-0004-R17 | WP-1.4 | The full query set of `sdc-v1` (R31 has the numbers for a set split by family) shall contain at least 100 Portuguese and 100 English monolingual queries overall and at least 40 of each per split, at least 30 cross-language queries per split, at least 20 queries each for Spanish, French, and German overall, and at least 10 non-Latin non-regression queries. | `language_and_cross_lingual_slices_meet_minima`; `non_latin_queries_are_non_regression_only` | Implemented (WP-1.4) |
 | SPEC-0004-R18 | WP-1.4 | Document judgments shall use the graded schema in §4.6 with integer relevance 0–3 and the rubric in §5.5, and shall allow a known-item target, its explicitly judged duplicates, and multiple relevant exploratory documents without collapsing them into an assumed single answer. | `document_qrels_validate_grades_and_references`; `known_item_duplicates_and_multiple_relevant_docs_are_representable` | Implemented (WP-1.4) |
 | SPEC-0004-R19 | WP-1.4 | Passage judgments shall reference stable canonical passage IDs and use integer relevance 0–3; where snippet evidence is supplied, its UTF-8 half-open offsets shall lie inside the referenced canonical passage and delimit the exact supporting text. | `passage_qrels_validate_grades_and_target_hashes`; `snippet_spans_are_ordered_in_bounds_and_exact` | Implemented (WP-1.4) |
-| SPEC-0004-R20 | WP-1.4 | Every query, document judgment, and passage judgment shall carry `drafted_by`, `verified_by`, and `state` provenance; an LLM-drafted item shall also carry immutable model/revision and prompt-hash fields; a tool-drafted item shall carry an immutable tool id/version and config-hash field; `verified_by` shall name `human:<id>` or `llm:<model-id>@<revision>` reviewers, and an `llm:` reviewer shall never verify a record it drafted itself (ADR-0026); and an adjudicated item shall identify the adjudicator and at least two distinct participating reviewers. A tool draft is candidate data only: it has no authority over a relevance grade and must pass verification before any benchmark-eligible split; a tool shall draft only queries, and judgments of queries, in the §4.6 template-faithful categories and never a `cross_lingual` language slice. | `provenance_is_complete_for_human_llm_and_tool_drafts`; `tool_draft_has_no_grade_authority`; `tool_draft_is_limited_to_template_faithful_categories`; `adjudication_requires_two_distinct_reviewers_and_an_adjudicator`; `model_reviewer_may_verify_but_not_its_own_draft` | Implemented (WP-1.4) |
+| SPEC-0004-R20 | WP-1.4 | Every query, document judgment, and passage judgment shall carry `drafted_by`, `verified_by`, and `state` provenance; an LLM-drafted item shall also carry immutable model/revision and prompt-hash fields; a tool-drafted item shall carry an immutable tool id/version and config-hash field; `verified_by` shall name `human:<id>` or `llm:<model-id>@<revision>` reviewers, and an `llm:` reviewer shall never verify a record it drafted itself (ADR-0026); and an adjudicated item shall identify the adjudicator and at least two distinct participating reviewers. A tool draft is candidate data only: it has no authority over a relevance grade and must pass verification before any benchmark-eligible split; a tool shall draft only queries, and judgments of queries, in the §4.6 template-faithful categories and never a `cross_lingual` language slice. The one exception is the grade 0 that the rule of §5.6 gives a pooled file of a question on an invented file. | `provenance_is_complete_for_human_llm_and_tool_drafts`; `tool_draft_has_no_grade_authority`; `tool_draft_is_limited_to_template_faithful_categories`; `adjudication_requires_two_distinct_reviewers_and_an_adjudicator`; `model_reviewer_may_verify_but_not_its_own_draft` | Implemented (WP-1.4) |
 | SPEC-0004-R21 | WP-1.4 | When an LLM drafts queries or candidate judgments, it shall run as development tooling, offline for any corpus that is not synthetic and redistributable (a hosted model may draft only for synthetic, redistributable corpora such as SDC, ADR-0028), and a human or model reviewer (ADR-0026) shall verify the query intent and every relevance grade against the referenced corpus text before the item can enter a benchmark-eligible split. | workflow inspection; `llm_draft_cannot_be_promoted_without_verification`; `model_reviewer_may_verify_but_not_its_own_draft`; network-boundary test of drafting tool | Implemented (WP-1.4) |
 | SPEC-0004-R22 | WP-1.4 | If an item is unverified or lacks required provenance, then the publisher shall refuse its promotion and the SDC loader shall reject any benchmark set containing it; rejected and draft records may retain an intended split only in the quarantined draft area and shall never enter `test`. | `draft_judgment_set_is_not_benchmark_eligible`; `unverified_item_never_enters_test`; `publish_refuses_unverified_and_missing_provenance` | Implemented (WP-1.4) |
 | SPEC-0004-R23 | WP-1.4 | Once a judgment set has been used on `test`, the publisher shall keep its query membership and split assignments immutable and shall write corrections or additional judgments under a new judgment-set version rather than moving, deleting, or silently rewriting test history. | `frozen_test_membership_and_splits_are_immutable`; `correction_creates_new_judgment_set_version`; audit-trail inspection | Open |
@@ -767,7 +767,7 @@ document and passage judgments of those queries. Semantic paraphrase
 query whose `language_slice` is `cross_lingual`) need `human:` or `llm:`
 provenance, because a template copies target wording and would favour lexical
 retrieval. The validator rejects a tool draft outside this scope with
-`SCHEMA_INVALID` on `drafted_by`.
+`SCHEMA_INVALID` on `drafted_by`. §5.6 has the one exception.
 
 A reviewer ID is a maintainer-issued pseudonym listed in `reviewers.json`, not
 an e-mail address, account name, legal name, or personal path. Human-authored
@@ -1077,9 +1077,10 @@ committed, versioned drafting instruction whose SHA-256 is the record's
 never the reviewer of its own drafts. `sdc-desk` also holds text that is not synthetic
 (R29), so a hosted model reads its synthetic files only: it drafts questions about
 them, and it may check a question when every file that the request shows is synthetic.
-A local model or a person checks all other questions. A local model judges the pool,
-which can hold any file. The tools that call a model send no file that is not synthetic,
-unless `--all-sources` is given for a local model or by a decision of the maintainer. For the
+A local model or a person checks all other questions. A pool can hold any file; §5.6 says
+how its files that are not synthetic are judged. The tools that call a model send no file
+that is not synthetic, unless `--all-sources` is given for a local model or by a decision of
+the maintainer. For the
 kinds `name` and `no_text` the question is the name itself, so each file with that name has the
 grade by rule, and the reviewer checks the question with one of the files and the number of the
 others. `qrels-drafter` itself stays offline. Model ID, immutable
@@ -1125,6 +1126,20 @@ draft, and it refuses the whole pool when a pooled pair has no such judgment (R2
 smallest document ID, and every pooled copy takes that judgment. When the reviewer of the pool
 does not accept a question that is already verified, two reviewers disagree (§5.5): the log changes
 nothing of that question but the mark, and a third one decides.
+
+A `conceptual`, `two_languages`, or `code` question of `sdc-desk-v1` is about an invented file, and
+its pool also holds files of other sources, which are not synthetic. A hosted model does not read
+them. A rule drafts these pairs: a file of another source does not answer a question about an
+invented file, grade 0. A model on this computer checks the rule, one pair at a time, without knowing
+what the rule says (`pool_drafter check-others`). The command sends nothing to another computer, and
+it refuses a question whose judged target is not synthetic. When the model gives a pair grade 2 or
+3, the file satisfies the question, so the rule is wrong for that question, and the question leaves
+the set. Grade 1 means related, but not enough for the main intent (§5.5), which agrees with the
+rule. `draft --others-checked` then writes grade 0 for each of these pairs, without evidence and
+without a passage judgment: `drafted_by` is `tool:pool-drafter@<version>`, `tool_config_sha256` is the
+hash of the rule, and the checker is in `verified_by`. The other pairs go to the drafter and the
+reviewer as before. The check runs while the questions are still drafts: `apply-review` rejects a
+draft question, and no later acceptance brings it back.
 
 `sdc-m` retains the `sdc-s` targets and their text hashes. Its added distractors
 may enter depth-20 pools and therefore require new judgments. Those judgments
@@ -1192,6 +1207,10 @@ comments its requirement IDs.
 | `snippet_spans_are_ordered_in_bounds_and_exact` | R19 |
 | `provenance_is_complete_for_human_llm_and_tool_drafts` | R20 |
 | `adjudication_requires_two_distinct_reviewers_and_an_adjudicator` | R20 |
+| `a_tool_may_write_the_zero_of_a_pooled_file` | R20, R24, R31 |
+| `a_tool_writes_no_other_judgment_of_a_meaning_question` | R20 |
+| `a_tool_writes_no_passage_judgment_of_a_meaning_question` | R20 |
+| `a_tool_writes_no_zero_without_a_pool_or_for_a_known_target` | R20, R24 |
 | `llm_draft_cannot_be_promoted_without_verification` | R21, R22 |
 | `draft_judgment_set_is_not_benchmark_eligible` | R22 |
 | `unverified_item_never_enters_test` | R22 |
@@ -1202,6 +1221,17 @@ comments its requirement IDs.
 | `known_targets_and_manual_candidates_are_pooled` | R24 |
 | `frozen_pool_has_no_unjudged_candidate` | R24 |
 | `test_pool_panel_precedes_exposure` | R23, R24 |
+| `check_others_asks_only_about_files_of_other_sources` | R24 |
+| `check_others_refuses_an_address_that_is_not_this_computer` | R24, R31 |
+| `check_others_never_sends_the_key` | R24 |
+| `check_others_does_not_go_through_a_proxy` | R24 |
+| `check_others_refuses_a_question_about_a_file_of_another_source` | R24 |
+| `a_question_that_a_file_of_another_source_satisfies_leaves_the_set` | R24, R31 |
+| `a_check_that_misses_replies_writes_no_rejects` | R24 |
+| `draft_writes_the_zeros_that_were_checked` | R20, R24 |
+| `draft_refuses_pairs_that_were_not_checked` | R24 |
+| `draft_refuses_pairs_with_a_grade_that_breaks_the_rule` | R24, R31 |
+| `a_hosted_review_reads_no_file_of_another_source` | R24, R31 |
 | `explicit_zero_is_distinct_from_unjudged` | R25 |
 | `changed_target_text_invalidates_qrel` | R25 |
 | `smoke_queries_cover_every_category_five_times` | R26 |
@@ -1299,6 +1329,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.25 | 2026-12-26 | R20, §5.5 and §5.6: the pool of a question about an invented file also has public files. A rule gives them grade 0, a model on this computer checks each pair, and a question that such a file satisfies leaves the set. Version 0.24 let the local model judge the whole pool with its evidence; its answers did not hold to the schema of the judgments (plan `2026-12-25-search-ranking` S1.16, D24) |
 | 0.24 | 2026-12-26 | R31 and §5.4: for a question with words of two places, a file is a rival when it has the words of the name or title together, and those of the detail together in one passage. Version 0.22 counted words that are scattered over a file. A long file has almost every word somewhere, so only 62 of 200 `title_and_detail` questions were left. `other_languages` questions come from titles as well as from the text (113 of 200 before, 175 now). No question asks for a file that the application does not read (plan `2026-12-25-search-ranking` S1.6, findings C45, C46) |
 | 0.23 | 2026-12-26 | §5.5 and §5.6: a second reviewer who says `fix_query` or `needs_adjudication` of a verified question disagrees with it, as one who says `reject`. Before, such a verdict left no mark, and the question could be published. A third reviewer decides with `accept`, `fix_grades`, or `reject` (plan `2026-12-25-search-ranking` S1.16) |
 | 0.22 | 2026-12-26 | R31 and §5.4: a question with words of the name or title and of the text is dropped when the folders, the name, and the text of another file have all its words together. Another version of a document has them in two places, and counted as a wrong answer (plan `2026-12-25-search-ranking` S1.9, finding C38) |

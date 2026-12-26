@@ -32,6 +32,7 @@ from sdc_generator.judgments import freeze_split, publish, validate_judgment_set
 
 SYSTEMS = ("app", "app-meaning", "app-text")
 JUDGE = "llm:test-judge@rev1"
+CHECKER = "llm:local-model@rev1"
 FIRST = "llm:test-reviewer@2026-12-26"
 SECOND = "llm:third-checker@2026-12-26"
 MARKER = "Troque a anilha da bomba."
@@ -42,6 +43,19 @@ MARKED = 201  # the number of the passage with the marker
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def set_source(root: Path, document_id: str, source_set: str) -> None:
+    """Put a file in another source set, and say so in the manifest of the corpus."""
+
+    documents = desk._rows(root / "corpus.jsonl")
+    for row in documents:
+        if row["_id"] == document_id:
+            row["metadata"]["source_set_id"] = source_set
+    desk._jsonl(root / "corpus.jsonl", documents)
+    manifest = desk._json(root / "manifest.json")
+    manifest["sidecars"]["corpus.jsonl"] = digest((root / "corpus.jsonl").read_bytes())
+    desk._write_json(root / "manifest.json", manifest)
 
 
 def add_files(root: Path) -> None:
@@ -113,6 +127,19 @@ class Model:
                 ]
                 reply["passage_grades"] = [{"passage_id": passage, "draft_grade": 2, "grade": 3, "reason": "r"}]
         return Completion(json.dumps(reply), "fp", {})
+
+
+class Checker:
+    """The model on this computer: a grade for each question, and a reply that is cut."""
+
+    def __init__(self, grades: dict[str, int] | None = None):
+        self.grades = grades or {}
+        self.titles: list[str] = []
+
+    def complete(self, messages):
+        payload = json.loads(messages[1]["content"])
+        self.titles.append(payload["document"]["title"])
+        return Completion(f'{{"grade": {self.grades.get(payload["query"]["text"], 0)}, "passages": [', None, {})
 
 
 class ChainTests(unittest.TestCase):
@@ -249,6 +276,66 @@ class ChainTests(unittest.TestCase):
     def draft_argv(self, chosen: list[str], output: Path) -> list[str]:
         return ["draft", *chosen, "--output", str(output), "--new-set-id", "sdc-desk-v1", "--drafted-by", JUDGE,
                 "--model", "alias", "--workers", "1"]
+
+    def check_others(self, chosen: list[str], model: Checker) -> Path:
+        checks = self.tmp / "checks"
+        self.run_tool(cli.main, ["check-others", *chosen, "--output", str(checks), "--model", "local-alias",
+                                 "--checked-by", CHECKER, "--base-url", "http://127.0.0.1:1/v1"], model)
+        return checks
+
+    def test_a_pool_with_checked_zeros_is_published(self):
+        # SPEC-0004-R20, R24.
+        set_source(self.corpus_root, PICTURE, "desk-public-v1")
+        dev, test, chosen = self.choose()
+        checker = Checker()
+        checks = self.check_others(chosen, checker)
+        self.assertEqual(checker.titles, [PICTURE, PICTURE])
+        judge = Model()
+        self.run_tool(cli.main, [*self.draft_argv(chosen, self.pool), "--others-checked", str(checks)], judge)
+        self.assertEqual(sorted(request["document"]["title"] for request in judge.requests), [LONG_A, LONG_A])
+
+        reviewer = Model()
+        log = self.tmp / "log.jsonl"
+        self.run_tool(cli.main, ["review", *chosen, "--pool", str(self.pool), "--output", str(log),
+                                 "--reviewed-by", FIRST, "--model", "alias"], reviewer)
+        self.assertNotIn(PICTURE, [d["document_id"] for request in reviewer.requests for d in request["documents"]])
+        self.run_tool(qrels_main, ["apply-review", "--corpus", str(self.corpus_root), "--set", str(self.pool),
+                                   "--review", str(log), "--reviewer", FIRST])
+        summary = add_pool(self.set, self.pool, self.corpus_root)
+        self.assertEqual(summary["document_judgments_added"], 5)
+        published = self.tmp / "published"
+        publish(self.set, published, self.corpus_root)
+        validate_judgment_set(published, self.corpus_root)
+        for query in (dev, test):
+            [row] = [row for row in desk._rows(published / f"qrels.{query['split']}.documents.jsonl")
+                     if (row["query_id"], row["document_id"]) == (query["_id"], PICTURE)]
+            self.assertEqual((row["grade"], row["provenance"]["verified_by"]), (0, [CHECKER]))
+            self.assertTrue(row["provenance"]["drafted_by"].startswith("tool:pool-drafter@"))
+
+    def test_a_question_that_a_file_of_another_source_satisfies_leaves_the_set(self):
+        # SPEC-0004-R24, 5.6: grade 2 takes the question out, grade 1 agrees with the rule.
+        set_source(self.corpus_root, PICTURE, "desk-public-v1")
+        dev, test, chosen = self.choose()
+        checks = self.check_others(chosen, Checker({dev["text"]: 2, test["text"]: 1}))
+        [row] = desk._rows(checks / "rejects.jsonl")
+        self.assertEqual((row["query_id"], row["verdict"]), (dev["_id"], "reject"))
+        self.assertEqual(row["notes"], "a file of another source satisfies it")
+        summary = desk._json(checks / "check-summary.json")
+        self.assertEqual(summary["pairs"], 2)
+        self.assertEqual(summary["grade_counts"], {
+            "code": {"0": 0, "1": 1, "2": 0, "3": 0}, "conceptual": {"0": 0, "1": 0, "2": 1, "3": 0}})
+        self.assertEqual(summary["questions_checked"], {"code": {"test": 1}, "conceptual": {"dev": 1}})
+        self.assertEqual(summary["questions_rejected"], {"conceptual": {"dev": 1}})
+        self.assertEqual((summary["checked_by"], summary["model"]), (CHECKER, "local-alias"))
+        self.assertEqual(summary["brief"]["llm_prompt_sha256"], cli.load_brief(cli.DEFAULT_BRIEF).sha256)
+
+        # A question of the draft is verified already: the rejection is a disagreement (SPEC-0004 5.5).
+        unsplit = self.draft.write(self.tmp / "open")
+        self.run_tool(qrels_main, ["apply-review", "--corpus", str(self.corpus_root), "--set", str(unsplit),
+                                   "--review", str(checks / "rejects.jsonl"), "--reviewer", CHECKER])
+        marked = {row["_id"]: row["provenance"] for row in desk._rows(unsplit / "queries.draft.jsonl")}
+        self.assertEqual(marked[dev["_id"]]["disputed_by"], [CHECKER])
+        self.assertNotIn("disputed_by", marked[test["_id"]])
 
     def test_only_a_desk_draft_set_judges_one_copy_for_all(self):
         _, _, chosen = self.choose()

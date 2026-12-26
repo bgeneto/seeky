@@ -5,6 +5,9 @@ arrive, keyed by brief hash, drafter identity, model, pair, and document text
 hash, so an interrupted run resumes where it stopped and a changed brief or
 document never reuses a stale answer. ``emit`` rebuilds the sorted draft files
 from that cache; it never calls the model.
+
+The pairs that a rule judges (``others.py``) are not sent: ``emit`` writes
+their grade 0.
 """
 
 from __future__ import annotations
@@ -20,27 +23,43 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterable
 
+from . import __version__
 from .client import ChatClient, ClientError
-from .judge import FILES_WITHOUT_TEXT, Brief, Document, JudgmentError, parse_judgment, qrel_rows, twin_passages, user_message
+from .judge import (
+    FILES_WITHOUT_TEXT,
+    Brief,
+    Document,
+    Judgment,
+    JudgmentError,
+    parse_judgment,
+    qrel_rows,
+    twin_passages,
+    user_message,
+)
 from .pool import Pool, load_judged
 
 _LLM_ID = re.compile(r"^llm:[^@\s]+@\S+$")
 RESPONSES = "responses.jsonl"
 SOURCE_SETS = Path(__file__).resolve().parents[3] / "bench" / "corpora" / "sdc" / "sources"
 _SOURCE_SET_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# The rule for a pooled file that is not synthetic (SPEC-0004 5.6): it does not
+# answer a question about an invented file. A model on this computer checks it.
+RULE = {"name": "a_file_of_another_source_does_not_answer", "grade": 0, "question_leaves_from": 2}
+RULE_SHA256 = hashlib.sha256(json.dumps(RULE, sort_keys=True).encode("utf-8")).hexdigest()
+RULE_TOOL = f"tool:pool-drafter@{__version__}"
 
 class DraftError(RuntimeError):
     pass
 
 
-def check_drafted_by(drafted_by: str, model_alias: str) -> None:
+def check_drafted_by(drafted_by: str, model_alias: str, option: str = "--drafted-by") -> None:
     """ADR-0028 decision 2: a pinned identity, never a moving alias."""
 
     if not _LLM_ID.match(drafted_by):
-        raise DraftError("--drafted-by must be llm:<model-id>@<revision>")
+        raise DraftError(f"{option} must be llm:<model-id>@<revision>")
     revision = drafted_by.rsplit("@", 1)[1]
     if revision in {model_alias, "latest", "main", "default"}:
-        raise DraftError("--drafted-by needs an immutable revision, not the endpoint alias")
+        raise DraftError(f"{option} needs an immutable revision, not the endpoint alias")
 
 
 def stream_jsonl(path: Path):
@@ -112,7 +131,8 @@ def require_unreviewed(output: Path, copied_queries: dict[str, dict] | None = No
     """
 
     def decided(row: dict) -> bool:
-        return row.get("provenance", {}).get("state") != "draft"
+        provenance = row.get("provenance", {})
+        return provenance.get("state") != "draft" and not as_the_rule_wrote(provenance)
 
     def changed(row: dict) -> bool:
         return row.get("provenance") != copied_queries.get(row.get("_id"), {}).get("provenance")
@@ -131,6 +151,31 @@ def require_unreviewed(output: Path, copied_queries: dict[str, dict] | None = No
             f"--output holds reviewed records ({', '.join(reviewed)}), and writing the draft again would "
             "undo the review; nothing was written. Use another --output"
         )
+
+
+def rule_row(query_id: str, document: Document, judgment_set_id: str, checker: str) -> dict:
+    """The document judgment of the rule, which ``checker`` did not contradict."""
+
+    row, _ = qrel_rows(Judgment(0, (), (), ""), query_id, document, judgment_set_id, RULE_TOOL, "")
+    row["provenance"] = {
+        "adjudicated_by": None,
+        "drafted_by": RULE_TOOL,
+        "state": "verified",
+        "tool_config_sha256": RULE_SHA256,
+        "verified_by": [checker],
+    }
+    return row
+
+
+def as_the_rule_wrote(provenance: dict) -> bool:
+    """A row of the rule that no reviewer has touched: a run writes it again."""
+
+    return (
+        str(provenance.get("drafted_by")).startswith("tool:pool-drafter@")
+        and provenance.get("state") == "verified"
+        and len(provenance.get("verified_by", ())) == 1
+        and "disputed_by" not in provenance
+    )
 
 
 def corpus_hash(corpus_dir: Path) -> str:
@@ -179,14 +224,15 @@ def load_documents(corpus_dir: Path, wanted: set[str]) -> dict[str, Document]:
     return documents
 
 
-def response_key(brief: Brief, drafted_by: str, model: str, query_id: str, document: Document) -> str:
+def reply_key(brief: Brief, model: str, document: Document, **asked: str) -> str:
+    """The key of one cached reply; ``asked`` says who was asked about which question."""
+
     material = {
         "brief_sha256": brief.sha256,
-        "drafted_by": drafted_by,
         "model": model,
-        "query_id": query_id,
         "document_id": document.document_id,
         "document_text_sha256": document.text_sha256,
+        **asked,
     }
     if document.excerpt:
         # Other hits, or another limit, send other parts of the same file.
@@ -194,8 +240,14 @@ def response_key(brief: Brief, drafted_by: str, model: str, query_id: str, docum
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def load_cache(output: Path) -> dict[str, dict]:
-    path = output / RESPONSES
+def response_key(brief: Brief, drafted_by: str, model: str, query_id: str, document: Document) -> str:
+    return reply_key(brief, model, document, drafted_by=drafted_by, query_id=query_id)
+
+
+def load_cache(output: Path, name: str = RESPONSES, answer: str = "judgment") -> dict[str, dict]:
+    """The cached replies by key: the rows of ``name`` that have an ``answer``."""
+
+    path = output / name
     cache: dict[str, dict] = {}
     if not path.exists():
         return cache
@@ -207,7 +259,7 @@ def load_cache(output: Path) -> dict[str, dict]:
                 row = json.loads(line)
             except json.JSONDecodeError:
                 continue  # a torn last line from an interrupted run
-            if "judgment" in row:
+            if answer in row:
                 cache[row["key"]] = row
     return cache
 
@@ -319,12 +371,14 @@ def emit(
     depth: int,
     partial: bool = False,
     add_only: bool = False,
+    ruled: dict[tuple[str, str], str] | None = None,
 ) -> dict:
     """Write the sorted draft files and a provenance summary from the cache.
 
     A missing reply writes nothing unless ``partial``: a new brief or a changed
     document has no cached reply, and the files would lose their judgments. With
     ``add_only`` an incomplete result is also written when it loses none.
+    ``ruled`` has the pairs that the rule judges, each with its checker.
     """
 
     cache = load_cache(output)
@@ -332,8 +386,16 @@ def emit(
     grades = Counter()
     fingerprints = set()
     missing = []
+    checkers: list[str] = []
     for query_id, document_id in targets:
         asked = context.asked(query_id, document_id)
+        checker = (ruled or {}).get((query_id, asked))
+        if checker:
+            copy = context.documents[document_id]
+            documents_rows.append(rule_row(query_id, copy, judgment_set_id, checker))
+            grades[RULE["grade"]] += 1
+            checkers.append(checker)
+            continue
         document = context.shown(query_id, asked)
         entry = cache.get(context.key(query_id, asked))
         if entry is None:
@@ -399,6 +461,8 @@ def emit(
         "complete": not missing,
         "system_fingerprints": sorted(fingerprints),
     }
+    if ruled is not None:
+        summary |= {"rule_judged_pairs": len(checkers), "checked_by": sorted(set(checkers))}
     (output / "draft-summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
     )

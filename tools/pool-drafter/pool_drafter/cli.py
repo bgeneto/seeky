@@ -1,5 +1,7 @@
 """Command line: ``plan`` (offline), ``draft`` (calls the model), ``emit``,
-``draft-questions`` (a model writes questions from synthetic files),
+``check-others`` (a model on this computer checks the rule for the pooled files
+that are not synthetic), ``draft-questions`` (a model writes questions from
+synthetic files),
 ``review`` (calls a different model to verify with the review prompt),
 ``review-questions`` (a model checks the questions of a desk draft), and
 ``adjudicate``/``apply-adjudication`` (the third model decides the review's
@@ -15,7 +17,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import question_review
+from . import others, question_review
 from .adjudicate import (
     MAX_WORKERS as ADJUDICATION_MAX_WORKERS,
     CACHE as ADJUDICATION_CACHE,
@@ -160,18 +162,20 @@ def _prepare(args):
     return judgment_set, pool, run_files, hits
 
 
-def _context(args, judgment_set, pool, hits) -> DraftContext:
-    check_drafted_by(args.drafted_by, args.model)
+def _drafting_client(args) -> OpenAICompatibleClient:
+    key = os.environ.get(KEY_ENV)
+    url = args.base_url or os.environ.get(URL_ENV)
+    if not key or not url:
+        raise DraftError(f"set {KEY_ENV} and --base-url (or {URL_ENV}); the key is never read from the command line")
+    return OpenAICompatibleClient(url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout)
+
+
+def _context(args, judgment_set, pool, hits, drafted_by: str, client) -> DraftContext:
+    """What a request shows: the brief, one copy of each family, and the parts of a long file."""
+
     brief = load_brief(args.brief)
     documents = load_documents(args.corpus, {doc for _, doc in pool.targets})
-    client = None
-    if getattr(args, "needs_client", False):
-        key = os.environ.get(KEY_ENV)
-        url = args.base_url or os.environ.get(URL_ENV)
-        if not key or not url:
-            raise DraftError(f"set {KEY_ENV} and --base-url (or {URL_ENV}); the key is never read from the command line")
-        client = OpenAICompatibleClient(url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout)
-    context = DraftContext(brief, client, args.model, args.drafted_by, judgment_set.scope, documents)
+    context = DraftContext(brief, client, args.model, drafted_by, judgment_set.scope, documents)
     if judgment_set.one_copy_per_family:
         context.first = first_copies(pool.targets, {name: item.metadata for name, item in documents.items()})
         hits = hits_of_copies(hits, context.first)
@@ -180,6 +184,30 @@ def _context(args, judgment_set, pool, hits) -> DraftContext:
             pool.targets, documents, hits, args.file_chars, ReviewLimits().passage_chars
         )
     return context
+
+
+def _check_others(args, judgment_set, pool, hits) -> int:
+    """Ask a model on this computer about each pooled file that is not synthetic."""
+
+    check_drafted_by(args.checked_by, args.model, "--checked-by")
+    url = others.require_this_computer(args.base_url or os.environ.get(URL_ENV))
+    others.require_invented_targets(judgment_set, args.corpus)
+    # A local server takes any key, and that of a hosted model must not reach it.
+    client = OpenAICompatibleClient(
+        url, args.model, "local", max_tokens=16, timeout=args.timeout, disable_reasoning=True, direct=True
+    )
+    context = _context(args, judgment_set, pool, hits, "", client)
+    pairs = others.of_other_sources(context, pool.targets)
+    if args.questions:
+        chosen = others.first_questions(judgment_set.scope, args.questions)
+        pairs = [pair for pair in pairs if pair[0] in chosen]
+    grades = others.run_checks(context, args.checked_by, pairs, args.output, args.workers)
+    missing = len(pairs) - len(grades)
+    print(json.dumps({"pairs": len(pairs), "missing_pairs": missing, "complete": not missing}, sort_keys=True))
+    if missing:
+        return 3
+    others.write_results(context, args.checked_by, grades, args.output)
+    return 0
 
 
 def _review_args(parser: argparse.ArgumentParser) -> None:
@@ -694,7 +722,31 @@ def main(argv: list[str] | None = None) -> int:
     emit_cmd = sub.add_parser("emit", help="rebuild the draft files from responses.jsonl (no network)")
     _common(emit_cmd)
     _draft_args(emit_cmd)
+    check = sub.add_parser(
+        "check-others", help="a model on this computer checks the rule for the pooled files that are not synthetic"
+    )
+    _common(check)
+    check.add_argument("--model", required=True, help="model name the server expects")
+    check.add_argument("--checked-by", required=True, help="llm:<model-id>@<revision>")
+    check.add_argument("--brief", type=Path, default=DEFAULT_BRIEF)
+    check.add_argument("--base-url", help=f"URL of a server on this computer, ending in /v1 (or {URL_ENV})")
+    check.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        choices=range(1, MAX_WORKERS + 1),
+        metavar=f"1..{MAX_WORKERS}",
+        help="concurrent requests",
+    )
+    check.add_argument("--questions", type=_positive, help="only the first N questions of each kind and split, by ID")
+    check.add_argument("--timeout", type=float, default=180.0)
     for writer in (draft, emit_cmd):
+        writer.add_argument(
+            "--others-checked",
+            type=Path,
+            metavar="FOLDER",
+            help="output of check-others: the pooled files that are not synthetic get grade 0 and are not sent",
+        )
         writer.add_argument(
             "--partial",
             action="store_true",
@@ -736,13 +788,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "plan":
             print(json.dumps(pool.summary(), indent=2, sort_keys=True))
             return 0
-        args.needs_client = args.command == "draft"
         if judgment_set.one_copy_per_family and args.output.resolve() == judgment_set.root.resolve():
             raise DraftError("--output must not be the judgment set itself")
-        context = _context(args, judgment_set, pool, hits)
+        if args.command == "check-others":
+            return _check_others(args, judgment_set, pool, hits)
+        check_drafted_by(args.drafted_by, args.model)
+        client = _drafting_client(args) if args.command == "draft" else None
+        context = _context(args, judgment_set, pool, hits, args.drafted_by, client)
         require_unreviewed(args.output, judgment_set.queries if judgment_set.one_copy_per_family else None)
+        ruled = None
+        if args.others_checked is not None:
+            ruled = others.checked_zeros(context, pool.targets, args.others_checked)
         if args.command == "draft":
-            asked = [pair for pair in pool.targets if context.asked(*pair) == pair[1]]
+            asked = [
+                pair for pair in pool.targets if context.asked(*pair) == pair[1] and pair not in (ruled or {})
+            ]
             targets = asked[: args.limit] if args.limit else asked
             require_synthetic(
                 [context.documents[name].metadata for name in sorted({doc for _, doc in targets})],
@@ -753,7 +813,7 @@ def main(argv: list[str] | None = None) -> int:
         # A draft run has just asked for the replies: it keeps what came, if that loses nothing.
         summary = emit(
             context, pool, pool.targets, args.output, args.new_set_id, run_files, args.split, args.depth,
-            partial=args.partial, add_only=args.command == "draft",
+            partial=args.partial, add_only=args.command == "draft", ruled=ruled,
         )
         if judgment_set.one_copy_per_family:
             write_pool_draft(judgment_set, {row.query_id for row in pool.rows}, args.output)
