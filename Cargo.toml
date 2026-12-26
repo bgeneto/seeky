@@ -147,11 +147,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# Release values carried over from the PoC (SPEC-0001 R8).
+# Release values (SPEC-0001 R8).
 # See https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1
-lto = true
+# No link-time optimization in any build (ADR-0108).
+lto = "off"
 opt-level = 3
 panic = "unwind"
 strip = true
