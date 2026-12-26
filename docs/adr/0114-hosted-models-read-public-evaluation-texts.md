@@ -1,8 +1,9 @@
-# ADR-0108 — Hosted models may read the public texts of an evaluation corpus (amends 0026, 0028)
+# ADR-0114 — Hosted models may read the public texts of an evaluation corpus (amends 0026, 0028)
 
 - **Status:** Accepted (the use of the remote endpoint: maintainer, 2026-12-26; the limits:
   delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation)
 - **Date:** 2026-12-26
+- **Number:** this was ADR-0108 until 2026-12-26. `main` got another ADR-0108 on the same day, so commits before that name this one by its old number.
 - **Amends:** decision 5 of [ADR-0026](0026-model-verified-evaluation-judgments.md), and decisions 1 and 4 of
   [ADR-0028](0028-hosted-drafting-for-synthetic-corpora.md)
 - **Related:** [ADR-0021](0021-no-generative-models-in-product.md) decision 3,
