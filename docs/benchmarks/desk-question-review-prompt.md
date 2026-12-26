@@ -1,7 +1,7 @@
 # Desk question review prompt (v1)
 
-The fixed instruction for a model that checks the questions of `sdc-desk-v1` that a rule made from
-their target, and the questions that no file answers ([SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md)
+The fixed instruction for a model that checks the questions of `sdc-desk-v1`: those that a rule made from
+their target, those that another model wrote, and those that no file answers ([SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md)
 R31, R32, §5.5; [ADR-0026](../adr/0026-model-verified-evaluation-judgments.md)).
 
 - **Version:** v1 (2026-12-26). Any change to the text between the two `PROMPT` markers is a new
@@ -41,6 +41,9 @@ CHECK
 1. plausible: a person who looks for this file could type this. Not plausible: a word cut in the middle;
    remains of a page, such as a page number, pieces of a web address, or a row of a table; words that say nothing
    about the file, such as "more than other"; words that nobody would remember together.
+   In the kinds conceptual, two_languages, and code the person remembers what the file is about, and not
+   its words. There, a word that is not in the file is right, and never a reason to reject. Ask this: does the
+   file answer this need, and would the person be glad to get it?
 2. kind: the question is what its kind says.
 3. target: the file is what the question asks for, and has its words where the kind says: in the name, a folder,
    the title, or the evidence. Another case, other accents, and singular or plural count as the same word. The

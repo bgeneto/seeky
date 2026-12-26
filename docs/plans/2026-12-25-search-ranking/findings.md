@@ -60,7 +60,7 @@ independent review of this plan.
 | B7 | Filters that are typed (`ext:`, `in:`, dates, "ontem") act after the cut to 440 candidates | E S | S2.8 |
 | B8 | The day of a filter is the day in UTC: after 21:00 in Brazil "hoje" is wrong | E S | S2.9 |
 | B9 | `in:` never works with two or more folders, and minds case and accents with one | E S | S2.10 |
-| B10 | A date typed as part of a name (`2024-03-15 ata`) becomes a filter and hides the file. The screen waits for `after:` and `before:`, which do not exist yet, and for `size:`, which does not exist | S R | S2.10 |
+| B10 | A date typed as part of a name (`2024-03-15 ata`) becomes a filter and hides the file. A sentence that ends in a date finds nothing at all (5 of 1,679 searches made for a copy of the real index). The screen waits for `after:` and `before:`, which do not exist yet, and for `size:`, which does not exist | S R | S2.10 |
 | B11 | Quotes, minus, and AND/OR do not read the name; `-word` even favors names with the word | E | S2.11 |
 | B12 | The copy shown is the first one indexed, not the newest | E M | S2.12 |
 | B13 | Different documents with one equal page: one of them disappears | E S | S2.12 |
