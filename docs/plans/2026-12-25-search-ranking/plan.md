@@ -1097,3 +1097,7 @@ for new indexing; a tie keeps what exists.
   v0.27, `check-others   --all-sources`): 3,503 pairs in the time in which the maintainer could use the computer again.
   Every kind has 52 or more   usable questions in each split. Next: apply the checks and the reviews, `trim`,
   `freeze-split`, the pool.
+- 2026-12-26 — llm:claude-opus-5-6 — ADR-0108 and SPEC-0004 v0.27 accepted by the delegated reader after corrections:
+  what the tools do without the flag was   said wrongly, and five texts of `pool_drafter` still had the old rule. S1.6:
+  the checks and the reviews are applied, the   set has 52 questions of each kind in each split (1,976, and 104 without
+  an answer), its splits are frozen, and the pool   is being graded.

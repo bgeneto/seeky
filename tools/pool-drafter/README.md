@@ -10,8 +10,9 @@ R24). `review-questions` checks the questions of a desk draft (R31, R32).
 Nothing here ships; no engine crate imports it; standard library only.
 
 `qrels-drafter` stays offline (ADR-0028, its network-boundary test). This tool
-is the separate hosted drafter that ADR-0028 allows **for synthetic,
-redistributable corpora only**. Never point it at real or private documents.
+is the separate hosted drafter that ADR-0028 allows for synthetic texts, and
+ADR-0108 for public texts that anyone may pass on, after a decision of the
+maintainer for the corpus. Never point it at the documents of a person.
 
 It also writes the questions of `sdc-desk-v1` that no rule can make
 (`draft-questions`, SPEC-0004 R31), about synthetic files only.
@@ -124,7 +125,8 @@ python -m pool_drafter review --judgment-set bench/qrels/sdc/sdc-v1 --split dev 
 
 ### What leaves the machine
 
-A hosted model reads synthetic files only (ADR-0028, SPEC-0004 §5.5). `draft`,
+Without `--all-sources` a hosted model reads synthetic files only (ADR-0028,
+ADR-0108, SPEC-0004 §5.5). `draft`,
 `review`, `adjudicate`, and `review-questions` send a document only when its
 source set (`source_set_id` in `corpus.jsonl`) has only `synthetic` items in
 `bench/corpora/sdc/sources/`. An unknown or missing source set is an error.
@@ -448,7 +450,8 @@ python -m qrels_drafter apply-review --corpus <sdc-desk tree> --set $set `
 - **A third reviewer decides a disagreement.** A verified question with
   `disputed_by` in its provenance is asked again when neither of the two
   reviewers is `--reviewed-by`; `apply-review` writes the decision.
-- **Hosted models read synthetic files only** (ADR-0028, SPEC-0004 §5.5). A
+- **Without `--all-sources`, hosted models read synthetic files only** (ADR-0028,
+  ADR-0108, SPEC-0004 §5.5). A
   question is sent only when every file that it shows comes from a source set
   whose items are all `synthetic`. `desk-public-v1` and `desk-repository-v1`
   are not. `--all-sources` sends them too: use it only for a model on this

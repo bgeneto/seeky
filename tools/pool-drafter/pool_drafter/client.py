@@ -2,8 +2,8 @@
 
 This is the only module that opens a socket. The API key comes from an
 environment variable and is never written to disk, logged, or put in an
-error message. Use it only for synthetic, redistributable corpora such as
-SDC (ADR-0028 decision 4), or for a model on this computer.
+error message. Use it only for texts that ADR-0028 and ADR-0108 allow, or for a
+model on this computer.
 """
 
 from __future__ import annotations

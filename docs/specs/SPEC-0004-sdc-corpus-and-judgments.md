@@ -1081,9 +1081,9 @@ never the reviewer of its own drafts. `sdc-desk` also holds text that is not syn
 (R29): public texts that anyone may pass on. A hosted model drafts questions about its
 synthetic files only. It may check a question, or a pooled file, that shows public text when
 the maintainer has allowed it for the corpus (ADR-0108); for `sdc-desk` they did on 2026-12-26.
-A pool can hold any file; §5.6 says how its files that are not synthetic are judged. The tools
-that call a model send no file that is not synthetic, unless `--all-sources` is given for a local
-model or by a decision of the maintainer. The files of a person never go to a hosted model. For the
+A pool can hold any file; §5.6 says how its files that are not synthetic are judged. Without
+`--all-sources` no tool sends a file that is not synthetic to another computer; the flag is for a
+local model, or for a corpus that the maintainer has allowed. The files of a person never go to a hosted model. For the
 kinds `name` and `no_text` the question is the name itself, so each file with that name has the
 grade by rule, and the reviewer checks the question with one of the files and the number of the
 others. `qrels-drafter` itself stays offline. Model ID, immutable

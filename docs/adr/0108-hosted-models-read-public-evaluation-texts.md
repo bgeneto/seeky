@@ -1,6 +1,7 @@
 # ADR-0108 — Hosted models may read the public texts of an evaluation corpus (amends 0026, 0028)
 
-- **Status:** Accepted (maintainer directive, 2026-12-26; plan `2026-12-25-search-ranking`)
+- **Status:** Accepted (the use of the remote endpoint: maintainer, 2026-12-26; the limits:
+  delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation)
 - **Date:** 2026-12-26
 - **Amends:** decision 5 of [ADR-0026](0026-model-verified-evaluation-judgments.md), and decisions 1 and 4 of
   [ADR-0028](0028-hosted-drafting-for-synthetic-corpora.md)
@@ -33,8 +34,9 @@ nothing that is not public.
 2. **The files of a person stay on their computer.** This holds as before for documents, for an index of them, and for
    what comes from them, such as names, searches, and histories. It also holds for a dataset with restricted terms.
    A model that reads any of these runs locally.
-3. **The tools stay closed by default.** Without `--all-sources` they send synthetic files only, and stop before the first
-   request when a run has another file. The flag is given for a corpus of which decision 1 holds. For `sdc-desk` the
+3. **The tools stay closed by default.** Without `--all-sources` no tool sends a file that is not synthetic to another
+   computer: a run that has one stops before its first request, a question that shows one is left out, and `check-others`
+   talks only to a server on this computer. The flag is given for a corpus of which decision 1 holds. For `sdc-desk` the
    maintainer allowed it on 2026-12-26.
 4. **A model does not work for hours on a computer that a person is using** unless this person was asked.
 5. **All else stays:** a reviewer never verifies its own draft, the record names the model and the prompt, and the rubric
