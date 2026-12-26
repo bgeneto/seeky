@@ -595,11 +595,17 @@ button {
 
 .result-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   color: var(--color-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+/* R134: a notice, not an error; the words carry it, not the colour alone. */
+.result-notice {
+  color: var(--color-warning);
 }
 
 .result-list {
@@ -761,6 +767,10 @@ button {
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+
+.result-copies {
+  flex: none;
 }
 
 .result-snippet mark,
@@ -1045,6 +1055,51 @@ body.resizing {
 .preview-details-panel .preview-modes {
   padding: 0;
   border-bottom: 0;
+}
+
+/* R132: a long list scrolls in place and leaves the preview its room. */
+.preview-copies {
+  flex: none;
+  max-height: 30%;
+  overflow-y: auto;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 12px;
+  scrollbar-width: thin;
+}
+
+.preview-copies h4 {
+  margin: 0 0 4px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.preview-copies ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.preview-copies li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 12px;
+  padding: 3px 0;
+}
+
+.preview-copy-place {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 140px;
+  color: var(--color-subtle);
+}
+
+.preview-copies-more {
+  margin: 4px 0 0;
+  color: var(--color-subtle);
 }
 
 .preview-mode-bar {

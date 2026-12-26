@@ -676,11 +676,9 @@ fn unsupported_filter_metadata_is_an_error() {
     );
 }
 
-/// SPEC-0003-R32: an `ext:` filter in the text of a query is applied to the
-/// candidates after retrieval. When the candidate list was full, a matching
-/// document can be beyond it. The filter is part of the search of the
-/// application, so the run goes on, the match counts as not found, and the
-/// record says that the list was cut.
+/// SPEC-0003-R32, SPEC-0010-R17: an `ext:` filter in the text of a query acts
+/// before the candidates are cut, as a declared filter does. A short candidate
+/// list loses no match, and the record counts no cut list.
 #[test]
 fn post_filtering_does_not_hide_truncated_depth() {
     let fixture = support::build();
@@ -723,30 +721,20 @@ fn post_filtering_does_not_hide_truncated_depth() {
         (outcome, output)
     };
 
-    // Every candidate fits: the filter keeps the one Markdown match, and the
-    // report says that the filter was applied to returned hits.
-    let (outcome, output) = eval_with_lexical_depth("whole-depth", 200);
-    outcome.expect("eval with every candidate");
-    let results = read_json(&output.join("results.json"));
-    assert_eq!(results["quality"]["filter_mode"], "post");
-    assert_eq!(results["quality"].get("cut_before_filter"), None);
-    assert!(finds_the_match(&output));
-    let line = "a typed filter acted after the candidates were cut: \
-                a match beyond the cut counts as not found.";
-    let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();
-    assert!(!summary.contains(line), "{summary}");
-
-    // One candidate: the list is cut before the filter, and the match is lost.
-    let (outcome, output) = eval_with_lexical_depth("cut-depth", 1);
-    outcome.expect("a typed filter does not stop the run");
-    let results = read_json(&output.join("results.json"));
-    assert_eq!(results["quality"]["cut_before_filter"], 1);
-    assert!(!finds_the_match(&output));
-    let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();
-    assert!(
-        summary.contains(&format!("- In 1 questions {line}")),
-        "{summary}"
-    );
+    // One candidate is enough: the list holds only files that pass.
+    for (name, depth) in [("whole-depth", 200), ("cut-depth", 1)] {
+        let (outcome, output) = eval_with_lexical_depth(name, depth);
+        outcome.expect("eval with a typed filter");
+        let results = read_json(&output.join("results.json"));
+        assert_eq!(results["quality"]["filter_mode"], "pushdown", "{name}");
+        assert_eq!(results["quality"].get("cut_before_filter"), None, "{name}");
+        assert!(finds_the_match(&output), "{name}");
+        let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();
+        assert!(
+            !summary.contains("a typed filter acted after the candidates were cut"),
+            "{summary}"
+        );
+    }
 }
 
 /// SPEC-0003-R15

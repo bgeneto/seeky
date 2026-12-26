@@ -71,10 +71,26 @@ longer say how fast Seeky is. S6.10 of the plan measures S1 to S5 again.
 | [0058](../adr/0058-large-document-work-budgets.md), [0060](../adr/0060-incremental-ocr-passes.md) | Time and memory for large files and for text recognition |
 | [0064](../adr/0064-memory-pressure-relief.md), [0066](../adr/0066-compact-sqlite-v11-storage.md), [0071](../adr/0071-memory-footprint-and-pressure-liveness.md), [0095](../adr/0095-startup-critical-path.md) to [0102](../adr/0102-idle-lanes-sleep-until-an-event-or-a-deadline.md) | Memory, size on disk, and time to open, index, idle, and exit |
 
+## Versions of the order
+
+`PIPELINE_VERSION` in `crates/seeky-search/src/lib.rs` rises with each change that can move a result in any index
+(ADR-0105, decision 3). A record of `seeky-bench` names its version, and `compare` refuses two different ones.
+
+| Version | What it changed | Decided by |
+|---|---|---|
+| 3 | The golden files hold the order of the application, from every entry point | [0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md) |
+| 4 | A day begins at the midnight of the person, not of UTC. A date filters only with a word such as `after:`, `before:`, or `date:`, and a range includes its last day | [0106](../adr/0106-every-file-can-be-found.md), decisions 5 and 6 |
+| 5 | Scans with different text are different documents: until now a list kept only one of them. The recognized pages of a file stand in the order of its pages | [0106](../adr/0106-every-file-can-be-found.md), decision 2 |
+| 6 | A filter that is typed (`ext:pdf`, `after:2024`) acts before each index cuts its list, as a filter of the screen does. Until now it acted after the cut, and files that match could be missing | [0106](../adr/0106-every-file-can-be-found.md), decision 4 |
+| 7 | A file without text is found by its name and can stand among the first; the scores as computed decide the order, not the rounded ones | [0106](../adr/0106-every-file-can-be-found.md), decision 1 |
+| 8 | `in:` takes the name of a folder, at any depth and below any registered folder, without regard to case and accents. Until now it needed the exact path from the only registered folder | [0106](../adr/0106-every-file-can-be-found.md), decision 7 |
+| 9 | Quotes, `+`, `-`, `AND`, and `OR` also read the name of a file, its extension, and the names of its folders below the registered one. Until now they read the text only | [0106](../adr/0106-every-file-can-be-found.md), decision 8 |
+| 10 | Files with the same text are joined before the lists are fused: they take one place, give their evidence together, and the one whose name was searched, else the newest, is shown. Equal passages of different documents both stay, and a text counts as repeated by different documents only | [0106](../adr/0106-every-file-can-be-found.md), decision 9 |
+
 ## How to keep this table
 
 - The commit that moves the golden files, or a default of the ranking, updates the rows that it touches
-  (ADR-0105, decision 7).
+  (ADR-0105, decision 7), and a new version of the order gets its row.
 - A row leaves *expired* only with a link to a report that names its pipeline, its corpus, and its
   questions.
 - A new decision with a number gets a row in the commit that accepts it.

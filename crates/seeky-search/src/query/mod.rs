@@ -5,7 +5,7 @@
 //! and assigns exactly one class with its stage budget. It never reads the wall
 //! clock and never asks the index: the only inputs beyond the query are the
 //! query configuration and a caller-supplied [`QueryEnvironment`] (the UTC
-//! `now`, the index's extension registry, and the registered roots).
+//! `now`, the index's extension registry, and the folders that `in:` can name).
 //!
 //! The v1 lexical term rule is unchanged in shape: alphanumeric runs of at least
 //! two characters in query order, adjacent duplicates collapsed by
@@ -21,12 +21,12 @@ pub mod route;
 use crate::RankingError;
 use seeky_core::{IdentifierContext, QueryAnalysis, QueryConfig, QueryRule};
 
-pub use filters::{FilterInput, ParsedFilters, QueryRoot, Segment, parse, parse_lenient, scan};
+pub use filters::{FilterInput, FolderNames, ParsedFilters, Segment, parse, parse_lenient, scan};
 pub use route::{Route, route};
 
 /// External inputs of one analysis pass.
 ///
-/// The default environment recognizes no extension token, no root, and no
+/// The default environment recognizes no extension token, no folder, and no
 /// relative date: the pipeline passes what the engine resolved, and a caller
 /// that has nothing passes nothing. This is what keeps analysis deterministic
 /// (R7, R18) and free of ambient state (P3).
@@ -35,10 +35,13 @@ pub struct QueryEnvironment<'a> {
     /// Caller-supplied UTC instant in nanoseconds; `None` leaves relative dates
     /// as literal query text.
     pub now_ns: Option<i64>,
+    /// Distance of the caller from UTC in minutes, positive to the east; zero
+    /// is UTC (SPEC-0010-R72). The analyzer has no time zone of its own.
+    pub utc_offset_minutes: i32,
     /// Lowercase, dotless extension set recorded in the index metadata.
     pub extensions: &'a [String],
-    /// Registered corpus roots for `in:`.
-    pub roots: &'a [QueryRoot<'a>],
+    /// Folders for `in:`; `None` knows none.
+    pub folders: Option<&'a dyn FolderNames>,
 }
 
 /// Analyze one query; every malformed filter token stays literal text.
@@ -72,8 +75,9 @@ pub fn semantic_query(
 ///
 /// # Errors
 ///
-/// [`RankingError::InvalidQueryFilter`] when `ext:` or `in:` carries a value that
-/// cannot become a filter, or when two date bounds invert (R21).
+/// [`RankingError::InvalidQueryFilter`] when `ext:`, `in:`, or a date filter
+/// carries a value that cannot become a filter, or when two date filters exclude
+/// each other (R21).
 pub fn try_analyze(
     query: &str,
     config: &QueryConfig,
@@ -91,7 +95,8 @@ fn filter_input<'a>(
     FilterInput {
         config,
         now_ns: environment.now_ns,
-        roots: environment.roots,
+        utc_offset_minutes: environment.utc_offset_minutes,
+        folders: environment.folders,
     }
 }
 
@@ -808,8 +813,9 @@ mod tests {
         let extensions = extensions();
         let query_environment = QueryEnvironment {
             now_ns: Some(1_795_966_200_000_000_000),
+            utc_offset_minutes: 0,
             extensions: &extensions,
-            roots: &[],
+            folders: None,
         };
         let mut seed = 0x5eed_u64;
         let mut text = String::new();
@@ -850,14 +856,18 @@ mod tests {
         // scaled by 8; both keep about 30x headroom against a busy runner.
         let config = QueryConfig::default();
         let extensions = extensions();
-        let roots = [QueryRoot {
-            id: "root-1",
-            absolute_prefix: "C:/Users/example/Documents/",
-        }];
+        #[derive(Debug)]
+        struct EveryFolder;
+        impl FolderNames for EveryFolder {
+            fn find_folder(&self, names: &[&str]) -> Option<Vec<String>> {
+                Some(names.iter().map(|name| normalize::fold(name)).collect())
+            }
+        }
         let query_environment = QueryEnvironment {
             now_ns: Some(1_795_966_200_000_000_000),
+            utc_offset_minutes: 0,
             extensions: &extensions,
-            roots: &roots,
+            folders: Some(&EveryFolder),
         };
         let long = "relatório anual de orçamento ext:pdf \"plano trimestral\" -rascunho "
             .repeat(8)

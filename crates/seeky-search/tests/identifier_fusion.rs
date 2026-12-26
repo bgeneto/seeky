@@ -24,11 +24,12 @@
 use seeky_core::{
     BackendDescriptor, ChunkContext, Emission, FileId, FilenameIndex, FilenameQuery, Hydration,
     IdentifierContext, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality,
-    PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent, RankingStage, Scored,
+    NameHit, PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent, RankingStage, Scored,
     StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
-    FirstStage, QueryEnvironment, RankingOutcome, SearchParameters, search_with_ranking_in,
+    FirstStage, IndexState, QueryEnvironment, RankingOutcome, SearchParameters,
+    search_with_ranking_in,
 };
 use std::sync::Mutex;
 
@@ -83,7 +84,7 @@ impl Corpus {
         self.docs
             .iter()
             .map(|doc| ChunkContext {
-                chunk_id: doc.chunk,
+                unit: UnitRef::Passage(PassageId(doc.chunk)),
                 doc_id: doc.doc.clone(),
                 title: doc.title.clone(),
                 path: format!("C:/corpus/{}.{}", doc.doc, doc.ext),
@@ -237,7 +238,7 @@ impl FilenameIndex for FakeFilename {
         query: &FilenameQuery,
         _filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> Result<Vec<NameHit>, IndexError> {
         let wanted = folded_tokens(&query.text);
         let mut docs: Vec<&Doc> = self
             .corpus
@@ -262,9 +263,11 @@ impl FilenameIndex for FakeFilename {
             .iter()
             .take(limit)
             .enumerate()
-            .map(|(position, doc)| Scored {
-                unit: FileId(doc.chunk),
+            .map(|(position, doc)| NameHit {
+                file: FileId(doc.chunk),
+                unit: UnitRef::Passage(PassageId(doc.chunk)),
                 score: 1.0 / (position as f32 + 1.0),
+                every_word: false,
             })
             .collect())
     }
@@ -329,24 +332,19 @@ impl Hydration for FakeHydration {
             .corpus
             .contexts()
             .into_iter()
-            .filter(|context| ids.iter().any(|id| id.0 == context.chunk_id))
+            .filter(|context| ids.iter().any(|id| id.0 == context.unit.id()))
             .collect())
     }
 
-    fn ordinal_zero_passages(
+    fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    fn matching_files(
         &self,
-        files: &[FileId],
-    ) -> Result<Vec<Option<PassageId>>, StoreError> {
-        Ok(files
-            .iter()
-            .map(|file| {
-                self.corpus
-                    .docs
-                    .iter()
-                    .find(|doc| doc.chunk == file.0)
-                    .map(|doc| PassageId(doc.chunk))
-            })
-            .collect())
+        _filter: &seeky_core::ResolvedFilter,
+    ) -> Result<seeky_core::FileSet, StoreError> {
+        Ok(seeky_core::FileSet::default())
     }
 }
 
@@ -390,9 +388,9 @@ impl Fixture {
                 filter_support: seeky_core::FilterSupport::FULL,
                 allowed_files: None,
                 first_stage: FirstStage {
-                    lexical: Some(&self.lexical),
-                    filename: Some(&self.filename),
-                    vector,
+                    lexical: IndexState::Ready(&self.lexical),
+                    filename: IndexState::Ready(&self.filename),
+                    vector: vector.map_or(IndexState::Off, IndexState::Ready),
                 },
                 hydration: &self.hydration,
                 dedupe_hydration: None,

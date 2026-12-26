@@ -10,15 +10,16 @@
 
 use crate::error::sqlite_to_store_error;
 use crate::index::{MAX_INLINE_FILE_BINDS, push_file_predicate};
+use crate::names::{CopyMember, NameTable};
 use crate::root_removal::NOT_REMOVED;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError, IndexKind, Locator,
-    Modality, PartialReason, PassageDigest, PassageId, ResolvedFilter, Root, StoreComponent,
-    VectorSpace,
+    COPIES_NAMED, CopyGroup, Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError,
+    IndexKind, JobErrorKind, Locator, Modality, PartialReason, PassageDigest, PassageId,
+    ResolvedFilter, Root, StoreComponent, UnitRef, VectorSpace, path_quality_cmp,
 };
-use unicode_normalization::UnicodeNormalization;
+use std::collections::{HashMap, HashSet};
 
 /// One chunk as the indexing pipeline prepared it.
 #[derive(Clone, Debug)]
@@ -1279,99 +1280,122 @@ fn best_rows_first(
 }
 
 /// Resolve the exact set of documents satisfying a strict Boolean/phrase
-/// predicate at document scope (ADR-0055, SPEC-0010-R61).
+/// predicate at document scope (ADR-0055, SPEC-0010-R61). A file has a word or
+/// a phrase when its text or a name of it has it (R75).
 pub(crate) fn boolean_matching_files(
     conn: &Connection,
     instance_id: i64,
+    names: &NameTable,
     expr: &seeky_core::BooleanExpr,
     scope: Option<&FileSet>,
 ) -> Result<FileSet> {
-    if scope.is_some_and(FileSet::is_empty) {
-        return Ok(FileSet::default());
-    }
-    let table = lexical_table_name(instance_id);
-    eval_boolean_expr(conn, &table, expr, scope)
+    let mut search = ExactSearch {
+        conn,
+        table: lexical_table_name(instance_id),
+        names,
+        named: std::collections::HashMap::new(),
+    };
+    search.eval(expr, scope)
 }
 
-fn eval_boolean_expr(
-    conn: &Connection,
-    table: &str,
-    expr: &seeky_core::BooleanExpr,
-    scope: Option<&FileSet>,
-) -> Result<FileSet> {
-    use seeky_core::BooleanExpr;
-    if scope.is_some_and(FileSet::is_empty) {
-        return Ok(FileSet::default());
+/// One evaluation of a predicate.
+struct ExactSearch<'a> {
+    conn: &'a Connection,
+    /// The full-text table.
+    table: String,
+    names: &'a NameTable,
+    /// The files that have a word or a phrase in a name, so that one which
+    /// stands twice in the query is looked up once.
+    named: std::collections::HashMap<&'a [String], FileSet>,
+}
+
+impl<'a> ExactSearch<'a> {
+    /// The files with the words in their text or in a name.
+    fn with_words(&mut self, words: &'a [String], scope: Option<&FileSet>) -> Result<FileSet> {
+        if words.iter().all(String::is_empty) {
+            return Ok(FileSet::default());
+        }
+        let joined = words
+            .iter()
+            .map(|word| word.replace('"', "\"\""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let match_expr = format!("\"{joined}\"");
+        let in_text = fts_match_files(self.conn, &self.table, &match_expr, scope)?;
+        let names = self.names;
+        let named = self
+            .named
+            .entry(words)
+            .or_insert_with(|| names.files_with(words));
+        Ok(match scope {
+            Some(scope) => in_text.union(&named.intersect(scope)),
+            None => in_text.union(named),
+        })
     }
-    match expr {
-        BooleanExpr::Term { term } => {
-            if term.is_empty() {
-                return Ok(FileSet::default());
-            }
-            let match_expr = format!("\"{}\"", term.replace('"', "\"\""));
-            fts_match_files(conn, table, &match_expr, scope)
+
+    fn eval(
+        &mut self,
+        expr: &'a seeky_core::BooleanExpr,
+        scope: Option<&FileSet>,
+    ) -> Result<FileSet> {
+        use seeky_core::BooleanExpr;
+        let conn = self.conn;
+        if scope.is_some_and(FileSet::is_empty) {
+            return Ok(FileSet::default());
         }
-        BooleanExpr::Phrase { terms } => {
-            if terms.is_empty() {
-                return Ok(FileSet::default());
-            }
-            let joined = terms
-                .iter()
-                .map(|term| term.replace('"', "\"\""))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let match_expr = format!("\"{joined}\"");
-            fts_match_files(conn, table, &match_expr, scope)
-        }
-        BooleanExpr::And { children } => {
-            if children.is_empty() {
-                return all_indexed_files(conn, scope);
-            }
-            let mut positives = Vec::new();
-            let mut negatives = Vec::new();
-            for child in children {
-                match child {
-                    BooleanExpr::Not { inner } => negatives.push(inner.as_ref()),
-                    other => positives.push(other),
+        match expr {
+            BooleanExpr::Term { term } => self.with_words(std::slice::from_ref(term), scope),
+            BooleanExpr::Phrase { terms } => self.with_words(terms, scope),
+            BooleanExpr::And { children } => {
+                if children.is_empty() {
+                    return all_indexed_files(conn, scope);
                 }
-            }
-            let mut current: Option<FileSet> = None;
-            for child in positives {
-                let child_scope = current.as_ref().or(scope);
-                let matched = eval_boolean_expr(conn, table, child, child_scope)?;
-                if matched.is_empty() {
-                    return Ok(FileSet::default());
+                let mut positives = Vec::new();
+                let mut negatives = Vec::new();
+                for child in children {
+                    match child {
+                        BooleanExpr::Not { inner } => negatives.push(inner.as_ref()),
+                        other => positives.push(other),
+                    }
                 }
-                current = Some(matched);
-            }
-            let mut acc = match current {
-                Some(set) => set,
-                None => all_indexed_files(conn, scope)?,
-            };
-            for inner in negatives {
-                if acc.is_empty() {
-                    break;
+                let mut current: Option<FileSet> = None;
+                for child in positives {
+                    let child_scope = current.as_ref().or(scope);
+                    let matched = self.eval(child, child_scope)?;
+                    if matched.is_empty() {
+                        return Ok(FileSet::default());
+                    }
+                    current = Some(matched);
                 }
-                let excluded = eval_boolean_expr(conn, table, inner, Some(&acc))?;
-                acc = acc.difference(&excluded);
+                let mut acc = match current {
+                    Some(set) => set,
+                    None => all_indexed_files(conn, scope)?,
+                };
+                for inner in negatives {
+                    if acc.is_empty() {
+                        break;
+                    }
+                    let excluded = self.eval(inner, Some(&acc))?;
+                    acc = acc.difference(&excluded);
+                }
+                Ok(acc)
             }
-            Ok(acc)
-        }
-        BooleanExpr::Or { children } => {
-            let mut acc = FileSet::default();
-            for child in children {
-                let matched = eval_boolean_expr(conn, table, child, scope)?;
-                acc = acc.union(&matched);
+            BooleanExpr::Or { children } => {
+                let mut acc = FileSet::default();
+                for child in children {
+                    let matched = self.eval(child, scope)?;
+                    acc = acc.union(&matched);
+                }
+                Ok(acc)
             }
-            Ok(acc)
-        }
-        BooleanExpr::Not { inner } => {
-            let universe = all_indexed_files(conn, scope)?;
-            if universe.is_empty() {
-                return Ok(universe);
+            BooleanExpr::Not { inner } => {
+                let universe = all_indexed_files(conn, scope)?;
+                if universe.is_empty() {
+                    return Ok(universe);
+                }
+                let excluded = self.eval(inner, Some(&universe))?;
+                Ok(universe.difference(&excluded))
             }
-            let excluded = eval_boolean_expr(conn, table, inner, Some(&universe))?;
-            Ok(universe.difference(&excluded))
         }
     }
 }
@@ -1596,988 +1620,6 @@ pub(crate) fn bm25_filtered_with(
     Ok(Some(hits))
 }
 
-/// The filename scan: every file with its ordinal-0 passage. The file
-/// predicate is appended; matching and ordering happen in Rust.
-const FILENAME_SCAN_SQL: &str = "SELECT f.id, f.title, f.path, f.modified, p.id
-     FROM passages p
-     JOIN files f ON f.id = p.file_id
-     WHERE p.ordinal = 0";
-
-/// Filename/path candidates as files, optionally filtered before `limit`.
-///
-/// The as-built order is the PoC's: whole `modified` seconds descending, then
-/// title, then the ordinal-0 passage id. Files written in the same second keep
-/// the title/id order, so the candidate set and RRF ranks do not shift
-/// (SPEC-0006-R23, the WP-1.8 smoke gate).
-///
-/// A term matches when it is a substring of the folded title or the folded
-/// path. Folding happens here in Rust, never in SQL: SQLite's built-in
-/// `lower()` folds ASCII only, so `PRESTAÇÃO` never matched `prestação`. Both
-/// sides go through the FTS5-equivalent fold (NFC, Unicode lowercase, Latin
-/// diacritics removed), which also makes an NFD path and its NFC spelling the
-/// same bytes (SPEC-0006-R45).
-pub(crate) fn filename_files(
-    conn: &Connection,
-    query: &str,
-    limit: usize,
-    files: Option<&FileSet>,
-) -> Result<Vec<i64>> {
-    let terms = folded_filename_terms(query);
-    if terms.is_empty() || limit == 0 || files.is_some_and(FileSet::is_empty) {
-        return Ok(Vec::new());
-    }
-    let cap = limit.clamp(1, 200);
-    let inline_files = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
-    let post_filter = files.filter(|set| set.len() > MAX_INLINE_FILE_BINDS);
-    // No ORDER BY: SQLite would sort every row before the first match. Rows
-    // are filtered here first, and only the matches are put in the as-built
-    // order below.
-    let mut sql = String::from(FILENAME_SCAN_SQL);
-    let mut values = Vec::new();
-    if !push_file_predicate(inline_files, "f.id", &mut sql, &mut values) {
-        return Ok(Vec::new());
-    }
-    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let mut rows = statement
-        .query(rusqlite::params_from_iter(values.iter()))
-        .map_err(sqlite_to_store_error)?;
-    // (modified, title, passage id, file id) of every matching file.
-    let mut matches: Vec<(i64, String, i64, i64)> = Vec::new();
-    let mut title = String::new();
-    let mut path = String::new();
-    while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
-        let id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
-        if let Some(allowed) = post_filter
-            && !allowed.contains(FileId(id))
-        {
-            continue;
-        }
-        let raw_title = text_column(row, 1)?;
-        title.clear();
-        path.clear();
-        crate::bm25::fold_into(raw_title, &mut title);
-        crate::bm25::fold_into(text_column(row, 2)?, &mut path);
-        if !terms
-            .iter()
-            .any(|term| title.contains(term.as_str()) || path.contains(term.as_str()))
-        {
-            continue;
-        }
-        let modified: i64 = row.get(3).map_err(sqlite_to_store_error)?;
-        let passage: i64 = row.get(4).map_err(sqlite_to_store_error)?;
-        matches.push((modified, raw_title.to_owned(), passage, id));
-    }
-    // `modified DESC, title, p.id`: SQLite's BINARY collation compares bytes,
-    // as `str` ordering does.
-    let order = |left: &(i64, String, i64, i64), right: &(i64, String, i64, i64)| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| left.1.cmp(&right.1))
-            .then_with(|| left.2.cmp(&right.2))
-    };
-    if matches.len() > cap {
-        matches.select_nth_unstable_by(cap - 1, order);
-        matches.truncate(cap);
-    }
-    matches.sort_unstable_by(order);
-    let hits = matches.into_iter().map(|(_, _, _, id)| id).collect();
-    Ok(hits)
-}
-
-/// The filename scan for `FilenameScoring::Scored` (SPEC-0006-R57): reads only
-/// `title`, root-relative `rel_path`, `ext`, and `modified` — never `files.path`
-/// — so root and user home components never match.
-const FILENAME_SCORED_SCAN_SQL: &str = "SELECT f.id, f.title, f.rel_path, f.ext, f.modified, p.id
-     FROM passages p
-     JOIN files f ON f.id = p.file_id
-     WHERE p.ordinal = 0";
-
-/// Maximum unique query terms tracked in the bitmask scorer.
-const MAX_SCORED_FILENAME_TERMS: usize = 64;
-/// Weight of directory-segment IDF coverage relative to title IDF coverage.
-const SCORED_DIR_WEIGHT: f64 = 0.5;
-/// Bonus when the folded query stem equals the folded title stem.
-const SCORED_STEM_BONUS: f64 = 0.25;
-/// Bonus when the query's trailing extension matches the file's extension.
-const SCORED_EXT_BONUS: f64 = 0.15;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ScoredTermMatch {
-    /// Numeric term, two-character term, or mixed alphanumeric token: equal token only.
-    Exact,
-    /// Alphabetic term of three or more characters: equal or prefix token.
-    Prefix,
-}
-
-#[derive(Debug)]
-struct ScoredQueryTerm {
-    text: String,
-    kind: ScoredTermMatch,
-}
-
-#[derive(Debug)]
-struct ParsedScoredQuery {
-    terms: Vec<ScoredQueryTerm>,
-    /// Bitmask of query terms grouped by their first UTF-8 byte for O(1) token rejection.
-    by_first_byte: [u64; 256],
-    /// Folded basename of the query stem (for exact-stem bonus comparison).
-    folded_stem_basename: String,
-    /// Lowercase ASCII trailing extension (without leading dot), when present.
-    ext: Option<String>,
-}
-
-/// Split a trailing `.ext` from `trimmed` when `ext` looks like a file extension
-/// (1..=8 ASCII alphanumerics with at least one ASCII letter, preceded by a
-/// non-separator, non-whitespace stem character).
-fn split_trailing_extension(trimmed: &str) -> (&str, Option<String>) {
-    let Some((stem, ext)) = trimmed.rsplit_once('.') else {
-        return (trimmed, None);
-    };
-    if stem.is_empty()
-        || ext.is_empty()
-        || ext.len() > 8
-        || !ext.bytes().all(|b| b.is_ascii_alphanumeric())
-        || !ext.bytes().any(|b| b.is_ascii_alphabetic())
-    {
-        return (trimmed, None);
-    }
-    let Some(before_dot) = stem.chars().next_back() else {
-        return (trimmed, None);
-    };
-    if before_dot.is_whitespace() || before_dot == '/' || before_dot == '\\' || before_dot == '.' {
-        return (trimmed, None);
-    }
-    (stem, Some(ext.to_ascii_lowercase()))
-}
-
-fn collect_scored_terms(folded: &str) -> Vec<ScoredQueryTerm> {
-    let mut terms: Vec<ScoredQueryTerm> = Vec::new();
-    for token in folded.split(|character: char| !character.is_alphanumeric()) {
-        // One-character tokens are dropped, except a single decimal digit: it
-        // tells numbered siblings apart (`helper 2` vs `helper 12`) and, as a
-        // numeric term, matches only an equal whole token (SPEC-0006-R57,
-        // ADR-0086).
-        let single_digit = token.len() == 1 && token.as_bytes()[0].is_ascii_digit();
-        if token.is_empty() || (token.chars().count() < 2 && !single_digit) {
-            continue;
-        }
-        if terms.iter().any(|seen| seen.text == token) {
-            continue;
-        }
-        let kind = if token.chars().count() >= 3 && token.chars().all(char::is_alphabetic) {
-            ScoredTermMatch::Prefix
-        } else {
-            ScoredTermMatch::Exact
-        };
-        terms.push(ScoredQueryTerm {
-            text: token.to_owned(),
-            kind,
-        });
-        if terms.len() == MAX_SCORED_FILENAME_TERMS {
-            break;
-        }
-    }
-    terms
-}
-
-fn parse_scored_query(query: &str) -> Option<ParsedScoredQuery> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let (stem_raw, mut ext) = split_trailing_extension(trimmed);
-    let mut folded_stem = String::with_capacity(stem_raw.len());
-    crate::bm25::fold_into(stem_raw, &mut folded_stem);
-    let mut terms = collect_scored_terms(&folded_stem);
-    if terms.is_empty() && ext.is_some() {
-        // Query had only a single-char stem before `.ext` (e.g. "a.pdf"):
-        // fall back to folding the full query so the extension token can match.
-        folded_stem.clear();
-        crate::bm25::fold_into(trimmed, &mut folded_stem);
-        terms = collect_scored_terms(&folded_stem);
-        ext = None;
-    }
-    if terms.is_empty() {
-        return None;
-    }
-    let mut by_first_byte = [0_u64; 256];
-    for (index, term) in terms.iter().enumerate() {
-        if let Some(&first) = term.text.as_bytes().first() {
-            by_first_byte[usize::from(first)] |= 1_u64 << index;
-        }
-    }
-    let folded_stem_basename = folded_stem
-        .rsplit_once(['/', '\\'])
-        .map_or(folded_stem.as_str(), |(_, base)| base)
-        .trim()
-        .to_owned();
-    Some(ParsedScoredQuery {
-        terms,
-        by_first_byte,
-        folded_stem_basename,
-        ext,
-    })
-}
-
-/// Bitmask of query terms matched by tokens of already-folded `text`.
-fn match_folded_tokens(folded: &str, query: &ParsedScoredQuery) -> u64 {
-    let mut mask = 0_u64;
-    let all_bits = if query.terms.len() == 64 {
-        u64::MAX
-    } else {
-        (1_u64 << query.terms.len()) - 1
-    };
-    for token in folded.split(|character: char| !character.is_alphanumeric()) {
-        let Some(&first) = token.as_bytes().first() else {
-            continue;
-        };
-        let mut candidates = query.by_first_byte[usize::from(first)] & !mask;
-        while candidates != 0 {
-            let index = candidates.trailing_zeros() as usize;
-            candidates &= candidates - 1;
-            let term = &query.terms[index];
-            let matched = match term.kind {
-                ScoredTermMatch::Exact => token == term.text,
-                ScoredTermMatch::Prefix => {
-                    token.len() >= term.text.len() && token.starts_with(term.text.as_str())
-                }
-            };
-            if matched {
-                mask |= 1_u64 << index;
-                if mask == all_bits {
-                    return mask;
-                }
-            }
-        }
-    }
-    mask
-}
-
-/// Bitmask of query terms that exactly equal a file's lowercase extension.
-///
-/// `files.title` stores the stem without the extension, so matching `files.ext`
-/// at exact token boundary lets queries such as `"Acordo em pdf"` or
-/// `"report xlsx"` score matching extensions via the filename's own token
-/// (SPEC-0006-R57).
-fn match_extension_tokens(file_ext: &str, query: &ParsedScoredQuery) -> u64 {
-    if file_ext.is_empty() {
-        return 0;
-    }
-    let mut mask = 0_u64;
-    for (index, term) in query.terms.iter().enumerate() {
-        if term.text.eq_ignore_ascii_case(file_ext) {
-            mask |= 1_u64 << index;
-        }
-    }
-    mask
-}
-
-/// Pure normalized `(0, 1]` score for one matched filename candidate
-/// (SPEC-0006-R57).
-fn compute_scored_filename_score(
-    title_mask: u64,
-    dir_mask: u64,
-    exact_stem: bool,
-    ext_match: bool,
-    idf: &[f64],
-    total_idf: f64,
-    has_query_ext: bool,
-) -> f32 {
-    debug_assert!(total_idf > 0.0);
-    let mut title_mass = 0.0_f64;
-    let mut bits = title_mask;
-    while bits != 0 {
-        let index = bits.trailing_zeros() as usize;
-        title_mass += idf[index];
-        bits &= bits - 1;
-    }
-    let mut dir_mass = 0.0_f64;
-    let mut bits = dir_mask;
-    while bits != 0 {
-        let index = bits.trailing_zeros() as usize;
-        dir_mass += idf[index];
-        bits &= bits - 1;
-    }
-    let mut raw = (title_mass / total_idf) + SCORED_DIR_WEIGHT * (dir_mass / total_idf);
-    if exact_stem {
-        raw += SCORED_STEM_BONUS;
-    }
-    if ext_match {
-        raw += SCORED_EXT_BONUS;
-    }
-    let max_raw = 1.0
-        + SCORED_DIR_WEIGHT
-        + SCORED_STEM_BONUS
-        + if has_query_ext { SCORED_EXT_BONUS } else { 0.0 };
-    let normalized = (raw / max_raw).clamp(f64::from(f32::MIN_POSITIVE), 1.0);
-    normalized as f32
-}
-
-#[cfg(test)]
-struct ScoredCandidate {
-    file_id: i64,
-    passage_id: i64,
-    modified: i64,
-    title: String,
-    title_mask: u64,
-    dir_mask: u64,
-    exact_stem: bool,
-    ext_match: bool,
-    score: f32,
-}
-
-/// Whether two already-folded stems have the exact same alphanumeric token
-/// sequence (ignoring punctuation such as `—`, `()`, `_`, or `-`).
-fn stem_tokens_equal(left: &str, right: &str) -> bool {
-    let mut a = left
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|piece| !piece.is_empty());
-    let mut b = right
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|piece| !piece.is_empty());
-    let mut matched_any = false;
-    loop {
-        match (a.next(), b.next()) {
-            (Some(x), Some(y)) if x == y => matched_any = true,
-            (None, None) => return matched_any,
-            _ => return false,
-        }
-    }
-}
-
-fn strip_folded_extension<'a>(folded_title: &'a str, ext: &str) -> &'a str {
-    if ext.is_empty() {
-        return folded_title;
-    }
-    let needed = ext.len() + 1;
-    if folded_title.len() > needed
-        && folded_title.as_bytes()[folded_title.len() - needed] == b'.'
-        && folded_title[folded_title.len() - ext.len()..].eq_ignore_ascii_case(ext)
-    {
-        &folded_title[..folded_title.len() - needed]
-    } else {
-        folded_title
-    }
-}
-
-/// 64-bit Bloom bit for a folded token's first two UTF-8 bytes.
-///
-/// Every query term has at least two characters (hence at least two UTF-8
-/// bytes), and both exact and prefix matches share the first two bytes, so a
-/// candidate whose title bloom has zero overlap with the query bloom can be
-/// rejected in two instructions with zero false negatives.
-#[inline]
-fn prefix2_bloom_bit(token: &str) -> u64 {
-    let bytes = token.as_bytes();
-    if bytes.len() < 2 {
-        return 0;
-    }
-    let hash = (u32::from(bytes[0]).wrapping_mul(31) ^ u32::from(bytes[1]).wrapping_mul(17)) & 63;
-    1_u64 << hash
-}
-
-fn title_token_bloom(folded_title: &str) -> u64 {
-    let mut bloom = 0_u64;
-    for token in folded_title.split(|character: char| !character.is_alphanumeric()) {
-        if token.len() >= 2 {
-            bloom |= prefix2_bloom_bit(token);
-        }
-    }
-    bloom
-}
-
-#[derive(Clone, Copy)]
-struct FoldedFileEntry {
-    file_id: i64,
-    passage_id: i64,
-    modified: i64,
-    token_bloom: u64,
-    folded_title_start: u32,
-    folded_title_len: u32,
-    raw_title_start: u32,
-    raw_title_len: u32,
-    dir_id: u32,
-    ext_id: u16,
-}
-
-impl FoldedFileEntry {
-    #[inline]
-    fn folded_title<'a>(&self, arena: &'a str) -> &'a str {
-        let start = self.folded_title_start as usize;
-        let end = start + self.folded_title_len as usize;
-        &arena[start..end]
-    }
-
-    #[inline]
-    fn raw_title<'a>(&self, arena: &'a str) -> &'a str {
-        let start = self.raw_title_start as usize;
-        let end = start + self.raw_title_len as usize;
-        &arena[start..end]
-    }
-}
-
-/// Snapshot-pinned in-memory folded filename table for `FilenameScoring::Scored`
-/// (ADR-0083 Decision 5 fallback for the 30 ms S1 budget at 100k files).
-///
-/// Built lazily from one pass over `FILENAME_SCORED_SCAN_SQL` on the reader's
-/// own SQLite transaction, keyed by `commit_seq` so every snapshot observes
-/// only its committed state (SPEC-0006-R21), and cleared on memory pressure
-/// and shutdown.
-pub(crate) struct FoldedFilenameTable {
-    commit_seq: u64,
-    entries: Vec<FoldedFileEntry>,
-    folded_titles: String,
-    raw_titles: String,
-    /// Interned folded `rel_path` directory segments (`dirs[0] == ""`).
-    dirs: Vec<String>,
-    /// Interned lowercase ASCII file extensions (`exts[0] == ""`).
-    exts: Vec<String>,
-}
-
-impl FoldedFilenameTable {
-    /// Load every file's folded title, interned directory, and extension from
-    /// one pass over the reader's pinned SQLite transaction.
-    pub(crate) fn load(conn: &Connection, commit_seq: u64) -> Result<Self> {
-        let mut statement = conn
-            .prepare(FILENAME_SCORED_SCAN_SQL)
-            .map_err(sqlite_to_store_error)?;
-        let mut rows = statement.query([]).map_err(sqlite_to_store_error)?;
-
-        let mut entries: Vec<FoldedFileEntry> = Vec::new();
-        let mut folded_titles = String::new();
-        let mut raw_titles = String::new();
-        let mut dirs: Vec<String> = vec![String::new()];
-        let mut dir_index: std::collections::HashMap<String, u32> =
-            std::collections::HashMap::new();
-        let mut exts: Vec<String> = vec![String::new()];
-        let mut ext_index: std::collections::HashMap<String, u16> =
-            std::collections::HashMap::new();
-        let mut dir_buf = String::new();
-
-        while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
-            let file_id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
-            let raw_title = text_column(row, 1)?;
-            let rel_path = text_column(row, 2)?;
-            let raw_ext = text_column(row, 3)?.trim().trim_start_matches('.');
-            let modified: i64 = row.get(4).map_err(sqlite_to_store_error)?;
-            let passage_id: i64 = row.get(5).map_err(sqlite_to_store_error)?;
-
-            let folded_start = folded_titles.len();
-            crate::bm25::fold_into(raw_title, &mut folded_titles);
-            let folded_len = folded_titles.len() - folded_start;
-            let token_bloom = title_token_bloom(&folded_titles[folded_start..]);
-
-            let raw_start = raw_titles.len();
-            raw_titles.push_str(raw_title);
-            let raw_len = raw_titles.len() - raw_start;
-
-            let dir_part = rel_path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
-            let dir_id = if dir_part.is_empty() {
-                0
-            } else {
-                dir_buf.clear();
-                crate::bm25::fold_into(dir_part, &mut dir_buf);
-                if let Some(&existing) = dir_index.get(dir_buf.as_str()) {
-                    existing
-                } else if let Ok(next_id) = u32::try_from(dirs.len()) {
-                    let owned = dir_buf.clone();
-                    dir_index.insert(owned.clone(), next_id);
-                    dirs.push(owned);
-                    next_id
-                } else {
-                    0
-                }
-            };
-
-            let fallback_ext = if raw_ext.is_empty() {
-                let basename = rel_path
-                    .rsplit_once(['/', '\\'])
-                    .map_or(rel_path, |(_, base)| base);
-                split_trailing_extension(basename).1
-            } else {
-                None
-            };
-            let file_ext = fallback_ext.as_deref().unwrap_or(raw_ext);
-            let ext_id = if file_ext.is_empty() {
-                0
-            } else {
-                let lower = file_ext.to_ascii_lowercase();
-                if let Some(&existing) = ext_index.get(lower.as_str()) {
-                    existing
-                } else if let Ok(next_id) = u16::try_from(exts.len()) {
-                    ext_index.insert(lower.clone(), next_id);
-                    exts.push(lower);
-                    next_id
-                } else {
-                    0
-                }
-            };
-
-            let Ok(folded_title_start) = u32::try_from(folded_start) else {
-                break;
-            };
-            let Ok(folded_title_len) = u32::try_from(folded_len) else {
-                continue;
-            };
-            let Ok(raw_title_start) = u32::try_from(raw_start) else {
-                break;
-            };
-            let Ok(raw_title_len) = u32::try_from(raw_len) else {
-                continue;
-            };
-
-            entries.push(FoldedFileEntry {
-                file_id,
-                passage_id,
-                modified,
-                token_bloom,
-                folded_title_start,
-                folded_title_len,
-                raw_title_start,
-                raw_title_len,
-                dir_id,
-                ext_id,
-            });
-        }
-
-        Ok(Self {
-            commit_seq,
-            entries,
-            folded_titles,
-            raw_titles,
-            dirs,
-            exts,
-        })
-    }
-
-    /// Run `FilenameScoring::Scored` entirely in memory against this snapshot.
-    pub(crate) fn search(
-        &self,
-        query: &str,
-        limit: usize,
-        files: Option<&FileSet>,
-    ) -> Vec<(i64, f32)> {
-        if limit == 0 || files.is_some_and(FileSet::is_empty) || self.entries.is_empty() {
-            return Vec::new();
-        }
-        let Some(parsed) = parse_scored_query(query) else {
-            return Vec::new();
-        };
-        let cap = limit.clamp(1, 200);
-        let all_bits = if parsed.terms.len() == 64 {
-            u64::MAX
-        } else {
-            (1_u64 << parsed.terms.len()) - 1
-        };
-        let query_bloom = parsed
-            .terms
-            .iter()
-            .fold(0_u64, |acc, term| acc | prefix2_bloom_bit(&term.text));
-
-        // Match each unique interned directory string once per query.
-        let mut dir_masks: Vec<u64> = Vec::with_capacity(self.dirs.len());
-        dir_masks.push(0);
-        for dir in self.dirs.iter().skip(1) {
-            dir_masks.push(match_folded_tokens(dir, &parsed));
-        }
-
-        // Match each unique interned extension once per query so queries naming
-        // an extension word without a dot (e.g. "report pdf") score it.
-        let mut ext_term_masks: Vec<u64> = Vec::with_capacity(self.exts.len());
-        ext_term_masks.push(0);
-        for ext in self.exts.iter().skip(1) {
-            ext_term_masks.push(match_extension_tokens(ext, &parsed));
-        }
-
-        // Resolve the query extension to an interned id once per query.
-        let matching_ext_id: Option<u16> = parsed.ext.as_deref().and_then(|qext| {
-            self.exts
-                .iter()
-                .enumerate()
-                .skip(1)
-                .find(|(_, ext)| ext.as_str() == qext)
-                .and_then(|(index, _)| u16::try_from(index).ok())
-        });
-
-        struct IndexedCandidate {
-            entry_idx: usize,
-            title_mask: u64,
-            dir_mask: u64,
-            exact_stem: bool,
-            ext_match: bool,
-            score: f32,
-        }
-
-        let mut total_docs = 0_u64;
-        let mut df = [0_u64; MAX_SCORED_FILENAME_TERMS];
-        let mut candidates: Vec<IndexedCandidate> = Vec::new();
-
-        for (entry_idx, entry) in self.entries.iter().enumerate() {
-            if let Some(allowed) = files
-                && !allowed.contains(FileId(entry.file_id))
-            {
-                continue;
-            }
-            total_docs = total_docs.saturating_add(1);
-            let dir_mask = dir_masks[entry.dir_id as usize];
-            let raw_title_mask = if (entry.token_bloom & query_bloom) == 0 {
-                0
-            } else {
-                match_folded_tokens(entry.folded_title(&self.folded_titles), &parsed)
-            };
-            let title_mask = raw_title_mask | ext_term_masks[usize::from(entry.ext_id)];
-            let matched_any = title_mask | dir_mask;
-            if matched_any == 0 {
-                continue;
-            }
-            let mut bits = matched_any;
-            while bits != 0 {
-                let index = bits.trailing_zeros() as usize;
-                df[index] = df[index].saturating_add(1);
-                bits &= bits - 1;
-            }
-            let ext_match = matching_ext_id.is_some_and(|id| id == entry.ext_id);
-            let exact_stem = if title_mask == all_bits && !parsed.folded_stem_basename.is_empty() {
-                let title_trimmed = entry.folded_title(&self.folded_titles).trim();
-                let file_ext = self.exts[usize::from(entry.ext_id)].as_str();
-                let title_stem = match parsed.ext.as_deref() {
-                    Some(qext) => strip_folded_extension(title_trimmed, qext),
-                    None => strip_folded_extension(title_trimmed, file_ext),
-                };
-                stem_tokens_equal(title_stem, &parsed.folded_stem_basename)
-            } else {
-                false
-            };
-            candidates.push(IndexedCandidate {
-                entry_idx,
-                title_mask,
-                dir_mask,
-                exact_stem,
-                ext_match,
-                score: 0.0,
-            });
-        }
-
-        if candidates.is_empty() {
-            return Vec::new();
-        }
-
-        let doc_count = total_docs as f64;
-        let term_count = parsed.terms.len();
-        let mut idf = [0.0_f64; MAX_SCORED_FILENAME_TERMS];
-        let mut total_idf = 0.0_f64;
-        for index in 0..term_count {
-            let value = ((doc_count + 1.0) / (df[index] as f64 + 1.0)).ln() + 1.0;
-            idf[index] = value;
-            total_idf += value;
-        }
-
-        let has_query_ext = parsed.ext.is_some();
-        for candidate in &mut candidates {
-            candidate.score = compute_scored_filename_score(
-                candidate.title_mask,
-                candidate.dir_mask,
-                candidate.exact_stem,
-                candidate.ext_match,
-                &idf[..term_count],
-                total_idf,
-                has_query_ext,
-            );
-        }
-
-        let order = |left: &IndexedCandidate, right: &IndexedCandidate| {
-            let left_entry = &self.entries[left.entry_idx];
-            let right_entry = &self.entries[right.entry_idx];
-            right
-                .score
-                .total_cmp(&left.score)
-                .then_with(|| right_entry.modified.cmp(&left_entry.modified))
-                .then_with(|| {
-                    left_entry
-                        .raw_title(&self.raw_titles)
-                        .cmp(right_entry.raw_title(&self.raw_titles))
-                })
-                .then_with(|| left_entry.passage_id.cmp(&right_entry.passage_id))
-        };
-        if candidates.len() > cap {
-            candidates.select_nth_unstable_by(cap - 1, order);
-            candidates.truncate(cap);
-        }
-        candidates.sort_unstable_by(order);
-
-        let mut hits = Vec::with_capacity(candidates.len());
-        for candidate in candidates {
-            let file_id = self.entries[candidate.entry_idx].file_id;
-            if hits
-                .iter()
-                .any(|(seen_id, _): &(i64, f32)| *seen_id == file_id)
-            {
-                continue;
-            }
-            hits.push((file_id, candidate.score));
-        }
-        hits
-    }
-}
-
-/// Per-store cache holding the latest [`FoldedFilenameTable`], keyed by
-/// SQLite `commit_seq` so older snapshots never observe newer writes.
-#[derive(Clone, Default)]
-pub(crate) struct FoldedFilenameCache {
-    inner: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<FoldedFilenameTable>>>>,
-}
-
-impl FoldedFilenameCache {
-    pub(crate) fn get_or_load(
-        &self,
-        commit_seq: u64,
-        load: impl FnOnce() -> Result<FoldedFilenameTable>,
-    ) -> Result<std::sync::Arc<FoldedFilenameTable>> {
-        if let Ok(guard) = self.inner.read()
-            && let Some(table) = guard.as_ref()
-            && table.commit_seq == commit_seq
-        {
-            return Ok(std::sync::Arc::clone(table));
-        }
-        let built = std::sync::Arc::new(load()?);
-        if let Ok(mut guard) = self.inner.write()
-            && guard
-                .as_ref()
-                .is_none_or(|existing| existing.commit_seq < commit_seq)
-        {
-            *guard = Some(std::sync::Arc::clone(&built));
-        }
-        Ok(built)
-    }
-
-    pub(crate) fn clear(&self) {
-        if let Ok(mut guard) = self.inner.write() {
-            *guard = None;
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_populated(&self) -> bool {
-        self.inner.read().is_ok_and(|guard| guard.is_some())
-    }
-}
-
-/// Scored filename/path retrieval (`FilenameScoring::Scored`, SPEC-0006-R57).
-///
-/// Reads `(id, title, rel_path, ext, modified, ordinal-0 passage)` in one pass
-/// with the existing `FileSet` pushdown and no SQL prefilter, folds with
-/// `bm25::fold_into`, matches at token boundaries, computes IDF from the same
-/// pass, ranks title above `rel_path` directory segments with stem and
-/// extension bonuses, and breaks score ties by `modified DESC, title, p.id`.
-#[cfg(test)]
-pub(crate) fn filename_files_scored(
-    conn: &Connection,
-    query: &str,
-    limit: usize,
-    files: Option<&FileSet>,
-) -> Result<Vec<(i64, f32)>> {
-    if limit == 0 || files.is_some_and(FileSet::is_empty) {
-        return Ok(Vec::new());
-    }
-    let Some(parsed) = parse_scored_query(query) else {
-        return Ok(Vec::new());
-    };
-    let cap = limit.clamp(1, 200);
-    let inline_files = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
-    let post_filter = files.filter(|set| set.len() > MAX_INLINE_FILE_BINDS);
-
-    let mut sql = String::from(FILENAME_SCORED_SCAN_SQL);
-    let mut values = Vec::new();
-    if !push_file_predicate(inline_files, "f.id", &mut sql, &mut values) {
-        return Ok(Vec::new());
-    }
-    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let mut rows = statement
-        .query(rusqlite::params_from_iter(values.iter()))
-        .map_err(sqlite_to_store_error)?;
-
-    let all_bits = if parsed.terms.len() == 64 {
-        u64::MAX
-    } else {
-        (1_u64 << parsed.terms.len()) - 1
-    };
-
-    let mut total_docs = 0_u64;
-    let mut df = [0_u64; MAX_SCORED_FILENAME_TERMS];
-    let mut candidates: Vec<ScoredCandidate> = Vec::new();
-    let mut title_buf = String::new();
-    let mut dir_buf = String::new();
-
-    while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
-        let id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
-        if let Some(allowed) = post_filter
-            && !allowed.contains(FileId(id))
-        {
-            continue;
-        }
-        total_docs = total_docs.saturating_add(1);
-        let raw_title = text_column(row, 1)?;
-        let rel_path = text_column(row, 2)?;
-
-        title_buf.clear();
-        crate::bm25::fold_into(raw_title, &mut title_buf);
-        let raw_ext = text_column(row, 3)?.trim().trim_start_matches('.');
-        let fallback_ext = if raw_ext.is_empty() {
-            let basename = rel_path
-                .rsplit_once(['/', '\\'])
-                .map_or(rel_path, |(_, base)| base);
-            split_trailing_extension(basename).1
-        } else {
-            None
-        };
-        let file_ext = fallback_ext.as_deref().unwrap_or(raw_ext);
-        let title_mask =
-            match_folded_tokens(&title_buf, &parsed) | match_extension_tokens(file_ext, &parsed);
-
-        let dir_part = rel_path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
-        let dir_mask = if dir_part.is_empty() {
-            0
-        } else {
-            dir_buf.clear();
-            crate::bm25::fold_into(dir_part, &mut dir_buf);
-            match_folded_tokens(&dir_buf, &parsed)
-        };
-
-        let matched_any = title_mask | dir_mask;
-        if matched_any == 0 {
-            continue;
-        }
-        let mut bits = matched_any;
-        while bits != 0 {
-            let index = bits.trailing_zeros() as usize;
-            df[index] = df[index].saturating_add(1);
-            bits &= bits - 1;
-        }
-
-        let ext_match = parsed
-            .ext
-            .as_deref()
-            .is_some_and(|qext| !file_ext.is_empty() && file_ext.eq_ignore_ascii_case(qext));
-
-        let exact_stem = if title_mask == all_bits && !parsed.folded_stem_basename.is_empty() {
-            let title_trimmed = title_buf.trim();
-            let title_stem = match parsed.ext.as_deref() {
-                Some(qext) => strip_folded_extension(title_trimmed, qext),
-                None => strip_folded_extension(title_trimmed, file_ext),
-            };
-            stem_tokens_equal(title_stem, &parsed.folded_stem_basename)
-        } else {
-            false
-        };
-
-        let modified: i64 = row.get(4).map_err(sqlite_to_store_error)?;
-        let passage_id: i64 = row.get(5).map_err(sqlite_to_store_error)?;
-        candidates.push(ScoredCandidate {
-            file_id: id,
-            passage_id,
-            modified,
-            title: raw_title.to_owned(),
-            title_mask,
-            dir_mask,
-            exact_stem,
-            ext_match,
-            score: 0.0,
-        });
-    }
-
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let doc_count = total_docs as f64;
-    let term_count = parsed.terms.len();
-    let mut idf = [0.0_f64; MAX_SCORED_FILENAME_TERMS];
-    let mut total_idf = 0.0_f64;
-    for index in 0..term_count {
-        let value = ((doc_count + 1.0) / (df[index] as f64 + 1.0)).ln() + 1.0;
-        idf[index] = value;
-        total_idf += value;
-    }
-
-    let has_query_ext = parsed.ext.is_some();
-    for candidate in &mut candidates {
-        candidate.score = compute_scored_filename_score(
-            candidate.title_mask,
-            candidate.dir_mask,
-            candidate.exact_stem,
-            candidate.ext_match,
-            &idf[..term_count],
-            total_idf,
-            has_query_ext,
-        );
-    }
-
-    let order = |left: &ScoredCandidate, right: &ScoredCandidate| {
-        right
-            .score
-            .total_cmp(&left.score)
-            .then_with(|| right.modified.cmp(&left.modified))
-            .then_with(|| left.title.cmp(&right.title))
-            .then_with(|| left.passage_id.cmp(&right.passage_id))
-    };
-    if candidates.len() > cap {
-        candidates.select_nth_unstable_by(cap - 1, order);
-        candidates.truncate(cap);
-    }
-    candidates.sort_unstable_by(order);
-
-    let mut hits = Vec::with_capacity(candidates.len());
-    for candidate in candidates {
-        if hits
-            .iter()
-            .any(|(seen_id, _): &(i64, f32)| *seen_id == candidate.file_id)
-        {
-            continue;
-        }
-        hits.push((candidate.file_id, candidate.score));
-    }
-    Ok(hits)
-}
-
-/// A text column as `&str`; a NULL or non-text value reads as empty.
-fn text_column<'row>(row: &'row rusqlite::Row<'_>, index: usize) -> Result<&'row str> {
-    let value = row.get_ref(index).map_err(sqlite_to_store_error)?;
-    Ok(match value {
-        rusqlite::types::ValueRef::Text(bytes) => std::str::from_utf8(bytes).unwrap_or(""),
-        _ => "",
-    })
-}
-
-/// The filename terms of a query, folded like the names they match.
-fn folded_filename_terms(query: &str) -> Vec<String> {
-    let mut terms: Vec<String> = Vec::new();
-    for term in filename_terms(query) {
-        let mut folded = String::with_capacity(term.len());
-        crate::bm25::fold_into(&term, &mut folded);
-        if folded.chars().count() >= 2 && !terms.contains(&folded) {
-            terms.push(folded);
-        }
-    }
-    terms
-}
-
-/// The lowercase, deduplicated, at-least-two-character terms of a query.
-///
-/// The query is NFC-normalized before lowercasing so an NFD name and its NFC
-/// form produce the same bytes (SPEC-0006-R45).
-pub(crate) fn filename_terms(query: &str) -> Vec<String> {
-    let mut terms: Vec<String> = Vec::new();
-    let normalized: String = query.nfc().collect();
-    for token in normalized.split(|character: char| !character.is_alphanumeric()) {
-        let term = token.trim().to_lowercase();
-        if term.chars().count() >= 2 && !terms.contains(&term) {
-            terms.push(term);
-        }
-    }
-    terms
-}
-
 /// File IDs whose file satisfies every SQL-expressible predicate.
 pub(crate) fn file_ids_matching(conn: &Connection, filter: &ResolvedFilter) -> Result<Vec<i64>> {
     let mut sql = String::from("SELECT f.id FROM files f WHERE 1 = 1");
@@ -2590,30 +1632,6 @@ pub(crate) fn file_ids_matching(conn: &Connection, filter: &ResolvedFilter) -> R
         .map_err(sqlite_to_store_error)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)
-}
-
-/// The ordinal-0 passage of each file, in input order.
-pub(crate) fn ordinal_zero_passages(conn: &Connection, files: &[i64]) -> Result<Vec<Option<i64>>> {
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    let placeholders = files.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!(
-        "SELECT file_id, MIN(id) FROM passages
-         WHERE ordinal = 0 AND file_id IN ({placeholders})
-         GROUP BY file_id"
-    );
-    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let parameters: Vec<&dyn rusqlite::ToSql> =
-        files.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
-    let rows = statement
-        .query_map(parameters.as_slice(), |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-        })
-        .map_err(sqlite_to_store_error)?
-        .collect::<rusqlite::Result<std::collections::HashMap<i64, i64>>>()
-        .map_err(sqlite_to_store_error)?;
-    Ok(files.iter().map(|file| rows.get(file).copied()).collect())
 }
 
 /// First metadata field required by an active predicate but absent from the
@@ -2726,6 +1744,18 @@ fn hydration_statements() -> &'static [String; HYDRATE_BUCKETS.len()] {
     STATEMENTS.get_or_init(|| HYDRATE_BUCKETS.map(hydration_select))
 }
 
+/// Why the coverage of a file is partial, over the aliases `fc`
+/// (`file_coverage`) and `o` (`ocr_files`).
+macro_rules! partial_reason_sql {
+    () => {
+        "CASE
+                  WHEN o.outcome = 'ocred' THEN NULL
+                  WHEN COALESCE(fc.complete, 1) = 0 THEN COALESCE(fc.reason, 'hard_skip')
+                  WHEN o.outcome = 'partial_ocred' THEN 'ocr_page_budget'
+                END"
+    };
+}
+
 /// The hydration `SELECT` with exactly `bucket` placeholders.
 ///
 /// The OCR state is a `LEFT JOIN` on the `ocr_files` primary key — at most one
@@ -2738,18 +1768,15 @@ fn hydration_select(bucket: usize) -> String {
     format!(
         "SELECT p.id, f.doc_id, f.title, f.path, f.ext, p.text_zstd, p.page,
                 p.start_offset, p.end_offset, f.size, f.modified_ns,
-                CASE
-                  WHEN o.outcome = 'ocred' THEN NULL
-                  WHEN COALESCE(fc.complete, 1) = 0 THEN COALESCE(fc.reason, 'hard_skip')
-                  WHEN o.outcome = 'partial_ocred' THEN 'ocr_page_budget'
-                END,
+                {partial_reason},
                 p.locator,
                 CASE WHEN p.ordinal = 0 THEN f.doc_context ELSE NULL END
          FROM passages p
          JOIN files f ON f.id = p.file_id
          LEFT JOIN file_coverage fc ON fc.file_id = f.id
          LEFT JOIN ocr_files o ON o.file_id = f.id
-         WHERE p.id IN ({placeholders})"
+         WHERE p.id IN ({placeholders})",
+        partial_reason = partial_reason_sql!()
     )
 }
 
@@ -2787,6 +1814,113 @@ fn passage_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PassageRow> {
     })
 }
 
+/// What indexing recorded about one file, as far as it says why the file has
+/// no text.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct NoTextRecord {
+    /// The last error of the lexical job.
+    pub job: Option<JobErrorKind>,
+    /// The stored label of the outcome of recognition.
+    pub recognition: Option<String>,
+    /// Whether recognition ended for some pages only.
+    pub pages_left: bool,
+}
+
+/// What indexing recorded about the files of `doc_ids`, by document ID: the
+/// last error of the lexical job and the outcome of recognition
+/// (SPEC-0002 section 10.5.10).
+pub(crate) fn no_text_records(
+    conn: &Connection,
+    doc_ids: &[&str],
+) -> Result<HashMap<String, NoTextRecord>> {
+    let mut result = HashMap::with_capacity(doc_ids.len());
+    for window in doc_ids.chunks(MAX_INLINE_FILE_BINDS) {
+        let sql = format!(
+            "SELECT f.doc_id, j.last_error_kind, o.outcome,
+                    o.outcome = 'partial_ocred'
+                    AND (SELECT COUNT(*) FROM ocr_pages p WHERE p.file_id = f.id)
+                        < o.pages_total
+             FROM files f
+             LEFT JOIN jobs j
+               ON j.root_id = f.root_id AND j.rel_path = f.rel_path
+              AND j.lane = 'fast' AND j.generation_id = 0
+             LEFT JOIN ocr_files o ON o.file_id = f.id
+             WHERE f.doc_id IN ({placeholders})",
+            placeholders = vec!["?"; window.len()].join(",")
+        );
+        let mut statement = conn.prepare_cached(&sql).map_err(sqlite_to_store_error)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(window), |row| {
+                let job = row
+                    .get::<_, Option<String>>(1)?
+                    .as_deref()
+                    .and_then(JobErrorKind::parse);
+                let record = NoTextRecord {
+                    job,
+                    recognition: row.get(2)?,
+                    pages_left: row.get::<_, Option<bool>>(3)?.unwrap_or(false),
+                };
+                Ok((row.get::<_, String>(0)?, record))
+            })
+            .map_err(sqlite_to_store_error)?;
+        for row in rows {
+            let (doc_id, record) = row.map_err(sqlite_to_store_error)?;
+            result.insert(doc_id, record);
+        }
+    }
+    Ok(result)
+}
+
+/// The context of files as units of their own ([`UnitRef::File`]), in the
+/// order of `ids`: record and coverage, with no text (SPEC-0006-R72).
+pub(crate) fn file_unit_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<ChunkContext>> {
+    let mut result = Vec::with_capacity(ids.len());
+    for window in ids.chunks(MAX_INLINE_FILE_BINDS) {
+        let sql = format!(
+            "SELECT f.id, f.doc_id, f.title, f.path, f.ext, f.size, f.modified_ns,
+                    {partial_reason}
+             FROM files f
+             LEFT JOIN file_coverage fc ON fc.file_id = f.id
+             LEFT JOIN ocr_files o ON o.file_id = f.id
+             WHERE f.id IN ({placeholders})",
+            partial_reason = partial_reason_sql!(),
+            placeholders = vec!["?"; window.len()].join(",")
+        );
+        let mut statement = conn.prepare_cached(&sql).map_err(sqlite_to_store_error)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(window), |row| {
+                let partial_reason = row
+                    .get::<_, Option<String>>(7)?
+                    .as_deref()
+                    .and_then(PartialReason::parse);
+                Ok(ChunkContext {
+                    unit: UnitRef::File(FileId(row.get(0)?)),
+                    doc_id: row.get(1)?,
+                    title: row.get(2)?,
+                    path: row.get(3)?,
+                    ext: row.get(4)?,
+                    text: String::new(),
+                    page: None,
+                    start: 0,
+                    end: 0,
+                    size: row.get(5)?,
+                    modified_ns: row.get(6)?,
+                    modality: Modality::Text,
+                    partial: partial_reason.is_some(),
+                    partial_reason,
+                    locator: None,
+                    doc_context: None,
+                })
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?;
+        result.extend(rows);
+    }
+    order_by_input(&mut result, ids, |context| context.unit.id());
+    Ok(result)
+}
+
 /// Hydrate passages, preserving the caller's order.
 pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<ChunkContext>> {
     if ids.is_empty() {
@@ -2821,7 +1955,7 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
     let mut result = Vec::with_capacity(rows.len());
     for row in rows {
         result.push(ChunkContext {
-            chunk_id: row.chunk_id,
+            unit: UnitRef::Passage(PassageId(row.chunk_id)),
             doc_id: row.doc_id,
             title: row.title,
             path: row.path,
@@ -2839,7 +1973,7 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
             doc_context: row.doc_context,
         });
     }
-    order_by_input(&mut result, ids, |context| context.chunk_id);
+    order_by_input(&mut result, ids, |context| context.unit.id());
     Ok(result)
 }
 
@@ -3000,6 +2134,165 @@ pub(crate) fn passage_digests(conn: &Connection, ids: &[i64]) -> Result<Vec<Pass
     Ok(digests)
 }
 
+/// Domain of an identity that is made from stored passages (SPEC-0006-R71).
+const PASSAGE_IDENTITY_DOMAIN: &str = "seeky.identity.passages.v1";
+
+/// A stored `content_hash` as an identity. Older versions wrote the hash of the
+/// empty text for a file without text, which is no identity (SPEC-0006-R71).
+pub(crate) fn stored_identity<H: AsRef<[u8]>>(hash: Option<H>) -> Option<H> {
+    hash.filter(|hash| hash.as_ref() != blake3::hash(b"").as_bytes())
+}
+
+/// The identity of a file whose text was not read whole in one pass: the hashes
+/// of its passages in their order, and its size, because such a text only
+/// approximates the file (SPEC-0006-R71). `None` without a passage, or when a
+/// passage has no hash.
+fn passage_identity(conn: &Connection, chunking_id: i64, file_id: i64) -> Result<Option<[u8; 32]>> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT p.text_hash, f.size FROM passages p JOIN files f ON f.id = p.file_id
+             WHERE p.file_id = ?1 AND p.chunking_id = ?2 ORDER BY p.ordinal",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let mut rows = statement
+        .query(params![file_id, chunking_id])
+        .map_err(sqlite_to_store_error)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(PASSAGE_IDENTITY_DOMAIN.as_bytes());
+    let mut size = None;
+    while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+        let text_hash: Option<Vec<u8>> = row.get(0).map_err(sqlite_to_store_error)?;
+        let Some(text_hash) = text_hash else {
+            return Ok(None);
+        };
+        hasher.update(&text_hash);
+        size = Some(row.get::<_, i64>(1).map_err(sqlite_to_store_error)?);
+    }
+    Ok(size.map(|size| {
+        hasher.update(&size.to_le_bytes());
+        *hasher.finalize().as_bytes()
+    }))
+}
+
+/// Replace the identity of a file by the one that its stored passages give, or
+/// by none. Such a text has no SimHash. A row that is right is not written.
+pub(crate) fn write_passage_identity(
+    conn: &Connection,
+    chunking_id: i64,
+    file_id: i64,
+) -> Result<()> {
+    let identity = passage_identity(conn, chunking_id, file_id)?;
+    conn.prepare_cached(
+        "UPDATE files SET content_hash = ?2, simhash = NULL
+         WHERE id = ?1 AND (content_hash IS NOT ?2 OR simhash IS NOT NULL)",
+    )
+    .map_err(sqlite_to_store_error)?
+    .execute(params![
+        file_id,
+        identity.as_ref().map(<[u8; 32]>::as_slice)
+    ])
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// The version of the rules of the set `file_identities` (SPEC-0002-R70).
+pub(crate) fn file_identity_rules() -> String {
+    let rules = format!("file_identities revision=1 domain={PASSAGE_IDENTITY_DOMAIN}");
+    seeky_core::sha256_hex_bytes(rules.as_bytes())
+}
+
+/// `store_meta` key marking that every file of an older index has the identity
+/// of SPEC-0006-R71.
+pub const FILE_IDENTITY_META_KEY: &str = "file_identity_v1";
+
+/// `store_meta` key of the last file that an unfinished repair has done.
+const FILE_IDENTITY_CURSOR_META_KEY: &str = "file_identity_v1_after";
+
+fn meta_value(conn: &Connection, key: &str) -> Result<Option<String>> {
+    conn.prepare_cached("SELECT value FROM store_meta WHERE key = ?1")
+        .map_err(sqlite_to_store_error)?
+        .query_row(params![key], |row| row.get(0))
+        .optional()
+        .map_err(sqlite_to_store_error)
+}
+
+/// Whether the one-time repair of the identities is not yet done.
+pub(crate) fn file_identity_repair_needed(conn: &Connection) -> Result<bool> {
+    Ok(meta_value(conn, FILE_IDENTITY_META_KEY)?.as_deref() != Some("1"))
+}
+
+/// One batch of the one-time repair of an older index (SPEC-0006-R71): the next
+/// `max_files` files whose identity older versions may have written wrongly get
+/// the one of their stored passages. When fewer are left, the mark is set.
+///
+/// A file needs it when it has the hash of the empty text, recognized text, an
+/// incomplete coverage, or more than one reading gives. A document that was read
+/// in parts because time ran out cannot be told from the stored data: it keeps
+/// its old value until it is read again.
+pub(crate) fn repair_file_identities(
+    conn: &Connection,
+    chunking_id: i64,
+    one_reading: crate::OneReading,
+    max_files: usize,
+) -> Result<()> {
+    if !file_identity_repair_needed(conn)? {
+        return Ok(());
+    }
+    let after: i64 = meta_value(conn, FILE_IDENTITY_CURSOR_META_KEY)?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let max_files = max_files.max(1);
+    let files = conn
+        .prepare_cached(
+            "SELECT f.id FROM files f
+             LEFT JOIN file_coverage c ON c.file_id = f.id
+             WHERE f.id > ?1
+               AND (f.content_hash = ?2
+                 OR c.complete = 0
+                 OR c.chars_indexed > ?3
+                 OR MAX(c.pages_indexed, COALESCE(c.pages_total, 0)) > ?4
+                 OR (EXISTS(SELECT 1 FROM ocr_files o WHERE o.file_id = f.id)
+                     AND EXISTS(SELECT 1 FROM passages p
+                                WHERE p.file_id = f.id AND p.source = 'ocr')))
+             ORDER BY f.id LIMIT ?5",
+        )
+        .map_err(sqlite_to_store_error)?
+        .query_map(
+            params![
+                after,
+                blake3::hash(b"").as_bytes().as_slice(),
+                i64::try_from(one_reading.max_chars).unwrap_or(i64::MAX),
+                i64::from(one_reading.max_pages),
+                i64::try_from(max_files).unwrap_or(i64::MAX),
+            ],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    for file_id in &files {
+        write_passage_identity(conn, chunking_id, *file_id)?;
+    }
+    let (key, value) = match files.last() {
+        Some(last) if files.len() == max_files => (FILE_IDENTITY_CURSOR_META_KEY, last.to_string()),
+        _ => {
+            conn.execute(
+                "DELETE FROM store_meta WHERE key = ?1",
+                params![FILE_IDENTITY_CURSOR_META_KEY],
+            )
+            .map_err(sqlite_to_store_error)?;
+            (FILE_IDENTITY_META_KEY, "1".to_string())
+        }
+    };
+    conn.execute(
+        "INSERT INTO store_meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
 /// Recorded document identities for near-duplicate collapse (SPEC-0010
 /// R28–R30), in input order.
 pub(crate) fn document_digests(conn: &Connection, docs: &[String]) -> Result<Vec<DocumentDigest>> {
@@ -3018,8 +2311,7 @@ pub(crate) fn document_digests(conn: &Connection, docs: &[String]) -> Result<Vec
         .query_map(parameters.as_slice(), |row| {
             Ok(DocumentDigest {
                 doc_id: row.get(0)?,
-                content_hash: row
-                    .get::<_, Option<Vec<u8>>>(1)?
+                content_hash: stored_identity::<Vec<u8>>(row.get(1)?)
                     .map(|bytes| digest(&bytes))
                     .transpose()?,
                 simhash: row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
@@ -3043,7 +2335,190 @@ pub(crate) fn document_digests(conn: &Connection, docs: &[String]) -> Result<Vec
     Ok(digests)
 }
 
-/// Distinct-document frequencies of recorded passage hashes (R32).
+/// Where a passage stands in its file, and what it holds.
+struct PassagePlace {
+    file: FileId,
+    chunking: i64,
+    ordinal: i64,
+    text_hash: Option<Vec<u8>>,
+}
+
+fn passage_places(
+    conn: &Connection,
+    units: &[UnitRef],
+) -> Result<HashMap<PassageId, PassagePlace>> {
+    let ids: Vec<i64> = units
+        .iter()
+        .filter_map(|unit| unit.passage())
+        .map(|passage| passage.0)
+        .collect();
+    let mut places = HashMap::with_capacity(ids.len());
+    for window in ids.chunks(MAX_INLINE_FILE_BINDS) {
+        let sql = format!(
+            "SELECT id, file_id, chunking_id, ordinal, text_hash FROM passages
+             WHERE id IN ({})",
+            vec!["?"; window.len()].join(",")
+        );
+        let mut statement = conn.prepare_cached(&sql).map_err(sqlite_to_store_error)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(window), |row| {
+                Ok((
+                    PassageId(row.get(0)?),
+                    PassagePlace {
+                        file: FileId(row.get(1)?),
+                        chunking: row.get(2)?,
+                        ordinal: row.get(3)?,
+                        text_hash: row.get(4)?,
+                    },
+                ))
+            })
+            .map_err(sqlite_to_store_error)?;
+        for row in rows {
+            let (id, place) = row.map_err(sqlite_to_store_error)?;
+            places.insert(id, place);
+        }
+    }
+    Ok(places)
+}
+
+/// The passage of `file` with the ordinal and the content hash of `like`.
+fn equal_passage(
+    conn: &Connection,
+    file: FileId,
+    like: &PassagePlace,
+) -> Result<Option<PassageId>> {
+    // A passage without a hash is equal to none.
+    let Some(hash) = &like.text_hash else {
+        return Ok(None);
+    };
+    conn.prepare_cached(
+        "SELECT id FROM passages
+         WHERE file_id = ?1 AND chunking_id = ?2 AND ordinal = ?3 AND text_hash = ?4",
+    )
+    .map_err(sqlite_to_store_error)?
+    .query_row(params![file.0, like.chunking, like.ordinal, hash], |row| {
+        row.get(0).map(PassageId)
+    })
+    .optional()
+    .map_err(sqlite_to_store_error)
+}
+
+/// Order the members that are equal in the score of the name and in date by
+/// their path, then by their document ID. The table does not hold either.
+fn order_equal_members(conn: &Connection, members: &mut [CopyMember]) -> Result<()> {
+    let mut statement = conn
+        .prepare_cached("SELECT rel_path, doc_id FROM files WHERE id = ?1")
+        .map_err(sqlite_to_store_error)?;
+    for equal in members.chunk_by_mut(|left, right| {
+        left.score.total_cmp(&right.score).is_eq() && left.modified == right.modified
+    }) {
+        if equal.len() < 2 {
+            continue;
+        }
+        let mut keyed = Vec::with_capacity(equal.len());
+        for member in equal.iter() {
+            let key: (String, String) = statement
+                .query_row(params![member.file.0], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(sqlite_to_store_error)?;
+            keyed.push((key, *member));
+        }
+        keyed.sort_by(|((left_path, left_doc), _), ((right_path, right_doc), _)| {
+            path_quality_cmp(left_path, right_path).then_with(|| left_doc.cmp(right_doc))
+        });
+        for (slot, (_, member)) in equal.iter_mut().zip(keyed) {
+            *slot = member;
+        }
+    }
+    Ok(())
+}
+
+/// The copies among the files of `units` (SPEC-0010-R76). `units` are the best
+/// placed first, and `query` is the text that the names are scored against.
+pub(crate) fn copy_groups(
+    conn: &Connection,
+    table: &NameTable,
+    query: &str,
+    units: &[UnitRef],
+    allowed: Option<&FileSet>,
+) -> Result<Vec<CopyGroup>> {
+    if !table.has_copies() {
+        return Ok(Vec::new());
+    }
+    let places = passage_places(conn, units)?;
+    let placed: Vec<(UnitRef, &PassagePlace)> = units
+        .iter()
+        .filter_map(|&unit| Some((unit, places.get(&unit.passage()?)?)))
+        .collect();
+    let mut seen = HashSet::new();
+    let files: Vec<FileId> = placed
+        .iter()
+        .map(|(_, place)| place.file)
+        .filter(|&file| seen.insert(file))
+        .collect();
+    let found = table.copies_of(query, &files, allowed);
+    let group_of: HashMap<FileId, usize> = found
+        .iter()
+        .enumerate()
+        .flat_map(|(at, copies)| copies.asked.iter().map(move |&file| (file, at)))
+        .collect();
+    let mut asked: Vec<Vec<(UnitRef, &PassagePlace)>> = vec![Vec::new(); found.len()];
+    for &(unit, place) in &placed {
+        if let Some(&at) = group_of.get(&place.file) {
+            asked[at].push((unit, place));
+        }
+    }
+
+    let mut groups = Vec::with_capacity(found.len());
+    for (mut copies, asked) in found.into_iter().zip(asked) {
+        // A list that was filtered after its cut may hold units of files that
+        // the request does not return: those are not the ones to follow.
+        let may = |file: FileId| copies.members.iter().any(|member| member.file == file);
+        let Some(&(_, best)) = asked
+            .iter()
+            .find(|(_, place)| may(place.file))
+            .or_else(|| asked.first())
+        else {
+            continue;
+        };
+        order_equal_members(conn, &mut copies.members)?;
+        // The first member that has the passage of the best placed unit; at
+        // the latest the file of that unit, when the request may return it.
+        let mut shown = None;
+        for member in &copies.members {
+            if member.file == best.file || equal_passage(conn, member.file, best)?.is_some() {
+                shown = Some(member.file);
+                break;
+            }
+        }
+        let Some(shown) = shown else {
+            continue;
+        };
+        let mut stand_ins = Vec::with_capacity(asked.len());
+        for (unit, place) in asked {
+            let stand_in = if place.file == shown {
+                Some(unit)
+            } else {
+                equal_passage(conn, shown, place)?.map(UnitRef::Passage)
+            };
+            stand_ins.push((unit, stand_in));
+        }
+        let others = copies
+            .members
+            .iter()
+            .map(|member| member.file)
+            .filter(|&file| file != shown);
+        groups.push(CopyGroup {
+            units: stand_ins,
+            joined: copies.asked.iter().filter(|&&file| file != shown).count(),
+            others: others.clone().count(),
+            named: others.take(COPIES_NAMED).collect(),
+        });
+    }
+    Ok(groups)
+}
+
+/// Distinct-document frequencies of recorded passage hashes (R32). Files with
+/// one identity are one document (R76).
 pub(crate) fn passage_document_frequencies(
     conn: &Connection,
     hashes: &[[u8; 32]],
@@ -3052,13 +2527,16 @@ pub(crate) fn passage_document_frequencies(
         return Ok(Vec::new());
     }
     let placeholders = hashes.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    // The hash of the empty text is no identity (SPEC-0006-R71).
     let sql = format!(
-        "SELECT text_hash, COUNT(DISTINCT file_id) FROM passages
-         WHERE text_hash IN ({placeholders}) GROUP BY text_hash"
+        "SELECT p.text_hash, COUNT(DISTINCT COALESCE(NULLIF(f.content_hash, ?), f.id))
+         FROM passages p JOIN files f ON f.id = p.file_id
+         WHERE p.text_hash IN ({placeholders}) GROUP BY p.text_hash"
     );
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let parameters: Vec<&dyn rusqlite::ToSql> = hashes
-        .iter()
+    let empty = *blake3::hash(b"").as_bytes();
+    let parameters: Vec<&dyn rusqlite::ToSql> = std::iter::once(&empty)
+        .chain(hashes)
         .map(|hash| hash as &dyn rusqlite::ToSql)
         .collect();
     let rows = statement
@@ -3137,8 +2615,8 @@ pub struct FileView {
     pub size: i64,
     /// Modified time in UTC nanoseconds.
     pub modified_ns: i64,
-    /// Recorded `blake3` content hash (SPEC-0007 R16); `None` for an index
-    /// built before WP-3.2 (SPEC-0010 R30).
+    /// The identity of the stored text (SPEC-0006-R71); `None` for a file
+    /// without one.
     pub content_hash: Option<Vec<u8>>,
     /// Recorded 64-bit SimHash (SPEC-0007 R16); `None` when none is recorded.
     pub simhash: Option<i64>,
@@ -3230,7 +2708,7 @@ pub(crate) fn hydrate_files(conn: &Connection, ids: &[i64]) -> Result<Vec<FileVi
                 ext: row.get(5)?,
                 size: row.get(6)?,
                 modified_ns: row.get(7)?,
-                content_hash: row.get(8)?,
+                content_hash: stored_identity(row.get(8)?),
                 simhash: row.get(9)?,
             })
         })
@@ -3315,24 +2793,46 @@ pub(crate) fn file_doc_context(conn: &Connection, file_id: i64) -> Result<Option
 /// enqueued its candidates (ADR-0087, SPEC-0006-R58).
 pub const ENCODING_BACKFILL_META_KEY: &str = "encoding_backfill_v1";
 
-/// One format's current extraction recipe, as the engine asks the store for
-/// stale rows (ADR-0091, SPEC-0006-R59). The store never interprets versions
-/// beyond the `<` comparison.
+/// The current extraction recipe of one format, or of the extensions of a
+/// format that have versions of their own, as the engine asks the store for
+/// stale rows (ADR-0091, SPEC-0006-R59).
 #[derive(Clone, Copy, Debug)]
 pub struct StaleSelector<'a> {
     /// `DocumentFormat::label()` of the format.
     pub label: &'a str,
-    /// The format's Appendix A extensions, for legacy rows with no stamp.
+    /// The Appendix A extensions that `current` holds for; legacy rows with no
+    /// stamp are found by them.
     pub extensions: &'a [&'a str],
-    /// The build's current recipe version of the format.
-    pub current: u32,
+    /// The format's other extensions, which have other versions: stamped rows
+    /// with one of them belong to another selector.
+    pub other_extensions: &'a [&'a str],
+    /// The build's current recipe versions.
+    pub current: seeky_core::RecipeVersions,
+}
+
+/// Whether the row of `files` in the outer query has a passage, the meaning of
+/// "a file with text" (SPEC-0008-R38). It asks whether one exists and counts
+/// nothing.
+const HAS_PASSAGE: &str = "EXISTS (SELECT 1 FROM passages WHERE passages.file_id = files.id)";
+
+/// [`HAS_PASSAGE`] for one file; `false` for a file that is not there.
+pub(crate) fn file_has_passage(conn: &Connection, file_id: i64) -> Result<bool> {
+    conn.prepare_cached(&format!("SELECT {HAS_PASSAGE} FROM files WHERE id = ?1"))
+        .and_then(|mut statement| {
+            statement
+                .query_row(params![file_id], |row| row.get(0))
+                .optional()
+        })
+        .map(|found| found.unwrap_or(false))
+        .map_err(sqlite_to_store_error)
 }
 
 /// `(root_id, rel_path)` of up to `limit` files of `root_id` whose stamp is
-/// older than the current recipe of their format: a stamped row whose version
-/// is lower, or a legacy NULL row (version 1) of one of the format's
-/// extensions when the current version is above 1. A row stamped by a newer
-/// build is never stale (ADR-0091 decision 4).
+/// older than the current recipe that holds for them: the first version for a
+/// file with a passage, the second for a file without
+/// ([`seeky_core::RecipeVersions::is_stale`]). A legacy NULL row is version 1
+/// and belongs to the format of its extension. A row stamped by a newer build
+/// is never stale (ADR-0091 decision 4).
 pub(crate) fn stale_extractions(
     conn: &Connection,
     root_id: &str,
@@ -3345,52 +2845,82 @@ pub(crate) fn stale_extractions(
             break;
         }
         let remaining = i64::try_from(limit - rows.len()).unwrap_or(i64::MAX);
-        let current = i64::from(selector.current);
-        let mut stamped = conn
-            .prepare_cached(
-                "SELECT root_id, rel_path FROM files
-                  WHERE root_id = ?1 AND extract_format = ?2 AND extract_version < ?3
-                  ORDER BY id LIMIT ?4",
+        let with_text = i64::from(selector.current.with_text);
+        let without_text = i64::from(selector.current.without_text);
+        // The upper bound of the version keeps the index range; the passage is
+        // only looked up between the two versions.
+        let others = if selector.other_extensions.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " AND ext NOT IN ({})",
+                placeholders(6, selector.other_extensions.len())
             )
-            .map_err(sqlite_to_store_error)?;
-        let found = stamped
-            .query_map(
-                params![root_id, selector.label, current, remaining],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<(String, String)>>>()
-            .map_err(sqlite_to_store_error)?;
-        rows.extend(found);
-        if selector.current <= 1 || selector.extensions.is_empty() || rows.len() >= limit {
+        };
+        let sql = format!(
+            "SELECT root_id, rel_path FROM files
+              WHERE root_id = ?1 AND extract_format = ?2 AND extract_version < ?3
+                AND (extract_version < ?4 OR NOT {HAS_PASSAGE}){others}
+              ORDER BY id LIMIT ?5"
+        );
+        let mut values: Vec<&dyn rusqlite::ToSql> = vec![
+            &root_id,
+            &selector.label,
+            &without_text,
+            &with_text,
+            &remaining,
+        ];
+        values.extend(
+            selector
+                .other_extensions
+                .iter()
+                .map(|ext| ext as &dyn rusqlite::ToSql),
+        );
+        rows.extend(rel_paths(conn, &sql, &values)?);
+        if without_text <= 1 || selector.extensions.is_empty() || rows.len() >= limit {
             continue;
         }
         let remaining = i64::try_from(limit - rows.len()).unwrap_or(i64::MAX);
-        let placeholders: String = (0..selector.extensions.len())
-            .map(|i| format!("?{}", i + 3))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let listed = placeholders(4, selector.extensions.len());
         let sql = format!(
             "SELECT root_id, rel_path FROM files
-              WHERE root_id = ?1 AND extract_format IS NULL AND ext IN ({placeholders})
+              WHERE root_id = ?1 AND extract_format IS NULL AND ext IN ({listed})
+                AND (?3 > 1 OR NOT {HAS_PASSAGE})
               ORDER BY id LIMIT ?2"
         );
-        let mut legacy = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&root_id, &remaining];
+        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&root_id, &remaining, &with_text];
         values.extend(
             selector
                 .extensions
                 .iter()
                 .map(|ext| ext as &dyn rusqlite::ToSql),
         );
-        let found = legacy
-            .query_map(values.as_slice(), |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<(String, String)>>>()
-            .map_err(sqlite_to_store_error)?;
-        rows.extend(found);
+        rows.extend(rel_paths(conn, &sql, &values)?);
     }
     Ok(rows)
+}
+
+/// `count` numbered SQL parameters, the first one `?first`.
+fn placeholders(first: usize, count: usize) -> String {
+    (first..first + count)
+        .map(|number| format!("?{number}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The `(root_id, rel_path)` rows of one stale query.
+fn rel_paths(
+    conn: &Connection,
+    sql: &str,
+    values: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<(String, String)>> {
+    conn.prepare_cached(sql)
+        .and_then(|mut statement| {
+            statement
+                .query_map(values, |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .map_err(sqlite_to_store_error)
 }
 
 /// The excluded subfolders of every root (ADR-0101, SPEC-0006-R70).
@@ -3895,44 +3425,6 @@ mod tests {
         assert!(plan.iter().any(|step| step == vectors), "{plan:?}");
     }
 
-    #[test]
-    fn instant_stage_queries_avoid_full_table_scans() {
-        // SPEC-0007-R49/S2 hardening: the filename scan reaches ordinal-0
-        // passages through the partial index instead of scanning every
-        // passage. Checked against the SQL `filename_files` runs.
-        let mut connection = Connection::open_in_memory().expect("in-memory sqlite");
-        crate::schema::create_latest_schema(&mut connection, &crate::BackendDefaults::default())
-            .expect("schema");
-        let mut statement = connection
-            .prepare(&format!("EXPLAIN QUERY PLAN {}", super::FILENAME_SCAN_SQL))
-            .expect("explain");
-        let plan = statement
-            .query_map([], |row| row.get::<_, String>(3))
-            .expect("plan rows")
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .expect("plan")
-            .join(" | ");
-        // SQLite names tables by their alias (`SCAN p`), so check each step:
-        // the passage scan must go through the partial index, and each file is
-        // a primary-key lookup.
-        for step in plan.split(" | ") {
-            if step.starts_with("SCAN p") || step.starts_with("SCAN passages") {
-                assert!(
-                    step.contains("idx_passages_ordinal_zero"),
-                    "filename scan must read passages through the ordinal-0 index, got: {plan}"
-                );
-            }
-            assert!(
-                !(step.starts_with("SCAN f") && !step.contains("INDEX")),
-                "filename scan must not scan files without an index, got: {plan}"
-            );
-        }
-        assert!(
-            plan.contains("idx_passages_ordinal_zero"),
-            "filename scan must use the ordinal-0 index, got: {plan}"
-        );
-    }
-
     /// An in-memory schema with a file per OCR/coverage case.
     ///
     /// File 1 has no `ocr_files` row and no coverage row (the `COALESCE`
@@ -4121,13 +3613,13 @@ mod tests {
         assert_eq!(
             contexts
                 .iter()
-                .map(|context| context.chunk_id)
+                .map(|context| context.unit.id())
                 .collect::<Vec<_>>(),
             ids
         );
         let single = chunk_contexts(&connection, &[5]).expect("hydration");
         assert_eq!(single.len(), 1);
-        assert_eq!(single[0].chunk_id, 5);
+        assert_eq!(single[0].unit.id(), 5);
         assert!(
             chunk_contexts(&connection, &[])
                 .expect("hydration")
@@ -4177,305 +3669,6 @@ mod tests {
         }
     }
 
-    /// Microbenchmark (SPEC-0006-R45, S1): the Rust-folded filename scan against
-    /// the as-built `instr(lower(...))` SQL over 100k synthetic files.
-    ///
-    /// ```text
-    /// cargo test -p seeky-store --release --lib -- --ignored filename_fold_scan_latency --nocapture
-    /// ```
-    #[test]
-    #[ignore = "microbenchmark; run explicitly with --ignored --release"]
-    #[allow(clippy::print_stdout)]
-    fn filename_fold_scan_latency() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE files (id INTEGER PRIMARY KEY, title TEXT NOT NULL,
-                                     path TEXT NOT NULL, modified INTEGER NOT NULL);
-                 CREATE TABLE passages (id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL,
-                                        ordinal INTEGER NOT NULL);",
-            )
-            .unwrap();
-        let words = [
-            "Relatório",
-            "PRESTAÇÃO",
-            "contas",
-            "Acordo",
-            "Fornecimento",
-            "manutenção",
-            "predial",
-            "cópia",
-            "idêntica",
-            "invoice",
-            "budget",
-            "annual",
-            "Contrato",
-            "notas",
-            "reunião",
-            "Edital",
-            "licitação",
-            "projeto",
-            "final",
-            "draft",
-        ];
-        let extensions = ["pdf", "docx", "txt", "xlsx", "md"];
-        let files = 100_000_i64;
-        {
-            let transaction = connection.unchecked_transaction().unwrap();
-            let mut file = transaction
-                .prepare("INSERT INTO files VALUES (?1, ?2, ?3, ?4)")
-                .unwrap();
-            let mut passage = transaction
-                .prepare("INSERT INTO passages VALUES (?1, ?1, 0)")
-                .unwrap();
-            for id in 0..files {
-                let index = usize::try_from(id).unwrap();
-                let title = format!(
-                    "{} {} {} {}",
-                    words[index % words.len()],
-                    words[(index / 7) % words.len()],
-                    words[(index / 49) % words.len()],
-                    id
-                );
-                let path = format!(
-                    "C:/Users/someone/Documents/{}/{}/{title}.{}",
-                    words[(index / 3) % words.len()],
-                    index % 97,
-                    extensions[index % extensions.len()]
-                );
-                file.execute(rusqlite::params![id, title, path, id % 5_000])
-                    .unwrap();
-                passage.execute(rusqlite::params![id]).unwrap();
-            }
-            drop(file);
-            drop(passage);
-            transaction.commit().unwrap();
-        }
-        let queries = [
-            "relatório anual",
-            "prestação de contas",
-            "Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
-            "invoice 4711",
-            "zzqx nonexistent",
-            "contrato final",
-        ];
-        let as_built = |query: &str| -> Vec<i64> {
-            let terms = super::filename_terms(query);
-            let mut sql = String::from(
-                "SELECT f.id FROM passages p JOIN files f ON f.id = p.file_id
-                 WHERE p.ordinal = 0 AND (",
-            );
-            let mut values = Vec::new();
-            for (index, term) in terms.iter().enumerate() {
-                if index > 0 {
-                    sql.push_str(" OR ");
-                }
-                sql.push_str("instr(lower(f.title), ?) > 0 OR instr(lower(f.path), ?) > 0");
-                values.push(term.clone());
-                values.push(term.clone());
-            }
-            sql.push_str(") ORDER BY f.modified DESC, f.title, p.id LIMIT 40");
-            let mut statement = connection.prepare(&sql).unwrap();
-            statement
-                .query_map(rusqlite::params_from_iter(values.iter()), |row| row.get(0))
-                .unwrap()
-                .collect::<rusqlite::Result<Vec<i64>>>()
-                .unwrap()
-        };
-        let percentile = |samples: &mut Vec<f64>, q: f64| -> f64 {
-            samples.sort_by(f64::total_cmp);
-            let rank = ((samples.len() as f64 - 1.0) * q).round() as usize;
-            samples[rank]
-        };
-        for (label, folded) in [("as-built instr(lower())", false), ("rust fold", true)] {
-            let mut samples = Vec::new();
-            for _ in 0..10 {
-                for query in queries {
-                    let started = std::time::Instant::now();
-                    let hits = if folded {
-                        super::filename_files(&connection, query, 40, None).unwrap()
-                    } else {
-                        as_built(query)
-                    };
-                    samples.push(started.elapsed().as_secs_f64() * 1_000.0);
-                    std::hint::black_box(hits);
-                }
-            }
-            let p50 = percentile(&mut samples, 0.50);
-            let p95 = percentile(&mut samples, 0.95);
-            println!("{label}: {files} files, p50 {p50:.2} ms, p95 {p95:.2} ms");
-        }
-    }
-
-    fn seed_scored_db(rows: &[(i64, &str, &str, &str, &str, i64)]) -> Connection {
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE files (
-                     id INTEGER PRIMARY KEY,
-                     title TEXT NOT NULL,
-                     rel_path TEXT NOT NULL,
-                     path TEXT NOT NULL,
-                     ext TEXT NOT NULL,
-                     modified INTEGER NOT NULL
-                 );
-                 CREATE TABLE passages (
-                     id INTEGER PRIMARY KEY,
-                     file_id INTEGER NOT NULL,
-                     ordinal INTEGER NOT NULL
-                 );",
-            )
-            .unwrap();
-        for &(id, title, rel_path, path, ext, modified) in rows {
-            connection
-                .execute(
-                    "INSERT INTO files (id, title, rel_path, path, ext, modified)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    rusqlite::params![id, title, rel_path, path, ext, modified],
-                )
-                .unwrap();
-            connection
-                .execute(
-                    "INSERT INTO passages (id, file_id, ordinal) VALUES (?1, ?1, 0)",
-                    rusqlite::params![id],
-                )
-                .unwrap();
-        }
-        connection
-    }
-
-    #[test]
-    fn filename_scorer_ranks_higher_term_coverage_above_newer_partial_match() {
-        // SPEC-0006-R57: higher IDF-weighted term coverage beats recency.
-        let conn = seed_scored_db(&[
-            (
-                1,
-                "relatorio manutencao predial",
-                "contratos/relatorio manutencao predial.pdf",
-                "C:/Users/alice/Documents/contratos/relatorio manutencao predial.pdf",
-                "pdf",
-                100,
-            ),
-            (
-                2,
-                "relatorio",
-                "outros/relatorio.pdf",
-                "C:/Users/alice/Documents/outros/relatorio.pdf",
-                "pdf",
-                900,
-            ),
-            (
-                3,
-                "notas diversas",
-                "relatorio/manutencao/notas diversas.txt",
-                "C:/Users/alice/Documents/relatorio/manutencao/notas diversas.txt",
-                "txt",
-                950,
-            ),
-        ]);
-        let hits =
-            super::filename_files_scored(&conn, "relatorio manutencao predial", 10, None).unwrap();
-        assert_eq!(hits.len(), 3);
-        assert_eq!(
-            hits[0].0, 1,
-            "full title match must outrank newer partial match"
-        );
-        for &(_, score) in &hits {
-            assert!(score.is_finite() && score > 0.0 && score <= 1.0);
-        }
-        assert!(hits[0].1 > hits[1].1);
-    }
-
-    #[test]
-    fn filename_scorer_numeric_terms_match_whole_tokens_only() {
-        // SPEC-0006-R57: numeric term `31` must not match `131`, `231`, or `310`.
-        let conn = seed_scored_db(&[
-            (1, "copia 31", "copia 31.pdf", "/r/copia 31.pdf", "pdf", 100),
-            (
-                2,
-                "copia 131",
-                "copia 131.pdf",
-                "/r/copia 131.pdf",
-                "pdf",
-                200,
-            ),
-            (
-                3,
-                "copia 231",
-                "copia 231.pdf",
-                "/r/copia 231.pdf",
-                "pdf",
-                300,
-            ),
-            (
-                4,
-                "copia 310",
-                "copia 310.pdf",
-                "/r/copia 310.pdf",
-                "pdf",
-                400,
-            ),
-        ]);
-        let hits = super::filename_files_scored(&conn, "31", 10, None).unwrap();
-        let ids: Vec<i64> = hits.into_iter().map(|(id, _)| id).collect();
-        assert_eq!(ids, vec![1]);
-    }
-
-    #[test]
-    fn filename_scorer_keeps_single_digit_terms_as_whole_tokens() {
-        // SPEC-0006-R57 (v0.16, ADR-0086): a one-character numeric query term
-        // is kept and matches only an equal whole token, so `helper 2` ranks
-        // above newer numbered siblings instead of tying with them.
-        let conn = seed_scored_db(&[
-            (
-                1,
-                "Extraction pipeline helper 2",
-                "go/Extraction pipeline helper 2.go",
-                "/r/go/1.go",
-                "go",
-                100,
-            ),
-            (
-                2,
-                "Extraction pipeline helper 7",
-                "go/Extraction pipeline helper 7.go",
-                "/r/go/2.go",
-                "go",
-                700,
-            ),
-            (
-                3,
-                "Extraction pipeline helper 12",
-                "go/Extraction pipeline helper 12.go",
-                "/r/go/3.go",
-                "go",
-                900,
-            ),
-            (
-                4,
-                "Extraction pipeline helper 20",
-                "go/Extraction pipeline helper 20.go",
-                "/r/go/4.go",
-                "go",
-                800,
-            ),
-        ]);
-        let hits = super::filename_files_scored(
-            &conn,
-            "go package main func extraction_pipeline_helper_2_002Sum",
-            10,
-            None,
-        )
-        .unwrap();
-        assert_eq!(hits.first().map(|(id, _)| *id), Some(1));
-        assert!(hits[0].1 > hits[1].1, "the digit must break the tie");
-
-        // The digit alone matches only the equal whole token: not `12`, not `20`.
-        let digit_only = super::filename_files_scored(&conn, "2", 10, None).unwrap();
-        let ids: Vec<i64> = digit_only.into_iter().map(|(id, _)| id).collect();
-        assert_eq!(ids, vec![1]);
-    }
-
     // SPEC-0010-R63: reading `passages` for the best rows only changes neither
     // the hits, nor their scores, nor the order of equal scores.
     #[test]
@@ -4516,375 +3709,6 @@ mod tests {
                     super::bm25_filtered(&conn, 1, query, limit, Some(&every_file), None).unwrap();
                 assert_eq!(best, joined, "{query} limit {limit}");
             }
-        }
-    }
-
-    #[test]
-    fn filename_scorer_still_drops_single_letter_terms() {
-        // SPEC-0006-R57 (v0.16, ADR-0086): one-character non-digit terms stay
-        // dropped, so pt function words add no term and match nothing.
-        let conn = seed_scored_db(&[
-            (1, "a e o", "a e o.txt", "/r/1.txt", "txt", 100),
-            (2, "relatorio", "relatorio.txt", "/r/2.txt", "txt", 200),
-        ]);
-        for query in ["a", "e", "o", "a e o"] {
-            assert!(
-                super::filename_files_scored(&conn, query, 10, None)
-                    .unwrap()
-                    .is_empty(),
-                "{query:?} must add no term"
-            );
-        }
-        let hits = super::filename_files_scored(&conn, "o relatorio", 10, None).unwrap();
-        let ids: Vec<i64> = hits.into_iter().map(|(id, _)| id).collect();
-        assert_eq!(ids, vec![2]);
-    }
-
-    #[test]
-    fn filename_scorer_ignores_root_and_user_path_components() {
-        // SPEC-0006-R57: absolute path components outside `rel_path` never match.
-        let conn = seed_scored_db(&[(
-            1,
-            "quarterly budget",
-            "finance/2026/quarterly budget.xlsx",
-            "C:/Users/alice/Documents/SecretRoot/finance/2026/quarterly budget.xlsx",
-            "xlsx",
-            500,
-        )]);
-        for forbidden in ["users", "alice", "documents", "secretroot"] {
-            let hits = super::filename_files_scored(&conn, forbidden, 10, None).unwrap();
-            assert!(
-                hits.is_empty(),
-                "root/user component {forbidden:?} must not match"
-            );
-        }
-        let dir_hits = super::filename_files_scored(&conn, "finance", 10, None).unwrap();
-        assert_eq!(dir_hits.len(), 1);
-        assert_eq!(dir_hits[0].0, 1);
-    }
-
-    #[test]
-    fn filename_scorer_folds_latin_diacritics_and_handles_punctuation() {
-        // SPEC-0006-R57: R45 fold, punctuation (`—`, `()`), stem & extension bonuses.
-        let conn = seed_scored_db(&[
-            (
-                1,
-                "Acordo de Fornecimento — manutenção predial (cópia idêntica 31)",
-                "contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
-                "/r/contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
-                "pdf",
-                100,
-            ),
-            (
-                2,
-                "Acordo de Fornecimento — manutenção predial (cópia idêntica 31)",
-                "contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).docx",
-                "/r/contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).docx",
-                "docx",
-                900,
-            ),
-            (
-                3,
-                "Acordo de Fornecimento — manutenção predial (cópia idêntica 131)",
-                "contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 131).pdf",
-                "/r/contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 131).pdf",
-                "pdf",
-                950,
-            ),
-        ]);
-        for query in [
-            "Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
-            "ACORDO DE FORNECIMENTO MANUTENCAO PREDIAL COPIA IDENTICA 31.PDF",
-        ] {
-            let hits = super::filename_files_scored(&conn, query, 10, None).unwrap();
-            assert_eq!(hits.len(), 3, "query {query:?}");
-            assert_eq!(
-                hits[0].0, 1,
-                "exact stem + .pdf must rank first for {query:?}"
-            );
-            assert_eq!(
-                hits[1].0, 2,
-                "exact stem + wrong ext ranks second for {query:?}"
-            );
-            assert_eq!(hits[2].0, 3, "131 missing 31 ranks third for {query:?}");
-        }
-    }
-
-    #[test]
-    fn filename_scorer_preserves_as_built_tiebreak_for_equal_scores() {
-        // SPEC-0006-R57: equal scores break by `modified DESC, title ASC, p.id ASC`.
-        let conn = seed_scored_db(&[
-            (1, "report beta", "report beta.txt", "/r/1.txt", "txt", 100),
-            (
-                2,
-                "report gamma",
-                "report gamma.txt",
-                "/r/2.txt",
-                "txt",
-                200,
-            ),
-            (
-                3,
-                "report alpha",
-                "report alpha.txt",
-                "/r/3.txt",
-                "txt",
-                200,
-            ),
-            (
-                4,
-                "report alpha",
-                "report alpha.txt",
-                "/r/4.txt",
-                "txt",
-                200,
-            ),
-        ]);
-        let hits = super::filename_files_scored(&conn, "report", 10, None).unwrap();
-        let ids: Vec<i64> = hits.iter().map(|(id, _)| *id).collect();
-        assert_eq!(ids, vec![3, 4, 2, 1]);
-        for pair in hits.windows(2) {
-            assert_eq!(pair[0].1, pair[1].1);
-        }
-    }
-
-    #[test]
-    fn filename_scorer_keeps_non_latin_names_unfolded() {
-        // SPEC-0006-R57 / P5: non-Latin scripts keep their characters unfolded
-        // (no Latin diacritic stripping or corruption).
-        let conn = seed_scored_db(&[
-            (
-                1,
-                "契約書 2026",
-                "docs/契約書 2026.pdf",
-                "/r/1.pdf",
-                "pdf",
-                100,
-            ),
-            (
-                2,
-                "документ отчёт",
-                "docs/документ отчёт.txt",
-                "/r/2.txt",
-                "txt",
-                200,
-            ),
-            (
-                3,
-                "αριθμός αναφορά",
-                "docs/αριθμός αναφορά.pdf",
-                "/r/3.pdf",
-                "pdf",
-                300,
-            ),
-            (
-                4,
-                "تقرير سنوي",
-                "docs/تقرير سنوي.pdf",
-                "/r/4.pdf",
-                "pdf",
-                400,
-            ),
-        ]);
-        assert_eq!(
-            super::filename_files_scored(&conn, "契約書", 10, None).unwrap()[0].0,
-            1
-        );
-        assert_eq!(
-            super::filename_files_scored(&conn, "ДОКУМЕНТ", 10, None).unwrap()[0].0,
-            2
-        );
-        // Greek tonos stays unfolded: `αριθμός` matches `αριθμός` and does not
-        // spuriously fold to `αριθμος`.
-        assert_eq!(
-            super::filename_files_scored(&conn, "αριθμός", 10, None).unwrap()[0].0,
-            3
-        );
-        assert!(
-            super::filename_files_scored(&conn, "αριθμος", 10, None)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            super::filename_files_scored(&conn, "تقرير", 10, None).unwrap()[0].0,
-            4
-        );
-    }
-
-    proptest! {
-        #[test]
-        fn filename_scorer_monotonic_in_matched_idf_mass(
-            idfs in proptest::collection::vec(1.0_f64..20.0_f64, 2..=12),
-            base_mask_raw in 1_u64..4096_u64,
-            extra_bit in 0_usize..12_usize,
-            dir_mask_raw in 0_u64..4096_u64,
-            exact_stem in proptest::bool::ANY,
-            ext_match in proptest::bool::ANY,
-            has_query_ext in proptest::bool::ANY,
-        ) {
-            // SPEC-0006-R57: adding matched IDF mass never lowers the score,
-            // and every emitted score is finite and in (0, 1].
-            let k = idfs.len();
-            let valid_bits = (1_u64 << k) - 1;
-            let mask_a = (base_mask_raw & valid_bits).max(1);
-            let add_bit = 1_u64 << (extra_bit % k);
-            let mask_b = mask_a | add_bit;
-            let dir_mask = dir_mask_raw & valid_bits;
-            let total_idf: f64 = idfs.iter().sum();
-
-            let score_a = super::compute_scored_filename_score(
-                mask_a,
-                dir_mask,
-                exact_stem,
-                ext_match && has_query_ext,
-                &idfs,
-                total_idf,
-                has_query_ext,
-            );
-            let score_b = super::compute_scored_filename_score(
-                mask_b,
-                dir_mask,
-                exact_stem,
-                ext_match && has_query_ext,
-                &idfs,
-                total_idf,
-                has_query_ext,
-            );
-
-            prop_assert!(score_a.is_finite() && score_a > 0.0 && score_a <= 1.0);
-            prop_assert!(score_b.is_finite() && score_b > 0.0 && score_b <= 1.0);
-            prop_assert!(score_b >= score_a);
-            if mask_b != mask_a {
-                prop_assert!(score_b > score_a);
-            }
-        }
-    }
-
-    #[test]
-    fn filename_scorer_handles_hostile_and_empty_queries_without_panic() {
-        // SPEC-0006-R57: empty, punctuation-only, single-char, combining-mark,
-        // NUL-bearing, and oversized queries never panic and return finite scores.
-        let conn = seed_scored_db(&[
-            (
-                1,
-                "report 2026",
-                "docs/report 2026.pdf",
-                "/r/1.pdf",
-                "pdf",
-                100,
-            ),
-            (2, "a", "a.pdf", "/r/2.pdf", "pdf", 200),
-        ]);
-        let huge = (0..300)
-            .map(|i| format!("term{i}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let hostile = [
-            "",
-            "   \t\n  ",
-            "—()[]{}.,;:/\\|!@#$%^&*+=?",
-            "a b c 1 2 3",
-            ".pdf",
-            "..",
-            "...",
-            "\0\0\0",
-            "\u{0301}\u{0302}\u{0308}",
-            "🔥📄🚀",
-            "a.pdf",
-            "report\0 2026.pdf",
-            huge.as_str(),
-        ];
-        for query in hostile {
-            let hits = super::filename_files_scored(&conn, query, 40, None).unwrap();
-            for &(_, score) in &hits {
-                assert!(score.is_finite() && score > 0.0 && score <= 1.0);
-            }
-        }
-        assert!(
-            super::filename_files_scored(&conn, "report", 0, None)
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn folded_filename_table_matches_direct_sql_scan() {
-        // ADR-0083 Decision 5: the in-memory folded filename table must return
-        // identical file IDs, order, and scores as the direct SQLite scan.
-        let conn = seed_scored_db(&[
-            (
-                1,
-                "Acordo de Fornecimento — manutenção predial (cópia idêntica 31)",
-                "contratos/2025/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
-                "/Users/alice/Documents/contratos/2025/file1.pdf",
-                "pdf",
-                100,
-            ),
-            (
-                2,
-                "Acordo de Fornecimento — manutenção predial (cópia idêntica 31)",
-                "contratos/2025/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).docx",
-                "/Users/alice/Documents/contratos/2025/file2.docx",
-                "docx",
-                900,
-            ),
-            (
-                3,
-                "Acordo de Fornecimento — manutenção predial (cópia idêntica 131)",
-                "arquivo/Acordo de Fornecimento — manutenção predial (cópia idêntica 131).pdf",
-                "/Users/alice/Documents/arquivo/file3.pdf",
-                "pdf",
-                950,
-            ),
-            (
-                4,
-                "契約書 2026",
-                "legal/契約書 2026.pdf",
-                "/Users/alice/Documents/legal/file4.pdf",
-                "pdf",
-                200,
-            ),
-            (
-                5,
-                "report alpha",
-                "finance/report alpha.txt",
-                "/Users/alice/Documents/finance/file5.txt",
-                "txt",
-                300,
-            ),
-            (
-                6,
-                "report beta",
-                "finance/report beta.txt",
-                "/Users/alice/Documents/finance/file6.txt",
-                "txt",
-                300,
-            ),
-        ]);
-        let table = super::FoldedFilenameTable::load(&conn, 42).unwrap();
-        let subset = seeky_core::FileSet::new(vec![
-            seeky_core::FileId(1),
-            seeky_core::FileId(3),
-            seeky_core::FileId(5),
-        ]);
-        for query in [
-            "Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
-            "ACORDO MANUTENCAO 31",
-            "Acordo de Fornecimento em pdf",
-            "contratos",
-            "report",
-            "契約書",
-            "users alice",
-            "report 3 alpha",
-            "",
-        ] {
-            let direct = super::filename_files_scored(&conn, query, 40, None).unwrap();
-            let cached = table.search(query, 40, None);
-            assert_eq!(cached, direct, "unfiltered mismatch for {query:?}");
-
-            let direct_sub = super::filename_files_scored(&conn, query, 40, Some(&subset)).unwrap();
-            let cached_sub = table.search(query, 40, Some(&subset));
-            assert_eq!(cached_sub, direct_sub, "filtered mismatch for {query:?}");
         }
     }
 

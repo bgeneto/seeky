@@ -4,6 +4,7 @@
 // `(doc_id, chunk_id)` so an emission that repeats a hit keeps one row.
 import type {
   HitSnippet,
+  RankingEvent,
   SearchHit,
   SearchUpdate,
   StageName,
@@ -26,7 +27,35 @@ export type ResultView = {
   took_ms: number;
   is_final: boolean;
   filter: SearchUpdate["filter"];
+  /** The parts that did not answer in this emission (R134). */
+  notSearched: SearchPart[];
 };
+
+/** A part of the search that can fail to answer (SPEC-0002-R74). */
+export type SearchPart = "text" | "names" | "meaning";
+
+const PART_REASONS: readonly [string, SearchPart][] = [
+  ["no_lexical", "text"],
+  ["no_names", "names"],
+  ["no_vectors", "meaning"],
+];
+
+/**
+ * Each part that the events report as not answering, once and in a fixed
+ * order. A part that is switched off is not reported by the engine.
+ */
+export function unsearchedParts(
+  events: readonly RankingEvent[] | undefined,
+): SearchPart[] {
+  const reasons = new Set(
+    (events ?? []).map((event) =>
+      event.kind === "degraded" ? event.reason : null,
+    ),
+  );
+  return PART_REASONS.filter(([reason]) => reasons.has(reason)).map(
+    ([, part]) => part,
+  );
+}
 
 /** The row identity: one hit identity per `(doc_id, chunk_id)` (R19, R20). */
 export function rowKey(hit: Pick<SearchHit, "doc_id" | "chunk_id">): string {
@@ -118,5 +147,6 @@ export function applyUpdate(
     took_ms: Number(response?.took_ms) || 0,
     is_final: update?.is_final === true,
     filter: update?.filter ?? null,
+    notSearched: unsearchedParts(update?.events),
   };
 }

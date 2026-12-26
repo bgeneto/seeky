@@ -42,9 +42,9 @@ fn recorded_document_and_passage_digests_are_readable() -> TestResult {
         .collect();
     assert_eq!(hashes[0], hashes[1], "the same text has the same hash");
 
-    // R32: the grouped document frequency counts distinct files.
+    // R32: the grouped document frequency counts copies once.
     let frequencies = DedupeHydration::passage_document_frequencies(&snapshot, &hashes[..1])?;
-    assert_eq!(frequencies, vec![(hashes[0], 2)]);
+    assert_eq!(frequencies, vec![(hashes[0], 1)]);
 
     // R28/R29: the document identity carries the guards and tie-breaks.
     let views = snapshot.hydrate_files(&files)?;
@@ -79,5 +79,11 @@ fn recorded_document_and_passage_digests_are_readable() -> TestResult {
     // A document the snapshot does not contain is simply absent, never a panic.
     let absent = DedupeHydration::document_digests(&snapshot, &["no-such-doc".to_string()])?;
     assert!(absent.is_empty());
+
+    // A different document with the same passage is a second one.
+    let longer = format!("{shared}\na closing line of its own");
+    write_file(&store, &root_id, &corpus.join("c.md"), "c", &longer)?;
+    let frequencies = DedupeHydration::passage_document_frequencies(&store.read()?, &hashes[..1])?;
+    assert_eq!(frequencies, vec![(hashes[0], 2)]);
     Ok(())
 }

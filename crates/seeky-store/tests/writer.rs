@@ -380,6 +380,19 @@ fn commit_stamped(
     name: &str,
     recipe: Option<(seeky_core::DocumentFormat, u32)>,
 ) -> TestResult {
+    let passages = passages("alpha beta gamma");
+    commit_stamped_with(store, root_id, corpus, name, recipe, passages)
+}
+
+/// Commit `name` with `recipe` and `passages`.
+fn commit_stamped_with(
+    store: &seeky_store::Store,
+    root_id: &str,
+    corpus: &std::path::Path,
+    name: &str,
+    recipe: Option<(seeky_core::DocumentFormat, u32)>,
+    passages: Vec<seeky_store::PassageRecord>,
+) -> TestResult {
     let mut record = file_record(root_id, &corpus.join(name), name, "alpha beta gamma");
     record.ext = name.rsplit_once('.').unwrap().1.to_string();
     record.extract_recipe =
@@ -388,7 +401,7 @@ fn commit_stamped(
         .writer()
         .submit(WriteCommand::CommitFile {
             file: record,
-            passages: passages("alpha beta gamma"),
+            passages,
             jobs_done: Vec::new(),
         })?
         .wait()?;
@@ -404,17 +417,20 @@ fn selectors(docx: u32, odt: u32, txt: u32) -> Vec<seeky_store::StaleSelector<'s
         seeky_store::StaleSelector {
             label: "docx",
             extensions: DOCX_EXTS,
-            current: docx,
+            other_extensions: &[],
+            current: seeky_core::RecipeVersions::same(docx),
         },
         seeky_store::StaleSelector {
             label: "odt",
             extensions: ODT_EXTS,
-            current: odt,
+            other_extensions: &[],
+            current: seeky_core::RecipeVersions::same(odt),
         },
         seeky_store::StaleSelector {
             label: "plain-text",
             extensions: TXT_EXTS,
-            current: txt,
+            other_extensions: &[],
+            current: seeky_core::RecipeVersions::same(txt),
         },
     ]
 }
@@ -509,6 +525,71 @@ fn stale_extractions_are_scoped_to_one_root() -> TestResult {
     let snapshot = store.read()?;
     let rows = snapshot.stale_extractions(&first_id, &selectors(2, 1, 1), 100)?;
     assert_eq!(rows, vec![(first_id.clone(), "a.docx".to_string())]);
+    Ok(())
+}
+
+// SPEC-0008-R38, SPEC-0006-R59: the second version holds for the rows without
+// a passage, stamped and legacy, and the extensions that have versions of their
+// own are not taken by the selector of the rest of their format.
+#[test]
+fn stale_extractions_take_files_without_text_below_the_second_version() -> TestResult {
+    use seeky_core::DocumentFormat::Image;
+    use seeky_core::RecipeVersions;
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    for (name, version) in [("a.png", Some(1)), ("b.png", None), ("c.tif", Some(1))] {
+        let recipe = version.map(|version| (Image, version));
+        let with = format!("with-{name}");
+        commit_stamped(&store, &root_id, &corpus, &with, recipe)?;
+        let without = format!("without-{name}");
+        commit_stamped_with(&store, &root_id, &corpus, &without, recipe, Vec::new())?;
+    }
+    commit_stamped(&store, &root_id, &corpus, "with-d.tif", None)?;
+    commit_stamped_with(&store, &root_id, &corpus, "without-d.tif", None, Vec::new())?;
+    let selectors = |images: RecipeVersions, tiff: RecipeVersions| {
+        [
+            seeky_store::StaleSelector {
+                label: "image",
+                extensions: &["png"],
+                other_extensions: &["tif"],
+                current: images,
+            },
+            seeky_store::StaleSelector {
+                label: "image",
+                extensions: &["tif"],
+                other_extensions: &["png"],
+                current: tiff,
+            },
+        ]
+    };
+    let same = RecipeVersions::same(1);
+    let raised = |with_text, without_text| RecipeVersions {
+        with_text,
+        without_text,
+    };
+
+    let snapshot = store.read()?;
+    let stale = |images, tiff| {
+        snapshot
+            .stale_extractions(&root_id, &selectors(images, tiff), 100)
+            .map(sorted)
+    };
+    assert!(stale(same, same)?.is_empty());
+    assert_eq!(
+        stale(raised(1, 2), same)?,
+        vec!["without-a.png", "without-b.png"]
+    );
+    assert_eq!(
+        stale(same, raised(1, 2))?,
+        vec!["without-c.tif", "without-d.tif"]
+    );
+    assert_eq!(
+        stale(raised(2, 3), same)?,
+        vec!["with-a.png", "with-b.png", "without-a.png", "without-b.png"]
+    );
     Ok(())
 }
 
@@ -1394,7 +1475,8 @@ fn stale_extraction_query_microbenchmark_at_100k_files() {
         .map(|(format, version, extensions)| seeky_store::StaleSelector {
             label: format.label(),
             extensions,
-            current: *version,
+            other_extensions: &[],
+            current: seeky_core::RecipeVersions::same(*version),
         })
         .collect();
     let mut samples = Vec::new();
@@ -1444,4 +1526,134 @@ fn unchanged_recipe_check_microbenchmark() {
     }
     let (p50, p95) = recipe_percentiles(&mut samples);
     println!("unchanged_recipe_check p50_ms={p50:.4} p95_ms={p95:.4}");
+}
+
+/// Kind (c) of SPEC-0006-R71, computed here from its definition.
+fn identity_of_passages(texts: &[&str], size: i64) -> Vec<u8> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"seeky.identity.passages.v1");
+    for text in texts {
+        hasher.update(blake3::hash(text.as_bytes()).as_bytes());
+    }
+    hasher.update(&size.to_le_bytes());
+    hasher.finalize().as_bytes().to_vec()
+}
+
+// SPEC-0006-R71
+#[test]
+fn a_document_in_parts_has_the_identity_of_all_its_passages() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    let path = corpus.join("livro.txt");
+    let part = |text: &str| {
+        let mut file = file_record(&root_id, &path, "livro", text);
+        file.size = 500;
+        file
+    };
+    let identity = || -> Result<(Vec<u8>, i64), StoreError> {
+        let integrity = store
+            .read()?
+            .file_integrity(&path.to_string_lossy())?
+            .expect("the file row");
+        Ok((integrity.content_hash, integrity.simhash))
+    };
+
+    store
+        .writer()
+        .submit(WriteCommand::CommitFileWithCoverage {
+            file: part("primeira parte"),
+            passages: passages("primeira parte"),
+            coverage: Coverage::partial(PartialReason::CharBudget),
+            pending_job: None,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    assert_eq!(
+        identity()?,
+        (identity_of_passages(&["primeira parte"], 500), 0),
+        "a text that is not whole has no hash of a text and no SimHash"
+    );
+
+    store
+        .writer()
+        .submit(WriteCommand::CommitFileSegment {
+            file: part("segunda parte"),
+            passages: passages("segunda parte"),
+            coverage: Coverage::complete(),
+            pending_job: None,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    assert_eq!(
+        identity()?,
+        (
+            identity_of_passages(&["primeira parte", "segunda parte"], 500),
+            0
+        )
+    );
+    Ok(())
+}
+
+// SPEC-0006-R71
+#[test]
+fn the_empty_text_is_no_identity() -> TestResult {
+    use seeky_core::DedupeHydration;
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    let new = corpus.join("foto.png");
+    let old = corpus.join("antiga.png");
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: file_record(&root_id, &new, "foto", ""),
+            passages: Vec::new(),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    // What older versions wrote for a scan: the hash of the empty text.
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: file_record(&root_id, &old, "antiga", ""),
+            passages: Vec::new(),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    raw(&test_dir).execute(
+        "UPDATE files SET content_hash = ?1, simhash = 0 WHERE title = 'antiga'",
+        [blake3::hash(b"").as_bytes().as_slice()],
+    )?;
+
+    let column: Option<Vec<u8>> = raw(&test_dir).query_row(
+        "SELECT content_hash FROM files WHERE title = 'foto'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(column, None, "a file without a passage has none");
+
+    let snapshot = store.read()?;
+    let files = snapshot.file_ids_under_path(&root_id, &corpus)?;
+    let views = snapshot.hydrate_files(&files)?.units;
+    assert_eq!(views.len(), 2);
+    let docs: Vec<String> = views.iter().map(|view| view.doc_id.clone()).collect();
+    assert!(views.iter().all(|view| view.content_hash.is_none()));
+    assert!(
+        snapshot
+            .document_digests(&docs)?
+            .iter()
+            .all(|digest| digest.content_hash.is_none())
+    );
+    for path in [&new, &old] {
+        let integrity = snapshot
+            .file_integrity(&path.to_string_lossy())?
+            .expect("the file row");
+        assert!(integrity.content_hash.is_empty());
+    }
+    Ok(())
 }

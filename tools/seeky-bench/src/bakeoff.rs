@@ -769,6 +769,7 @@ fn run_engine_system(
             &SearchRequest {
                 query: query.text.clone(),
                 limit: Some(input.limit),
+                utc_offset_minutes: None,
             },
             SearchOptions {
                 mode: SearchMode::Evaluation,

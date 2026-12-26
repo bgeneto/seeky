@@ -144,13 +144,16 @@ doc_score = w_max·p_max + w_topk·p_topk + w_cov·coverage
 the golden set is small and overfitting is the main risk. Ablations decide which
 signals stay.
 
-### 5.3 Near-duplicate collapsing
+### 5.3 Copies and near duplicates
 
-- Exact: content hash (BLAKE3) — collapse immediately.
+- Copies (files with the same text, also recognized text) are one document. They are joined before the
+  lists are fused; the file whose name fits the query is shown, else the newest
+  ([ADR-0106](../adr/0106-every-file-can-be-found.md), SPEC-0010-R76).
 - Near-duplicate documents: SimHash (64-bit over word shingles) computed at
   index time; Hamming threshold tuned; optional MinHash-LSH clusters.
-- Near-duplicate passages: passage hash + embedding cosine threshold.
-- Boilerplate: passages whose hash appears in many documents are down-weighted.
+- Near-duplicate passages of one document: passage hash + embedding cosine threshold.
+- Boilerplate: passages whose hash appears in many documents (copies count once) are
+  down-weighted.
 - Canonical selection by score, then freshness, then path quality; alternates
   remain reachable through a duplicate-cluster indicator.
 - False-collapse guard: documents with small but meaningful differences (two

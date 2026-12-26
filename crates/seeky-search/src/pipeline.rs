@@ -23,18 +23,20 @@ use crate::outcome::{self, HitSources, RankingOutcome};
 use crate::progressive::{EmissionPayload, StageLog};
 use crate::query;
 use crate::rerank;
-use crate::retrieve::{self, FirstStage, RetrievalRequest};
+use crate::retrieve::{self, FirstStage, IndexState, RetrievalRequest};
 use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DedupeHydration, DedupeReport,
-    DepthReport, DocId, DocumentMetadata, Emission, FilterApplication, FilterMode, FilterReport,
-    FilterSupport, Hydration, MaxStage, PassageId, QueryAnalysis, QueryEmbeddingTiming,
-    RankingCandidateDepths, RankingConfig, RankingEvent, RankingStage, ResolvedFilter,
-    RetrieverKind, RetrieverRank, SearchHit, SearchStage, StageEvent, StageSwitch, UnitFilter,
-    UnitRef, document_matches,
+    DepthReport, DocId, DocumentMetadata, Emission, FileSet, FilterApplication, FilterKind,
+    FilterMode, FilterReport, FilterSupport, Hydration, MaxStage, Modality, PassageId,
+    QueryAnalysis, QueryEmbeddingTiming, RankingCandidateDepths, RankingConfig, RankingEvent,
+    RankingStage, ResolvedFilter, RetrieverKind, RetrieverRank, SearchHit, SearchStage, StageEvent,
+    StageSwitch, StoreError, UnitFilter, UnitRef, document_matches,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
+use crate::document::copies::{CopySets, by_place};
 use crate::query::QueryEnvironment;
 
 /// One search pipeline invocation.
@@ -52,7 +54,7 @@ pub struct SearchParameters<'a> {
     /// Which predicate kinds the caller's configuration can push down.
     pub filter_support: FilterSupport,
     /// Allowed files of `filter`, built by the store (SPEC-0006 section 4.4).
-    pub allowed_files: Option<&'a seeky_core::FileSet>,
+    pub allowed_files: Option<&'a FileSet>,
     /// First-stage backends of the snapshot.
     pub first_stage: FirstStage<'a>,
     /// Hydration seam of the same snapshot.
@@ -69,7 +71,7 @@ pub struct SearchParameters<'a> {
 /// The config is authoritative for every knob, including the candidate depths.
 ///
 /// The analysis runs with the default [`QueryEnvironment`]: no supplied `now`,
-/// no extension registry, and no registered roots, so relative dates and `in:`
+/// no extension registry, and no folders, so relative dates and `in:`
 /// stay literal text. [`search_with_ranking_in`] passes what the engine
 /// resolved.
 ///
@@ -120,7 +122,7 @@ pub fn search_with_ranking_reranked(
 /// Run one ranking pass with the analyzer's external inputs (WP-4.2).
 ///
 /// `environment` supplies the UTC `now` for relative dates, the index's
-/// extension registry, and the registered roots for `in:`. Every input is
+/// extension registry, and the folders for `in:`. Every input is
 /// caller-supplied: the pass never reads the wall clock (R18) or the
 /// filesystem (R1).
 ///
@@ -250,7 +252,12 @@ fn run_layered(
     let progressive = progress.is_some();
     let limit = params.limit.max(1);
     let mut depths = ranking.candidate;
-    if params.query_vector.is_none() && !progressive {
+    // Without a query vector no dense retrieval runs. An index that cannot
+    // serve keeps its depth, so that it is said (R77).
+    if params.query_vector.is_none()
+        && !progressive
+        && !matches!(params.first_stage.vector, IndexState::Unavailable(_))
+    {
         depths.dense = 0;
     }
 
@@ -282,38 +289,61 @@ fn run_layered(
 
     // Retrieve (§5.1: filename ∥ lexical in Instant, dense in Hybrid).
     let mut query_vector: Option<Vec<f32>> = params.query_vector.map(<[f32]>::to_vec);
-    let pushdown = pushdown_filter(params, &depths, query_vector.as_deref());
-    let base_unit_filter = match (pushdown, params.allowed_files) {
-        (Some(_), Some(files)) => UnitFilter::Files(files),
-        _ => UnitFilter::All,
-    };
+    let filters = SearchFilters::of(params, &depths, &analysis).map_err(RankingError::Store)?;
+    // The one set of files of this search, made before the first list: that of
+    // the request, cut with that of the typed filter (SPEC-0010-R17).
+    let filter_files = filters.files(params).map_err(RankingError::Store)?;
+    let base_unit_filter = filter_files
+        .as_deref()
+        .map_or(UnitFilter::All, UnitFilter::Files);
     // ADR-0055 / SPEC-0010-R61: when a strict Boolean or quoted-phrase
     // constraint is present, resolve the exact matching document set once and
     // push it down to every retriever (lexical, filename, dense).
-    let strict_files: Option<seeky_core::FileSet> =
-        match (&analysis.boolean, params.first_stage.lexical) {
-            (Some(expr), Some(lexical)) => lexical
-                .matching_files(expr, base_unit_filter)
-                .map_err(RankingError::Index)?,
-            _ => None,
-        };
+    // Without the full text nothing can be checked, so the exact set is empty:
+    // no list holds a document that was not checked (R77).
+    let unreadable: StoreError;
+    let mut first_stage = params.first_stage;
+    let strict_files: Option<FileSet> = match (&analysis.boolean, first_stage.lexical) {
+        (Some(expr), IndexState::Ready(lexical)) => {
+            match lexical.matching_files(expr, base_unit_filter) {
+                Ok(files) => files,
+                Err(error) => {
+                    unreadable = StoreError::from(error);
+                    first_stage.lexical = IndexState::Unavailable(&unreadable);
+                    Some(FileSet::default())
+                }
+            }
+        }
+        (Some(_), IndexState::Unavailable(_)) => Some(FileSet::default()),
+        _ => None,
+    };
     let unit_filter = match &strict_files {
         Some(files) => UnitFilter::Files(files),
         None => base_unit_filter,
     };
     // Instant runs filename and lexical retrieval only: the dense channel is
     // the Hybrid emission's own Retrieve stage (§5.1).
-    let instant_depths = if progressive {
+    let mut instant_depths = if progressive {
         RankingCandidateDepths { dense: 0, ..depths }
     } else {
         depths
     };
+    // An empty set has no answer, so no index and no model is asked.
+    let no_file_passes = matches!(unit_filter, UnitFilter::Files(files) if files.is_empty());
+    if no_file_passes {
+        instant_depths = RankingCandidateDepths {
+            filename: 0,
+            lexical: 0,
+            dense: 0,
+            ..instant_depths
+        };
+    }
     let mut retrieval = retrieve::retrieve(
         &RetrievalRequest {
             analysis: &analysis,
             query_vector: query_vector.as_deref(),
             depths: instant_depths,
-            first_stage: params.first_stage,
+            first_stage,
             hydration: params.hydration,
             length: &ranking.length,
             filename_scoring: ranking.filename_scoring,
@@ -322,6 +352,22 @@ fn run_layered(
         },
         cancel,
     )?;
+    // An index that can serve has answered when no file is left to rank.
+    retrieval.answered |= no_file_passes
+        && ((depths.lexical > 0 && first_stage.lexical.ready().is_some())
+            || (depths.filename > 0 && first_stage.filename.ready().is_some())
+            || (depths.dense > 0 && first_stage.vector.ready().is_some()));
+    // The exact set needs the full text also when its depth is zero.
+    if analysis.boolean.is_some()
+        && let IndexState::Unavailable(cause) = first_stage.lexical
+    {
+        retrieval.unanswered.record(RetrieverKind::Lexical, cause);
+    }
+    // When no index can answer any more, fail before the first list.
+    if !(progressive && depths.dense > 0 && first_stage.vector.ready().is_some()) {
+        retrieval.unanswered.require_an_answer(retrieval.answered)?;
+    }
+    retrieval.unanswered.report(Emission::Instant, &mut events);
     let instant_units = retrieval.filename.len() + retrieval.lexical.len();
     record_event(
         &mut events,
@@ -353,7 +399,7 @@ fn run_layered(
     // The contexts it hydrates and decompresses are carried into the Hybrid
     // stage, which then hydrates only the passage ids this map does not hold —
     // the dense candidates — instead of the whole fused pool again (S3.2).
-    let mut hydrated: HashMap<i64, ChunkContext> = HashMap::new();
+    let mut hydrated: HashMap<UnitRef, ChunkContext> = HashMap::new();
     let mut semantic_used = false;
     let mut query_embedding: Option<QueryEmbeddingTiming> = None;
     if let Some(options) = progress.as_mut() {
@@ -364,9 +410,8 @@ fn run_layered(
             &analysis,
             &retrieval,
             &depths,
-            pushdown,
+            &filters,
             strict_files.is_none(),
-            environment,
             limit,
             cancel,
             &ranking.document,
@@ -434,47 +479,46 @@ fn run_layered(
 
     // Hybrid's own Retrieve stage: the dense channel, embedded lazily so the
     // Instant emission is never delayed by the model (SPEC-0002-R28).
-    // When a strict Boolean/phrase predicate already eliminated every document,
-    // skip query embedding and dense retrieval (ADR-0055).
-    let strict_empty = strict_files
-        .as_ref()
-        .is_some_and(seeky_core::FileSet::is_empty);
     retrieve::poll(cancel)?;
+    if depths.dense > 0
+        && !no_file_passes
+        && let IndexState::Unavailable(cause) = first_stage.vector
+    {
+        retrieval.unanswered.record(RetrieverKind::Dense, cause);
+    }
     if let Some(options) = progress.as_mut()
         && depths.dense > 0
-        && !strict_empty
+        && !no_file_passes
+        && !retrieval.unanswered.contains(RetrieverKind::Dense)
         && let Some(query) = options.dense.dense_query()
     {
         retrieve::poll(cancel)?;
         let started = Instant::now();
         let dense = retrieve::dense::retrieve(
-            params.first_stage.vector,
+            first_stage.vector.ready(),
             Some(&query.vector),
             depths.dense,
             unit_filter,
             params.hydration,
             &ranking.length,
-        )?;
+        );
+        let dense = retrieval.unanswered.settle(RetrieverKind::Dense, dense)?;
         let dense_ns = retrieve::elapsed_ns(started);
-        retrieval.dense = dense
-            .iter()
-            .filter_map(|hit| match hit.unit {
-                UnitRef::Passage(id) => Some(id),
-                UnitRef::Visual(_) => None,
-            })
-            .collect();
+        retrieval.dense = dense.iter().map(|hit| hit.unit).collect();
         retrieval.rankings[2] = retrieve::FusionRanking {
             tag: seeky_core::RankingTag {
                 retriever: RetrieverKind::Dense,
                 channel: seeky_core::ChannelId::text(),
-                modality: seeky_core::Modality::Text,
+                modality: Modality::Text,
             },
             units: dense.iter().map(|hit| hit.unit).collect(),
             scores: dense.iter().map(|hit| hit.score).collect(),
+            every_word: Vec::new(),
         };
         retrieval.candidate_cap_reached |= retrieval.dense.len() == depths.dense;
         retrieval.timings.dense_ns = Some(dense_ns);
-        semantic_used = true;
+        semantic_used = !retrieval.unanswered.contains(RetrieverKind::Dense);
+        retrieval.answered |= semantic_used && first_stage.vector.ready().is_some();
         query_vector = Some(query.vector);
         query_embedding = query.timing;
         stage_log.record(
@@ -485,6 +529,10 @@ fn run_layered(
             retrieval.dense.len(),
         );
     }
+    retrieval.unanswered.require_an_answer(retrieval.answered)?;
+    retrieval.unanswered.report(Emission::Hybrid, &mut events);
+    let semantic_ran =
+        query_vector.is_some() && !retrieval.unanswered.contains(RetrieverKind::Dense);
     let dense_executed = query_vector.is_some() && depths.dense > 0;
     if !progressive && dense_executed {
         stage_log.record(
@@ -510,27 +558,34 @@ fn run_layered(
         retrieval.timings.dense_ns.unwrap_or(0),
     );
 
+    // The files with the same text are one document before the lists are fused
+    // (R76). The `Instant` emission is out already and did not join.
+    let mut copies = CopySets::default();
+    if ranking.dedupe.enabled
+        && let Some(dedupe_hydration) = params.dedupe_hydration
+    {
+        let units = by_place(&retrieval.rankings);
+        if !units.is_empty() {
+            retrieve::poll(cancel)?;
+            let may_return = filters
+                .may_return(params.hydration, filter_files.as_deref(), &strict_files)
+                .map_err(RankingError::Store)?;
+            let names = retrieve::filename::names_query(&analysis, ranking.filename_scoring);
+            let groups = dedupe_hydration
+                .copy_groups(&names, &units, may_return.as_deref())
+                .map_err(RankingError::Store)?;
+            copies = CopySets::join(&mut retrieval, groups);
+        }
+    }
+
     // Fuse, then hydrate and post-filter the fused pool (§5.1: Hybrid).
     retrieve::poll(cancel)?;
     let started = Instant::now();
-    let fused = {
+    let mut fused = {
         let _span = tracing::info_span!("search.fuse").entered();
         fuse::fuse(&retrieval.rankings, &ranking.fusion, analysis.class)
     };
     let fused_ns = retrieve::elapsed_ns(started);
-    let mut ranks_by_passage: HashMap<i64, Vec<RetrieverRank>> = HashMap::new();
-    for unit in &fused {
-        if let UnitRef::Passage(id) = unit.unit {
-            ranks_by_passage.insert(id.0, unit.ranks.clone());
-        }
-    }
-    let fused_passages: Vec<(PassageId, f64)> = fused
-        .iter()
-        .filter_map(|unit| match unit.unit {
-            UnitRef::Passage(id) => Some((id, unit.score)),
-            UnitRef::Visual(_) => None,
-        })
-        .collect();
     let candidates_in = retrieval.lexical.len() + retrieval.dense.len() + retrieval.filename.len();
     record_event(
         &mut events,
@@ -550,18 +605,28 @@ fn run_layered(
             fused.len(),
         );
     }
-    let pool_len = fused_passages.len();
-    let inline_filter = inline_filter(&analysis, environment);
-    let inline_active = inline_filter.is_some();
-    let post_filtering = (params.filter.is_some() && pushdown.is_none()) || inline_active;
+    // The text path ends here for a visual unit: it belongs to an image space,
+    // and there is no text to hydrate, show, or rerank for it (ADR-0023). It
+    // has kept its place in the ranks of its list, and the Fuse counts above
+    // include it. Nothing after this line has to ask what a unit is.
+    fused.retain(|fused| fused.unit.modality() == Modality::Text);
+    let ranks_by_unit: HashMap<UnitRef, Vec<RetrieverRank>> = fused
+        .iter()
+        .map(|fused| (fused.unit, fused.ranks.clone()))
+        .collect();
+    let fused_units: Vec<(UnitRef, f64)> = fused
+        .iter()
+        .map(|fused| (fused.unit, fused.score))
+        .collect();
+    let pool_len = fused_units.len();
+    let post_filtering = filters.acts_after_cut();
     let boolean_post_filter = analysis.boolean.is_some() && strict_files.is_none();
     let phrases = analysis.phrases.clone();
 
-    let mut filter_report = None;
     let mut survivors: Vec<(ChunkContext, f64)> = Vec::new();
     let mut examined = pool_len;
     let mut matched = pool_len;
-    if !fused_passages.is_empty() {
+    if !fused_units.is_empty() {
         // Post filtering must see the complete pool; the phrase survival rule
         // needs it too (R14); and when the document layer is enabled, one
         // multi-chunk document can occupy several top fused passages, so the
@@ -577,49 +642,28 @@ fn run_layered(
             pool_len.min(limit)
         };
         retrieve::poll(cancel)?;
-        let missing: Vec<PassageId> = fused_passages[..fetch]
-            .iter()
-            .map(|(id, _)| *id)
-            .filter(|id| !hydrated.contains_key(&id.0))
-            .collect();
-        let hydration_started = Instant::now();
-        let mut hydrated_now = 0;
-        if !missing.is_empty() {
-            let contexts = params
-                .hydration
-                .hydrate(&missing)
-                .map_err(RankingError::Store)?;
-            hydrated_now = contexts.len();
-            hydrated.extend(
-                contexts
-                    .into_iter()
-                    .map(|context| (context.chunk_id, context)),
-            );
-        }
-        if progressive && !missing.is_empty() {
+        let hydration = hydrate_missing(
+            params.hydration,
+            fused_units[..fetch].iter().map(|(unit, _)| unit),
+            &mut hydrated,
+        )?;
+        if progressive && hydration.requested > 0 {
             stage_log.record(
                 Emission::Hybrid,
                 SearchStage::Hydrate,
-                retrieve::elapsed_ns(hydration_started),
-                Some(missing.len()),
-                hydrated_now,
+                hydration.duration_ns,
+                Some(hydration.requested),
+                hydration.returned,
             );
         }
         let mut candidates: Vec<(ChunkContext, f64)> = Vec::new();
-        for (id, score) in &fused_passages[..fetch] {
-            if let Some(context) = hydrated.get(&id.0) {
+        for (unit, score) in &fused_units[..fetch] {
+            if let Some(context) = hydrated.get(unit) {
                 candidates.push((context.clone(), *score));
             }
         }
         survivors = candidates;
-        if let Some(filter) = params.filter
-            && post_filtering
-        {
-            survivors.retain(|(context, _)| context_matches(filter, context));
-        }
-        if let Some(filter) = &inline_filter {
-            survivors.retain(|(context, _)| context_matches(filter, context));
-        }
+        survivors.retain(|(context, _)| filters.passes_after_cut(context));
         if boolean_post_filter && let Some(expr) = &analysis.boolean {
             retain_boolean_matches(expr, &mut survivors);
         }
@@ -628,37 +672,13 @@ fn run_layered(
             matched = survivors.len();
         }
     }
-    if params.filter.is_some() || inline_active {
-        let mode = if inline_active || pushdown.is_none() {
-            FilterMode::Post
-        } else {
-            FilterMode::Pushdown
-        };
-        let mut applications = params
-            .filter
-            .map(ResolvedFilter::active_kinds)
-            .unwrap_or_default();
-        if let Some(filter) = &inline_filter {
-            for kind in filter.active_kinds() {
-                if !applications.contains(&kind) {
-                    applications.push(kind);
-                }
-            }
-        }
-        let applications = applications
-            .into_iter()
-            .map(|kind| FilterApplication { kind, mode })
-            .collect::<Vec<_>>();
-        let returned = matched.min(limit);
-        filter_report = Some(FilterReport {
-            mode,
-            applications,
-            examined,
-            matched,
-            returned,
-            possibly_incomplete: retrieval.candidate_cap_reached && matched < limit,
-        });
-    }
+    let mut filter_report = filters.report(
+        examined,
+        matched,
+        matched.min(limit),
+        retrieval.candidate_cap_reached,
+        limit,
+    );
 
     // Record per-document matched channels before the passage cap drops any
     // sibling chunk (for example chunk 0 carrying a filename match while a body
@@ -678,7 +698,7 @@ fn run_layered(
             retrieve::poll(cancel)?;
             let ids: Vec<PassageId> = survivors
                 .iter()
-                .map(|(context, _)| PassageId(context.chunk_id))
+                .filter_map(|(context, _)| context.unit.passage())
                 .collect();
             hydration
                 .passage_digests(&ids)
@@ -692,15 +712,17 @@ fn run_layered(
     let candidates: Vec<Candidate> = survivors
         .iter()
         .map(|(context, score)| Candidate {
-            passage: PassageId(context.chunk_id),
+            unit: context.unit,
             doc_id: context.doc_id.clone(),
             score: *score,
-            ranks: ranks_by_passage
-                .get(&context.chunk_id)
+            ranks: ranks_by_unit
+                .get(&context.unit)
                 .cloned()
                 .unwrap_or_default(),
-            content_hash: passage_digests
-                .get(&PassageId(context.chunk_id))
+            content_hash: context
+                .unit
+                .passage()
+                .and_then(|passage| passage_digests.get(&passage))
                 .copied()
                 .flatten(),
         })
@@ -725,13 +747,13 @@ fn run_layered(
     let grouped_candidates = grouping.candidates();
     let vectors = hydrate_passage_vectors(params.dedupe_hydration, &grouped_candidates, ranking)?;
     let dedupe = dedupe_passages(&grouped_candidates, &ranking.dedupe, vectors.as_ref());
-    let kept_passages: HashSet<i64> = dedupe
+    let kept_units: HashSet<UnitRef> = dedupe
         .candidates
         .iter()
-        .map(|candidate| candidate.passage.0)
+        .map(|candidate| candidate.unit)
         .collect();
-    grouping.retain(&kept_passages);
-    survivors.retain(|(context, _)| kept_passages.contains(&context.chunk_id));
+    grouping.retain(&kept_units);
+    survivors.retain(|(context, _)| kept_units.contains(&context.unit));
 
     // R32: boilerplate runs after the collapse and before aggregation, so a
     // down-weighted passage cannot dominate `p_topk` and is never removed.
@@ -757,14 +779,14 @@ fn run_layered(
             down_weighted +=
                 down_weight_boilerplate(&mut document.candidates, &ranking.dedupe, &frequencies);
         }
-        let scores: HashMap<i64, f64> = grouping
+        let scores: HashMap<UnitRef, f64> = grouping
             .documents
             .iter()
             .flat_map(|document| document.candidates.iter())
-            .map(|candidate| (candidate.passage.0, candidate.score))
+            .map(|candidate| (candidate.unit, candidate.score))
             .collect();
         for (context, score) in &mut survivors {
-            if let Some(updated) = scores.get(&context.chunk_id) {
+            if let Some(updated) = scores.get(&context.unit) {
                 *score = *updated;
             }
         }
@@ -773,6 +795,7 @@ fn run_layered(
         0
     };
     let mut report = DedupeReport {
+        exact_collapsed: copies.joined,
         passage_collapsed: dedupe.passage_collapsed,
         passage_vector_unavailable: dedupe.passage_vector_unavailable,
         boilerplate_down_weighted,
@@ -814,7 +837,7 @@ fn run_layered(
             .unwrap_or(&ranking.document),
         &ranking.length,
         &analysis,
-        &retrieval.rankings,
+        &retrieval,
         &survivors,
         &depths,
     );
@@ -855,22 +878,22 @@ fn run_layered(
     // R14: a quoted-phrase match is a constraint the ranking keeps. The dedupe
     // collapse and the diversity stage both read these sets, so they are built
     // once from the post-filter survivors.
-    let protected_passages: HashSet<i64> = if phrases.is_empty() {
+    let protected_units: HashSet<UnitRef> = if phrases.is_empty() {
         HashSet::new()
     } else {
         survivors
             .iter()
             .filter(|(context, _)| query::phrase_matches(&context.text, &phrases))
-            .map(|(context, _)| context.chunk_id)
+            .map(|(context, _)| context.unit)
             .collect()
     };
     let protected_documents: HashSet<DocId> = survivors
         .iter()
-        .filter(|(context, _)| protected_passages.contains(&context.chunk_id))
+        .filter(|(context, _)| protected_units.contains(&context.unit))
         .map(|(context, _)| context.doc_id.clone())
         .collect();
 
-    // Exact then near collapse over the score-ordered documents (R28–R33).
+    // Near collapse over the score-ordered documents (R29, R30, R33).
     let duplicates = if ranking.document.enabled && ranking.dedupe.enabled {
         let ranked: Vec<ScoredDocument<'_>> = grouping
             .documents
@@ -898,7 +921,6 @@ fn run_layered(
         };
         let collapse =
             collapse_documents(&ranked, &identities, &ranking.dedupe, &protected_documents);
-        report.exact_collapsed = collapse.report.exact_collapsed;
         report.near_collapsed = collapse.report.near_collapsed;
         report.missing_digest = collapse.report.missing_digest;
         let hidden = collapse.hidden(&ranked);
@@ -934,7 +956,7 @@ fn run_layered(
             collapse_to_document_hits(
                 &survivors,
                 &grouping.documents,
-                &protected_passages,
+                &protected_units,
                 None,
                 ranking.document.order_non_reranked_by_document_score,
                 &phrases,
@@ -945,7 +967,7 @@ fn run_layered(
             top.truncate(limit);
             top
         };
-        let built = build_hit_list(
+        let mut built = build_hit_list(
             &analysis,
             hybrid_top,
             &retrieval,
@@ -955,6 +977,9 @@ fn run_layered(
             &crate::snippet::SnippetWiring::none(),
             None,
         )?;
+        copies
+            .mark(&mut built.hits, &built.units, Some(params.hydration))
+            .map_err(RankingError::Store)?;
         // SPEC-0002-R22: `returned` is the number of hits the response carries,
         // so it follows the document layer's passage cap, dedupe, and collapse
         // instead of the filtered pool before it (F3 of the 2026-12-01 desktop
@@ -1014,6 +1039,7 @@ fn run_layered(
 
     // Refined: diversity, then snippets over the returned candidates. The class
     // budget may stop the pass at Hybrid (R19); the stages still report why.
+    retrieval.unanswered.report(Emission::Refined, &mut events);
     let dropped_by_cap = grouping.dropped_by_cap;
     // The reranked emission needs the pre-diversity groups for its
     // re-aggregation (R49) and pair selection (R44); only clone when a model may
@@ -1047,9 +1073,9 @@ fn run_layered(
     let started = Instant::now();
     let diversity_in = grouping.documents.len();
     let diverse = if refine_allowed {
-        let diversity_texts: BTreeMap<i64, &str> = survivors
+        let diversity_texts: BTreeMap<UnitRef, &str> = survivors
             .iter()
-            .map(|(context, _)| (context.chunk_id, context.text.as_str()))
+            .map(|(context, _)| (context.unit, context.text.as_str()))
             .collect();
         diversity::diversify(
             &diversity::DiversityInput {
@@ -1060,7 +1086,7 @@ fn run_layered(
                 texts: &diversity_texts,
                 aspects: &diversity_aspects,
                 protected_documents: &protected_documents,
-                protected_passages: &protected_passages,
+                protected_units: &protected_units,
             },
             &ranking.diversity,
         )
@@ -1095,42 +1121,29 @@ fn run_layered(
     // A reranked pass never delays it: when one will run, this emission is
     // delivered first and `is_final` is false (ADR-0027 decision 1,
     // SPEC-0002-R28).
-    let selected = survivors.len().min(limit);
     // The snippets the Refined update extracted, for the Reranked update that
     // follows it in this pass (S3.4).
-    let mut snippet_reuse: Option<HashMap<i64, outcome::ReusedSnippet>> = None;
+    let mut snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>> = None;
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
-        let refined_top = if ranking.document.enabled {
-            collapse_to_document_hits(
-                &survivors,
-                &diverse,
-                &protected_passages,
-                None,
-                ranking.document.order_non_reranked_by_document_score,
-                &phrases,
-                limit,
-            )
-        } else {
-            let mut top = survivors.clone();
-            if refine_allowed && ranking.diversity.enabled {
-                top = apply_diversity_selection(top, &diverse);
-            }
-            if !phrases.is_empty() {
-                top.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, &phrases));
-            }
-            top.truncate(selected);
-            top
-        };
+        let refined_top = refined_selection(
+            &survivors,
+            &diverse,
+            &protected_units,
+            &phrases,
+            ranking,
+            refine_allowed,
+            limit,
+        );
         let selected_refined = refined_top.len();
         // S3.4: the text of each Refined hit, so the Reranked emission can tell
         // an unchanged hit from a changed one and reuse its snippet.
-        let refined_texts: HashMap<i64, String> = refined_top
+        let refined_texts: HashMap<UnitRef, String> = refined_top
             .iter()
-            .map(|(context, _)| (context.chunk_id, context.text.clone()))
+            .map(|(context, _)| (context.unit, context.text.clone()))
             .collect();
         let started_snippets = Instant::now();
-        let refined = build_hit_list(
+        let mut refined = build_hit_list(
             &analysis,
             refined_top,
             &retrieval,
@@ -1141,6 +1154,9 @@ fn run_layered(
             cancel,
         )?;
         let snippets_ns = retrieve::elapsed_ns(started_snippets);
+        copies
+            .mark(&mut refined.hits, &refined.units, Some(params.hydration))
+            .map_err(RankingError::Store)?;
         snippet_reuse = reusable_snippets(&refined, &refined_texts);
         for reason in &refined.degraded {
             events.push(RankingEvent::Degraded {
@@ -1196,7 +1212,6 @@ fn run_layered(
                 wiring,
                 u64::try_from(options.started.elapsed().as_millis()).unwrap_or(u64::MAX),
             );
-        let semantic = query_vector.is_some();
         let timing = if params.telemetry {
             query_embedding.clone()
         } else {
@@ -1207,8 +1222,21 @@ fn run_layered(
             // single-slot cache so a Tier-2 upgrade of the same normalized
             // request re-runs only the reranked stage (SPEC-0002-R28). The copy
             // holds computed data only, never a lease or a snapshot (R31).
-            if let Some(sink) = options.handoff.as_deref_mut() {
+            // A list that lacks an index is not kept: the next search tries
+            // again (R77).
+            if retrieval.unanswered.is_empty()
+                && let Some(sink) = options.handoff.as_deref_mut()
+            {
+                // The upgrade of this state opens no store: every result that
+                // it can show needs its paths now.
+                copies
+                    .read(
+                        survivors.iter().map(|(context, _)| context.unit),
+                        params.hydration,
+                    )
+                    .map_err(RankingError::Store)?;
                 sink.publish(RefinedState {
+                    copies: copies.clone(),
                     analysis: analysis.clone(),
                     retrieval: retrieval.clone(),
                     depths,
@@ -1220,7 +1248,7 @@ fn run_layered(
                     diversity_vectors: diversity_vectors.clone(),
                     diversity_aspects: diversity_aspects.clone(),
                     protected_documents: protected_documents.clone(),
-                    protected_passages: protected_passages.clone(),
+                    protected_units: protected_units.clone(),
                     document: document.clone(),
                     filter_report: filter_report.clone(),
                     events: events.clone(),
@@ -1228,7 +1256,7 @@ fn run_layered(
                     phrases: phrases.clone(),
                     fused_ns,
                     candidates_in,
-                    ranks_by_passage: ranks_by_passage.clone(),
+                    ranks_by_unit: ranks_by_unit.clone(),
                     dedupe: report,
                     duplicates: duplicates.clone(),
                     limit,
@@ -1237,7 +1265,7 @@ fn run_layered(
                     // one: the upgrade that reuses this state runs with the
                     // full budget (SPEC-0002-R28).
                     rerank_allowed: analysis.stage_budget.rerank_allowed,
-                    semantic_ran: semantic,
+                    semantic_ran,
                     query_embedding: timing.clone(),
                     snippet_reuse: snippet_reuse.clone(),
                 });
@@ -1255,7 +1283,7 @@ fn run_layered(
                     filter: refined_filter.clone(),
                     events: Vec::new(),
                     stages: Vec::new(),
-                    semantic_used: semantic,
+                    semantic_used: semantic_ran,
                     query_embedding: timing,
                 },
             )?;
@@ -1285,7 +1313,7 @@ fn run_layered(
                 filter: refined_filter,
                 events: Vec::new(),
                 stages: Vec::new(),
-                semantic_used: semantic,
+                semantic_used: semantic_ran,
                 query_embedding: timing,
             },
         )?;
@@ -1307,7 +1335,7 @@ fn run_layered(
         diversity_vectors,
         diversity_aspects,
         protected_documents,
-        protected_passages,
+        protected_units,
         document,
         filter_report,
         events,
@@ -1315,21 +1343,30 @@ fn run_layered(
         phrases,
         fused_ns,
         candidates_in,
-        ranks_by_passage,
+        ranks_by_unit,
         dedupe: report,
         duplicates,
         limit,
         refine_allowed,
         rerank_allowed,
-        semantic_ran: query_vector.is_some(),
+        semantic_ran,
         query_embedding: if params.telemetry {
             query_embedding
         } else {
             None
         },
         snippet_reuse,
+        copies,
     };
-    run_reranked_stage(state, ranking, cancel, wiring, snippet_wiring, progress)
+    run_reranked_stage(
+        state,
+        ranking,
+        cancel,
+        wiring,
+        snippet_wiring,
+        Some(params.hydration),
+        progress,
+    )
 }
 
 /// One pass's `Refined` state: everything the `Reranked` stage consumes.
@@ -1352,7 +1389,7 @@ pub struct RefinedState {
     diversity_vectors: Option<HashMap<PassageId, Vec<f32>>>,
     diversity_aspects: Vec<String>,
     protected_documents: HashSet<DocId>,
-    protected_passages: HashSet<i64>,
+    protected_units: HashSet<UnitRef>,
     document: Option<DocumentLayerReport>,
     filter_report: Option<FilterReport>,
     events: Vec<RankingEvent>,
@@ -1362,7 +1399,7 @@ pub struct RefinedState {
     /// Fusion diagnostics the reranked outcome reports unchanged.
     fused_ns: u64,
     candidates_in: usize,
-    ranks_by_passage: HashMap<i64, Vec<RetrieverRank>>,
+    ranks_by_unit: HashMap<UnitRef, Vec<RetrieverRank>>,
     dedupe: DedupeReport,
     duplicates: Vec<crate::document::DuplicateCluster>,
     limit: usize,
@@ -1372,7 +1409,9 @@ pub struct RefinedState {
     query_embedding: Option<QueryEmbeddingTiming>,
     /// Snippets already extracted during the `Refined` emission, carried so a
     /// Tier-2 `search_reranked_from_refined` upgrade reuses them (S3.4 / M4).
-    snippet_reuse: Option<HashMap<i64, outcome::ReusedSnippet>>,
+    snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>>,
+    /// What the results say about their copies (SPEC-0002-R73).
+    copies: CopySets,
 }
 
 impl RefinedState {
@@ -1409,7 +1448,7 @@ impl RefinedState {
                 .map(|entry| entry.text.len() + entry.snippet_text.len() + 96)
                 .sum()
         });
-        passages + vectors + groups + snippets + 4_096
+        passages + vectors + groups + snippets + self.copies.estimated_bytes() + 4_096
     }
 }
 
@@ -1441,17 +1480,20 @@ pub fn search_reranked_from_refined(
         cancel,
         wiring,
         snippet_wiring,
+        None,
         Some(options),
     )
 }
 
 /// The reranked stage of one pass over its `Refined` state (SPEC-0010 §5.5).
+/// `hydration` is `None` for a state that was handed off.
 fn run_reranked_stage(
     state: RefinedState,
     ranking: &RankingConfig,
     cancel: Option<&CancelToken>,
     wiring: &crate::rerank::RerankWiring<'_>,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
+    hydration: Option<&dyn Hydration>,
     mut progress: Option<&mut crate::progressive::ProgressiveOptions<'_>>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
     let RefinedState {
@@ -1466,7 +1508,7 @@ fn run_reranked_stage(
         diversity_vectors,
         diversity_aspects,
         protected_documents,
-        protected_passages,
+        protected_units,
         mut document,
         mut filter_report,
         mut events,
@@ -1474,7 +1516,7 @@ fn run_reranked_stage(
         phrases,
         fused_ns,
         candidates_in,
-        ranks_by_passage,
+        ranks_by_unit,
         dedupe: report,
         duplicates,
         limit,
@@ -1483,13 +1525,18 @@ fn run_reranked_stage(
         semantic_ran,
         query_embedding,
         snippet_reuse,
+        mut copies,
     } = state;
     let pass_clock = crate::rerank::PassClock::default();
     let progressive = progress.is_some();
     // Reranked emission (WP-4.8; R44-R50; ADR-0027). It starts from the final
     // Refined ordering, so a skip or a failure keeps it untouched (R48).
     let mut rerank = seeky_core::RerankOutcome::Disabled;
-    let mut reranked_passages: Option<HashSet<i64>> = None;
+    let mut reranked_units: Option<HashSet<UnitRef>> = None;
+    // SPEC-0010-R49: once documents are reranked, a file keeps the number of
+    // the place that it had, and is ordered and scored with none of them.
+    let mut held_files: Vec<((ChunkContext, f64), usize)> = Vec::new();
+    let mut held_groups: Vec<crate::document::DocumentGroup> = Vec::new();
     if !rerank_allowed {
         // R19: the class forbids the reranked emission and says so.
         rerank = rerank::class_forbidden().0;
@@ -1507,19 +1554,19 @@ fn run_reranked_stage(
         // cross-encoder scoring so `token_budget` truncation never strips date
         // context on long passages or OCR pages, while leaving `context.text`
         // verbatim for snippets.
-        let owned_texts: BTreeMap<i64, std::borrow::Cow<'_, str>> = survivors
+        let owned_texts: BTreeMap<UnitRef, std::borrow::Cow<'_, str>> = survivors
             .iter()
             .map(|(context, _)| {
                 let text = match context.doc_context.as_deref().filter(|ctx| !ctx.is_empty()) {
                     Some(ctx) => std::borrow::Cow::Owned(format!("{ctx}\n{}", context.text)),
                     None => std::borrow::Cow::Borrowed(context.text.as_str()),
                 };
-                (context.chunk_id, text)
+                (context.unit, text)
             })
             .collect();
-        let texts: BTreeMap<i64, &str> = owned_texts
+        let texts: BTreeMap<UnitRef, &str> = owned_texts
             .iter()
-            .map(|(&id, text)| (id, text.as_ref()))
+            .map(|(&unit, text)| (unit, text.as_ref()))
             .collect();
         // A pass-local cache is the default; the engine shares one instance.
         let owned_cache = rerank::RerankCache::new(ranking.rerank.cache_capacity);
@@ -1583,9 +1630,24 @@ fn run_reranked_stage(
                 scored_pairs,
             );
             let scores = report.scores;
-            reranked_passages = Some(scores.keys().copied().collect());
+            held_files = files_in_place(refined_selection(
+                &survivors,
+                &diverse,
+                &protected_units,
+                &phrases,
+                ranking,
+                refine_allowed,
+                limit,
+            ));
+            survivors.retain(|(context, _)| context.unit.file().is_none());
+            let (file_groups, pre_diversity): (Vec<_>, Vec<_>) = pre_diversity
+                .unwrap_or_default()
+                .into_iter()
+                .partition(is_file_group);
+            held_groups = file_groups;
+            reranked_units = Some(scores.keys().copied().collect());
             for (context, score) in &mut survivors {
-                if let Some(value) = scores.get(&context.chunk_id) {
+                if let Some(value) = scores.get(&context.unit) {
                     *score = f64::from(*value);
                 }
             }
@@ -1595,18 +1657,16 @@ fn run_reranked_stage(
             // RRF scores of unreranked tail documents `U` or unscored sibling
             // passages (ADR-0081, SPEC-0010-R49). There is no second Document
             // stage.
-            let (mut reranked_docs, mut unreranked_docs): (Vec<_>, Vec<_>) = pre_diversity
-                .unwrap_or_default()
-                .into_iter()
-                .partition(|grouped| {
+            let (mut reranked_docs, mut unreranked_docs): (Vec<_>, Vec<_>) =
+                pre_diversity.into_iter().partition(|grouped| {
                     grouped
                         .candidates
                         .iter()
-                        .any(|candidate| scores.contains_key(&candidate.passage.0))
+                        .any(|candidate| scores.contains_key(&candidate.unit))
                 });
             for grouped in &mut reranked_docs {
                 for candidate in &mut grouped.candidates {
-                    if let Some(value) = scores.get(&candidate.passage.0) {
+                    if let Some(value) = scores.get(&candidate.unit) {
                         candidate.score = f64::from(*value);
                     }
                 }
@@ -1630,10 +1690,10 @@ fn run_reranked_stage(
                 &rerank_doc_config,
                 &ranking.length,
                 &analysis,
-                &retrieval.rankings,
+                &retrieval,
                 &survivors,
                 &depths,
-                reranked_passages.as_ref(),
+                reranked_units.as_ref(),
             );
             if !reaggregation.documents.is_empty() && !unreranked_docs.is_empty() {
                 stitch_reranked_and_tail_scores(&mut reaggregation.documents, &mut unreranked_docs);
@@ -1660,9 +1720,9 @@ fn run_reranked_stage(
             retrieve::poll(cancel)?;
             let started = Instant::now();
             let diversity_in = reaggregation.documents.len();
-            let reranked_texts: BTreeMap<i64, &str> = survivors
+            let reranked_texts: BTreeMap<UnitRef, &str> = survivors
                 .iter()
-                .map(|(context, _)| (context.chunk_id, context.text.as_str()))
+                .map(|(context, _)| (context.unit, context.text.as_str()))
                 .collect();
             let reranked_documents = diversity::diversify(
                 &diversity::DiversityInput {
@@ -1672,7 +1732,7 @@ fn run_reranked_stage(
                     texts: &reranked_texts,
                     aspects: &diversity_aspects,
                     protected_documents: &protected_documents,
-                    protected_passages: &protected_passages,
+                    protected_units: &protected_units,
                 },
                 &ranking.diversity,
             )
@@ -1696,32 +1756,32 @@ fn run_reranked_stage(
             );
             // The reranked ordering replaces the refined one: survivors follow
             // the document order and each document's passage order.
-            let by_passage: HashMap<i64, (ChunkContext, f64)> = survivors
+            let by_unit: HashMap<UnitRef, (ChunkContext, f64)> = survivors
                 .drain(..)
-                .map(|(context, score)| (context.chunk_id, (context, score)))
+                .map(|(context, score)| (context.unit, (context, score)))
                 .collect();
-            let mut ordered: Vec<(ChunkContext, f64)> = Vec::with_capacity(by_passage.len());
-            let mut placed: HashSet<i64> = HashSet::with_capacity(by_passage.len());
+            let mut ordered: Vec<(ChunkContext, f64)> = Vec::with_capacity(by_unit.len());
+            let mut placed: HashSet<UnitRef> = HashSet::with_capacity(by_unit.len());
             for grouped in &reranked_documents {
                 for candidate in &grouped.candidates {
-                    if placed.contains(&candidate.passage.0) {
+                    if placed.contains(&candidate.unit) {
                         continue;
                     }
-                    if let Some((context, _)) = by_passage.get(&candidate.passage.0) {
-                        placed.insert(candidate.passage.0);
+                    if let Some((context, _)) = by_unit.get(&candidate.unit) {
+                        placed.insert(candidate.unit);
                         ordered.push((context.clone(), candidate.score));
                     }
                 }
             }
-            let mut leftovers: Vec<(ChunkContext, f64)> = by_passage
+            let mut leftovers: Vec<(ChunkContext, f64)> = by_unit
                 .into_values()
-                .filter(|(context, _)| !placed.contains(&context.chunk_id))
+                .filter(|(context, _)| !placed.contains(&context.unit))
                 .collect();
             leftovers.sort_by(|left, right| {
                 right
                     .1
                     .total_cmp(&left.1)
-                    .then_with(|| left.0.chunk_id.cmp(&right.0.chunk_id))
+                    .then_with(|| left.0.unit.cmp(&right.0.unit))
             });
             ordered.extend(leftovers);
             survivors = ordered;
@@ -1731,6 +1791,8 @@ fn run_reranked_stage(
     }
 
     let rerank_ran = matches!(rerank, seeky_core::RerankOutcome::Applied { .. });
+    // The documents fill the places that the held files leave.
+    let room = limit.saturating_sub(held_files.len());
 
     // Refined/Reranked final selection (R9, R52, R53): when the document layer
     // is enabled, collapse to one representative passage per document over
@@ -1741,11 +1803,11 @@ fn run_reranked_stage(
         survivors = collapse_to_document_hits(
             &survivors,
             &diverse,
-            &protected_passages,
-            reranked_passages.as_ref(),
+            &protected_units,
+            reranked_units.as_ref(),
             ranking.document.order_non_reranked_by_document_score,
             &phrases,
-            limit,
+            room,
         );
     } else {
         if refine_allowed && ranking.diversity.enabled {
@@ -1757,15 +1819,21 @@ fn run_reranked_stage(
             // and the final hit order is still score-first inside `build_hits`.
             survivors.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, &phrases));
         }
-        survivors.truncate(limit);
+        survivors.truncate(room);
     }
+    let held: Vec<(UnitRef, usize)> = held_files
+        .iter()
+        .map(|((context, _), place)| (context.unit, *place))
+        .collect();
+    survivors.extend(held_files.into_iter().map(|(entry, _)| entry));
+    diverse.extend(held_groups);
     let selected = survivors.len();
     retrieve::poll(cancel)?;
     let started = Instant::now();
     // Snippets run last, in the Refined emission, over the results this
     // emission will show (SPEC-0011-R30). The class budget may stop the pass at
     // Hybrid; the stage still reports why.
-    let (hits, built_snippets, snippet_report) = {
+    let (hits, units, computed_scores, built_snippets, snippet_report) = {
         let owned_clock = crate::snippet::SnippetPassClock::default();
         let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
         let expanded_sources = doc_sources
@@ -1797,6 +1865,7 @@ fn run_reranked_stage(
                 headroom_ms: snippet_wiring.headroom_ms,
                 reuse: snippet_reuse.as_ref(),
             },
+            &held,
         )?;
         let degraded_emission = if progressive && rerank_ran {
             Emission::Reranked
@@ -1837,8 +1906,18 @@ fn run_reranked_stage(
                 );
             }
         }
-        (built.hits, built.snippets, built.report)
+        (
+            built.hits,
+            built.units,
+            built.scores,
+            built.snippets,
+            built.report,
+        )
     };
+    let mut hits = hits;
+    copies
+        .mark(&mut hits, &units, hydration)
+        .map_err(RankingError::Store)?;
     // SPEC-0002-R22: the final selection truncated the survivors again, so the
     // report's `returned` follows the hits this outcome carries.
     if let Some(report) = filter_report.as_mut() {
@@ -1875,8 +1954,11 @@ fn run_reranked_stage(
                 .is_some_and(|report| report.dropped_by_cap > 0),
     };
     let shortfall = limit.saturating_sub(hits.len());
-    let ranked_hits = outcome::ranked_hits(&hits, &ranks_by_passage);
+    let ranked_hits = outcome::ranked_hits(&hits, &units, &computed_scores, &ranks_by_unit);
     let length_report = document.as_ref().map(|report| report.length.clone());
+    if rerank_ran {
+        retrieval.unanswered.report(Emission::Reranked, &mut events);
+    }
     // The Reranked emission closes a progressive pass whose Refined update was
     // already delivered (and marked non-final). A rerank that failed open keeps
     // the Refined ordering and reports why; it is never fabricated without a
@@ -2058,19 +2140,19 @@ fn document_channel_sources(
     survivors: &[(ChunkContext, f64)],
     retrieval: &retrieve::Retrieval,
 ) -> HashMap<DocId, u8> {
-    let lexical: HashSet<i64> = retrieval.lexical.iter().map(|id| id.0).collect();
-    let dense: HashSet<i64> = retrieval.dense.iter().map(|id| id.0).collect();
-    let filename: HashSet<i64> = retrieval.filename.iter().map(|id| id.0).collect();
+    let lexical: HashSet<UnitRef> = retrieval.lexical.iter().copied().collect();
+    let dense: HashSet<UnitRef> = retrieval.dense.iter().copied().collect();
+    let filename: HashSet<UnitRef> = retrieval.filename.iter().copied().collect();
     let mut by_doc: HashMap<DocId, u8> = HashMap::new();
     for (context, _) in survivors {
         let mut bits = 0_u8;
-        if lexical.contains(&context.chunk_id) {
+        if lexical.contains(&context.unit) {
             bits |= CHANNEL_LEXICAL;
         }
-        if dense.contains(&context.chunk_id) {
+        if dense.contains(&context.unit) {
             bits |= CHANNEL_DENSE;
         }
-        if filename.contains(&context.chunk_id) {
+        if filename.contains(&context.unit) {
             bits |= CHANNEL_FILENAME;
         }
         if bits != 0 {
@@ -2081,26 +2163,26 @@ fn document_channel_sources(
 }
 
 /// Project document-level matched channels onto the chosen representative
-/// passage IDs so `outcome::build_hits` tags each document card with every
+/// units so `outcome::build_hits` tags each document card with every
 /// channel that matched any of its chunks.
 fn hit_sources_for_hits(
     hits: &[(ChunkContext, f64)],
     doc_sources: &HashMap<DocId, u8>,
-) -> (Vec<PassageId>, Vec<PassageId>, Vec<PassageId>) {
+) -> (Vec<UnitRef>, Vec<UnitRef>, Vec<UnitRef>) {
     let mut lexical = Vec::new();
     let mut dense = Vec::new();
     let mut filename = Vec::new();
     for (context, _) in hits {
         let bits = doc_sources.get(&context.doc_id).copied().unwrap_or(0);
-        let id = PassageId(context.chunk_id);
+        let unit = context.unit;
         if bits & CHANNEL_LEXICAL != 0 {
-            lexical.push(id);
+            lexical.push(unit);
         }
         if bits & CHANNEL_DENSE != 0 {
-            dense.push(id);
+            dense.push(unit);
         }
         if bits & CHANNEL_FILENAME != 0 {
-            filename.push(id);
+            filename.push(unit);
         }
     }
     (lexical, dense, filename)
@@ -2112,32 +2194,32 @@ fn hit_sources_for_hits(
 /// cross-encoder scores were applied (so a negative logit is never overridden
 /// by an unscored sibling chunk's positive RRF score), and breaks ties by score
 /// descending then passage ID ascending (R8).
-fn select_document_passage<'a>(
+fn select_document_unit<'a>(
     document: &'a crate::document::DocumentGroup,
-    protected_passages: &HashSet<i64>,
-    reranked_passages: Option<&HashSet<i64>>,
+    protected_units: &HashSet<UnitRef>,
+    reranked_units: Option<&HashSet<UnitRef>>,
 ) -> Option<&'a Candidate> {
     let best_of = |iter: &mut dyn Iterator<Item = &'a Candidate>| {
         iter.max_by(|left, right| {
             left.score
                 .total_cmp(&right.score)
-                .then_with(|| right.passage.cmp(&left.passage))
+                .then_with(|| right.unit.cmp(&left.unit))
         })
     };
-    if !protected_passages.is_empty() {
+    if !protected_units.is_empty() {
         let mut protected = document
             .candidates
             .iter()
-            .filter(|candidate| protected_passages.contains(&candidate.passage.0));
+            .filter(|candidate| protected_units.contains(&candidate.unit));
         if let Some(best) = best_of(&mut protected) {
             return Some(best);
         }
     }
-    if let Some(reranked) = reranked_passages {
+    if let Some(reranked) = reranked_units {
         let mut scored = document
             .candidates
             .iter()
-            .filter(|candidate| reranked.contains(&candidate.passage.0));
+            .filter(|candidate| reranked.contains(&candidate.unit));
         if let Some(best) = best_of(&mut scored) {
             return Some(best);
         }
@@ -2176,28 +2258,27 @@ fn title_tiebreak_doc_config(document: &seeky_core::DocumentConfig) -> seeky_cor
 fn collapse_to_document_hits(
     survivors: &[(ChunkContext, f64)],
     documents: &[crate::document::DocumentGroup],
-    protected_passages: &HashSet<i64>,
-    reranked_passages: Option<&HashSet<i64>>,
+    protected_units: &HashSet<UnitRef>,
+    reranked_units: Option<&HashSet<UnitRef>>,
     order_by_document_score: bool,
     phrases: &[String],
     limit: usize,
 ) -> Vec<(ChunkContext, f64)> {
-    let by_passage: HashMap<i64, &(ChunkContext, f64)> = survivors
+    let by_unit: HashMap<UnitRef, &(ChunkContext, f64)> = survivors
         .iter()
-        .map(|entry| (entry.0.chunk_id, entry))
+        .map(|entry| (entry.0.unit, entry))
         .collect();
     let mut selected: Vec<(ChunkContext, f64)> = Vec::with_capacity(documents.len());
     for document in documents {
-        let Some(best) = select_document_passage(document, protected_passages, reranked_passages)
-        else {
+        let Some(best) = select_document_unit(document, protected_units, reranked_units) else {
             continue;
         };
-        if let Some((context, _)) = by_passage.get(&best.passage.0) {
+        if let Some((context, _)) = by_unit.get(&best.unit) {
             // ADR-0081 / SPEC-0010-R49: on the Reranked emission (and when
             // ADR-0083 S3.4 enables `order_non_reranked_by_document_score`),
             // emit `document.score` instead of raw passage `best.score` so
             // document signals (`p_max 10 : title 1`) decide the visible order.
-            let hit_score = if reranked_passages.is_some() || order_by_document_score {
+            let hit_score = if reranked_units.is_some() || order_by_document_score {
                 document.score
             } else {
                 best.score
@@ -2212,13 +2293,65 @@ fn collapse_to_document_hits(
             .then_with(|| left.0.doc_id.cmp(&right.0.doc_id))
             .then_with(|| left.0.start.cmp(&right.0.start))
             .then_with(|| left.0.end.cmp(&right.0.end))
-            .then_with(|| left.0.chunk_id.cmp(&right.0.chunk_id))
+            .then_with(|| left.0.unit.cmp(&right.0.unit))
     });
     if !phrases.is_empty() {
         selected.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, phrases));
     }
     selected.truncate(limit);
     selected
+}
+
+/// The results that the `Refined` emission shows, before their snippets.
+fn refined_selection(
+    survivors: &[(ChunkContext, f64)],
+    diverse: &[crate::document::DocumentGroup],
+    protected_units: &HashSet<UnitRef>,
+    phrases: &[String],
+    ranking: &RankingConfig,
+    refine_allowed: bool,
+    limit: usize,
+) -> Vec<(ChunkContext, f64)> {
+    if ranking.document.enabled {
+        return collapse_to_document_hits(
+            survivors,
+            diverse,
+            protected_units,
+            None,
+            ranking.document.order_non_reranked_by_document_score,
+            phrases,
+            limit,
+        );
+    }
+    let mut top = survivors.to_vec();
+    if refine_allowed && ranking.diversity.enabled {
+        top = apply_diversity_selection(top, diverse);
+    }
+    if !phrases.is_empty() {
+        top.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, phrases));
+    }
+    top.truncate(limit);
+    top
+}
+
+/// The files of a list and the number of the place of each in the order in
+/// which it is shown (SPEC-0010-R49).
+fn files_in_place(mut shown: Vec<(ChunkContext, f64)>) -> Vec<((ChunkContext, f64), usize)> {
+    shown.sort_by(|left, right| outcome::shown_order((&left.0, left.1), (&right.0, right.1)));
+    shown
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (context, _))| context.unit.file().is_some())
+        .map(|(place, entry)| (entry, place))
+        .collect()
+}
+
+/// Whether a document is a file without a passage, its only unit.
+fn is_file_group(document: &crate::document::DocumentGroup) -> bool {
+    document
+        .candidates
+        .iter()
+        .all(|candidate| candidate.unit.file().is_some())
 }
 
 /// Build the v1 hit list of one emission from hydrated candidates.
@@ -2262,6 +2395,7 @@ fn build_hit_list(
             headroom_ms: snippet_wiring.headroom_ms,
             reuse: None,
         },
+        &[],
     )
 }
 
@@ -2275,8 +2409,8 @@ fn build_hit_list(
 /// as it did before.
 fn reusable_snippets(
     built: &outcome::BuiltHits,
-    texts: &HashMap<i64, String>,
-) -> Option<HashMap<i64, outcome::ReusedSnippet>> {
+    texts: &HashMap<UnitRef, String>,
+) -> Option<HashMap<UnitRef, outcome::ReusedSnippet>> {
     if built
         .report
         .as_ref()
@@ -2284,16 +2418,16 @@ fn reusable_snippets(
     {
         return None;
     }
-    let mut reusable: HashMap<i64, outcome::ReusedSnippet> = HashMap::new();
-    for (hit, snippet) in built.hits.iter().zip(built.snippets.iter()) {
+    let mut reusable: HashMap<UnitRef, outcome::ReusedSnippet> = HashMap::new();
+    for (unit, snippet) in built.units.iter().zip(built.snippets.iter()) {
         let Some(snippet) = snippet else {
             continue;
         };
-        let Some(text) = texts.get(&hit.chunk_id) else {
+        let Some(text) = texts.get(unit) else {
             continue;
         };
         reusable.insert(
-            hit.chunk_id,
+            *unit,
             outcome::ReusedSnippet {
                 text: text.clone(),
                 snippet_text: snippet.text.clone(),
@@ -2312,6 +2446,44 @@ pub(crate) struct EmissionOutcome {
     filter: Option<FilterReport>,
     /// The passage hydration this emission performed.
     hydration: HydrationTiming,
+}
+
+/// Read the context of every unit of `units` that this search has not read
+/// yet: a passage by its ID, a file without one by its record (SPEC-0006-R72).
+fn hydrate_missing<'a>(
+    hydration: &dyn Hydration,
+    units: impl Iterator<Item = &'a UnitRef>,
+    hydrated: &mut HashMap<UnitRef, ChunkContext>,
+) -> std::result::Result<HydrationTiming, RankingError> {
+    let mut passages = Vec::new();
+    let mut files = Vec::new();
+    for unit in units.filter(|unit| !hydrated.contains_key(unit)) {
+        match *unit {
+            UnitRef::Passage(id) => passages.push(id),
+            UnitRef::File(id) => files.push(id),
+            // The text path drops visual units after the fusion (ADR-0023).
+            UnitRef::Visual(_) => {}
+        }
+    }
+    let started = Instant::now();
+    let mut returned = 0;
+    if !passages.is_empty() {
+        let contexts = hydration.hydrate(&passages).map_err(RankingError::Store)?;
+        returned += contexts.len();
+        hydrated.extend(contexts.into_iter().map(|context| (context.unit, context)));
+    }
+    if !files.is_empty() {
+        let contexts = hydration
+            .hydrate_files(&files)
+            .map_err(RankingError::Store)?;
+        returned += contexts.len();
+        hydrated.extend(contexts.into_iter().map(|context| (context.unit, context)));
+    }
+    Ok(HydrationTiming {
+        duration_ns: retrieve::elapsed_ns(started),
+        requested: passages.len() + files.len(),
+        returned,
+    })
 }
 
 /// One emission's passage hydration, for the `hydrate` stage row.
@@ -2339,61 +2511,31 @@ fn instant_emission(
     analysis: &seeky_core::QueryAnalysis,
     retrieval: &retrieve::Retrieval,
     depths: &RankingCandidateDepths,
-    pushdown: Option<&ResolvedFilter>,
+    filters: &SearchFilters<'_>,
     boolean_post_filter: bool,
-    environment: &QueryEnvironment<'_>,
     limit: usize,
     cancel: Option<&CancelToken>,
     document_config: &seeky_core::DocumentConfig,
     ranking: &RankingConfig,
-    hydrated: &mut HashMap<i64, ChunkContext>,
+    hydrated: &mut HashMap<UnitRef, ChunkContext>,
 ) -> std::result::Result<EmissionOutcome, RankingError> {
-    let mut ids: Vec<PassageId> =
+    let mut units: Vec<UnitRef> =
         Vec::with_capacity(retrieval.filename.len() + retrieval.lexical.len());
-    let mut seen: HashSet<i64> = HashSet::new();
-    for id in retrieval.filename.iter().chain(retrieval.lexical.iter()) {
-        if seen.insert(id.0) {
-            ids.push(*id);
+    let mut seen: HashSet<UnitRef> = HashSet::new();
+    for unit in retrieval.filename.iter().chain(retrieval.lexical.iter()) {
+        if seen.insert(*unit) {
+            units.push(*unit);
         }
     }
-    let missing: Vec<PassageId> = ids
-        .iter()
-        .copied()
-        .filter(|id| !hydrated.contains_key(&id.0))
-        .collect();
-    let hydration_started = Instant::now();
-    let mut hydration = HydrationTiming {
-        requested: missing.len(),
-        ..HydrationTiming::default()
-    };
-    if !missing.is_empty() {
-        let contexts = params
-            .hydration
-            .hydrate(&missing)
-            .map_err(RankingError::Store)?;
-        hydration.returned = contexts.len();
-        hydrated.extend(
-            contexts
-                .into_iter()
-                .map(|context| (context.chunk_id, context)),
-        );
-    }
-    hydration.duration_ns = retrieve::elapsed_ns(hydration_started);
-    let mut candidates: Vec<(ChunkContext, f64)> = Vec::with_capacity(ids.len());
-    for (position, id) in ids.iter().enumerate() {
-        if let Some(context) = hydrated.get(&id.0) {
+    let hydration = hydrate_missing(params.hydration, units.iter(), hydrated)?;
+    let mut candidates: Vec<(ChunkContext, f64)> = Vec::with_capacity(units.len());
+    for (position, unit) in units.iter().enumerate() {
+        if let Some(context) = hydrated.get(unit) {
             candidates.push((context.clone(), 1.0 / (position as f64 + 1.0)));
         }
     }
     let examined = candidates.len();
-    if let Some(filter) = params.filter
-        && pushdown.is_none()
-    {
-        candidates.retain(|(context, _)| context_matches(filter, context));
-    }
-    if let Some(filter) = inline_filter(analysis, environment) {
-        candidates.retain(|(context, _)| context_matches(&filter, context));
-    }
+    candidates.retain(|(context, _)| filters.passes_after_cut(context));
     if boolean_post_filter && let Some(expr) = &analysis.boolean {
         retain_boolean_matches(expr, &mut candidates);
     }
@@ -2403,15 +2545,15 @@ fn instant_emission(
     } else {
         None
     };
-    let by_chunk: HashMap<i64, (ChunkContext, f64)> = candidates
+    let by_unit: HashMap<UnitRef, (ChunkContext, f64)> = candidates
         .iter()
-        .map(|(context, score)| (context.chunk_id, (context.clone(), *score)))
+        .map(|(context, score)| (context.unit, (context.clone(), *score)))
         .collect();
     let grouping = group(
         candidates
             .into_iter()
             .map(|(context, score)| Candidate {
-                passage: PassageId(context.chunk_id),
+                unit: context.unit,
                 doc_id: context.doc_id.clone(),
                 score,
                 ranks: Vec::new(),
@@ -2428,7 +2570,7 @@ fn instant_emission(
             document.candidates.len()
         };
         for candidate in document.candidates.iter().take(take) {
-            if let Some(entry) = by_chunk.get(&candidate.passage.0) {
+            if let Some(entry) = by_unit.get(&candidate.unit) {
                 top.push(entry.clone());
             }
         }
@@ -2454,9 +2596,7 @@ fn instant_emission(
         &instant_depths,
         retrieval.candidate_cap_reached,
     );
-    let filter_report = instant_filter_report(
-        params,
-        pushdown,
+    let filter_report = filters.report(
         examined,
         matched,
         built.hits.len(),
@@ -2469,37 +2609,6 @@ fn instant_emission(
         depth,
         filter: filter_report,
         hydration,
-    })
-}
-
-/// The FilterReport of an emission that ran no post-filtering of its own.
-fn instant_filter_report(
-    params: &SearchParameters<'_>,
-    pushdown: Option<&ResolvedFilter>,
-    examined: usize,
-    matched: usize,
-    returned: usize,
-    candidate_cap_reached: bool,
-    limit: usize,
-) -> Option<FilterReport> {
-    let filter = params.filter?;
-    let mode = if pushdown.is_some() {
-        FilterMode::Pushdown
-    } else {
-        FilterMode::Post
-    };
-    let applications = filter
-        .active_kinds()
-        .into_iter()
-        .map(|kind| FilterApplication { kind, mode })
-        .collect();
-    Some(FilterReport {
-        mode,
-        applications,
-        examined,
-        matched,
-        returned,
-        possibly_incomplete: candidate_cap_reached && matched < limit,
     })
 }
 
@@ -2530,11 +2639,8 @@ fn rerank_would_run(
     if pairs.is_empty() {
         return false;
     }
-    let available: HashSet<i64> = survivors
-        .iter()
-        .map(|(context, _)| context.chunk_id)
-        .collect();
-    if !pairs.iter().all(|pair| available.contains(&pair.passage.0)) {
+    let available: HashSet<UnitRef> = survivors.iter().map(|(context, _)| context.unit).collect();
+    if !pairs.iter().all(|pair| available.contains(&pair.unit)) {
         return false;
     }
     let budget_ms = config
@@ -2608,7 +2714,7 @@ fn hydrate_passage_vectors(
     };
     let ids: Vec<PassageId> = candidates
         .iter()
-        .map(|candidate| candidate.passage)
+        .filter_map(|candidate| candidate.unit.passage())
         .collect();
     let vectors: HashMap<PassageId, Vec<f32>> = hydration
         .passage_vectors(&ids)
@@ -2638,7 +2744,7 @@ fn hydrate_diversity_vectors(
     }
     let ids: Vec<PassageId> = candidates
         .iter()
-        .map(|candidate| candidate.passage)
+        .filter_map(|candidate| candidate.unit.passage())
         .collect();
     let vectors: HashMap<PassageId, Vec<f32>> = hydration
         .passage_vectors(&ids)
@@ -2662,14 +2768,14 @@ fn apply_diversity_selection(
     survivors: Vec<(ChunkContext, f64)>,
     documents: &[crate::document::DocumentGroup],
 ) -> Vec<(ChunkContext, f64)> {
-    let by_passage: HashMap<i64, (ChunkContext, f64)> = survivors
+    let by_unit: HashMap<UnitRef, (ChunkContext, f64)> = survivors
         .into_iter()
-        .map(|(context, score)| (context.chunk_id, (context, score)))
+        .map(|(context, score)| (context.unit, (context, score)))
         .collect();
-    let mut ordered = Vec::with_capacity(by_passage.len());
+    let mut ordered = Vec::with_capacity(by_unit.len());
     for document in documents {
         for candidate in &document.candidates {
-            if let Some(entry) = by_passage.get(&candidate.passage.0) {
+            if let Some(entry) = by_unit.get(&candidate.unit) {
                 ordered.push(entry.clone());
             }
         }
@@ -2688,12 +2794,12 @@ fn aggregate_documents(
     config: &seeky_core::DocumentConfig,
     length: &seeky_core::LengthConfig,
     analysis: &QueryAnalysis,
-    rankings: &[retrieve::FusionRanking],
+    retrieval: &retrieve::Retrieval,
     survivors: &[(ChunkContext, f64)],
     depths: &RankingCandidateDepths,
 ) -> Option<DocumentLayerReport> {
     aggregate_documents_scoped(
-        grouping, config, length, analysis, rankings, survivors, depths, None,
+        grouping, config, length, analysis, retrieval, survivors, depths, None,
     )
 }
 
@@ -2703,13 +2809,13 @@ fn aggregate_documents_scoped(
     config: &seeky_core::DocumentConfig,
     length: &seeky_core::LengthConfig,
     analysis: &QueryAnalysis,
-    rankings: &[retrieve::FusionRanking],
+    retrieval: &retrieve::Retrieval,
     survivors: &[(ChunkContext, f64)],
     depths: &RankingCandidateDepths,
-    scored_passages: Option<&HashSet<i64>>,
+    scored_units: Option<&HashSet<UnitRef>>,
 ) -> Option<DocumentLayerReport> {
     if !config.enabled {
-        order_by_best_passage_scoped(&mut grouping.documents, scored_passages);
+        order_by_best_passage_scoped(&mut grouping.documents, scored_units);
         return None;
     }
     let content_terms: Vec<String> =
@@ -2717,51 +2823,46 @@ fn aggregate_documents_scoped(
             .into_iter()
             .map(str::to_string)
             .collect();
-    let mut evidence: BTreeMap<i64, PassageEvidence<'_>> = BTreeMap::new();
+    let mut evidence: BTreeMap<UnitRef, PassageEvidence<'_>> = BTreeMap::new();
     for (context, _) in survivors {
-        evidence.entry(context.chunk_id).or_insert(PassageEvidence {
+        evidence.entry(context.unit).or_insert(PassageEvidence {
             text: &context.text,
             filename_score: None,
         });
     }
     // `title` reads the raw filename score of the ordinal-0 passage the
     // retriever surfaced (§5.4); those are exactly the filename ranking's units.
-    let filename_scores: BTreeMap<i64, f32> = rankings
+    let filename_scores: BTreeMap<UnitRef, f32> = retrieval
+        .rankings
         .iter()
         .find(|ranking| ranking.tag.retriever == RetrieverKind::Filename)
         .map(|ranking| {
             ranking
                 .units
                 .iter()
-                .zip(ranking.scores.iter())
-                .filter_map(|(unit, score)| match unit {
-                    UnitRef::Passage(id) => Some((id.0, *score)),
-                    UnitRef::Visual(_) => None,
-                })
+                .copied()
+                .zip(ranking.scores.iter().copied())
                 .collect()
         })
         .unwrap_or_default();
-    for (passage, score) in &filename_scores {
-        if let Some(evidence) = evidence.get_mut(passage) {
+    for (unit, score) in &filename_scores {
+        if let Some(evidence) = evidence.get_mut(unit) {
             evidence.filename_score = Some(*score);
         }
     }
-    // `consensus` counts only the rankings the pass enabled (R25); the
-    // denominator is the configured count, so an enabled but empty ranking still
-    // lowers consensus rather than disappearing from it.
-    let enabled_rankings: Vec<RankingEvidence> = rankings
+    // `consensus` counts only the rankings the pass enabled (R25) whose index
+    // answered (R77); an enabled but empty ranking still lowers consensus
+    // rather than disappearing from it.
+    let enabled_rankings: Vec<RankingEvidence> = retrieval
+        .rankings
         .iter()
-        .filter(|ranking| ranking_enabled(ranking.tag.retriever, depths))
+        .filter(|ranking| {
+            ranking_enabled(ranking.tag.retriever, depths)
+                && !retrieval.unanswered.contains(ranking.tag.retriever)
+        })
         .map(|ranking| RankingEvidence {
             tag: ranking.tag.clone(),
-            passages: ranking
-                .units
-                .iter()
-                .filter_map(|unit| match unit {
-                    UnitRef::Passage(id) => Some(*id),
-                    UnitRef::Visual(_) => None,
-                })
-                .collect(),
+            units: ranking.units.clone(),
         })
         .collect();
     Some(aggregate(
@@ -2772,7 +2873,7 @@ fn aggregate_documents_scoped(
             content_terms: &content_terms,
             rankings: &enabled_rankings,
             evidence: &evidence,
-            scored_passages,
+            scored_units,
         },
     ))
 }
@@ -2848,41 +2949,184 @@ fn record_event(
     }));
 }
 
-/// The filter to push down, if every enabled backend applies it itself.
+/// The filters of one search, and how each one acts: before the lists, as part
+/// of the one set of files that every index gets (SPEC-0010-R17), or after
+/// them, for a backend that cannot take a set (SPEC-0006-R22).
+struct SearchFilters<'a> {
+    /// The filter of the request.
+    request: Option<(&'a ResolvedFilter, FilterMode)>,
+    /// The filter that the query has.
+    inline: Option<(ResolvedFilter, FilterMode)>,
+    /// For a typed `in:` that acts after the cut: the paths that pass the typed
+    /// filter. A candidate alone cannot say which folders hold it below its root.
+    typed_paths: Option<HashSet<String>>,
+}
+
+impl<'a> SearchFilters<'a> {
+    fn of(
+        params: &SearchParameters<'a>,
+        depths: &RankingCandidateDepths,
+        analysis: &QueryAnalysis,
+    ) -> std::result::Result<Self, StoreError> {
+        let takes_sets = backends_take_files(params, depths);
+        let mode = |filter: &ResolvedFilter| {
+            let supported = filter
+                .active_kinds()
+                .iter()
+                .all(|kind| params.filter_support.supports(*kind));
+            if takes_sets && supported {
+                FilterMode::Pushdown
+            } else {
+                FilterMode::Post
+            }
+        };
+        let request = params.filter.map(|filter| {
+            // Without its set, or without a predicate, there is nothing to push.
+            let mode = if params.allowed_files.is_some() && !filter.is_empty() {
+                mode(filter)
+            } else {
+                FilterMode::Post
+            };
+            (filter, mode)
+        });
+        let inline = inline_filter(analysis).map(|filter| {
+            let mode = mode(&filter);
+            (filter, mode)
+        });
+        let typed_paths = match &inline {
+            Some((filter, FilterMode::Post)) if !filter.folder_chains.is_empty() => {
+                let matching = params.hydration.matching_files(filter)?;
+                let files = params.hydration.hydrate_files(matching.ids())?;
+                Some(files.into_iter().map(|file| file.path).collect())
+            }
+            _ => None,
+        };
+        Ok(Self {
+            request,
+            inline,
+            typed_paths,
+        })
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&ResolvedFilter, FilterMode)> {
+        let inline = self.inline.as_ref().map(|(filter, mode)| (filter, *mode));
+        self.request.into_iter().chain(inline)
+    }
+
+    /// The files that every index may return; `None` when no filter narrows
+    /// them before the lists.
+    fn files(
+        &self,
+        params: &SearchParameters<'a>,
+    ) -> std::result::Result<Option<Cow<'a, FileSet>>, StoreError> {
+        let request = params
+            .allowed_files
+            .filter(|_| matches!(self.request, Some((_, FilterMode::Pushdown))));
+        let Some((inline, FilterMode::Pushdown)) = &self.inline else {
+            return Ok(request.map(Cow::Borrowed));
+        };
+        let matching = params.hydration.matching_files(inline)?;
+        Ok(Some(Cow::Owned(match request {
+            Some(request) => request.intersect(&matching),
+            None => matching,
+        })))
+    }
+
+    /// The files that the request may return (SPEC-0010-R76): those that the
+    /// indexes were asked for, cut with every filter that acts after the cut.
+    /// `None` is every file.
+    fn may_return<'s>(
+        &self,
+        hydration: &dyn Hydration,
+        filtered: Option<&'s FileSet>,
+        exact: &'s Option<FileSet>,
+    ) -> std::result::Result<Option<Cow<'s, FileSet>>, StoreError> {
+        // The exact set was made from the filtered one.
+        let mut files = exact.as_ref().or(filtered).map(Cow::Borrowed);
+        for (filter, mode) in self.iter() {
+            if mode == FilterMode::Post && !filter.is_empty() {
+                let matching = hydration.matching_files(filter)?;
+                files = Some(Cow::Owned(match &files {
+                    Some(files) => files.intersect(&matching),
+                    None => matching,
+                }));
+            }
+        }
+        Ok(files)
+    }
+
+    fn acts_after_cut(&self) -> bool {
+        self.iter().any(|(_, mode)| mode == FilterMode::Post)
+    }
+
+    /// Whether a candidate passes the filters that no index applied.
+    fn passes_after_cut(&self, context: &ChunkContext) -> bool {
+        let passes = |filter: &Option<(&ResolvedFilter, FilterMode)>| {
+            filter.is_none_or(|(filter, mode)| {
+                mode != FilterMode::Post || context_matches(filter, context)
+            })
+        };
+        let inline = self.inline.as_ref().map(|(filter, mode)| (filter, *mode));
+        passes(&self.request)
+            && match &self.typed_paths {
+                Some(paths) => paths.contains(&context.path),
+                None => passes(&inline),
+            }
+    }
+
+    fn report(
+        &self,
+        examined: usize,
+        matched: usize,
+        returned: usize,
+        candidate_cap_reached: bool,
+        limit: usize,
+    ) -> Option<FilterReport> {
+        self.iter().next()?;
+        let mode_of = |after_cut: bool| {
+            if after_cut {
+                FilterMode::Post
+            } else {
+                FilterMode::Pushdown
+            }
+        };
+        let applications = FilterKind::ORDER
+            .into_iter()
+            .filter_map(|kind| {
+                let mut modes = self
+                    .iter()
+                    .filter(|(filter, _)| filter.active_kinds().contains(&kind))
+                    .map(|(_, mode)| mode)
+                    .peekable();
+                modes.peek()?;
+                let mode = mode_of(modes.any(|mode| mode == FilterMode::Post));
+                Some(FilterApplication { kind, mode })
+            })
+            .collect();
+        Some(FilterReport {
+            mode: mode_of(self.acts_after_cut()),
+            applications,
+            examined,
+            matched,
+            returned,
+            possibly_incomplete: candidate_cap_reached && matched < limit,
+        })
+    }
+}
+
+/// Whether every enabled backend applies a set of files before its own cut.
 ///
 /// SPEC-0002-R22: a backend that does not declare `supports_pushdown` makes the
 /// caller post-filter and report `Post`, never `Pushdown`.
-fn pushdown_filter<'a>(
-    params: &SearchParameters<'a>,
-    depths: &RankingCandidateDepths,
-    query_vector: Option<&[f32]>,
-) -> Option<&'a ResolvedFilter> {
-    let filter = params.filter.filter(|filter| !filter.is_empty())?;
-    params.allowed_files?;
-    if !filter
-        .active_kinds()
-        .iter()
-        .all(|kind| params.filter_support.supports(*kind))
-    {
-        return None;
-    }
-    let lexical = params.first_stage.lexical.filter(|_| depths.lexical > 0);
-    let filename = params.first_stage.filename.filter(|_| depths.filename > 0);
-    let vector = params
-        .first_stage
-        .vector
-        .filter(|_| depths.dense > 0 && query_vector.is_some());
+fn backends_take_files(params: &SearchParameters<'_>, depths: &RankingCandidateDepths) -> bool {
+    let first_stage = params.first_stage;
+    let lexical = first_stage.lexical.ready().filter(|_| depths.lexical > 0);
+    let filename = first_stage.filename.ready().filter(|_| depths.filename > 0);
+    let vector = first_stage.vector.ready().filter(|_| depths.dense > 0);
     let declared = |descriptor: &BackendDescriptor| descriptor.supports_pushdown;
-    if lexical.is_some_and(|index| !declared(index.descriptor())) {
-        return None;
-    }
-    if filename.is_some_and(|index| !declared(index.descriptor())) {
-        return None;
-    }
-    if vector.is_some_and(|index| !declared(index.descriptor())) {
-        return None;
-    }
-    Some(filter)
+    lexical.is_none_or(|index| declared(index.descriptor()))
+        && filename.is_none_or(|index| declared(index.descriptor()))
+        && vector.is_none_or(|index| declared(index.descriptor()))
 }
 
 /// Post-filter hydrated candidates at document scope when the lexical backend
@@ -2918,46 +3162,17 @@ fn context_matches(filter: &ResolvedFilter, context: &ChunkContext) -> bool {
     )
 }
 
-/// The inline filter of the query in the pipeline's resolved shape (R17).
-///
-/// `ext:` and date predicates need no store lookup; `in:` uses the root the
-/// analyzer resolved against the caller's registry. A folder whose root is
-/// absent fails closed with a prefix no path can carry, so a filtered-out
-/// document is never resurrected (R20).
-fn inline_filter(
-    analysis: &seeky_core::QueryAnalysis,
-    environment: &QueryEnvironment<'_>,
-) -> Option<ResolvedFilter> {
+/// The inline filter of the query in the pipeline's resolved shape (R17). The
+/// store resolves the folder chains with the other predicates.
+fn inline_filter(analysis: &seeky_core::QueryAnalysis) -> Option<ResolvedFilter> {
     let filter = analysis.filters.as_ref()?;
-    let folder_absolute_prefix = filter.folder.as_ref().map(|folder| {
-        environment
-            .roots
-            .iter()
-            .find(|root| root.id == folder.root_id)
-            .map_or_else(
-                || format!("\u{0}/{}", folder.relative_prefix),
-                |root| {
-                    format!(
-                        "{}/{}",
-                        root.absolute_prefix.trim_end_matches('/'),
-                        folder.relative_prefix
-                    )
-                },
-            )
-    });
-    let resolved = ResolvedFilter {
+    Some(ResolvedFilter {
         extensions: filter.extensions.clone(),
         modified_after_ns: filter.modified_after_ns,
         modified_before_ns: filter.modified_before_ns,
-        folder_absolute_prefix,
-        min_bytes: filter.min_bytes,
-        max_bytes: filter.max_bytes,
-    };
-    if resolved.is_empty() {
-        None
-    } else {
-        Some(resolved)
-    }
+        folder_chains: filter.folders.clone(),
+        ..ResolvedFilter::default()
+    })
 }
 
 #[cfg(test)]
@@ -2968,13 +3183,13 @@ mod tests {
     use crate::progressive::{EmissionObserver, EmissionPayload, ProgressiveOptions};
     use crate::query::QueryEnvironment;
     use crate::rerank::RerankWiring;
-    use crate::retrieve::FirstStage;
+    use crate::retrieve::{FirstStage, IndexState};
     use crate::snippet::SnippetWiring;
     use seeky_core::{
         BackendDescriptor, ChunkContext, DedupeHydration, DocumentDigest, Emission, FileId,
         FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError, IndexKind,
-        LexicalIndex, LexicalQuery, Modality, PassageDigest, PassageId, RankingConfig, Scored,
-        StoreError, UnitFilter,
+        LexicalIndex, LexicalQuery, Modality, NameHit, PassageDigest, PassageId, RankingConfig,
+        Scored, StoreError, UnitFilter, UnitRef,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -2991,7 +3206,7 @@ mod tests {
 
     fn context(id: i64) -> ChunkContext {
         ChunkContext {
-            chunk_id: id,
+            unit: UnitRef::Passage(PassageId(id)),
             doc_id: "doc-1".into(),
             title: "doc".into(),
             path: "C:/corpus/doc.txt".into(),
@@ -3043,15 +3258,15 @@ mod tests {
             Ok(ids.iter().map(|id| context(id.0)).collect())
         }
 
-        fn ordinal_zero_passages(
+        fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn matching_files(
             &self,
-            files: &[FileId],
-        ) -> Result<Vec<Option<PassageId>>, StoreError> {
-            // File 1 owns passage 9, file 2 owns passage 10.
-            Ok(files
-                .iter()
-                .map(|file| Some(PassageId(file.0 + 8)))
-                .collect())
+            _filter: &seeky_core::ResolvedFilter,
+        ) -> Result<seeky_core::FileSet, StoreError> {
+            Ok(seeky_core::FileSet::default())
         }
     }
 
@@ -3125,17 +3340,16 @@ mod tests {
             _query: &FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<FileId>>, IndexError> {
-            Ok(vec![
-                Scored {
-                    unit: FileId(2),
-                    score: 2.0,
-                },
-                Scored {
-                    unit: FileId(1),
-                    score: 1.5,
-                },
-            ])
+        ) -> Result<Vec<NameHit>, IndexError> {
+            Ok([(2, 2.0), (1, 1.5)]
+                .into_iter()
+                .map(|(file, score)| NameHit {
+                    file: FileId(file),
+                    unit: UnitRef::Passage(PassageId(file + 8)),
+                    score,
+                    every_word: false,
+                })
+                .collect())
         }
     }
 
@@ -3173,9 +3387,9 @@ mod tests {
             filter_support: FilterSupport::FULL,
             allowed_files: None,
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: None,
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
             },
             hydration: &hydration,
             dedupe_hydration: Some(&hydration),
@@ -3183,8 +3397,9 @@ mod tests {
         };
         let environment = QueryEnvironment {
             now_ns: None,
+            utc_offset_minutes: 0,
             extensions: &[],
-            roots: &[],
+            folders: None,
         };
         let mut observer = Collector::default();
         let mut dense = crate::progressive::NoDenseQuery;
@@ -3268,9 +3483,9 @@ mod tests {
             filter_support: FilterSupport::FULL,
             allowed_files: None,
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: None,
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
             },
             hydration: &hydration,
             dedupe_hydration: Some(&hydration),
@@ -3278,8 +3493,9 @@ mod tests {
         };
         let environment = QueryEnvironment {
             now_ns: None,
+            utc_offset_minutes: 0,
             extensions: &[],
-            roots: &[],
+            folders: None,
         };
         let mut observer = Collector::default();
         let mut dense = crate::progressive::NoDenseQuery;

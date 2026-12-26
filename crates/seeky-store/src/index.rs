@@ -14,13 +14,15 @@
 
 use crate::db;
 use crate::flat_vector::{FLAT_INT8_MMAP, FlatInt8MmapIndex};
+use crate::names;
 use crate::reader::InstanceRef;
 use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
-    BackendDescriptor, Bm25Parameters, BooleanExpr, ChannelId, FileId, FileSet, FilenameIndex,
+    BackendDescriptor, Bm25Parameters, BooleanExpr, ChannelId, FileSet, FilenameIndex,
     FilenameQuery, FilenameScoring, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric,
-    Modality, PassageId, QueryVector, Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    Modality, NameHit, PassageId, QueryVector, Scored, UnitFilter, UnitRef, VectorIndex,
+    VectorSpace,
 };
 use std::cmp::{Ordering as Rank, Reverse};
 use std::collections::BinaryHeap;
@@ -177,6 +179,10 @@ pub struct SqliteLexicalIndex {
     instance_id: i64,
     analyzer: LexicalAnalyzer,
     high_df: crate::high_df::HighDfCache,
+    /// The table of names, for the exact set (SPEC-0010-R75), and the commit
+    /// that the connection reads.
+    names: names::NameTableCache,
+    commit_seq: u64,
 }
 
 impl SqliteLexicalIndex {
@@ -185,6 +191,8 @@ impl SqliteLexicalIndex {
         instance: &InstanceRef,
         analyzer: LexicalAnalyzer,
         high_df: crate::high_df::HighDfCache,
+        commit_seq: u64,
+        names: names::NameTableCache,
     ) -> Self {
         Self {
             connection,
@@ -192,6 +200,8 @@ impl SqliteLexicalIndex {
             instance_id: instance.instance_id,
             analyzer,
             high_df,
+            names,
+            commit_seq,
         }
     }
 
@@ -326,9 +336,12 @@ impl LexicalIndex for SqliteLexicalIndex {
             return Ok(Some(FileSet::default()));
         }
         let matched = self
-            .connection
-            .with(|connection| {
-                db::boolean_matching_files(connection, self.instance_id, expr, files)
+            .names
+            .table(&self.connection, self.commit_seq)
+            .and_then(|names| {
+                self.connection.with(|connection| {
+                    db::boolean_matching_files(connection, self.instance_id, &names, expr, files)
+                })
             })
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
         Ok(Some(matched))
@@ -367,7 +380,7 @@ pub struct SqlFilenameIndex {
     connection: SharedConnection,
     descriptor: BackendDescriptor,
     commit_seq: u64,
-    folded_cache: db::FoldedFilenameCache,
+    folded_cache: names::NameTableCache,
 }
 
 impl SqlFilenameIndex {
@@ -375,7 +388,7 @@ impl SqlFilenameIndex {
         connection: SharedConnection,
         instance: &InstanceRef,
         commit_seq: u64,
-        folded_cache: db::FoldedFilenameCache,
+        folded_cache: names::NameTableCache,
     ) -> Self {
         Self {
             connection,
@@ -396,7 +409,7 @@ impl FilenameIndex for SqlFilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> std::result::Result<Vec<NameHit>, IndexError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -406,29 +419,25 @@ impl FilenameIndex for SqlFilenameIndex {
         }
         match query.scoring {
             FilenameScoring::Substring => {
-                let ids = self
+                let rows = self
                     .connection
-                    .with(|connection| db::filename_files(connection, &query.text, limit, files))
+                    .with(|connection| names::filename_files(connection, &query.text, limit, files))
                     .map_err(|error| {
                         index_error(self.descriptor.backend, IndexKind::Filename, error)
                     })?;
-                let mut hits: Vec<Scored<FileId>> = Vec::with_capacity(ids.len());
-                for id in ids {
-                    let file = FileId(id);
-                    if hits.iter().any(|hit| hit.unit == file) {
+                // The first row of a file has its first passage.
+                let mut hits: Vec<NameHit> = Vec::with_capacity(rows.len());
+                for (file, passage) in rows {
+                    if hits.iter().any(|hit| hit.file == file) {
                         continue;
                     }
-                    hits.push(Scored {
-                        unit: file,
+                    hits.push(NameHit {
+                        file,
+                        unit: UnitRef::Passage(passage),
                         score: 1.0 / (hits.len() as f32 + 1.0),
+                        every_word: false,
                     });
                 }
-                hits.sort_by(|left, right| {
-                    right
-                        .score
-                        .total_cmp(&left.score)
-                        .then_with(|| left.unit.cmp(&right.unit))
-                });
                 hits.truncate(limit);
                 Ok(hits)
             }
@@ -438,23 +447,13 @@ impl FilenameIndex for SqlFilenameIndex {
                 // the 100k-file filename channel well under the 30 ms S1 budget.
                 let table = self
                     .folded_cache
-                    .get_or_load(self.commit_seq, || {
-                        self.connection.with(|connection| {
-                            db::FoldedFilenameTable::load(connection, self.commit_seq)
-                        })
-                    })
+                    .table(&self.connection, self.commit_seq)
                     .map_err(|error| {
                         index_error(self.descriptor.backend, IndexKind::Filename, error)
                     })?;
-                Ok(table
-                    .search(&query.text, limit, files)
-                    .into_iter()
-                    .take(limit)
-                    .map(|(id, score)| Scored {
-                        unit: FileId(id),
-                        score,
-                    })
-                    .collect())
+                let mut hits = table.search(&query.text, limit, files);
+                hits.truncate(limit);
+                Ok(hits)
             }
         }
     }
@@ -657,6 +656,8 @@ impl IndexBackends {
         connection: SharedConnection,
         instance: &InstanceRef,
         high_df: &crate::high_df::HighDfCache,
+        commit_seq: u64,
+        names: &names::NameTableCache,
     ) -> Opened<SqliteLexicalIndex> {
         if instance.external {
             return Opened::Unavailable;
@@ -672,6 +673,8 @@ impl IndexBackends {
             instance,
             analyzer,
             high_df.clone(),
+            commit_seq,
+            names.clone(),
         )))
     }
 
@@ -680,7 +683,7 @@ impl IndexBackends {
         connection: SharedConnection,
         instance: &InstanceRef,
         commit_seq: u64,
-        folded_cache: &db::FoldedFilenameCache,
+        folded_cache: &names::NameTableCache,
     ) -> Opened<SqlFilenameIndex> {
         if instance.external || instance.backend != "sql-filename" {
             return Opened::Unavailable;
@@ -844,7 +847,7 @@ impl GenerationIndexes {
         counts: Option<Arc<BackendOpenCounts>>,
         high_df: &crate::high_df::HighDfCache,
         commit_seq: u64,
-        folded_cache: &db::FoldedFilenameCache,
+        folded_cache: &names::NameTableCache,
     ) -> Self {
         let backends = IndexBackends::as_built();
         let Some(generation) = generation else {
@@ -863,7 +866,13 @@ impl GenerationIndexes {
                 if let Some(counts) = &counts {
                     counts.record_lexical();
                 }
-                backends.lexical(connection.clone(), instance, high_df)
+                backends.lexical(
+                    connection.clone(),
+                    instance,
+                    high_df,
+                    commit_seq,
+                    folded_cache,
+                )
             }
             (crate::Retriever::Unavailable(_), true) => Opened::Unavailable,
             _ => Opened::Absent,

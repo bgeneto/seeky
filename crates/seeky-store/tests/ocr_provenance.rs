@@ -966,3 +966,448 @@ fn ocr_doc_context_backfill_is_idempotent_across_reopens() {
         "backfill completion marker must persist across store reopens"
     );
 }
+
+/// One recognized page of the tests below: its number and its text.
+fn pages_commit(file_id: i64, pages: &[(u32, &str)]) -> OcrCommit {
+    ocr_commit(
+        file_id,
+        pages
+            .iter()
+            .map(|(page, text)| page_record(*page, u32::try_from(text.len()).unwrap(), 1))
+            .collect(),
+        pages
+            .iter()
+            .map(|(page, text)| OcrPassageRecord {
+                page: *page,
+                text: (*text).to_string(),
+            })
+            .collect(),
+    )
+}
+
+/// A store with one picture-only file of `size` bytes, as the fast lane leaves
+/// it for each of `names`.
+fn scans(test_dir: &TestDir, names: &[(&str, i64)]) -> (Store, Vec<i64>) {
+    let store = open(test_dir).unwrap();
+    let root = test_dir.path().join("docs");
+    std::fs::create_dir_all(&root).unwrap();
+    let root_id = add_root(&store, &root).unwrap();
+    let ids = names
+        .iter()
+        .map(|(name, size)| {
+            let mut file = file_record(&root_id, &root.join(name), name, "");
+            file.size = *size;
+            store
+                .writer()
+                .submit(WriteCommand::CommitFileWithCoverage {
+                    file,
+                    passages: Vec::new(),
+                    coverage: Coverage::partial(PartialReason::HardSkip),
+                    pending_job: None,
+                    jobs_done: Vec::new(),
+                })
+                .unwrap()
+                .wait()
+                .unwrap();
+            raw(test_dir)
+                .query_row("SELECT MAX(id) FROM files", [], |row| row.get(0))
+                .unwrap()
+        })
+        .collect();
+    (store, ids)
+}
+
+fn stored_identity(test_dir: &TestDir, file_id: i64) -> Option<Vec<u8>> {
+    raw(test_dir)
+        .query_row(
+            "SELECT content_hash FROM files WHERE id = ?1",
+            [file_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// `(ordinal, page, passage id)` of one file, in the order of the ordinals.
+fn places(test_dir: &TestDir, file_id: i64) -> Vec<(i64, i64, i64)> {
+    let connection = raw(test_dir);
+    let mut statement = connection
+        .prepare("SELECT ordinal, page, id FROM passages WHERE file_id = ?1 ORDER BY ordinal")
+        .unwrap();
+    statement
+        .query_map([file_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+/// The passages that the full-text index finds for `word`, by id.
+fn full_text(store: &Store, word: &str) -> Vec<i64> {
+    let mut ids: Vec<i64> = store
+        .read()
+        .unwrap()
+        .lexical()
+        .unwrap()
+        .unwrap()
+        .search(
+            &seeky_core::LexicalQuery {
+                text: word.to_string(),
+            },
+            seeky_core::UnitFilter::All,
+            10,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.unit.0)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+// SPEC-0006-R71
+#[test]
+fn equal_recognized_text_of_files_of_different_size_is_not_one_identity() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("a.png", 100), ("b.png", 101), ("c.png", 100)]);
+    for id in &ids {
+        commit_ocr(&store, pages_commit(*id, &[(1, "recibo")]));
+    }
+    let identity = |index: usize| stored_identity(&test_dir, ids[index]).expect("an identity");
+    assert_ne!(identity(0), identity(1));
+    assert_eq!(identity(0), identity(2), "a true copy of a scan");
+
+    // The fast lane reads `c.png` again, now one byte longer; its pages stay.
+    let root = test_dir.path().join("docs");
+    let root_id = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+    let mut file = file_record(&root_id, &root.join("c.png"), "c.png", "");
+    file.size = 101;
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file,
+            passages: Vec::new(),
+            jobs_done: Vec::new(),
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert_eq!(identity(2), identity(1), "the identity has the new size");
+}
+
+// SPEC-0006-R72
+#[test]
+fn a_page_recognized_again_keeps_its_place() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    let mut commit = pages_commit(file_id, &[(1, "capa"), (2, "clausula"), (3, "anexo")]);
+    commit.doc_context = Some("outubro".to_string());
+    commit_ocr(&store, commit);
+    let before = places(&test_dir, file_id);
+    let identity = stored_identity(&test_dir, file_id);
+
+    commit_ocr(&store, pages_commit(file_id, &[(1, "capa")]));
+
+    let after = places(&test_dir, file_id);
+    assert_eq!(
+        after.iter().map(|(o, p, _)| (*o, *p)).collect::<Vec<_>>(),
+        vec![(0, 1), (1, 2), (2, 3)]
+    );
+    assert_eq!(after[1..], before[1..], "the other pages keep their ids");
+    assert_eq!(full_text(&store, "outubro"), vec![after[0].2]);
+    assert_eq!(full_text(&store, "clausula"), vec![after[1].2]);
+    assert_eq!(stored_identity(&test_dir, file_id), identity);
+}
+
+// SPEC-0006-R72
+#[test]
+fn recognizing_page_one_again_keeps_the_name() {
+    use seeky_core::{FilenameQuery, PassageId, UnitFilter, UnitRef};
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato assinado.pdf", 900)]);
+    let file = FileId(ids[0]);
+    let named = || -> Vec<(FileId, UnitRef)> {
+        let snapshot = store.read().unwrap();
+        let names = snapshot.filename().unwrap().unwrap();
+        names
+            .search(&FilenameQuery::scored("contrato"), UnitFilter::All, 10)
+            .unwrap()
+            .into_iter()
+            .map(|hit| (hit.file, hit.unit))
+            .collect()
+    };
+    let first = || UnitRef::Passage(PassageId(places(&test_dir, file.0)[0].2));
+    assert_eq!(
+        named(),
+        [(file, UnitRef::File(file))],
+        "no page is read yet"
+    );
+
+    commit_ocr(
+        &store,
+        pages_commit(file.0, &[(1, "capa"), (2, "clausula")]),
+    );
+    let before = first();
+    assert_eq!(named(), [(file, before)]);
+
+    commit_ocr(&store, pages_commit(file.0, &[(1, "capa nova")]));
+    assert_ne!(first(), before, "page 1 has another passage now");
+    assert_eq!(named(), [(file, first())]);
+
+    // Nothing is left on page 1, so the passage of page 2 stands first.
+    let mut emptied = pages_commit(file.0, &[(1, "")]);
+    emptied.passages.clear();
+    emptied.replaced_pages = vec![1];
+    commit_ocr(&store, emptied);
+    assert_eq!(places(&test_dir, file.0)[0].1, 2);
+    assert_eq!(named(), [(file, first())]);
+}
+
+/// Give each passage of a file that has no vector one, as the semantic lane
+/// does.
+fn embed_missing(store: &Store, test_dir: &TestDir, file_id: i64) {
+    use seeky_core::{PassageId, UnitRef};
+    let generation = store.read().unwrap().text().unwrap().generation;
+    let have = with_vector(store, file_id);
+    let entries = places(test_dir, file_id)
+        .into_iter()
+        .filter(|(_, _, id)| !have.contains(id))
+        .map(|(_, _, id)| {
+            embedded(
+                UnitRef::Passage(PassageId(id)),
+                &format!("passage {id}"),
+                vec![1.0, 0.0, 0.0, 0.0],
+            )
+        })
+        .collect();
+    store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries,
+            jobs_done: Vec::new(),
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+}
+
+/// The passages of a file that have a vector, by id.
+fn with_vector(store: &Store, file_id: i64) -> Vec<i64> {
+    let snapshot = store.read().unwrap();
+    let generation = snapshot.text().unwrap().generation;
+    let mut have: Vec<i64> = snapshot
+        .indexed_passage_ids_for_file(generation, FileId(file_id))
+        .unwrap()
+        .into_iter()
+        .collect();
+    have.sort_unstable();
+    have
+}
+
+// SPEC-0006-R72, R71: the first passage is embedded and indexed in its own way,
+// so it is made again when another passage takes the first place.
+#[test]
+fn a_new_first_page_makes_only_the_first_passages_again() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    store.ensure_text_generation(semantic_recipe(4)).unwrap();
+    let mut commit = pages_commit(file_id, &[(2, "clausula"), (3, "anexo")]);
+    commit.doc_context = Some("outubro".to_string());
+    commit_ocr(&store, commit);
+    embed_missing(&store, &test_dir, file_id);
+    let before = places(&test_dir, file_id);
+    let (page_2, page_3) = (before[0].2, before[1].2);
+    assert_eq!(full_text(&store, "outubro"), vec![page_2]);
+
+    // Page 1 had no text; now it has.
+    commit_ocr(&store, pages_commit(file_id, &[(1, "capa")]));
+    let page_1 = places(&test_dir, file_id)[0].2;
+    assert_eq!(
+        places(&test_dir, file_id),
+        vec![(0, 1, page_1), (1, 2, page_2), (2, 3, page_3)]
+    );
+    assert_eq!(with_vector(&store, file_id), vec![page_3]);
+    assert_eq!(full_text(&store, "outubro"), vec![page_1]);
+    assert_eq!(full_text(&store, "clausula"), vec![page_2]);
+
+    // Page 1 loses its text again: page 2 is the first one.
+    embed_missing(&store, &test_dir, file_id);
+    let mut commit = pages_commit(file_id, &[]);
+    commit.replaced_pages = vec![1];
+    commit_ocr(&store, commit);
+    assert_eq!(
+        places(&test_dir, file_id),
+        vec![(0, 2, page_2), (1, 3, page_3)]
+    );
+    assert_eq!(with_vector(&store, file_id), vec![page_3]);
+    assert_eq!(full_text(&store, "outubro"), vec![page_2]);
+}
+
+// SPEC-0006-R71, SPEC-0002-R70: an index of an older version gets the
+// identities once, in batches, and goes on where it stopped.
+#[test]
+fn an_older_index_gets_the_identity_of_its_scans_once() {
+    let test_dir = TestDir::new().unwrap();
+    let names = [("scan.png", 100), ("foto.png", 100), ("misto.png", 100)];
+    let (store, ids) = scans(&test_dir, &names);
+    let (scan, photo, recognized) = (ids[0], ids[1], ids[2]);
+    commit_ocr(&store, pages_commit(scan, &[(1, "recibo")]));
+    commit_ocr(&store, pages_commit(recognized, &[(1, "nota")]));
+
+    let root = test_dir.path().join("docs");
+    let root_id = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+    let document = |name: &str, chars: u64, pages: u32, complete: bool| {
+        let mut coverage = Coverage::complete();
+        coverage.chars_indexed = chars;
+        coverage.pages_indexed = pages;
+        coverage.complete = complete;
+        store
+            .writer()
+            .submit(WriteCommand::CommitFileWithCoverage {
+                file: file_record(&root_id, &root.join(name), name, name),
+                passages: passages(name),
+                coverage,
+                pending_job: None,
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        raw(&test_dir)
+            .query_row("SELECT MAX(id) FROM files", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    // One reading gives 100 characters and 10 pages here.
+    let whole = document("inteiro.txt", 100, 10, true);
+    let long = document("longo.txt", 101, 0, true);
+    let thick = document("grosso.pdf", 50, 11, true);
+    let cut = document("cortado.txt", 50, 0, false);
+    store.shutdown().unwrap();
+
+    // What an older version wrote, and no mark of the repair.
+    let empty = blake3::hash(b"").as_bytes().to_vec();
+    let last_part = blake3::hash(b"a last part").as_bytes().to_vec();
+    let connection = raw(&test_dir);
+    for (ids, hash) in [
+        (vec![scan, photo], &empty),
+        (vec![recognized, long, thick, cut], &last_part),
+    ] {
+        for id in ids {
+            connection
+                .execute(
+                    "UPDATE files SET content_hash = ?2, simhash = 7 WHERE id = ?1",
+                    rusqlite::params![id, hash],
+                )
+                .unwrap();
+        }
+    }
+    let whole_before = stored_identity(&test_dir, whole);
+    drop(connection);
+
+    let reopen = || {
+        Store::open(
+            StoreConfig {
+                one_reading: seeky_store::OneReading {
+                    max_chars: 100,
+                    max_pages: 10,
+                },
+                ..config(&test_dir)
+            },
+            disk(),
+        )
+        .unwrap()
+    };
+    let is_done = |store: &Store| {
+        let sets = store.derived_sets().unwrap();
+        let set = sets
+            .iter()
+            .find(|set| set.name == "file_identities")
+            .expect("the set of the identities");
+        assert_eq!(set.version.len(), 64, "a SHA-256");
+        set.current
+    };
+    let one_batch = |store: &Store| {
+        store
+            .writer()
+            .submit(WriteCommand::RepairFileIdentities { max_files: 1 })
+            .unwrap()
+            .wait()
+            .unwrap();
+    };
+
+    let store = reopen();
+    assert!(!is_done(&store));
+    one_batch(&store);
+    assert!(!is_done(&store), "more files are left");
+    assert_ne!(stored_identity(&test_dir, scan), Some(empty.clone()));
+    assert_eq!(stored_identity(&test_dir, cut), Some(last_part.clone()));
+    store.shutdown().unwrap();
+
+    let store = reopen();
+    assert!(
+        store
+            .wait_for_derived_sets(std::time::Duration::from_secs(60))
+            .unwrap()
+    );
+    assert!(is_done(&store));
+    assert_eq!(stored_identity(&test_dir, photo), None);
+    assert_eq!(stored_identity(&test_dir, whole), whole_before);
+    for id in [scan, recognized, long, thick, cut] {
+        let identity = stored_identity(&test_dir, id).expect("an identity");
+        assert!(identity != empty && identity != last_part, "file {id}");
+        let simhash: Option<i64> = raw(&test_dir)
+            .query_row("SELECT simhash FROM files WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(simhash, None, "file {id}");
+    }
+
+    // The second run writes nothing.
+    raw(&test_dir)
+        .execute_batch(
+            "CREATE TABLE writes(what TEXT);
+             CREATE TRIGGER file_written AFTER UPDATE ON files
+             BEGIN INSERT INTO writes VALUES ('file'); END;
+             CREATE TRIGGER mark_written AFTER UPDATE ON store_meta
+             WHEN new.key LIKE 'file_identity%'
+             BEGIN INSERT INTO writes VALUES ('mark'); END;
+             CREATE TRIGGER mark_added AFTER INSERT ON store_meta
+             WHEN new.key LIKE 'file_identity%'
+             BEGIN INSERT INTO writes VALUES ('mark'); END;",
+        )
+        .unwrap();
+    one_batch(&store);
+    store.shutdown().unwrap();
+    let written: i64 = raw(&test_dir)
+        .query_row("SELECT COUNT(*) FROM writes", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(written, 0);
+}
+
+// SPEC-0006-R72: the document context is part of the first passage's full text
+// and vector, so both are made again when the context changes.
+#[test]
+fn a_new_document_context_makes_the_first_passage_again() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    store.ensure_text_generation(semantic_recipe(4)).unwrap();
+    let mut commit = pages_commit(file_id, &[(1, "capa"), (3, "anexo")]);
+    commit.doc_context = Some("outubro".to_string());
+    commit_ocr(&store, commit);
+    embed_missing(&store, &test_dir, file_id);
+    let before = places(&test_dir, file_id);
+    let (page_1, page_3) = (before[0].2, before[1].2);
+    assert!(full_text(&store, "novembro").is_empty());
+
+    let mut commit = pages_commit(file_id, &[(2, "clausula")]);
+    commit.doc_context = Some("novembro".to_string());
+    commit_ocr(&store, commit);
+
+    assert_eq!(places(&test_dir, file_id)[0], (0, 1, page_1));
+    assert_eq!(full_text(&store, "novembro"), vec![page_1]);
+    assert_eq!(full_text(&store, "capa"), vec![page_1], "its text stays");
+    assert_eq!(with_vector(&store, file_id), vec![page_3]);
+}

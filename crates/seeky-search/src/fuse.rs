@@ -24,7 +24,10 @@ pub struct FusedUnit {
 /// Fuse a variable-length list of tagged rankings (R40).
 ///
 /// `Σ w_r / (k + rank_r)`, with `w_r` from the configured strategy and `rank_r`
-/// one-based. A unit absent from a ranking contributes nothing; a unit listed
+/// one-based. A file without a passage that a ranking lists in `every_word`
+/// adds `w_max / (k + rank_r)` there, with `w_max` the highest weight among the
+/// other rankings that hold a unit, and 0 when none does: its name is all that
+/// it has (R71). A unit absent from a ranking contributes nothing; a unit listed
 /// twice in one ranking keeps its best rank and adds once (R43). A disabled
 /// retriever never produces a ranking (its configured depth is zero), so its
 /// candidates cannot enter the fusion at all. The reduction walks the rankings
@@ -41,8 +44,11 @@ pub fn fuse(
         FusionKind::WeightedRrf | FusionKind::Convex => Some(&config.weights),
         FusionKind::QueryClassWeighted => Some(config.class_weights.for_class(class)),
     };
+    let weight_of = |ranking: &FusionRanking| {
+        weights.map_or(1.0, |table| table.for_retriever(ranking.tag.retriever))
+    };
     let mut accumulated: BTreeMap<UnitRef, (f64, Vec<RetrieverRank>)> = BTreeMap::new();
-    for ranking in rankings {
+    for (position, ranking) in rankings.iter().enumerate() {
         let mut best: BTreeMap<UnitRef, (usize, f32)> = BTreeMap::new();
         for (index, unit) in ranking.units.iter().enumerate() {
             let rank = index + 1;
@@ -56,12 +62,21 @@ pub fn fuse(
                 .or_insert((rank, raw));
         }
         let normalized = (config.kind == FusionKind::Convex).then(|| min_max(&best));
-        let weight = weights.map_or(1.0, |table| table.for_retriever(ranking.tag.retriever));
+        let weight = weight_of(ranking);
+        let heaviest_other = rankings
+            .iter()
+            .enumerate()
+            .filter(|(other, ranking)| *other != position && !ranking.units.is_empty())
+            .map(|(_, ranking)| weight_of(ranking))
+            .fold(0.0, f64::max);
         for (unit, (rank, _)) in &best {
-            let contribution = match &normalized {
+            let mut contribution = match &normalized {
                 Some(normalized) => weight * normalized.get(unit).copied().unwrap_or(0.0),
                 None => weight / (config.k + *rank as f64),
             };
+            if unit.file().is_some() && ranking.every_word.contains(unit) {
+                contribution += heaviest_other / (config.k + *rank as f64);
+            }
             let slot = accumulated
                 .entry(*unit)
                 .or_insert_with(|| (0.0, Vec::new()));
@@ -120,6 +135,7 @@ pub fn fuse_tagged_rankings(rankings: &[TaggedRanking], k: f64) -> Vec<(UnitRef,
             tag: ranking.tag.clone(),
             units: ranking.units.clone(),
             scores: Vec::new(),
+            every_word: Vec::new(),
         })
         .collect();
     let config = FusionConfig {
@@ -137,7 +153,7 @@ pub fn fuse_tagged_rankings(rankings: &[TaggedRanking], k: f64) -> Vec<(UnitRef,
 mod tests {
     use super::*;
     use seeky_core::{
-        ChannelId, ClassWeights, Modality, PassageId, RankingTag, RetrieverKind, Scored,
+        ChannelId, ClassWeights, FileId, Modality, PassageId, RankingTag, RetrieverKind, Scored,
         VisualUnitId,
     };
     use std::collections::BTreeSet;
@@ -159,6 +175,7 @@ mod tests {
             tag: tag(retriever),
             scores: vec![1.0; units.len()],
             units,
+            every_word: Vec::new(),
         }
     }
 
@@ -340,6 +357,7 @@ mod tests {
             },
             units: vec![UnitRef::Visual(VisualUnitId(9))],
             scores: vec![0.5],
+            every_word: Vec::new(),
         };
         let fused = fuse(
             &[visual, ranking(RetrieverKind::Lexical, &[1])],
@@ -398,6 +416,7 @@ mod tests {
                 .map(|(id, _)| UnitRef::Passage(PassageId(*id)))
                 .collect(),
             scores: pairs.iter().map(|(_, score)| *score).collect(),
+            every_word: Vec::new(),
         }
     }
 
@@ -408,6 +427,81 @@ mod tests {
             dense,
             visual,
         }
+    }
+
+    /// The names of one file without a passage, which holds every word of the
+    /// query when `every_word` says so.
+    fn one_file_name(file: UnitRef, every_word: bool) -> FusionRanking {
+        FusionRanking {
+            tag: tag(RetrieverKind::Filename),
+            units: vec![file],
+            scores: vec![1.0],
+            every_word: if every_word { vec![file] } else { Vec::new() },
+        }
+    }
+
+    /// The weights of a question (SPEC-0010 section 5.2): a name counts little,
+    /// the meaning much. The empty list of words has a weight of its own, which
+    /// must count for nothing.
+    fn weights_of_a_question() -> FusionConfig {
+        FusionConfig {
+            kind: FusionKind::WeightedRrf,
+            weights: weights(0.1, 9.0, 3.0, 1.0),
+            ..FusionConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_name_with_every_word_is_not_behind_the_candidates_of_the_meaning() {
+        // SPEC-0010-R71
+        let file = UnitRef::File(FileId(500));
+        let candidates: Vec<i64> = (1..=200).collect();
+        let fused = fuse(
+            &[
+                one_file_name(file, true),
+                ranking(RetrieverKind::Lexical, &[]),
+                ranking(RetrieverKind::Dense, &candidates),
+            ],
+            &weights_of_a_question(),
+            QueryClass::Conceptual,
+        );
+        assert_eq!(fused[0].unit, file);
+        assert!((fused[0].score - (0.1 / 61.0 + 3.0 / 61.0)).abs() < 1e-12);
+        assert_eq!(fused[0].ranks.len(), 1, "the name is its only evidence");
+
+        // A passage is not counted twice, and a list alone has no other weight.
+        let mut named = ranking(RetrieverKind::Filename, &[7]);
+        named.every_word = named.units.clone();
+        let passage = fuse(
+            &[named, ranking(RetrieverKind::Dense, &candidates)],
+            &weights_of_a_question(),
+            QueryClass::Conceptual,
+        );
+        assert!((score_of(&passage, 7) - (0.1 / 61.0 + 3.0 / 67.0)).abs() < 1e-12);
+        let alone = fuse(
+            &[one_file_name(file, true)],
+            &weights_of_a_question(),
+            QueryClass::Conceptual,
+        );
+        assert!((alone[0].score - 0.1 / 61.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_name_with_some_of_the_words_counts_as_a_name() {
+        // SPEC-0010-R71
+        let file = UnitRef::File(FileId(500));
+        let candidates: Vec<i64> = (1..=200).collect();
+        let fused = fuse(
+            &[
+                one_file_name(file, false),
+                ranking(RetrieverKind::Dense, &candidates),
+            ],
+            &weights_of_a_question(),
+            QueryClass::Conceptual,
+        );
+        let last = fused.last().expect("units");
+        assert_eq!(last.unit, file);
+        assert!((last.score - 0.1 / 61.0).abs() < 1e-12);
     }
 
     fn score_of(fused: &[FusedUnit], id: i64) -> f64 {
@@ -422,7 +516,7 @@ mod tests {
             .iter()
             .filter_map(|unit| match unit.unit {
                 UnitRef::Passage(id) => Some(id.0),
-                UnitRef::Visual(_) => None,
+                UnitRef::Visual(_) | UnitRef::File(_) => None,
             })
             .collect()
     }

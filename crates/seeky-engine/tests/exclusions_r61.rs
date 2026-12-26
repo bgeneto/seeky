@@ -5,24 +5,13 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config, lexical_engine};
+use common::{NoopEvents, TestDir, config, lexical_engine, wait_until};
 use seeky_core::ReconcileReport;
 use seeky_engine::{Engine, SearchRequest, TestWatchEvent};
 use seeky_store::{FileRecord, PassageRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
+use std::time::Duration;
 
 fn wait_for_reconcile(engine: &Engine) -> ReconcileReport {
     engine
@@ -171,16 +160,19 @@ fn scan_and_reconcile_exclude_dotfiles_env_encrypted_lockfiles_and_build_dirs() 
     let doc_hits = engine.search(&SearchRequest {
         query: "alloweddocneedle".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert_eq!(doc_hits.hits.len(), 1);
     let vhdl_hits = engine.search(&SearchRequest {
         query: "allowedvhdlneedle".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert_eq!(vhdl_hits.hits.len(), 1);
     let forbidden_hits = engine.search(&SearchRequest {
         query: "forbiddenneedle0".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(forbidden_hits.hits.is_empty());
     engine.shutdown()?;
@@ -297,16 +289,19 @@ fn reconcile_prunes_previously_indexed_files_under_newly_excluded_paths() -> com
     let kept = engine.search(&SearchRequest {
         query: "keeppruneok".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert_eq!(kept.hits.len(), 1);
     let pruned_gh = engine.search(&SearchRequest {
         query: "legacyindexedgithub".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(pruned_gh.hits.is_empty());
     let pruned_env = engine.search(&SearchRequest {
         query: "legacyindexedenv".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(pruned_env.hits.is_empty());
     engine.shutdown()?;
@@ -475,6 +470,7 @@ fn scan_and_reconcile_skip_os_hidden_files_and_folders() -> common::TestResult {
             .search(&SearchRequest {
                 query: "visibleonlyneedle".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
             })?
             .hits
             .len()
@@ -485,6 +481,7 @@ fn scan_and_reconcile_skip_os_hidden_files_and_folders() -> common::TestResult {
             .search(&SearchRequest {
                 query: "oshiddenfileneedle".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
             })?
             .hits
             .is_empty()
@@ -494,6 +491,7 @@ fn scan_and_reconcile_skip_os_hidden_files_and_folders() -> common::TestResult {
             .search(&SearchRequest {
                 query: "oshiddendirneedle".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
             })?
             .hits
             .is_empty()

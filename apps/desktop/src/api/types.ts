@@ -70,16 +70,13 @@ export type StageEvent = {
   switch: string | null;
 };
 
-/** A stage that failed open (SPEC-0002-R35, §10.4.1). */
+/**
+ * An executed stage, or one that failed open (SPEC-0002-R35, §10.4.1). The
+ * engine tags the variant with `kind`.
+ */
 export type RankingEvent =
-  | { stage: StageEvent }
-  | {
-      degraded: {
-        emission: string;
-        stage: string;
-        reason: string;
-      };
-    };
+  | ({ kind: "stage" } & StageEvent)
+  | { kind: "degraded"; emission: string; stage: string; reason: string };
 
 /** Depth diagnostics of one emission (§9.4.1, carried unchanged). */
 export type DepthReport = {
@@ -300,7 +297,10 @@ export type MetadataFilter = {
   max_bytes?: number | null;
 };
 
-/** The arguments of `start_search(query, limit, filters, stop_after, channel)`. */
+/**
+ * The arguments of `start_search(query, limit, filters, stop_after, channel)`
+ * that the caller chooses. The client adds `utc_offset_minutes` itself.
+ */
 export type StartSearchRequest = {
   query: string;
   limit: number;

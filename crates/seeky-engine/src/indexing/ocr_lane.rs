@@ -17,7 +17,7 @@ use super::Clock;
 use super::ocr::{
     OcrActiveIdentity, OcrAvailability, OcrAvailabilitySignal, OcrEngineSlot, OcrFileProvenance,
     OcrMemorySignal, OcrOutcome, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore,
-    OcrRunConfig, OcrWrite, RasterPages,
+    OcrRunConfig, OcrWrite, OcrWriteError, RasterPages,
 };
 use seeky_core::{
     CancelToken, GovernorMode, ImageOcrFilterConfig, OcrEngine, OcrFailure, OcrFileOutcome,
@@ -25,11 +25,11 @@ use seeky_core::{
 };
 use seeky_extract::{
     ImageDecodeCaps, ImageDecodeError, PageImage, PageRasterizer, PdfiumRasterizer, RasterError,
-    RasterRequest, decode_image_file,
+    RasterRequest, decode_image_for_recognition, image_page_count,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Rebuilds the installed OCR engine after a release (plan S4.4).
 ///
@@ -103,45 +103,61 @@ pub(crate) fn is_supported_image_path(path: &Path) -> bool {
         .is_some_and(|(_, class)| class == seeky_core::FileClass::Image)
 }
 
-/// One-page rasterizer for standalone image files (SPEC-0009-R17, R38).
+/// Rasterizer for standalone image files (SPEC-0009-R17, R38, R39): one page,
+/// or the pages of a TIFF.
 pub struct ImagePageRasterizer {
     path: PathBuf,
+    /// The bytes of the file, read once for all its pages.
+    bytes: OnceLock<Vec<u8>>,
 }
 
 impl ImagePageRasterizer {
     /// Bind to a single image file on disk.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-}
-
-impl PageRasterizer for ImagePageRasterizer {
-    fn page_count(&self) -> Result<u32, RasterError> {
-        Ok(1)
+        Self {
+            path,
+            bytes: OnceLock::new(),
+        }
     }
 
-    fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
-        if page != 1 {
-            return Err(RasterError::Render);
+    fn bytes(&self) -> Result<&[u8], RasterError> {
+        if let Some(bytes) = self.bytes.get() {
+            return Ok(bytes);
         }
         let metadata = std::fs::metadata(&self.path).map_err(|_| RasterError::Render)?;
         if metadata.len() > ImageDecodeCaps::PROVISIONAL_MAX_BYTES {
             return Err(RasterError::TooLarge);
         }
         let bytes = std::fs::read(&self.path).map_err(|_| RasterError::Render)?;
+        Ok(self.bytes.get_or_init(|| bytes))
+    }
+}
+
+impl PageRasterizer for ImagePageRasterizer {
+    fn page_count(&self) -> Result<u32, RasterError> {
+        Ok(image_page_count(
+            &self.path,
+            ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
+        ))
+    }
+
+    fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+        let bytes = self.bytes()?;
         let caps = ImageDecodeCaps {
             max_pixels: request.max_pixels,
             max_bytes: ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
         };
-        let doc = decode_image_file(&bytes, &caps).map_err(|err| match err {
-            ImageDecodeError::ImageTooLarge => RasterError::TooLarge,
-            ImageDecodeError::UnsupportedImage | ImageDecodeError::DecodeFailed => {
-                RasterError::Render
-            }
-        })?;
+        let decoded = ImageOcrFilterConfig::DEFAULT_MAX_DECODED_PIXELS;
+        let doc =
+            decode_image_for_recognition(bytes, page, &caps, decoded).map_err(|err| match err {
+                ImageDecodeError::ImageTooLarge => RasterError::TooLarge,
+                ImageDecodeError::UnsupportedImage | ImageDecodeError::DecodeFailed => {
+                    RasterError::Render
+                }
+            })?;
         PageImage::new(
-            1,
+            page,
             doc.width,
             doc.height,
             doc.rgb,
@@ -163,10 +179,9 @@ impl OcrRasterizers for ImagePages {
         if !self.supports_path(path) {
             return None;
         }
-        Some((
-            Arc::new(ImagePageRasterizer::new(path.to_path_buf())) as Arc<dyn PageRasterizer>,
-            1,
-        ))
+        let rasterizer = ImagePageRasterizer::new(path.to_path_buf());
+        let pages = rasterizer.page_count().ok()?;
+        Some((Arc::new(rasterizer) as Arc<dyn PageRasterizer>, pages))
     }
 }
 
@@ -518,6 +533,9 @@ impl OcrLane {
             }
             Some(pair) => pair,
         };
+        if self.note_more_pages(file_id, store, count).is_err() {
+            return OcrStep::StoreFailed;
+        }
         let pages: Vec<u32> = (1..=count).collect();
         // Every page is a candidate because the file has no text layer at all;
         // a page with committed OCR text is reused by the pass's own rule (R20).
@@ -549,6 +567,43 @@ impl OcrLane {
             OcrOutcome::Finished(finished) if finished.store_failed => OcrStep::StoreFailed,
             OcrOutcome::Finished(finished) => OcrStep::Ran(finished.summary),
         }
+    }
+
+    /// A file with more pages than its stored recognition knows counts as
+    /// unfinished from here on (SPEC-0009-R39). This is written also when no
+    /// engine can run now, so that the file is found when one can (R14).
+    fn note_more_pages(
+        &self,
+        file_id: i64,
+        store: &dyn OcrProvenanceStore,
+        pages: u32,
+    ) -> Result<(), OcrWriteError> {
+        let Some(row) = store.read_file_row(file_id) else {
+            return Ok(());
+        };
+        // A row without pages is a file that could not be opened at all.
+        if row.pages_total <= 0 || row.pages_total >= i64::from(pages) {
+            return Ok(());
+        }
+        let pages_ocred = u32::try_from(row.pages_ocred).unwrap_or(0);
+        store.commit_ocr(OcrWrite {
+            file_id,
+            file: OcrFileProvenance {
+                engine_id: row.engine_id,
+                engine_revision: row.engine_revision,
+                preprocessing_version: u32::try_from(row.preprocessing_version).unwrap_or(0),
+                outcome: Some(OcrFileOutcome::PartialOcred {
+                    pages: pages_ocred,
+                    pages_skipped: 0,
+                }),
+                pages_total: pages,
+                pages_ocred,
+            },
+            pages: Vec::new(),
+            passages: Vec::new(),
+            replaced_pages: Vec::new(),
+            doc_context: None,
+        })
     }
 
     /// Persist a terminal `ocr_files` row when a supported document has zero

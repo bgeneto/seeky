@@ -1,11 +1,15 @@
 //! Bounded PNG, JPEG, WebP, TIFF, and BMP decoding for OCR (SPEC-0009-R17, R38).
 //!
-//! An image file is a single-page document whose page number is 1. Decoding
-//! refuses anything past the configured pixel and byte caps with a typed
-//! error and does not panic on malformed bytes. Channel normalization stays
-//! with the OCR session: the buffer returned here is RGB8.
+//! An image file is a single-page document whose page number is 1; a TIFF has
+//! the pages of its chain of directories (SPEC-0009-R39). Decoding refuses
+//! anything past the configured pixel and byte caps with a typed error and does
+//! not panic on malformed bytes. Channel normalization stays with the OCR
+//! session: the buffer returned here is RGB8.
 
-use std::io::{BufReader, Cursor, Read};
+use super::tiff;
+use crate::preview::clamp_preview_dimensions;
+use image::ImageDecoder;
+use std::io::{BufRead, BufReader, Cursor, Read, Seek};
 use std::path::Path;
 
 /// Configured decode caps (SPEC-0009-R17, §4.5).
@@ -37,12 +41,12 @@ impl ImageDecodeCaps {
     }
 }
 
-/// A decoded image file: one page, numbered 1 (SPEC-0009-R17).
+/// One decoded page of an image file (SPEC-0009-R17, R39).
 #[derive(Clone, Eq, PartialEq)]
 pub struct ImageDocument {
-    /// One-based page number. Always 1.
+    /// One-based page number.
     pub page: u32,
-    /// Page count. Always 1.
+    /// Pages of the file; more than 1 only for a TIFF.
     pub page_count: u32,
     /// Decoded width in pixels.
     pub width: u32,
@@ -114,6 +118,10 @@ pub fn probe_image_dimensions(
             ImageDecodeError::DecodeFailed
         });
     };
+    if format == SupportedFormat::Tiff {
+        let file = std::fs::File::open(path).map_err(|_| ImageDecodeError::DecodeFailed)?;
+        return probe_tiff(&mut BufReader::new(file), caps);
+    }
     if let Some((width, height)) = declared_size(format, header) {
         if width == 0 || height == 0 {
             return Err(ImageDecodeError::DecodeFailed);
@@ -143,12 +151,76 @@ pub fn probe_image_dimensions(
     Ok((width, height))
 }
 
-/// Decode one image file into a single page numbered 1.
+/// The size of the largest page of a TIFF that the pixel cap allows, from the
+/// directories alone: a small first page says nothing about the others.
+fn probe_tiff(
+    reader: &mut BufReader<std::fs::File>,
+    caps: &ImageDecodeCaps,
+) -> Result<(u32, u32), ImageDecodeError> {
+    let offsets: Vec<u64> = tiff::pages(reader).collect();
+    let mut largest: Option<(u32, u32)> = None;
+    let mut too_large = false;
+    let area = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+    for offset in offsets {
+        let Some(size) = tiff::page_size(reader, offset).filter(|size| area(*size) > 0) else {
+            continue;
+        };
+        if exceeds_pixel_cap(size.0, size.1, caps.max_pixels) {
+            too_large = true;
+        } else if largest.is_none_or(|largest| area(size) > area(largest)) {
+            largest = Some(size);
+        }
+    }
+    largest.ok_or(if too_large {
+        ImageDecodeError::ImageTooLarge
+    } else {
+        ImageDecodeError::DecodeFailed
+    })
+}
+
+/// How many pages an image file has, without decoding a pixel: the pages of a
+/// TIFF, else 1. A file that cannot be read has one page, which then fails.
+#[must_use]
+pub fn image_page_count(path: &Path, max_bytes: u64) -> u32 {
+    let count = || {
+        let mut file = std::fs::File::open(path).ok()?;
+        if file.metadata().ok()?.len() > max_bytes {
+            return None;
+        }
+        let mut header = [0u8; 4];
+        file.read_exact(&mut header).ok()?;
+        if sniff_supported(&header) != Some(SupportedFormat::Tiff) {
+            return None;
+        }
+        u32::try_from(tiff::pages(&mut BufReader::new(file)).count()).ok()
+    };
+    count().unwrap_or(1).max(1)
+}
+
+/// Decode the first page of one image file.
 ///
 /// Malformed input returns [`ImageDecodeError`] and does not panic.
 pub fn decode_image_file(
     bytes: &[u8],
     caps: &ImageDecodeCaps,
+) -> Result<ImageDocument, ImageDecodeError> {
+    decode_image_page(bytes, 1, caps)
+}
+
+/// Decode page `page`, counted from 1, of one image file.
+pub(crate) fn decode_image_page(
+    bytes: &[u8],
+    page: u32,
+    caps: &ImageDecodeCaps,
+) -> Result<ImageDocument, ImageDecodeError> {
+    decode_page_within(bytes, page, caps, None)
+}
+
+fn decode_page_within(
+    bytes: &[u8],
+    page: u32,
+    caps: &ImageDecodeCaps,
+    limit: Option<MemoryLimit>,
 ) -> Result<ImageDocument, ImageDecodeError> {
     if bytes.is_empty() {
         return Err(ImageDecodeError::DecodeFailed);
@@ -171,7 +243,22 @@ pub fn decode_image_file(
             return Err(ImageDecodeError::ImageTooLarge);
         }
     }
-    let (width, height, rgb) = decode_rgb(bytes, format, caps)?;
+    let index = page
+        .checked_sub(1)
+        .and_then(|index| usize::try_from(index).ok())
+        .ok_or(ImageDecodeError::DecodeFailed)?;
+    let (page_count, (width, height, rgb)) = if format == SupportedFormat::Tiff {
+        let offsets: Vec<u64> = tiff::pages(&mut Cursor::new(bytes)).collect();
+        let offset = *offsets.get(index).ok_or(ImageDecodeError::DecodeFailed)?;
+        let count = u32::try_from(offsets.len()).map_err(|_| ImageDecodeError::DecodeFailed)?;
+        (count, tiff::decode_page(bytes, offset, caps, limit)?)
+    } else {
+        if index != 0 {
+            return Err(ImageDecodeError::DecodeFailed);
+        }
+        let reader = Cursor::new(bytes);
+        (1, decode_rgb(reader, to_image_format(format), caps, limit)?)
+    };
     if width == 0 || height == 0 || exceeds_pixel_cap(width, height, caps.max_pixels) {
         return Err(if width == 0 || height == 0 {
             ImageDecodeError::DecodeFailed
@@ -186,15 +273,163 @@ pub fn decode_image_file(
         return Err(ImageDecodeError::DecodeFailed);
     }
     Ok(ImageDocument {
-        page: 1,
-        page_count: 1,
+        page,
+        page_count,
         width,
         height,
         rgb,
     })
 }
 
-fn exceeds_pixel_cap(width: u32, height: u32, cap: u32) -> bool {
+/// Decode one page of an image file for recognition (SPEC-0009-R17, ADR-0107).
+///
+/// `caps.max_pixels` is what the recognizer gets. A picture with more pixels,
+/// and at most `max_decoded_pixels`, is decoded whole and reduced with the
+/// same proportions, when decoding it takes at most 200 MB.
+pub fn decode_image_for_recognition(
+    bytes: &[u8],
+    page: u32,
+    caps: &ImageDecodeCaps,
+    max_decoded_pixels: u32,
+) -> Result<ImageDocument, ImageDecodeError> {
+    recognition_within(bytes, page, caps, max_decoded_pixels, MAX_DECODE_BYTES)
+}
+
+fn recognition_within(
+    bytes: &[u8],
+    page: u32,
+    caps: &ImageDecodeCaps,
+    max_decoded_pixels: u32,
+    max_decode_bytes: u64,
+) -> Result<ImageDocument, ImageDecodeError> {
+    let limit = MemoryLimit {
+        recognizer_pixels: caps.max_pixels,
+        max_bytes: max_decode_bytes,
+        coefficient_bytes: progressive_coefficient_bytes(bytes),
+    };
+    let decode = ImageDecodeCaps {
+        max_pixels: max_decoded_pixels.max(caps.max_pixels),
+        ..*caps
+    };
+    let whole = decode_page_within(bytes, page, &decode, Some(limit))?;
+    if !exceeds_pixel_cap(whole.width, whole.height, caps.max_pixels) {
+        return Ok(whole);
+    }
+    let (width, height) =
+        clamp_preview_dimensions(whole.width, whole.height, whole.width, caps.max_pixels)
+            .ok_or(ImageDecodeError::ImageTooLarge)?;
+    let source = image::RgbImage::from_raw(whole.width, whole.height, whole.rgb)
+        .ok_or(ImageDecodeError::DecodeFailed)?;
+    // Area averaging, and no buffer besides the result.
+    let rgb = image::imageops::thumbnail(&source, width, height).into_raw();
+    Ok(ImageDocument {
+        width,
+        height,
+        rgb,
+        ..whole
+    })
+}
+
+/// Most that the decoding of a picture above the limit of the recognizer may
+/// hold at one time (ADR-0113). Recognition takes about 780 MB of its own, and
+/// limit O2 is 1,000 MB for the two together.
+const MAX_DECODE_BYTES: u64 = 200_000_000;
+
+/// What the decoding of one picture for recognition may take.
+#[derive(Clone, Copy)]
+pub(crate) struct MemoryLimit {
+    /// A picture within the pixels of the recognizer is read whatever it takes.
+    recognizer_pixels: u32,
+    max_bytes: u64,
+    /// See [`progressive_coefficient_bytes`].
+    coefficient_bytes: u64,
+}
+
+impl MemoryLimit {
+    /// Asked with what the header says, before a pixel is decoded.
+    fn allows(self, (width, height): (u32, u32), colour: image::ColorType) -> bool {
+        !exceeds_pixel_cap(width, height, self.recognizer_pixels)
+            || decode_memory(
+                u64::from(width) * u64::from(height),
+                colour,
+                self.coefficient_bytes,
+                self.recognizer_pixels,
+            ) <= self.max_bytes
+    }
+}
+
+/// The bytes held at the largest moment between the file and the picture that
+/// the recognizer gets: while the decoder runs, while its buffer is made RGB
+/// ([`decode_rgb`]), or while the RGB picture is reduced.
+fn decode_memory(
+    pixels: u64,
+    colour: image::ColorType,
+    coefficient_bytes: u64,
+    reduced_pixels: u32,
+) -> u64 {
+    let decoded = pixels * u64::from(colour.bytes_per_pixel());
+    let rgb = pixels * 3;
+    let converting = match colour {
+        // RGB already, or made RGB in the same buffer.
+        image::ColorType::Rgb8 | image::ColorType::Rgba8 => 0,
+        _ => decoded + rgb,
+    };
+    (decoded + coefficient_bytes)
+        .max(converting)
+        .max(rgb + u64::from(reduced_pixels) * 3)
+}
+
+/// The bytes of the coefficients that the decoder of a progressive JPEG holds:
+/// two for each sample of each component, by the sampling factors of the frame
+/// header. 0 for every other file.
+fn progressive_coefficient_bytes(bytes: &[u8]) -> u64 {
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return 0;
+    }
+    let mut at = 2;
+    // The segments up to the first scan. Like the decoder, pass over bytes
+    // that stand between them.
+    while let Some(&[mark, code, high, low]) = bytes.get(at..at + 4) {
+        let length = usize::from(u16::from_be_bytes([high, low]));
+        match (mark, code) {
+            (0xFF, 0x00 | 0xFF) => at += 1,
+            (0xFF, 0x01 | 0xD0..=0xD8) => at += 2,
+            (0xFF, 0xD9 | 0xDA) => break,
+            (0xFF, 0xC2) => {
+                return bytes
+                    .get(at + 4..at + 2 + length)
+                    .map_or(0, frame_coefficient_bytes);
+            }
+            (0xFF, _) => at += 2 + length,
+            _ => at += 1,
+        }
+    }
+    0
+}
+
+/// The frame header after its length: precision, height, width, the number of
+/// components, and for each its number, sampling factors, and table.
+fn frame_coefficient_bytes(frame: &[u8]) -> u64 {
+    let &[_, h0, h1, w0, w1, count, ref components @ ..] = frame else {
+        return 0;
+    };
+    let width = u64::from(u16::from_be_bytes([w0, w1]));
+    let height = u64::from(u16::from_be_bytes([h0, h1]));
+    let factors = components
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .take(usize::from(count))
+        .map(|component| (u64::from(component[1] >> 4), u64::from(component[1] & 15)));
+    let (most_h, most_v) = factors
+        .clone()
+        .fold((1, 1), |(h, v), (x, y)| (h.max(x), v.max(y)));
+    factors
+        .map(|(h, v)| (width * h).div_ceil(most_h) * (height * v).div_ceil(most_v) * 2)
+        .sum()
+}
+
+pub(crate) fn exceeds_pixel_cap(width: u32, height: u32, cap: u32) -> bool {
     match u64::from(width).checked_mul(u64::from(height)) {
         Some(pixels) => pixels > u64::from(cap),
         None => true,
@@ -211,7 +446,11 @@ pub(crate) fn sniff_supported(bytes: &[u8]) -> Option<SupportedFormat> {
     if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
         return Some(SupportedFormat::Jpeg);
     }
-    if bytes.starts_with(b"II*\x00") || bytes.starts_with(b"MM\x00*") {
+    // Classic and BigTIFF, in both byte orders.
+    if [b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"]
+        .iter()
+        .any(|mark| bytes.starts_with(*mark))
+    {
         return Some(SupportedFormat::Tiff);
     }
     if bytes.starts_with(b"BM") {
@@ -255,27 +494,60 @@ pub(crate) const fn to_image_format(format: SupportedFormat) -> image::ImageForm
     }
 }
 
-fn decode_rgb(
-    bytes: &[u8],
-    format: SupportedFormat,
+pub(crate) fn decode_rgb(
+    source: impl BufRead + Seek,
+    format: image::ImageFormat,
     caps: &ImageDecodeCaps,
+    limit: Option<MemoryLimit>,
 ) -> Result<(u32, u32, Vec<u8>), ImageDecodeError> {
-    let image_format = to_image_format(format);
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image_format);
+    let mut reader = image::ImageReader::with_format(source, format);
     let mut limits = image::Limits::default();
     let side = caps.max_pixels.max(1);
     limits.max_image_width = Some(side);
     limits.max_image_height = Some(side);
     limits.max_alloc = Some(u64::from(caps.max_pixels).saturating_mul(4));
-    reader.limits(limits);
-    let decoded = reader.decode().map_err(|error| map_decode_error(&error))?;
-    let rgb = decoded.to_rgb8();
-    Ok((rgb.width(), rgb.height(), rgb.into_raw()))
+    reader.limits(limits.clone());
+    // The steps of `ImageReader::decode`, with a look at the header between.
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|error| map_decode_error(&error))?;
+    if let Some(limit) = limit
+        && !limit.allows(decoder.dimensions(), decoder.color_type())
+    {
+        return Err(ImageDecodeError::ImageTooLarge);
+    }
+    limits
+        .reserve(decoder.total_bytes())
+        .and_then(|()| decoder.set_limits(limits))
+        .map_err(|error| map_decode_error(&error))?;
+    let decoded =
+        image::DynamicImage::from_decoder(decoder).map_err(|error| map_decode_error(&error))?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let rgb = match decoded {
+        image::DynamicImage::ImageRgba8(rgba) => without_alpha(rgba.into_raw()),
+        other => other.into_rgb8().into_raw(),
+    };
+    Ok((width, height, rgb))
+}
+
+/// RGB from RGBA in the same buffer, so that a large picture is not held
+/// twice. Alpha is dropped, as `into_rgb8` does.
+fn without_alpha(mut pixels: Vec<u8>) -> Vec<u8> {
+    let count = pixels.len() / 4;
+    for pixel in 1..count {
+        pixels.copy_within(pixel * 4..pixel * 4 + 3, pixel * 3);
+    }
+    pixels.truncate(count * 3);
+    // The end of the buffer is given back before the picture is reduced.
+    pixels.shrink_to_fit();
+    pixels
 }
 
 fn map_decode_error(error: &image::ImageError) -> ImageDecodeError {
     match error {
         image::ImageError::Limits(_) => ImageDecodeError::ImageTooLarge,
+        // A compression or layout that this build does not decode is not damage.
+        image::ImageError::Unsupported(_) => ImageDecodeError::UnsupportedImage,
         _ => ImageDecodeError::DecodeFailed,
     }
 }
@@ -353,6 +625,194 @@ mod tests {
             decode_image_file(&png, &capped_bytes),
             Err(ImageDecodeError::ImageTooLarge)
         );
+    }
+
+    // SPEC-0009-R17, ADR-0107
+    #[test]
+    fn a_large_picture_is_reduced_not_refused() {
+        let caps = ImageDecodeCaps {
+            max_pixels: 100,
+            max_bytes: ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
+        };
+        // Black on the left, white on the right.
+        let halves = |width: u32, height: u32| {
+            let image = image::RgbImage::from_fn(width, height, |x, _| {
+                image::Rgb(if x < width / 2 { [0; 3] } else { [255; 3] })
+            });
+            let mut cursor = Cursor::new(Vec::new());
+            image
+                .write_to(&mut cursor, image::ImageFormat::Png)
+                .expect("encode");
+            cursor.into_inner()
+        };
+
+        let reduced =
+            decode_image_for_recognition(&halves(40, 20), 1, &caps, 1_000).expect("reduced");
+        assert_eq!((reduced.width, reduced.height), (14, 7), "the proportions");
+        assert_eq!(reduced.rgb.len(), 14 * 7 * 3);
+        assert_eq!(&reduced.rgb[..3], &[0; 3]);
+        assert_eq!(&reduced.rgb[13 * 3..14 * 3], &[255; 3]);
+
+        // A picture within the limit is what it always was.
+        let small = halves(10, 8);
+        assert_eq!(
+            decode_image_for_recognition(&small, 1, &caps, 1_000),
+            decode_image_file(&small, &caps)
+        );
+        assert_eq!(
+            decode_image_for_recognition(&halves(50, 40), 1, &caps, 1_000),
+            Err(ImageDecodeError::ImageTooLarge)
+        );
+        // The other callers refuse as before.
+        assert_eq!(
+            decode_image_file(&halves(40, 20), &caps),
+            Err(ImageDecodeError::ImageTooLarge)
+        );
+    }
+
+    /// A progressive JPEG of one gray, with a sampling byte for each
+    /// component: a first scan of the DC values, all zero, and no other. It
+    /// decodes only with `scan` and 1x1 sampling; else it serves as a header.
+    fn progressive_jpeg(width: u16, height: u16, sampling: &[u8], scan: bool) -> Vec<u8> {
+        let count = u8::try_from(sampling.len()).expect("components");
+        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+        bytes.extend_from_slice(&[1; 64]);
+        bytes.extend_from_slice(&[0xFF, 0xC2, 0, 8 + 3 * count, 8]);
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.push(count);
+        for (id, &factors) in (1..).zip(sampling) {
+            bytes.extend_from_slice(&[id, factors, 0]);
+        }
+        // One Huffman code, the bit 0, for a difference of zero.
+        bytes.extend_from_slice(&[0xFF, 0xC4, 0, 20, 0, 1]);
+        bytes.extend_from_slice(&[0; 16]);
+        bytes.extend_from_slice(&[0xFF, 0xDA, 0, 6 + 2 * count, count]);
+        for id in 1..=count {
+            bytes.extend_from_slice(&[id, 0]);
+        }
+        bytes.extend_from_slice(&[0, 0, 0]);
+        if scan {
+            let blocks =
+                usize::from(width.div_ceil(8)) * usize::from(height.div_ceil(8)) * sampling.len();
+            bytes.resize(bytes.len() + blocks / 8, 0);
+            if !blocks.is_multiple_of(8) {
+                bytes.push(0xFF >> (blocks % 8));
+            }
+            bytes.extend_from_slice(&[0xFF, 0xD9]);
+        }
+        bytes
+    }
+
+    fn with_transparency(format: image::ImageFormat) -> (image::RgbaImage, Vec<u8>) {
+        let image = image::RgbaImage::from_fn(40, 20, |x, y| {
+            image::Rgba([(x * 6) as u8, (y * 12) as u8, 200, (x * y) as u8])
+        });
+        let mut cursor = Cursor::new(Vec::new());
+        image.write_to(&mut cursor, format).expect("encode");
+        (image, cursor.into_inner())
+    }
+
+    // SPEC-0009-R17, ADR-0113
+    #[test]
+    fn the_memory_to_decode_a_picture_follows_its_header() {
+        use image::ColorType::{L8, L16, La8, Rgb8, Rgb16, Rgba8};
+        let reduced = ImageDecodeCaps::PROVISIONAL_MAX_PIXELS;
+        let coefficients = |sampling: &[u8]| {
+            progressive_coefficient_bytes(&progressive_jpeg(8_000, 5_000, sampling, false))
+        };
+        let memory = |colour, coefficient_bytes| {
+            decode_memory(40_000_000, colour, coefficient_bytes, reduced)
+        };
+        assert_eq!(coefficients(&[0x22, 0x11, 0x11]), 120_000_000);
+        assert_eq!(coefficients(&[0x11; 3]), 240_000_000);
+        assert_eq!(coefficients(&[0x11]), 80_000_000);
+
+        // Megabytes that decoding added to the recognizer, measured with
+        // `seeky-bench ocr` for 40 million pixels.
+        for (kind, coefficient_bytes, measured) in [
+            ("RGB PNG", 0, 176),
+            ("baseline JPEG", 0, 174),
+            ("progressive 4:2:0", coefficients(&[0x22, 0x11, 0x11]), 241),
+            ("progressive 4:4:4", coefficients(&[0x11; 3]), 364),
+        ] {
+            let estimate = memory(Rgb8, coefficient_bytes) / 1_000_000;
+            assert!(
+                estimate.abs_diff(measured) * 10 <= measured,
+                "{kind}: {estimate} MB, measured {measured} MB"
+            );
+        }
+        // Transparency is taken out in the same buffer, so it costs nothing
+        // more. Other kinds are held twice while they are converted.
+        assert_eq!(memory(Rgba8, 0), memory(Rgb8, 0));
+        assert_eq!(memory(L8, 0), 170_331_648);
+        assert_eq!(memory(La8, 0), 200_000_000);
+        assert_eq!(memory(L16, 0), 200_000_000);
+        assert_eq!(memory(Rgb16, 0), 360_000_000);
+
+        assert!(memory(Rgb8, 0) <= MAX_DECODE_BYTES);
+        assert!(memory(Rgb8, coefficients(&[0x22, 0x11, 0x11])) > MAX_DECODE_BYTES);
+        assert!(decode_memory(39_000_000, Rgb8, 0, reduced) <= MAX_DECODE_BYTES);
+    }
+
+    // SPEC-0009-R17, ADR-0113
+    #[test]
+    fn a_picture_that_needs_too_much_memory_is_refused_from_its_header() {
+        // Every picture here has 800 pixels, and the recognizer gets 100.
+        let caps = ImageDecodeCaps {
+            max_pixels: 100,
+            max_bytes: ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
+        };
+        // Room for the two buffers of the TIFF decoder, which has a limit of
+        // its own of four bytes for each allowed pixel.
+        let allowed = 10_000;
+        let size = |bytes: &[u8], memory: u64| {
+            recognition_within(bytes, 1, &caps, allowed, memory)
+                .map(|document| (document.width, document.height))
+        };
+        let jpeg = progressive_jpeg(40, 20, &[0x11; 3], true);
+        let (_, png) = with_transparency(image::ImageFormat::Png);
+        let (_, tiff) = with_transparency(image::ImageFormat::Tiff);
+        for (bytes, needed) in [(&jpeg, 7_200), (&png, 3_200), (&tiff, 3_200)] {
+            assert_eq!(size(bytes, needed), Ok((14, 7)));
+            assert_eq!(
+                size(bytes, needed - 1),
+                Err(ImageDecodeError::ImageTooLarge)
+            );
+        }
+
+        // Without its pixels a picture fails to decode, so the refusal comes
+        // from the header.
+        let pixels = png.windows(4).position(|tag| tag == b"IDAT").expect("IDAT");
+        let header = &png[..pixels + 6];
+        assert_eq!(size(header, 3_200), Err(ImageDecodeError::DecodeFailed));
+        assert_eq!(size(header, 3_199), Err(ImageDecodeError::ImageTooLarge));
+        let header = progressive_jpeg(8_000, 5_000, &[0x11; 3], false);
+        assert_eq!(
+            decode_image_for_recognition(&header, 1, &ImageDecodeCaps::provisional(), 40_000_000),
+            Err(ImageDecodeError::ImageTooLarge)
+        );
+
+        // A picture within the limit of the recognizer is not asked.
+        let within = ImageDecodeCaps {
+            max_pixels: 800,
+            ..caps
+        };
+        for bytes in [&jpeg, &png, &tiff] {
+            assert!(recognition_within(bytes, 1, &within, allowed, 1).is_ok());
+        }
+    }
+
+    // SPEC-0009-R17
+    #[test]
+    fn transparency_is_dropped_not_blended() {
+        for format in [image::ImageFormat::Png, image::ImageFormat::Tiff] {
+            let (source, bytes) = with_transparency(format);
+            let document =
+                decode_image_file(&bytes, &ImageDecodeCaps::provisional()).expect("read");
+            let expected = image::DynamicImage::ImageRgba8(source).into_rgb8();
+            assert_eq!(document.rgb, expected.into_raw(), "{format:?}");
+        }
     }
 
     // SPEC-0009-R38 (ADR-0078): TIFF and BMP decode as page 1 of a one-page document.

@@ -17,7 +17,9 @@ import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { cleanPath, basename, parentPath } from "../lib/paths.ts";
 import type { DocumentView } from "../types.ts";
+import { copiesView } from "../search/copies.ts";
 import { matchTags } from "../search/emissions.ts";
+import { isFileOnly, noTextKey } from "../search/noText.ts";
 import { partialReasonKey } from "../search/partial.ts";
 import { isOfficePreviewMode, previewMode } from "./adapters.ts";
 import { HtmlPreview, type FetchPreviewHtml } from "./HtmlPreview.tsx";
@@ -76,6 +78,9 @@ export type PreviewPaneProps = {
   onClose: () => void;
   onOpen: () => void;
   onReveal: () => void;
+  /** The same two actions for another file with the same text (R132). */
+  onOpenCopy: (docId: string) => void;
+  onRevealCopy: (docId: string) => void;
 };
 
 export function PreviewPane({
@@ -93,6 +98,8 @@ export function PreviewPane({
   onClose,
   onOpen,
   onReveal,
+  onOpenCopy,
+  onRevealCopy,
 }: PreviewPaneProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
@@ -101,6 +108,10 @@ export function PreviewPane({
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const detailsExpanded = expandedKey === hitKey;
 
+  // A file without text shows its pages or says why it has no text (R131):
+  // there is no passage for any other preview, and no text to switch to.
+  const fileOnly = isFileOnly(hit);
+  const copies = copiesView(hit.copies);
   const adapterMode = previewMode(hit.ext);
   const officeMode = isOfficePreviewMode(adapterMode) ? adapterMode : null;
   const isSourceVisual =
@@ -140,18 +151,21 @@ export function PreviewPane({
     visualFailedKey !== hitKey;
 
   const markdownAvailable =
+    !fileOnly &&
     adapterMode === "markdown" &&
     fetchPreviewMarkdown !== undefined &&
     (previewInfo === null || previewInfo.kind === "markdown") &&
     visualFailedKey !== hitKey;
 
   const htmlAvailable =
+    !fileOnly &&
     adapterMode === "html" &&
     fetchPreviewHtml !== undefined &&
     (previewInfo === null || previewInfo.kind === "html") &&
     visualFailedKey !== hitKey;
 
   const officeAvailable =
+    !fileOnly &&
     officeMode !== null &&
     fetchPreviewOffice !== undefined &&
     (previewInfo === null || previewInfo.kind === officeMode) &&
@@ -163,12 +177,13 @@ export function PreviewPane({
   // Visual-capable hits default to visual mode once supported; explicit user
   // choice overrides between modes without losing hit state.
   const activeMode: "text" | "visual" = visualAvailable
-    ? modeChoice?.key === hitKey
+    ? !fileOnly && modeChoice?.key === hitKey
       ? modeChoice.mode
       : "visual"
     : "text";
 
   const showUnavailableNotice =
+    !fileOnly &&
     supportsVisualMode &&
     (visualFailedKey === hitKey ||
       (previewInfo !== null && previewInfo.kind === "text") ||
@@ -239,6 +254,8 @@ export function PreviewPane({
 
   /** The text context or snippet as text nodes and `<mark>`s; never HTML (R49). */
   const body = (): ReactNode => {
+    if (fileOnly) return t(noTextKey(hit.no_text));
+
     if (textContext !== null && textContext.aligned) {
       const nodes: ReactNode[] = [];
       if (textContext.leading_truncated) {
@@ -396,7 +413,47 @@ export function PreviewPane({
         )}
       </div>
 
-      {supportsVisualMode && (
+      {copies !== null && (
+        <section className="preview-copies">
+          <h4 id="preview-copies-title">{t("preview.copies.title")}</h4>
+          <ul aria-labelledby="preview-copies-title">
+            {copies.files.map((file) => {
+              const named = { name: file.name, folder: file.folder };
+              return (
+                <li key={file.docId}>
+                  <span className="preview-copy-place" title={file.path}>
+                    <span className="preview-file">{file.name}</span>
+                    <span className="preview-dir">{file.folder}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="link-button"
+                    aria-label={t("preview.copies.openNamed", named)}
+                    onClick={() => onOpenCopy(file.docId)}
+                  >
+                    {t("search.contextMenu.open")}
+                  </button>
+                  <button
+                    type="button"
+                    className="link-button"
+                    aria-label={t("preview.copies.revealNamed", named)}
+                    onClick={() => onRevealCopy(file.docId)}
+                  >
+                    {t("search.contextMenu.reveal")}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {copies.more > 0 && (
+            <p className="preview-copies-more">
+              {t("preview.copies.more", { count: copies.more })}
+            </p>
+          )}
+        </section>
+      )}
+
+      {supportsVisualMode && !fileOnly && (
         <div
           className="preview-mode-bar"
           role="group"

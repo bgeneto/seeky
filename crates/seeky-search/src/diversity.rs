@@ -13,7 +13,7 @@
 
 use crate::document::{Candidate, DocumentGroup};
 use crate::query::normalize;
-use seeky_core::{DiversityConfig, DocId, PassageId, SimilarityFallback};
+use seeky_core::{DiversityConfig, DocId, PassageId, SimilarityFallback, UnitRef};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Similarity source the stage actually used (R51).
@@ -41,14 +41,14 @@ pub struct DiversityInput<'a> {
     pub depth: usize,
     /// Passage vectors of the active text generation, when hydratable.
     pub vectors: Option<&'a HashMap<PassageId, Vec<f32>>>,
-    /// Passage text by passage ID, for the shingle fallback.
-    pub texts: &'a BTreeMap<i64, &'a str>,
+    /// Text by unit, for the shingle fallback.
+    pub texts: &'a BTreeMap<UnitRef, &'a str>,
     /// Folded query content terms and phrases the per-document limit reads (R53).
     pub aspects: &'a [String],
     /// Documents containing a quoted-phrase match; never removed (R14).
     pub protected_documents: &'a HashSet<DocId>,
-    /// Passages containing a quoted-phrase match; never removed (R14).
-    pub protected_passages: &'a HashSet<i64>,
+    /// Units containing a quoted-phrase match; never removed (R14).
+    pub protected_units: &'a HashSet<UnitRef>,
 }
 
 /// Output of one MMR pass.
@@ -152,7 +152,7 @@ pub fn diversify(input: &DiversityInput<'_>, config: &DiversityConfig) -> Divers
             &document.candidates,
             config.passages_per_document,
             &matcher,
-            input.protected_passages,
+            input.protected_units,
             input.texts,
         );
         let dropped = before.saturating_sub(document.candidates.len());
@@ -334,7 +334,11 @@ fn document_vectors(
             let mut sum: Vec<f64> = Vec::new();
             let mut count = 0_usize;
             for candidate in &document.candidates {
-                let Some(vector) = vectors.get(&candidate.passage) else {
+                let Some(vector) = candidate
+                    .unit
+                    .passage()
+                    .and_then(|passage| vectors.get(&passage))
+                else {
                     continue;
                 };
                 if sum.is_empty() {
@@ -387,10 +391,10 @@ fn cosine(left: &[f32], right: &[f32]) -> f64 {
 /// A passage shorter than three words contributes its folded token run as one
 /// shingle, so two short passages still compare. Shingles are hashed with
 /// FNV-1a, which is deterministic across platforms and processes.
-fn document_shingles(document: &DocumentGroup, texts: &BTreeMap<i64, &str>) -> BTreeSet<u64> {
+fn document_shingles(document: &DocumentGroup, texts: &BTreeMap<UnitRef, &str>) -> BTreeSet<u64> {
     let mut shingles = BTreeSet::new();
     for candidate in &document.candidates {
-        let Some(text) = texts.get(&candidate.passage.0) else {
+        let Some(text) = texts.get(&candidate.unit) else {
             continue;
         };
         shingles.extend(passage_shingles(text));
@@ -505,26 +509,26 @@ fn limit_passages(
     candidates: &[Candidate],
     limit: usize,
     matcher: &AspectMatcher,
-    protected_passages: &HashSet<i64>,
-    texts: &BTreeMap<i64, &str>,
+    protected_units: &HashSet<UnitRef>,
+    texts: &BTreeMap<UnitRef, &str>,
 ) -> Vec<Candidate> {
     let mut shown: Vec<Candidate> = Vec::with_capacity(limit.min(candidates.len()));
     let mut covered: BTreeSet<usize> = BTreeSet::new();
-    let mut shown_passages: BTreeSet<i64> = BTreeSet::new();
+    let mut shown_units: BTreeSet<UnitRef> = BTreeSet::new();
 
     // R14 first: a phrase-matching passage is a constraint, not a preference.
     for candidate in candidates {
         if shown.len() >= limit {
             break;
         }
-        if !protected_passages.contains(&candidate.passage.0) {
+        if !protected_units.contains(&candidate.unit) {
             continue;
         }
         let cover = texts
-            .get(&candidate.passage.0)
+            .get(&candidate.unit)
             .map_or_else(BTreeSet::new, |text| matcher.matches(text));
         covered.extend(cover);
-        shown_passages.insert(candidate.passage.0);
+        shown_units.insert(candidate.unit);
         shown.push(candidate.clone());
     }
 
@@ -532,10 +536,10 @@ fn limit_passages(
         if shown.len() >= limit {
             break;
         }
-        if shown_passages.contains(&candidate.passage.0) {
+        if shown_units.contains(&candidate.unit) {
             continue;
         }
-        let Some(text) = texts.get(&candidate.passage.0) else {
+        let Some(text) = texts.get(&candidate.unit) else {
             continue;
         };
         let cover = matcher.matches(text);
@@ -544,7 +548,7 @@ fn limit_passages(
             continue;
         }
         covered.extend(cover);
-        shown_passages.insert(candidate.passage.0);
+        shown_units.insert(candidate.unit);
         shown.push(candidate.clone());
     }
 
@@ -552,7 +556,7 @@ fn limit_passages(
         right
             .score
             .total_cmp(&left.score)
-            .then_with(|| left.passage.cmp(&right.passage))
+            .then_with(|| left.unit.cmp(&right.unit))
     });
     shown
 }
@@ -562,9 +566,13 @@ mod tests {
     use super::*;
     use seeky_core::DocumentSignals;
 
+    fn unit(passage: i64) -> UnitRef {
+        UnitRef::Passage(PassageId(passage))
+    }
+
     fn candidate(passage: i64, doc: &str, score: f64) -> Candidate {
         Candidate {
-            passage: PassageId(passage),
+            unit: unit(passage),
             doc_id: DocId::from(doc),
             score,
             ranks: Vec::new(),
@@ -585,7 +593,7 @@ mod tests {
         }
     }
 
-    fn no_protection() -> (HashSet<DocId>, HashSet<i64>) {
+    fn no_protection() -> (HashSet<DocId>, HashSet<UnitRef>) {
         (HashSet::new(), HashSet::new())
     }
 
@@ -603,10 +611,10 @@ mod tests {
         documents: Vec<DocumentGroup>,
         config: &DiversityConfig,
         vectors: Option<&HashMap<PassageId, Vec<f32>>>,
-        texts: &BTreeMap<i64, &str>,
+        texts: &BTreeMap<UnitRef, &str>,
         depth: usize,
     ) -> DiversityOutcome {
-        let (protected_documents, protected_passages) = no_protection();
+        let (protected_documents, protected_units) = no_protection();
         diversify(
             &DiversityInput {
                 documents,
@@ -615,7 +623,7 @@ mod tests {
                 texts,
                 aspects: &[],
                 protected_documents: &protected_documents,
-                protected_passages: &protected_passages,
+                protected_units: &protected_units,
             },
             config,
         )
@@ -655,7 +663,7 @@ mod tests {
             enabled: false,
             ..DiversityConfig::default()
         };
-        let texts = BTreeMap::from([(1, "alpha"), (2, "beta")]);
+        let texts = BTreeMap::from([(unit(1), "alpha"), (unit(2), "beta")]);
         let output = run(input.clone(), &config, None, &texts, 10);
         assert_eq!(output.documents, input);
         assert_eq!(output.similarity, SimilarityUsed::Disabled);
@@ -703,13 +711,16 @@ mod tests {
             document("d", 0.4, &[4]),
         ];
         let texts = BTreeMap::from([
-            (1, "annual records management policy supply agreement"),
-            (2, "annual records management policy supply agreement"),
+            (unit(1), "annual records management policy supply agreement"),
+            (unit(2), "annual records management policy supply agreement"),
             (
-                3,
+                unit(3),
                 "routine cleaning maintenance filter replacement schedule",
             ),
-            (4, "business continuity incident handling plan emergency"),
+            (
+                unit(4),
+                "business continuity incident handling plan emergency",
+            ),
         ]);
         let mut config = config(0.5);
         config.fallback_similarity = SimilarityFallback::JaccardShingles;
@@ -748,7 +759,7 @@ mod tests {
     fn mmr_returns_short_list_instead_of_padding() {
         // SPEC-0010-R52: an exhausted pool is a short list, never padding.
         let documents = vec![document("only", 1.0, &[1])];
-        let texts = BTreeMap::from([(1, "alpha")]);
+        let texts = BTreeMap::from([(unit(1), "alpha")]);
         let outcome = run(documents, &config(0.8), None, &texts, 10);
         assert_eq!(order(&outcome), vec!["only"]);
         assert!(outcome.selected < 10);
@@ -841,11 +852,11 @@ mod tests {
         // SPEC-0010-R53: at most `passages_per_document` passages are shown.
         let documents = vec![document("a", 1.0, &[1, 2, 3, 4, 5])];
         let texts = BTreeMap::from([
-            (1, "alpha"),
-            (2, "alpha beta"),
-            (3, "gamma"),
-            (4, "delta"),
-            (5, "epsilon"),
+            (unit(1), "alpha"),
+            (unit(2), "alpha beta"),
+            (unit(3), "gamma"),
+            (unit(4), "delta"),
+            (unit(5), "epsilon"),
         ]);
         let aspects = vec![
             "alpha".to_string(),
@@ -854,7 +865,7 @@ mod tests {
             "delta".to_string(),
             "epsilon".to_string(),
         ];
-        let (protected_documents, protected_passages) = no_protection();
+        let (protected_documents, protected_units) = no_protection();
         let mut config = config(0.8);
         config.passages_per_document = 3;
         let outcome = diversify(
@@ -865,7 +876,7 @@ mod tests {
                 texts: &texts,
                 aspects: &aspects,
                 protected_documents: &protected_documents,
-                protected_passages: &protected_passages,
+                protected_units: &protected_units,
             },
             &config,
         );
@@ -879,11 +890,11 @@ mod tests {
         // SPEC-0010-R53: a later passage is shown only for a new query aspect.
         let documents = vec![document("a", 1.0, &[1, 2, 3])];
         let texts = BTreeMap::from([
-            (1, "alpha"),
-            (2, "alpha again"),    // no new aspect -> hidden
-            (3, "beta and alpha"), // new aspect -> shown
+            (unit(1), "alpha"),
+            (unit(2), "alpha again"),    // no new aspect -> hidden
+            (unit(3), "beta and alpha"), // new aspect -> shown
         ]);
-        let (protected_documents, protected_passages) = no_protection();
+        let (protected_documents, protected_units) = no_protection();
         let aspects = vec!["alpha".to_string(), "beta".to_string()];
         let mut config = config(0.8);
         config.passages_per_document = 2;
@@ -895,7 +906,7 @@ mod tests {
                 texts: &texts,
                 aspects: &aspects,
                 protected_documents: &protected_documents,
-                protected_passages: &protected_passages,
+                protected_units: &protected_units,
             },
             &config,
         );
@@ -903,7 +914,7 @@ mod tests {
             outcome.documents[0]
                 .candidates
                 .iter()
-                .map(|candidate| candidate.passage.0)
+                .map(|candidate| candidate.unit.id())
                 .collect::<Vec<_>>(),
             vec![1, 3]
         );
@@ -1017,15 +1028,15 @@ mod tests {
             document("b", 0.1, &[6]),
         ];
         let texts = BTreeMap::from([
-            (1, "alpha"),
-            (2, "alpha beta"),
-            (3, "gamma"),
-            (4, "QUOTED PHRASE here"),
-            (5, "delta"),
-            (6, "epsilon"),
+            (unit(1), "alpha"),
+            (unit(2), "alpha beta"),
+            (unit(3), "gamma"),
+            (unit(4), "QUOTED PHRASE here"),
+            (unit(5), "delta"),
+            (unit(6), "epsilon"),
         ]);
         let protected_documents = HashSet::from([DocId::from("b")]);
-        let protected_passages = HashSet::from([4_i64]);
+        let protected_units = HashSet::from([unit(4)]);
         let aspects = vec!["alpha".to_string()];
         let mut config = config(0.8);
         config.passages_per_document = 2;
@@ -1038,7 +1049,7 @@ mod tests {
                 texts: &texts,
                 aspects: &aspects,
                 protected_documents: &protected_documents,
-                protected_passages: &protected_passages,
+                protected_units: &protected_units,
             },
             &config,
         );
@@ -1051,7 +1062,7 @@ mod tests {
                 .expect("document a")
                 .candidates
                 .iter()
-                .any(|candidate| candidate.passage.0 == 4)
+                .any(|candidate| candidate.unit.id() == 4)
         );
     }
 }

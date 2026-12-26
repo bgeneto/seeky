@@ -595,6 +595,7 @@ fn config_snapshot_and_telemetry_omit_history() {
             &SearchRequest {
                 query: "alpha".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
             },
             &SearchOptions {
                 telemetry: true,
@@ -620,6 +621,7 @@ fn search_and_start_search_do_not_write_history() {
         .search(&SearchRequest {
             query: "alpha".into(),
             limit: Some(5),
+            utc_offset_minutes: None,
         })
         .unwrap();
     let session = engine
@@ -627,6 +629,7 @@ fn search_and_start_search_do_not_write_history() {
             &SearchRequest {
                 query: "alpha".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
             },
             &SearchSessionOptions::default(),
         )
@@ -658,6 +661,7 @@ fn history_does_not_change_search_hits() {
     let request = SearchRequest {
         query: "alpha".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     };
     let before = engine.search(&request).unwrap();
     for _ in 0..3 {
@@ -705,6 +709,7 @@ fn record_search_does_not_hold_inference_or_a_read_snapshot() {
             &SearchRequest {
                 query: "alpha".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
             },
             &SearchSessionOptions::default(),
         )
@@ -846,6 +851,7 @@ fn read_rust(root: &std::path::Path) -> String {
 }
 
 fn capture<T>(body: impl FnOnce() -> T) -> (T, String) {
+    let _all = common::keep_log_statements_on();
     let text = Arc::new(Mutex::new(String::new()));
     let layer = Capture(Arc::clone(&text));
     let subscriber = tracing_subscriber::registry().with(layer);

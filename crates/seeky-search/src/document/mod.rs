@@ -1,7 +1,8 @@
 //! Document layer (SPEC-0010 §5.4; WP-4.4 owns the aggregation behavior,
 //! WP-4.5 the dedupe behavior).
 //!
-//! The layer first classes document retrieval: [`group`] groups fused passage
+//! Before the lists are fused, [`copies`] joins the files with the same text
+//! (R76). The layer first classes document retrieval: [`group`] groups fused passage
 //! candidates by document and applies the configured per-document cap (R23);
 //! [`dedupe_passages`] collapses duplicate passages (R31) and
 //! [`down_weight_boilerplate`] lowers the score of a passage repeated across
@@ -13,6 +14,7 @@
 //! (R12).
 
 pub mod aggregate;
+pub(crate) mod copies;
 pub mod dedupe;
 pub mod group;
 pub mod length;

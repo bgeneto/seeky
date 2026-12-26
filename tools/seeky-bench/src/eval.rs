@@ -6,7 +6,8 @@ use crate::engine::{self, EngineAdapter, MeasuredSystem};
 use crate::environment::{self, EvaluationSettings};
 use crate::{EvalInput, Failure, Result};
 use seeky_engine::{
-    FilterMode, MetadataFilter, SearchMode, SearchOptions, SearchOutcome, SearchRequest, fold,
+    FilterMode, HitUnit, MetadataFilter, SearchHit, SearchMode, SearchOptions, SearchOutcome,
+    SearchRequest, fold,
 };
 use seeky_eval::{
     Artifacts, ChunkHit, Dataset, Decision, DecisionStatus, Document, EvaluationResult,
@@ -107,6 +108,7 @@ pub(crate) fn execute(
             &SearchRequest {
                 query: query.to_owned(),
                 limit: Some(input.limit),
+                utc_offset_minutes: None,
             },
             SearchOptions {
                 mode: SearchMode::Evaluation,
@@ -154,21 +156,7 @@ pub(crate) fn execute(
             let document_id = engine::hit_document(dataset, hit, &roots.prefixes)
                 .map_err(|error| Failure::dataset(error.to_string()))?;
             let rank = u32::try_from(index + 1).unwrap_or(u32::MAX);
-            let start = u64::try_from(hit.start)
-                .map_err(|_| Failure::dataset("engine contract: negative chunk offset"))?;
-            let end = u64::try_from(hit.end)
-                .map_err(|_| Failure::dataset("engine contract: negative chunk offset"))?;
-            if start >= end {
-                return Err(Failure::dataset(
-                    "engine contract: chunk start must precede end",
-                ));
-            }
-            let page = match hit.page {
-                Some(page) => Some(u32::try_from(page).map_err(|_| {
-                    Failure::dataset("engine contract: chunk page is out of range")
-                })?),
-                None => None,
-            };
+            let place = place_of(hit)?;
             if seen.insert(document_id.clone()) {
                 document_rows
                     .entry(query.id.clone())
@@ -176,6 +164,9 @@ pub(crate) fn execute(
                     .push((document_id.clone(), hit.score));
             }
             mapped_documents.insert(document_id.clone());
+            let Some((start, end, page)) = place else {
+                continue;
+            };
             chunk_hits.push(ChunkHit {
                 query_id: query.id.clone(),
                 document_id,
@@ -486,9 +477,102 @@ fn chunk_offsets_address_canonical_text(
     })
 }
 
+/// Where a hit stands in the text of its document: start, end, and page. A
+/// file without text has no place, and counts as a found document only.
+fn place_of(hit: &SearchHit) -> Result<Option<(u64, u64, Option<u32>)>> {
+    if hit.unit == Some(HitUnit::File) {
+        return Ok(None);
+    }
+    let offset = |value| {
+        u64::try_from(value).map_err(|_| Failure::dataset("engine contract: negative chunk offset"))
+    };
+    let (start, end) = (offset(hit.start)?, offset(hit.end)?);
+    if start >= end {
+        return Err(Failure::dataset(
+            "engine contract: chunk start must precede end",
+        ));
+    }
+    let page = hit
+        .page
+        .map(u32::try_from)
+        .transpose()
+        .map_err(|_| Failure::dataset("engine contract: chunk page is out of range"))?;
+    Ok(Some((start, end, page)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // SPEC-0002-R71: a file without text is a hit without a place in a text.
+    // A passage without one is still a broken contract.
+    #[test]
+    fn a_file_without_text_counts_as_a_document_and_not_as_a_passage() {
+        let mut hit = SearchHit {
+            chunk_id: 7,
+            doc_id: "doc-7".into(),
+            title: "scan".into(),
+            path: "scan.pdf".into(),
+            ext: "pdf".into(),
+            snippet: String::new(),
+            score: 0.5,
+            page: Some(2),
+            start: 10,
+            end: 20,
+            partial: false,
+            partial_reason: None,
+            matched: Vec::new(),
+            unit: None,
+            no_text: None,
+            copies: None,
+        };
+        assert_eq!(place_of(&hit).ok(), Some(Some((10, 20, Some(2)))));
+        (hit.page, hit.start, hit.end) = (None, 0, 0);
+        assert!(place_of(&hit).is_err());
+        hit.unit = Some(HitUnit::File);
+        assert_eq!(place_of(&hit).ok(), Some(None));
+    }
+
+    // SPEC-0003-R32: the application never filters after the cut. A backend
+    // that cannot take a set of files does, and its cut lists are counted.
+    #[test]
+    fn a_short_list_that_was_filtered_after_the_cut_is_counted() {
+        let outcome = |mode, possibly_incomplete, returned_hits| SearchOutcome {
+            response: seeky_engine::SearchResponse {
+                hits: Vec::new(),
+                backend: String::new(),
+                semantic_used: false,
+                took_ms: 0,
+            },
+            depth: seeky_engine::DepthReport {
+                requested_hits: 100,
+                returned_hits,
+                distinct_documents: returned_hits,
+                candidate_depths: seeky_engine::CandidateDepths::default(),
+                candidate_cap_reached: true,
+            },
+            filter: Some(seeky_engine::FilterReport {
+                mode,
+                applications: Vec::new(),
+                examined: 100,
+                matched: returned_hits,
+                returned: returned_hits,
+                possibly_incomplete,
+            }),
+            telemetry: None,
+        };
+        assert!(was_cut_before_filter(
+            &outcome(FilterMode::Post, true, 5),
+            10
+        ));
+        for complete in [
+            outcome(FilterMode::Pushdown, true, 5),
+            outcome(FilterMode::Post, false, 5),
+            outcome(FilterMode::Post, true, 10),
+        ] {
+            assert!(!was_cut_before_filter(&complete, 10));
+        }
+    }
 
     fn file(relative_path: &str, title: &str, text: &str) -> Document {
         Document {

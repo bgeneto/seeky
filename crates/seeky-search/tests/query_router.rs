@@ -12,15 +12,21 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 
 use seeky_core::{
-    BackendDescriptor, ChunkContext, Emission, FileId, FilenameIndex, FilenameQuery, Hydration,
-    IndexError, IndexKind, LexicalIndex, LexicalQuery, MaxStage, Modality, PassageId, QueryClass,
-    QueryRule, RankingConfig, RankingEvent, RankingStage, RerankOutcome, ResolvedFilter, Scored,
-    SkipReason, StageSwitch, StoreError, UnitFilter,
+    BackendDescriptor, ChunkContext, DocumentMetadata, Emission, FileId, FileSet, FilenameIndex,
+    FilenameQuery, FilterReport, Hydration, IndexError, IndexKind, LexicalIndex, LexicalQuery,
+    MaxStage, Metric, Modality, NameHit, PassageId, QueryClass, QueryRule, QueryVector,
+    RankingConfig, RankingEvent, RankingStage, RerankOutcome, ResolvedFilter, Scored, SkipReason,
+    StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace, document_matches,
 };
 use seeky_search::{
-    FirstStage, QueryEnvironment, QueryRoot, RankingOutcome, SearchParameters, analyze,
-    search_with_ranking_in,
+    DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FirstStage, FolderNames,
+    IndexState, ProgressiveOptions, QueryEnvironment, RankingOutcome, RerankWiring,
+    SearchParameters, SnippetWiring, analyze, search_with_ranking_in,
+    search_with_ranking_progressive_in,
 };
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 /// 2026-11-29T15:30:00Z, the reference instant of the WP-4.2 table.
 const NOW: i64 = 1_795_966_200_000_000_000;
@@ -134,7 +140,7 @@ impl Corpus {
         self.docs
             .iter()
             .map(|doc| ChunkContext {
-                chunk_id: doc.chunk,
+                unit: UnitRef::Passage(PassageId(doc.chunk)),
                 doc_id: doc.doc.into(),
                 title: doc.title.into(),
                 path: format!("C:/corpus/{}.{}", doc.doc, doc.ext),
@@ -219,9 +225,9 @@ impl FilenameIndex for FakeFilename<'_> {
         query: &FilenameQuery,
         _filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> Result<Vec<NameHit>, IndexError> {
         let wanted = terms(&query.text);
-        let mut hits: Vec<Scored<FileId>> = self
+        let mut hits: Vec<NameHit> = self
             .corpus
             .docs
             .iter()
@@ -231,9 +237,11 @@ impl FilenameIndex for FakeFilename<'_> {
                     .iter()
                     .filter(|term| haystack.contains(term.as_str()))
                     .count();
-                (score > 0).then_some(Scored {
-                    unit: FileId(doc.chunk),
+                (score > 0).then_some(NameHit {
+                    file: FileId(doc.chunk),
+                    unit: UnitRef::Passage(PassageId(doc.chunk)),
                     score: score as f32,
+                    every_word: false,
                 })
             })
             .collect();
@@ -241,7 +249,7 @@ impl FilenameIndex for FakeFilename<'_> {
             right
                 .score
                 .total_cmp(&left.score)
-                .then_with(|| left.unit.cmp(&right.unit))
+                .then_with(|| left.file.cmp(&right.file))
         });
         hits.truncate(limit);
         Ok(hits)
@@ -258,31 +266,72 @@ impl Hydration for FakeHydration<'_> {
             .corpus
             .contexts()
             .into_iter()
-            .filter(|context| ids.iter().any(|id| id.0 == context.chunk_id))
+            .filter(|context| ids.iter().any(|id| id.0 == context.unit.id()))
             .collect())
     }
 
-    fn ordinal_zero_passages(
-        &self,
-        files: &[FileId],
-    ) -> Result<Vec<Option<PassageId>>, StoreError> {
-        Ok(files
-            .iter()
-            .map(|file| {
-                self.corpus
-                    .docs
-                    .iter()
-                    .find(|doc| doc.chunk == file.0)
-                    .map(|doc| PassageId(doc.chunk))
-            })
+    fn hydrate_files(&self, files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
+        Ok(self
+            .corpus
+            .contexts()
+            .into_iter()
+            .filter(|context| files.contains(&FileId(context.unit.id())))
             .collect())
     }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> Result<FileSet, StoreError> {
+        Ok(FileSet::new(
+            self.corpus
+                .contexts()
+                .iter()
+                .filter(|context| {
+                    let other = ResolvedFilter {
+                        folder_chains: Vec::new(),
+                        ..filter.clone()
+                    };
+                    below_folders(&context.path, &filter.folder_chains)
+                        && document_matches(
+                            &other,
+                            &DocumentMetadata {
+                                ext: &context.ext,
+                                size: context.size,
+                                modified_ns: context.modified_ns,
+                                path: &context.path,
+                            },
+                        )
+                })
+                .map(|context| FileId(context.unit.id()))
+                .collect(),
+        ))
+    }
+}
+
+/// The folders of the fake corpus, all directly below its root.
+#[derive(Debug, Default)]
+struct KnownFolders(Vec<&'static str>);
+
+impl FolderNames for KnownFolders {
+    fn find_folder(&self, names: &[&str]) -> Option<Vec<String>> {
+        match names {
+            [name] if self.0.contains(name) => Some(vec![(*name).to_string()]),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the path holds every chain below the root of the fake corpus.
+fn below_folders(path: &str, chains: &[Vec<String>]) -> bool {
+    let relative = path.trim_start_matches("C:/corpus/");
+    let folders: Vec<&str> = relative.split('/').rev().skip(1).collect();
+    chains
+        .iter()
+        .all(|chain| chain.iter().all(|name| folders.contains(&name.as_str())))
 }
 
 struct Fixture {
     corpus: Corpus,
     extensions: Vec<String>,
-    roots: Vec<QueryRoot<'static>>,
+    folders: KnownFolders,
 }
 
 impl Fixture {
@@ -290,15 +339,16 @@ impl Fixture {
         Self {
             corpus: Corpus::new(),
             extensions: vec!["pdf".into(), "docx".into()],
-            roots: Vec::new(),
+            folders: KnownFolders::default(),
         }
     }
 
     fn environment(&self) -> QueryEnvironment<'_> {
         QueryEnvironment {
             now_ns: Some(NOW),
+            utc_offset_minutes: 0,
             extensions: &self.extensions,
-            roots: &self.roots,
+            folders: Some(&self.folders),
         }
     }
 
@@ -336,9 +386,9 @@ impl Fixture {
                 filter_support: seeky_core::FilterSupport::FULL,
                 allowed_files: None,
                 first_stage: FirstStage {
-                    lexical: Some(&lexical),
-                    filename: Some(&filename),
-                    vector: None,
+                    lexical: IndexState::Ready(&lexical),
+                    filename: IndexState::Ready(&filename),
+                    vector: IndexState::Off,
                 },
                 hydration: &hydration,
                 dedupe_hydration: None,
@@ -490,8 +540,9 @@ fn relative_date_filter_uses_the_supplied_now() {
     // Without a supplied now the same query is literal text and returns both.
     let literal_environment = QueryEnvironment {
         now_ns: None,
+        utc_offset_minutes: 0,
         extensions: &fixture.extensions,
-        roots: &fixture.roots,
+        folders: Some(&fixture.folders),
     };
     let literal = fixture.run("annual hoje", &config, &literal_environment);
     assert_eq!(literal.analysis.normalized, "annual hoje");
@@ -632,9 +683,9 @@ fn filters_are_honored_by_every_stage() {
             filter_support: seeky_core::FilterSupport::FULL,
             allowed_files: Some(&allowed),
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: None,
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
             },
             hydration: &hydration,
             dedupe_hydration: None,
@@ -652,6 +703,454 @@ fn filters_are_honored_by_every_stage() {
             .iter()
             .all(|document| document.doc_id.as_str() == "meeting-notes")
     );
+}
+
+// ---------------------------------------------------------------------------
+// R17: the inline filter acts before each retriever cuts its list
+// ---------------------------------------------------------------------------
+
+/// What one retriever was asked for: the files it may return, and its depth.
+#[derive(Debug, PartialEq)]
+struct Asked {
+    retriever: &'static str,
+    files: Option<Vec<FileId>>,
+    limit: usize,
+}
+
+/// A fake backend that records each request and obeys its file set before the
+/// depth cut, as a backend with pushdown does.
+struct Recording<'a, I> {
+    inner: I,
+    log: &'a Mutex<Vec<Asked>>,
+}
+
+impl<I> Recording<'_, I> {
+    fn take<H>(
+        &self,
+        retriever: &'static str,
+        filter: UnitFilter<'_>,
+        limit: usize,
+        all: Vec<H>,
+        file: impl Fn(&H) -> FileId,
+    ) -> Vec<H> {
+        let files = match filter {
+            UnitFilter::All => None,
+            UnitFilter::Files(files) => Some(files),
+        };
+        self.log.lock().expect("log").push(Asked {
+            retriever,
+            files: files.map(|files| files.ids().to_vec()),
+            limit,
+        });
+        all.into_iter()
+            .filter(|hit| files.is_none_or(|files| files.contains(file(hit))))
+            .take(limit)
+            .collect()
+    }
+}
+
+impl LexicalIndex for Recording<'_, FakeLexical<'_>> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn search(
+        &self,
+        query: &LexicalQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+        let all = self.inner.search(query, UnitFilter::All, usize::MAX)?;
+        Ok(self.take("lexical", filter, limit, all, |hit| FileId(hit.unit.0)))
+    }
+}
+
+impl FilenameIndex for Recording<'_, FakeFilename<'_>> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn search(
+        &self,
+        query: &FilenameQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<NameHit>, IndexError> {
+        let all = self.inner.search(query, UnitFilter::All, usize::MAX)?;
+        Ok(self.take("filename", filter, limit, all, |hit| hit.file))
+    }
+}
+
+/// Ranks every passage in corpus order, whatever the query vector is.
+struct OrderVector<'a> {
+    corpus: &'a Corpus,
+    space: VectorSpace,
+}
+
+impl VectorIndex for Recording<'_, OrderVector<'_>> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.inner.corpus.descriptor
+    }
+
+    fn space(&self) -> &VectorSpace {
+        &self.inner.space
+    }
+
+    fn search(
+        &self,
+        _query: &QueryVector<'_>,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<Scored<UnitRef>>, IndexError> {
+        let all = self
+            .inner
+            .corpus
+            .docs
+            .iter()
+            .map(|doc| Scored {
+                unit: UnitRef::Passage(PassageId(doc.chunk)),
+                score: 1.0 / doc.chunk as f32,
+            })
+            .collect();
+        Ok(
+            self.take("dense", filter, limit, all, |hit: &Scored<UnitRef>| {
+                FileId(hit.unit.id())
+            }),
+        )
+    }
+}
+
+/// Four drafts that every retriever ranks above the one file that the filters
+/// keep: a PDF of today in the folder `archive`.
+fn filtered_fixture() -> Fixture {
+    let today = NOW / NS_PER_DAY * NS_PER_DAY + 3_600 * 1_000_000_000;
+    let draft = |chunk, doc| Doc {
+        chunk,
+        doc,
+        title: "budget draft",
+        ext: "docx",
+        text: "budget draft",
+        modified_ns: today - 40 * NS_PER_DAY,
+    };
+    let mut fixture = Fixture::new();
+    fixture.corpus.docs = vec![
+        draft(1, "drafts/one"),
+        draft(2, "drafts/two"),
+        draft(3, "drafts/three"),
+        draft(4, "drafts/four"),
+        Doc {
+            chunk: 5,
+            doc: "archive/target",
+            title: "budget",
+            ext: "pdf",
+            text: "budget",
+            modified_ns: today,
+        },
+    ];
+    fixture.corpus.descriptor.supports_pushdown = true;
+    fixture.folders = KnownFolders(vec!["archive", "drafts"]);
+    fixture
+}
+
+/// The three recording backends over one corpus, writing to one log.
+fn recorders<'a>(
+    corpus: &'a Corpus,
+    log: &'a Mutex<Vec<Asked>>,
+) -> (
+    Recording<'a, FakeLexical<'a>>,
+    Recording<'a, FakeFilename<'a>>,
+    Recording<'a, OrderVector<'a>>,
+) {
+    let space = VectorSpace {
+        space_key: "order".into(),
+        parity_group: "order".into(),
+        modality: Modality::Text,
+        dimension: 1,
+        encoding: "f32le".into(),
+        metric: Metric::Dot,
+    };
+    (
+        Recording {
+            inner: FakeLexical { corpus },
+            log,
+        },
+        Recording {
+            inner: FakeFilename { corpus },
+            log,
+        },
+        Recording {
+            inner: OrderVector { corpus, space },
+            log,
+        },
+    )
+}
+
+#[test]
+fn inline_filter_reaches_every_retriever_before_cap() {
+    // SPEC-0010-R17: an inline filter reaches each retriever before its depth
+    // cap, so the cap never fills with files that the filter then removes.
+    const DEPTH: usize = 3;
+    let fixture = filtered_fixture();
+    let mut config = RankingConfig::default();
+    config.candidate.filename = DEPTH;
+    config.candidate.lexical = DEPTH;
+    config.candidate.dense = DEPTH;
+    let queries = ["budget ext:pdf", "budget in:archive", "budget hoje"];
+    let mut seen = Vec::new();
+    for query in queries {
+        let log = Mutex::new(Vec::new());
+        let (lexical, filename, vector) = recorders(&fixture.corpus, &log);
+        let hydration = FakeHydration {
+            corpus: &fixture.corpus,
+        };
+        let outcome = search_with_ranking_in(
+            &SearchParameters {
+                query,
+                query_vector: Some(&[1.0]),
+                limit: 10,
+                filter: None,
+                filter_support: seeky_core::FilterSupport::FULL,
+                allowed_files: None,
+                first_stage: FirstStage {
+                    lexical: IndexState::Ready(&lexical),
+                    filename: IndexState::Ready(&filename),
+                    vector: IndexState::Ready(&vector),
+                },
+                hydration: &hydration,
+                dedupe_hydration: None,
+                telemetry: false,
+            },
+            &config,
+            None,
+            &fixture.environment(),
+        )
+        .expect("filtered run");
+        let mut asked = log.into_inner().expect("log");
+        asked.sort_by_key(|request| request.retriever);
+        seen.push((query, asked, top_ids(&outcome)));
+    }
+    let expected: Vec<_> = queries
+        .iter()
+        .map(|query| {
+            let asked = ["dense", "filename", "lexical"]
+                .map(|retriever| Asked {
+                    retriever,
+                    files: Some(vec![FileId(5)]),
+                    limit: DEPTH,
+                })
+                .into_iter()
+                .collect::<Vec<_>>();
+            (*query, asked, vec![5])
+        })
+        .collect();
+    assert_eq!(seen, expected);
+}
+
+/// Keeps what each emission of a progressive pass showed.
+#[derive(Default)]
+struct Shown(Vec<(usize, Option<FilterReport>)>);
+
+impl EmissionObserver for Shown {
+    fn emit(&mut self, payload: EmissionPayload) -> bool {
+        self.0.push((payload.hits.len(), payload.filter));
+        true
+    }
+}
+
+#[test]
+fn a_folder_behind_a_backend_without_file_sets_filters_after_the_cut() {
+    // SPEC-0010-R17, R74, SPEC-0006-R22: one candidate cannot say which folder
+    // holds it below its root, so the set of files of the store decides.
+    let mut fixture = filtered_fixture();
+    fixture.corpus.descriptor.supports_pushdown = false;
+    let outcome = fixture.run(
+        "budget in:archive",
+        &RankingConfig::default(),
+        &fixture.environment(),
+    );
+    assert_eq!(top_ids(&outcome), vec![5]);
+    let report = outcome.filter.expect("filter report");
+    assert_eq!(report.mode, seeky_core::FilterMode::Post);
+    assert_eq!((report.matched, report.returned), (1, 1));
+}
+
+/// Counts how often the pass asked for the vector of the query.
+struct AskedForVector(usize);
+
+impl DenseQuerySource for AskedForVector {
+    fn dense_query(&mut self) -> Option<DenseQuery> {
+        self.0 += 1;
+        Some(DenseQuery {
+            vector: vec![1.0],
+            timing: None,
+        })
+    }
+}
+
+#[test]
+fn a_typed_filter_that_no_file_passes_searches_nothing() {
+    // SPEC-0010-R17: the set of files is made before the first list. When it
+    // is empty, no index and no model is asked, and the list is empty.
+    let fixture = filtered_fixture();
+    let docx_only = ResolvedFilter {
+        extensions: vec!["docx".into()],
+        ..ResolvedFilter::default()
+    };
+    let drafts = FileSet::new((1..=4).map(FileId).collect());
+    // No file passes the typed filter; none passes both the typed filter and
+    // the filter of the screen.
+    let cases = [
+        ("budget ext:pdf in:drafts", None),
+        ("+budget ext:pdf in:drafts", None),
+        ("budget ext:pdf", Some((&docx_only, &drafts))),
+    ];
+    for (query, screen) in cases {
+        let log = Mutex::new(Vec::new());
+        let (lexical, filename, vector) = recorders(&fixture.corpus, &log);
+        let hydration = FakeHydration {
+            corpus: &fixture.corpus,
+        };
+        let mut shown = Shown::default();
+        let mut model = AskedForVector(0);
+        search_with_ranking_progressive_in(
+            &SearchParameters {
+                query,
+                query_vector: None,
+                limit: 10,
+                filter: screen.map(|(filter, _)| filter),
+                filter_support: seeky_core::FilterSupport::FULL,
+                allowed_files: screen.map(|(_, files)| files),
+                first_stage: FirstStage {
+                    lexical: IndexState::Ready(&lexical),
+                    filename: IndexState::Ready(&filename),
+                    vector: IndexState::Ready(&vector),
+                },
+                hydration: &hydration,
+                dedupe_hydration: None,
+                telemetry: false,
+            },
+            &RankingConfig::default(),
+            None,
+            &fixture.environment(),
+            &RerankWiring::none(),
+            &SnippetWiring::none(),
+            &mut ProgressiveOptions {
+                observer: &mut shown,
+                dense: &mut model,
+                stop_after: None,
+                started: Instant::now(),
+                handoff: None,
+            },
+        )
+        .expect("filtered run");
+        assert_eq!(log.into_inner().expect("log"), Vec::new(), "{query}");
+        assert_eq!(model.0, 0, "{query}");
+        assert!(!shown.0.is_empty(), "{query}");
+        for (hits, report) in shown.0 {
+            assert_eq!(hits, 0, "{query}");
+            let report = report.expect("filter report");
+            assert_eq!(report.mode, seeky_core::FilterMode::Pushdown, "{query}");
+            assert_eq!(
+                (report.examined, report.matched, report.returned),
+                (0, 0, 0),
+                "{query}"
+            );
+            assert!(!report.possibly_incomplete, "{query}");
+        }
+    }
+}
+
+/// The hydration of a corpus whose typed filter lets `passing` files pass, with
+/// a count of what the pass asked.
+struct LargeSet<'a> {
+    inner: FakeHydration<'a>,
+    passing: i64,
+    sets_made: AtomicUsize,
+    passages_read: AtomicUsize,
+}
+
+impl Hydration for LargeSet<'_> {
+    fn hydrate(&self, ids: &[PassageId]) -> Result<Vec<ChunkContext>, StoreError> {
+        self.passages_read.fetch_add(ids.len(), Ordering::Relaxed);
+        self.inner.hydrate(ids)
+    }
+
+    fn hydrate_files(&self, files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
+        self.inner.hydrate_files(files)
+    }
+
+    fn matching_files(&self, _filter: &ResolvedFilter) -> Result<FileSet, StoreError> {
+        self.sets_made.fetch_add(1, Ordering::Relaxed);
+        Ok(FileSet::new((1..=self.passing).map(FileId).collect()))
+    }
+}
+
+#[test]
+fn a_typed_filter_costs_what_a_filter_of_the_screen_costs() {
+    // SPEC-0010-R17: 40,000 of 50,000 files pass. Typed or from the screen,
+    // each index is asked once with the same set and the same depth, the same
+    // passages are read, and the set is made once.
+    const PASSING: i64 = 40_000;
+    let fixture = filtered_fixture();
+    let pdf = ResolvedFilter {
+        extensions: vec!["pdf".into()],
+        ..ResolvedFilter::default()
+    };
+    let screen_set = FileSet::new((1..=PASSING).map(FileId).collect());
+    let run = |query: &str, screen: Option<&ResolvedFilter>| {
+        let log = Mutex::new(Vec::new());
+        let (lexical, filename, vector) = recorders(&fixture.corpus, &log);
+        let hydration = LargeSet {
+            inner: FakeHydration {
+                corpus: &fixture.corpus,
+            },
+            passing: PASSING,
+            sets_made: AtomicUsize::new(0),
+            passages_read: AtomicUsize::new(0),
+        };
+        let outcome = search_with_ranking_in(
+            &SearchParameters {
+                query,
+                query_vector: Some(&[1.0]),
+                limit: 10,
+                filter: screen,
+                filter_support: seeky_core::FilterSupport::FULL,
+                allowed_files: screen.map(|_| &screen_set),
+                first_stage: FirstStage {
+                    lexical: IndexState::Ready(&lexical),
+                    filename: IndexState::Ready(&filename),
+                    vector: IndexState::Ready(&vector),
+                },
+                hydration: &hydration,
+                dedupe_hydration: None,
+                telemetry: false,
+            },
+            &RankingConfig::default(),
+            None,
+            &fixture.environment(),
+        )
+        .expect("filtered run");
+        let mut asked = log.into_inner().expect("log");
+        asked.sort_by_key(|request| request.retriever);
+        (
+            asked,
+            hydration.sets_made.into_inner(),
+            hydration.passages_read.into_inner(),
+            top_ids(&outcome),
+        )
+    };
+    let (typed_asked, typed_sets, typed_read, typed_ids) = run("budget ext:pdf", None);
+    let (screen_asked, screen_sets, screen_read, screen_ids) = run("budget", Some(&pdf));
+
+    assert_eq!(typed_asked, screen_asked);
+    assert_eq!(typed_asked.len(), 3);
+    for asked in &typed_asked {
+        assert_eq!(asked.files.as_ref().map(Vec::len), Some(40_000));
+    }
+    // The engine makes the set of a screen filter before the pass, once too.
+    assert_eq!((typed_sets, screen_sets), (1, 0));
+    assert_eq!(typed_read, screen_read);
+    assert_eq!(typed_ids, screen_ids);
 }
 
 // ---------------------------------------------------------------------------

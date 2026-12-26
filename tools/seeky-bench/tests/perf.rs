@@ -345,6 +345,7 @@ fn time_to_searchable_probe_rewrites_survive_identical_mtime() {
             .search(&seeky_engine::SearchRequest {
                 query: tts_probe_token(sample),
                 limit: None,
+                utc_offset_minutes: None,
             })
             .unwrap()
             .hits;

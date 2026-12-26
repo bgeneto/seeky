@@ -66,6 +66,28 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | B13 | Different documents with one equal page: one of them disappears | E S | S2.12 |
 | B14 | Nothing says that a result has copies | S | S2.13 |
 | B15 | A document kept in eight folders loses half of its score, as if it were a standard text | E S | S2.14 |
+| B16 | The reader of RTF loses all text after a marked group, such as the name of the program that wrote the file, or after a picture inside one. 12 of 654 RTF files of the real copy have no text; others may have lost their end | E M | S2.15 |
+| B17 | 26 TIFF scans in fax compression (Group 3) and 3 with a palette cannot be opened, and are recorded as damaged | E M | S2.16 |
+| B18 | Only the first page of a TIFF is recognized: 1,242 pages of 89 files are in no index, and nothing says so | E M | S2.16 |
+| B19 | The identity of a document that is indexed in parts is the one of its last part | E | S2.2 |
+| B20 | To repair the reading of a few refused files, Seeky would have to read every file of that format again | E | S2.17 |
+| B21 | A picture or PDF that has no text, or whose text was not recognized, gives no reason in the search | S | S2.4, S2.5 |
+| B23 | A file whose name has every word of a question stands behind all 200 candidates of the meaning when its text does not say them too: a name counts 0.1 there, the meaning 3.0 | E | S2.4 for files without text; S4.6 for all |
+| B24 | More faults of the RTF reader: an optional hyphen loses the letter after it, a hyphen that must not break is lost and joins two words, a line break after a backslash is no paragraph, and headers and styles split the text around them. Binary data (`\bin`) is still read as text. None of the 654 RTF files of the real copy has one of these | E M | S2.15, because RTF is read again anyway; `\bin`: refused, no file has it |
+| B25 | The reader of docx loses the hyphen that must not break (`w:noBreakHyphen`) and joins two words. None of the 1,121 DOCX files of the real copy has one | E M | S8.6: by itself it is not worth reading every DOCX of everybody again |
+| B26 | A file that is renamed or moved loses the record of its reading: why it has no text, and that a scan still waits for recognition. When recognition is switched on later, such a scan is not recognized | E | S2.19 |
+| B27 | Results whose scores differ by less than 0.001 are ordered by a hash of their ID: the response rounds the scores and sorts once more | E | S2.4; S4.7 for scores that are really equal |
+| B28 | When a recognized page brings a new date to a scan, the text index gets it, and the vector of the first passage keeps the old context | E | S2.2 |
+| B29 | A scanned page of A3, or a scan that was stored at 72 dots per inch, is never recognized: drawn at 300 dots per inch it is above the limit of pixels, and Seeky refuses it instead of drawing it smaller. This is the reason of all five PDFs whose recognition failed. Pictures have the same limit: 14 of 11,388 are refused | S | S2.20 |
+| B30 | A page whose recognition failed once is never tried again, also not after an update that can read it | E | S2.20 |
+| B31 | When the system tells the rename of a folder twice, the second message deletes the rows that the first one moved, and all files of the folder are read again | E | S2.19 |
+| B32 | A gray TIFF with 4 bits for each pixel is refused as unsupported: 26 pages in 6 files of the real base | E | S2.16 |
+| B33 | The lock of an index lasts as long as the last copy of its file handle. On Linux and macOS a child process that is being started holds a copy for a moment, so an index that was just closed can be refused as busy | E | S2.7 |
+| B34 | While Seeky indexes, a search can fail (since S2.7: lose its part by meaning): it reads the list of the vector files, a commit replaces them and deletes the old ones, and the search misses a file. In a measurement that searched while files were read again, 6 of 6 runs met it | E | S2.7 |
+| B35 | `seeky-bench` closes an index as the application does at its exit: after 2 seconds it leaves the store behind and keeps the lock. On a slow disk the next command in the same process is refused, and the private copy of `desk-check` cannot be deleted | E | S1.7 |
+| B22 | A page that is recognized again goes to the end of the file: the preview shows it after the last page, and the file has no first passage (the cause of B4). No file of the real copy has it yet | E | S2.2 |
+| B40 | A scan of a folder took out of the index a file that was indexed while the scan ran, for example a picture right after text recognition was switched on: the scan had not seen it and read the list of the index later. The next scan brought it back. Seen as a test that failed once in a full run | M | Wave 2 (`reconcile.rs`: only files from before the scan can be missing) |
+| B41 | The rebuild of a folder (`scheduler.rs`, `walk_root`) also compares the index with an older list of files, so a file made while it runs could be taken out. Read in the code, not reproduced | P | S10.1 |
 
 ## C. How we measure
 
@@ -125,6 +147,8 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C52 | The stored answers of `pool_drafter draft` had the number of a question and not its text. A new draft of the set gives the number to another question | W | S1.16 |
 | C53 | A run without the text model cannot open an index when `SEEKY_OCR_DIR` names a pack, and `blind` does not say why | W | S1.9 |
 | C58 | `qrels-drafter apply-review` leaves a passage as the evidence of a file when a checker gives the passage the grade 0 and keeps that of the file; `judgments add-pool` then refuses the pool. It happened once in 11,126 pairs, and the evidence was taken out by hand. (C54 to C57 are findings of the later waves) | M | S10.1 |
+| C59 | The reader of TIFF files has a memory limit of its own: a page in RGB above about 26.7 million pixels, or with transparency above 20 million, is refused, although ADR-0107 allows 40 million. None of the 154 TIFF files of the real copy is that large | E | S10.1 |
+| C60 | `seeky-bench ocr` decoded every page before the baseline of O2 and left out pictures above 16.8 million pixels, so the memory of decoding was never counted. With it, pictures of 40 million pixels with transparency (1,067 MB) and progressive JPEG (1,021 and 1,140 MB) passed the 1,000 MB of O2 | M | Repaired at the gate of Wave 2: transparency is taken out in place (954 MB), and a picture that needs more than 200 MB to be decoded is refused (ADR-0113) |
 
 ## D. Speed and wasted work
 

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { createDesktopApi } from "../../src/api/desktop.ts";
+import { createDesktopApi, utcOffsetMinutes } from "../../src/api/desktop.ts";
 import type { SearchUpdate } from "../../src/api/types.ts";
 import { createSearchController } from "../../src/search/controller.ts";
 import { SEARCH_HISTORY_DWELL_MS } from "../../src/search/historyCommit.ts";
@@ -229,7 +229,6 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
       "in:",
       "after:",
       "before:",
-      "size:",
     ]) {
       assert.equal(
         isIncompleteQuery(draft),
@@ -251,6 +250,54 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
         `expected complete: ${JSON.stringify(draft)}`,
       );
     }
+  });
+
+  test("a_date_word_without_a_value_holds_the_search", () => {
+    // SPEC-0014-R133: the value of the word is still to come.
+    for (const draft of [
+      "report date:",
+      "report Date:",
+      "after:",
+      "report before:",
+      "report in:",
+      "report ext:",
+    ]) {
+      const planned = planLiveSubmit(initialLiveSubmitState(), {
+        draft,
+        kind: "type",
+        filtersKey: "null",
+        rerankEnabled: false,
+        nowMs: 1000,
+      });
+      assert.deepEqual(planned.intent, { kind: "none" }, draft);
+    }
+    // No `size:` filter exists, so nothing waits for its value.
+    for (const draft of ["report date:2024", "report 2024-03-01", "size:"]) {
+      assert.equal(isIncompleteQuery(draft), false, draft);
+    }
+  });
+
+  test("a_search_sends_the_offset_from_utc", async (t) => {
+    // SPEC-0014-R133, SPEC-0002-R72. `getTimezoneOffset` counts to the west,
+    // the engine counts to the east.
+    let toTheWest = 180;
+    t.mock.method(Date.prototype, "getTimezoneOffset", () => toTheWest);
+    const fake = fakeDesktopTransport();
+    const api = createDesktopApi(fake.transport);
+    const request = { query: "report", limit: 10, filters: null };
+    await api.startSearch(request, () => {});
+    // The offset of that moment, not of the start of the app.
+    toTheWest = -330;
+    await api.startSearch(request, () => {});
+    toTheWest = 0;
+    await api.startSearch(request, () => {});
+    assert.deepEqual(
+      fake.invocations
+        .filter((call) => call.command === "start_search")
+        .map((call) => call.args?.utcOffsetMinutes),
+      [-180, 330, 0],
+    );
+    assert.equal(utcOffsetMinutes(new Date()), 0);
   });
 
   test("two_tier_live_search_gates_rerank_until_settle", async () => {

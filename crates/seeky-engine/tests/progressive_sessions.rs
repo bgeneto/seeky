@@ -12,9 +12,9 @@ use common::{NoopEvents, TestDir, lexical_engine};
 use proptest::prelude::*;
 use proptest::test_runner::{Config as ProptestConfig, RngSeed, TestRunner};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, CrossEncoderReranker, Emission, GovernorHint, InferError,
-    Modality, ModelRole, Precision, ProviderKind, RankingConfig, RerankOptions, TaggedVector,
-    TextEmbedder,
+    ActiveModelDescriptor, CancelToken, CrossEncoderReranker, Emission, GovernorHint, HitUnit,
+    InferError, Modality, ModelRole, NoTextReason, Precision, ProviderKind, RankingConfig,
+    RerankOptions, TaggedVector, TextEmbedder,
 };
 use seeky_engine::{
     Engine, EngineConfig, EngineError, SearchHit, SearchPoll, SearchRequest, SearchSession,
@@ -60,6 +60,7 @@ fn request(query: &str, limit: Option<usize>) -> SearchRequest {
     SearchRequest {
         query: query.to_string(),
         limit,
+        utc_offset_minutes: None,
     }
 }
 
@@ -134,11 +135,7 @@ fn hit_key(hit: &SearchHit) -> String {
 }
 
 fn wait_until(condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + DEADLINE;
-    while !condition() {
-        assert!(Instant::now() < deadline, "condition not met in time");
-        std::thread::yield_now();
-    }
+    assert!(common::wait_until(condition), "condition not met in time");
 }
 
 /// SPEC-0002-R26
@@ -1055,6 +1052,68 @@ fn empty_results_are_a_successful_emission() -> TestResult {
     Ok(())
 }
 
+/// A transparent picture of one pixel.
+const ONE_PIXEL_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\
+\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\x0dIDATx\x9cc\0\x01\0\0\x05\0\x01\x0d\x0a\x2d\xb4\
+\0\0\0\0IEND\xaeB`\x82";
+
+// SPEC-0010-R71, SPEC-0006-R72, SPEC-0002-R71: a picture without text and an
+// empty file are found by their names, among documents, in the first list and
+// in the final one, with and without a reranker.
+#[test]
+fn a_file_without_text_is_found_by_its_name() -> TestResult {
+    let test_dir = TestDir::new("file-without-text")?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("recibo ferias.png"), ONE_PIXEL_PNG)?;
+    write(&root, "recibo vazio.txt", "")?;
+    for index in 0..4 {
+        let text = format!("O recibo do contrato numero {index} foi entregue hoje.");
+        write(&root, &format!("doc-{index}.txt"), &text)?;
+    }
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    engine.set_image_ocr(true)?;
+    common::settle_class_changes(&engine);
+    engine.index_path(&root)?;
+
+    for reranked in [false, true] {
+        let mut config = RankingConfig::default();
+        config.rerank.enabled = reranked;
+        // The limit of time of the reranker is not what this test is about.
+        config.rerank.latency_budget_ms = Some(60_000);
+        engine.set_ranking_config(config)?;
+        engine.set_reranker_for_test(
+            reranked.then(|| Arc::new(RecordingReranker::new()) as Arc<dyn CrossEncoderReranker>),
+        );
+        let (updates, _) = drain(&engine.start_search(&request("recibo", None), &interactive())?);
+        let first = updates.first().ok_or("the first list")?;
+        let last = updates.last().ok_or("the final list")?;
+        assert_eq!(first.stage, Emission::Instant);
+        assert!(last.is_final);
+        assert_eq!(last.stage == Emission::Reranked, reranked);
+        for update in [first, last] {
+            let hits = &update.response.hits;
+            assert_eq!(hits.len(), 6, "{:?}", update.stage);
+            for (name, reason) in [
+                ("recibo ferias.png", NoTextReason::PictureTooSmall),
+                ("recibo vazio.txt", NoTextReason::Empty),
+            ] {
+                let hit = hits
+                    .iter()
+                    .find(|hit| Path::new(&hit.path).ends_with(name))
+                    .ok_or(name)?;
+                assert_eq!(hit.unit, Some(HitUnit::File), "{name}");
+                assert_eq!(hit.no_text, Some(reason), "{name}: {:?}", update.stage);
+                assert_eq!((hit.chunk_id, hit.start, hit.end), (0, 0, 0));
+                assert!(hit.snippet.is_empty());
+            }
+            assert_eq!(hits.iter().filter(|hit| hit.unit.is_none()).count(), 4);
+        }
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// SPEC-0002-R35: a stage panic terminates the session and keeps the engine.
 #[test]
 fn stage_panic_terminates_without_poisoning_the_engine() -> TestResult {
@@ -1179,6 +1238,7 @@ fn session_metadata_contains_no_query_or_path() -> TestResult {
         &SearchRequest {
             query: "query-sentinel-needle".into(),
             limit: None,
+            utc_offset_minutes: None,
         },
         &SearchSessionOptions {
             search: seeky_engine::SearchOptions {
@@ -1417,6 +1477,142 @@ fn evaluation() -> seeky_engine::SearchOptions {
     }
 }
 
+/// Text files that hold the word of the question often, and two Markdown files
+/// that hold it once in a long text. No list of four candidates has a Markdown
+/// file, in text, in names, or in meaning.
+fn crowded_corpus(test_dir: &TestDir) -> Result<Engine, Box<dyn Error>> {
+    let root = test_dir.join("corpus");
+    for number in 0..12 {
+        write(
+            &root,
+            &format!("note-{number}.txt"),
+            &format!("needle needle needle, note {number}"),
+        )?;
+    }
+    let engine = Engine::open_with_embedder_for_test(
+        EngineConfig {
+            data_dir: test_dir.join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+        Arc::new(CountingEmbedder::new()),
+    )?;
+    engine.index_path(&root)?;
+    // Indexed later, so that their passages lose every tie of the fake model.
+    let filler = "Other matters of the year are told here at length. ".repeat(6);
+    for name in ["first", "second"] {
+        write(
+            &root,
+            &format!("{name}.md"),
+            &format!("{filler}The {name} needle."),
+        )?;
+    }
+    engine.index_path(&root)?;
+    let mut ranking = RankingConfig::default();
+    ranking.candidate.filename = 4;
+    ranking.candidate.lexical = 4;
+    ranking.candidate.dense = 4;
+    engine.set_ranking_config(ranking)?;
+    Ok(engine)
+}
+
+fn file_names(hits: &[seeky_core::SearchHit]) -> Vec<String> {
+    let mut names: Vec<String> = hits
+        .iter()
+        .filter_map(|hit| Path::new(&hit.path).file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn markdown_only() -> seeky_engine::MetadataFilter {
+    seeky_engine::MetadataFilter {
+        extensions: vec!["md".into()],
+        ..Default::default()
+    }
+}
+
+/// SPEC-0010-R17: a filter that is typed acts before each index cuts its list,
+/// so a file that no list held is found, from the first emission on.
+#[test]
+fn a_typed_filter_finds_what_no_candidate_list_held() -> TestResult {
+    let test_dir = TestDir::new("typed-filter-deep")?;
+    let engine = crowded_corpus(&test_dir)?;
+    let without = engine.search(&request("needle", Some(20)))?;
+    assert!(
+        file_names(&without.hits)
+            .iter()
+            .all(|name| name.ends_with(".txt")),
+        "the fixture must keep the Markdown files out of every list"
+    );
+
+    let typed = request("needle ext:md", Some(20));
+    let (updates, outcome) = drain(&engine.start_search(&typed, &interactive())?);
+    assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
+    assert!(
+        updates.len() > 1,
+        "an instant list comes before the last one"
+    );
+    for update in &updates {
+        assert_eq!(file_names(&update.response.hits), ["first.md", "second.md"]);
+    }
+    let ranked = engine.search_with(&typed, &evaluation())?;
+    assert_eq!(file_names(&ranked.response.hits), ["first.md", "second.md"]);
+    let report = ranked.filter.expect("filter report");
+    assert_eq!(report.mode, seeky_engine::FilterMode::Pushdown);
+    assert_eq!(
+        (report.examined, report.matched, report.returned),
+        (2, 2, 2)
+    );
+    assert!(!report.possibly_incomplete);
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R17: a filter is one thing, however the person gives it.
+#[test]
+fn a_typed_filter_and_a_filter_of_the_screen_give_the_same_list() -> TestResult {
+    let test_dir = TestDir::new("typed-filter-screen")?;
+    let engine = crowded_corpus(&test_dir)?;
+    let typed = request("needle ext:md", Some(20));
+    let plain = request("needle", Some(20));
+
+    let typed_outcome = engine.search_with(&typed, &evaluation())?;
+    let screen_outcome = engine.search_with(
+        &plain,
+        &seeky_engine::SearchOptions {
+            filters: Some(markdown_only()),
+            ..evaluation()
+        },
+    )?;
+    assert_eq!(screen_outcome.response.hits.len(), 2);
+    assert_eq!(
+        hits_json(&typed_outcome.response.hits),
+        hits_json(&screen_outcome.response.hits)
+    );
+    assert_eq!(typed_outcome.filter, screen_outcome.filter);
+
+    let (typed_updates, _) = drain(&engine.start_search(&typed, &interactive())?);
+    let screen_session = SearchSessionOptions {
+        search: seeky_engine::SearchOptions {
+            filters: Some(markdown_only()),
+            ..Default::default()
+        },
+        ..SearchSessionOptions::default()
+    };
+    let (screen_updates, _) = drain(&engine.start_search(&plain, &screen_session)?);
+    assert_eq!(typed_updates.len(), screen_updates.len());
+    for (typed, screen) in typed_updates.iter().zip(&screen_updates) {
+        assert_eq!(
+            hits_json(&typed.response.hits),
+            hits_json(&screen.response.hits)
+        );
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// SPEC-0002-R69: the engine holds one ranking, and every entry point runs it.
 #[test]
 fn every_entry_point_returns_the_list_of_the_session() -> TestResult {
@@ -1478,8 +1674,8 @@ fn a_typed_filter_is_not_embedded_on_any_entry_point() -> TestResult {
         capacity: 8,
     })?;
     // A folder and a relative date need the roots and the clock of the engine.
-    let folder = format!("needle in:{}/first", engine.list_roots()?[0].id);
-    for query in ["ext:md needle", folder.as_str(), "needle yesterday"] {
+    // Each filter lets a file pass: a search with no file asks no model.
+    for query in ["ext:md needle", "needle in:first", "needle this year"] {
         queries.lock().unwrap().clear();
         let wanted = request(query, Some(10));
         let _ = drain(&engine.start_search(&wanted, &interactive())?);
@@ -2972,6 +3168,81 @@ fn start_search_enforces_cross_chunk_boolean_exclusion() -> TestResult {
         "excluded.txt must be excluded across chunks: {paths:?}"
     );
     engine.shutdown()?;
+    Ok(())
+}
+
+/// Puts the passages with the word `promoted` first.
+struct PromotingReranker {
+    descriptor: ActiveModelDescriptor,
+}
+
+impl CrossEncoderReranker for PromotingReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        Ok(passages
+            .iter()
+            .map(|passage| {
+                if passage.contains("promoted") {
+                    0.9
+                } else {
+                    0.1
+                }
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn an_upgrade_of_a_session_names_the_copies_of_a_result_that_it_brings_up() -> TestResult {
+    // SPEC-0010-R76, SPEC-0002-R73: the upgrade opens no store, so the first
+    // pass hands on what it says about the copies, also of a result that it
+    // did not show itself.
+    let test_dir = TestDir::new("two-tier-copies")?;
+    let promoted = "The promoted contract names one needle among many ordinary words.";
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("top.txt", "needle needle needle needle"),
+            ("contract.txt", promoted),
+            ("copy/contract.txt", promoted),
+        ],
+    )?;
+    let mut config = passage_rows();
+    config.rerank.enabled = true;
+    config.dedupe.enabled = true;
+    // With documents the pass keeps the whole pool, not one result.
+    config.document.enabled = true;
+    engine.set_ranking_config(config)?;
+    engine.set_reranker_for_test(Some(Arc::new(PromotingReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "promoting-reranker"),
+    })));
+    let tier1 = SearchSessionOptions {
+        stop_after: Some(Emission::Refined),
+        ..SearchSessionOptions::default()
+    };
+    let shown = |updates: &[SearchUpdate]| -> SearchHit {
+        updates.last().expect("final update").response.hits[0].clone()
+    };
+
+    let (first, _) = drain(&engine.start_search(&request("needle", Some(1)), &tier1)?);
+    let (upgrade, _) = drain(&engine.start_search(&request("needle", Some(1)), &interactive())?);
+    let (full, _) = drain(&engine.start_search(&request("needle", Some(1)), &interactive())?);
+
+    assert_eq!(shown(&first).title, "top", "the fixture orders it first");
+    assert!(is_single_reranked(&upgrade), "{:?}", stages(&upgrade));
+    for hit in [shown(&upgrade), shown(&full)] {
+        assert_eq!(hit.title, "contract");
+        let copies = hit.copies.expect("it has a copy");
+        assert_eq!((copies.count, copies.files.len()), (1, 1));
+    }
     Ok(())
 }
 

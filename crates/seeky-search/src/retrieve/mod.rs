@@ -5,29 +5,33 @@
 //! stamp its own duration, and it polls cancellation between retriever calls
 //! (R11).
 
+mod availability;
 pub mod dense;
 pub mod filename;
 pub mod lexical;
 
+pub use availability::{IndexState, Unanswered};
+
 use crate::RankingError;
 use seeky_core::{
-    CancelToken, ChannelId, LengthConfig, Modality, PassageId, RankingCandidateDepths, RankingTag,
-    RetrieverKind, UnitRef,
+    CancelToken, ChannelId, LengthConfig, Modality, NameHit, PassageId, RankingCandidateDepths,
+    RankingTag, RetrieverKind, StoreError, UnitRef,
 };
 use std::time::Instant;
 
 /// The first-stage backends of one read snapshot (SPEC-0006 §4.4).
 ///
-/// A missing component is `None`: the channel is absent from the generation, not
-/// failing. `seeky-search` never names a store type for retrieval (R20).
+/// An index that the channel does not have is [`IndexState::Off`], and one that
+/// is there and cannot serve is [`IndexState::Unavailable`]. `seeky-search`
+/// never names a store type for retrieval (R20).
 #[derive(Clone, Copy)]
 pub struct FirstStage<'a> {
     /// Lexical backend.
-    pub lexical: Option<&'a dyn seeky_core::LexicalIndex>,
+    pub lexical: IndexState<'a, dyn seeky_core::LexicalIndex + 'a>,
     /// Filename backend.
-    pub filename: Option<&'a dyn seeky_core::FilenameIndex>,
+    pub filename: IndexState<'a, dyn seeky_core::FilenameIndex + 'a>,
     /// Dense backend of the query vector's modality.
-    pub vector: Option<&'a dyn seeky_core::VectorIndex>,
+    pub vector: IndexState<'a, dyn seeky_core::VectorIndex + 'a>,
 }
 
 /// One tagged first-stage ranking plus the raw scores needed by the challenger
@@ -40,6 +44,9 @@ pub struct FusionRanking {
     pub units: Vec<UnitRef>,
     /// Parallel raw scores; empty when only ranks are available.
     pub scores: Vec<f32>,
+    /// The units of this ranking whose name holds every word of the query
+    /// (SPEC-0006-R72). Only the ranking of the names fills it.
+    pub every_word: Vec<UnitRef>,
 }
 
 impl FusionRanking {
@@ -53,6 +60,25 @@ impl FusionRanking {
             },
             units: hits.iter().map(|hit| UnitRef::Passage(hit.unit)).collect(),
             scores: hits.iter().map(|hit| hit.score).collect(),
+            every_word: Vec::new(),
+        }
+    }
+
+    /// The ranking of the filename index.
+    fn names(hits: &[NameHit]) -> Self {
+        Self {
+            tag: RankingTag {
+                retriever: RetrieverKind::Filename,
+                channel: ChannelId::text(),
+                modality: Modality::Text,
+            },
+            units: hits.iter().map(|hit| hit.unit).collect(),
+            scores: hits.iter().map(|hit| hit.score).collect(),
+            every_word: hits
+                .iter()
+                .filter(|hit| hit.every_word)
+                .map(|hit| hit.unit)
+                .collect(),
         }
     }
 }
@@ -74,16 +100,20 @@ pub struct RetrievalTimings {
 pub struct Retrieval {
     /// Rankings in the fixed fusion order filename, lexical, dense (§5.3).
     pub rankings: Vec<FusionRanking>,
-    /// Lexical passages, in backend rank order.
-    pub lexical: Vec<PassageId>,
-    /// Dense passages, in backend rank order.
-    pub dense: Vec<PassageId>,
-    /// Filename passages (ordinal-0 of each file hit), in backend rank order.
-    pub filename: Vec<PassageId>,
+    /// Lexical units, in backend rank order.
+    pub lexical: Vec<UnitRef>,
+    /// Dense units, in backend rank order.
+    pub dense: Vec<UnitRef>,
+    /// Filename units, one for each file hit, in backend rank order.
+    pub filename: Vec<UnitRef>,
     /// True when an enabled retriever returned exactly its requested depth.
     pub candidate_cap_reached: bool,
     /// Stage durations for the v1.1 telemetry records.
     pub timings: RetrievalTimings,
+    /// The enabled indexes that did not answer (R77). Their rankings are empty.
+    pub unanswered: Unanswered,
+    /// Whether any enabled retriever answered.
+    pub answered: bool,
 }
 
 /// Inputs of one retrieval pass.
@@ -96,7 +126,7 @@ pub struct RetrievalRequest<'a> {
     pub depths: RankingCandidateDepths,
     /// First-stage backends of the snapshot.
     pub first_stage: FirstStage<'a>,
-    /// Hydration seam the filename retriever needs for ordinal-0 passages.
+    /// Hydration seam of the dense retriever's length calibration.
     pub hydration: &'a dyn seeky_core::Hydration,
     /// Length configuration of the pass (WP-4.6): the dense bucket calibration
     /// and its gate (R35).
@@ -127,8 +157,8 @@ pub fn retrieve(
     cancel: Option<&CancelToken>,
 ) -> Result<Retrieval, RankingError> {
     poll(cancel)?;
-    let lexical_index = request.first_stage.lexical;
-    let filename_index = request.first_stage.filename;
+    let lexical_index = request.first_stage.lexical.ready();
+    let filename_index = request.first_stage.filename.ready();
     let analysis = request.analysis;
     let unit_filter = request.unit_filter;
     let length = request.length;
@@ -194,43 +224,67 @@ pub fn retrieve(
             }),
         )
     };
-    // The lexical failure keeps its v1 precedence over a filename one.
     let (lexical, lexical_ns) = lexical_run;
-    let lexical = lexical?;
-    let (filename_hits, filename_ns) = filename_run;
-    let filename_hits = filename_hits?;
-    // Mapping each file hit to its ordinal-0 passage needs the hydration seam,
-    // which is not `Sync`: it runs here, after the join, so the parallel section
-    // performs index reads only.
-    let mapping = Instant::now();
-    let filename = filename::map_ordinal_zero(request.hydration, &filename_hits)?;
-    let filename_ns = filename_ns.saturating_add(elapsed_ns(mapping));
+    let (filename, filename_ns) = filename_run;
 
     poll(cancel)?;
     let started = Instant::now();
     let dense_ran = request.query_vector.is_some();
     let dense = dense::retrieve(
-        request.first_stage.vector,
+        request.first_stage.vector.ready(),
         request.query_vector,
         request.depths.dense,
         request.unit_filter,
         request.hydration,
         request.length,
-    )?;
+    );
     let dense_ns = dense_ran.then(|| elapsed_ns(started));
+    // A cancelled search stops here, before anything is said of its indexes.
     poll(cancel)?;
 
-    let lexical_ids = lexical.iter().map(|hit| hit.unit).collect::<Vec<_>>();
-    // A visual unit is not a passage; the v1 text pipeline drops it here and
-    // keeps its ranking for later phases (ADR-0023).
-    let dense_ids = dense
-        .iter()
-        .filter_map(|hit| match hit.unit {
-            UnitRef::Passage(id) => Some(id),
-            UnitRef::Visual(_) => None,
-        })
-        .collect::<Vec<_>>();
-    let filename_ids = filename.iter().map(|hit| hit.unit).collect::<Vec<_>>();
+    let mut unanswered = Unanswered::default();
+    let first_stage = request.first_stage;
+    let depths = request.depths;
+    let states = [
+        (
+            RetrieverKind::Lexical,
+            depths.lexical,
+            unavailable(first_stage.lexical),
+        ),
+        (
+            RetrieverKind::Filename,
+            depths.filename,
+            unavailable(first_stage.filename),
+        ),
+        (
+            RetrieverKind::Dense,
+            depths.dense,
+            unavailable(first_stage.vector),
+        ),
+    ];
+    for (retriever, depth, cause) in states {
+        if let Some(cause) = cause
+            && depth > 0
+        {
+            unanswered.record(retriever, cause);
+        }
+    }
+    // The lexical failure keeps its v1 precedence over a filename one.
+    let lexical = unanswered.settle(RetrieverKind::Lexical, lexical)?;
+    let filename = unanswered.settle(RetrieverKind::Filename, filename)?;
+    let dense = unanswered.settle(RetrieverKind::Dense, dense)?;
+
+    let answered = (lexical_index.is_some()
+        && depths.lexical > 0
+        && !unanswered.contains(RetrieverKind::Lexical))
+        || (filename_index.is_some()
+            && depths.filename > 0
+            && !unanswered.contains(RetrieverKind::Filename))
+        || (first_stage.vector.ready().is_some()
+            && dense_ran
+            && depths.dense > 0
+            && !unanswered.contains(RetrieverKind::Dense));
+
     let candidate_cap_reached = cap_reached(
         &request.depths,
         request.query_vector,
@@ -239,9 +293,11 @@ pub fn retrieve(
         filename.len(),
     );
 
+    let filename = FusionRanking::names(&filename);
+    let lexical = FusionRanking::text(RetrieverKind::Lexical, &lexical);
     let rankings = vec![
-        FusionRanking::text(RetrieverKind::Filename, &filename),
-        FusionRanking::text(RetrieverKind::Lexical, &lexical),
+        filename,
+        lexical,
         FusionRanking {
             tag: RankingTag {
                 retriever: RetrieverKind::Dense,
@@ -250,21 +306,32 @@ pub fn retrieve(
             },
             units: dense.iter().map(|hit| hit.unit).collect(),
             scores: dense.iter().map(|hit| hit.score).collect(),
+            every_word: Vec::new(),
         },
     ];
 
     Ok(Retrieval {
+        lexical: rankings[1].units.clone(),
+        dense: rankings[2].units.clone(),
+        filename: rankings[0].units.clone(),
         rankings,
-        lexical: lexical_ids,
-        dense: dense_ids,
-        filename: filename_ids,
         candidate_cap_reached,
         timings: RetrievalTimings {
             lexical_ns,
             dense_ns,
             filename_ns,
         },
+        unanswered,
+        answered,
     })
+}
+
+/// The cause of an index that has to answer and cannot.
+fn unavailable<'a, I: ?Sized>(index: IndexState<'a, I>) -> Option<&'a StoreError> {
+    match index {
+        IndexState::Unavailable(cause) => Some(cause),
+        IndexState::Off | IndexState::Ready(_) => None,
+    }
 }
 
 /// One retriever's result with its own wall-clock duration.
@@ -315,7 +382,7 @@ mod tests {
     use seeky_core::{
         BackendDescriptor, ChunkContext, FileId, FilenameIndex, FilenameQuery, Hydration,
         IndexError, IndexKind, LengthBucket, LengthConfig, LexicalIndex, LexicalQuery, Modality,
-        Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+        NameHit, Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
     };
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -434,18 +501,22 @@ mod tests {
             _query: &seeky_core::FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<FileId>>, IndexError> {
-            Ok(vec![
-                Scored {
-                    unit: FileId(4),
-                    score: 2.0,
-                },
-                Scored {
-                    unit: FileId(1),
-                    score: 1.0,
-                },
-            ])
+        ) -> Result<Vec<NameHit>, IndexError> {
+            Ok(name_hits(&[(4, 2.0), (1, 1.0)]))
         }
+    }
+
+    /// Hits of files whose first passage has the ID of the file.
+    fn name_hits(files: &[(i64, f32)]) -> Vec<NameHit> {
+        files
+            .iter()
+            .map(|&(file, score)| NameHit {
+                file: FileId(file),
+                unit: UnitRef::Passage(PassageId(file)),
+                score,
+                every_word: false,
+            })
+            .collect()
     }
 
     struct TokenHydration;
@@ -457,7 +528,7 @@ mod tests {
                 .map(|id| {
                     let tokens = if id.0 == 1 { 10 } else { 300 };
                     ChunkContext {
-                        chunk_id: id.0,
+                        unit: UnitRef::Passage(*id),
                         doc_id: "doc".into(),
                         title: "doc".into(),
                         path: "C:/corpus/doc.txt".into(),
@@ -480,11 +551,15 @@ mod tests {
                 .collect())
         }
 
-        fn ordinal_zero_passages(
+        fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn matching_files(
             &self,
-            files: &[FileId],
-        ) -> Result<Vec<Option<PassageId>>, StoreError> {
-            Ok(files.iter().map(|file| Some(PassageId(file.0))).collect())
+            _filter: &seeky_core::ResolvedFilter,
+        ) -> Result<seeky_core::FileSet, StoreError> {
+            Ok(seeky_core::FileSet::default())
         }
     }
 
@@ -542,9 +617,9 @@ mod tests {
                 visual: 0,
             },
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: Some(&vector),
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Ready(&vector),
             },
             hydration: &hydration,
             length: &length,
@@ -561,7 +636,13 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             vec![2, 1]
         );
-        assert_eq!(retrieval.dense, vec![PassageId(1), PassageId(2)]);
+        assert_eq!(
+            retrieval.dense,
+            vec![
+                UnitRef::Passage(PassageId(1)),
+                UnitRef::Passage(PassageId(2))
+            ]
+        );
         // The dense ranking's raw scores are the calibrated ones, but the other
         // two rankings keep exactly the scores their backends returned.
         let dense = retrieval
@@ -582,8 +663,20 @@ mod tests {
             .find(|ranking| ranking.tag.retriever == RetrieverKind::Filename)
             .expect("filename ranking");
         assert_eq!(filename_ranking.scores, vec![2.0, 1.0]);
-        assert_eq!(retrieval.lexical, vec![PassageId(3), PassageId(1)]);
-        assert_eq!(retrieval.filename, vec![PassageId(4), PassageId(1)]);
+        assert_eq!(
+            retrieval.lexical,
+            vec![
+                UnitRef::Passage(PassageId(3)),
+                UnitRef::Passage(PassageId(1))
+            ]
+        );
+        assert_eq!(
+            retrieval.filename,
+            vec![
+                UnitRef::Passage(PassageId(4)),
+                UnitRef::Passage(PassageId(1))
+            ]
+        );
     }
 
     #[test]
@@ -623,9 +716,9 @@ mod tests {
                 visual: 0,
             },
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: Some(&vector),
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Ready(&vector),
             },
             hydration: &hydration,
             length: &length,
@@ -634,7 +727,13 @@ mod tests {
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");
-        assert_eq!(retrieval.dense, vec![PassageId(2), PassageId(1)]);
+        assert_eq!(
+            retrieval.dense,
+            vec![
+                UnitRef::Passage(PassageId(2)),
+                UnitRef::Passage(PassageId(1))
+            ]
+        );
         let dense = retrieval
             .rankings
             .iter()
@@ -723,18 +822,9 @@ mod tests {
             _query: &FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<FileId>>, IndexError> {
+        ) -> Result<Vec<NameHit>, IndexError> {
             self.rendezvous.meet();
-            Ok(vec![
-                Scored {
-                    unit: FileId(1),
-                    score: 2.0,
-                },
-                Scored {
-                    unit: FileId(2),
-                    score: 2.0,
-                },
-            ])
+            Ok(name_hits(&[(1, 2.0), (2, 2.0)]))
         }
     }
 
@@ -782,17 +872,8 @@ mod tests {
             _query: &FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<FileId>>, IndexError> {
-            Ok(vec![
-                Scored {
-                    unit: FileId(1),
-                    score: 2.0,
-                },
-                Scored {
-                    unit: FileId(2),
-                    score: 2.0,
-                },
-            ])
+        ) -> Result<Vec<NameHit>, IndexError> {
+            Ok(name_hits(&[(1, 2.0), (2, 2.0)]))
         }
     }
 
@@ -826,7 +907,7 @@ mod tests {
             &length,
         )
         .expect("reference lexical");
-        let expected_filename_hits = filename::search(
+        let expected_filename = filename::search(
             Some(&reference_filename),
             &analysis,
             depths.filename,
@@ -834,8 +915,6 @@ mod tests {
             UnitFilter::All,
         )
         .expect("reference filename");
-        let expected_filename =
-            filename::map_ordinal_zero(&hydration, &expected_filename_hits).expect("reference map");
 
         // One pass where each retriever waits for the other.
         let rendezvous = Rendezvous::default();
@@ -852,9 +931,9 @@ mod tests {
             query_vector: None,
             depths,
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: None,
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
             },
             hydration: &hydration,
             length: &length,
@@ -873,7 +952,7 @@ mod tests {
             retrieval.lexical,
             expected_lexical
                 .iter()
-                .map(|hit| hit.unit)
+                .map(|hit| UnitRef::Passage(hit.unit))
                 .collect::<Vec<_>>(),
             "the lexical order and its repeated score keep the v1 tie-break"
         );
@@ -885,12 +964,12 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         // Both retrievers surfaced passage 1, and the fused input keeps both.
-        assert!(retrieval.lexical.contains(&PassageId(1)));
-        assert!(retrieval.filename.contains(&PassageId(1)));
+        assert!(retrieval.lexical.contains(&UnitRef::Passage(PassageId(1))));
+        assert!(retrieval.filename.contains(&UnitRef::Passage(PassageId(1))));
         assert_eq!(retrieval.rankings.len(), 3);
         assert_eq!(
             retrieval.rankings[0],
-            FusionRanking::text(RetrieverKind::Filename, &expected_filename)
+            FusionRanking::names(&expected_filename)
         );
         assert_eq!(
             retrieval.rankings[1],

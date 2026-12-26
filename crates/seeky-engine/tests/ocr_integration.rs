@@ -9,38 +9,26 @@
 
 mod common;
 
-use common::{RecordingEvents, TestDir, TestResult, config};
+use common::{RecordingEvents, TestDir, TestResult, config, wait_until};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GenerationId, GovernorHint, GovernorMode, ImageInput,
-    IndexerEvent, InferError, JobErrorKind, JobOutcome, JobState, JobTrigger, Lane, Modality,
-    ModelRole, NewJob, OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrLine, OcrPageText,
-    Precision, ProviderKind, RelPath, TaggedVector, TextEmbedder, band_for_change,
+    IndexerEvent, IndexerEventReceiver, InferError, JobErrorKind, JobOutcome, JobState, JobTrigger,
+    Lane, Modality, ModelRole, NewJob, OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrLine,
+    OcrPageText, Precision, ProviderKind, RelPath, Root, TaggedVector, TextEmbedder,
+    band_for_change,
 };
-use seeky_engine::Engine;
 use seeky_engine::indexing::{
     FakeClock, OcrLane, OcrMemorySignal, OcrPassHooks, OcrRasterizers, OcrRunConfig, now_ms,
 };
+use seeky_engine::{Engine, SearchRequest, TestWatchEvent};
 use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
 use seeky_store::{Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const DIMENSION: usize = 8;
-
-/// Wait for a condition the scheduler reaches asynchronously. Yields between
-/// checks instead of sleeping; fails after a generous deadline.
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
 
 fn wait_for_idle(engine: &Engine) {
     let control = engine.index_control();
@@ -566,6 +554,252 @@ fn capability_becoming_ready_reenqueues_candidates_without_reextraction() -> Tes
         JobTrigger::OcrBackfill,
         "re-enqueue used JobTrigger::OcrBackfill"
     );
+    Ok(())
+}
+
+// SPEC-0002-R71, SPEC-0007-R52: a scan that is renamed before recognition is
+// there still waits for it, and is recognized once.
+#[test]
+fn a_renamed_scan_still_waits_for_its_recognition() -> TestResult {
+    let test_dir = TestDir::new("ocr-renamed-scan")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(
+        corpus.join("scanned.html"),
+        "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+    )?;
+
+    let engine = Engine::open_with_ocr_for_test(
+        config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::new(CountingEmbedder::new()),
+        ocr_lane(OcrRunConfig::default()),
+    )?;
+    engine.index_path(&corpus)?;
+    wait_for_idle(&engine);
+
+    let root = engine.list_roots()?.into_iter().next().unwrap();
+    engine.set_root_watching(&root.id, false)?;
+    let folder = Path::new(&root.path);
+    let (old, new) = (folder.join("scanned.html"), folder.join("sub/renamed.html"));
+    std::fs::create_dir_all(folder.join("sub"))?;
+    std::fs::rename(&old, &new)?;
+    engine.submit_watch_events_for_test(
+        &root.id,
+        vec![
+            TestWatchEvent::RenameFrom(old),
+            TestWatchEvent::RenameTo(new),
+        ],
+    )?;
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(10)));
+    wait_for_idle(&engine);
+
+    let ocr_engine = Arc::new(CountingOcrEngine::new("recovered scan text"));
+    let reenqueued = engine.install_ocr_engine(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>)?;
+    assert_eq!(reenqueued, 1, "the renamed scan still waits");
+    wait_for_idle(&engine);
+    assert_eq!(ocr_engine.calls(), vec![1]);
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir);
+    let snapshot = store.read()?;
+    let file = snapshot
+        .file_id_by_rel_path(&root.id, "sub/renamed.html")?
+        .expect("the renamed row");
+    assert!(!snapshot.passages_for_file(file)?.is_empty());
+    Ok(())
+}
+
+/// An embedder that stays in its call while the test holds `gate`. The
+/// semantic lane takes one job at a time, so every later semantic job waits.
+struct GatedEmbedder {
+    inner: CountingEmbedder,
+    gate: Mutex<()>,
+    entered: AtomicUsize,
+}
+
+impl GatedEmbedder {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: CountingEmbedder::new(),
+            gate: Mutex::new(()),
+            entered: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl TextEmbedder for GatedEmbedder {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn dimension(&self) -> u32 {
+        self.inner.dimension()
+    }
+
+    fn embed_query(&self, text: &str) -> Result<TaggedVector, InferError> {
+        self.inner.embed_query(text)
+    }
+
+    fn embed_passages(
+        &self,
+        passages: &[&str],
+        cancel: &CancelToken,
+    ) -> Result<Vec<TaggedVector>, InferError> {
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        drop(self.gate.lock());
+        self.inner.embed_passages(passages, cancel)
+    }
+
+    fn apply_governor_hint(&self, _hint: GovernorHint) -> Result<(), InferError> {
+        Ok(())
+    }
+}
+
+/// What [`engine_in_its_first_embedding`] gives. The guard comes last, so that
+/// it is dropped before the engine, whose shutdown waits for the lane.
+type BusyEngine<'a> = (Engine, Root, IndexerEventReceiver, MutexGuard<'a, ()>);
+
+/// An engine on a folder of one note, whose semantic lane is in the job of
+/// that note. The receiver has the events from before that note.
+fn engine_in_its_first_embedding<'a>(
+    test_dir: &TestDir,
+    embedder: &'a Arc<GatedEmbedder>,
+) -> Result<BusyEngine<'a>, Box<dyn std::error::Error>> {
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let engine = Engine::open_with_ocr_for_test(
+        config(test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::clone(embedder) as Arc<dyn TextEmbedder>,
+        ocr_lane(OcrRunConfig::default()),
+    )?;
+    // The folder is still empty: this call waits for the jobs it makes.
+    engine.index_path(&corpus)?;
+    let root = engine.list_roots()?.into_iter().next().unwrap();
+    // The test hands in the changes itself. The watcher would report them a
+    // second time, at any moment.
+    engine.set_root_watching(&root.id, false)?;
+    let events = engine.index_control().subscribe();
+    let held = embedder.gate.lock().unwrap();
+    let note = Path::new(&root.path).join("notes.txt");
+    std::fs::write(
+        &note,
+        "Plain text document that keeps the semantic lane busy.\n",
+    )?;
+    engine.submit_watch_events_for_test(&root.id, vec![TestWatchEvent::Create(note)])?;
+    assert!(wait_until(|| embedder.entered.load(Ordering::SeqCst) == 1));
+    Ok((engine, root, events, held))
+}
+
+/// Wait until the watched changes are taken in and the fast lane is done.
+fn wait_for_fast_lane(engine: &Engine) {
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(10)));
+    let control = engine.index_control();
+    assert!(wait_until(|| {
+        control
+            .status()
+            .lanes
+            .iter()
+            .any(|lane| lane.lane == Lane::Fast && lane.pending == 0 && lane.in_flight == 0)
+    }));
+}
+
+/// Rename on disk and tell the watcher.
+fn rename_watched(engine: &Engine, root: &Root, from: &str, to: &str) -> TestResult {
+    let folder = Path::new(&root.path);
+    let (from, to) = (folder.join(from), folder.join(to));
+    std::fs::rename(&from, &to)?;
+    engine.submit_watch_events_for_test(
+        &root.id,
+        vec![
+            TestWatchEvent::RenameFrom(from),
+            TestWatchEvent::RenameTo(to),
+        ],
+    )?;
+    Ok(())
+}
+
+// SPEC-0002-R71, SPEC-0007-R52: a rename while the semantic job of a scan still
+// waits arms that job only. The reading had ended, so it keeps its record and
+// does not run again.
+#[test]
+fn a_scan_renamed_before_its_semantic_job_keeps_its_record() -> TestResult {
+    let test_dir = TestDir::new("ocr-renamed-while-waiting")?;
+    let embedder = GatedEmbedder::new();
+    let (engine, root, events, held) = engine_in_its_first_embedding(&test_dir, &embedder)?;
+    let scan = Path::new(&root.path).join("scanned.html");
+    std::fs::write(
+        &scan,
+        "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+    )?;
+    engine.submit_watch_events_for_test(&root.id, vec![TestWatchEvent::Create(scan)])?;
+    wait_for_fast_lane(&engine);
+
+    rename_watched(&engine, &root, "scanned.html", "renamed.html")?;
+    wait_for_fast_lane(&engine);
+    drop(held);
+    wait_for_idle(&engine);
+    let readings = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| {
+            matches!(
+                event,
+                IndexerEvent::JobFinished {
+                    lane: Lane::Fast,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(readings, 2, "the note and the scan, each read once");
+
+    let ocr_engine = Arc::new(CountingOcrEngine::new("recovered scan text"));
+    let reenqueued = engine.install_ocr_engine(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>)?;
+    assert_eq!(reenqueued, 1, "the renamed scan still waits");
+    wait_for_idle(&engine);
+    assert_eq!(ocr_engine.calls(), vec![1]);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R52: a file that changed before its folder was renamed is read
+// again, although only its semantic job still waited.
+#[test]
+fn a_changed_file_in_a_renamed_folder_is_read_again() -> TestResult {
+    let test_dir = TestDir::new("ocr-renamed-changed")?;
+    let embedder = GatedEmbedder::new();
+    let (engine, root, _events, held) = engine_in_its_first_embedding(&test_dir, &embedder)?;
+    let folder = Path::new(&root.path).join("inbox");
+    std::fs::create_dir_all(&folder)?;
+    let note = folder.join("changed.txt");
+    std::fs::write(
+        &note,
+        "The first wording of this note, long enough to keep.\n",
+    )?;
+    engine.submit_watch_events_for_test(&root.id, vec![TestWatchEvent::Create(note.clone())])?;
+    wait_for_fast_lane(&engine);
+
+    std::fs::write(
+        &note,
+        "The second wording of this note, which is a longer one.\n",
+    )?;
+    rename_watched(&engine, &root, "inbox", "archive")?;
+    wait_for_fast_lane(&engine);
+    drop(held);
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir);
+    let snapshot = store.read()?;
+    let file = snapshot
+        .file_id_by_rel_path(&root.id, "archive/changed.txt")?
+        .expect("the renamed row");
+    let text: Vec<String> = snapshot
+        .passages_for_file(file)?
+        .into_iter()
+        .map(|passage| passage.text)
+        .collect();
+    assert!(text.concat().contains("second wording"), "{text:?}");
     Ok(())
 }
 
@@ -1191,5 +1425,271 @@ fn unsupported_image_only_html_is_not_reenqueued_on_ocr_activation() -> common::
         "repeated OCR activation must not re-enqueue non-PDF image-only HTML"
     );
     assert!(ocr_engine.calls().is_empty());
+    Ok(())
+}
+
+/// A picture-only document whose recognized text stands in its source. The
+/// extractor reads no text from a comment, so only the OCR step sees it.
+fn scan_of(text: &str) -> String {
+    format!("<html><body><img src=\"scan.png\" alt=\"\"><!--{text}--></body></html>")
+}
+
+/// A one-page renderer whose raster carries the bytes of that text.
+struct SourceRasterizer(Vec<u8>);
+
+impl PageRasterizer for SourceRasterizer {
+    fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+        let mut bytes = self.0.clone();
+        bytes.resize(bytes.len().div_ceil(3) * 3, b' ');
+        let width = u32::try_from(bytes.len() / 3).unwrap();
+        PageImage::new(
+            page,
+            width,
+            1,
+            bytes,
+            request.dpi,
+            request.preprocessing_version,
+        )
+    }
+
+    fn page_count(&self) -> Result<u32, RasterError> {
+        Ok(1)
+    }
+}
+
+struct SourceRasterizers;
+
+impl OcrRasterizers for SourceRasterizers {
+    fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+        let source = std::fs::read_to_string(path).ok()?;
+        let text = source.split_once("<!--")?.1.split_once("-->")?.0;
+        Some((Arc::new(SourceRasterizer(text.as_bytes().to_vec())), 1))
+    }
+}
+
+/// Reads the text that [`SourceRasterizer`] put into the raster.
+struct SourceOcrEngine(OcrCapabilityIdentity);
+
+impl OcrEngine for SourceOcrEngine {
+    fn identity(&self) -> &OcrCapabilityIdentity {
+        &self.0
+    }
+
+    fn supported_languages(&self) -> &[String] {
+        &[]
+    }
+
+    fn recognize_page_detailed(
+        &self,
+        image: ImageInput<'_>,
+        _cancel: &CancelToken,
+    ) -> Result<OcrPageText, InferError> {
+        let ImageInput::Rgb8 { bytes, .. } = image else {
+            return Err(InferError::Cancelled);
+        };
+        let text = String::from_utf8_lossy(bytes).trim_end().to_string();
+        Ok(OcrPageText {
+            text: text.clone(),
+            lines: vec![OcrLine {
+                text,
+                confidence: Some(0.95),
+            }],
+            mean_confidence: Some(0.95),
+            stage_timings: None,
+        })
+    }
+}
+
+/// An engine that has recognized every scan of `corpus`.
+fn engine_with_scans(test_dir: &TestDir, corpus: &Path) -> Engine {
+    let lane = Arc::new(OcrLane::production(
+        OcrRunConfig::default(),
+        Arc::new(SourceRasterizers),
+        Arc::new(FakeClock::new(1_000)),
+        Arc::new(NoPressure(AtomicBool::new(false))),
+        Arc::new(|| GovernorMode::Default),
+        OcrPassHooks::default(),
+    ));
+    let engine = Engine::open_with_ocr_for_test(
+        config(test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::new(CountingEmbedder::new()),
+        lane,
+    )
+    .unwrap();
+    engine
+        .install_ocr_engine(Arc::new(SourceOcrEngine(OcrCapabilityIdentity::Asset {
+            asset_id: "fake-ocr-source".into(),
+            revision: "rev-1".into(),
+        })))
+        .unwrap();
+    engine.index_path(corpus).unwrap();
+    wait_for_idle(&engine);
+    engine
+}
+
+/// The stored identity of one indexed file; empty when it has none.
+fn identity_of(store: &Store, path: &Path) -> Vec<u8> {
+    let path = std::fs::canonicalize(path).unwrap();
+    store
+        .read()
+        .unwrap()
+        .file_integrity(&path.to_string_lossy())
+        .unwrap()
+        .expect("the file row")
+        .content_hash
+}
+
+// SPEC-0006-R71
+#[test]
+fn two_scans_with_different_text_are_two_results() -> TestResult {
+    let test_dir = TestDir::new("ocr-r71-two-scans")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let energy = scan_of("fatura de energia do mes de maio");
+    std::fs::write(corpus.join("energia.html"), &energy)?;
+    std::fs::write(corpus.join("copia.html"), &energy)?;
+    std::fs::write(
+        corpus.join("agua.html"),
+        scan_of("fatura de agua do mes de junho"),
+    )?;
+    let engine = engine_with_scans(&test_dir, &corpus);
+
+    let found: Vec<String> = engine
+        .search(&SearchRequest {
+            query: "fatura".to_string(),
+            limit: Some(10),
+            utc_offset_minutes: None,
+        })?
+        .hits
+        .into_iter()
+        .map(|hit| hit.title)
+        .collect();
+    assert_eq!(found.len(), 2, "one hit per text: {found:?}");
+    assert!(found.iter().any(|title| title == "agua"), "{found:?}");
+
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir);
+    let energy = identity_of(&store, &corpus.join("energia.html"));
+    assert_eq!(energy.len(), 32);
+    assert_eq!(
+        identity_of(&store, &corpus.join("copia.html")),
+        energy,
+        "a true copy of a scan is the same file to a search"
+    );
+    assert_ne!(identity_of(&store, &corpus.join("agua.html")), energy);
+    Ok(())
+}
+
+// SPEC-0006-R71
+#[test]
+fn a_new_date_keeps_the_identity_of_a_scan() -> TestResult {
+    let test_dir = TestDir::new("ocr-r71-new-date")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let path = corpus.join("energia.html");
+    std::fs::write(&path, scan_of("fatura de energia do mes de maio"))?;
+    let other = corpus.join("agua.html");
+    std::fs::write(&other, scan_of("fatura de agua do mes de junho"))?;
+    let indexed = || -> (Vec<u8>, seeky_core::FileSignature) {
+        engine_with_scans(&test_dir, &corpus).shutdown().unwrap();
+        let store = open_store(&test_dir);
+        let signature = store
+            .read()
+            .unwrap()
+            .document_signature(&std::fs::canonicalize(&path).unwrap())
+            .unwrap()
+            .expect("the signature");
+        assert_ne!(
+            identity_of(&store, &path),
+            identity_of(&store, &other),
+            "the identity is of the recognized text"
+        );
+        (identity_of(&store, &path), signature)
+    };
+    let (before, old_signature) = indexed();
+    assert_eq!(before.len(), 32);
+
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    file.set_times(
+        std::fs::FileTimes::new()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000)),
+    )?;
+    drop(file);
+    let (after, new_signature) = indexed();
+
+    assert_ne!(new_signature, old_signature, "the file was read again");
+    assert_eq!(after, before);
+    Ok(())
+}
+
+// SPEC-0006-R71: the open of an older index starts the one-time repair.
+#[test]
+fn an_open_repairs_the_identities_of_an_older_index() -> TestResult {
+    let test_dir = TestDir::new("ocr-r71-open")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let corpus = std::fs::canonicalize(&corpus)?;
+    let store = open_store(&test_dir);
+    store
+        .writer()
+        .submit(WriteCommand::AddRoot {
+            path: corpus.to_string_lossy().into_owned(),
+        })?
+        .wait()?;
+    let root_id = store.read()?.list_roots()?[0].id.clone();
+    let names = ["energia.txt", "agua.txt"];
+    for name in names {
+        let path = corpus.join(name);
+        std::fs::write(&path, name)?;
+        let signature = seeky_core::FileSignature::from_metadata(&std::fs::metadata(&path)?);
+        // Passages beside an empty content: the row of a scan as older versions
+        // wrote it, with the hash of the empty text.
+        store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file: seeky_store::FileRecord {
+                    root_id: root_id.clone(),
+                    path,
+                    title: name.to_string(),
+                    ext: "txt".to_string(),
+                    size: signature.size,
+                    modified: signature.modified_ns / 1_000_000_000,
+                    modified_ns: signature.modified_ns,
+                    file_key: None,
+                    language: None,
+                    doc_context: None,
+                    lossy_replacements: 0,
+                    extract_recipe: None,
+                    content: String::new(),
+                },
+                passages: vec![seeky_store::PassageRecord {
+                    ordinal: 0,
+                    text: name.to_string(),
+                    page: None,
+                    start: 0,
+                    end: 1,
+                    token_len: None,
+                    locator: None,
+                    heading_path: None,
+                }],
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+    }
+    let old = identity_of(&store, &corpus.join(names[0]));
+    assert_eq!(old, identity_of(&store, &corpus.join(names[1])));
+    store.shutdown()?;
+
+    let engine = Engine::open_lexical_for_test(config(&test_dir), Arc::new(common::NoopEvents))?;
+    assert!(engine.wait_for_backfills_for_test(Duration::from_secs(30)));
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir);
+    let first = identity_of(&store, &corpus.join(names[0]));
+    assert_eq!(first.len(), 32);
+    assert_ne!(first, old);
+    assert_ne!(first, identity_of(&store, &corpus.join(names[1])));
     Ok(())
 }

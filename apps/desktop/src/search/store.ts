@@ -20,6 +20,7 @@ import {
   stageName,
   type ResultRow,
   type ResultView,
+  type SearchPart,
 } from "./emissions.ts";
 import {
   emptyFilterDraft,
@@ -615,7 +616,29 @@ export function isEmptyResult(state: SearchState): boolean {
 
 /** Whether the semantic-only explanation is due (once, after an empty final). */
 export function showSemanticNotice(state: SearchState): boolean {
-  return isEmptyResult(state) && state.semanticReady === false;
+  // It says that names and keywords were searched; without the text they
+  // were not.
+  return (
+    isEmptyResult(state) &&
+    state.semanticReady === false &&
+    !textWasNotSearched(state)
+  );
+}
+
+/**
+ * The parts to name beside the number of results (R134): those of the last
+ * update, so nothing is said while a search still runs.
+ */
+export function notSearchedParts(state: SearchState): SearchPart[] {
+  if (state.stage?.is_final !== true || state.view?.is_final !== true) {
+    return [];
+  }
+  return state.view.notSearched;
+}
+
+/** Whether an empty result is due to the text not having been searched. */
+export function textWasNotSearched(state: SearchState): boolean {
+  return isEmptyResult(state) && notSearchedParts(state).includes("text");
 }
 
 /** The localized status line, as a descriptor the view formats (R24). */

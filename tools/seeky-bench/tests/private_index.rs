@@ -64,7 +64,7 @@ fn indexed(work: &Path) -> Engine {
 
 /// The data folder of a closed index.
 fn index(work: &Path) -> PathBuf {
-    indexed(work).shutdown().unwrap();
+    indexed(work).shutdown_and_wait().unwrap();
     work.join("data")
 }
 
@@ -93,6 +93,7 @@ fn search(scratch: &mut ScratchIndex, query: &str) -> usize {
     let request = SearchRequest {
         query: query.to_string(),
         limit: Some(10),
+        utc_offset_minutes: None,
     };
     let list = engine
         .final_list(&request, SearchOptions::default())

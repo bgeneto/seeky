@@ -12,7 +12,7 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config};
+use common::{NoopEvents, TestDir, config, wait_until};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
     ProviderKind, TaggedVector, TextEmbedder, UnitRef,
@@ -200,17 +200,6 @@ impl TextEmbedder for FakeEmbedder {
 // Harness
 // ---------------------------------------------------------------------------
 
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
-
 fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -343,6 +332,7 @@ fn search_continues_through_model_swap() -> common::TestResult {
     let before = engine.search(&SearchRequest {
         query: "renewal".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(
         before.semantic_used,
@@ -375,6 +365,7 @@ fn search_continues_through_model_swap() -> common::TestResult {
             let _ = sender.send(worker.search(&SearchRequest {
                 query: "renewal".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
             }));
         });
         let response = receiver
@@ -401,6 +392,7 @@ fn search_continues_through_model_swap() -> common::TestResult {
             .search(&SearchRequest {
                 query: "renewal".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
             })
             .is_ok_and(|response| response.semantic_used)
     }));
@@ -914,6 +906,7 @@ fn s5_interference_during_rebuild() -> common::TestResult {
                 .search(&SearchRequest {
                     query: query.into(),
                     limit: Some(10),
+                    utc_offset_minutes: None,
                 })
                 .expect("a search during the measurement");
             samples.push(started.elapsed());
@@ -939,6 +932,7 @@ fn s5_interference_during_rebuild() -> common::TestResult {
         engine.search(&SearchRequest {
             query: query.into(),
             limit: Some(10),
+            utc_offset_minutes: None,
         })?;
         during.push(started.elapsed());
         if active_of(&engine) != active_before {

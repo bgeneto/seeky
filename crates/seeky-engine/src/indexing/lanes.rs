@@ -89,6 +89,16 @@ fn ocr_candidate_in(snapshot: &seeky_store::ReadSnapshot, job: &IndexJob) -> boo
 /// Where the semantic lane gets its embedder (the engine's lazy slot).
 pub type EmbedderSource = Arc<dyn Fn() -> Option<Arc<dyn TextEmbedder>> + Send + Sync>;
 
+/// What the index holds of a file before the fast lane reads it. The default is
+/// a file without a row.
+#[derive(Default)]
+struct StoredFile {
+    coverage: Option<Coverage>,
+    lossy_replacements: u32,
+    recipe: Option<seeky_core::ExtractRecipe>,
+    has_passage: bool,
+}
+
 /// The pipeline's lane executor.
 pub struct FileLaneExecutor {
     store: Store,
@@ -328,8 +338,11 @@ impl FileLaneExecutor {
         // bump retries it once and an unchanged recipe does not.
         row.extract_recipe = crate::indexer::format_of(path).and_then(|format| {
             self.extraction
-                .recipe_version(format)
-                .map(|version| seeky_core::ExtractRecipe { format, version })
+                .recipe_versions(format, &row.ext)
+                .map(|versions| seeky_core::ExtractRecipe {
+                    format,
+                    version: versions.without_text,
+                })
         });
         let file = file_record_of(&job.root_id, &row);
         self.store
@@ -354,7 +367,7 @@ impl FileLaneExecutor {
             return JobExecution::interrupted();
         }
         maybe_abort("fast-commit");
-        let (root_path, path, committed_sig, coverage, lossy_replacements, stored_recipe) = {
+        let (root_path, path, committed_sig, stored) = {
             let Ok(snapshot) = self.store.read() else {
                 return JobExecution::uncommitted(JobOutcome::Skipped {
                     reason: JobErrorKind::Vanished,
@@ -372,23 +385,30 @@ impl FileLaneExecutor {
                 }
             }
             let sig = snapshot.document_signature(&path).ok().flatten();
-            let (coverage, lossy, recipe) = snapshot
+            let stored = snapshot
                 .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
                 .ok()
                 .flatten()
-                .map(|file| {
-                    let coverage = snapshot.file_coverage(file).ok().flatten();
-                    let lossy = snapshot
+                .map(|file| StoredFile {
+                    coverage: snapshot.file_coverage(file).ok().flatten(),
+                    lossy_replacements: snapshot
                         .file_lossy_replacements(file)
                         .ok()
                         .flatten()
-                        .unwrap_or(0);
-                    let recipe = snapshot.file_extract_recipe(file).ok().flatten();
-                    (coverage, lossy, recipe)
+                        .unwrap_or(0),
+                    recipe: snapshot.file_extract_recipe(file).ok().flatten(),
+                    // An unreadable answer must not let a skip replace text.
+                    has_passage: snapshot.file_has_passage(file).unwrap_or(true),
                 })
-                .unwrap_or((None, 0, None));
-            (root_path, path, sig, coverage, lossy, recipe)
+                .unwrap_or_default();
+            (root_path, path, sig, stored)
         };
+        let StoredFile {
+            coverage,
+            lossy_replacements,
+            recipe: stored_recipe,
+            has_passage,
+        } = stored;
         let metadata = match crate::indexer::local_metadata(&root_path, &path) {
             Ok(metadata) if metadata.is_file() => metadata,
             Ok(_) => {
@@ -416,16 +436,20 @@ impl FileLaneExecutor {
         let observed = FileSignature::from_metadata(&metadata);
         let same_version = matches!(committed_sig, Some(committed) if committed == observed);
         // SPEC-0007-R62, ADR-0091: a stored stamp older than the build's recipe
-        // for its format makes an unchanged file stale. A legacy row (no stamp)
-        // is version 1 of its extension's format.
+        // for this file makes an unchanged file stale. Which version holds
+        // depends on whether it has text (SPEC-0008-R38). A legacy row (no
+        // stamp) is version 1 of its extension's format.
         let recipe_stale = same_version && {
             let format = stored_recipe
                 .map(|recipe| recipe.format)
                 .or_else(|| crate::indexer::format_of(&path));
             let stored_version = stored_recipe.map_or(1, |recipe| recipe.version);
             format
-                .and_then(|format| self.extraction.recipe_version(format))
-                .is_some_and(|current| current > stored_version)
+                .and_then(|format| {
+                    self.extraction
+                        .recipe_versions(format, &crate::indexer::extension_of(&path))
+                })
+                .is_some_and(|versions| versions.is_stale(stored_version, has_passage))
         };
         // The committed signature is the replay guard: nothing to write, and the
         // scheduler records the completion (SPEC-0007-R10, §5.2). A partial
@@ -496,7 +520,10 @@ impl FileLaneExecutor {
                                 | ExtractError::OcrUnavailable
                         )
                 );
-                let new_permanent_skip = committed_sig.is_none()
+                // A row without text has no version to keep. It is written
+                // again, so that its stamp says that this build refused it
+                // too (SPEC-0008-R38).
+                let permanent_skip = !has_passage
                     && matches!(
                         reason,
                         JobErrorKind::Binary
@@ -509,7 +536,7 @@ impl FileLaneExecutor {
                             | JobErrorKind::Unsupported
                     );
                 if !resumed
-                    && (empty_or_image_only || new_permanent_skip)
+                    && (empty_or_image_only || permanent_skip)
                     && let Err(store_error) = self.commit_empty_skip_row(job, &path, &metadata)
                 {
                     return JobExecution::uncommitted(JobOutcome::Failed {
@@ -1764,8 +1791,12 @@ mod tests {
     struct ShortExtractionPasses<F>(F);
 
     impl<F: Fn() + Send + Sync> ExtractionService for ShortExtractionPasses<F> {
-        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
-            Some(1)
+        fn recipe_versions(
+            &self,
+            _format: seeky_core::DocumentFormat,
+            _extension: &str,
+        ) -> Option<seeky_core::RecipeVersions> {
+            Some(seeky_core::RecipeVersions::same(1))
         }
 
         fn extract(
@@ -2041,7 +2072,7 @@ mod tests {
     /// A fake extractor at one recipe version that records each pass's
     /// start offset and returns `text` (or a malformed-input error).
     struct RecipeExtraction {
-        version: u32,
+        versions: seeky_core::RecipeVersions,
         text: &'static str,
         malformed: bool,
         starts: Arc<std::sync::Mutex<Vec<u64>>>,
@@ -2050,7 +2081,7 @@ mod tests {
     impl RecipeExtraction {
         fn new(version: u32, text: &'static str) -> Self {
             Self {
-                version,
+                versions: seeky_core::RecipeVersions::same(version),
                 text,
                 malformed: false,
                 starts: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -2059,8 +2090,12 @@ mod tests {
     }
 
     impl ExtractionService for RecipeExtraction {
-        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
-            Some(self.version)
+        fn recipe_versions(
+            &self,
+            _format: seeky_core::DocumentFormat,
+            _extension: &str,
+        ) -> Option<seeky_core::RecipeVersions> {
+            Some(self.versions)
         }
 
         fn extract(
@@ -2276,6 +2311,99 @@ mod tests {
         }
     }
 
+    /// Commit `name` as an earlier pass left a file without text: its real
+    /// signature, no passage, complete coverage, and the stamp `stored`.
+    fn commit_without_text(store: &Store, root: &str, dir: &Path, name: &str, stored: u32) {
+        let path = dir.join("corpus").join(name);
+        std::fs::write(&path, "- • …\n").unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
+        let mut row = crate::indexer::file_row(&path, &metadata);
+        row.extract_recipe = Some(seeky_core::ExtractRecipe {
+            format: seeky_core::DocumentFormat::PlainText,
+            version: stored,
+        });
+        store
+            .writer()
+            .submit(WriteCommand::CommitFileWithCoverage {
+                file: file_record_of(root, &row),
+                passages: Vec::new(),
+                coverage: Coverage::complete(),
+                pending_job: None,
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+    }
+
+    // SPEC-0008-R38, SPEC-0007-R62: the second version does not make a file
+    // with text stale, and it does make a file without text stale.
+    #[test]
+    fn the_second_version_bypasses_the_guard_only_for_a_file_without_text() {
+        for has_passage in [true, false] {
+            let (dir, store, root) = recipe_store("second");
+            if has_passage {
+                commit_indexed(&store, &root, &dir, Some(1), Coverage::complete());
+            } else {
+                commit_without_text(&store, &root, &dir, "old.txt", 1);
+            }
+            let mut fake = RecipeExtraction::new(1, REEXTRACTED);
+            fake.versions.without_text = 2;
+            let fake = Arc::new(fake);
+            let executor = recipe_executor(&store, fake.clone());
+            let _ = executor.fast(&recipe_job(&store, &root, "old.txt"));
+            assert_eq!(
+                fake.starts.lock().unwrap().len(),
+                usize::from(!has_passage),
+                "has a passage: {has_passage}"
+            );
+            let _ = store.shutdown();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    // SPEC-0008-R38: every row that is written gets the second version, with
+    // text and without.
+    #[test]
+    fn a_file_is_stamped_with_the_version_for_files_without_text() {
+        for (name, content) in [("full.txt", REEXTRACTED), ("blank.txt", "- • …")] {
+            let (dir, store, root) = recipe_store("second-stamp");
+            std::fs::write(dir.join("corpus").join(name), content).unwrap();
+            let mut fake = RecipeExtraction::new(4, content);
+            fake.versions.without_text = 5;
+            let executor = recipe_executor(&store, Arc::new(fake));
+            let _ = executor.fast(&recipe_job(&store, &root, name));
+            let (_, version) = stored_state(&store, &root, name);
+            assert_eq!(version, Some(5), "{name}");
+            let _ = store.shutdown();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    // SPEC-0008-R38: a file without text that is refused again is written again
+    // with the new stamp, or every later sweep would select it.
+    #[test]
+    fn a_refused_file_gets_the_new_stamp_when_it_is_refused_again() {
+        let (dir, store, root) = recipe_store("refused");
+        commit_without_text(&store, &root, &dir, "old.txt", 1);
+        let mut fake = RecipeExtraction::new(1, "");
+        fake.versions.without_text = 2;
+        fake.malformed = true;
+        let executor = recipe_executor(&store, Arc::new(fake));
+        let execution = executor.fast(&recipe_job(&store, &root, "old.txt"));
+        assert!(matches!(
+            execution.outcome,
+            JobOutcome::Skipped {
+                reason: JobErrorKind::Corrupt
+            }
+        ));
+        let (texts, version) = stored_state(&store, &root, "old.txt");
+        assert!(texts.is_empty());
+        assert_eq!(version, Some(2));
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // SPEC-0007-R62: a partial file under a stale recipe restarts at 0; under
     // the current recipe it resumes at its stored offset (ADR-0058).
     #[test]
@@ -2356,8 +2484,12 @@ mod tests {
     struct LowerCoverageExtraction;
 
     impl ExtractionService for LowerCoverageExtraction {
-        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
-            Some(1)
+        fn recipe_versions(
+            &self,
+            _format: seeky_core::DocumentFormat,
+            _extension: &str,
+        ) -> Option<seeky_core::RecipeVersions> {
+            Some(seeky_core::RecipeVersions::same(1))
         }
 
         fn extract(

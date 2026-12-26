@@ -31,6 +31,16 @@ const QUERIES: &[&str] = &[
     "zzyzx quaternion",
 ];
 
+/// Hold this while a test listens to what its own thread logs.
+///
+/// `tracing` remembers for each log statement whether anybody listens. While
+/// there is one listener, the first thread that reaches the statement decides
+/// it for all threads, and the thread of another test has no listener. With
+/// this second one, which wants everything, every statement stays on.
+pub fn keep_log_statements_on() -> tracing::Dispatch {
+    tracing::Dispatch::new(tracing_subscriber::registry())
+}
+
 /// Rename a file or folder of the fixture. Windows refuses to rename a folder
 /// while any process has a file open below it, and a virus scanner opens new
 /// files for a moment.
@@ -47,6 +57,23 @@ pub fn rename_on_disk(from: &Path, to: &Path) -> std::io::Result<()> {
             result => return result,
         }
     }
+}
+
+/// Poll until `condition` holds; false when it never does.
+///
+/// The limit is only there so that a broken program does not hang the suite:
+/// on a busy computer the work takes much longer than alone. The sleep is a
+/// poll, not a synchronization; a busy loop takes processor time from the
+/// engine that it waits for.
+pub fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    condition()
 }
 
 #[derive(Clone, Copy)]
@@ -448,6 +475,7 @@ pub fn run_golden(mode: Mode) -> TestResult {
         let response = engine.search(&SearchRequest {
             query: (*query).to_string(),
             limit: Some(20),
+            utc_offset_minutes: None,
         })?;
         match mode {
             Mode::Lexical => assert!(!response.semantic_used),
@@ -697,4 +725,69 @@ pub fn write_stored_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
     out.extend_from_slice(&0u16.to_le_bytes());
 
     std::fs::write(path, out).expect("write zip");
+}
+
+/// An uncompressed BMP of one bit for each pixel, every pixel of `rgb`: a
+/// large picture in a small file.
+pub fn one_color_bmp(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let pixels = width.div_ceil(32) * 4 * height;
+    let offset = 14 + 40 + 8_u32;
+    let mut out = b"BM".to_vec();
+    for field in [offset + pixels, 0, offset, 40, width, height] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    // One plane, one bit, no compression, and two colours in the palette.
+    out.extend_from_slice(&[1, 0, 1, 0]);
+    for field in [0, pixels, 0, 0, 2, 0_u32] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    let [red, green, blue] = rgb;
+    out.extend_from_slice(&[0, 0, 0, 0, blue, green, red, 0]);
+    out.resize((offset + pixels) as usize, 0xFF);
+    out
+}
+
+/// The side of a page of [`tiff_of`], in pixels.
+pub const TIFF_PAGE_SIDE: u32 = 160;
+
+/// A little-endian TIFF of uncompressed pages, each of one colour. The strip
+/// of a `None` page lies past the end of the file: a damaged page.
+pub fn tiff_of(pages: &[Option<[u8; 3]>]) -> Vec<u8> {
+    let length = TIFF_PAGE_SIDE * TIFF_PAGE_SIDE * 3;
+    let mut out = b"II*\0\0\0\0\0".to_vec();
+    // Where the offset of the next directory is to be written.
+    let mut link = 4;
+    for colour in pages {
+        let strip = colour.map_or(u32::MAX - length, |colour| {
+            let at = out.len() as u32;
+            out.extend(colour.iter().cycle().take(length as usize));
+            at
+        });
+        let bits = out.len() as u32;
+        out.extend_from_slice(&[8, 0, 8, 0, 8, 0]);
+        let directory = out.len() as u32;
+        out[link..link + 4].copy_from_slice(&directory.to_le_bytes());
+        // Tag, type (3 is SHORT, 4 is LONG), count, value.
+        let tags: [(u16, u16, u32, u32); 9] = [
+            (256, 4, 1, TIFF_PAGE_SIDE),
+            (257, 4, 1, TIFF_PAGE_SIDE),
+            (258, 3, 3, bits),
+            (259, 3, 1, 1),
+            (262, 3, 1, 2),
+            (273, 4, 1, strip),
+            (277, 3, 1, 3),
+            (278, 4, 1, TIFF_PAGE_SIDE),
+            (279, 4, 1, length),
+        ];
+        out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+        for (tag, kind, count, value) in tags {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        link = out.len();
+        out.extend_from_slice(&[0; 4]);
+    }
+    out
 }

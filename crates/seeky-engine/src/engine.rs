@@ -27,13 +27,14 @@ use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
     AssetClass, AssetEntry, Backend, CapabilityFailure, CapabilityKind, CapabilityState,
-    DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
-    GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary, Lane,
-    LaneStatus, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs, ProviderAvailability,
-    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
-    ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
-    QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
-    RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
+    DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FileClass,
+    FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, HitUnit, IndexHealth,
+    IndexProgress, IndexSummary, JobErrorKind, Lane, LaneStatus, MeasurementTable, MetadataFilter,
+    NoTextReason, PlatformArch, PlatformOs, ProviderAvailability, ProviderDiagnostics,
+    ProviderEvent, ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal,
+    ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming,
+    RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root, RootCoverage, RootId,
+    SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
     SearchSessionOptions, SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionConfig,
     SessionId, Supersession, TextEmbedder, Workload,
 };
@@ -44,12 +45,12 @@ use seeky_provision::{
     ProvisionSnapshot, SemanticParity, TargetProfile,
 };
 use seeky_search::{
-    DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
-    QueryEnvironment, QueryRoot, RerankWiring, SnippetWiring,
+    DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FolderNames,
+    ProgressiveOptions, QueryEnvironment, RerankWiring, SnippetWiring,
 };
 use seeky_store::{
-    AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, ReadSnapshot, Store,
-    StoreConfig, VectorChoice, VolumeDiskSpace, WriteCommand,
+    AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, NoTextRecord, ReadSnapshot,
+    Store, StoreConfig, VectorChoice, VolumeDiskSpace, WriteCommand,
 };
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -67,6 +68,68 @@ macro_rules! internal {
 
 fn elapsed_ns(started: Instant) -> u64 {
     started.elapsed().as_nanos().min(u64::MAX as u128) as u64
+}
+
+/// Why a file without text has none, from what indexing recorded: the table of
+/// SPEC-0002 section 10.5.10, first fitting row. Nothing recorded gives no
+/// reason.
+fn no_text_reason(record: &NoTextRecord, class: Option<FileClass>) -> Option<NoTextReason> {
+    let reason = match record.job? {
+        JobErrorKind::Empty if class == Some(FileClass::Image) => NoTextReason::PictureTooSmall,
+        JobErrorKind::Empty => NoTextReason::Empty,
+        // The labels are those of the recorded outcome of recognition.
+        JobErrorKind::ImageOnly => match record.recognition.as_deref() {
+            Some("failed") => NoTextReason::RecognitionFailed,
+            Some("ocred" | "text_only") => NoTextReason::NoTextFound,
+            Some("partial_ocred") if !record.pages_left => NoTextReason::NoTextFound,
+            _ => NoTextReason::NotRecognized,
+        },
+        JobErrorKind::Encrypted => NoTextReason::Password,
+        JobErrorKind::TooLarge | JobErrorKind::MemoryLimit | JobErrorKind::Timeout => {
+            NoTextReason::TooLarge
+        }
+        JobErrorKind::Corrupt | JobErrorKind::Panic => NoTextReason::Damaged,
+        JobErrorKind::Unsupported | JobErrorKind::Binary => NoTextReason::Unsupported,
+        JobErrorKind::PermissionDenied
+        | JobErrorKind::Vanished
+        | JobErrorKind::Io
+        | JobErrorKind::Busy
+        | JobErrorKind::ModelUnavailable
+        | JobErrorKind::Store
+        | JobErrorKind::Inference => NoTextReason::NotRead,
+    };
+    Some(reason)
+}
+
+/// Give each file without text of a result list its reason (SPEC-0002-R71),
+/// with one query for all of them. A failed read leaves the reasons out, so
+/// that the results still arrive.
+fn fill_no_text_reasons(store: &Store, hits: &mut [SearchHit]) {
+    let is_file = |hit: &SearchHit| hit.unit == Some(HitUnit::File);
+    let files: Vec<&str> = hits
+        .iter()
+        .filter(|hit| is_file(hit))
+        .map(|hit| hit.doc_id.as_str())
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    let records = match store
+        .read()
+        .and_then(|snapshot| snapshot.no_text_records(&files))
+    {
+        Ok(records) => records,
+        Err(error) => {
+            tracing::warn!(%error, "the reasons of files without text are unavailable");
+            return;
+        }
+    };
+    for hit in hits.iter_mut().filter(|hit| is_file(hit)) {
+        let class = seeky_core::classify_extension(&hit.ext).map(|(_, class)| class);
+        hit.no_text = records
+            .get(&hit.doc_id)
+            .and_then(|record| no_text_reason(record, class));
+    }
 }
 
 /// The settings-store spelling of a boolean, matching `index.paused`.
@@ -656,55 +719,66 @@ const RERANKER_IDLE_MS: i64 = 120_000;
 ///   clock;
 /// - the extension registry is the `files.ext` set the index holds, never a
 ///   hardcoded list (R16, P8);
-/// - the roots are [`Engine::list_roots`] projected to the analyzer's
-///   [`QueryRoot`], absolute and forward-slashed (R17).
+/// - the folders that `in:` can name are those of the index, asked only when a
+///   query has an `in:` (R74).
 struct QueryEnvironmentSources {
     /// Supplied UTC instant in nanoseconds; `None` leaves relative dates
     /// literal, which is the documented behaviour of a caller with no clock.
     now_ns: Option<i64>,
+    /// Distance of the caller from UTC in minutes; zero is UTC.
+    utc_offset_minutes: i32,
     /// Lowercase, dotless extensions in the index, in sorted order.
     extensions: Arc<Vec<String>>,
-    /// `(root id, absolute prefix ending in '/')`, in listing order.
-    roots: Vec<(String, String)>,
+    folders: IndexFolders,
 }
 
 impl QueryEnvironmentSources {
-    /// The `in:` registry of this search, borrowing the owned prefixes.
-    fn query_roots(&self) -> Vec<QueryRoot<'_>> {
-        self.roots
-            .iter()
-            .map(|(id, absolute_prefix)| QueryRoot {
-                id,
-                absolute_prefix,
-            })
-            .collect()
-    }
-
-    /// The environment of this search over the roots of [`Self::query_roots`].
-    fn environment<'a>(&'a self, roots: &'a [QueryRoot<'a>]) -> QueryEnvironment<'a> {
+    /// The environment of this search.
+    fn environment(&self) -> QueryEnvironment<'_> {
         QueryEnvironment {
             now_ns: self.now_ns,
+            utc_offset_minutes: self.utc_offset_minutes,
             extensions: self.extensions.as_slice(),
-            roots,
+            folders: Some(&self.folders),
         }
+    }
+}
+
+/// The folders that `in:` can name, from the table of names of the index
+/// (SPEC-0010-R74).
+struct IndexFolders(Store);
+
+impl std::fmt::Debug for IndexFolders {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("IndexFolders")
+    }
+}
+
+impl FolderNames for IndexFolders {
+    fn find_folder(&self, names: &[&str]) -> Option<Vec<String>> {
+        // A store that cannot answer leaves the words as text, as for a
+        // folder that does not exist.
+        self.0
+            .read()
+            .and_then(|snapshot| snapshot.find_folder(names))
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "the folders of `in:` could not be read");
+                None
+            })
     }
 }
 
 /// Resolve the analyzer's external inputs from the engine's own sources.
 ///
-/// One snapshot supplies the roots and the commit sequence the extension cache
-/// is keyed by; the readings are cheap (a handful of root rows, an index scan
-/// of `files.ext` only on a cache miss), and no lock is held across either.
-fn query_environment(state: &Inner) -> Result<QueryEnvironmentSources> {
-    let (roots, commit) = {
-        let snapshot = state.store.read()?;
-        let roots = snapshot
-            .list_roots()?
-            .into_iter()
-            .map(|root| (root.id, root_prefix(&root.path)))
-            .collect();
-        (roots, snapshot.commit_seq().0)
-    };
+/// One snapshot supplies the commit sequence the extension cache is keyed by;
+/// the reading of `files.ext` is an index scan on a cache miss only, and no
+/// lock is held across it.
+/// The offset from UTC is the one input that the caller gives (SPEC-0002-R72).
+fn query_environment(
+    state: &Inner,
+    utc_offset_minutes: Option<i32>,
+) -> Result<QueryEnvironmentSources> {
+    let commit = state.store.read()?.commit_seq().0;
     // A poisoned clock lock is not a search failure: the documented behaviour of
     // a caller without an instant is that relative dates stay literal text.
     let now_ns = state
@@ -715,8 +789,9 @@ fn query_environment(state: &Inner) -> Result<QueryEnvironmentSources> {
     let extensions = corpus_extensions(state, commit)?;
     Ok(QueryEnvironmentSources {
         now_ns,
+        utc_offset_minutes: utc_offset_minutes.unwrap_or(0),
         extensions,
-        roots,
+        folders: IndexFolders(state.store.clone()),
     })
 }
 
@@ -745,18 +820,6 @@ fn corpus_extensions(state: &Inner, commit: u64) -> Result<Arc<Vec<String>>> {
         .map_err(|_| internal!("extension cache lock poisoned"))?;
     *cached = Some((commit, Arc::clone(&extensions)));
     Ok(extensions)
-}
-
-/// One registered root as the analyzer's `in:` prefix: absolute, forward
-/// slashes, exactly one trailing separator.
-fn root_prefix(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
-    let trimmed = normalized.trim_end_matches('/');
-    if trimmed.is_empty() {
-        "/".to_string()
-    } else {
-        format!("{trimmed}/")
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1388,6 +1451,22 @@ fn semantic_ready(state: &Inner) -> bool {
     provisioning(state).is_none_or(|link| link.capabilities().is_ready(CapabilityKind::Semantic))
 }
 
+/// Whether a model makes the query vector of a search: semantic search is
+/// neither unavailable nor failed, and a model is loaded or installed. Without
+/// one the vectors are not asked, and a missing vector index is not said
+/// (SPEC-0010-R77).
+fn has_query_model(state: &Inner) -> bool {
+    if let Some(link) = provisioning(state)
+        && matches!(
+            link.capabilities().state(CapabilityKind::Semantic),
+            CapabilityState::Unavailable | CapabilityState::Failed(_)
+        )
+    {
+        return false;
+    }
+    state.engine.lock().is_ok_and(|slot| slot.is_some()) || text_model_dir(state).is_ok()
+}
+
 /// Whether the loaded model is the one the active generation's recipe names
 /// (SPEC-0013-R20). A different model, variant, or embedding space never
 /// serves a dense query.
@@ -1962,7 +2041,23 @@ fn start_backfills(state: &Inner) {
             // ADR-0090: one-shot re-enqueue of files skipped as `Empty` under
             // the old short-document floor (SPEC-0008-R35).
             let _ = scheduler.reenqueue_short_document_candidates();
+            if let Err(error) = scheduler.repair_file_identities() {
+                tracing::warn!(error = %error, "the file identities were not repaired; the next start tries again");
+            }
         });
+}
+
+/// The least that one reading of a supported format gives (SPEC-0006-R71).
+fn one_reading() -> seeky_store::OneReading {
+    seeky_core::SUPPORTED_EXTENSIONS
+        .iter()
+        .map(|entry| seeky_core::ExtractLimits::for_format(entry.format))
+        .fold(seeky_store::OneReading::default(), |least, limits| {
+            seeky_store::OneReading {
+                max_chars: least.max_chars.min(u64::from(limits.max_chars)),
+                max_pages: least.max_pages.min(limits.max_pages_per_pass),
+            }
+        })
 }
 
 /// Put the saved exclusions in force after a folder was added or removed.
@@ -2986,6 +3081,13 @@ fn log_webgpu_refusal(error: &seeky_provision::ProvisionError) {
     );
 }
 
+/// The memory gauge that the engine reads. A unit test has a fixed one, which
+/// never pauses, so that it does not depend on the free memory of the computer.
+#[cfg(not(test))]
+type Gauge = crate::extraction::ProcessMemory;
+#[cfg(test)]
+type Gauge = crate::indexing::UnknownMemory;
+
 impl Engine {
     #[allow(clippy::needless_pass_by_value)] // SPEC-0002 section 4.2 takes the config by value
     pub fn open(config: EngineConfig, events: Arc<dyn EngineEvents>) -> Result<Engine> {
@@ -3225,6 +3327,7 @@ impl Engine {
         let store = Store::open(
             StoreConfig {
                 defer_checks: background == Background::Run,
+                one_reading: one_reading(),
                 ..StoreConfig::new(config.data_dir.clone())
             },
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
@@ -3403,7 +3506,7 @@ impl Engine {
                 )),
                 Arc::new(crate::indexing::SystemClock),
                 Arc::new(crate::indexing::CeilingPressure::dynamic(
-                    Arc::new(crate::extraction::ProcessMemory),
+                    Arc::<Gauge>::default(),
                     // The governor's dynamic host-RAM ceiling, the same helper
                     // the indexing lanes size their windows with (ADR-0071,
                     // SPEC-0009-R26): read on every check, so the step stops at
@@ -3449,14 +3552,14 @@ impl Engine {
                     Arc::new(crate::extraction::GuardedExtraction::new(
                         extraction,
                         clock.clone(),
-                        Arc::new(crate::extraction::ProcessMemory),
+                        Arc::<Gauge>::default(),
                     )),
                     test_lexical,
                     chunk_plan,
                     control_channel.clone(),
                     Some(ocr.clone()),
                 )
-                .with_memory_gauge(Arc::new(crate::extraction::ProcessMemory))
+                .with_memory_gauge(Arc::<Gauge>::default())
                 .with_loaded_embedder(loaded_embedder)
                 .with_idle_reranker_evictor({
                     let state = Arc::clone(&engine_state);
@@ -3518,7 +3621,7 @@ impl Engine {
             scheduler_config,
             code_indexing,
             metrics,
-            Arc::new(crate::extraction::ProcessMemory),
+            Arc::<Gauge>::default(),
             reconcile,
         ));
         scheduler.set_image_ocr(image_ocr);
@@ -5533,7 +5636,8 @@ impl Engine {
             let snapshot = self.inner.store.read()?;
             Ok(!snapshot.ocr_doc_context_backfill_needed()?
                 && !snapshot.encoding_backfill_needed()?
-                && !snapshot.short_document_backfill_needed()?)
+                && !snapshot.short_document_backfill_needed()?
+                && !snapshot.file_identity_repair_needed()?)
         };
         let deadline = Instant::now() + timeout;
         while !matches!(marked(), Ok(true)) {
@@ -6041,7 +6145,7 @@ impl Engine {
                 "metadata filters require evaluation mode".into(),
             ));
         }
-        let limit = requested_limit(request, options.mode)?;
+        let limit = validate_request(request, options.mode)?;
         let started = Instant::now();
         let _span = tracing::info_span!("search", limit).entered();
         // R6/R18: the query counts as interactive work, so the lanes yield at
@@ -6049,13 +6153,12 @@ impl Engine {
         // does not wait for indexing and indexing does not hold search back.
         let _query = self.inner.scheduler.query_guard();
         let ranking = self.ranking_config();
-        // WP-4.2: the analyzer's instant, extension registry, and roots come
+        // WP-4.2: the analyzer's instant, extension registry, and folders come
         // from the engine, so `ext:`, `in:`, and relative dates resolve instead
         // of staying literal text (SPEC-0010-R16, R17, R18), here and in the
         // text that the model reads (SPEC-0002-R69).
-        let environment_sources = query_environment(&self.inner)?;
-        let environment_roots = environment_sources.query_roots();
-        let environment = environment_sources.environment(&environment_roots);
+        let environment_sources = query_environment(&self.inner, request.utc_offset_minutes)?;
+        let environment = environment_sources.environment();
 
         // An embedding failure degrades to lexical search; it never fails the
         // pass (SPEC-0002-R35).
@@ -6091,6 +6194,13 @@ impl Engine {
                 .as_ref()
                 .map(|filter| snapshot.filter_file_set(filter))
                 .transpose()?;
+            let lexical = snapshot.lexical();
+            let filename = snapshot.filename();
+            let vector = if has_query_model(&self.inner) {
+                snapshot.vector(seeky_core::Modality::Text)
+            } else {
+                Ok(None)
+            };
             // S3.4: the pass predicts with the rolling measured cost and
             // reports the cost it measured back to it.
             let rerank_clock = self
@@ -6116,9 +6226,9 @@ impl Engine {
                     filter_support: FilterSupport::FULL,
                     allowed_files: allowed.as_ref(),
                     first_stage: seeky_search::FirstStage {
-                        lexical: snapshot.lexical()?,
-                        filename: snapshot.filename()?,
-                        vector: snapshot.vector(seeky_core::Modality::Text)?,
+                        lexical: lexical.as_ref().copied().into(),
+                        filename: filename.as_ref().copied().into(),
+                        vector: vector.as_ref().copied().into(),
                     },
                     hydration: &snapshot,
                     dedupe_hydration: Some(&snapshot),
@@ -6136,7 +6246,17 @@ impl Engine {
         // document groups, duplicate clusters, and every path. Build it before
         // the outcome's fields are moved into the v1 shape.
         let ranking_diagnostics = outcome.diagnostics();
-        let result = outcome.into_result();
+        let vectors_missing = outcome.events.iter().any(|event| {
+            matches!(
+                event,
+                seeky_core::RankingEvent::Degraded {
+                    reason: seeky_core::DegradeReason::NoVectors,
+                    ..
+                }
+            )
+        });
+        let mut result = outcome.into_result();
+        fill_no_text_reasons(&self.inner.store, &mut result.hits);
         let backend = self
             .inner
             .engine
@@ -6148,7 +6268,7 @@ impl Engine {
         let response = SearchResponse {
             hits: result.hits,
             backend,
-            semantic_used: query_vector.is_some(),
+            semantic_used: query_vector.is_some() && !vectors_missing,
             took_ms: started.elapsed().as_millis() as u64,
         };
         let telemetry = if options.telemetry {
@@ -6541,6 +6661,7 @@ impl Engine {
             id,
             query: request.query.clone(),
             limit,
+            utc_offset_minutes: request.utc_offset_minutes,
             options: options.clone(),
             filter,
             ranking,
@@ -6655,7 +6776,10 @@ impl Engine {
             }
             seeky_core::PreviewKind::Image => Some(seeky_core::PreviewInfo {
                 kind,
-                pages: Some(1),
+                pages: Some(seeky_extract::image_page_count(
+                    &path,
+                    seeky_extract::ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
+                )),
             }),
             seeky_core::PreviewKind::Pdf => {
                 let Some(pdfium) = pdfium_library(&self.inner) else {
@@ -6680,7 +6804,7 @@ impl Engine {
         Ok(info)
     }
 
-    /// Render one clamped page of a PDF or oriented standalone image for
+    /// Render one clamped page of a PDF or of an oriented standalone image for
     /// preview (SPEC-0002-R65, ADR-0084).
     pub fn preview_page(
         &self,
@@ -6702,11 +6826,12 @@ impl Engine {
             | seeky_core::PreviewKind::Document
             | seeky_core::PreviewKind::Spreadsheet
             | seeky_core::PreviewKind::Presentation => None,
-            seeky_core::PreviewKind::Image => {
-                self.inner
-                    .preview
-                    .render_image(path, clamped_width, seeky_core::PREVIEW_MAX_PIXELS)
-            }
+            seeky_core::PreviewKind::Image => self.inner.preview.render_image(
+                path,
+                page,
+                clamped_width,
+                seeky_core::PREVIEW_MAX_PIXELS,
+            ),
             seeky_core::PreviewKind::Pdf => {
                 let Some(pdfium) = pdfium_library(&self.inner) else {
                     return Ok(None);
@@ -6894,9 +7019,11 @@ impl Engine {
         Ok(preview)
     }
 
-    /// Whether the checks that the open deferred have ended.
-    #[cfg(test)]
-    pub(crate) fn store_checks_ended(&self) -> bool {
+    /// Whether the checks that the open deferred have ended, and with them the
+    /// repair of what they found damaged (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn store_checks_ended_for_test(&self) -> bool {
         let checks = self.inner.store_checks.lock().expect("checks");
         checks
             .as_ref()
@@ -6904,15 +7031,31 @@ impl Engine {
     }
 
     pub fn shutdown(self) -> Result<()> {
-        self.shutdown_with_budget(Duration::from_millis(
+        let _ = self.shutdown_with_budget(Duration::from_millis(
             SchedulerConfig::default().shutdown_budget_ms,
         ));
         Ok(())
     }
 
+    /// [`Engine::shutdown`] for `seeky-bench`, which opens or deletes the folder
+    /// next: it waits for the end of the store also on a slow disk.
+    ///
+    /// # Errors
+    ///
+    /// `Io` with `TimedOut` when the store is still in use after five minutes.
+    #[doc(hidden)]
+    pub fn shutdown_and_wait(self) -> Result<()> {
+        if self.shutdown_with_budget(Duration::from_secs(300)) {
+            return Ok(());
+        }
+        Err(EngineError::Io(std::io::Error::from(
+            std::io::ErrorKind::TimedOut,
+        )))
+    }
+
     /// Every step shares one deadline, and none keeps the next from running
-    /// (SPEC-0007-R67).
-    fn shutdown_with_budget(&self, budget: Duration) {
+    /// (SPEC-0007-R67). Returns whether the folder is free again.
+    fn shutdown_with_budget(&self, budget: Duration) -> bool {
         // SPEC-0002-R48: cancel every session, deliver no update afterwards,
         // and wait for the session workers within the scheduler's shutdown
         // budget. A worker still inside a model call at the deadline is
@@ -6970,10 +7113,12 @@ impl Engine {
         steps.done("store_checks");
         // Last, after watcher, scheduler, and store: the instance lock.
         let lock = close_store(self.inner.store.clone(), deadline, taken(&self.lock));
+        let free = lock.is_none();
         if let Some(lock) = lock {
             std::mem::forget(lock);
         }
         steps.done("store");
+        free
     }
 }
 
@@ -6988,6 +7133,7 @@ struct SessionJob {
     id: SessionId,
     query: String,
     limit: usize,
+    utc_offset_minutes: Option<i32>,
     options: SearchSessionOptions,
     filter: Option<ResolvedFilter>,
     ranking: RankingConfig,
@@ -7035,6 +7181,7 @@ impl RefinedHandoffKey {
                 &job.query,
                 job.filter.as_ref(),
                 job.limit,
+                job.utc_offset_minutes.unwrap_or(0),
                 &job.ranking,
             ),
         }
@@ -7062,7 +7209,8 @@ impl seeky_search::RefinedHandoffSink for SessionHandoffSink {
     }
 }
 
-/// SHA-256 over `(query, filters, limit, ranking config hash)`.
+/// SHA-256 over `(query, filters, limit, offset from UTC, ranking config
+/// hash)`.
 ///
 /// Every field is length-prefixed, so two different requests never serialize to
 /// the same bytes. The digest is the only form the handoff cache keeps
@@ -7071,11 +7219,13 @@ fn refined_request_digest(
     query: &str,
     filter: Option<&ResolvedFilter>,
     limit: usize,
+    utc_offset_minutes: i32,
     ranking: &RankingConfig,
 ) -> String {
     let mut canonical = String::with_capacity(query.len() + 512);
     push_digest_field(&mut canonical, "query", query);
     push_digest_field(&mut canonical, "limit", &limit.to_string());
+    push_digest_field(&mut canonical, "offset", &utc_offset_minutes.to_string());
     push_digest_field(&mut canonical, "ranking", &ranking.config_hash());
     match filter {
         None => push_digest_field(&mut canonical, "filter", "none"),
@@ -7205,9 +7355,22 @@ fn reranker_for_pass(
     reranker
 }
 
-/// How many results a request asks for: 1 to 50 for a user, 20 when it does not
-/// say, and 1 to 1000 for an evaluation, which has to say (SPEC-0002-R17).
-fn requested_limit(request: &SearchRequest, mode: SearchMode) -> Result<usize> {
+/// The widest distance from UTC that a request may carry: one day
+/// (SPEC-0002-R72).
+const MAX_UTC_OFFSET_MINUTES: u32 = 1_440;
+
+/// What every entry point checks in a request, before it does any work. Returns
+/// how many results the request asks for: 1 to 50 for a user, 20 when it does
+/// not say, and 1 to 1000 for an evaluation, which has to say (SPEC-0002-R17).
+fn validate_request(request: &SearchRequest, mode: SearchMode) -> Result<usize> {
+    if request
+        .utc_offset_minutes
+        .is_some_and(|offset| offset.unsigned_abs() > MAX_UTC_OFFSET_MINUTES)
+    {
+        return Err(EngineError::InvalidInput(
+            "utc offset must be within one day".into(),
+        ));
+    }
     match mode {
         SearchMode::Interactive => Ok(request.limit.unwrap_or(20).clamp(1, 50)),
         SearchMode::Evaluation => {
@@ -7239,7 +7402,7 @@ fn validate_session_request(
             "evaluation sessions cannot supersede".into(),
         ));
     }
-    let limit = requested_limit(request, options.search.mode)?;
+    let limit = validate_request(request, options.search.mode)?;
     // A filter's root must exist before a session is created, in either
     // mode (SPEC-0002-R27, R45). Return it directly so `start_search` does not
     // resolve the same filter twice.
@@ -7275,9 +7438,13 @@ fn run_session_worker(inner: &Arc<Inner>, job: &SessionJob, state: &Arc<SessionS
 struct LeasedReader<'a> {
     store: &'a Store,
     lease: &'a Arc<seeky_store::GenerationLease>,
-    lexical: Option<seeky_core::BackendDescriptor>,
-    filename: Option<seeky_core::BackendDescriptor>,
-    vector: Option<(seeky_core::BackendDescriptor, seeky_core::VectorSpace)>,
+    // What the first snapshot of the pass said of each index.
+    lexical: std::result::Result<Option<seeky_core::BackendDescriptor>, seeky_core::StoreError>,
+    filename: std::result::Result<Option<seeky_core::BackendDescriptor>, seeky_core::StoreError>,
+    vector: std::result::Result<
+        Option<(seeky_core::BackendDescriptor, seeky_core::VectorSpace)>,
+        seeky_core::StoreError,
+    >,
     /// Snapshots this pass opened; the two-tier test reads it through
     /// `Engine::session_store_reads_for_test` to prove an upgrade reads none.
     reads: &'a AtomicUsize,
@@ -7356,28 +7523,35 @@ impl LeasedReader<'_> {
             .map_err(|_| seeky_core::IndexError::Unavailable { kind })
     }
 
-    fn lexical_adapter(&self) -> Option<LeasedLexical<'_>> {
-        self.lexical.as_ref().map(|descriptor| LeasedLexical {
+    fn lexical_adapter(
+        &self,
+    ) -> std::result::Result<Option<LeasedLexical<'_>>, &seeky_core::StoreError> {
+        let descriptor = self.lexical.as_ref()?;
+        Ok(descriptor.as_ref().map(|descriptor| LeasedLexical {
             reader: self,
             descriptor,
-        })
+        }))
     }
 
-    fn filename_adapter(&self) -> Option<LeasedFilename<'_>> {
-        self.filename.as_ref().map(|descriptor| LeasedFilename {
+    fn filename_adapter(
+        &self,
+    ) -> std::result::Result<Option<LeasedFilename<'_>>, &seeky_core::StoreError> {
+        let descriptor = self.filename.as_ref()?;
+        Ok(descriptor.as_ref().map(|descriptor| LeasedFilename {
             reader: self,
             descriptor,
-        })
+        }))
     }
 
-    fn vector_adapter(&self) -> Option<LeasedVector<'_>> {
-        self.vector
-            .as_ref()
-            .map(|(descriptor, space)| LeasedVector {
-                reader: self,
-                descriptor,
-                space,
-            })
+    fn vector_adapter(
+        &self,
+    ) -> std::result::Result<Option<LeasedVector<'_>>, &seeky_core::StoreError> {
+        let instance = self.vector.as_ref()?;
+        Ok(instance.as_ref().map(|(descriptor, space)| LeasedVector {
+            reader: self,
+            descriptor,
+            space,
+        }))
     }
 }
 
@@ -7453,8 +7627,7 @@ impl seeky_core::FilenameIndex for LeasedFilename<'_> {
         query: &seeky_core::FilenameQuery,
         filter: seeky_core::UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::FileId>>, seeky_core::IndexError>
-    {
+    ) -> std::result::Result<Vec<seeky_core::NameHit>, seeky_core::IndexError> {
         let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Filename)?;
         let index = snapshot
             .filename()
@@ -7505,11 +7678,19 @@ impl seeky_core::Hydration for LeasedReader<'_> {
         self.read_phase(|snapshot| snapshot.hydrate(ids))
     }
 
-    fn ordinal_zero_passages(
+    fn hydrate_files(
         &self,
         files: &[seeky_core::FileId],
-    ) -> std::result::Result<Vec<Option<seeky_core::PassageId>>, seeky_core::StoreError> {
-        self.read_phase(|snapshot| snapshot.ordinal_zero_passages(files))
+    ) -> std::result::Result<Vec<seeky_core::ChunkContext>, seeky_core::StoreError> {
+        // The snapshot's own `hydrate_files` returns file rows, not contexts.
+        self.read_phase(|snapshot| seeky_core::Hydration::hydrate_files(snapshot, files))
+    }
+
+    fn matching_files(
+        &self,
+        filter: &seeky_core::ResolvedFilter,
+    ) -> std::result::Result<seeky_core::FileSet, seeky_core::StoreError> {
+        self.read_phase(|snapshot| snapshot.filter_file_set(filter))
     }
 }
 
@@ -7526,6 +7707,15 @@ impl seeky_core::DedupeHydration for LeasedReader<'_> {
         documents: &[String],
     ) -> std::result::Result<Vec<seeky_core::DocumentDigest>, seeky_core::StoreError> {
         self.read_phase(|snapshot| snapshot.document_digests(documents))
+    }
+
+    fn copy_groups(
+        &self,
+        names: &seeky_core::FilenameQuery,
+        units: &[seeky_core::UnitRef],
+        files: Option<&seeky_core::FileSet>,
+    ) -> std::result::Result<Vec<seeky_core::CopyGroup>, seeky_core::StoreError> {
+        self.read_phase(|snapshot| snapshot.copy_groups(names, units, files))
     }
 
     fn passage_document_frequencies(
@@ -7596,16 +7786,13 @@ fn run_session_pass(
         };
         let lexical = snapshot
             .lexical()
-            .map_err(|error| SessionError::from_store(&error))?
-            .map(|index| index.descriptor().clone());
+            .map(|index| index.map(|index| index.descriptor().clone()));
         let filename = snapshot
             .filename()
-            .map_err(|error| SessionError::from_store(&error))?
-            .map(|index| index.descriptor().clone());
+            .map(|index| index.map(|index| index.descriptor().clone()));
         let vector = snapshot
             .vector(seeky_core::Modality::Text)
-            .map_err(|error| SessionError::from_store(&error))?
-            .map(|index| (index.descriptor().clone(), index.space().clone()));
+            .map(|index| index.map(|index| (index.descriptor().clone(), index.space().clone())));
         (
             allowed,
             LeasedReader {
@@ -7621,7 +7808,26 @@ fn run_session_pass(
     };
     let lexical_adapter = reader.lexical_adapter();
     let filename_adapter = reader.filename_adapter();
-    let vector_adapter = reader.vector_adapter();
+    let vector_adapter = if has_query_model(inner) {
+        reader.vector_adapter()
+    } else {
+        Ok(None)
+    };
+    let lexical = lexical_adapter.as_ref().map(|adapter| {
+        adapter
+            .as_ref()
+            .map(|adapter| adapter as &dyn seeky_core::LexicalIndex)
+    });
+    let filename = filename_adapter.as_ref().map(|adapter| {
+        adapter
+            .as_ref()
+            .map(|adapter| adapter as &dyn seeky_core::FilenameIndex)
+    });
+    let vector = vector_adapter.as_ref().map(|adapter| {
+        adapter
+            .as_ref()
+            .map(|adapter| adapter as &dyn seeky_core::VectorIndex)
+    });
     let params = seeky_search::SearchParameters {
         query: &job.query,
         query_vector: None,
@@ -7630,15 +7836,9 @@ fn run_session_pass(
         filter_support: FilterSupport::FULL,
         allowed_files: allowed.as_ref(),
         first_stage: seeky_search::FirstStage {
-            lexical: lexical_adapter
-                .as_ref()
-                .map(|adapter| adapter as &dyn seeky_core::LexicalIndex),
-            filename: filename_adapter
-                .as_ref()
-                .map(|adapter| adapter as &dyn seeky_core::FilenameIndex),
-            vector: vector_adapter
-                .as_ref()
-                .map(|adapter| adapter as &dyn seeky_core::VectorIndex),
+            lexical: lexical.map_err(|cause| *cause).into(),
+            filename: filename.map_err(|cause| *cause).into(),
+            vector: vector.map_err(|cause| *cause).into(),
         },
         hydration: &reader,
         dedupe_hydration: Some(&reader),
@@ -7656,12 +7856,12 @@ fn run_session_pass(
     };
     // WP-4.2: a session analyzes with the same environment as the blocking
     // path, so `ext:`, `in:`, and relative dates resolve here too.
-    let environment_sources = query_environment(inner).map_err(|error| match error {
-        EngineError::Storage(error) => SessionError::from_store(&error),
-        _ => SessionError::Internal("query environment unavailable"),
-    })?;
-    let environment_roots = environment_sources.query_roots();
-    let environment = environment_sources.environment(&environment_roots);
+    let environment_sources =
+        query_environment(inner, job.utc_offset_minutes).map_err(|error| match error {
+            EngineError::Storage(error) => SessionError::from_store(&error),
+            _ => SessionError::Internal("query environment unavailable"),
+        })?;
+    let environment = environment_sources.environment();
     let semantic_query = seeky_search::semantic_query(&job.query, &job.ranking.query, &environment);
     let mut dense = PassDense {
         inner,
@@ -7691,6 +7891,12 @@ fn run_session_pass(
     let handoff_enabled = job.options.stop_after == Some(seeky_core::Emission::Refined)
         && job.ranking.rerank.enabled
         && reranker.is_some();
+    // The record of an earlier pass ends here. This pass stores its own, and
+    // none when an index did not answer, so that the upgrade never replaces its
+    // list and what it lacks with an older one (SPEC-0010-R77).
+    if handoff_enabled {
+        clear_refined_handoff(inner);
+    }
     let mut options = ProgressiveOptions {
         observer: &mut observer,
         dense: &mut dense,
@@ -7892,12 +8098,13 @@ struct SessionObserver<'a> {
 }
 
 impl EmissionObserver for SessionObserver<'_> {
-    fn emit(&mut self, payload: EmissionPayload) -> bool {
+    fn emit(&mut self, mut payload: EmissionPayload) -> bool {
         // The phase is over: release its snapshot before this update can be
         // delivered and before the next stage may run inference (R31).
         if let Some(release) = self.release_phase {
             release();
         }
+        fill_no_text_reasons(&self.inner.store, &mut payload.hits);
         let elapsed_ns = self.started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         let snippets: Vec<HitSnippet> = payload
             .hits
@@ -8830,7 +9037,82 @@ mod measurement_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::indexing::outcome_label;
     use notify::event::{CreateKind, RemoveKind};
+    use seeky_core::{OcrFailure, OcrFileOutcome, OcrUnavailableReason};
+
+    #[test]
+    fn every_recorded_outcome_has_one_reason() {
+        // SPEC-0002-R71, section 10.5.10.
+        use NoTextReason as Reason;
+        let reason = |job, recognition: Option<OcrFileOutcome>, class, pages_left| {
+            let record = NoTextRecord {
+                job,
+                recognition: recognition.map(|outcome| outcome_label(outcome).to_string()),
+                pages_left,
+            };
+            no_text_reason(&record, class)
+        };
+        let outcomes = [
+            OcrFileOutcome::TextOnly,
+            OcrFileOutcome::Ocred { pages: 1 },
+            OcrFileOutcome::PartialOcred {
+                pages: 1,
+                pages_skipped: 1,
+            },
+            OcrFileOutcome::ImageOnly,
+            OcrFileOutcome::Unavailable {
+                reason: OcrUnavailableReason::Disabled,
+            },
+            OcrFileOutcome::Failed {
+                reason: OcrFailure::Render,
+            },
+        ];
+        for class in [None, Some(FileClass::Document), Some(FileClass::Image)] {
+            assert_eq!(reason(None, None, class, false), None);
+            for job in JobErrorKind::ALL {
+                let expected = match job {
+                    JobErrorKind::Empty if class == Some(FileClass::Image) => {
+                        Reason::PictureTooSmall
+                    }
+                    JobErrorKind::Empty => Reason::Empty,
+                    // Before any recognition.
+                    JobErrorKind::ImageOnly => Reason::NotRecognized,
+                    JobErrorKind::Encrypted => Reason::Password,
+                    JobErrorKind::TooLarge | JobErrorKind::MemoryLimit | JobErrorKind::Timeout => {
+                        Reason::TooLarge
+                    }
+                    JobErrorKind::Corrupt | JobErrorKind::Panic => Reason::Damaged,
+                    JobErrorKind::Unsupported | JobErrorKind::Binary => Reason::Unsupported,
+                    JobErrorKind::PermissionDenied
+                    | JobErrorKind::Vanished
+                    | JobErrorKind::Io
+                    | JobErrorKind::Busy
+                    | JobErrorKind::ModelUnavailable
+                    | JobErrorKind::Store
+                    | JobErrorKind::Inference => Reason::NotRead,
+                };
+                assert_eq!(reason(Some(job), None, class, false), Some(expected));
+            }
+        }
+        for outcome in outcomes {
+            let (ended, left) = match outcome {
+                OcrFileOutcome::TextOnly | OcrFileOutcome::Ocred { .. } => {
+                    (Reason::NoTextFound, Reason::NoTextFound)
+                }
+                OcrFileOutcome::PartialOcred { .. } => (Reason::NoTextFound, Reason::NotRecognized),
+                OcrFileOutcome::ImageOnly | OcrFileOutcome::Unavailable { .. } => {
+                    (Reason::NotRecognized, Reason::NotRecognized)
+                }
+                OcrFileOutcome::Failed { .. } => {
+                    (Reason::RecognitionFailed, Reason::RecognitionFailed)
+                }
+            };
+            let job = Some(JobErrorKind::ImageOnly);
+            assert_eq!(reason(job, Some(outcome), None, false), Some(ended));
+            assert_eq!(reason(job, Some(outcome), None, true), Some(left));
+        }
+    }
 
     /// Captured log output plus the buffer it wrote into.
     #[derive(Clone, Default)]
@@ -10920,6 +11202,7 @@ mod tests {
                 &SearchRequest {
                     query: "needle".into(),
                     limit: Some(5),
+                    utc_offset_minutes: None,
                 },
                 &SearchOptions::default(),
             )
@@ -10942,6 +11225,7 @@ mod tests {
                 &SearchRequest {
                     query: "haystack".into(),
                     limit: Some(5),
+                    utc_offset_minutes: None,
                 },
                 &SearchOptions::default(),
             )
@@ -11095,6 +11379,7 @@ mod tests {
                     &SearchRequest {
                         query: (*query).into(),
                         limit: Some(5),
+                        utc_offset_minutes: None,
                     },
                     &SearchOptions::default(),
                 )
@@ -11112,6 +11397,7 @@ mod tests {
                 &SearchRequest {
                     query: queries[RERANK_COST_PROBE_AFTER as usize].into(),
                     limit: Some(5),
+                    utc_offset_minutes: None,
                 },
                 &SearchOptions::default(),
             )
@@ -11499,6 +11785,7 @@ mod tests {
         let request = SearchRequest {
             query: "needle".into(),
             limit: Some(5),
+            utc_offset_minutes: None,
         };
         let populate_tier1 = |telemetry: bool| {
             let options = SearchSessionOptions {
@@ -11554,6 +11841,28 @@ mod tests {
             "handoff must not match when semantic_available differs"
         );
         assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        // The offset is part of the key: the same words at another offset can
+        // name other days (SPEC-0002-R61, R72).
+        let elsewhere = SearchRequest {
+            utc_offset_minutes: Some(-180),
+            ..request.clone()
+        };
+        let session = engine
+            .start_search(
+                &elsewhere,
+                &SearchSessionOptions {
+                    stop_after: Some(seeky_core::Emission::Refined),
+                    ..SearchSessionOptions::default()
+                },
+            )
+            .unwrap();
+        drain_session(&session);
+        let slot = engine.inner.refined_handoff.lock().unwrap();
+        let other_digest = slot.as_ref().map(|entry| entry.key.digest.clone());
+        drop(slot);
+        assert!(other_digest.is_some_and(|digest| digest != stored_key.digest));
+        clear_refined_handoff(&engine.inner);
 
         // 4. Advancing the clock past REFINED_HANDOFF_TTL_MS expires the slot.
         populate_tier1(false);

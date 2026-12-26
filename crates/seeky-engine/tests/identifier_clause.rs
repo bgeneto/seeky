@@ -67,6 +67,7 @@ fn search_titles(
         &SearchRequest {
             query: query.to_string(),
             limit: Some(limit),
+            utc_offset_minutes: None,
         },
         &eval_options(),
     )?;

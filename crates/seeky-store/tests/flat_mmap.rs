@@ -60,11 +60,7 @@ fn seed_flat(dimension: u32, rows: usize) -> Result<SeededFlat, Box<dyn std::err
             .into_iter()
             .next()
             .expect("file");
-        let passage = seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[file])?
-            .into_iter()
-            .flatten()
-            .next()
-            .expect("passage");
+        let passage = common::first_passage(&snapshot, file)?.expect("passage");
         units.push((passage, vector(row, dimension as usize)));
     }
     let snapshot = store.read()?;
@@ -700,11 +696,7 @@ fn store_begin_generation_and_rebuild_preserve_configured_probe_width()
         .into_iter()
         .next()
         .expect("file");
-    let passage = seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[file])?
-        .into_iter()
-        .flatten()
-        .next()
-        .expect("passage");
+    let passage = common::first_passage(&snapshot, file)?.expect("passage");
     let generation = snapshot.text().expect("text generation").generation;
     drop(snapshot);
 

@@ -21,17 +21,18 @@ mod snippet;
 mod storage;
 pub use evaluation::{
     CandidateDepths, DeliveryStage, DepthReport, DocumentMetadata, FilterApplication, FilterKind,
-    FilterMode, FilterReport, FilterSupport, FilterValidationError, FolderFilter, MetadataFilter,
-    ModelIdentity, QueryEmbeddingProbe, QueryEmbeddingTiming, ResolvedFilter, SearchMode,
-    SearchOptions, SearchOutcome, SearchStage, SearchTelemetry, StageTiming, document_matches,
+    FilterMode, FilterReport, FilterSupport, FilterValidationError, FolderFilter, InlineFilter,
+    MetadataFilter, ModelIdentity, QueryEmbeddingProbe, QueryEmbeddingTiming, ResolvedFilter,
+    SearchMode, SearchOptions, SearchOutcome, SearchStage, SearchTelemetry, StageTiming,
+    document_matches,
 };
 pub use extraction::{
     Block, BlockKind, Chunk, ChunkRecipe, ChunkSource, ChunkStats, Coverage, DocumentFormat,
     EstimatorId, ExtensionEntry, ExtractError, ExtractInput, ExtractLimits, ExtractRecipe,
     ExtractedDocument, ExtractionService, ExtractionStats, Extractor, FileClass, HeadingRef,
     ImageOcrFilterConfig, LanguageGuess, LanguageIdentifier, OcrPageRecord, OcrProvenance,
-    ParseStage, PartialInfo, PartialReason, SUPPORTED_EXTENSIONS, TextSpan, classify_extension,
-    supported_formats,
+    ParseStage, PartialInfo, PartialReason, RecipeVersions, SUPPORTED_EXTENSIONS, TIFF_EXTENSIONS,
+    TextSpan, classify_extension, supported_formats,
 };
 pub use indexing::{
     BAND_BULK, BAND_OCR_BACKFILL, BAND_RECENT, BAND_RECONCILE, BAND_USER_OPEN, BAND_WATCHER,
@@ -115,14 +116,15 @@ pub use snippet::{
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use storage::{
-    BackendChoice, BackendDescriptor, Bm25Parameters, BooleanExpr, ChangeSeq, ChunkContext,
-    DedupeHydration, DocumentDigest, EntityKind, FileChange, FileId, FileSet, FilenameIndex,
-    FilenameIndexWriter, FilenameQuery, FilenameScoring, GenerationConflict, GenerationId,
-    GenerationRecipe, GenerationState, Hydration, IndexError, IndexKind, LexicalIndex,
-    LexicalIndexWriter, LexicalQuery, Locator, PassageChange, PassageDigest, PassageId,
-    QueryVector, RankingTag, RetrieverKind, Scored, StorageEvent, StoreComponent, StoreError,
-    TaggedRanking, UnavailableReason, UnitFilter, UnitRef, VectorChange, VectorChoice, VectorIndex,
-    VectorIndexWriter, VectorSpace, VisualUnit, VisualUnitId, VisualUnitKind,
+    BackendChoice, BackendDescriptor, Bm25Parameters, BooleanExpr, COPIES_NAMED, ChangeSeq,
+    ChunkContext, CopyGroup, DedupeHydration, DocumentDigest, EntityKind, FileChange, FileId,
+    FileSet, FilenameIndex, FilenameIndexWriter, FilenameQuery, FilenameScoring,
+    GenerationConflict, GenerationId, GenerationRecipe, GenerationState, Hydration, IndexError,
+    IndexKind, LexicalIndex, LexicalIndexWriter, LexicalQuery, Locator, NameHit, PassageChange,
+    PassageDigest, PassageId, QueryVector, RankingTag, RetrieverKind, Scored, StorageEvent,
+    StoreComponent, StoreError, TaggedRanking, UnavailableReason, UnitFilter, UnitRef,
+    VectorChange, VectorChoice, VectorIndex, VectorIndexWriter, VectorSpace, VisualUnit,
+    VisualUnitId, VisualUnitKind, path_quality_cmp,
 };
 
 pub type RootId = String;
@@ -238,8 +240,44 @@ impl FileSignature {
     }
 }
 
+/// What a hit stands for when it is not a passage (SPEC-0002-R71).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HitUnit {
+    /// A file without text, found by its name.
+    File,
+}
+
+/// Why a file has no text: the closed list of SPEC-0002-R71, by the table of
+/// SPEC-0002 section 10.5.10.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoTextReason {
+    /// The file holds no text.
+    Empty,
+    /// The picture is too small to hold text.
+    PictureTooSmall,
+    /// The text is in pictures that are not recognized yet, or not all of them.
+    NotRecognized,
+    /// Recognition ended and found no text.
+    NoTextFound,
+    /// Recognition failed.
+    RecognitionFailed,
+    /// The file is protected by a password.
+    Password,
+    /// The file is over a limit of size, memory, or time.
+    TooLarge,
+    /// The file is malformed.
+    Damaged,
+    /// The type or the content is not supported.
+    Unsupported,
+    /// The file could not be read for another reason.
+    NotRead,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SearchHit {
+    /// The passage of the hit; 0 for a file without text.
     pub chunk_id: i64,
     pub doc_id: String,
     pub title: String,
@@ -259,6 +297,35 @@ pub struct SearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial_reason: Option<PartialReason>,
     pub matched: Vec<String>,
+    /// `file` for a file without text; left out for a passage, which then
+    /// serializes as before (SPEC-0002-R71).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<HitUnit>,
+    /// Why the file has no text; left out for a passage, and when indexing
+    /// recorded nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_text: Option<NoTextReason>,
+    /// The other files with the same text; left out when there is none
+    /// (SPEC-0002-R73).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copies: Option<HitCopies>,
+}
+
+/// The other files with the text of a result that the same search may return
+/// (SPEC-0002-R73).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HitCopies {
+    /// How many there are.
+    pub count: usize,
+    /// At most [`COPIES_NAMED`] of them, in the order of SPEC-0010-R76.
+    pub files: Vec<HitCopy>,
+}
+
+/// One of them: the fields of a hit that say which file it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HitCopy {
+    pub doc_id: String,
+    pub path: String,
 }
 
 const fn is_false(value: &bool) -> bool {
@@ -383,10 +450,14 @@ pub struct EngineStatus {
     pub health: IndexHealth,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SearchRequest {
     pub query: String,
     pub limit: Option<usize>,
+    /// Distance of the caller from UTC in minutes, positive to the east
+    /// (SPEC-0002-R72). A day in the query begins at midnight of this offset;
+    /// without one it begins at midnight UTC.
+    pub utc_offset_minutes: Option<i32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -407,6 +478,97 @@ pub fn now_secs() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hit_for_a_passage_serializes_as_before() {
+        // SPEC-0002-R71
+        let passage = SearchHit {
+            chunk_id: 7,
+            doc_id: "doc-7".into(),
+            title: "contrato".into(),
+            path: "C:/corpus/contrato.pdf".into(),
+            ext: "pdf".into(),
+            snippet: "o contrato".into(),
+            score: 0.5,
+            page: Some(2),
+            start: 10,
+            end: 20,
+            partial: false,
+            partial_reason: None,
+            matched: vec!["bm25".into()],
+            unit: None,
+            no_text: None,
+            copies: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&passage).expect("serialize"),
+            concat!(
+                r#"{"chunk_id":7,"doc_id":"doc-7","title":"contrato","#,
+                r#""path":"C:/corpus/contrato.pdf","ext":"pdf","snippet":"o contrato","#,
+                r#""score":0.5,"page":2,"start":10,"end":20,"matched":["bm25"]}"#
+            )
+        );
+        let file = SearchHit {
+            unit: Some(HitUnit::File),
+            no_text: Some(NoTextReason::PictureTooSmall),
+            ..passage
+        };
+        let json = serde_json::to_string(&file).expect("serialize");
+        assert!(
+            json.ends_with(r#""unit":"file","no_text":"picture_too_small"}"#),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn a_hit_without_copies_serializes_as_before() {
+        // SPEC-0002-R73
+        let mut hit = SearchHit {
+            chunk_id: 7,
+            doc_id: "doc-7".into(),
+            title: "contrato".into(),
+            path: "C:/corpus/contrato.pdf".into(),
+            ext: "pdf".into(),
+            snippet: "o contrato".into(),
+            score: 0.5,
+            page: None,
+            start: 10,
+            end: 20,
+            partial: false,
+            partial_reason: None,
+            matched: vec!["bm25".into()],
+            unit: None,
+            no_text: None,
+            copies: None,
+        };
+        let without = serde_json::to_string(&hit).expect("serialize");
+        assert_eq!(
+            without,
+            concat!(
+                r#"{"chunk_id":7,"doc_id":"doc-7","title":"contrato","#,
+                r#""path":"C:/corpus/contrato.pdf","ext":"pdf","snippet":"o contrato","#,
+                r#""score":0.5,"page":null,"start":10,"end":20,"matched":["bm25"]}"#
+            )
+        );
+        hit.copies = Some(HitCopies {
+            count: 21,
+            files: vec![HitCopy {
+                doc_id: "doc-8".into(),
+                path: "C:/corpus/copy/contrato.pdf".into(),
+            }],
+        });
+        assert_eq!(
+            serde_json::to_string(&hit).expect("serialize"),
+            format!(
+                "{},{}}}",
+                &without[..without.len() - 1],
+                concat!(
+                    r#""copies":{"count":21,"files":[{"doc_id":"doc-8","#,
+                    r#""path":"C:/corpus/copy/contrato.pdf"}]}"#
+                )
+            )
+        );
+    }
 
     // SPEC-0012-R45
     #[test]

@@ -27,7 +27,7 @@ impl ImageExtractor {
                 min_bytes: ImageOcrFilterConfig::DEFAULT_MIN_BYTES,
                 max_bytes: ImageOcrFilterConfig::DEFAULT_MAX_BYTES,
                 min_side_px: ImageOcrFilterConfig::DEFAULT_MIN_SIDE_PX,
-                max_pixels: ImageOcrFilterConfig::DEFAULT_MAX_PIXELS,
+                max_decoded_pixels: ImageOcrFilterConfig::DEFAULT_MAX_DECODED_PIXELS,
                 min_alnum_chars: ImageOcrFilterConfig::DEFAULT_MIN_ALNUM_CHARS,
                 min_words: ImageOcrFilterConfig::DEFAULT_MIN_WORDS,
                 min_alnum_ratio: ImageOcrFilterConfig::DEFAULT_MIN_ALNUM_RATIO,
@@ -78,7 +78,7 @@ impl Extractor for ImageExtractor {
             return Err(ExtractError::Empty);
         }
         let caps = ImageDecodeCaps {
-            max_pixels: self.config.max_pixels,
+            max_pixels: self.config.max_decoded_pixels,
             max_bytes,
         };
         let (width, height) = match probe_image_dimensions(input.path, &caps) {
@@ -113,6 +113,47 @@ mod tests {
     use seeky_core::FileClass;
     use std::io::Cursor;
     use std::path::PathBuf;
+
+    // SPEC-0009-R17, ADR-0107: only a picture that cannot be decoded at all is
+    // too large for recognition.
+    #[test]
+    fn a_picture_that_can_be_reduced_goes_to_recognition() {
+        // The signature and the size are all that is read before recognition.
+        let header = |width: u32, height: u32| {
+            let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+            bytes.extend_from_slice(&width.to_be_bytes());
+            bytes.extend_from_slice(&height.to_be_bytes());
+            bytes.resize(8_192, 0);
+            bytes
+        };
+        for (width, height, expected) in [
+            (6_000, 6_000, ExtractError::ImageOnly),
+            (
+                8_000,
+                6_000,
+                ExtractError::TooLarge {
+                    limit_bytes: ImageOcrFilterConfig::DEFAULT_MAX_BYTES,
+                },
+            ),
+        ] {
+            let path = temp_path(&format!("{width}x{height}.png"));
+            std::fs::write(&path, header(width, height)).expect("write");
+            let input = ExtractInput {
+                path: &path,
+                format: DocumentFormat::Image,
+                class: FileClass::Image,
+            };
+            let error = ImageExtractor::new()
+                .extract(
+                    &input,
+                    &ExtractLimits::for_format(DocumentFormat::Image),
+                    &CancelToken::new(),
+                )
+                .expect_err("never text");
+            assert_eq!(error, expected, "{width}x{height}");
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 
     fn temp_path(name: &str) -> PathBuf {
         let dir =

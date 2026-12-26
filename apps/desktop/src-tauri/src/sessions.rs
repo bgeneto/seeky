@@ -409,6 +409,7 @@ mod tests {
         SearchRequest {
             query: query.to_string(),
             limit: None,
+            utc_offset_minutes: None,
         }
     }
 

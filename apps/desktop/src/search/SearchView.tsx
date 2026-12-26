@@ -25,11 +25,13 @@ import {
   type ResultMenuAction,
 } from "./contextMenu.ts";
 import type { SearchController } from "./controller.ts";
-import { stageKey, type ResultRow } from "./emissions.ts";
+import { copiesView } from "./copies.ts";
+import { stageKey, type ResultRow, type SearchPart } from "./emissions.ts";
 import { FilterBar } from "./FilterBar.tsx";
 import type { FileIconStore } from "./fileIcons.ts";
 import { formatBadge } from "./formatBadge.ts";
 import { HistoryDisclosure } from "./HistoryDisclosure.tsx";
+import { isFileOnly, noTextKey } from "./noText.ts";
 import { partialReasonKey } from "./partial.ts";
 import { ResultIcon } from "./ResultIcon.tsx";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
@@ -37,9 +39,11 @@ import {
   isEmptyResult,
   isSearching,
   noticeKeys,
+  notSearchedParts,
   resultRows,
   showSemanticNotice,
   statusLine,
+  textWasNotSearched,
   type SearchState,
 } from "./store.ts";
 import { useSearchState } from "./useSearchState.ts";
@@ -69,6 +73,12 @@ const MENU_ICONS: Record<ResultMenuAction, IconName> = {
   copyPath: "copy",
   copyFileName: "clipboard",
   copySnippet: "fileText",
+};
+
+const PART_KEYS: Record<SearchPart, MessageKey> = {
+  text: "search.notSearched.text",
+  names: "search.notSearched.names",
+  meaning: "search.notSearched.meaning",
 };
 
 type SearchViewProps = {
@@ -114,6 +124,14 @@ function statusText(i18n: I18n, state: SearchState) {
     default:
       return i18n.t(line.key);
   }
+}
+
+function notSearchedText(i18n: I18n, state: SearchState): string | null {
+  const parts = notSearchedParts(state);
+  if (parts.length === 0) return null;
+  return i18n.t("search.notSearched.notice", {
+    parts: i18n.list(parts.map((part) => i18n.t(PART_KEYS[part]))),
+  });
 }
 
 export function SearchView({
@@ -169,7 +187,11 @@ export function SearchView({
     const key = `${stage.stage}:${stage.is_final ? "final" : "live"}`;
     if (lastAnnounced.current === key) return;
     lastAnnounced.current = key;
-    setAnnouncement(statusText(i18n, state));
+    setAnnouncement(
+      [statusText(i18n, state), notSearchedText(i18n, state)]
+        .filter((text) => text !== null)
+        .join(". "),
+    );
   }, [i18n, state]);
 
   // R59/§5.12: a failed session focuses its one next action, the retry button.
@@ -236,6 +258,8 @@ export function SearchView({
   }
 
   const line = statusText(i18n, state);
+  const notSearched = notSearchedText(i18n, state);
+  const textUnavailable = textWasNotSearched(state);
   const hasQuery = state.draft.trim() !== "";
   const activeContextMenu = hasQuery && rows.length > 0 ? contextMenu : null;
   const menuEntries: readonly ContextMenuEntry<ResultMenuAction>[] =
@@ -300,6 +324,9 @@ export function SearchView({
           <h2>{t("search.results.label")}</h2>
           <div className="result-meta">
             <span>{line}</span>
+            {notSearched !== null && (
+              <span className="result-notice">{notSearched}</span>
+            )}
             {searching && <span className="spinner" aria-hidden="true" />}
             {searching && (
               <button
@@ -324,8 +351,20 @@ export function SearchView({
       {empty && (
         <div className="empty-state">
           <Icon name="search" />
-          <h3>{t("search.empty.title")}</h3>
-          <p>{t("search.empty.body")}</p>
+          <h3>
+            {t(
+              textUnavailable
+                ? "search.empty.textUnavailable.title"
+                : "search.empty.title",
+            )}
+          </h3>
+          <p>
+            {t(
+              textUnavailable
+                ? "search.empty.textUnavailable.body"
+                : "search.empty.body",
+            )}
+          </p>
           {showSemanticNotice(state) && (
             <p>{t("search.status.semanticPending")}</p>
           )}
@@ -376,6 +415,7 @@ export function SearchView({
                     reason: t(partialReasonKey(hit.partial_reason)),
                   })
                 : null;
+            const copies = copiesView(hit.copies);
             return (
               // The key is the hit identity, so a reorder moves the node
               // instead of remounting it (R20, R29).
@@ -418,10 +458,17 @@ export function SearchView({
                     <span className="result-path" title={hit.path}>
                       {parentPath(hit.path)}
                     </span>
+                    {copies !== null && (
+                      <span className="result-copies">
+                        {t("search.result.copies", { count: copies.count })}
+                      </span>
+                    )}
                   </div>
                   {/* The engine's snippet is plain text: no markup, no
                       client-side re-slicing (WP-7.7 adds segments). */}
-                  <p className="result-snippet">{hit.snippet}</p>
+                  <p className="result-snippet">
+                    {isFileOnly(hit) ? t(noTextKey(hit.no_text)) : hit.snippet}
+                  </p>
                 </div>
               </div>
             );

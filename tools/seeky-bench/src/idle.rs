@@ -276,6 +276,7 @@ fn soak(adapter: &EngineAdapter, folder: &Path, length: Duration) -> Result<u64>
                 let request = SearchRequest {
                     query: "maintenance contract".into(),
                     limit: Some(10),
+                    utc_offset_minutes: None,
                 };
                 adapter.final_list(&request, SearchOptions::default())?;
             }

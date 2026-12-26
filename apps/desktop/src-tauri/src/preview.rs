@@ -242,6 +242,7 @@ mod tests {
                     .search(&seeky_engine::SearchRequest {
                         query: "page".to_string(),
                         limit: Some(5),
+                        utc_offset_minutes: None,
                     })
                     .expect("search");
                 if let Some(hit) = res.hits.first() {

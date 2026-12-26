@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{RecordingEvents, TestDir, lexical_engine, write_documents};
+use common::{RecordingEvents, TestDir, lexical_engine, wait_until, write_documents};
 use seeky_core::{
     GovernorMode, IndexerEvent, JobTrigger, Lane, PauseReason, ReindexScope, RelPath,
 };
@@ -19,23 +19,6 @@ use seeky_engine::{Engine, EngineError, SearchRequest};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// Wait for a condition the scheduler reaches asynchronously. Yields between
-/// checks instead of sleeping; fails after a generous deadline.
-fn wait_until(condition: impl FnMut() -> bool) -> bool {
-    wait_until_timeout(Duration::from_secs(10), condition)
-}
-
-fn wait_until_timeout(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
 
 fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(path, text)?;
@@ -279,6 +262,7 @@ fn pending_jobs_replay_after_a_restart() -> common::TestResult {
     let response = engine.search(&SearchRequest {
         query: "renewal".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(!response.hits.is_empty(), "the file is findable");
     engine.shutdown()?;
@@ -309,6 +293,7 @@ fn code_file_change_is_not_accepted_while_code_indexing_is_off() -> common::Test
     let response = engine.search(&SearchRequest {
         query: "main".into(),
         limit: Some(10),
+        utc_offset_minutes: None,
     })?;
     assert!(response.hits.iter().all(|hit| hit.title != "main"));
     engine.shutdown()?;
@@ -392,6 +377,7 @@ fn removed_file_is_deleted_from_every_index() -> common::TestResult {
     let response = engine.search(&SearchRequest {
         query: "\"document-00\"".into(),
         limit: Some(10),
+        utc_offset_minutes: None,
     })?;
     assert!(
         response
@@ -634,7 +620,7 @@ fn shutdown_finishes_or_requeues_within_budget() -> common::TestResult {
         .wait_for_reconcile(Duration::from_secs(60));
     // Replaying hundreds of files includes per-file writes on the CI runner.
     // The shutdown budget above is independent of this fixture's drain time.
-    let converged = wait_until_timeout(Duration::from_secs(60), || {
+    let converged = wait_until(|| {
         let status = reopened.index_control().status();
         status
             .coverage

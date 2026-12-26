@@ -5,7 +5,8 @@
 // (SPEC-0014 §4.14).
 //
 // The search surface is exactly the WP-4.3/v2 session contract (R18):
-//   start_search(query, limit, filters, channel) -> SessionId (on admission)
+//   start_search(query, limit, filters, utc_offset_minutes, channel)
+//     -> SessionId (on admission)
 //   cancel_search(session_id) -> "cancelled" | "already_finished"
 //   get_capabilities() -> ProvisionCapabilities
 // The channel carries the SPEC-0002 v2.1 `SessionMessage` union: the v1
@@ -552,6 +553,14 @@ export function parseSessionMessage(value: unknown): SessionMessage | null {
 }
 
 /**
+ * Minutes from UTC to the local time at `at`, positive to the east, as the
+ * engine counts them (SPEC-0002-R72). `getTimezoneOffset` counts the other way.
+ */
+export function utcOffsetMinutes(at: Date): number {
+  return 0 - at.getTimezoneOffset();
+}
+
+/**
  * Which failure a rejected `start_search` is (SPEC-0014-R26). The shell
  * contract is a typed `{ kind: "busy" }`; the engine's `EngineError::SearchBusy`
  * display text is also recognized so a plain `String` command error works.
@@ -748,6 +757,8 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         query: request.query,
         limit: request.limit,
         filters: request.filters,
+        // Taken here, so every search sends the offset of its own moment.
+        utcOffsetMinutes: utcOffsetMinutes(new Date()),
         ...(request.stopAfter != null ? { stopAfter: request.stopAfter } : {}),
         channel,
       });

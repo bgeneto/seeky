@@ -87,6 +87,26 @@ export type PartialReason =
   | "ocr_page_budget"
   | "hard_skip";
 
+/** Why a file has no text, as SPEC-0002-R71 lists it. */
+export type NoTextReason =
+  | "empty"
+  | "picture_too_small"
+  | "not_recognized"
+  | "no_text_found"
+  | "recognition_failed"
+  | "password"
+  | "too_large"
+  | "damaged"
+  | "unsupported"
+  | "not_read";
+
+/** The other files with the same text (SPEC-0002-R73). */
+export type HitCopies = {
+  count: number;
+  /** At most 20 of the `count` files. */
+  files: { doc_id: string; path: string }[];
+};
+
 export type SearchHit = {
   chunk_id: number;
   doc_id: string;
@@ -101,6 +121,10 @@ export type SearchHit = {
   partial?: boolean;
   partial_reason?: PartialReason;
   matched: string[];
+  /** Set for a file without text; its `chunk_id` is 0, its snippet empty. */
+  unit?: "file";
+  no_text?: NoTextReason;
+  copies?: HitCopies;
 };
 
 export type SearchResponse = {

@@ -12,9 +12,11 @@
 
 ## Current state
 
-- **Next:** Every step of Wave 1 is done. Its pull request waits for the maintainer: the label   `smoke-rebaseline`
-  and the merge. The later waves are on branches that start from this one.
-- **Work in progress:** none on this branch.
+
+- **Next:** the gates of Wave 2 on a quiet computer: S1, S2, R1, R2, and R5. O2 holds with large pictures (at most 986
+  MB of 1,000).
+- **Work in progress:** none on this branch. Every step of Waves 1 and 2 is done. The later waves are on branches that
+  start from this one: `-3`, then `-5`, then `-4`.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0114, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -158,7 +160,7 @@ supersedes that decision, in part or whole, and that the index of ADRs says so.
 | Wave | ADR | Specs |
 |---|---|---|
 | 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (R3, R4, R17, R25, R41, R42, R69, R70), 0003 (R17 to R19, R23, R24, R32, R41 to R49), 0004 (R15, R17, R20 to R22, R24, R28 to R32), 0005 (R19), 0006 (R23, R30, R44), 0008 (R8), 0009 (R2), 0010 (R1, R4, R17, R42, R45, R58, R70) |
-| 2 | new: every file can be found. Changes 0083 (the table of names also holds files without text) and 0055 (quotes and minus read the name) | 0002, 0006 (R19, R57), 0008 (R8, R26), 0009 (R21), 0010 (R14, R17, R18, R28, R31 to R33, R61), 0014 |
+| 2 | [ADR-0106](../../adr/0106-every-file-can-be-found.md): every file can be found. Changes 0083 (the table of names also holds files without text), 0055 (quotes and minus read the name), 0078 (every page of a TIFF), and 0091 (a second recipe version for files without text). [ADR-0107](../../adr/0107-a-page-that-is-too-large-is-made-smaller.md), small: a page that is too large is made smaller, not refused; changes 0078 (its limit of pixels) | 0002 (R25, R41, R61, R64, R70 to R74), 0006 (R19, R57, R71, R72), 0007 (R62), 0008 (R8, R26, R27, R33, R36 to R38), 0009 (R17, R21, R38, R39), 0010 (R14, R17, R18, R28, R31 to R33, R61, R71 to R77), 0014 (R131 to R134) |
 | 3 | new: one reading of the query. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0070, 0084, and 0104 | 0006 (R44, R57), 0010 (R14 to R16, R19, R63), 0014 |
 | 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0001 (§5.3, `unsafe`), 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
 | 5 | new, small: more rows on request. The setting of 0082 stays, for the first rows | 0014 |
@@ -248,38 +250,54 @@ are equal.
 
 ### Wave 2 — No file is hidden
 
-- [ ] S2.1 The records of this wave, reviewed
-- [ ] S2.2 Recognized text gives a file its own identity, also in existing indexes: computed
+- [x] S2.1 The records of this wave, reviewed
+- [x] S2.2 Recognized text gives a file its own identity, also in existing indexes: computed
   from the stored passages, without recognizing again. The identity of an empty text is never
   a reason to join two files. When only the date of a scan changes, the identity stays: today
   that update writes the one of the empty text (`crates/seeky-store/src/writer.rs`, the branch
-  that keeps the recognized pages)
-- [ ] S2.3 The name search returns files, with or without passages (`UnitRef::File`; the table
+  that keeps the recognized pages). A page that is recognized again keeps its place in the file
+- [x] S2.3 The name search returns files, with or without passages (`UnitRef::File`; the table
   of names reads `files` only)
-- [ ] S2.4 A hit that is a file goes through the whole pipeline: order, copies, limits; no
-  snippet; not sent to the reranker
-- [ ] S2.5 The screen shows it with name, folder, and why there is no text; the preview opens
+- [x] S2.4 A hit that is a file goes through the whole pipeline: order, limits; no snippet; it
+  is not sent to the reranker and keeps its place. When its name holds a word of the query,
+  and name and folders together hold every word, the name counts like a text (SPEC-0010-R71,
+  D26). The scores as computed decide the
+  order, not the rounded ones (SPEC-0010-R8)
+- [x] S2.5 The screen shows it with name, folder, and why there is no text; the preview opens
   the file (en, pt)
-- [ ] S2.6 Find out why 148 PDFs larger than 1 KB have no text, record the exact reason, and
-  repair what is ours
-- [ ] S2.7 When one index is not available, the search answers with the others and says so
-- [ ] S2.8 Typed filters act before the cut, in text, names, and meaning
-- [ ] S2.9 "Today" is the day of the user: the shell sends its offset from UTC
-- [ ] S2.10 `in:` takes the name of a folder, without regard to case and accents, with any
-  number of folders. A bare date (`2024-03-15`) is text; `after:`, `before:`, and `date:` make
-  it a filter (the screen already waits for the first two, and also for a `size:` that does not
-  exist and leaves). `hoje`, `ontem`, `last week`, and the like stay filters, and appear as a
+- [x] S2.6 Find out why 148 PDFs larger than 1 KB have no text, record the exact reason, and
+  repair what is ours: a signature that does not stand first, and pages whose text has no
+  letter (SPEC-0008-R37)
+- [x] S2.7 When one index is not available, the search answers with the others and says so
+- [x] S2.8 Typed filters act before the cut, in text, names, and meaning
+- [x] S2.9 "Today" is the day of the user: the shell sends its offset from UTC
+- [x] S2.10 (two commits: the dates with S2.9, and `in:`, which needs S2.8) `in:` takes the
+  name of a folder, without regard to case and accents, with any number of folders. A bare date
+  (`2024-03-15`) is text; `after:`, `before:`, and `date:` make it a filter (the screen already
+  waits for the first two, and also for a `size:` that does not exist and leaves). `hoje`, `ontem`, `last week`, and the like stay filters, and appear as a
   chip (S5.7)
-- [ ] S2.11 Quotes, `-`, `+`, AND and OR read the name as well as the text
-- [ ] S2.12 Copies: documents are compared before passages, so the newest copy is shown and
+- [x] S2.11 Quotes, `-`, `+`, AND and OR read the name as well as the text
+- [x] S2.12 Copies: documents are compared before passages, so the newest copy is shown and
   two documents with one equal page both stay
-- [ ] S2.13 A result says how many copies it has and lists their folders (en, pt)
-- [ ] S2.14 The rule for repeated text counts different documents, not copies
+- [x] S2.13 A result says how many copies it has and lists their folders (en, pt)
+- [x] S2.14 The rule for repeated text counts different documents, not copies
+- [x] S2.15 RTF: a group that is not text hides nothing outside itself (SPEC-0008-R37)
+- [x] S2.16 TIFF: every page, also of the files whose first page is recognized already (their
+  recognition counts as unfinished until then), and fax compression and palettes (SPEC-0009-R39)
+- [x] S2.17 The versions of a format follow from one list of its changes, and a change can be
+  for files without text only: so an update reads again only what was refused, and no later
+  change is lost (SPEC-0008-R38)
+- [x] S2.18 Before S2.3, and without a change of behavior: the pipeline names what it ranks as
+  a unit (`UnitRef`), not as a passage
+- [x] S2.19 A file that is renamed or moved keeps the record of its reading: why it has no text,
+  and that its pages wait for recognition (B26)
+- [x] S2.20 A page or a picture that is too large for recognition is made smaller, not refused, and
+  pages whose recognition failed are tried again once after an update that can read them (B29, B30)
 
 **Acceptance:** in the desk check, files without text and scans are found by name and by
 content like any other; two scans appear in one list.
-**Gates:** Q2, Q3, and Q4 (copies) on the old sets; S1; R1, R2, and R5, because the table of
-names grows by a third.
+**Gates:** Q2, Q3, and Q4 (copies) on the old sets; S1 and S2; R1, R2, and R5, because the table
+of names grows by a third.
 **Tests:** `two_scans_with_different_text_are_two_results`,
 `the_empty_text_is_no_identity`, `an_older_index_gets_the_identity_of_its_scans_once`,
 `a_new_date_keeps_the_identity_of_a_scan`,
@@ -290,8 +308,7 @@ names grows by a third.
 `today_is_the_local_day_late_in_the_evening`, `a_bare_date_is_text`,
 `after_and_before_filter_by_date`, `a_minus_word_in_the_name_excludes_the_file`,
 `the_newest_copy_is_shown` (SPEC-0010-R28), `two_documents_with_one_equal_page_are_two_results`,
-`copies_do_not_make_a_text_repeated`. Two of them are written and fail today: they wait in
-[`failing-tests/`](failing-tests/) for S2.3 and S2.8.
+`copies_do_not_make_a_text_repeated`, and the others that the new requirements name.
 
 ### Wave 3 — The query is read once
 
@@ -466,7 +483,8 @@ for new indexing; a tie keeps what exists.
   into comments and declarations: quality, size, indexing time
 - [ ] S8.5 Hidden context of documents and of recognized text, diversity, very short passages,
   and the factor for repeated text: keep, change, or remove each
-- [ ] S8.6 The ADRs, and how an existing index changes in the background without a gap
+- [ ] S8.6 The ADRs, and how an existing index changes in the background without a gap. The
+  reader of docx then also keeps the hyphen that must not break (B25)
 
 **Acceptance:** one report with every comparison and its interval.
 **Gates:** Q1 to Q3; I3, R3, R4, and D2.
@@ -907,6 +925,49 @@ for new indexing; a tie keeps what exists.
 - The check comes before the reviews of the questions are applied, because only a draft question can be rejected.
 - Refused: to send public text to a hosted model; to publish the grades 1 to 3 of the local model as judgments.
 
+### D25 — Wave 2 begins beside the end of Wave 1, and some of its steps at the same time (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The last steps of Wave 1 wait for a model on this computer, which checks questions for hours. Meanwhile the records
+  and the first steps of Wave 2 are written on a branch that starts at the branch of Wave 1. No number of Wave 2 is
+  measured before the reference report of Wave 1 (S1.9) exists.
+- "One agent at a time" protects files that several steps change. Steps that share no file run at the same time, each in
+  its own worktree. The owner of the plan reads every change and puts them into one history, one step per commit.
+- Three steps are new, because S2.6 found more than the PDF files that it was about: S2.15 (RTF), S2.16 (TIFF), and
+  S2.17 (read again only what was refused). S2.18 is the part of S2.3 that changes no behavior.
+
+### D26 — What the review of the records of Wave 2 changed (2026-12-26)
+
+- By: llm:claude-opus-5-6, after the reading of llm:claude-sonnet-5-6 (fourteen findings, five of them blocking)
+- Four rules would have led to wrong code. The later pages of a TIFF whose first page is recognized would never be read. A
+  second version number, chosen freely, could take the number that a later change needs, and that change would be lost.
+  A page that becomes the first one kept a vector without the context of its document. And a file without text would fall
+  behind everything that the reranker read.
+- The fifth: with the weights of today, a name counts 0.1 in a question, where the meaning counts 3.0, and 0.1 beside a
+  code. A file that only its name can find would stand behind all 200 candidates of the meaning. Decision: when its name
+  and folders hold every word of the query, its rank counts a second time, with the highest weight of the other
+  lists. It is a rule for one wave: the score of Wave 4 reads the evidence of each word and takes its place.
+- Refused: the same rule for files with text. It would change the order of all results before the set that measures
+  orders exists, and it is what Wave 4 does with a fit and with guards (B23).
+- The second reading found one more blocking fault and four smaller ones. A file cannot get a score between two equal
+  ones: it carries the score of its neighbour, and the place decides. That also ends an older fault: results whose scores
+  differ by less than 0.001 were ordered by a hash (B27). The name itself has to hold a word of the query, not only its
+  folders. The words that do not count come from the fixed list of ADR-0104, because a small index has no common words.
+  A TIFF whose other pages wait is marked as unfinished: with recognition off at the update they were lost for good.
+
+### D27 — A page that is too large is made smaller, not refused (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- S2.6 looked for the reason of every PDF without text. The last five are scans whose recognition failed, all for one
+  reason: a page is drawn at 300 dots per inch, and may have 16,777,216 pixels. A page of A3 has 17.4 million, so
+  Seeky refuses every scanned A3 page, and every scan that was stored at 72 dots per inch. Pictures have the same limit:
+  14 of 11,388 are refused, all below 40 million pixels. A page of A4 at 600 dots per inch has 35 million.
+- Drawing a page smaller costs nothing. A larger picture must be decoded whole first, so its limit becomes 40 million
+  pixels, if the peak of memory stays within O2; what was decoded is then reduced to the old limit.
+- A repair alone would reach nobody's files: a page whose recognition failed once is never tried again. So a file that is
+  read again for a newer reader also tries its failed pages again, once.
+- It is a step of its own (S2.20), with a small ADR, because ADR-0078 set the limit for pictures.
+
 ### D28 — "A little related" also takes the question out (2026-12-26)
 
 - By: llm:claude-opus-5-6
@@ -1107,6 +1168,98 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.16, second part: `pool_drafter check-others`. A rule judges the pooled files that are not
   synthetic, a model on this computer checks each pair, and a question that such a file satisfies leaves the set (D24). The
   command sends nothing to another computer, neither the files nor the key. Errors put back on purpose were found by the tests.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.1, first part: ADR-0106 and the amendments of seven specs are
+  proposed; seven new findings on hidden files (B16 to B22) and four new steps (D25). Next: their review.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.1, second part: an independent reader found fourteen faults in the proposed
+  records, five of them blocking; all are corrected (D26). Next: the second reading.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.1, third part: the second reading found one more blocking fault, four smaller ones, and
+  three details; all are corrected (D26). Three new findings (B26 to B28) and one new step (S2.19). Next: the last reading.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.9 and the dates of S2.10: the application sends its distance from UTC with each search,
+  and a day begins at that midnight. A date filters only with a word; dates that exclude each other stay text. The order
+  has version 4, and both golden files keep their lists. The tests were written first. Next: S2.17.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.1: ADR-0106 and the amendments of seven specs are accepted after the third reading, with
+  four corrections of words (which score a file without text carries, and what is not done yet).
+- 2026-12-26 — llm:claude-opus-5-6 — S2.17: each format has one list of its changes, and both versions follow from it. No list has
+  changed yet, so an update reads nothing again. Next: S2.15.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.15: the reader of RTF. On the real copy, the 12 files without text get 457 to 10,470
+  letters, one of the 642 others had lost more than half of its text, and no file gets less. Next: S2.6.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.6: every PDF without text has its reason (evidence, section 5). Eleven were refused by
+  mistake and are read now; five more fail for the size of their page, and get a step of their own (D27, S2.20). Next: S2.18.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.18: the pipeline ranks units (`UnitRef`), and nothing moves: 1,679 searches of the real
+  copy without the reranker and 560 with it give the same list in every stage and field. Next: S2.2.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.2: a scan is identified by its recognized text, and an older index gets these
+  identities in the background, from the stored passages. Pages that are recognized again keep their place, and the first
+  passage carries the current context of its document. The order has version 5. Next: the group of steps named above.
+- 2026-12-26 — llm:claude-opus-5-6 — the reader of ADR-0107 did not accept it yet: nothing brought the refused pictures back, a
+  file that was touched at the update kept its failure, a recognition that failed as a whole was never tried again, and the
+  preview kept the old limit. The text is corrected (SPEC-0008 0.27, SPEC-0009 0.11), and the reader accepts it. The failed
+  PDFs come back with the version that S2.6 gave to their reader, so S2.6 and S2.20 have to be in the same release.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.8: the pipeline asks for the files of a typed filter before it searches, once
+  for each search, and each index gets that set, as for a filter of the screen. With 40,000 of 50,000 files in the set,
+  it takes 2.9 ms to make, and a word that is in every file takes 26 ms instead of 16; names take 26 ms instead of 35.
+  The promised test exists and failed before. A list that was cut before its filter can only come now from an index that
+  takes no set, and none that ships is one.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.20: a page or a picture above the limit of the recognizer is made smaller, not
+  refused, and the preview shows it. A new reading forgets the pages that had failed, and a recognition that failed as a
+  whole, so both are tried once more. In the review, a file whose recognizer was only missing would have been marked as
+  unfinished; corrected, with a test.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.7: a search ranks with the indexes that answer and says which one did not. It
+  fails only when none can answer. An exact query without the full text is empty, because nothing could be checked.
+  `seeky-bench` refuses a run in which an index did not answer. An upgrade by the reranker could have replaced a list
+  that lacks an index with an older one; corrected, with a test. 23 errors put back on purpose were found by the tests.
+  Next to the filters of S2.8: when no file passes, no index is asked and none is missing.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.19: a rename or a move takes the ended jobs of a file along, and arms only those
+  that still waited or that ended because the file had left. Corrected while it was built: a file that was left out was
+  read again at its new place and got its record back at that price; the record was lost for good only where the text
+  was complete (a scan that waits for recognition). Found beside it and fixed: B31. Two tests that count jobs no longer
+  depend on when the system tells the same change, and the unit tests of the engine no longer depend on the free memory
+  of the computer.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.3 and S2.4: the names come from one table in memory that reads `files` only, and
+  a hit is a passage or a file. A file without text goes through the whole pipeline: it has no snippet, is never sent to
+  the reranker, and keeps its place while the reranked files are ordered. A name that holds every word of the query,
+  folders included, counts like a text (D26). The scores as computed decide the order; the response rounds them
+  afterwards (B27). `seeky-bench` stopped at such a hit as at a broken contract; it counts the document now. Order
+  version 7; in the golden files one query changes: a PDF without text whose name is the query stands first.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.16: a TIFF has the pages of its chain of directories; each is recognized,
+  stored, and shown like a page of a scanned PDF. Fax pages in Group 3, pictures with a palette, and gray ones with 2 or
+  4 bits are decoded (the last kind was found with the real files, B32). Checked with the 154 real TIFF files, reading
+  only: the number of pages is right for all; all 442 pages that were tried are decoded (every page that is not Group 4,
+  and each tenth of those); of 376 pages compared with an independent decoder (Pillow with libtiff), 375 have the same
+  size and the same sum of all samples, and one CMYK page is close. The mark `unfinished` is written by the recognition
+  step, so without a model for the meaning it comes with that model's first pass. SPEC-0014-R117 opened every image on
+  page 1; it follows the hit now.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.5, with the screens of S2.7 and S2.13: the reasons, the copies, and the notice
+  for an index that did not answer, in en and pt. The list of copies stays empty until S2.12 fills it. The manual check
+  is in the queue of the maintainer.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.10, `in:`: the table of names knows the last component of each registered folder
+  and answers whether a chain of folder names exists, and which files lie below it. The analyzer asks through
+  `FolderNames`, so it still reads no index. What is typed is its own type, `InlineFilter`. Behind a backend that cannot
+  take a set of files the paths of the set decide after the cut. Order 8.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.11: the exact set of a search with quotes, `+`, `-`, `AND`, or `OR` takes each
+  word and each phrase from the full text and from the table of names, where a phrase has to stand in one name. A file
+  without text counts by its names. The property test compares the results with a model of texts and names. A search of
+  exclusions only still shows nothing, because no word is left to order by. Order 9.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.12 to S2.14: the table of names also knows which files have one identity. After
+  the lists are read, the store says for each unit which unit of the shown file stands for it, and the lists are joined
+  before they are fused; every later stage sees one document. The answer names the other files, at most 20. Passages are
+  compared inside one document only, and the rule for repeated text counts identities. One question for 440 units on
+  50,000 files with 10,000 copies takes 12 ms (median) when every group has to be ordered, 7 ms when no name matches.
+  `Instant` does not join. Order 10.
+- 2026-12-26 — llm:claude-opus-5-6 — The full test run of the branch on Linux found one more unsteady test:
+  `perf_queries_file_runs_sdc_without_frozen_qrels` could not open an index that the step before had closed. The lock of
+  an index ended only when the last copy of its handle closed, and on Linux a child process that is being started holds
+  a copy for a moment (the test program starts `git` beside it). The owner now releases the lock itself; a test holds
+  such a copy.
+- 2026-12-26 — llm:claude-opus-5-6 — A measurement on an index that the new program was still bringing up to date
+  stopped each time (6 of 6): the vector index did not answer a search. The search had read the list of the vector files
+  just before a commit deleted the files that it replaced. It reads the list again now; when the list has not changed,
+  the file is really gone. The same measurement then ended 3 of 3 times. Before S2.7 such a
+  search failed as a whole.
+- 2026-12-26 — llm:claude-opus-5-6 — The next full test run passed on Linux and failed on Windows with the same message
+  in another test of `seeky-bench`. The machine needed 6.5 s to index 8 documents, and the exit of the application gives
+  up after 2 s and keeps the lock on purpose (ADR-0099). The measuring tool opens or deletes the folder next, so it
+  waits for the end of the store now (`shutdown_and_wait`, at most five minutes, then an error). The exit of the
+  application is as before.
 - 2026-12-26 — llm:claude-opus-5-6 — third reading of Wave 1, by the same two readers: the last amendments of SPEC-0003 and
   SPEC-0004, and the code of the last five commits. One rule was too soft (D28), the order of the work around the pool was
   not whole, `trim` could leave too small a set, and a stored judgment did not say which text its question had (C49 to C52).
@@ -1136,3 +1289,10 @@ for new indexing; a tie keeps what exists.
   a changed grade and accepted 88; the last 9 files were read by the owner of this plan, who agrees with the third
   model. The application of before the plan has a mean nDCG@10 of 55.8 on `dev`. The reference report has the numbers by
   kind.
+- 2026-12-26 — llm:claude-opus-5-6 — The gate O2 with large pictures: the tool counts the decoding now (C60). Before:
+  802 MB for an A4 page, 904 to 956 MB for RGB pictures of 16.7 and 40 million pixels, and above the limit for
+  transparency (1,067) and progressive JPEG (1,021 and 1,140). After: at most 986 MB; progressive JPEG and 16-bit
+  pictures that need more than 200 MB are refused (ADR-0113).
+- 2026-12-26 — llm:claude-opus-5-6 — Two tests of the engine that failed once under load. One showed a defect of the
+  program: a scan removed files that were indexed while it ran (B40), corrected with a test. The waits of the tests have
+  one helper with a limit of 120 s.

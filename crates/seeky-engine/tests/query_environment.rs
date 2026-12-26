@@ -3,9 +3,9 @@
 //!
 //! `seeky-search` reads no ambient state: the analyzer takes a caller-supplied
 //! [`QueryEnvironment`] with the UTC instant, the extension registry, and the
-//! registered roots. These tests prove the engine resolves all three from its
+//! folders that `in:` can name. These tests prove the engine resolves all three from its
 //! own sources — the clock seam (R18), the extensions the index actually holds
-//! (R16), and `Engine::list_roots` projected for `in:` (R17) — and passes the
+//! (R16), and the folders of the index for `in:` (R74) — and passes the
 //! environment at both call sites, [`Engine::search_ranked`] and the
 //! progressive session path.
 //!
@@ -24,8 +24,8 @@ use common::{NoopEvents, TestDir, lexical_engine};
 use seeky_core::{FilenameScoring, FilterKind, QueryClass, QueryRule, RankingConfig};
 use seeky_engine::indexing::{Clock, FakeClock};
 use seeky_engine::{
-    Engine, RankedOutcome, SearchMode, SearchOptions, SearchPoll, SearchRequest, SearchSession,
-    SearchSessionOptions, SearchUpdate,
+    Engine, EngineError, FolderFilter, MetadataFilter, RankedOutcome, SearchMode, SearchOptions,
+    SearchPoll, SearchRequest, SearchSession, SearchSessionOptions, SearchUpdate,
 };
 use std::error::Error;
 use std::fs::FileTimes;
@@ -79,6 +79,7 @@ fn eval_request(query: &str, limit: usize) -> SearchRequest {
     SearchRequest {
         query: query.to_string(),
         limit: Some(limit),
+        utc_offset_minutes: None,
     }
 }
 
@@ -167,46 +168,90 @@ fn ext_filter_returns_only_the_matching_extension() -> TestResult {
     Ok(())
 }
 
-/// SPEC-0010-R17: `in:<folder>` resolves against the registered roots the
-/// engine supplies, so one root's subfolder is scoped out of a corpus with two
-/// registered roots.
+/// SPEC-0010-R17, R74: `in:` takes the name of a folder under every registered
+/// root, without regard to case and accents. Together with `ext:` and the
+/// filter of the request it is one set of files, in every emission.
 #[test]
-fn in_filter_scopes_to_one_registered_root() -> TestResult {
+fn in_takes_the_name_of_a_folder_in_every_emission() -> TestResult {
     let test_dir = TestDir::new("query-env-in")?;
     let alpha = test_dir.join("alpha");
     let beta = test_dir.join("beta");
     std::fs::create_dir_all(&alpha)?;
     std::fs::create_dir_all(&beta)?;
-    write(&alpha, "top.txt", &format!("{NEEDLE}alpha top"), TODAY_SECS)?;
-    write(
-        &alpha,
-        "reports/q1.txt",
-        &format!("{NEEDLE}alpha reports"),
-        TODAY_SECS,
-    )?;
-    write(&beta, "notes.txt", &format!("{NEEDLE}beta"), TODAY_SECS)?;
+    for (root, relative) in [
+        (&alpha, "top.txt"),
+        (&alpha, "Relat\u{f3}rios/q1.txt"),
+        (&alpha, "relatorios-antigos/q0.txt"),
+        (&beta, "notes.txt"),
+        (&beta, "x/relatorios/q2.txt"),
+        (&beta, "x/relatorios/q3.md"),
+    ] {
+        write(root, relative, &format!("{NEEDLE}{relative}"), TODAY_SECS)?;
+    }
     let clock = Arc::new(FakeClock::new(NOW_MS));
     let engine = engine_at(&test_dir, &clock)?;
     engine.index_path(&alpha)?;
     engine.index_path(&beta)?;
-
     let roots = engine.list_roots()?;
-    assert_eq!(roots.len(), 2, "two roots must be registered");
-    let alpha_root = roots
+    let beta_root = roots
         .iter()
-        .find(|root| root.path.contains("alpha"))
-        .ok_or("alpha root missing")?;
+        .find(|root| root.path.ends_with("beta"))
+        .ok_or("beta root missing")?;
+    let screen = MetadataFilter {
+        folder: Some(FolderFilter {
+            root_id: beta_root.id.as_str().into(),
+            relative_prefix: "x/".into(),
+        }),
+        ..MetadataFilter::default()
+    };
 
-    let all = ranked(&engine, "needle")?;
-    assert_eq!(all.outcome.response.hits.len(), 3, "corpus is not complete");
-
-    let scoped = ranked(&engine, &format!("needle in:{}/reports", alpha_root.id))?;
-    let hits = paths(&scoped);
-    assert_eq!(hits.len(), 1, "in: did not scope to one folder: {hits:?}");
-    assert!(
-        hits[0].contains("alpha") && hits[0].contains("reports"),
-        "in: resolved to the wrong root: {hits:?}"
-    );
+    let cases: [(&str, Option<&MetadataFilter>, &[&str]); 7] = [
+        ("needle in:RELATORIOS", None, &["q1.txt", "q2.txt", "q3.md"]),
+        ("needle in:alpha", None, &["q0.txt", "q1.txt", "top.txt"]),
+        ("needle in:alpha/relat\u{f3}rios", None, &["q1.txt"]),
+        ("needle in:beta/x/relatorios", None, &["q2.txt", "q3.md"]),
+        ("needle in:relatorios ext:txt", None, &["q1.txt", "q2.txt"]),
+        ("needle in:relatorios", Some(&screen), &["q2.txt", "q3.md"]),
+        ("needle in:relatorios ext:txt", Some(&screen), &["q2.txt"]),
+    ];
+    for (query, filters, expected) in cases {
+        let request = SearchRequest {
+            query: query.to_string(),
+            limit: Some(10),
+            utc_offset_minutes: None,
+        };
+        let options = SearchOptions {
+            filters: filters.cloned(),
+            ..eval_options()
+        };
+        let blocking = engine.search_with(&request, &options)?;
+        assert_eq!(
+            names(blocking.response.hits.into_iter().map(|hit| hit.path)),
+            expected,
+            "{query}"
+        );
+        let session = engine.start_search(
+            &request,
+            &SearchSessionOptions {
+                search: options,
+                ..SearchSessionOptions::default()
+            },
+        )?;
+        let (updates, ()) = drain(&session);
+        assert!(updates.len() > 1, "{query}: {} emissions", updates.len());
+        for update in updates {
+            assert_eq!(
+                names(update.response.hits.into_iter().map(|hit| hit.path)),
+                expected,
+                "{query} at {:?}",
+                update.stage
+            );
+        }
+    }
+    // No folder has this name, so the words are text and filter nothing.
+    let unknown = ranked(&engine, "needle in:invoices")?;
+    assert!(unknown.outcome.filter.is_none());
+    assert_eq!(unknown.outcome.response.hits.len(), 6);
     engine.shutdown()?;
     Ok(())
 }
@@ -418,6 +463,7 @@ fn progressive_session_supplies_the_query_environment() -> TestResult {
     let request = SearchRequest {
         query: "needle yesterday".to_string(),
         limit: Some(10),
+        utc_offset_minutes: None,
     };
     let session = engine.start_search(&request, &SearchSessionOptions::default())?;
     let (updates, _outcome) = drain(&session);
@@ -440,6 +486,122 @@ fn progressive_session_supplies_the_query_environment() -> TestResult {
         seen[0].contains("one.txt"),
         "the session returned the wrong document: {seen:?}"
     );
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// 2026-05-14T01:00:00Z in milliseconds: 22:00 on 13 May three hours west of
+/// UTC.
+const LATE_EVENING_MS: i64 = 1_778_720_400_000;
+/// 2026-05-14T00:30:00Z in whole seconds: 14 May in UTC, 13 May three hours
+/// west of it.
+const PAST_UTC_MIDNIGHT_SECS: u64 = 1_778_718_600;
+
+/// The file names of the hits, sorted for set comparison.
+fn names(paths: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = paths
+        .into_iter()
+        .filter_map(|path| {
+            Path::new(&path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// SPEC-0002-R72, SPEC-0010-R72: the day of `today` is the caller's on the
+/// blocking search, the ranked search, and a session.
+#[test]
+fn the_offset_of_the_request_reaches_the_analyzer_on_every_entry_point() -> TestResult {
+    let test_dir = TestDir::new("query-env-offset")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    // Noon on 13 May: yesterday in UTC, today for the person in the west.
+    write(
+        &corpus,
+        "noon.txt",
+        &format!("{NEEDLE}noon"),
+        YESTERDAY_SECS,
+    )?;
+    write(
+        &corpus,
+        "night.txt",
+        &format!("{NEEDLE}night"),
+        PAST_UTC_MIDNIGHT_SECS,
+    )?;
+    let clock = Arc::new(FakeClock::new(LATE_EVENING_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+
+    for (utc_offset_minutes, expected) in [
+        (Some(-180), &["night.txt", "noon.txt"][..]),
+        (None, &["night.txt"][..]),
+    ] {
+        let request = SearchRequest {
+            query: "needle today".to_string(),
+            limit: Some(10),
+            utc_offset_minutes,
+        };
+        let blocking = engine.search(&request)?;
+        assert_eq!(
+            names(blocking.hits.into_iter().map(|hit| hit.path)),
+            expected,
+            "search at {utc_offset_minutes:?}"
+        );
+        let ranked = engine.search_ranked(&request, &eval_options())?;
+        assert_eq!(
+            names(paths(&ranked)),
+            expected,
+            "search_ranked at {utc_offset_minutes:?}"
+        );
+        let session = engine.start_search(&request, &SearchSessionOptions::default())?;
+        let (updates, _) = drain(&session);
+        let last = updates
+            .into_iter()
+            .find(|update| update.is_final)
+            .ok_or("the session delivered no final emission")?;
+        assert_eq!(
+            names(last.response.hits.into_iter().map(|hit| hit.path)),
+            expected,
+            "session at {utc_offset_minutes:?}"
+        );
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R72: no place is more than a day from UTC.
+#[test]
+fn an_offset_beyond_a_day_is_invalid() -> TestResult {
+    let test_dir = TestDir::new("query-env-offset-bound")?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    let request = |utc_offset_minutes: i32| SearchRequest {
+        query: "needle".to_string(),
+        limit: Some(10),
+        utc_offset_minutes: Some(utc_offset_minutes),
+    };
+
+    for offset in [1_441, -1_441, i32::MAX, i32::MIN] {
+        let request = request(offset);
+        for error in [
+            engine.search(&request).err(),
+            engine.search_ranked(&request, &eval_options()).err(),
+            engine
+                .start_search(&request, &SearchSessionOptions::default())
+                .err(),
+        ] {
+            assert!(
+                matches!(error, Some(EngineError::InvalidInput(_))),
+                "{offset}: {error:?}"
+            );
+        }
+    }
+    for offset in [1_440, -1_440, 0] {
+        engine.search(&request(offset))?;
+    }
     engine.shutdown()?;
     Ok(())
 }

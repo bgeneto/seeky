@@ -118,6 +118,7 @@ fn provider_surface_changes_no_v1_payload() -> common::TestResult {
     let response = engine.search(&SearchRequest {
         query: "private-document-token".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(!response.semantic_used, "lexical mode stays lexical");
     assert_eq!(

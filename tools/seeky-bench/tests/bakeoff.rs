@@ -676,13 +676,14 @@ fn bakeoff_deploy_names_the_recognizer_of_each_arm() {
     }
 }
 
-/// SPEC-0003-R32: a measured stage counts the lists that a typed filter cut,
-/// as `eval` does.
+/// SPEC-0003-R32, SPEC-0010-R17: a typed filter acts before the candidates are
+/// cut, so a measured stage counts no cut list, as `eval` does.
 #[test]
-fn bakeoff_deploy_counts_the_lists_that_a_typed_filter_cut() {
+fn bakeoff_deploy_counts_no_cut_list_for_a_typed_filter() {
     let fixture = support::build();
     support::add_dev_query(&fixture, "q5", "needle alpha ext:md", Value::Null);
-    // One candidate from the words, so the list is cut before the filter.
+    // One candidate from the words: a filter after that cut would lose the
+    // match, and the record would count the question.
     let config = fixture.config("cut-depth.json");
     support::write(
         &config,
@@ -729,7 +730,10 @@ fn bakeoff_deploy_counts_the_lists_that_a_typed_filter_cut() {
     .expect("bakeoff deploy");
 
     let report = read_json(&output.join("results.json"));
-    assert_eq!(report["candidates"][0]["quality"]["cut_before_filter"], 1);
+    assert_eq!(
+        report["candidates"][0]["quality"].get("cut_before_filter"),
+        None
+    );
 }
 
 /// SPEC-0003-R21 / SPEC-0005-R30 Stage C: the guarded test-split confirmation

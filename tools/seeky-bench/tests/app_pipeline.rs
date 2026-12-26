@@ -373,7 +373,7 @@ fn the_record_names_the_pipeline_and_each_derived_set() {
         false
     );
     let sets = pipeline["derived_sets"].as_array().unwrap();
-    assert_eq!(sets.len(), 1);
+    assert_eq!(sets.len(), 2);
     assert_eq!(sets[0]["name"], "common_terms");
     assert_eq!(sets[0]["version"].as_str().unwrap().len(), 64);
     let summary = std::fs::read_to_string(record.join("summary.md")).unwrap();

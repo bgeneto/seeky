@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, TestResult, config, rename_on_disk};
+use common::{NoopEvents, TestDir, TestResult, config, rename_on_disk, wait_until};
 use seeky_core::{
     CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
     ExtractionService, GenerationId, HealthIssueKind, JobErrorKind, JobTrigger, Lane, NewJob,
@@ -15,7 +15,7 @@ use seeky_engine::{Engine, ExclusionChange, ExclusionRefusal, GovernorMode, Test
 use seeky_store::{SavedList, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_secs(30);
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
@@ -41,8 +41,12 @@ impl ExtractionService for Counting {
         self.inner.extract(input, limits, cancel)
     }
 
-    fn recipe_version(&self, format: DocumentFormat) -> Option<u32> {
-        self.inner.recipe_version(format)
+    fn recipe_versions(
+        &self,
+        format: DocumentFormat,
+        extension: &str,
+    ) -> Option<seeky_core::RecipeVersions> {
+        self.inner.recipe_versions(format, extension)
     }
 }
 
@@ -186,17 +190,6 @@ impl World {
 
 fn root_id(engine: &Engine) -> String {
     engine.list_roots().unwrap().remove(0).id
-}
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + PATIENCE;
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    false
 }
 
 /// Wait until every handed-over change is applied and no job waits.

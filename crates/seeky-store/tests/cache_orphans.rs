@@ -407,11 +407,7 @@ fn overwrite_vector_entry_and_aborted_cache_record_orphans() -> TestResult {
             .into_iter()
             .next()
             .expect("file row");
-        let passage = seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[file])?
-            .into_iter()
-            .flatten()
-            .next()
-            .expect("passage");
+        let passage = common::first_passage(&snapshot, file)?.expect("passage");
         (generation, passage)
     };
     let unit = seeky_core::UnitRef::Passage(passage);

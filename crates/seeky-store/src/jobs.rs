@@ -212,6 +212,33 @@ pub(crate) fn release_deferred(conn: &Connection, reason: JobErrorKind) -> Resul
     Ok(())
 }
 
+/// Take the ended jobs of a renamed or moved file to its new root and path
+/// (SPEC-0007-R52): they record what its reading gave. The ended jobs the new
+/// path had tell of another file, and an incoming job also takes the place of
+/// a waiting one. Jobs of the old path that still wait stay: the caller arms
+/// them again.
+pub(crate) fn take_ended_along(
+    conn: &Connection,
+    from: (&str, &str),
+    to: (&str, &str),
+) -> Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    let pending = JobState::Pending.as_str();
+    conn.prepare_cached("DELETE FROM jobs WHERE root_id = ?1 AND rel_path = ?2 AND state <> ?3")
+        .and_then(|mut statement| statement.execute(params![to.0, to.1, pending]))
+        .map_err(sqlite_to_store_error)?;
+    let seq = next_seq_sql();
+    conn.prepare_cached(&format!(
+        "UPDATE OR REPLACE jobs SET root_id = ?1, rel_path = ?2, updated_seq = {seq}
+         WHERE root_id = ?3 AND rel_path = ?4 AND state <> ?5"
+    ))
+    .and_then(|mut statement| statement.execute(params![to.0, to.1, from.0, from.1, pending]))
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
 /// Delete every job row of one root (SPEC-0007 §4.6 `PruneJobs`).
 ///
 /// The path-scoped mechanism is [`finish`] with `Skipped { Vanished }`; this one

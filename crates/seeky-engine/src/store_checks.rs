@@ -215,6 +215,7 @@ mod tests {
         let request = SearchRequest {
             query: query.to_owned(),
             limit: Some(5),
+            utc_offset_minutes: None,
         };
         let response = engine.search(&request).expect("search");
         !response.hits.is_empty()
@@ -247,7 +248,7 @@ mod tests {
         assert_eq!(caught_up.map(|report| report.created), Some(1));
         assert!(wait_until(|| finds(&engine, "forecast")));
         assert_eq!(pauses(&engine), [None; 3]);
-        assert!(wait_until(|| engine.store_checks_ended()));
+        assert!(wait_until(|| engine.store_checks_ended_for_test()));
         engine.shutdown().expect("shutdown");
         assert!(scratch.stamp().is_file(), "a checked index is stamped");
     }
@@ -367,7 +368,7 @@ mod tests {
         assert!(!scratch.stamp().exists());
 
         let engine = scratch.open();
-        assert!(wait_until(|| engine.store_checks_ended()));
+        assert!(wait_until(|| engine.store_checks_ended_for_test()));
         assert_eq!(pauses(&engine), [None; 3]);
         engine.shutdown().expect("shutdown");
         assert!(scratch.stamp().is_file());

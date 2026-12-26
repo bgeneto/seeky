@@ -82,10 +82,8 @@ pub fn retrieve(
     let tokens = token_evidence(hydration, &hits)?;
     let mut calibrated = Vec::with_capacity(hits.len());
     for hit in hits {
-        let score = match (&hit.unit, tokens.get(&hit.unit.id())) {
-            (UnitRef::Passage(_), Some(tokens)) => {
-                length_rule::dense_calibrate(f64::from(hit.score), *tokens, length)?
-            }
+        let score = match tokens.get(&hit.unit) {
+            Some(tokens) => length_rule::dense_calibrate(f64::from(hit.score), *tokens, length)?,
             // No token evidence (a visual unit, or a passage the seam did not
             // return) is not a zero-token bucket: the score stays raw.
             _ => f64::from(hit.score),
@@ -114,13 +112,10 @@ pub fn retrieve(
 fn token_evidence(
     hydration: &dyn Hydration,
     hits: &[Scored<UnitRef>],
-) -> Result<BTreeMap<i64, usize>, RankingError> {
+) -> Result<BTreeMap<UnitRef, usize>, RankingError> {
     let ids: Vec<PassageId> = hits
         .iter()
-        .filter_map(|hit| match hit.unit {
-            UnitRef::Passage(id) => Some(id),
-            UnitRef::Visual(_) => None,
-        })
+        .filter_map(|hit| hit.unit.passage())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -130,6 +125,6 @@ fn token_evidence(
     let contexts = hydration.hydrate(&ids).map_err(RankingError::Store)?;
     Ok(contexts
         .into_iter()
-        .map(|context| (context.chunk_id, length_rule::tokens(&context.text)))
+        .map(|context| (context.unit, length_rule::tokens(&context.text)))
         .collect())
 }

@@ -7,17 +7,17 @@
 
 use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChannelId,
-    ChunkContext, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
+    ChunkContext, CopyGroup, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
     DocumentConfig, DocumentDigest, DocumentWeights, Emission, FileId, FileSet, FilenameIndex,
-    FilterKind, FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalIndex,
-    LexicalQuery, Metric, Modality, ModelRole, PassageId, Precision, ProviderKind, QueryVector,
-    RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig, RerankOptions,
-    RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason, StageSwitch, StoreError,
-    TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    FilterKind, FilterSupport, HitUnit, Hydration, IndexError, IndexKind, InferError, LexicalIndex,
+    LexicalQuery, Metric, Modality, ModelRole, NameHit, PassageId, Precision, ProviderKind,
+    QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig,
+    RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason, StageSwitch,
+    StoreError, TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
-    FirstStage, QueryEnvironment, RankingError, RankingOutcome, RerankCache, RerankWiring,
-    SearchParameters, SearchResult, search_with_ranking, search_with_ranking_in,
+    FirstStage, IndexState, QueryEnvironment, RankingError, RankingOutcome, RerankCache,
+    RerankWiring, SearchParameters, SearchResult, search_with_ranking, search_with_ranking_in,
     search_with_ranking_progressive_in, search_with_ranking_reranked,
 };
 use std::sync::Mutex;
@@ -47,6 +47,7 @@ struct FakeStore {
     cancel: Option<CancelToken>,
     cancel_on: Option<CancelPoint>,
     digests: std::collections::HashMap<String, DocumentDigest>,
+    copies: Vec<CopyGroup>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +99,7 @@ impl FakeStore {
             cancel: None,
             cancel_on: None,
             digests: std::collections::HashMap::new(),
+            copies: Vec::new(),
         }
     }
 
@@ -138,8 +140,8 @@ impl FakeStore {
         Some(
             self.chunks
                 .iter()
-                .filter(|chunk| files.contains(FileId(chunk.chunk_id)))
-                .map(|chunk| chunk.chunk_id)
+                .filter(|chunk| files.contains(FileId(chunk.unit.id())))
+                .map(|chunk| chunk.unit.id())
                 .collect(),
         )
     }
@@ -196,7 +198,7 @@ impl FilenameIndex for FakeFilename<'_> {
         _query: &seeky_core::FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> std::result::Result<Vec<NameHit>, IndexError> {
         self.store.filename_calls.fetch_add(1, Ordering::SeqCst);
         self.store
             .filename_limits
@@ -215,9 +217,15 @@ impl FilenameIndex for FakeFilename<'_> {
             .filter(|(file, _)| allowed.is_none_or(|allowed| allowed.contains(FileId(*file))))
             .take(limit)
             .enumerate()
-            .map(|(index, (file, _))| Scored {
-                unit: FileId(*file),
+            .map(|(index, (file, passage))| NameHit {
+                file: FileId(*file),
+                // The passage 0 stands for a file without a passage.
+                unit: match *passage {
+                    0 => UnitRef::File(FileId(*file)),
+                    id => UnitRef::Passage(PassageId(id)),
+                },
                 score: 1.0 / (index as f32 + 1.0),
+                every_word: false,
             })
             .collect())
     }
@@ -291,29 +299,48 @@ impl Hydration for FakeStore {
             .filter_map(|id| {
                 self.chunks
                     .iter()
-                    .find(|chunk| chunk.chunk_id == id.0)
+                    .find(|chunk| chunk.unit.id() == id.0)
                     .cloned()
             })
             .collect())
     }
 
-    fn ordinal_zero_passages(
+    fn hydrate_files(
         &self,
         files: &[FileId],
-    ) -> std::result::Result<Vec<Option<PassageId>>, StoreError> {
+    ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
         Ok(files
             .iter()
-            .map(|file| {
-                self.filename
+            .filter_map(|file| {
+                self.chunks
                     .iter()
-                    .find(|(candidate, _)| FileId(*candidate) == *file)
-                    .map(|(_, passage)| PassageId(*passage))
+                    .find(|chunk| chunk.unit == UnitRef::File(*file))
+                    .cloned()
             })
             .collect())
+    }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> std::result::Result<FileSet, StoreError> {
+        Ok(FileSet::new(
+            self.chunks
+                .iter()
+                .filter(|chunk| context_matches(filter, chunk))
+                .map(|chunk| FileId(chunk.unit.id()))
+                .collect(),
+        ))
     }
 }
 
 impl DedupeHydration for FakeStore {
+    fn copy_groups(
+        &self,
+        _names: &seeky_core::FilenameQuery,
+        _units: &[UnitRef],
+        _files: Option<&FileSet>,
+    ) -> std::result::Result<Vec<CopyGroup>, StoreError> {
+        Ok(self.copies.clone())
+    }
+
     fn document_digests(
         &self,
         documents: &[String],
@@ -327,7 +354,7 @@ impl DedupeHydration for FakeStore {
 
 fn context(chunk_id: i64, doc: &str, start: i64, end: i64, ext: &str) -> ChunkContext {
     ChunkContext {
-        chunk_id,
+        unit: UnitRef::Passage(PassageId(chunk_id)),
         doc_id: doc.into(),
         title: doc.into(),
         path: format!("C:/corpus/{doc}.{ext}"),
@@ -371,16 +398,16 @@ fn run(
                 .chunks
                 .iter()
                 .filter(|chunk| filter.is_none_or(|filter| context_matches(filter, chunk)))
-                .map(|chunk| FileId(chunk.chunk_id))
+                .map(|chunk| FileId(chunk.unit.id()))
                 .collect(),
         ))
     } else {
         None
     };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking(
         &SearchParameters {
@@ -426,9 +453,9 @@ fn run_ranking(
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking(
         &SearchParameters {
@@ -464,13 +491,13 @@ fn run_ranking_filtered(
             .chunks
             .iter()
             .filter(|chunk| context_matches(filter, chunk))
-            .map(|chunk| FileId(chunk.chunk_id))
+            .map(|chunk| FileId(chunk.unit.id()))
             .collect(),
     );
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking(
         &SearchParameters {
@@ -503,9 +530,9 @@ fn run_ranking_in(
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking_in(
         &SearchParameters {
@@ -892,9 +919,9 @@ fn missing_indexes_leave_the_other_channels_serving() {
             filter_support: FilterSupport::FULL,
             allowed_files: None,
             first_stage: FirstStage {
-                lexical: None,
-                filename: Some(&filename),
-                vector: None,
+                lexical: IndexState::Off,
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
             },
             hydration: &store,
             dedupe_hydration: None,
@@ -1089,7 +1116,7 @@ fn stages_never_invent_units() {
     )
     .expect("ranking");
     let corpus: std::collections::BTreeSet<i64> =
-        store.chunks.iter().map(|chunk| chunk.chunk_id).collect();
+        store.chunks.iter().map(|chunk| chunk.unit.id()).collect();
     for hit in &outcome.hits {
         assert!(
             corpus.contains(&hit.chunk_id),
@@ -1105,9 +1132,9 @@ fn stages_never_invent_units() {
     for document in &outcome.documents {
         for candidate in &document.candidates {
             assert!(
-                produced.contains(&candidate.passage.0),
+                produced.contains(&candidate.unit.id()),
                 "document layer invented passage {}",
-                candidate.passage.0
+                candidate.unit.id()
             );
         }
     }
@@ -1252,7 +1279,7 @@ fn ties_are_broken_by_stable_ids() {
             .expect("doc b group")
             .candidates
             .iter()
-            .map(|candidate| candidate.passage.0)
+            .map(|candidate| candidate.unit.id())
             .collect();
         assert_eq!(
             b_passages,
@@ -1425,7 +1452,7 @@ fn no_duplicate_documents_or_passages() {
         let mut passages = std::collections::BTreeSet::new();
         for candidate in &document.candidates {
             assert!(
-                passages.insert(candidate.passage.0),
+                passages.insert(candidate.unit.id()),
                 "duplicate passage in one document"
             );
         }
@@ -1893,8 +1920,9 @@ fn every_ranking_knob_is_threaded_from_config() {
     let extensions = vec!["pdf".to_string()];
     let environment = seeky_search::QueryEnvironment {
         now_ns: Some(1_795_966_200_000_000_000),
+        utc_offset_minutes: 0,
         extensions: &extensions,
-        roots: &[],
+        folders: None,
     };
     let observe = |store: &FakeStore, query: &str, config: &RankingConfig| {
         fingerprint(
@@ -2219,9 +2247,9 @@ fn run_ranking_reranked(
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking_reranked(
         &SearchParameters {
@@ -2611,25 +2639,37 @@ fn identity(doc: &str, content_hash: [u8; 32], simhash: u64, ext: &str) -> Docum
     }
 }
 
+/// `small_store` with `b` as a copy of `a`: passage 3 of `b` is passage 1.
+/// `shown` is the passage that stands for both.
+fn store_with_a_copy(shown: i64, other: i64) -> FakeStore {
+    let mut store = small_store();
+    let passage = |id| UnitRef::Passage(PassageId(id));
+    store.copies = vec![CopyGroup {
+        units: vec![
+            (passage(1), Some(passage(shown))),
+            (passage(3), Some(passage(shown))),
+            (passage(2), None),
+        ],
+        joined: 1,
+        others: 1,
+        named: vec![FileId(other)],
+    }];
+    store.chunks.push(ChunkContext {
+        unit: UnitRef::File(FileId(other)),
+        ..context(other, "the-other", 0, 0, "txt")
+    });
+    store
+}
+
 #[test]
-fn exact_duplicate_documents_collapse_and_keep_the_top_result() {
-    // SPEC-0010-R28, R33: the pipeline hides the alternate from the hits and
-    // the document list, reports the collapse, and never removes the top
-    // result.
-    let digests = std::collections::HashMap::from([
-        ("a".to_string(), identity("a", [1; 32], 1, "txt")),
-        ("b".to_string(), identity("b", [1; 32], 1, "txt")),
-    ]);
-    let store = small_store().with_digests(digests);
+fn a_copy_of_another_list_gives_its_evidence_to_the_shown_one() {
+    // SPEC-0010-R76, R33: only `b` is shown. The text of `a` is in the lexical
+    // list and in the names; its evidence counts for `b`, and `a` is named.
+    let mut store = store_with_a_copy(3, 1);
+    store.lexical = vec![(1, 3.0), (4, 1.0)];
+    store.filename = Vec::new();
+    store.embeddings = vec![(3, dense_vec(3)), (4, dense_vec(1))];
     let config = RankingConfig {
-        document: DocumentConfig {
-            enabled: true,
-            ..DocumentConfig::default()
-        },
-        dedupe: DedupeConfig {
-            enabled: true,
-            ..DedupeConfig::default()
-        },
         diversity: DiversityConfig {
             enabled: false,
             ..DiversityConfig::default()
@@ -2640,35 +2680,45 @@ fn exact_duplicate_documents_collapse_and_keep_the_top_result() {
         },
         ..RankingConfig::default()
     };
+
+    let outcome =
+        run_ranking(&store, "any", Some(&dense_vec(3)), 10, &config, None).expect("ranking");
+
+    let documents: Vec<&str> = outcome.hits.iter().map(|hit| hit.doc_id.as_str()).collect();
+    assert_eq!(documents, ["b", "c"]);
+    let shown = &outcome.hits[0];
+    assert_eq!(shown.chunk_id, 3);
+    assert_eq!(shown.matched, ["bm25", "semantic"]);
+    let copies = shown.copies.as_ref().expect("the shown file has a copy");
+    assert_eq!(copies.count, 1);
+    assert_eq!(copies.files.len(), 1);
+    assert_eq!(copies.files[0].doc_id, "the-other");
+    assert!(outcome.hits[1].copies.is_none());
+    assert_eq!(outcome.dedupe.expect("the stage ran").exact_collapsed, 1);
+    assert_eq!(
+        outcome.ranked_hits[0].ranks.len(),
+        2,
+        "one rank in each of the two lists"
+    );
+}
+
+#[test]
+fn disabled_dedupe_joins_no_copies() {
+    // SPEC-0010-R12
+    let store = store_with_a_copy(3, 1);
+    let config = RankingConfig {
+        dedupe: DedupeConfig {
+            enabled: false,
+            ..DedupeConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+
     let outcome = run_ranking(&store, "any", None, 10, &config, None).expect("ranking");
-    assert_eq!(
-        outcome
-            .documents
-            .iter()
-            .map(|document| document.doc_id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["a", "c"],
-        "the collapsed alternate is not a document result"
-    );
-    assert!(
-        outcome.hits.iter().all(|hit| hit.doc_id != "b"),
-        "the collapsed alternate is not a hit"
-    );
-    assert_eq!(
-        outcome.hits.first().map(|hit| hit.doc_id.as_str()),
-        Some("a"),
-        "the top result survives the collapse"
-    );
-    let cluster = outcome
-        .duplicates
-        .iter()
-        .find(|cluster| cluster.canonical == "a")
-        .expect("the canonical carries the cluster");
-    assert_eq!(cluster.alternates, vec!["b"]);
-    let report = outcome.dedupe.expect("the stage ran");
-    assert_eq!(report.exact_collapsed, 1);
-    assert_eq!(report.near_collapsed, 0);
-    assert_eq!(report.missing_digest, 1, "c has no recorded digest");
+
+    assert!(outcome.hits.iter().any(|hit| hit.doc_id == "a"));
+    assert!(outcome.hits.iter().any(|hit| hit.doc_id == "b"));
+    assert!(outcome.hits.iter().all(|hit| hit.copies.is_none()));
 }
 
 #[test]
@@ -2762,7 +2812,7 @@ fn heuristic_snippets_work_without_any_model() {
         let chunk = store
             .chunks
             .iter()
-            .find(|chunk| chunk.chunk_id == hit.chunk_id)
+            .find(|chunk| chunk.unit.id() == hit.chunk_id)
             .expect("chunk");
         assert!(chunk.text.contains(hit.snippet.as_str()), "not a slice");
         assert!(!hit.snippet.contains('…'));
@@ -2979,7 +3029,7 @@ fn filter_report_returned_counts_the_emitted_hits() {
 
 #[test]
 fn dedupe_never_resurrects_filtered_document() {
-    // SPEC-0010-R20: "a" is the top-scored member of an exact-duplicate pair
+    // SPEC-0010-R20: "a" is the top-scored member of a near-duplicate pair
     // and would be the canonical result, but the request filter excludes it.
     // The backends ignore the filter (no pushdown), so the pipeline's own
     // filter must keep "a" out of the hits, the documents, and every dedupe
@@ -2990,9 +3040,11 @@ fn dedupe_never_resurrects_filtered_document() {
         context(3, "b", 0, 10, "md"),
         context(4, "c", 0, 10, "md"),
     ];
+    // The near rule pairs equal extensions only, so both are recorded as one;
+    // the filter reads the passages, where "a" is a text file.
     let digests = std::collections::HashMap::from([
-        ("a".to_string(), identity("a", [7; 32], 7, "txt")),
-        ("b".to_string(), identity("b", [7; 32], 7, "md")),
+        ("a".to_string(), identity("a", [7; 32], 7, "md")),
+        ("b".to_string(), identity("b", [8; 32], 7, "md")),
     ]);
     let store = FakeStore::new(
         chunks,
@@ -3015,6 +3067,7 @@ fn dedupe_never_resurrects_filtered_document() {
         },
         dedupe: DedupeConfig {
             enabled: true,
+            simhash_hamming_threshold: Some(0),
             ..DedupeConfig::default()
         },
         diversity: DiversityConfig {
@@ -3187,9 +3240,9 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
     let vector_index = FakeVector { store: &store };
     let filename = FakeFilename { store: &store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        vector: Some(&vector_index),
-        filename: Some(&filename),
+        lexical: IndexState::Ready(&lexical),
+        vector: IndexState::Ready(&vector_index),
+        filename: IndexState::Ready(&filename),
     };
     let params = SearchParameters {
         query: "build log",
@@ -3371,9 +3424,9 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
         filter_support: FilterSupport::FULL,
         allowed_files: None,
         first_stage: FirstStage {
-            lexical: Some(&lexical),
-            filename: Some(&filename),
-            vector: Some(&vector),
+            lexical: IndexState::Ready(&lexical),
+            filename: IndexState::Ready(&filename),
+            vector: IndexState::Ready(&vector),
         },
         hydration: &store,
         dedupe_hydration: None,
@@ -3570,9 +3623,9 @@ fn reranked_emission_reuses_refined_snippets_for_unchanged_hits() {
     let lexical = FakeLexical { store: &store };
     let filename = FakeFilename { store: &store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: None,
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Off,
     };
     let params = SearchParameters {
         query: "chunk",
@@ -3665,9 +3718,9 @@ fn reranked_emission_reports_its_own_stages_in_telemetry() {
     let lexical = FakeLexical { store: &store };
     let filename = FakeFilename { store: &store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: None,
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Off,
     };
     let params = SearchParameters {
         query: "chunk",
@@ -3785,9 +3838,9 @@ fn reranker_receives_doc_context_without_leaking_into_snippets() {
         filter_support: FilterSupport::FULL,
         allowed_files: None,
         first_stage: FirstStage {
-            lexical: Some(&lexical),
-            vector: Some(&vector_index),
-            filename: Some(&filename),
+            lexical: IndexState::Ready(&lexical),
+            vector: IndexState::Ready(&vector_index),
+            filename: IndexState::Ready(&filename),
         },
         hydration: &store,
         dedupe_hydration: Some(&store),
@@ -4478,4 +4531,105 @@ fn reranked_cross_language_hit_is_not_overruled_by_lexical_coverage_or_consensus
         outcome.hits[0].doc_id, "doc-pt-true-match",
         "cross-encoder winner (+6.0) must beat lexical+title false positive (-2.0)"
     );
+}
+
+/// The context of a file without text: its record, and no text.
+fn file_context(file: i64, doc: &str) -> ChunkContext {
+    ChunkContext {
+        unit: UnitRef::File(FileId(file)),
+        text: String::new(),
+        ..context(file, doc, 0, 0, "png")
+    }
+}
+
+/// Three documents and a picture that the name index finds first. `picture`
+/// decides where the tie with the best document puts it.
+fn store_with_a_picture(picture: &str) -> FakeStore {
+    FakeStore::new(
+        vec![
+            context(1, "a", 0, 10, "txt"),
+            context(2, "b", 0, 10, "txt"),
+            context(3, "c", 0, 10, "txt"),
+            file_context(7, picture),
+        ],
+        vec![(1, 4.0), (3, 3.0), (2, 2.0)],
+        vec![(7, 0)],
+        Vec::new(),
+        true,
+    )
+}
+
+#[test]
+fn a_file_without_text_keeps_its_place_among_reranked_documents() {
+    // SPEC-0010-R49, R71: the reranker turns the documents around, and the
+    // picture keeps the number of its place with the score of a neighbour.
+    let config = RankingConfig {
+        rerank: RerankConfig {
+            enabled: true,
+            ..RerankConfig::default()
+        },
+        diversity: DiversityConfig {
+            enabled: false,
+            ..DiversityConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    // (name of the picture, limit, list before, list after)
+    let cases: [(&str, usize, &[i64], &[i64]); 3] = [
+        // In the middle: the score of the nearest document before it.
+        ("picture", 10, &[1, 0, 3, 2], &[2, 0, 3, 1]),
+        // First: the score of the first document after it.
+        ("0-picture", 10, &[0, 1, 3, 2], &[0, 2, 3, 1]),
+        // A short list: the documents fill the places that are left.
+        ("picture", 3, &[1, 0, 3], &[2, 0, 3]),
+    ];
+    for (picture, limit, before, after) in cases {
+        let store = store_with_a_picture(picture);
+        let refined = run_ranking(&store, "chunk", None, limit, &config, None).expect("ranking");
+        assert_eq!(hit_ids(&refined), before, "{picture}, {limit}");
+
+        let reranker = OrdinalReranker::new();
+        let reranked = run_ranking_reranked(
+            &store,
+            "chunk",
+            None,
+            limit,
+            &config,
+            &RerankWiring {
+                reranker: Some(&reranker),
+                cache: None,
+                per_pair_ms: None,
+                clock: None,
+                cost_sink: None,
+            },
+        )
+        .expect("ranking");
+        assert!(
+            matches!(reranked.rerank, RerankOutcome::Applied { pairs: 3, .. }),
+            "the picture is not counted: {:?}",
+            reranked.rerank
+        );
+        assert_eq!(hit_ids(&reranked), after, "{picture}, {limit}");
+
+        let place = after.iter().position(|id| *id == 0).expect("the picture");
+        let file = &reranked.hits[place];
+        assert_eq!(file.unit, Some(HitUnit::File));
+        assert_eq!((file.start, file.end, file.page), (0, 0, None));
+        assert_eq!(file.snippet, "");
+        let neighbour = if place == 0 { 1 } else { place - 1 };
+        assert_eq!(file.score, reranked.hits[neighbour].score);
+        assert_eq!(reranked.ranked_hits[place].passage_id, PassageId(0));
+        assert_eq!(
+            reranked
+                .ranked_hits
+                .iter()
+                .map(|hit| hit.doc_id.as_str())
+                .collect::<Vec<_>>(),
+            reranked
+                .hits
+                .iter()
+                .map(|hit| hit.doc_id.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
 }

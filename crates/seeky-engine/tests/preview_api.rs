@@ -232,9 +232,79 @@ fn search_query(engine: &Engine, query: &str) -> Vec<seeky_core::SearchHit> {
         .search(&SearchRequest {
             query: query.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
         })
         .expect("search")
         .hits
+}
+
+// SPEC-0009-R17, ADR-0107: a picture with text and a hit has a preview, also
+// when the recognizer got it reduced.
+#[test]
+fn the_preview_shows_a_picture_above_the_limit_of_the_recognizer() {
+    let root = temp_dir("large-picture");
+    let (engine, docs_dir) = open_ocr_test_engine(&root);
+    std::fs::write(
+        docs_dir.join("plan.bmp"),
+        // 25 million pixels: more bytes than a decoder for the recognizer's
+        // limit may take.
+        common::one_color_bmp(5_000, 5_000, [220, 40, 40]),
+    )
+    .expect("write bmp");
+    engine.set_image_ocr(true).expect("enable image ocr");
+    common::settle_class_changes(&engine);
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let hits = search_query(&engine, "blueprint");
+    let id = &hits.first().expect("picture hit").doc_id;
+    let page = engine
+        .preview_page(id, 1, 100)
+        .expect("render")
+        .expect("a page");
+    assert_eq!((page.width, page.height), (100, 100));
+
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// SPEC-0009-R39, SPEC-0002-R64 and R65
+#[test]
+fn the_preview_shows_the_page_of_a_tiff() {
+    let root = temp_dir("tiff-pages");
+    let (engine, docs_dir) = open_ocr_test_engine(&root);
+    let colours = [[200, 10, 10], [10, 200, 10], [10, 10, 200]];
+    std::fs::write(
+        docs_dir.join("scan.tif"),
+        common::tiff_of(&colours.map(Some)),
+    )
+    .expect("write tiff");
+    engine.set_image_ocr(true).expect("enable image ocr");
+    common::settle_class_changes(&engine);
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let hits = search_query(&engine, "blueprint");
+    let id = &hits.first().expect("picture hit").doc_id;
+    assert_eq!(
+        engine.preview_info(id).expect("info"),
+        Some(PreviewInfo {
+            kind: PreviewKind::Image,
+            pages: Some(3),
+        })
+    );
+    // A page outside the range is the nearest one.
+    for (asked, shown) in [(1, 1), (2, 2), (3, 3), (0, 1), (99, 3)] {
+        let page = engine
+            .preview_page(id, asked, 100)
+            .expect("render")
+            .expect("a page");
+        assert_eq!((page.page, page.page_count), (shown, 3), "asked {asked}");
+        assert_eq!(page.rgb[..3], colours[shown as usize - 1], "asked {asked}");
+    }
+
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 // SPEC-0002-R64
@@ -390,6 +460,7 @@ fn preview_page_does_not_log_terms_text_or_paths() {
 
     let capture = LogCapture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _all = common::keep_log_statements_on();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let img_hits = search_query(&engine, "blueprint");
@@ -549,6 +620,7 @@ fn preview_markdown_and_html_never_log_paths_terms_or_content() {
 
     let capture = LogCapture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _all = common::keep_log_statements_on();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let md_hits = search_query(&engine, "ULTRA_SECRET_MD_BODY_666");
@@ -808,6 +880,7 @@ fn preview_office_never_logs_paths_or_content_and_redacts_debug() {
 
     let capture = LogCapture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _all = common::keep_log_statements_on();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let docx_hits = search_query(&engine, "ULTRA_SECRET_DOCX_CONTENT_222");

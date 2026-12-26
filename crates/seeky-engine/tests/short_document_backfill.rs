@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config, lexical_engine, write_stored_zip};
+use common::{NoopEvents, TestDir, config, lexical_engine, wait_until, write_stored_zip};
 use seeky_core::{
     Coverage, FileSignature, GenerationId, JobErrorKind, JobOutcome, JobState, JobTrigger, Lane,
     NewJob, PartialReason, RelPath,
@@ -14,18 +14,6 @@ use seeky_engine::SearchRequest;
 use seeky_store::{FileRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
 
 fn open_store(data_dir: &Path) -> Store {
     Store::open(
@@ -165,6 +153,7 @@ fn finds(engine: &seeky_engine::Engine, word: &str, name: &str) -> bool {
         .search(&SearchRequest {
             query: word.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
         })
         .is_ok_and(|response| response.hits.iter().any(|hit| hit.path.ends_with(name)))
 }

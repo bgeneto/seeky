@@ -50,12 +50,14 @@ describe("preview page state and cache (SPEC-0014 R116-R119)", () => {
       initialPreviewPage(makeHit("doc-2", 0, 1, { ext: "pdf" }), null),
       1,
     );
-    // Standalone image always starts on page 1 regardless of snippet/hit fields.
+    // A picture with pages (a TIFF) opens on the page of its hit, and one
+    // without a page on page 1 (SPEC-0009-R39).
     assert.equal(
-      initialPreviewPage(
-        makeHit("img-1", 0, 1, { ext: "png", page: 3 }),
-        locatorSnippet,
-      ),
+      initialPreviewPage(makeHit("img-1", 0, 1, { ext: "tif", page: 3 }), null),
+      3,
+    );
+    assert.equal(
+      initialPreviewPage(makeHit("img-2", 0, 1, { ext: "png" }), null),
       1,
     );
     // Page clamping & stepping obey 1..=totalPages.

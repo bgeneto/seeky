@@ -240,6 +240,7 @@ pub(crate) fn search(adapter: &EngineAdapter, query: &str) -> Result<SearchOutco
     let request = SearchRequest {
         query: query.to_string(),
         limit: Some(SEARCH_LIMIT),
+        utc_offset_minutes: None,
     };
     adapter
         .final_list(&request, SearchOptions::default())
@@ -301,7 +302,9 @@ impl ReadersSeen {
 /// A failure of the engine without its words, which can name a file. The
 /// refusals of the harness, and the name of a stale set, keep theirs.
 pub(crate) fn unsaid(what: &str, failure: Failure) -> Failure {
-    if failure.code != Failure::engine("").code || failure.message.starts_with("DERIVED_SET_STALE")
+    if failure.code != Failure::engine("").code
+        || failure.message.starts_with("DERIVED_SET_STALE")
+        || failure.message.starts_with(crate::engine::INDEX_UNANSWERED)
     {
         return failure;
     }

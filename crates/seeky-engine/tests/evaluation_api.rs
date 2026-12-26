@@ -60,6 +60,7 @@ fn eval_request(query: &str, limit: usize) -> SearchRequest {
     SearchRequest {
         query: query.to_string(),
         limit: Some(limit),
+        utc_offset_minutes: None,
     }
 }
 
@@ -194,6 +195,7 @@ fn eval_depth_accepts_1000_and_rejects_1001() -> TestResult {
             &SearchRequest {
                 query: "needle".into(),
                 limit: None,
+                utc_offset_minutes: None,
             },
             &eval_options(),
         )
@@ -306,6 +308,7 @@ fn interactive_search_keeps_v1_depth_clamp() -> TestResult {
         let response = engine.search(&SearchRequest {
             query: "needle".into(),
             limit,
+            utc_offset_minutes: None,
         })?;
         assert_eq!(response.hits.len(), expected, "limit={limit:?}");
     }
@@ -1104,6 +1107,7 @@ fn v1_search_results_and_payload_are_unchanged() -> TestResult {
     let request = SearchRequest {
         query: "needle".into(),
         limit: Some(10),
+        utc_offset_minutes: None,
     };
     let v1 = engine.search(&request)?;
     let with = engine.search_with(&request, &SearchOptions::default())?;
@@ -1172,8 +1176,9 @@ fn derived_sets_name_their_rules_and_state() -> TestResult {
     write(&corpus, "small.txt", "palavracomum palavracomum")?;
     engine.index_path(&corpus)?;
     let sets = engine.derived_sets()?;
-    assert_eq!(sets.len(), 1);
+    assert_eq!(sets.len(), 2);
     assert_eq!(sets[0].name, "common_terms");
+    assert_eq!(sets[1].name, "file_identities");
     assert!(
         sets[0].version.len() == 64 && sets[0].version.bytes().all(|b| b.is_ascii_hexdigit()),
         "the version is the SHA-256 of the rules"

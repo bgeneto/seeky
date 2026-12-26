@@ -7,16 +7,19 @@
 //! never held across I/O. Hydration is authoritative: an index hit whose unit
 //! is absent from the snapshot's transaction is dropped and counted.
 
-use crate::db::{self, FileView, PassageView};
+use crate::db::{self, FileView, NoTextRecord, PassageView};
 use crate::error::sqlite_to_store_error;
 use crate::index::{BackendOpenCounts, GenerationIndexes, SharedConnection};
+use crate::names;
 use crate::{PublishedSnapshots, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use seeky_core::{
-    ChangeSeq, ChannelId, ChunkContext, Coverage, FileId, FileSet, FilenameIndex, GenerationId,
-    GenerationRecipe, Hydration, IndexKind, LexicalIndex, MetadataFilter, Metric, Modality,
-    PassageId, ResolvedFilter, Root, StoreComponent, UnavailableReason, VectorIndex,
+    ChangeSeq, ChannelId, ChunkContext, CopyGroup, Coverage, FileId, FileSet, FilenameIndex,
+    FilenameQuery, GenerationId, GenerationRecipe, Hydration, IndexKind, LexicalIndex,
+    MetadataFilter, Metric, Modality, PassageId, ResolvedFilter, Root, StoreComponent,
+    UnavailableReason, UnitRef, VectorIndex,
 };
+use std::collections::HashMap;
 
 /// A pool of read-only connections.
 pub(crate) struct ReaderPool {
@@ -229,6 +232,9 @@ pub struct ReadSnapshot {
     /// caller holds the lease (SPEC-0002-R31, SPEC-0006-R37).
     lease: std::sync::Arc<crate::GenerationLease>,
     indexes: GenerationIndexes,
+    /// The table of names, and the commit that this transaction reads.
+    names: names::NameTableCache,
+    names_commit: u64,
     #[cfg(debug_assertions)]
     opened: std::time::Instant,
 }
@@ -243,7 +249,7 @@ impl ReadSnapshot {
         counts: Option<std::sync::Arc<BackendOpenCounts>>,
         high_df: &crate::high_df::HighDfCache,
         commit_seq: u64,
-        folded_filenames: &db::FoldedFilenameCache,
+        folded_filenames: &names::NameTableCache,
     ) -> Self {
         let connection = SharedConnection::new(connection);
         let indexes = GenerationIndexes::open(
@@ -260,6 +266,8 @@ impl ReadSnapshot {
             pool,
             lease,
             indexes,
+            names: folded_filenames.clone(),
+            names_commit: commit_seq,
             #[cfg(debug_assertions)]
             opened: std::time::Instant::now(),
         }
@@ -408,7 +416,31 @@ impl ReadSnapshot {
     /// Typed store errors only.
     pub fn filter_file_set(&self, filter: &ResolvedFilter) -> Result<FileSet> {
         let ids = self.with(|connection| db::file_ids_matching(connection, filter))?;
-        Ok(FileSet::new(ids.into_iter().map(FileId).collect()))
+        let files = FileSet::new(ids.into_iter().map(FileId).collect());
+        if filter.folder_chains.is_empty() {
+            return Ok(files);
+        }
+        let below = self.name_table()?.files_below(&filter.folder_chains);
+        Ok(files.intersect(&below))
+    }
+
+    /// The folded names of a chain of folders, each directly inside the one
+    /// before, when a file of the index lies below such a folder
+    /// (SPEC-0010-R74).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn find_folder(&self, names: &[&str]) -> Result<Option<Vec<String>>> {
+        let chain: Vec<String> = names
+            .iter()
+            .map(|name| crate::bm25::fold_token(name))
+            .collect();
+        Ok(self.name_table()?.has_folder(&chain).then_some(chain))
+    }
+
+    fn name_table(&self) -> Result<std::sync::Arc<names::NameTable>> {
+        self.names.table(&self.connection, self.names_commit)
     }
 
     /// Hydrate passages in input order, dropping units absent from this state.
@@ -1101,7 +1133,7 @@ impl ReadSnapshot {
                     params![path],
                     |row| {
                         Ok(FileIntegrity {
-                            content_hash: row.get::<_, Option<Vec<u8>>>(0)?.unwrap_or_default(),
+                            content_hash: db::stored_identity(row.get(0)?).unwrap_or_default(),
                             simhash: row.get::<_, Option<i64>>(1)?.unwrap_or(0),
                             language: row.get(2)?,
                         })
@@ -1156,6 +1188,12 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::root_extract_recipes(connection, root_id))
     }
 
+    /// Whether `file` has a passage, that is text in the index
+    /// (SPEC-0008-R38). `false` for a file that is not there.
+    pub fn file_has_passage(&self, file: FileId) -> Result<bool> {
+        self.with(|connection| crate::db::file_has_passage(connection, file.0))
+    }
+
     /// The stored extraction recipe stamp of `file` (ADR-0091,
     /// SPEC-0006-R59); `None` for a legacy row, read as recipe version 1.
     pub fn file_extract_recipe(&self, file: FileId) -> Result<Option<seeky_core::ExtractRecipe>> {
@@ -1200,6 +1238,12 @@ impl ReadSnapshot {
         exts: &[&str],
     ) -> Result<Vec<(FileId, String, String)>> {
         self.with(|connection| crate::db::short_document_backfill_candidates(connection, exts))
+    }
+
+    /// Whether an older index still waits for the identities of its files
+    /// (SPEC-0006-R71).
+    pub fn file_identity_repair_needed(&self) -> Result<bool> {
+        self.with(crate::db::file_identity_repair_needed)
     }
 
     /// Whether the one-shot existing-DB OCR `doc_context` backfill is pending (ADR-0081).
@@ -1266,6 +1310,16 @@ impl ReadSnapshot {
         file: FileId,
     ) -> Result<(Option<crate::OcrFileRow>, Vec<crate::OcrPageRow>)> {
         self.with(|connection| crate::ocr::read(connection, file.0))
+    }
+
+    /// What indexing recorded about the files of `doc_ids`, in one query. A
+    /// document that no file has is left out.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn no_text_records(&self, doc_ids: &[&str]) -> Result<HashMap<String, NoTextRecord>> {
+        self.with(|connection| db::no_text_records(connection, doc_ids))
     }
 
     /// Files whose OCR text can differ from what the active engine would
@@ -1410,10 +1464,13 @@ impl Hydration for ReadSnapshot {
         self.with(|connection| db::chunk_contexts(connection, &raw))
     }
 
-    fn ordinal_zero_passages(&self, files: &[FileId]) -> Result<Vec<Option<PassageId>>> {
+    fn hydrate_files(&self, files: &[FileId]) -> Result<Vec<ChunkContext>> {
         let raw: Vec<i64> = files.iter().map(|id| id.0).collect();
-        let passages = self.with(|connection| db::ordinal_zero_passages(connection, &raw))?;
-        Ok(passages.into_iter().map(|id| id.map(PassageId)).collect())
+        self.with(|connection| db::file_unit_contexts(connection, &raw))
+    }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> Result<FileSet> {
+        self.filter_file_set(filter)
     }
 }
 
@@ -1425,6 +1482,16 @@ impl seeky_core::DedupeHydration for ReadSnapshot {
 
     fn document_digests(&self, documents: &[String]) -> Result<Vec<seeky_core::DocumentDigest>> {
         self.with(|connection| db::document_digests(connection, documents))
+    }
+
+    fn copy_groups(
+        &self,
+        names: &FilenameQuery,
+        units: &[UnitRef],
+        files: Option<&FileSet>,
+    ) -> Result<Vec<CopyGroup>> {
+        let table = self.name_table()?;
+        self.with(|connection| db::copy_groups(connection, &table, &names.text, units, files))
     }
 
     fn passage_document_frequencies(&self, hashes: &[[u8; 32]]) -> Result<Vec<([u8; 32], u32)>> {

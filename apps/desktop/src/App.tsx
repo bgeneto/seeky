@@ -59,6 +59,7 @@ import {
 } from "./onboarding/onboarding.ts";
 import { previewMode } from "./preview/adapters.ts";
 import { PreviewPane } from "./preview/PreviewPane.tsx";
+import { isFileOnly } from "./search/noText.ts";
 import { browserStorage, createPreferenceStore } from "./preferences";
 import type { ResultRow } from "./search/emissions.ts";
 import { createSearchController } from "./search/controller.ts";
@@ -572,13 +573,17 @@ function App({ api }: { api: DesktopApi }) {
     setPreviewContext(null);
     setPreviewInfo(undefined);
 
+    // A file without text has no passage to ask for (R131).
+    const fileOnly = isFileOnly(row.hit);
     const contextPromise =
-      api.getPreviewContext?.(
-        row.hit.doc_id,
-        row.hit.chunk_id,
-        row.snippet?.start_utf8 ?? null,
-        row.snippet?.end_utf8 ?? null,
-      ) ?? Promise.resolve(null);
+      (fileOnly
+        ? null
+        : api.getPreviewContext?.(
+            row.hit.doc_id,
+            row.hit.chunk_id,
+            row.snippet?.start_utf8 ?? null,
+            row.snippet?.end_utf8 ?? null,
+          )) ?? Promise.resolve(null);
 
     if (previewMode(row.hit.ext) !== "text" && api.getPreviewInfo) {
       void api
@@ -618,7 +623,9 @@ function App({ api }: { api: DesktopApi }) {
       if (previewRequest.current !== request) return;
       // With a snippet the preview is still complete; only the fallback body
       // needs the document, so only that case reports the failure (§5.12).
-      if (row.snippet === null) setError(OPERATION_ERROR_KEYS.loadPreview);
+      if (row.snippet === null && !fileOnly) {
+        setError(OPERATION_ERROR_KEYS.loadPreview);
+      }
     }
   }
 
@@ -635,20 +642,18 @@ function App({ api }: { api: DesktopApi }) {
   }
 
   /** R52: the primary action; the shell opens an allowlisted document. */
-  async function openPreviewDocument() {
-    if (preview === null) return;
+  async function openFile(file: { doc_id: string }) {
     try {
-      await api.openDocument(preview.hit.doc_id);
+      await api.openDocument(file.doc_id);
     } catch {
       setError(OPERATION_ERROR_KEYS.openFile);
     }
   }
 
   /** R52: the secondary action; the shell always reveals the document. */
-  async function revealPreviewDocument() {
-    if (preview === null) return;
+  async function revealFile(file: { doc_id: string }) {
     try {
-      await api.revealDocument(preview.hit.doc_id);
+      await api.revealDocument(file.doc_id);
     } catch {
       setError(OPERATION_ERROR_KEYS.openFile);
     }
@@ -657,18 +662,10 @@ function App({ api }: { api: DesktopApi }) {
   async function handleResultAction(action: ResultMenuAction, row: ResultRow) {
     switch (action) {
       case "open":
-        try {
-          await api.openDocument(row.hit.doc_id);
-        } catch {
-          setError(OPERATION_ERROR_KEYS.openFile);
-        }
+        await openFile(row.hit);
         return;
       case "reveal":
-        try {
-          await api.revealDocument(row.hit.doc_id);
-        } catch {
-          setError(OPERATION_ERROR_KEYS.openFile);
-        }
+        await revealFile(row.hit);
         return;
       case "copyFile":
         try {
@@ -1103,8 +1100,10 @@ function App({ api }: { api: DesktopApi }) {
                 fetchPreviewHtml={api.getPreviewHtml}
                 fetchPreviewOffice={api.getPreviewOffice}
                 onClose={closePreview}
-                onOpen={() => void openPreviewDocument()}
-                onReveal={() => void revealPreviewDocument()}
+                onOpen={() => void openFile(preview.hit)}
+                onReveal={() => void revealFile(preview.hit)}
+                onOpenCopy={(docId) => void openFile({ doc_id: docId })}
+                onRevealCopy={(docId) => void revealFile({ doc_id: docId })}
               />
             </aside>
           )}

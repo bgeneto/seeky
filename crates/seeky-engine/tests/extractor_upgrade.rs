@@ -6,10 +6,11 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config, write_stored_zip};
+use common::{NoopEvents, TestDir, config, wait_until, write_stored_zip};
 use seeky_core::{
     CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractRecipe,
-    ExtractedDocument, ExtractionService, FileSignature,
+    ExtractedDocument, ExtractionService, FileSignature, ParseStage, RecipeVersions,
+    TIFF_EXTENSIONS,
 };
 use seeky_engine::{Engine, SearchRequest};
 use seeky_store::{FileRecord, PassageRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
@@ -25,19 +26,31 @@ const NOTES: &str = "Alpha beta gamma field notes about the river survey, writte
 /// format and optionally holding plain-text extractions at a gate.
 struct Counting {
     inner: seeky_extract::InProcessExtraction,
-    versions: HashMap<DocumentFormat, u32>,
+    versions: HashMap<DocumentFormat, RecipeVersions>,
+    /// The versions of TIFF, when they differ from the build's.
+    tiff: Option<RecipeVersions>,
+    /// An extension that this build cannot read, as a damaged file.
+    refuses: Option<&'static str>,
     counts: Mutex<HashMap<DocumentFormat, usize>>,
     gate: Option<Arc<(Mutex<bool>, Condvar)>>,
 }
 
 impl Counting {
     fn new(versions: &[(DocumentFormat, u32)]) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self::with(versions.iter().map(|&(format, version)| {
+            (format, RecipeVersions::same(version))
+        })))
+    }
+
+    fn with(versions: impl IntoIterator<Item = (DocumentFormat, RecipeVersions)>) -> Self {
+        Self {
             inner: seeky_extract::InProcessExtraction::new(),
-            versions: versions.iter().copied().collect(),
+            versions: versions.into_iter().collect(),
+            tiff: None,
+            refuses: None,
             counts: Mutex::new(HashMap::new()),
             gate: None,
-        })
+        }
     }
 
     fn count(&self, format: DocumentFormat) -> usize {
@@ -62,6 +75,13 @@ impl ExtractionService for Counting {
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
         *self.counts.lock().unwrap().entry(input.format).or_default() += 1;
+        let extension = input.path.extension().and_then(|value| value.to_str());
+        if self.refuses.is_some() && extension == self.refuses {
+            return Err(ExtractError::Malformed {
+                format: input.format,
+                stage: ParseStage::Open,
+            });
+        }
         if input.format == DocumentFormat::PlainText
             && let Some(gate) = &self.gate
         {
@@ -78,23 +98,14 @@ impl ExtractionService for Counting {
         self.inner.extract(input, limits, cancel)
     }
 
-    fn recipe_version(&self, format: DocumentFormat) -> Option<u32> {
-        self.versions
-            .get(&format)
-            .copied()
-            .or_else(|| self.inner.recipe_version(format))
+    fn recipe_versions(&self, format: DocumentFormat, extension: &str) -> Option<RecipeVersions> {
+        let chosen = if TIFF_EXTENSIONS.contains(&extension) {
+            self.tiff
+        } else {
+            self.versions.get(&format).copied()
+        };
+        chosen.or_else(|| self.inner.recipe_versions(format, extension))
     }
-}
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
 }
 
 /// Wait for the startup reconcile (and its upgrade sweep) and for every lane
@@ -184,6 +195,7 @@ fn hits(engine: &Engine, query: &str) -> Vec<String> {
         .search(&SearchRequest {
             query: query.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
         })
         .map(|response| response.hits.into_iter().map(|hit| hit.title).collect())
         .unwrap_or_default()
@@ -342,10 +354,8 @@ fn search_is_served_while_the_upgrade_sweep_runs() {
 
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let counting = Arc::new(Counting {
-        inner: seeky_extract::InProcessExtraction::new(),
-        versions: [(DocumentFormat::PlainText, 2)].into_iter().collect(),
-        counts: Mutex::new(HashMap::new()),
         gate: Some(gate.clone()),
+        ..Counting::with([(DocumentFormat::PlainText, RecipeVersions::same(2))])
     });
     let engine = open(&test_dir, counting.clone());
     assert!(
@@ -453,6 +463,161 @@ fn upgraded_0_7_3_store_reextracts_glued_docx_words_once() {
     settle(&engine);
     engine.shutdown().unwrap();
     assert_eq!(second.total(), 0, "a second open does no recipe work");
+}
+
+/// The versions of the next build when it only reads more of what was refused.
+fn second_raised(format: DocumentFormat) -> (DocumentFormat, RecipeVersions) {
+    let build = seeky_extract::recipe_versions(format, "");
+    let raised = RecipeVersions {
+        with_text: build.with_text,
+        without_text: build.without_text + 1,
+    };
+    (format, raised)
+}
+
+/// The jobs that the startup reconcile enqueued, once every lane has drained.
+fn upgrade_jobs(engine: &Engine) -> u64 {
+    let report = engine
+        .index_control()
+        .wait_for_reconcile(Duration::from_secs(30))
+        .expect("startup reconcile");
+    settle(engine);
+    report.enqueued
+}
+
+fn swept_table(test_dir: &TestDir, root_id: &str) -> String {
+    let store = open_store(test_dir);
+    let table = store.read().unwrap().root_extract_recipes(root_id).unwrap();
+    store.shutdown().unwrap();
+    table.expect("the root was swept")
+}
+
+// SPEC-0008-R38, SPEC-0007-R62: a change for the files without text alone makes
+// another stored table, so the sweep runs and enqueues what is stale.
+#[test]
+fn a_change_for_files_without_text_starts_the_sweep() {
+    let test_dir = TestDir::new("recipe-second-sweep").unwrap();
+    let (root, root_id) = corpus(&test_dir);
+    std::fs::write(root.join("broken.docx"), "not a container").unwrap();
+    index_once(&test_dir);
+    let before = swept_table(&test_dir, &root_id);
+
+    let engine = open(
+        &test_dir,
+        Arc::new(Counting::with([second_raised(DocumentFormat::Docx)])),
+    );
+    assert!(upgrade_jobs(&engine) > 0, "broken.docx is enqueued");
+    engine.shutdown().unwrap();
+    assert_ne!(swept_table(&test_dir, &root_id), before);
+}
+
+// SPEC-0008-R38, SPEC-0007-R62: a raise of the second version alone reads no
+// file that has its text.
+#[test]
+fn a_file_with_text_is_not_read_again_for_the_files_without() {
+    let test_dir = TestDir::new("recipe-with-text").unwrap();
+    let (_root, _root_id) = corpus(&test_dir);
+    index_once(&test_dir);
+
+    let counting = Arc::new(Counting::with(
+        [DocumentFormat::PlainText, DocumentFormat::Docx].map(second_raised),
+    ));
+    let engine = open(&test_dir, counting.clone());
+    assert_eq!(upgrade_jobs(&engine), 0, "nothing is stale");
+    engine.shutdown().unwrap();
+    assert_eq!(counting.total(), 0);
+}
+
+// SPEC-0008-R38, SPEC-0007-R62: a raise of the second version reads each file
+// without text once, whether it is read now or still refused, and stamps it.
+#[test]
+fn a_file_without_text_is_read_again_once() {
+    let test_dir = TestDir::new("recipe-without-text").unwrap();
+    let (root, root_id) = corpus(&test_dir);
+    // One refused file that the next build reads, and one that stays refused.
+    std::fs::write(root.join("late.text"), NOTES.replace("river", "glacier")).unwrap();
+    std::fs::write(root.join("broken.docx"), "not a container").unwrap();
+    let older = Arc::new(Counting {
+        refuses: Some("text"),
+        ..Counting::with([])
+    });
+    let engine = open(&test_dir, older);
+    settle(&engine);
+    assert!(hits(&engine, "glacier").is_empty());
+    engine.shutdown().unwrap();
+
+    let newer = || {
+        Arc::new(Counting::with(
+            [DocumentFormat::PlainText, DocumentFormat::Docx].map(second_raised),
+        ))
+    };
+    let counting = newer();
+    let engine = open(&test_dir, counting.clone());
+    settle(&engine);
+    let found = hits(&engine, "glacier");
+    assert!(found.iter().any(|title| title == "late"), "{found:?}");
+    assert_eq!(
+        counting.count(DocumentFormat::PlainText),
+        1,
+        "late.text only"
+    );
+    assert_eq!(counting.count(DocumentFormat::Docx), 1, "broken.docx only");
+    engine.shutdown().unwrap();
+    for (name, format) in [
+        ("late.text", DocumentFormat::PlainText),
+        ("broken.docx", DocumentFormat::Docx),
+    ] {
+        assert_eq!(
+            stamp(&test_dir, &root_id, name),
+            Some(ExtractRecipe {
+                format,
+                version: second_raised(format).1.without_text,
+            }),
+            "{name}"
+        );
+    }
+
+    let again = newer();
+    let engine = open(&test_dir, again.clone());
+    assert_eq!(upgrade_jobs(&engine), 0);
+    engine.shutdown().unwrap();
+    assert_eq!(again.total(), 0, "once");
+}
+
+// SPEC-0008-R38: TIFF is by itself in the stored table and in the stale query,
+// so a change for TIFF reads no other image again.
+#[test]
+fn a_change_for_tiff_reads_no_other_image() {
+    let test_dir = TestDir::new("recipe-tiff").unwrap();
+    let (root, root_id) = corpus(&test_dir);
+    std::fs::write(root.join("scan.tif"), "not an image").unwrap();
+    std::fs::write(root.join("photo.png"), "not an image").unwrap();
+    let engine = open(&test_dir, Counting::new(&[]));
+    assert!(engine.set_image_ocr(true).unwrap());
+    common::settle_class_changes(&engine);
+    settle(&engine);
+    engine.shutdown().unwrap();
+    for name in ["scan.tif", "photo.png"] {
+        assert_eq!(
+            stamp(&test_dir, &root_id, name).map(|recipe| recipe.format),
+            Some(DocumentFormat::Image),
+            "{name} has a row without text"
+        );
+    }
+
+    let build =
+        |extension| seeky_extract::recipe_versions(DocumentFormat::Image, extension).without_text;
+    let counting = Arc::new(Counting {
+        tiff: Some(RecipeVersions::same(build("tif") + 1)),
+        ..Counting::with([])
+    });
+    let engine = open(&test_dir, counting.clone());
+    settle(&engine);
+    engine.shutdown().unwrap();
+    assert_eq!(counting.total(), 1, "scan.tif only");
+    let version = |name| stamp(&test_dir, &root_id, name).map(|recipe| recipe.version);
+    assert_eq!(version("scan.tif"), Some(build("tif") + 1));
+    assert_eq!(version("photo.png"), Some(build("png")));
 }
 
 /// Commit `path` as 0.7.3 left it: its real signature, `text`, no stamp.

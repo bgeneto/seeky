@@ -20,7 +20,22 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- Dates in a search follow your own clock: `hoje` and `today` begin at your midnight, not at midnight UTC. A date filters only with a word such as `after:`, `before:`, or `date:`; `ata 2024-03-15` now searches for this text. A range (`2024-01..2024-03`) includes its last day ([ADR-0106](docs/adr/0106-every-file-can-be-found.md)).
+- RTF documents are read completely: text after a picture, or after a group that Word marks as its own, was lost. Seeky reads the RTF files again once after the update.
+- PDFs with a few bytes before their header are read, and scans with only marks on their pages go to text recognition. Seeky reads the PDFs without text again once.
+- Scanned documents no longer hide each other: a list of results showed only one of all scans. An existing index is repaired in the background after the update, without reading or recognizing a file again.
 - Searches with common words take less time on large indexes: very common Portuguese and English function words (`de`, `do`, `the`, `of`...) leave a plain query, and two or three letters that very many words start with match whole words only. Quoted phrases still use every word ([ADR-0104](docs/adr/0104-function-words-leave-the-full-text-query.md), [report](docs/benchmarks/results/2026-12-25-common-words-in-search/report.md)).
+- A filter that you type (`ext:pdf`, `after:2024-03`) searches all files that match. Until now it only sorted out the first few hundred results, so files that match could be missing.
+- Large scans, drawings, and pictures are recognized at a smaller size. Until now they were refused, and an A3 page at 300 dots per inch was already too large. Seeky tries the pages that failed once more after the update. A picture above 16.8 million pixels stays refused when decoding it would take too much memory (progressive JPEG and 16-bit colour).
+- When one of the indexes is not available, for example while it is rebuilt after damage, a search answers with the others. Until now it failed.
+- A renamed or moved file keeps the record of its reading: why it has no text, and that its scanned pages still wait for recognition. A folder rename that Windows reports twice no longer makes Seeky read the whole folder again.
+- A file without text (a scan that is not recognized yet, a picture, a protected or damaged file) is found by its name. Until now the search dropped it in silence.
+- Every page of a TIFF is recognized and shown, not only the first, and faxes (Group 3), TIFFs with a palette, and coarse gray ones are readable.
+- A result without text says why it has none (a scan, a password, a damaged or empty file, and others), and the preview opens the file itself.
+- `in:` takes the name of a folder, wherever it is, without regard to case and accents: `in:reports`, `in:reports/2024`. Until now it worked only with one registered folder, and wanted the exact spelling of the path.
+- Exact searches (quotes, `+`, `-`, `AND`, `OR`) also read the name of a file and of its folders: `+invoice` finds `invoice 2024.pdf`, and `-draft` leaves out `draft 3.docx`. Until now they read the text only.
+- Files with the same text are one result: the one whose name you searched for, else the newest. The result says how many copies there are, and the preview lists them with their folders. Two different documents that share a page now both stay in the list; until now one of them was hidden.
+- A search while Seeky is indexing no longer fails when the vector files are replaced at the same moment.
 - Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
 - For contributors: the engine has one search, the one of the application, from every entry point. The ranking of the prototype, which `seeky-bench` measured by default, is gone, and the golden files hold the order of the application (`PIPELINE_VERSION` 3). Numbers of older reports about the order of results have expired ([decisions](docs/benchmarks/decisions.md), [ADR-0105](docs/adr/0105-a-measurement-names-what-it-measured-and-expires.md)).
 - For contributors: every command of `seeky-bench` runs the search of the application. A `ranking` section names only the knobs that it changes, records name what they measured, and `compare` names the knobs and the commits that differ, or refuses two different searches. An index that `seeky-bench` made before has to be made again ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) R41 to R43).
@@ -42,6 +57,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- A file that was indexed while a folder was scanned, for example right after turning on text recognition or source code, was taken out again by that scan until the next one.
 - A pause of the indexing also holds a file that a queue was just about to start. In rare cases that one file was still read.
 - The technical configuration in Settings names the reranking model when reranking is on, with its version and provider. It showed only the text model.
 - For contributors: in a run of `seeky-bench` with source code, a question that declares a folder found nothing, because the folder was looked up in the root of the source code.

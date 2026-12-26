@@ -40,6 +40,7 @@ fn request(query: &str, limit: usize) -> SearchRequest {
     SearchRequest {
         query: query.to_string(),
         limit: Some(limit),
+        utc_offset_minutes: None,
     }
 }
 

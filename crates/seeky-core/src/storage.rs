@@ -256,8 +256,8 @@ impl FileSet {
 /// (SPEC-0006 section 4.5).
 #[derive(Clone, Debug)]
 pub struct ChunkContext {
-    /// Passage identifier.
-    pub chunk_id: i64,
+    /// The unit that this context belongs to.
+    pub unit: UnitRef,
     /// Public opaque document identifier.
     pub doc_id: String,
     /// File title.
@@ -327,6 +327,9 @@ pub enum UnitRef {
     Passage(PassageId),
     /// A visual unit of an image-modality channel.
     Visual(VisualUnitId),
+    /// A file without a passage, found by its name (SPEC-0006-R72). It is a
+    /// result of the text path: it has a name, but no text and no vector.
+    File(FileId),
 }
 
 impl UnitRef {
@@ -334,8 +337,30 @@ impl UnitRef {
     #[must_use]
     pub fn modality(self) -> Modality {
         match self {
-            Self::Passage(_) => Modality::Text,
+            Self::Passage(_) | Self::File(_) => Modality::Text,
             Self::Visual(_) => Modality::Image,
+        }
+    }
+
+    /// The passage of this unit, or `None` for every other kind of unit.
+    ///
+    /// Digests, vectors, and hydration exist for passages only, and are asked
+    /// for through this.
+    #[must_use]
+    pub fn passage(self) -> Option<PassageId> {
+        match self {
+            Self::Passage(id) => Some(id),
+            Self::Visual(_) | Self::File(_) => None,
+        }
+    }
+
+    /// The file of a unit without a passage, or `None` for every other kind of
+    /// unit.
+    #[must_use]
+    pub fn file(self) -> Option<FileId> {
+        match self {
+            Self::File(id) => Some(id),
+            Self::Passage(_) | Self::Visual(_) => None,
         }
     }
 
@@ -345,8 +370,23 @@ impl UnitRef {
         match self {
             Self::Passage(id) => id.0,
             Self::Visual(id) => id.0,
+            Self::File(id) => id.0,
         }
     }
+}
+
+/// One file that the filename index returns (SPEC-0006-R72).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NameHit {
+    /// The file of the name.
+    pub file: FileId,
+    /// The first passage of the file, or [`UnitRef::File`] when it has none.
+    pub unit: UnitRef,
+    /// Finite score; higher is better.
+    pub score: f32,
+    /// Whether the name, the extension, and the folders together hold every
+    /// word of the query, and the name at least one of them (SPEC-0010-R71).
+    pub every_word: bool,
 }
 
 /// One scored retrieval unit; `score` is finite and higher is better.
@@ -695,7 +735,7 @@ pub trait FilenameIndex: Send + Sync {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError>;
+    ) -> Result<Vec<NameHit>, IndexError>;
 }
 
 /// Dense retrieval inside exactly one embedding space (SPEC-0006-R20, R27).
@@ -856,14 +896,23 @@ pub trait Hydration {
     /// Typed store failures; malformed rows report `Corrupt`.
     fn hydrate(&self, ids: &[PassageId]) -> Result<Vec<ChunkContext>, StoreError>;
 
-    /// The ordinal-0 passage of each file, in input order; `None` when the
-    /// snapshot cannot resolve one (filename channel, R23).
+    /// The context of each file as a unit of its own ([`UnitRef::File`]), in
+    /// input order: its record and its coverage, with no text, page, offsets,
+    /// or locator. Files absent from the snapshot are dropped.
     ///
     /// # Errors
     ///
     /// Typed store failures; malformed rows report `Corrupt`.
-    fn ordinal_zero_passages(&self, files: &[FileId])
-    -> Result<Vec<Option<PassageId>>, StoreError>;
+    fn hydrate_files(&self, files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError>;
+
+    /// The files that match a filter. The pipeline asks before it searches, so
+    /// that a filter typed in the query acts before each retriever cuts its
+    /// list (SPEC-0010-R17).
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures.
+    fn matching_files(&self, filter: &crate::ResolvedFilter) -> Result<FileSet, StoreError>;
 }
 
 /// One passage's recorded content digest, the near-duplicate key of
@@ -909,8 +958,37 @@ pub struct DocumentDigest {
     pub duplicate_cluster: Option<String>,
 }
 
+/// How many of the other copies of a result are named (SPEC-0002-R73).
+pub const COPIES_NAMED: usize = 20;
+
+/// The files with one identity (SPEC-0006-R71) that a question about some units
+/// reached (SPEC-0010-R76).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CopyGroup {
+    /// Each asked unit of these files with the unit of the shown file that
+    /// stands for it: `None` when the shown file has no equal passage.
+    pub units: Vec<(UnitRef, Option<UnitRef>)>,
+    /// How many files of the asked units are not the shown one.
+    pub joined: usize,
+    /// How many files other than the shown one the request may return.
+    pub others: usize,
+    /// The first [`COPIES_NAMED`] of them, the best first.
+    pub named: Vec<FileId>,
+}
+
+/// The order of two root-relative paths by their quality (SPEC-0010-R28): fewer
+/// components, then fewer bytes, then byte-wise.
+#[must_use]
+pub fn path_quality_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    let components = |path: &str| path.split('/').filter(|part| !part.is_empty()).count();
+    components(left)
+        .cmp(&components(right))
+        .then_with(|| left.len().cmp(&right.len()))
+        .then_with(|| left.cmp(right))
+}
+
 /// Read-only near-duplicate seam the dedupe stage needs
-/// (SPEC-0010 R28–R32).
+/// (SPEC-0010 R28–R32, R76).
 ///
 /// Like [`Hydration`], this keeps SQL and `rusqlite` types out of
 /// `seeky-search` (SPEC-0006-R20). Every method has an empty default so a
@@ -936,6 +1014,26 @@ pub trait DedupeHydration {
     /// Typed store failures; malformed rows report `Corrupt`.
     fn document_digests(&self, documents: &[String]) -> Result<Vec<DocumentDigest>, StoreError> {
         let _ = documents;
+        Ok(Vec::new())
+    }
+
+    /// The copies among the files of `units` (SPEC-0010-R76).
+    ///
+    /// `units` are those of the lists of a pass, the best placed first.
+    /// `names` is the query as the filename index gets it, and `files` the set
+    /// that the request may return (`None` is every file). A file that has no
+    /// other file with its identity is in no group.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures; malformed rows report `Corrupt`.
+    fn copy_groups(
+        &self,
+        names: &FilenameQuery,
+        units: &[UnitRef],
+        files: Option<&FileSet>,
+    ) -> Result<Vec<CopyGroup>, StoreError> {
+        let _ = (names, units, files);
         Ok(Vec::new())
     }
 
@@ -1474,6 +1572,13 @@ mod tests {
         assert_eq!(UnitRef::Visual(VisualUnitId(2)).modality(), Modality::Image);
         assert_eq!(UnitRef::Passage(PassageId(1)).id(), 1);
         assert_eq!(UnitRef::Visual(VisualUnitId(2)).id(), 2);
+    }
+
+    // ADR-0106: what only a passage has is asked for through this.
+    #[test]
+    fn only_a_passage_unit_has_a_passage() {
+        assert_eq!(UnitRef::Passage(PassageId(7)).passage(), Some(PassageId(7)));
+        assert_eq!(UnitRef::Visual(VisualUnitId(7)).passage(), None);
     }
 
     // SPEC-0006-R25: the visual-unit vocabulary is closed and round-trips.

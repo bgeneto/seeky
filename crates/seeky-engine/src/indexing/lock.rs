@@ -20,12 +20,20 @@ pub enum InstanceLockError {
 
 /// An exclusive advisory lock on `<data-dir>/index.lock`.
 ///
-/// The file is created empty and never written. The lock is released when the
-/// last handle closes, which is also what a kill does.
+/// The file is created empty and never written. The lock is released when its
+/// owner drops it, and by the operating system when the process ends.
 #[derive(Debug)]
 pub struct InstanceLock {
-    #[allow(dead_code)]
     file: File,
+}
+
+impl Drop for InstanceLock {
+    /// Closing the file is not enough. A child process that is just being
+    /// started holds a copy of every handle until its program is loaded (Linux
+    /// and macOS), and the lock would last as long as that copy.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl InstanceLock {
@@ -61,4 +69,23 @@ impl InstanceLock {
 
 fn kind_of(error: &std::io::Error) -> InstanceLockError {
     InstanceLockError::Io(error.kind())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_ends_with_its_owner_and_not_with_a_copy_of_its_handle() {
+        let folder = std::env::temp_dir().join(format!("seeky-lock-{}", std::process::id()));
+        let lock = InstanceLock::acquire(&folder).expect("free");
+        // What a child process has until its program is loaded.
+        let copy = lock.file.try_clone().expect("a copy of the handle");
+        assert!(InstanceLock::acquire(&folder).is_err(), "held");
+        drop(lock);
+        let again = InstanceLock::acquire(&folder);
+        assert!(again.is_ok(), "free again");
+        drop((again, copy));
+        std::fs::remove_dir_all(&folder).expect("the folder of the test");
+    }
 }

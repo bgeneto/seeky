@@ -182,6 +182,12 @@ neither the name nor the folder of the file. S7.1 tries it with both.
   names: 9,285 images, 847 PDFs, 158 HTML, 39 text files, and 103 others. In 200 searches with
   words of their names, 0 found the file. Of the 847 PDFs, 699 are smaller than 1 KB and 148 are
   not; 42 are larger than 50 KB. 841 have no record of text recognition.
+- **Why these PDFs have no text** (S2.6, checked with two other readers): the 699 small ones hold only zero
+  bytes. Of the 148, 128 need a password; 8 have some bytes before `%PDF-` and were refused by mistake; 3 are scans with
+  a few signs and no letter on their pages, and were taken for empty; 5 are scans with a page too large to be drawn
+  (three of A0 size, two stored at 72 dots per inch); 1 holds a single letter; 3 are damaged.
+- **Other files that were refused by mistake**: 12 of 654 RTF (S2.15), and 26 TIFF in a fax compression; 1,242 later
+  pages of 89 TIFF files were never read (S2.16).
 - **Copies**: 7 % of the first 10 results of the history are files with copies; in 51 % of
   these the copy shown is not the newest with the best path.
 

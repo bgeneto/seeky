@@ -11,6 +11,7 @@ pub(crate) mod image;
 mod pdfium;
 mod raster;
 mod relevance;
+pub(crate) mod tiff;
 
 use seeky_core::ExtractError;
 
@@ -20,7 +21,8 @@ pub use guard::{
     decode_image_bounded, fold_page_outcomes, run_bounded_raster,
 };
 pub use image::{
-    ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file, probe_image_dimensions,
+    ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file,
+    decode_image_for_recognition, image_page_count, probe_image_dimensions,
 };
 pub use pdfium::PdfiumRasterizer;
 pub use raster::{

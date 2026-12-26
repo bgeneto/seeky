@@ -16,7 +16,7 @@ use crate::lexical_merge::LexicalDeletes;
 use crate::root_removal;
 use crate::status_rows::{self, Totals};
 use crate::{
-    CountingPace, FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs,
+    CountingPace, FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs, ocr,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
@@ -128,6 +128,13 @@ pub enum WriteCommand {
     /// (`short_document_backfill_v1`) as completed in `store_meta`
     /// (ADR-0090, SPEC-0008-R35).
     MarkShortDocumentBackfillDone,
+    /// One batch of the one-time repair of an older index: give at most
+    /// `max_files` files their identity, and set the mark when none is left
+    /// (SPEC-0006-R71). `file_identity_repair_needed` says whether more is left.
+    RepairFileIdentities {
+        /// Files that one transaction repairs at most.
+        max_files: usize,
+    },
     /// Delete one file and every derived unit.
     DeleteFile(FileId),
     /// Finish every job and delete every file row for one root-relative path in
@@ -236,7 +243,8 @@ pub enum WriteCommand {
     RecordRootExtractRecipes {
         /// Root identifier.
         root_id: String,
-        /// Canonical JSON `{label: version}` table.
+        /// Canonical JSON `{name: [with_text, without_text]}` table
+        /// (SPEC-0008-R38).
         recipes: String,
     },
     /// Unregister a root.
@@ -1393,6 +1401,7 @@ fn apply_one(
             file,
             passages,
             None,
+            TextOf::Document,
             jobs_done,
             touched,
             touched_vectors,
@@ -1412,6 +1421,7 @@ fn apply_one(
                 file,
                 passages,
                 Some(coverage),
+                TextOf::Document,
                 jobs_done,
                 touched,
                 touched_vectors,
@@ -1478,6 +1488,14 @@ fn apply_one(
                 &mut delta.lexical,
             )
         }
+        // Like the memo, it waits for the page check (SPEC-0007-R64).
+        WriteCommand::RepairFileIdentities { .. } if inner.checks.pages_pending() => Ok(()),
+        WriteCommand::RepairFileIdentities { max_files } => db::repair_file_identities(
+            conn,
+            active_text_chunking(conn)?,
+            inner.config.one_reading,
+            *max_files,
+        ),
         WriteCommand::PrepareEncodingBackfill { file_ids, jobs } => {
             db::mark_files_need_encoding_repair(conn, file_ids)?;
             enqueue_jobs(conn, jobs, delta)
@@ -1986,6 +2004,10 @@ fn rename_prefix(
     }
     let root_path = db::root_path(conn, root_id)?;
     let moving = files_under_rel_path(conn, root_id, from)?;
+    if moving.is_empty() {
+        // A rename told twice: the rows are at the destination already.
+        return Ok(());
+    }
     let moving_ids: BTreeSet<i64> = moving.iter().map(|(id, _)| *id).collect();
     for (id, _) in files_under_rel_path(conn, root_id, to)? {
         if !moving_ids.contains(&id) {
@@ -2031,11 +2053,11 @@ fn rename_prefix(
 }
 
 /// Point one file row at a new path, keeping its `FileId`, passages, vectors,
-/// and OCR rows (SPEC-0007-R23, R28, R52). A row already at the destination
-/// (a rename over an indexed file) is deleted first, releasing its cache keys
-/// as orphans; `doc_id` follows the path hash so a new file at the old path
-/// never collides on `files.doc_id`. `root_id`, when given, moves the row to
-/// another root (SPEC-0007-R52 cross-root move).
+/// OCR rows, and ended jobs (SPEC-0007-R23, R28, R52). A row already at the
+/// destination (a rename over an indexed file) is deleted first, releasing its
+/// cache keys as orphans; `doc_id` follows the path hash so a new file at the
+/// old path never collides on `files.doc_id`. `root_id`, when given, moves the
+/// row to another root (SPEC-0007-R52 cross-root move).
 #[allow(clippy::too_many_arguments)]
 fn rename_file(
     conn: &Connection,
@@ -2076,17 +2098,29 @@ fn rename_file(
         // The row is kept under the root's id.
         status_rows::forget_file(conn, id.0)?;
     }
-    let changed = conn
-        .execute(
-            "UPDATE files SET root_id = COALESCE(?1, root_id), rel_path = ?2, path = ?3,
+    let old: Option<(String, String)> = conn
+        .prepare_cached("SELECT root_id, rel_path FROM files WHERE id = ?1")
+        .and_then(|mut statement| {
+            statement
+                .query_row([id.0], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
+        .map_err(sqlite_to_store_error)?;
+    let Some((old_root, old_rel_path)) = old else {
+        return Err(StoreError::NotFound(EntityKind::File));
+    };
+    jobs::take_ended_along(
+        conn,
+        (&old_root, &old_rel_path),
+        (root_id.unwrap_or(&old_root), rel_path),
+    )?;
+    conn.execute(
+        "UPDATE files SET root_id = COALESCE(?1, root_id), rel_path = ?2, path = ?3,
                     doc_id = ?4, title = ?5, ext = ?6
              WHERE id = ?7",
-            params![root_id, rel_path, path, doc_id, title, ext, id.0],
-        )
-        .map_err(sqlite_to_store_error)?;
-    if changed == 0 {
-        return Err(StoreError::NotFound(EntityKind::File));
-    }
+        params![root_id, rel_path, path, doc_id, title, ext, id.0],
+    )
+    .map_err(sqlite_to_store_error)?;
     touched.insert(id.0);
     delta.status.refresh(id.0);
     Ok(())
@@ -2224,6 +2258,15 @@ fn recipe_version(file: &FileRecord) -> Option<i64> {
     file.extract_recipe.map(|recipe| i64::from(recipe.version))
 }
 
+/// What the text of a commit is of its document (SPEC-0006-R71).
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TextOf {
+    /// The document, as far as the coverage says.
+    Document,
+    /// One range of it: the commit reads in parts.
+    OneRange,
+}
+
 /// Append one extraction range to an existing partial file (ADR-0058).
 ///
 /// The range's passages carry offsets relative to its own text. This function
@@ -2258,6 +2301,7 @@ fn commit_file_segment(
             file,
             passages,
             Some(coverage),
+            TextOf::OneRange,
             jobs_done,
             touched,
             touched_vectors,
@@ -2351,9 +2395,7 @@ fn commit_file_segment(
         merged.push(passage);
     }
     // The full document is no longer stored; the preview is reconstructed from
-    // these passages. The file record keeps this range's content for its hash.
-    let mut merged_file = file.clone();
-    merged_file.content = file.content.clone();
+    // these passages.
     let old_coverage = conn
         .query_row(
             "SELECT chars_indexed, chars_total, pages_indexed, pages_total
@@ -2388,9 +2430,10 @@ fn commit_file_segment(
     }
     commit_file(
         conn,
-        &merged_file,
+        file,
         &merged,
         Some(&merged_coverage),
+        TextOf::OneRange,
         jobs_done,
         touched,
         touched_vectors,
@@ -2405,6 +2448,7 @@ fn commit_file(
     file: &FileRecord,
     passages: &[PassageRecord],
     coverage: Option<&Coverage>,
+    text_of: TextOf,
     jobs_done: &[JobId],
     touched: &mut BTreeSet<i64>,
     touched_vectors: &mut BTreeSet<i64>,
@@ -2445,12 +2489,23 @@ fn commit_file(
                 .map_err(sqlite_to_store_error)?
                 .is_some();
         if preserve_ocr {
+            // Decided by the stamps and not by the file: a file that was also
+            // touched or changed gets the new stamp too (SPEC-0009-R33).
+            let replaces_stale_stamp = conn
+                .query_row(
+                    "SELECT COALESCE(extract_version, 1) < ?2 FROM files WHERE id = ?1",
+                    params![id, recipe_version(file)],
+                    |row| row.get::<_, Option<bool>>(0),
+                )
+                .map_err(sqlite_to_store_error)?;
+            if replaces_stale_stamp == Some(true) {
+                ocr::forget_failures(conn, id)?;
+            }
             conn.execute(
                 "UPDATE files
                     SET title = ?2, ext = ?3, size = ?4, modified = ?5,
-                        modified_ns = ?6, file_key = ?7, content_hash = ?8,
-                        simhash = ?9, language = ?10, indexed_at = ?11,
-                        extract_format = ?12, extract_version = ?13
+                        modified_ns = ?6, file_key = ?7, language = ?8, indexed_at = ?9,
+                        extract_format = ?10, extract_version = ?11
                   WHERE id = ?1",
                 params![
                     id,
@@ -2460,8 +2515,6 @@ fn commit_file(
                     file.modified,
                     file.modified_ns,
                     file.file_key,
-                    blake3::hash(file.content.as_bytes()).as_bytes().as_slice(),
-                    document_simhash(&file.content) as i64,
                     file.language,
                     db::now_secs(),
                     recipe_format(file),
@@ -2469,6 +2522,8 @@ fn commit_file(
                 ],
             )
             .map_err(sqlite_to_store_error)?;
+            // The text stays, so this changes only when the size does.
+            db::write_passage_identity(conn, active_text_chunking(conn)?, id)?;
             for job_id in jobs_done {
                 jobs::finish(
                     conn,
@@ -2494,6 +2549,11 @@ fn commit_file(
         .map(|instance| instance.id)
         .collect();
 
+    // SPEC-0006-R71: only a text that was read whole has the hash of its text.
+    // It is decided here, so that no caller can forget it.
+    let whole = text_of == TextOf::Document && coverage.is_none_or(|coverage| coverage.complete);
+    let hashed_text = (whole && !passages.is_empty()).then_some(file.content.as_str());
+
     conn.execute(
         "INSERT INTO files(
            doc_id, root_id, rel_path, path, title, ext, file_class, size, modified,
@@ -2512,8 +2572,8 @@ fn commit_file(
             file.modified,
             file.modified_ns,
             file.file_key,
-            blake3::hash(file.content.as_bytes()).as_bytes().as_slice(),
-            document_simhash(&file.content) as i64,
+            hashed_text.map(|text| blake3::hash(text.as_bytes()).as_bytes().to_vec()),
+            hashed_text.map(|text| document_simhash(text) as i64),
             file.language,
             file.doc_context,
             i64::from(file.lossy_replacements),
@@ -2611,6 +2671,9 @@ fn commit_file(
                 .map_err(sqlite_to_store_error)?;
             touched_vectors.insert(*instance);
         }
+    }
+    if !whole && !passages.is_empty() {
+        db::write_passage_identity(conn, chunking_id, file_id)?;
     }
     delta.files += 1;
     delta.passages += i64::try_from(passages.len()).unwrap_or(0);
@@ -3195,12 +3258,18 @@ fn commit_embeddings(
         // file changed while it was in flight) names units that are gone; a
         // vector for them would be a leak, and a reused id would inherit it.
         // The entry is skipped and the batch is superseded (see above).
-        let owner_sql = match entry.unit {
-            seeky_core::UnitRef::Passage(_) => {
-                "SELECT file_id, chunking_id FROM passages WHERE id = ?1"
-            }
-            seeky_core::UnitRef::Visual(_) => {
-                "SELECT file_id, NULL FROM visual_units WHERE id = ?1"
+        let (kind, owner_sql) = match entry.unit {
+            seeky_core::UnitRef::Passage(_) => (
+                UnitKind::Passage,
+                "SELECT file_id, chunking_id FROM passages WHERE id = ?1",
+            ),
+            seeky_core::UnitRef::Visual(_) => (
+                UnitKind::Visual,
+                "SELECT file_id, NULL FROM visual_units WHERE id = ?1",
+            ),
+            // A file without a passage has nothing to embed.
+            seeky_core::UnitRef::File(_) => {
+                return Err(StoreError::NotFound(EntityKind::Passage));
             }
         };
         let owner: Option<(i64, Option<i64>)> = conn
@@ -3245,10 +3314,7 @@ fn commit_embeddings(
             // (SPEC-0007 §5.5, R24).
             let embed_key = *blake3::hash(entry.input.as_bytes()).as_bytes();
             write_cache(conn, &space_key, &embed_key, &entry.values)?;
-            let unit_kind_str = match entry.unit {
-                seeky_core::UnitRef::Passage(_) => UnitKind::Passage.as_str(),
-                seeky_core::UnitRef::Visual(_) => UnitKind::Visual.as_str(),
-            };
+            let unit_kind_str = kind.as_str();
             let inserted = conn
                 .prepare_cached(
                     "INSERT OR IGNORE INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
@@ -3304,15 +3370,7 @@ fn commit_embeddings(
             }
             touched_vectors.insert(instance.id);
             if instance.location != "sqlite" {
-                outbox.push((
-                    instance.id,
-                    match entry.unit {
-                        seeky_core::UnitRef::Passage(_) => UnitKind::Passage,
-                        seeky_core::UnitRef::Visual(_) => UnitKind::Visual,
-                    },
-                    entry.unit.id(),
-                    "upsert",
-                ));
+                outbox.push((instance.id, kind, entry.unit.id(), "upsert"));
             }
         }
         if matched == 0 {
