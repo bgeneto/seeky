@@ -9,11 +9,11 @@ use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChannelId,
     ChunkContext, CopyGroup, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
     DocumentConfig, DocumentDigest, DocumentWeights, Emission, FileId, FileSet, FilenameIndex,
-    FilterKind, FilterSupport, HitUnit, Hydration, IndexError, IndexKind, InferError, LexicalIndex,
-    LexicalQuery, Metric, Modality, ModelRole, NameHit, PassageId, Precision, ProviderKind,
-    QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig,
-    RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason, StageSwitch,
-    StoreError, TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    FilterKind, FilterSupport, HitUnit, Hydration, IndexError, IndexKind, InferError,
+    LexicalAnswer, LexicalIndex, LexicalQuery, Metric, Modality, ModelRole, NameHit, PassageId,
+    Precision, ProviderKind, QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag,
+    RerankConfig, RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason,
+    StageSwitch, StoreError, TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, IndexState, QueryEnvironment, RankingError, RankingOutcome, RerankCache,
@@ -161,7 +161,7 @@ impl LexicalIndex for FakeLexical<'_> {
         _query: &LexicalQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<Scored<PassageId>>, IndexError> {
+    ) -> std::result::Result<LexicalAnswer, IndexError> {
         self.store.lexical_calls.fetch_add(1, Ordering::SeqCst);
         self.store
             .lexical_limits
@@ -170,7 +170,7 @@ impl LexicalIndex for FakeLexical<'_> {
             .push(limit);
         self.store.arms_cancel(CancelPoint::Lexical);
         let allowed = self.store.allowed_ids(filter);
-        Ok(self
+        let passages = self
             .store
             .lexical
             .iter()
@@ -180,7 +180,11 @@ impl LexicalIndex for FakeLexical<'_> {
                 unit: PassageId(*id),
                 score: *score as f32,
             })
-            .collect())
+            .collect();
+        Ok(LexicalAnswer {
+            passages,
+            by_start: Vec::new(),
+        })
     }
 }
 
@@ -412,6 +416,7 @@ fn run(
     search_with_ranking(
         &SearchParameters {
             query,
+            typing: false,
             query_vector,
             limit,
             filter,
@@ -460,6 +465,7 @@ fn run_ranking(
     search_with_ranking(
         &SearchParameters {
             query,
+            typing: false,
             query_vector,
             limit,
             filter: None,
@@ -502,6 +508,7 @@ fn run_ranking_filtered(
     search_with_ranking(
         &SearchParameters {
             query,
+            typing: false,
             query_vector: None,
             limit,
             filter: Some(filter),
@@ -537,6 +544,7 @@ fn run_ranking_in(
     search_with_ranking_in(
         &SearchParameters {
             query,
+            typing: false,
             query_vector,
             limit,
             filter: None,
@@ -913,6 +921,7 @@ fn missing_indexes_leave_the_other_channels_serving() {
     let result = search_with_ranking(
         &SearchParameters {
             query: "a",
+            typing: false,
             query_vector: None,
             limit: 10,
             filter: None,
@@ -1850,8 +1859,8 @@ fn every_ranking_knob_is_threaded_from_config() {
         "dedupe.passage_cosine_threshold",          // WP-4.5
         "dedupe.boilerplate_df_threshold",          // WP-4.5
         "dedupe.boilerplate_factor",                // WP-4.5
-        "length.bm25_k1", // deferred: LexicalQuery (SPEC-0006) carries no BM25 parameters yet
-        "length.bm25_b",  // deferred: LexicalQuery (SPEC-0006) carries no BM25 parameters yet
+        "length.bm25_k1", // the fakes ignore it: `bm25_parameters_reach_the_lexical_query`
+        "length.bm25_b",  // the fakes ignore it: `bm25_parameters_reach_the_lexical_query`
         "length.reference_tokens", // inert below the document length weight
         "length.prior_gamma", // inert below the document length weight
         "rerank.documents", // WP-4.8
@@ -2254,6 +2263,7 @@ fn run_ranking_reranked(
     search_with_ranking_reranked(
         &SearchParameters {
             query,
+            typing: false,
             query_vector,
             limit,
             filter: None,
@@ -3246,6 +3256,7 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
     };
     let params = SearchParameters {
         query: "build log",
+        typing: false,
         query_vector: None,
         limit: 4,
         filter: None,
@@ -3418,6 +3429,7 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
     let vector = FakeVector { store: &store };
     let params = SearchParameters {
         query: "chunk text",
+        typing: false,
         query_vector: None,
         limit: 5,
         filter: None,
@@ -3544,7 +3556,7 @@ impl seeky_core::SnippetScorer for CountingScorer {
 
     fn score_sentences(
         &self,
-        _query: &str,
+        _query: &seeky_core::SnippetQuery<'_>,
         sentences: &[&str],
         _options: seeky_core::SnippetOptions,
         _cancel: &CancelToken,
@@ -3629,6 +3641,7 @@ fn reranked_emission_reuses_refined_snippets_for_unchanged_hits() {
     };
     let params = SearchParameters {
         query: "chunk",
+        typing: false,
         query_vector: None,
         limit: 4,
         filter: None,
@@ -3724,6 +3737,7 @@ fn reranked_emission_reports_its_own_stages_in_telemetry() {
     };
     let params = SearchParameters {
         query: "chunk",
+        typing: false,
         query_vector: None,
         limit: 4,
         filter: None,
@@ -3832,6 +3846,7 @@ fn reranker_receives_doc_context_without_leaking_into_snippets() {
     let filename = FakeFilename { store: &store };
     let params = SearchParameters {
         query: "luznorte march 2026",
+        typing: false,
         query_vector: Some(&[1.0, 0.0, 0.0, 0.0]),
         limit: 5,
         filter: None,
@@ -4631,5 +4646,83 @@ fn a_file_without_text_keeps_its_place_among_reranked_documents() {
                 .map(|hit| hit.doc_id.as_str())
                 .collect::<Vec<_>>()
         );
+    }
+}
+
+#[test]
+fn typing_reaches_the_analysis_of_every_pass() {
+    // SPEC-0002-R75: the blocking pass of the engine's calls, and every
+    // emission of a session, read the query as typed.
+    let store = small_store();
+    let config = RankingConfig {
+        rerank: RerankConfig {
+            enabled: true,
+            ..RerankConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let reranker = OrdinalReranker::new();
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        cache: None,
+        per_pair_ms: None,
+        clock: None,
+        cost_sink: None,
+    };
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    for typing in [false, true] {
+        let params = SearchParameters {
+            query: "chunk text",
+            typing,
+            query_vector: None,
+            limit: 4,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
+            },
+            hydration: &store,
+            dedupe_hydration: Some(&store),
+            telemetry: false,
+        };
+
+        let outcome = seeky_search::search_with_ranking_reranked(&params, &config, None, &wiring)
+            .expect("blocking pass");
+        let last = outcome.analysis.concepts.last().expect("a word");
+        assert_eq!(last.start == seeky_core::WordStart::Typing, typing);
+
+        let mut collector = EmissionCollector::default();
+        let mut dense = seeky_search::NoDenseQuery;
+        let mut options = seeky_search::ProgressiveOptions {
+            observer: &mut collector,
+            dense: &mut dense,
+            stop_after: None,
+            started: std::time::Instant::now(),
+            handoff: None,
+        };
+        search_with_ranking_progressive_in(
+            &params,
+            &config,
+            None,
+            &QueryEnvironment::default(),
+            &wiring,
+            &seeky_search::SnippetWiring::none(),
+            &mut options,
+        )
+        .expect("progressive pass");
+        collector.emission(Emission::Reranked);
+        for payload in &collector.emissions {
+            let marks: Vec<(&str, bool)> = payload
+                .marks
+                .iter()
+                .map(|mark| (mark.text.as_str(), mark.start))
+                .collect();
+            assert_eq!(marks.first(), Some(&("chunk", false)), "{marks:?}");
+            assert!(marks.contains(&("text", typing)), "{marks:?}");
+        }
     }
 }

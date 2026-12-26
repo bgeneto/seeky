@@ -510,38 +510,6 @@ fn boolean(object: &Map<String, Value>, member: &'static str) -> Result<bool, An
     }
 }
 
-/// The distinct terms of a lexical query expression, in first-seen order.
-///
-/// The search pipeline hands the lexical channel an FTS5 expression of quoted
-/// prefix terms (`"renewal"* OR "term"*`, SPEC-0002 section 9.5). A challenger
-/// analyzer that has no prefix operator or a minimum term length reuses this
-/// parser instead of re-deriving terms from raw query text. `min_chars` drops
-/// terms the target tokenizer cannot match; quotes and the `*` operator are
-/// consumed, so the result is safe to place in a quoted FTS5 phrase.
-pub(crate) fn query_terms(text: &str, min_chars: usize) -> Vec<String> {
-    let mut terms: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let push = |current: &mut String, terms: &mut Vec<String>| {
-        let term = current.trim();
-        if !term.is_empty()
-            && term.chars().count() >= min_chars
-            && !terms.iter().any(|seen| seen == term)
-        {
-            terms.push(term.to_string());
-        }
-        current.clear();
-    };
-    for character in text.chars() {
-        if character.is_alphanumeric() {
-            current.push(character);
-        } else {
-            push(&mut current, &mut terms);
-        }
-    }
-    push(&mut current, &mut terms);
-    terms
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]

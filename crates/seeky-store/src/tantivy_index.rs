@@ -11,19 +11,19 @@
 //!
 //! The analyzer pipeline is the per-language one the FTS5 tokenizers cannot
 //! express: simple tokenizer, lowercase, ASCII folding, then the language
-//! stopword list and Snowball stemmer. The deployed lexical expression is a
-//! list of quoted prefix terms, so the challenger re-analyzes each term with
-//! the same pipeline and matches it as a term prefix, which keeps the
-//! comparison with the FTS5 baseline about the engine, not the query shape.
+//! stopword list and Snowball stemmer. A query is the forms of its concepts
+//! and its function words (ADR-0109), each analyzed with the same pipeline. A
+//! form of several tokens needs all of them, since the index stores no
+//! positions. No start of a word is searched.
 
-use crate::analyzer::{AnalyzerLanguage, LexicalAnalyzer, query_terms};
+use crate::analyzer::{AnalyzerLanguage, LexicalAnalyzer};
 use seeky_core::{
-    BackendDescriptor, ChangeSeq, FileSet, IndexError, IndexKind, LexicalIndex, LexicalIndexWriter,
-    LexicalQuery, PassageChange, PassageId, Scored, UnitFilter,
+    BackendDescriptor, ChangeSeq, FileSet, IndexError, IndexKind, LexicalAnswer, LexicalIndex,
+    LexicalIndexWriter, LexicalQuery, PassageChange, PassageId, Scored, UnitFilter,
 };
 use std::path::{Path, PathBuf};
 use tantivy::collector::TopDocs;
-use tantivy::query::{BooleanQuery, BoostQuery, Occur, Query, RegexQuery, TermSetQuery};
+use tantivy::query::{BooleanQuery, BoostQuery, Occur, Query, TermQuery, TermSetQuery};
 use tantivy::schema::{
     Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions, Value as _,
 };
@@ -124,40 +124,34 @@ impl TantivyLexicalIndex {
         analyze(&self.tokenizer, text)
     }
 
-    /// The analyzed terms of one deployed query expression.
-    ///
-    /// Terms that the pipeline drops (stopwords, over-long tokens) and terms
-    /// whose analysis yields nothing simply do not constrain the query.
-    fn analyzed_terms(&self, text: &str) -> Vec<String> {
-        let mut terms = Vec::new();
-        for term in query_terms(text, 0) {
-            for analyzed in analyze(&self.tokenizer, &term) {
-                if !terms.contains(&analyzed) {
-                    terms.push(analyzed);
-                }
-            }
+    /// The clause of one form: the term, or all the terms of a form of several
+    /// tokens. A form that the pipeline drops (a stopword, an over-long token)
+    /// constrains nothing.
+    fn form_clause(&self, form: &str) -> Option<Box<dyn Query>> {
+        let mut terms: Vec<Box<dyn Query>> = analyze(&self.tokenizer, form)
+            .iter()
+            .map(|token| {
+                let term = Term::from_field_text(self.fields.text, token);
+                Box::new(TermQuery::new(term, IndexRecordOption::WithFreqs)) as Box<dyn Query>
+            })
+            .collect();
+        if terms.len() > 1 {
+            let all = terms.into_iter().map(|term| (Occur::Must, term)).collect();
+            return Some(Box::new(BooleanQuery::new(all)));
         }
-        terms
+        terms.pop()
     }
 
-    /// One term-prefix clause, matching the FTS5 `"term"*` shape.
-    fn prefix_clause(&self, term: &str) -> Result<Box<dyn Query>, IndexError> {
-        // Analyzed terms are alphanumeric, so they need no regex escaping.
-        let pattern = format!("{term}.*");
-        RegexQuery::from_pattern(&pattern, self.fields.text)
-            .map(|query| Box::new(query) as Box<dyn Query>)
-            .map_err(|error| backend_error(&error))
-    }
-
-    fn text_query(&self, text: &str) -> Result<Option<Box<dyn Query>>, IndexError> {
-        let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
-        for term in self.analyzed_terms(text) {
-            clauses.push((Occur::Should, self.prefix_clause(&term)?));
-        }
-        if clauses.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(Box::new(BooleanQuery::new(clauses))))
+    fn text_query(&self, query: &LexicalQuery) -> Option<Box<dyn Query>> {
+        let clauses: Vec<(Occur, Box<dyn Query>)> = query
+            .concepts
+            .iter()
+            .flat_map(|concept| &concept.forms)
+            .chain(&query.function_words)
+            .filter_map(|form| self.form_clause(form))
+            .map(|clause| (Occur::Should, clause))
+            .collect();
+        (!clauses.is_empty()).then(|| Box::new(BooleanQuery::new(clauses)) as Box<dyn Query>)
     }
 
     /// The allowed-file set as one term-set clause (push-down, R22).
@@ -185,19 +179,30 @@ impl LexicalIndex for TantivyLexicalIndex {
         query: &LexicalQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+    ) -> Result<LexicalAnswer, IndexError> {
+        // Tantivy has its own fixed constants (SPEC-0010-R34).
+        if !query.bm25.validate()?.is_default() {
+            return Err(IndexError::Backend {
+                backend: BACKEND,
+                code: 1,
+            });
+        }
+        let none = || LexicalAnswer {
+            passages: Vec::new(),
+            by_start: vec![false; query.concepts.len()],
+        };
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(none());
         }
         let files = match filter {
             UnitFilter::All => None,
             UnitFilter::Files(files) => Some(files),
         };
         if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
+            return Ok(none());
         }
-        let Some(text) = self.text_query(&query.text)? else {
-            return Ok(Vec::new());
+        let Some(text) = self.text_query(query) else {
+            return Ok(none());
         };
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, text)];
         if let Some(filter) = Self::filter_query(files, self.fields.file) {
@@ -245,7 +250,10 @@ impl LexicalIndex for TantivyLexicalIndex {
                 .then_with(|| left.unit.cmp(&right.unit))
         });
         hits.truncate(limit);
-        Ok(hits)
+        Ok(LexicalAnswer {
+            passages: hits,
+            ..none()
+        })
     }
 }
 

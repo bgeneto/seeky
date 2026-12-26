@@ -189,6 +189,7 @@ fn measure_two_speed_gates() -> common::TestResult {
         query: "renewal".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     });
 
     // I1 and I2: rewrite one small document and wait for each visibility.
@@ -215,6 +216,7 @@ fn measure_two_speed_gates() -> common::TestResult {
                     query: token.clone(),
                     limit: Some(5),
                     utc_offset_minutes: None,
+                    typing: false,
                 })
                 .map(|response| !response.hits.is_empty())
                 .unwrap_or(false)
@@ -251,6 +253,7 @@ fn measure_two_speed_gates() -> common::TestResult {
                     query: query.to_string(),
                     limit: Some(20),
                     utc_offset_minutes: None,
+                    typing: false,
                 });
                 samples.push(started.elapsed().as_secs_f64() * 1_000.0);
             }

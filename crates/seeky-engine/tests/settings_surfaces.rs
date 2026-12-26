@@ -156,6 +156,7 @@ fn enabling_code_indexing_enqueues_background_jobs() -> common::TestResult {
         query: "coderustmarmot".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         before.hits.is_empty(),
@@ -168,6 +169,7 @@ fn enabling_code_indexing_enqueues_background_jobs() -> common::TestResult {
         query: "maintenance".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         document
@@ -219,6 +221,7 @@ fn disabling_code_indexing_removes_the_entries() -> common::TestResult {
         query: "coderustmarmot".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         indexed.hits.iter().any(|hit| hit.path.ends_with("main.rs")),
@@ -230,6 +233,7 @@ fn disabling_code_indexing_removes_the_entries() -> common::TestResult {
         query: "coderustmarmot".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         source.hits.is_empty(),
@@ -239,6 +243,7 @@ fn disabling_code_indexing_removes_the_entries() -> common::TestResult {
         query: "maintenance".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         document
@@ -318,6 +323,7 @@ fn code_job_claimed_after_disabling_creates_no_row() -> common::TestResult {
         query: "coderustmarmot".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         source.hits.is_empty(),
@@ -327,6 +333,7 @@ fn code_job_claimed_after_disabling_creates_no_row() -> common::TestResult {
         query: "main".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         by_name.hits.is_empty(),

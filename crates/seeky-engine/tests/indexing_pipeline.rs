@@ -263,6 +263,7 @@ fn pending_jobs_replay_after_a_restart() -> common::TestResult {
         query: "renewal".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(!response.hits.is_empty(), "the file is findable");
     engine.shutdown()?;
@@ -294,6 +295,7 @@ fn code_file_change_is_not_accepted_while_code_indexing_is_off() -> common::Test
         query: "main".into(),
         limit: Some(10),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(response.hits.iter().all(|hit| hit.title != "main"));
     engine.shutdown()?;
@@ -378,6 +380,7 @@ fn removed_file_is_deleted_from_every_index() -> common::TestResult {
         query: "\"document-00\"".into(),
         limit: Some(10),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         response

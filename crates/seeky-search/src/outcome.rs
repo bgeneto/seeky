@@ -6,9 +6,9 @@ use crate::document::{DocumentGroup, DocumentLayerReport, DuplicateCluster, Leng
 use crate::snippet::{self, ExtractOptions, PassageInput, SnippetClock, SnippetReport};
 use seeky_core::{
     CancelToken, ChunkContext, DedupeReport, DegradeReason, DepthReport, DocId, DocumentSignals,
-    FilterReport, HitUnit, Locator, PassageId, PassageSpan, QueryAnalysis, RankedHit,
+    FilterReport, HitUnit, Locator, PassageId, PassageSpan, QueryAnalysis, QueryWords, RankedHit,
     RankingCandidateDepths, RankingDiagnostics, RankingEvent, RerankOutcome, RetrieverRank,
-    SearchHit, SnippetConfig, SnippetError, SnippetScorer, StageTiming, UnitRef,
+    SearchHit, SnippetConfig, SnippetError, SnippetQuery, SnippetScorer, StageTiming, UnitRef,
 };
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -150,8 +150,10 @@ pub struct SnippetPass<'a> {
     pub enabled: bool,
     /// Validated snippet configuration.
     pub config: &'a SnippetConfig,
-    /// Folded query keys of the analysis, for highlighting (R9).
-    pub lexical_keys: &'a [String],
+    /// The words of the query as the full text searched them (R9).
+    pub words: &'a QueryWords,
+    /// The quoted phrases of the analysis.
+    pub phrases: &'a [String],
     /// Provisioned scorer; `None` keeps the heuristic baseline (R23).
     pub scorer: Option<&'a dyn SnippetScorer>,
     /// Time source of the per-result budget (R26).
@@ -321,12 +323,17 @@ pub fn build_hits(
             headroom_ms: snippets.headroom_ms,
             cancel: snippets.cancel,
         };
-        let mut batch =
-            snippet::extract_many(query, snippets.lexical_keys, &items, items.len(), &options)
-                .map_err(|error| match error {
-                    SnippetError::Cancelled => RankingError::Cancelled,
-                    other => RankingError::Snippet(other),
-                })?;
+        let query = SnippetQuery {
+            text: query,
+            words: snippets.words,
+            phrases: snippets.phrases,
+        };
+        let mut batch = snippet::extract_many(query, &items, items.len(), &options).map_err(
+            |error| match error {
+                SnippetError::Cancelled => RankingError::Cancelled,
+                other => RankingError::Snippet(other),
+            },
+        )?;
         batch.report.beyond_cap = passages.saturating_sub(budget);
         let mut texts: Vec<String> = vec![String::new(); top.len()];
         let mut details: Vec<Option<seeky_core::Snippet>> = vec![None; top.len()];
@@ -513,12 +520,12 @@ pub fn ranked_hits(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seeky_core::Modality;
+    use seeky_core::{Concept, ConceptKind, Modality, WordStart};
 
     /// Snippet inputs a test can own: config, keys, and a clock in one place.
     struct Pass {
         config: SnippetConfig,
-        keys: Vec<String>,
+        words: QueryWords,
         clock: crate::snippet::SnippetPassClock,
     }
 
@@ -529,7 +536,7 @@ mod tests {
                     enabled,
                     ..SnippetConfig::default()
                 },
-                keys: keys.iter().map(|key| (*key).to_string()).collect(),
+                words: words(keys),
                 clock: crate::snippet::SnippetPassClock::default(),
             }
         }
@@ -538,7 +545,8 @@ mod tests {
             SnippetPass {
                 enabled: self.config.enabled,
                 config: &self.config,
-                lexical_keys: &self.keys,
+                words: &self.words,
+                phrases: &[],
                 scorer: None,
                 clock: &self.clock,
                 cancel: None,
@@ -546,6 +554,20 @@ mod tests {
                 reuse: None,
             }
         }
+    }
+
+    /// One concept with one form for each word.
+    fn words(forms: &[&str]) -> QueryWords {
+        let concepts: Vec<Concept> = forms
+            .iter()
+            .map(|form| Concept {
+                word: (*form).to_string(),
+                forms: vec![(*form).to_string()],
+                kind: ConceptKind::Word,
+                start: WordStart::Never,
+            })
+            .collect();
+        QueryWords::new(&concepts, &[])
     }
 
     fn context(chunk_id: i64, doc: &str, start: i64) -> ChunkContext {
@@ -684,8 +706,11 @@ mod tests {
         .expect("hits");
         let expected = crate::snippet::extract(
             &seeky_core::SnippetRequest {
-                query: "renovação",
-                lexical_keys: &pass.keys,
+                query: SnippetQuery {
+                    text: "renovação",
+                    words: &pass.words,
+                    phrases: &[],
+                },
                 document_text: &chunk.text,
                 passage: &PassageSpan {
                     start_char: 0,

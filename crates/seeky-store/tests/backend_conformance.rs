@@ -12,7 +12,7 @@ mod common;
 use common::TestDir;
 use seeky_core::{
     FileId, FileSet, FilenameQuery, IndexKind, LexicalQuery, Modality, NameHit, PassageId,
-    QueryVector, Scored, UnitFilter, UnitRef,
+    QueryVector, Scored, UnitFilter, UnitRef, WordStart,
 };
 use seeky_store::{ReadSnapshot, Store, WriteCommand};
 
@@ -111,13 +111,11 @@ mod backend_conformance {
         let index = snapshot.lexical()?.expect("lexical backend");
         assert_eq!(index.descriptor().kind, IndexKind::Lexical);
         assert!(index.descriptor().supports_pushdown);
-        let query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
-        let first = index.search(&query, UnitFilter::All, 2)?;
+        let query = LexicalQuery::of_words("alpha", WordStart::Typing);
+        let first = index.search(&query, UnitFilter::All, 2)?.passages;
         assert_contract(&first, 2);
         assert_eq!(first.len(), 2);
-        let second = index.search(&query, UnitFilter::All, 2)?;
+        let second = index.search(&query, UnitFilter::All, 2)?.passages;
         assert_eq!(first, second, "identical snapshot and input must agree");
         // Every returned passage is committed in this snapshot.
         let hydrated = seeky_core::Hydration::hydrate(
@@ -134,13 +132,12 @@ mod backend_conformance {
         // SPEC-0006-R21: only units committed at or before the snapshot.
         let (_dir, store) = seeded()?;
         let before = store.read()?;
-        let query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
+        let query = LexicalQuery::of_words("alpha", WordStart::Typing);
         let old_hits = before
             .lexical()?
             .expect("lexical")
-            .search(&query, UnitFilter::All, 20)?;
+            .search(&query, UnitFilter::All, 20)?
+            .passages;
         assert_eq!(old_hits.len(), 6);
         let victim = all_files(&store)[0];
         store
@@ -151,13 +148,15 @@ mod backend_conformance {
         let new_hits = after
             .lexical()?
             .expect("lexical")
-            .search(&query, UnitFilter::All, 20)?;
+            .search(&query, UnitFilter::All, 20)?
+            .passages;
         assert_eq!(new_hits.len(), 5);
         // The pinned snapshot still serves the deleted unit.
         let pinned = before
             .lexical()?
             .expect("lexical")
-            .search(&query, UnitFilter::All, 20)?;
+            .search(&query, UnitFilter::All, 20)?
+            .passages;
         assert_eq!(pinned, old_hits);
         Ok(())
     }
@@ -219,11 +218,13 @@ mod backend_conformance {
         let allowed = FileSet::new(vec![files[4], files[5]]);
 
         let lexical = snapshot.lexical()?.expect("lexical");
-        let lexical_query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
-        let unfiltered = lexical.search(&lexical_query, UnitFilter::All, 20)?;
-        let pushed = lexical.search(&lexical_query, UnitFilter::Files(&allowed), 2)?;
+        let lexical_query = LexicalQuery::of_words("alpha", WordStart::Typing);
+        let unfiltered = lexical
+            .search(&lexical_query, UnitFilter::All, 20)?
+            .passages;
+        let pushed = lexical
+            .search(&lexical_query, UnitFilter::Files(&allowed), 2)?
+            .passages;
         assert_eq!(pushed.len(), 2);
         let allowed_passages = first_passages(&snapshot, &[files[4], files[5]]);
         assert!(
@@ -286,9 +287,7 @@ mod backend_conformance {
         let lexical = snapshot.lexical()?.expect("lexical");
         let filename = snapshot.filename()?.expect("filename");
         let vector = snapshot.vector(Modality::Text)?.expect("vector");
-        let lexical_query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
+        let lexical_query = LexicalQuery::of_words("alpha", WordStart::Typing);
         let filename_query = FilenameQuery::substring("alpha");
         let values = [1.0_f32, 0.25, 0.0, 0.0];
         let vector_query = QueryVector {
@@ -304,9 +303,12 @@ mod backend_conformance {
             let keep = (state >> 8) as usize % (files.len() + 1);
             let allowed = FileSet::new(files.iter().copied().take(keep).collect());
             let filter = UnitFilter::Files(&allowed);
-            let lexical_hits = lexical.search(&lexical_query, filter, limit)?;
+            let lexical_hits = lexical.search(&lexical_query, filter, limit)?.passages;
             assert_contract(&lexical_hits, limit);
-            assert_eq!(lexical_hits, lexical.search(&lexical_query, filter, limit)?);
+            assert_eq!(
+                lexical_hits,
+                lexical.search(&lexical_query, filter, limit)?.passages
+            );
             let filename_hits = filename.search(&filename_query, filter, limit)?;
             assert_name_contract(&filename_hits, limit);
             assert_eq!(
@@ -358,21 +360,24 @@ mod lexical_variant_conformance {
         let index = snapshot.lexical()?.expect("lexical backend");
         assert_eq!(index.descriptor().backend, "fts5-trigram");
         assert!(index.descriptor().supports_pushdown);
-        let query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
-        let first = index.search(&query, UnitFilter::All, 2)?;
+        let query = LexicalQuery::of_words("alpha", WordStart::Typing);
+        let first = index.search(&query, UnitFilter::All, 2)?.passages;
         assert_contract(&first, 2);
         assert_eq!(first.len(), 2);
-        assert_eq!(first, index.search(&query, UnitFilter::All, 2)?);
+        assert_eq!(first, index.search(&query, UnitFilter::All, 2)?.passages);
         let hydrated = seeky_core::Hydration::hydrate(
             &snapshot,
             &first.iter().map(|hit| hit.unit).collect::<Vec<_>>(),
         )?;
         assert_eq!(hydrated.len(), first.len());
         // A limit of zero and an off-by-one limit keep the contract.
-        assert!(index.search(&query, UnitFilter::All, 0)?.is_empty());
-        assert_eq!(index.search(&query, UnitFilter::All, 6)?.len(), 6);
+        assert!(
+            index
+                .search(&query, UnitFilter::All, 0)?
+                .passages
+                .is_empty()
+        );
+        assert_eq!(index.search(&query, UnitFilter::All, 6)?.passages.len(), 6);
         Ok(())
     }
 
@@ -385,11 +390,11 @@ mod lexical_variant_conformance {
         let files = all_files(&store);
         let allowed = FileSet::new(vec![files[4], files[5]]);
         let index = snapshot.lexical()?.expect("lexical");
-        let query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
-        let unfiltered = index.search(&query, UnitFilter::All, 20)?;
-        let pushed = index.search(&query, UnitFilter::Files(&allowed), 2)?;
+        let query = LexicalQuery::of_words("alpha", WordStart::Typing);
+        let unfiltered = index.search(&query, UnitFilter::All, 20)?.passages;
+        let pushed = index
+            .search(&query, UnitFilter::Files(&allowed), 2)?
+            .passages;
         assert_eq!(pushed.len(), 2);
         let allowed_passages = first_passages(&snapshot, &[files[4], files[5]]);
         assert_eq!(
@@ -463,12 +468,11 @@ fn zero_depth_returns_no_hits() -> Result<(), Box<dyn std::error::Error>> {
     let (_dir, store) = seeded()?;
     let snapshot = store.read()?;
     let lexical = snapshot.lexical()?.expect("lexical");
-    let lexical_query = LexicalQuery {
-        text: "\"alpha\"*".into(),
-    };
+    let lexical_query = LexicalQuery::of_words("alpha", WordStart::Typing);
     assert!(
         lexical
             .search(&lexical_query, UnitFilter::All, 0)?
+            .passages
             .is_empty()
     );
     let filename = snapshot.filename()?.expect("filename");

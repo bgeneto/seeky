@@ -169,7 +169,13 @@ fn damaged_full_text(store: &Store) -> String {
 
 /// Removes the files of the vector index while the engine runs: it cannot be
 /// opened any more.
-fn remove_vector_files(test_dir: &TestDir) -> TestResult {
+fn remove_vector_files(test_dir: &TestDir, engine: &Engine) -> TestResult {
+    // The checks of the start would find the files gone and make them again.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !engine.store_checks_ended_for_test() {
+        assert!(Instant::now() < deadline, "the checks did not end");
+        std::thread::yield_now();
+    }
     let components = test_dir.join("data").join("index").join("components");
     let mut removed = 0;
     for entry in std::fs::read_dir(components)? {
@@ -207,6 +213,7 @@ fn request(query: &str) -> SearchRequest {
         query: query.to_string(),
         limit: None,
         utc_offset_minutes: None,
+        typing: false,
     }
 }
 
@@ -309,13 +316,7 @@ fn a_search_answers_without_the_vector_index() -> TestResult {
     assert!(found_by(&healthy.hits).contains("semantic"));
     assert!(healthy.semantic_used);
 
-    // The checks of the start would find the files gone and make them again.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !engine.store_checks_ended_for_test() {
-        assert!(Instant::now() < deadline, "the checks did not end");
-        std::thread::yield_now();
-    }
-    remove_vector_files(&test_dir)?;
+    remove_vector_files(&test_dir, &engine)?;
     assert_answers_without_vectors(&engine)?;
 
     // With files of its own: the next start makes the lost ones again.
@@ -505,7 +506,7 @@ fn a_session_says_which_index_did_not_answer() -> TestResult {
     }
 
     let engine = reopened(&test_dir, engine, names_failed_their_check)?;
-    remove_vector_files(&test_dir)?;
+    remove_vector_files(&test_dir, &engine)?;
     let updates = session(&engine, "notice")?;
     assert_eq!(updates.first().unwrap().stage, Emission::Instant);
     for update in &updates {
@@ -596,7 +597,7 @@ fn a_reranked_upgrade_says_which_index_did_not_answer() -> TestResult {
 
     // A record of before is not served after a list that lacks an index.
     session_with(&engine, query, &live)?;
-    remove_vector_files(&test_dir)?;
+    remove_vector_files(&test_dir, &engine)?;
     let updates = session_with(&engine, query, &live)?;
     assert_eq!(missing(updates.last().unwrap()), [DegradeReason::NoVectors]);
     upgrade(&[DegradeReason::NoVectors])?;

@@ -2,7 +2,9 @@
 //! (SPEC-0002-R64, R65, ADR-0084).
 
 use crate::shutdown::join_within;
-use seeky_core::{ImageOcrFilterConfig, PREVIEW_MAX_PIXELS, PreviewPage, PreviewPageHighlights};
+use seeky_core::{
+    ImageOcrFilterConfig, Mark, PREVIEW_MAX_PIXELS, PreviewPage, PreviewPageHighlights,
+};
 use seeky_extract::ImageDecodeCaps;
 use seeky_extract::preview::image::preview_image_file;
 use seeky_extract::preview::pdf::PdfPreviewSession;
@@ -29,7 +31,7 @@ enum PreviewJob {
         library: PathBuf,
         path: PathBuf,
         page: u32,
-        terms: Vec<String>,
+        marks: Vec<Mark>,
         reply: mpsc::SyncSender<Option<PreviewPageHighlights>>,
     },
     ImageRender {
@@ -115,7 +117,7 @@ impl PreviewWorker {
         library: PathBuf,
         path: PathBuf,
         page: u32,
-        terms: Vec<String>,
+        marks: Vec<Mark>,
     ) -> Option<PreviewPageHighlights> {
         let tx = self.sender()?;
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
@@ -123,7 +125,7 @@ impl PreviewWorker {
             library,
             path,
             page,
-            terms,
+            marks,
             reply: reply_tx,
         })
         .ok()?;
@@ -200,10 +202,10 @@ fn run_worker(rx: &mpsc::Receiver<PreviewJob>) {
                 library,
                 path,
                 page,
-                terms,
+                marks,
                 reply,
             } => {
-                let highlights = pdf_session.page_highlights(&library, &path, page, &terms);
+                let highlights = pdf_session.page_highlights(&library, &path, page, &marks);
                 let _ = reply.send(highlights);
             }
             PreviewJob::ImageRender {

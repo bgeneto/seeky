@@ -13,7 +13,7 @@
 mod common;
 
 use common::TestDir;
-use seeky_core::{FileSet, LexicalQuery, ResolvedFilter, UnitFilter};
+use seeky_core::{FileSet, LexicalQuery, ResolvedFilter, UnitFilter, WordStart};
 use seeky_store::{LexicalAnalyzer, Store};
 
 /// Four synthetic passages: Portuguese with diacritics, English inflections,
@@ -71,10 +71,10 @@ fn indexed(analyzer: LexicalAnalyzer) -> (TestDir, Store) {
     (dir, store)
 }
 
-/// Passage ids matching a deployed lexical expression.
-fn ids(store: &Store, expression: &str, limit: usize) -> Vec<i64> {
+/// Passage ids matching the words of `words`, their start searched.
+fn ids(store: &Store, words: &str, limit: usize) -> Vec<i64> {
     let snapshot = store.read().expect("snapshot");
-    common::lexical_ids(&snapshot, expression, limit).expect("search")
+    common::lexical_ids(&snapshot, words, limit).expect("search")
 }
 
 fn all_files(store: &Store) -> Vec<seeky_core::FileId> {
@@ -118,18 +118,18 @@ fn trigram_variant_matches_substrings_and_reports_its_backend() {
     assert_eq!(index.descriptor().backend, "fts5-trigram");
     assert!(index.descriptor().supports_pushdown);
 
-    let substring = ids(&store, "\"atorio\"*", 10);
+    let substring = ids(&store, "atorio", 10);
     assert_eq!(substring.len(), 1, "substring of relatório: {substring:?}");
-    let identifier = ids(&store, "\"pipeline\"*", 10);
+    let identifier = ids(&store, "pipeline", 10);
     assert_eq!(identifier.len(), 1, "identifier substring: {identifier:?}");
     assert_ne!(substring, identifier);
 
     let (_baseline_dir, baseline) = indexed(folded());
     assert!(
-        ids(&baseline, "\"atorio\"*", 10).is_empty(),
+        ids(&baseline, "atorio", 10).is_empty(),
         "the as-built analyzer tokenizes whole words"
     );
-    assert_eq!(ids(&baseline, "\"pipeline\"*", 10).len(), 1);
+    assert_eq!(ids(&baseline, "pipeline", 10).len(), 1);
 }
 
 #[test]
@@ -137,11 +137,11 @@ fn trigram_variant_ignores_terms_shorter_than_three_characters() {
     // A trigram cannot index or match a 2-character term; the variant reports
     // no hit instead of an FTS5 syntax error.
     let (_dir, store) = indexed(trigram());
-    assert!(ids(&store, "\"de\"*", 10).is_empty());
-    assert!(ids(&store, "\"de\"* OR \"xyzzy\"*", 10).is_empty());
+    assert!(ids(&store, "de", 10).is_empty());
+    assert!(ids(&store, "de xyzzy", 10).is_empty());
     // A surviving term still matches when another is dropped.
-    assert_eq!(ids(&store, "\"de\"* OR \"atlas\"*", 10).len(), 1);
-    // An empty or punctuation-only expression is an empty result.
+    assert_eq!(ids(&store, "de atlas", 10).len(), 1);
+    // No word, or only punctuation, is an empty result.
     assert!(ids(&store, "", 10).is_empty());
     assert!(ids(&store, "\"", 10).is_empty());
     assert!(ids(&store, "\"\"\"\"", 10).is_empty());
@@ -153,7 +153,7 @@ fn trigram_variant_pushes_the_file_filter_down() {
     let (_dir, store) = indexed(trigram());
     let snapshot = store.read().expect("snapshot");
     let files = all_files(&store);
-    let hit = ids(&store, "\"relatorio\"*", 10);
+    let hit = ids(&store, "relatorio", 10);
     assert_eq!(hit.len(), 1);
     let owner = files
         .iter()
@@ -166,13 +166,12 @@ fn trigram_variant_pushes_the_file_filter_down() {
         .expect("owning file");
 
     let index = snapshot.lexical().expect("lexical").expect("backend");
-    let query = LexicalQuery {
-        text: "\"relatorio\"*".into(),
-    };
+    let query = LexicalQuery::of_words("relatorio", WordStart::Typing);
     let allowed = FileSet::new(vec![files[owner]]);
     let pushed = index
         .search(&query, UnitFilter::Files(&allowed), 5)
-        .expect("search");
+        .expect("search")
+        .passages;
     assert_eq!(pushed.len(), 1);
     assert_eq!(pushed[0].unit.0, hit[0]);
 
@@ -188,12 +187,14 @@ fn trigram_variant_pushes_the_file_filter_down() {
         index
             .search(&query, UnitFilter::Files(&without_owner), 5)
             .expect("search")
+            .passages
             .is_empty()
     );
     assert!(
         index
             .search(&query, UnitFilter::Files(&FileSet::new(Vec::new())), 5)
             .expect("search")
+            .passages
             .is_empty()
     );
 }
@@ -204,7 +205,7 @@ fn porter_analyzer_stems_english_inflections() {
     // passage that carries another. The as-built analyzer does not.
     let porter = LexicalAnalyzer::Fts5Porter;
     let (_dir, store) = indexed(porter);
-    let stemmed = ids(&store, "\"renewing\"*", 10);
+    let stemmed = ids(&store, "renewing", 10);
     assert_eq!(
         stemmed.len(),
         1,
@@ -213,10 +214,10 @@ fn porter_analyzer_stems_english_inflections() {
 
     let (_plain_dir, plain) = indexed(folded());
     assert!(
-        ids(&plain, "\"renewing\"*", 10).is_empty(),
+        ids(&plain, "renewing", 10).is_empty(),
         "unicode61 keeps inflections distinct"
     );
-    assert_eq!(ids(&plain, "\"renewal\"*", 10).len(), 1);
+    assert_eq!(ids(&plain, "renewal", 10).len(), 1);
 }
 
 #[test]
@@ -224,12 +225,12 @@ fn diacritic_folding_is_an_ablation_with_observable_behavior() {
     // remove_diacritics 2 folds the unaccented query onto the accented text;
     // remove_diacritics 0 keeps them apart, in both directions.
     let (_folded_dir, folded_store) = indexed(folded());
-    assert_eq!(ids(&folded_store, "\"relatorio\"*", 10).len(), 1);
-    assert_eq!(ids(&folded_store, "\"relatório\"*", 10).len(), 1);
+    assert_eq!(ids(&folded_store, "relatorio", 10).len(), 1);
+    assert_eq!(ids(&folded_store, "relatório", 10).len(), 1);
 
     let (_sensitive_dir, sensitive_store) = indexed(sensitive());
-    assert!(ids(&sensitive_store, "\"relatorio\"*", 10).is_empty());
-    assert_eq!(ids(&sensitive_store, "\"relatório\"*", 10).len(), 1);
+    assert!(ids(&sensitive_store, "relatorio", 10).is_empty());
+    assert_eq!(ids(&sensitive_store, "relatório", 10).len(), 1);
 }
 
 #[test]
@@ -279,32 +280,28 @@ fn the_default_analyzer_keeps_the_as_built_table() {
 #[test]
 fn malformed_queries_never_panic() {
     // AGENTS section 6: hostile input yields a typed error or an empty result.
-    let (_dir, store) = indexed(trigram());
     let long = "a".repeat(4096);
-    for expression in [
-        "\"unbalanced",
-        "(",
-        ")",
-        "*",
-        "\u{0}",
-        "\"nul\u{0}inside\"*",
-        long.as_str(),
-        "\"a\"* AND (\"b\"* OR",
-        "NEAR(\"a\" \"b\")",
-    ] {
+    for analyzer in [trigram(), folded()] {
+        let (_dir, store) = indexed(analyzer);
         let snapshot = store.read().expect("snapshot");
         let index = snapshot.lexical().expect("lexical").expect("backend");
-        let result = index.search(
-            &LexicalQuery {
-                text: expression.to_string(),
-            },
-            UnitFilter::All,
-            10,
-        );
-        assert!(
-            result.is_ok(),
-            "unexpected error for {expression:?}: {result:?}"
-        );
+        for words in [
+            "\"unbalanced",
+            "(",
+            ")",
+            "*",
+            "\u{0}",
+            "\"nul\u{0}inside\"*",
+            long.as_str(),
+            "\"a\"* AND (\"b\"* OR",
+            "NEAR(\"a\" \"b\")",
+        ] {
+            for start in [WordStart::Typing, WordStart::WhenAlone] {
+                let query = LexicalQuery::of_words(words, start);
+                let result = index.search(&query, UnitFilter::All, 10);
+                assert!(result.is_ok(), "unexpected error for {words:?}: {result:?}");
+            }
+        }
     }
 }
 

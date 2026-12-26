@@ -40,6 +40,7 @@ fn hits_for(
             query: query.to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         })?
         .hits
         .len())

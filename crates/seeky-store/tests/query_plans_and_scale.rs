@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use seeky_core::{
     FileId, FileSet, FilenameQuery, LexicalQuery, Modality, PassageId, QueryVector, UnitFilter,
-    UnitRef,
+    UnitRef, WordStart,
 };
 use seeky_store::WriteCommand;
 
@@ -55,13 +55,12 @@ fn large_file_set_exceeding_sqlite_variable_limit_does_not_fail_search() -> Test
         .lexical()?
         .expect("lexical")
         .search(
-            &LexicalQuery {
-                text: "quarterly".into(),
-            },
+            &LexicalQuery::of_words("quarterly", WordStart::Never),
             filter,
             10,
         )
-        .expect("lexical search with >32766 allowed files must succeed");
+        .expect("lexical search with >32766 allowed files must succeed")
+        .passages;
     assert_eq!(lexical.len(), 1);
 
     let filename = snapshot

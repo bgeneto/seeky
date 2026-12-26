@@ -26,9 +26,9 @@
 use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, CancelToken, ChunkContext, CrossEncoderReranker,
     FileId, FilenameIndex, FilenameQuery, Hydration, IndexError, IndexKind, InferError,
-    LengthBucket, LengthConfig, LexicalIndex, LexicalQuery, Metric, Modality, ModelRole, NameHit,
-    PassageId, Precision, ProviderKind, QueryVector, RankingConfig, RerankOptions, Scored,
-    StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    LengthBucket, LengthConfig, LexicalAnswer, LexicalIndex, LexicalQuery, Metric, Modality,
+    ModelRole, NameHit, PassageId, Precision, ProviderKind, QueryVector, RankingConfig,
+    RerankOptions, Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, IndexState, RankingOutcome, RerankCache, SearchParameters, length_bias,
@@ -162,6 +162,19 @@ fn terms(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The words the fake looks for: the word of each concept as typed, folded, and
+/// the function words.
+fn wanted_of(query: &LexicalQuery) -> Vec<String> {
+    let words: Vec<&str> = query
+        .concepts
+        .iter()
+        .filter_map(|concept| concept.forms.first())
+        .chain(&query.function_words)
+        .map(String::as_str)
+        .collect();
+    terms(&words.join(" "))
+}
+
 struct FakeLexical<'a> {
     corpus: &'a Corpus,
 }
@@ -176,8 +189,8 @@ impl LexicalIndex for FakeLexical<'_> {
         query: &LexicalQuery,
         _filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-        let wanted = terms(&query.text);
+    ) -> Result<LexicalAnswer, IndexError> {
+        let wanted = wanted_of(query);
         let mut hits: Vec<Scored<PassageId>> = self
             .corpus
             .passages
@@ -201,7 +214,10 @@ impl LexicalIndex for FakeLexical<'_> {
                 .then_with(|| left.unit.cmp(&right.unit))
         });
         hits.truncate(limit);
-        Ok(hits)
+        Ok(LexicalAnswer {
+            passages: hits,
+            by_start: Vec::new(),
+        })
     }
 }
 
@@ -426,6 +442,7 @@ fn run(
     let query_vector = query_vector(query);
     let parameters = SearchParameters {
         query,
+        typing: false,
         query_vector: Some(&query_vector),
         limit: 50,
         filter: None,

@@ -102,6 +102,9 @@ pub struct Retrieval {
     pub rankings: Vec<FusionRanking>,
     /// Lexical units, in backend rank order.
     pub lexical: Vec<UnitRef>,
+    /// For each concept of the query, whether the full text searched its start
+    /// (SPEC-0006-R74). Empty when it was not asked or did not answer.
+    pub by_start: Vec<bool>,
     /// Dense units, in backend rank order.
     pub dense: Vec<UnitRef>,
     /// Filename units, one for each file hit, in backend rank order.
@@ -270,6 +273,11 @@ pub fn retrieve(
         }
     }
     // The lexical failure keeps its v1 precedence over a filename one.
+    let mut by_start = Vec::new();
+    let lexical = lexical.map(|answer| {
+        by_start = answer.by_start;
+        answer.passages
+    });
     let lexical = unanswered.settle(RetrieverKind::Lexical, lexical)?;
     let filename = unanswered.settle(RetrieverKind::Filename, filename)?;
     let dense = unanswered.settle(RetrieverKind::Dense, dense)?;
@@ -312,6 +320,7 @@ pub fn retrieve(
 
     Ok(Retrieval {
         lexical: rankings[1].units.clone(),
+        by_start,
         dense: rankings[2].units.clone(),
         filename: rankings[0].units.clone(),
         rankings,
@@ -381,8 +390,9 @@ mod tests {
     use super::*;
     use seeky_core::{
         BackendDescriptor, ChunkContext, FileId, FilenameIndex, FilenameQuery, Hydration,
-        IndexError, IndexKind, LengthBucket, LengthConfig, LexicalIndex, LexicalQuery, Modality,
-        NameHit, Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+        IndexError, IndexKind, LengthBucket, LengthConfig, LexicalAnswer, LexicalIndex,
+        LexicalQuery, Modality, NameHit, Scored, StoreError, UnitFilter, UnitRef, VectorIndex,
+        VectorSpace,
     };
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -404,10 +414,11 @@ mod tests {
         seeky_core::QueryAnalysis {
             normalized: "alpha".into(),
             semantic_text: "alpha".into(),
-            lexical_keys: vec!["alpha".into()],
+            concepts: seeky_core::LexicalQuery::of_words("alpha", seeky_core::WordStart::Never)
+                .concepts,
+            function_words: Vec::new(),
             phrases: Vec::new(),
             boolean: None,
-            identifiers: Vec::new(),
             filename_like: false,
             filters: None,
             filter_syntax: Vec::new(),
@@ -473,17 +484,20 @@ mod tests {
             _query: &seeky_core::LexicalQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-            Ok(vec![
-                Scored {
-                    unit: PassageId(3),
-                    score: 9.0,
-                },
-                Scored {
-                    unit: PassageId(1),
-                    score: 7.0,
-                },
-            ])
+        ) -> Result<LexicalAnswer, IndexError> {
+            Ok(LexicalAnswer {
+                by_start: Vec::new(),
+                passages: vec![
+                    Scored {
+                        unit: PassageId(3),
+                        score: 9.0,
+                    },
+                    Scored {
+                        unit: PassageId(1),
+                        score: 7.0,
+                    },
+                ],
+            })
         }
     }
 
@@ -790,18 +804,21 @@ mod tests {
             _query: &LexicalQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+        ) -> Result<LexicalAnswer, IndexError> {
             self.rendezvous.meet();
-            Ok(vec![
-                Scored {
-                    unit: PassageId(3),
-                    score: 9.0,
-                },
-                Scored {
-                    unit: PassageId(1),
-                    score: 9.0,
-                },
-            ])
+            Ok(LexicalAnswer {
+                by_start: Vec::new(),
+                passages: vec![
+                    Scored {
+                        unit: PassageId(3),
+                        score: 9.0,
+                    },
+                    Scored {
+                        unit: PassageId(1),
+                        score: 9.0,
+                    },
+                ],
+            })
         }
     }
 
@@ -843,17 +860,20 @@ mod tests {
             _query: &LexicalQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-            Ok(vec![
-                Scored {
-                    unit: PassageId(3),
-                    score: 9.0,
-                },
-                Scored {
-                    unit: PassageId(1),
-                    score: 9.0,
-                },
-            ])
+        ) -> Result<LexicalAnswer, IndexError> {
+            Ok(LexicalAnswer {
+                by_start: Vec::new(),
+                passages: vec![
+                    Scored {
+                        unit: PassageId(3),
+                        score: 9.0,
+                    },
+                    Scored {
+                        unit: PassageId(1),
+                        score: 9.0,
+                    },
+                ],
+            })
         }
     }
 
@@ -906,7 +926,8 @@ mod tests {
             UnitFilter::All,
             &length,
         )
-        .expect("reference lexical");
+        .expect("reference lexical")
+        .passages;
         let expected_filename = filename::search(
             Some(&reference_filename),
             &analysis,

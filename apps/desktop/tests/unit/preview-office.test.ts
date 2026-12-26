@@ -230,7 +230,7 @@ describe("OfficePreview component (SPEC-0014 R123)", () => {
         rowHint: null,
         slideHint: null,
         fetchOffice: async () => documentPreview(),
-        highlightTerms: [],
+        marks: [],
         onSwitchToText: () => undefined,
         onFailed: () => undefined,
       }),
@@ -288,7 +288,7 @@ describe("OfficePreview component (SPEC-0014 R123)", () => {
           calls.push([id, sheet, row, slide]);
           return spreadsheetPreview();
         },
-        highlightTerms: [],
+        marks: [],
         onSwitchToText: () => undefined,
         onFailed: () => undefined,
       }),
@@ -367,7 +367,7 @@ describe("OfficePreview component (SPEC-0014 R123)", () => {
         rowHint: null,
         slideHint: 2,
         fetchOffice: async () => presentationPreview(),
-        highlightTerms: ["marmot"],
+        marks: [{ text: "marmot", start: false }],
         onSwitchToText: () => undefined,
         onFailed: () => undefined,
       }),
@@ -423,6 +423,49 @@ describe("OfficePreview component (SPEC-0014 R123)", () => {
   });
 
   // SPEC-0014-R123
+  test("office_preview_marks_a_plural_and_no_part_of_a_word", async () => {
+    const run = { bold: false, italic: false, code: false };
+    const view = renderLocalized(
+      createElement(OfficePreview, {
+        docId: "docx-marks",
+        title: "Contracts",
+        mode: "document",
+        sheetHint: null,
+        rowHint: null,
+        slideHint: null,
+        fetchOffice: async (): Promise<PreviewOffice> => ({
+          kind: "document",
+          truncated: false,
+          bytes_read: 64,
+          blocks: [
+            {
+              kind: "paragraph",
+              runs: [{ ...run, text: "Os contratos, o atacado e a data." }],
+            },
+          ],
+        }),
+        marks: [
+          { text: "contratos", start: false },
+          { text: "ata", start: false },
+        ],
+        onSwitchToText: () => undefined,
+        onFailed: () => undefined,
+      }),
+      "en",
+    );
+
+    await waitFor(() => {
+      assert.ok(view.container.querySelector("mark.snippet-hit"));
+    });
+    assert.deepEqual(
+      Array.from(view.container.querySelectorAll("mark.snippet-hit")).map(
+        (mark) => mark.textContent,
+      ),
+      ["contratos"],
+    );
+  });
+
+  // SPEC-0014-R123
   test("office_preview_highlights_folded_terms_shows_truncation_and_falls_back_to_text", async () => {
     let switched = 0;
     const scrolled: Element[] = [];
@@ -442,7 +485,7 @@ describe("OfficePreview component (SPEC-0014 R123)", () => {
         rowHint: 230,
         slideHint: null,
         fetchOffice: async () => spreadsheetPreview(),
-        highlightTerms: ["ORCAMENTO"],
+        marks: [{ text: "orcamento", start: false }],
         onSwitchToText: () => {
           switched += 1;
         },
@@ -490,7 +533,7 @@ describe("OfficePreview component (SPEC-0014 R123)", () => {
         fetchOffice: async () => {
           throw new Error("read failed");
         },
-        highlightTerms: [],
+        marks: [],
         onSwitchToText: () => undefined,
         onFailed: () => {
           failed += 1;

@@ -8,8 +8,8 @@
 use super::*;
 use crate::query::normalize::fold;
 use seeky_core::{
-    ActiveModelDescriptor, HighlightKind, Locator, Modality, ModelRole, Precision, ProviderKind,
-    SnippetEngineKind, SnippetScorerId,
+    ActiveModelDescriptor, Concept, ConceptKind, HighlightKind, Locator, Modality, ModelRole,
+    Precision, ProviderKind, QueryWords, SnippetEngineKind, SnippetScorerId, WordStart,
 };
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,6 +17,31 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 // ---------------------------------------------------------------------------
 // Fixtures and helpers
 // ---------------------------------------------------------------------------
+
+/// One concept with one form for each key: the words of a query as the matcher
+/// gets them.
+fn words_of(keys: &[String]) -> QueryWords {
+    let concepts: Vec<Concept> = keys
+        .iter()
+        .map(|key| Concept {
+            word: key.clone(),
+            forms: vec![key.clone()],
+            kind: ConceptKind::Word,
+            start: WordStart::Never,
+        })
+        .collect();
+    QueryWords::new(&concepts, &[])
+}
+
+/// The query as the analyzer reads it, without an index that was asked.
+fn analyzed(query: &str) -> (QueryWords, Vec<String>) {
+    let analysis = crate::query::analyze(
+        query,
+        &seeky_core::QueryConfig::default(),
+        &crate::query::QueryEnvironment::default(),
+    );
+    (QueryWords::new(&analysis.concepts, &[]), analysis.phrases)
+}
 
 /// One extraction case: a document text, a character span, and folded keys.
 struct Case {
@@ -61,10 +86,14 @@ impl Case {
     ) -> Result<ExtractOutcome, SnippetError> {
         let clock = SnippetPassClock::default();
         let passage = self.span();
+        let words = words_of(&self.keys);
         extract(
             &SnippetRequest {
-                query,
-                lexical_keys: &self.keys,
+                query: SnippetQuery {
+                    text: query,
+                    words: &words,
+                    phrases: &[],
+                },
                 document_text: &self.text,
                 passage: &passage,
                 passage_rank: 0,
@@ -155,7 +184,7 @@ impl SnippetScorer for FakeScorer {
 
     fn score_sentences(
         &self,
-        _query: &str,
+        _query: &SnippetQuery<'_>,
         sentences: &[&str],
         options: SnippetOptions,
         cancel: &CancelToken,
@@ -255,10 +284,14 @@ fn run_model(
     cancel: Option<&CancelToken>,
 ) -> Result<ExtractOutcome, SnippetError> {
     let passage = case.span();
+    let words = words_of(&case.keys);
     extract(
         &SnippetRequest {
-            query,
-            lexical_keys: &case.keys,
+            query: SnippetQuery {
+                text: query,
+                words: &words,
+                phrases: &[],
+            },
             document_text: &case.text,
             passage: &passage,
             passage_rank: 0,
@@ -621,23 +654,56 @@ fn highlights_only_where_a_query_term_occurs() {
 }
 
 #[test]
-fn empty_or_stopword_query_returns_leading_window() {
-    // SPEC-0011-R11: deterministic leading window, no highlights.
+fn a_query_without_a_word_returns_the_leading_window() {
+    // SPEC-0011-R11: deterministic leading window, no highlights. A query of
+    // function words only has them as its words, and they are marked.
     let text = REPORT;
-    for query in ["", "the of and", "o de e para"] {
-        let keys = crate::snippet::scorer::content_keys(
-            &query
-                .split_whitespace()
-                .map(str::to_string)
-                .collect::<Vec<_>>(),
-        );
-        let case = Case::whole(text, &keys.iter().map(String::as_str).collect::<Vec<_>>());
-        let first = case.run(query).expect("snippet").snippet;
-        let second = case.run(query).expect("snippet").snippet;
-        assert_eq!(first, second);
+    let config = SnippetConfig::default();
+    let clock = SnippetPassClock::default();
+    let passage = Case::whole(text, &[]).span();
+    let run = |query: &str| {
+        let (words, phrases) = analyzed(query);
+        extract(
+            &SnippetRequest {
+                query: SnippetQuery {
+                    text: query,
+                    words: &words,
+                    phrases: &phrases,
+                },
+                document_text: text,
+                passage: &passage,
+                passage_rank: 0,
+            },
+            &ExtractOptions {
+                config: &config,
+                scorer: None,
+                clock: &clock,
+                headroom_ms: None,
+                cancel: None,
+            },
+        )
+        .expect("snippet")
+        .snippet
+    };
+    for query in ["", "   ", "??? !!!"] {
+        let first = run(query);
+        assert_eq!(first, run(query));
         assert_eq!(first.start_utf8, 0, "query {query:?}");
         assert!(first.highlights.is_empty(), "query {query:?}");
     }
+    let marked = run("o de do");
+    let found: Vec<&str> = marked
+        .highlights
+        .iter()
+        .map(|hit| &marked.text[hit.start_utf8 as usize..hit.end_utf8 as usize])
+        .collect();
+    assert!(!found.is_empty());
+    assert!(
+        found
+            .iter()
+            .all(|word| ["o", "de", "do"].contains(&fold(word).as_str())),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -696,7 +762,7 @@ fn folding_tables_match_the_active_analyzer_version() {
         fold(&snippet.text[highlight.start_utf8 as usize..highlight.end_utf8 as usize]),
         "renovacao"
     );
-    assert_eq!(HEURISTIC_VERSION, 1, "the heuristic formula version");
+    assert_eq!(HEURISTIC_VERSION, 2, "the heuristic formula version");
 }
 
 #[test]
@@ -806,9 +872,13 @@ fn no_snippet_beyond_max_results() {
         ..SnippetConfig::default()
     };
     let clock = SnippetPassClock::default();
+    let words = words_of(&["orcamento".to_string()]);
     let outcome = extract_many(
-        "orçamento",
-        &["orcamento".to_string()],
+        SnippetQuery {
+            text: "orçamento",
+            words: &words,
+            phrases: &[],
+        },
         &items,
         5,
         &ExtractOptions {
@@ -849,9 +919,13 @@ fn evaluation_depth_above_cap_gets_no_snippet_and_is_counted() {
         ..SnippetConfig::default()
     };
     let clock = SnippetPassClock::default();
+    let words = words_of(&[]);
     let outcome = extract_many(
-        "contratos",
-        &[],
+        SnippetQuery {
+            text: "contratos",
+            words: &words,
+            phrases: &[],
+        },
         &items,
         100,
         &ExtractOptions {
@@ -904,9 +978,13 @@ fn cancel_is_polled_between_results_and_batches() {
         })
         .collect();
     let config = model_config(SnippetEngineKind::BiEncoder);
+    let words = words_of(&[]);
     let error = extract_many(
-        "",
-        &[],
+        SnippetQuery {
+            text: "",
+            words: &words,
+            phrases: &[],
+        },
         &items,
         3,
         &ExtractOptions {
@@ -963,9 +1041,13 @@ fn missing_offsets_are_typed_and_degrade_one_result() {
     ];
     let config = SnippetConfig::default();
     let clock = SnippetPassClock::default();
+    let words = words_of(&[]);
     let outcome = extract_many(
-        "contratos",
-        &[],
+        SnippetQuery {
+            text: "contratos",
+            words: &words,
+            phrases: &[],
+        },
         &items,
         2,
         &ExtractOptions {
@@ -1005,9 +1087,13 @@ fn offsets_out_of_range_do_not_fail_the_search() {
     }];
     let config = SnippetConfig::default();
     let clock = SnippetPassClock::default();
+    let words = words_of(&[]);
     let outcome = extract_many(
-        "",
-        &[],
+        SnippetQuery {
+            text: "",
+            words: &words,
+            phrases: &[],
+        },
         &items,
         1,
         &ExtractOptions {
@@ -1141,10 +1227,14 @@ fn locator_is_passed_through_unchanged() {
         };
         let clock = SnippetPassClock::default();
         let config = SnippetConfig::default();
+        let words = words_of(&[]);
         let outcome = extract(
             &SnippetRequest {
-                query: "contratos",
-                lexical_keys: &[],
+                query: SnippetQuery {
+                    text: "contratos",
+                    words: &words,
+                    phrases: &[],
+                },
                 document_text: text,
                 passage: &passage,
                 passage_rank: 0,
@@ -1177,10 +1267,14 @@ fn locator_never_derived_from_offsets() {
             end_char: chars,
             locator,
         };
+        let words = words_of(&["frase".to_string()]);
         let outcome = extract(
             &SnippetRequest {
-                query: "frase",
-                lexical_keys: &["frase".to_string()],
+                query: SnippetQuery {
+                    text: "frase",
+                    words: &words,
+                    phrases: &[],
+                },
                 document_text: text,
                 passage: &passage,
                 passage_rank: 0,
@@ -1265,10 +1359,14 @@ fn absent_scorer_falls_back_to_heuristic() {
     let config = model_config(SnippetEngineKind::BiEncoder);
     let clock = SnippetPassClock::default();
     let passage = case.span();
+    let words = words_of(&case.keys);
     let outcome = extract(
         &SnippetRequest {
-            query: "orçamento",
-            lexical_keys: &case.keys,
+            query: SnippetQuery {
+                text: "orçamento",
+                words: &words,
+                phrases: &[],
+            },
             document_text: &case.text,
             passage: &passage,
             passage_rank: 0,
@@ -1349,4 +1447,92 @@ fn challengers_run_behind_the_scorer_trait() {
         assert_eq!(outcome.snippet.strategy, engine.strategy());
         assert_eq!(scorer.calls(), 1);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Cost
+// ---------------------------------------------------------------------------
+
+/// `cargo test --release -p seeky-search --lib snippet_microbenchmark -- --ignored --nocapture`
+#[test]
+#[ignore = "release microbenchmark; run explicitly with --release --ignored"]
+#[allow(clippy::print_stdout)]
+fn snippet_microbenchmark() {
+    const RESULTS: usize = 50;
+    const RUNS: usize = 400;
+    let sentences = [
+        "A renovação do contrato de aluguel foi aprovada pelo conselho em março. ",
+        "O relatório descreve as despesas, os prazos e as equipas envolvidas no projeto. ",
+        "Os orçamentos anuais seguem o plano aprovado na reunião anterior. ",
+        "Nada mais foi registrado sobre o assunto nesta página do documento. ",
+    ];
+    let texts: Vec<String> = (0..RESULTS)
+        .map(|result| {
+            (result..)
+                .map(|n| sentences[n % sentences.len()])
+                .flat_map(str::chars)
+                .take(1_800)
+                .collect()
+        })
+        .collect();
+    let items: Vec<PassageInput<'_>> = texts
+        .iter()
+        .enumerate()
+        .map(|(rank, text)| PassageInput {
+            document_text: text,
+            passage: PassageSpan {
+                start_char: 0,
+                end_char: 1_800,
+                locator: Locator::Page { page: 1 },
+            },
+            passage_rank: rank,
+        })
+        .collect();
+    let query = "renovação contrato orçamento anual conselho aluguel";
+    let analysis = crate::query::analyze(
+        query,
+        &seeky_core::QueryConfig::default(),
+        &crate::query::QueryEnvironment::default(),
+    );
+    let by_start = vec![false; analysis.concepts.len()];
+    let config = SnippetConfig {
+        max_results: RESULTS,
+        ..SnippetConfig::default()
+    };
+    let clock = SnippetPassClock::default();
+    let options = ExtractOptions {
+        config: &config,
+        scorer: None,
+        clock: &clock,
+        headroom_ms: None,
+        cancel: None,
+    };
+    let mut times: Vec<u128> = (0..RUNS)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            // The words are made once for a query, as the pipeline does.
+            let words = QueryWords::new(&analysis.concepts, &by_start);
+            let query = SnippetQuery {
+                text: query,
+                words: &words,
+                phrases: &analysis.phrases,
+            };
+            let outcome = extract_many(query, &items, RESULTS, &options).expect("pass");
+            let time = started.elapsed().as_micros();
+            assert_eq!(outcome.report.computed, RESULTS);
+            assert!(
+                outcome
+                    .snippets
+                    .iter()
+                    .all(|s| !s.as_ref().expect("s").highlights.is_empty())
+            );
+            time
+        })
+        .collect();
+    times.sort_unstable();
+    println!(
+        "{RESULTS} snippets: p50 {} us, p95 {} us",
+        times[RUNS / 2],
+        times[RUNS * 95 / 100]
+    );
 }

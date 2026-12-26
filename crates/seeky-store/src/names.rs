@@ -1,14 +1,22 @@
-//! The names of files: the two scans of the `sql-filename` backend, the parser
-//! of a query over names, the score of a name, and the table of names with its
-//! cache (SPEC-0006-R45, R57, R72).
+//! The names of files: the two modes of the `sql-filename` backend, the matcher
+//! of the words of a query, the score of a name, and the table of names with its
+//! cache (SPEC-0006-R45, R57, R72, SPEC-0010-R78 to R83).
+
+mod places;
 
 use crate::Result;
 use crate::error::sqlite_to_store_error;
 use crate::index::{MAX_INLINE_FILE_BINDS, SharedConnection, push_file_predicate};
+use places::{Arena, Places};
 use rusqlite::Connection;
-use seeky_core::{FileId, FileSet, NameHit, PassageId, UnitRef};
+use seeky_core::{
+    Concept, ConceptKind, FileId, FileSet, FilenameQuery, MAX_CONCEPTS, NameHit, PassageId,
+    UnitRef, WordStart, pieces,
+};
 use std::num::NonZeroI64;
+use std::ops::BitOr;
 use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 /// The filename scan: every file with its ordinal-0 passage. The file
 /// predicate is appended; matching and ordering happen in Rust.
@@ -69,8 +77,8 @@ pub(crate) fn filename_files(
         let raw_title = text_column(row, 1)?;
         title.clear();
         path.clear();
-        crate::bm25::fold_into(raw_title, &mut title);
-        crate::bm25::fold_into(text_column(row, 2)?, &mut path);
+        crate::fold::fold_into(raw_title, &mut title);
+        crate::fold::fold_into(text_column(row, 2)?, &mut path);
         if !terms
             .iter()
             .any(|term| title.contains(term.as_str()) || path.contains(term.as_str()))
@@ -102,9 +110,10 @@ pub(crate) fn filename_files(
     Ok(hits)
 }
 
-/// The filename scan for `FilenameScoring::Scored` (SPEC-0006-R57): reads only
-/// `title`, root-relative `rel_path`, `ext`, and `modified` — never `files.path`
-/// — so root and user home components never match.
+/// The rows of the table of names for `FilenameScoring::Scored`
+/// (SPEC-0006-R57): only `title`, root-relative `rel_path`, `ext`, and
+/// `modified` — never `files.path` — so root and user home components never
+/// match.
 ///
 /// Each file is there once, with or without passages (R72). The first passage of
 /// a file is a seek in the partial index of the ordinal 0. The identity is read
@@ -116,8 +125,6 @@ const FILENAME_SCORED_SCAN_SQL: &str = "SELECT f.id, f.title, f.rel_path, f.ext,
      FROM files f
      WHERE 1";
 
-/// Maximum unique query terms tracked in the bitmask scorer.
-const MAX_SCORED_FILENAME_TERMS: usize = 64;
 /// Weight of directory-segment IDF coverage relative to title IDF coverage.
 const SCORED_DIR_WEIGHT: f64 = 0.5;
 /// Bonus when the folded query stem equals the folded title stem.
@@ -125,30 +132,10 @@ const SCORED_STEM_BONUS: f64 = 0.25;
 /// Bonus when the query's trailing extension matches the file's extension.
 const SCORED_EXT_BONUS: f64 = 0.15;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ScoredTermMatch {
-    /// Numeric term, two-character term, or mixed alphanumeric token: equal token only.
-    Exact,
-    /// Alphabetic term of three or more characters: equal or prefix token.
-    Prefix,
-}
-
-#[derive(Debug)]
-struct ScoredQueryTerm {
-    text: String,
-    kind: ScoredTermMatch,
-}
-
-#[derive(Debug)]
-struct ParsedScoredQuery {
-    terms: Vec<ScoredQueryTerm>,
-    /// Bitmask of query terms grouped by their first UTF-8 byte for O(1) token rejection.
-    by_first_byte: [u64; 256],
-    /// Folded basename of the query stem (for exact-stem bonus comparison).
-    folded_stem_basename: String,
-    /// Lowercase ASCII trailing extension (without leading dot), when present.
-    ext: Option<String>,
-}
+/// Stands in the folded text of a title and of a folder name where two pieces of
+/// one word meet (SPEC-0010-R80). It is no letter and no digit, so a piece ends
+/// at it. The exact searches, which read whole words, pass over it.
+const PIECE_MARK: char = '\u{1f}';
 
 /// Split a trailing `.ext` from `trimmed` when `ext` looks like a file extension
 /// (1..=8 ASCII alphanumerics with at least one ASCII letter, preceded by a
@@ -174,199 +161,456 @@ fn split_trailing_extension(trimmed: &str) -> (&str, Option<String>) {
     (stem, Some(ext.to_ascii_lowercase()))
 }
 
-/// How a term matches a token of a name (SPEC-0006-R57).
-fn term_match(term: &str) -> ScoredTermMatch {
-    if term.chars().count() >= 3 && term.chars().all(char::is_alphabetic) {
-        ScoredTermMatch::Prefix
-    } else {
-        ScoredTermMatch::Exact
+/// Append `name` as the table keeps it: folded, with a mark where the pieces of
+/// a word meet. The pieces are read from the name as it is written, because the
+/// capitals say where one starts.
+fn fold_name(name: &str, folded: &mut String) {
+    let in_run = |character: char| character.is_alphanumeric() || is_combining_mark(character);
+    // Most names have no word of two pieces: they are folded in one call.
+    let whole = !name.contains(PIECE_MARK)
+        && name
+            .split(|c| !in_run(c))
+            .all(|run| pieces(run).nth(1).is_none());
+    if whole {
+        crate::fold::fold_into(name, folded);
+        return;
+    }
+    let mut rest = name;
+    while !rest.is_empty() {
+        let (between, from) = rest.split_at(rest.find(in_run).unwrap_or(rest.len()));
+        let end = from.find(|c| !in_run(c)).unwrap_or(from.len());
+        let (run, after) = from.split_at(end);
+        // A name that holds the mark itself says nothing about pieces.
+        for (at, part) in between.split(PIECE_MARK).enumerate() {
+            if at > 0 {
+                folded.push(' ');
+            }
+            crate::fold::fold_into(part, folded);
+        }
+        for (at, piece) in pieces(run).enumerate() {
+            if at > 0 {
+                folded.push(PIECE_MARK);
+            }
+            crate::fold::fold_into(piece, folded);
+        }
+        rest = after;
     }
 }
 
-impl ScoredQueryTerm {
-    fn matches(&self, token: &str) -> bool {
-        match self.kind {
-            ScoredTermMatch::Exact => token == self.text,
-            ScoredTermMatch::Prefix => token.starts_with(self.text.as_str()),
+/// The words of a folded name, each with the marks between its pieces.
+fn name_words(folded: &str) -> impl DoubleEndedIterator<Item = &str> + Clone {
+    folded
+        .split(|character: char| !character.is_alphanumeric() && character != PIECE_MARK)
+        .filter(|word| !word.is_empty())
+}
+
+/// Whether a word of a folded name, its marks aside, is `word`.
+fn same_word(name: &str, word: &str) -> bool {
+    let mut rest = word;
+    name.split(PIECE_MARK)
+        .all(|piece| match rest.strip_prefix(piece) {
+            Some(after) => {
+                rest = after;
+                true
+            }
+            None => false,
+        })
+        && rest.is_empty()
+}
+
+/// What a name holds of the concepts, one bit for each.
+#[derive(Clone, Copy, Default)]
+struct Found {
+    /// Equal to the word itself.
+    word: u64,
+    /// Equal to another of its forms.
+    other: u64,
+    /// The beginning of a word. Whether that counts is known when all names
+    /// were read (SPEC-0010-R82).
+    begins: u64,
+}
+
+impl Found {
+    /// The concepts that the name has a form of.
+    fn equal(self) -> u64 {
+        self.word | self.other
+    }
+
+    /// The concepts that the name has, when `by_start` may match by their start.
+    fn held(self, by_start: u64) -> u64 {
+        self.equal() | (self.begins & by_start)
+    }
+
+    /// Note that `form` stands at the name: equal to a piece when `equal`,
+    /// else its beginning.
+    #[inline]
+    fn add(&mut self, form: &NameForm, equal: bool) {
+        let bit = 1_u64 << form.concept;
+        match equal {
+            true if form.itself => self.word |= bit,
+            true => self.other |= bit,
+            false if form.by_start => self.begins |= bit,
+            false => {}
         }
     }
-
-    /// Whether a token of the already folded `text` matches.
-    fn found_in(&self, text: &str) -> bool {
-        text.split(|character: char| !character.is_alphanumeric())
-            .any(|token| !token.is_empty() && self.matches(token))
-    }
 }
 
-/// The words that a name has to hold to hold every word of a query
-/// (SPEC-0006-R72).
-///
-/// Not the terms of the score: a token of one character counts here
-/// (`vitamina c`), and a function word does not, unless the query has no other
-/// word.
-struct NameWords {
-    words: Vec<ScoredQueryTerm>,
-    /// The extension the query ends in; a name needs it.
-    ext: Option<String>,
-}
+impl BitOr for Found {
+    type Output = Self;
 
-impl NameWords {
-    fn of(query: &str) -> Self {
-        let (stem, ext) = split_trailing_extension(query.trim());
-        let mut folded = String::with_capacity(stem.len());
-        crate::bm25::fold_into(stem, &mut folded);
-        let tokens = folded
-            .split(|character: char| !character.is_alphanumeric())
-            .filter(|token| !token.is_empty());
-        let mut words: Vec<&str> = tokens
-            .clone()
-            .filter(|token| !crate::function_words::is_function_word(token))
-            .collect();
-        if words.is_empty() {
-            words = tokens.collect();
-        }
+    fn bitor(self, with: Self) -> Self {
         Self {
-            words: words
-                .into_iter()
-                .map(|word| ScoredQueryTerm {
-                    text: word.to_owned(),
-                    kind: term_match(word),
-                })
-                .collect(),
-            ext,
+            word: self.word | with.word,
+            other: self.other | with.other,
+            begins: self.begins | with.begins,
+        }
+    }
+}
+
+/// Whether the character that starts at the byte `at` of `text` is a letter or a
+/// digit, and its length. Nothing starts at the end.
+#[inline]
+fn character_at(text: &str, at: usize) -> (bool, usize) {
+    match text.as_bytes().get(at) {
+        Some(byte) if byte.is_ascii() => (byte.is_ascii_alphanumeric(), 1),
+        Some(_) => text[at..]
+            .chars()
+            .next()
+            .map_or((false, 1), |c| (c.is_alphanumeric(), c.len_utf8())),
+        None => (false, 1),
+    }
+}
+
+/// Whether `wanted`, a token or several with one space between them, stands at
+/// `name`, which begins at a piece: `true` when its last token ends where a
+/// piece ends, `false` when it only begins one. A token is a piece, or pieces of
+/// one word in a row.
+#[inline]
+fn stands(wanted: &[u8], name: &str) -> Option<bool> {
+    // UTF-8 bytes are equal exactly when the characters are, and the mark is a
+    // byte that no other character holds.
+    let bytes = name.as_bytes();
+    let mut end = 0;
+    for &byte in wanted {
+        if byte == b' ' {
+            if character_at(name, end).0 {
+                return None;
+            }
+            let rest = name[end..].trim_start_matches(|c: char| !c.is_alphanumeric());
+            end = name.len() - rest.len();
+            continue;
+        }
+        end += usize::from(bytes.get(end) == Some(&(PIECE_MARK as u8)));
+        if bytes.get(end) != Some(&byte) {
+            return None;
+        }
+        end += 1;
+    }
+    Some(!character_at(name, end).0)
+}
+
+/// One form of a concept as the names are asked for it.
+#[derive(Clone)]
+struct NameForm {
+    /// One token, or several in a row with one space between them; folded and
+    /// never empty.
+    text: String,
+    /// The bytes of the first token.
+    first: usize,
+    /// The first bytes of the first token, up to sixteen, and which bytes of a
+    /// word of sixteen they are.
+    head: u128,
+    mask: u128,
+    concept: usize,
+    /// Whether this is the word itself.
+    itself: bool,
+    /// Whether it may match the start of a word.
+    by_start: bool,
+}
+
+impl NameForm {
+    /// A form of `text`, which is not empty, with no flag set.
+    fn new(text: String, concept: usize) -> Self {
+        let first = text.find(' ').unwrap_or(text.len());
+        let (mut head, mut mask) = ([0_u8; 16], [0_u8; 16]);
+        let length = first.min(16);
+        head[..length].copy_from_slice(&text.as_bytes()[..length]);
+        mask[..length].fill(u8::MAX);
+        Self {
+            text,
+            first,
+            head: u128::from_le_bytes(head),
+            mask: u128::from_le_bytes(mask),
+            concept,
+            itself: false,
+            by_start: false,
         }
     }
 
-    /// Whether the title, the extension, and the folders together hold every
-    /// word, and the title without the extension at least one. `title` and
-    /// `folders` are folded.
-    fn all_held_by(&self, title: &str, ext: &str, folders: &str) -> bool {
-        if let Some(wanted) = &self.ext
-            && !wanted.eq_ignore_ascii_case(ext)
-        {
-            return false;
-        }
-        let stem = strip_folded_extension(title.trim(), ext);
-        let mut in_title = false;
-        for word in &self.words {
-            if word.found_in(stem) {
-                in_title = true;
-            } else if !(word.found_in(folders) || word.text.eq_ignore_ascii_case(ext)) {
-                return false;
+    /// The list of the places where the first token can stand.
+    fn pair(&self) -> (u8, u8) {
+        let bytes = self.text.as_bytes();
+        let second = bytes.get(1).copied().filter(|&byte| byte != b' ');
+        (bytes[0], second.unwrap_or(0))
+    }
+
+    /// Whether the form is one byte that may match by its start: a piece that
+    /// starts with it can go on in any way.
+    fn is_open_byte(&self) -> bool {
+        self.text.len() == 1 && self.by_start
+    }
+
+    /// [`stands`], of the whole form. Sixteen bytes of the name, compared at
+    /// once, answer for most forms of a list.
+    #[inline]
+    fn stands_at(&self, name: &str) -> Option<bool> {
+        if let Some(chunk) = name.as_bytes().first_chunk::<16>() {
+            let differ = (u128::from_le_bytes(*chunk) ^ self.head) & self.mask;
+            if differ != 0 {
+                // A mark is passed over, so it rules nothing out.
+                if chunk[differ.trailing_zeros() as usize / 8] != PIECE_MARK as u8 {
+                    return None;
+                }
+            } else if self.first == self.text.len() && self.first <= 16 {
+                return Some(!character_at(name, self.first).0);
             }
         }
-        in_title
+        stands(self.text.as_bytes(), name)
     }
 }
 
-fn collect_scored_terms(folded: &str) -> Vec<ScoredQueryTerm> {
-    let mut terms: Vec<ScoredQueryTerm> = Vec::new();
-    for token in folded.split(|character: char| !character.is_alphanumeric()) {
-        // One-character tokens are dropped, except a single decimal digit: it
-        // tells numbered siblings apart (`helper 2` vs `helper 12`) and, as a
-        // numeric term, matches only an equal whole token (SPEC-0006-R57,
-        // ADR-0086).
-        let single_digit = token.len() == 1 && token.as_bytes()[0].is_ascii_digit();
-        if token.is_empty() || (token.chars().count() < 2 && !single_digit) {
-            continue;
-        }
-        if terms.iter().any(|seen| seen.text == token) {
-            continue;
-        }
-        terms.push(ScoredQueryTerm {
-            text: token.to_owned(),
-            kind: term_match(token),
-        });
-        if terms.len() == MAX_SCORED_FILENAME_TERMS {
-            break;
-        }
-    }
-    terms
+/// Forms, looked up by the first bytes of their first token.
+struct Forms {
+    /// By their pair.
+    ordered: Vec<NameForm>,
+    /// Where the forms of each first byte start in `ordered`.
+    from: [u32; 257],
 }
 
-fn parse_scored_query(query: &str) -> Option<ParsedScoredQuery> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let (stem_raw, mut ext) = split_trailing_extension(trimmed);
-    let mut folded_stem = String::with_capacity(stem_raw.len());
-    crate::bm25::fold_into(stem_raw, &mut folded_stem);
-    let mut terms = collect_scored_terms(&folded_stem);
-    if terms.is_empty() && ext.is_some() {
-        // Query had only a single-char stem before `.ext` (e.g. "a.pdf"):
-        // fall back to folding the full query so the extension token can match.
-        folded_stem.clear();
-        crate::bm25::fold_into(trimmed, &mut folded_stem);
-        terms = collect_scored_terms(&folded_stem);
-        ext = None;
-    }
-    if terms.is_empty() {
-        return None;
-    }
-    let mut by_first_byte = [0_u64; 256];
-    for (index, term) in terms.iter().enumerate() {
-        if let Some(&first) = term.text.as_bytes().first() {
-            by_first_byte[usize::from(first)] |= 1_u64 << index;
+impl Forms {
+    fn new(mut ordered: Vec<NameForm>) -> Self {
+        ordered.sort_by_key(NameForm::pair);
+        let mut from = [0_u32; 257];
+        for form in &ordered {
+            from[usize::from(form.pair().0) + 1] += 1;
         }
+        for byte in 1..from.len() {
+            from[byte] += from[byte - 1];
+        }
+        Self { ordered, from }
     }
-    let folded_stem_basename = folded_stem
-        .rsplit_once(['/', '\\'])
-        .map_or(folded_stem.as_str(), |(_, base)| base)
-        .trim()
-        .to_owned();
-    Some(ParsedScoredQuery {
-        terms,
-        by_first_byte,
-        folded_stem_basename,
-        ext,
-    })
-}
 
-/// Bitmask of query terms matched by tokens of already-folded `text`.
-fn match_folded_tokens(folded: &str, query: &ParsedScoredQuery) -> u64 {
-    let mut mask = 0_u64;
-    let all_bits = if query.terms.len() == 64 {
-        u64::MAX
-    } else {
-        (1_u64 << query.terms.len()) - 1
-    };
-    for token in folded.split(|character: char| !character.is_alphanumeric()) {
-        let Some(&first) = token.as_bytes().first() else {
-            continue;
-        };
-        let mut candidates = query.by_first_byte[usize::from(first)] & !mask;
-        while candidates != 0 {
-            let index = candidates.trailing_zeros() as usize;
-            candidates &= candidates - 1;
-            if query.terms[index].matches(token) {
-                mask |= 1_u64 << index;
-                if mask == all_bits {
-                    return mask;
+    /// Add to `found`, one for each name of `arena`, what stands at the places
+    /// of its pieces. Each list is read once, for all forms of its pair.
+    /// `in_name` compares a form of several tokens, whose first one stands at
+    /// that byte of that name, without leaving the name.
+    fn look_up(
+        &self,
+        arena: &Arena,
+        places: &Places,
+        found: &mut [Found],
+        mut in_name: impl FnMut(usize, usize, &NameForm) -> Option<bool>,
+    ) {
+        for group in self.ordered.chunk_by(|a, b| a.pair() == b.pair()) {
+            let (first, second) = group[0].pair();
+            // A byte that may match by its start stands in every list of it.
+            let last = if group.iter().any(NameForm::is_open_byte) {
+                u8::MAX
+            } else {
+                second
+            };
+            for second in second..=last {
+                let mut name = 0;
+                for &place in places.of(first, second) {
+                    let rest = arena.from(place);
+                    for form in group {
+                        let answer = if form.first == form.text.len() {
+                            form.stands_at(rest)
+                        } else if stands(&form.text.as_bytes()[..form.first], rest) == Some(true) {
+                            let (at, offset) = arena.owner(name, place);
+                            name = at;
+                            in_name(at, offset, form)
+                        } else {
+                            None
+                        };
+                        if let Some(equal) = answer
+                            && (equal || form.by_start)
+                        {
+                            name = arena.owner(name, place).0;
+                            found[name].add(form, equal);
+                        }
+                    }
                 }
             }
         }
     }
-    mask
-}
 
-/// Bitmask of query terms that exactly equal a file's lowercase extension.
-///
-/// `files.title` stores the stem without the extension, so matching `files.ext`
-/// at exact token boundary lets queries such as `"Acordo em pdf"` or
-/// `"report xlsx"` score matching extensions via the filename's own token
-/// (SPEC-0006-R57).
-fn match_extension_tokens(file_ext: &str, query: &ParsedScoredQuery) -> u64 {
-    if file_ext.is_empty() {
-        return 0;
-    }
-    let mut mask = 0_u64;
-    for (index, term) in query.terms.iter().enumerate() {
-        if term.text.eq_ignore_ascii_case(file_ext) {
-            mask |= 1_u64 << index;
+    /// Add what stands at the pieces of `name` that start before `until`.
+    fn scan(&self, name: &str, until: usize, found: &mut Found) {
+        if self.ordered.is_empty() {
+            return;
+        }
+        let mut at_start = true;
+        let mut next = 0;
+        while next < name.len().min(until) {
+            let at = next;
+            let (letter, length) = character_at(name, at);
+            next += length;
+            if !letter {
+                at_start = true;
+                continue;
+            }
+            if !std::mem::take(&mut at_start) {
+                continue;
+            }
+            // The other characters of a piece start nothing.
+            while name
+                .as_bytes()
+                .get(next)
+                .is_some_and(u8::is_ascii_alphanumeric)
+            {
+                next += 1;
+            }
+            let byte = usize::from(name.as_bytes()[at]);
+            let forms = &self.ordered[self.from[byte] as usize..self.from[byte + 1] as usize];
+            for form in forms {
+                let bit = 1_u64 << form.concept;
+                // What the name is known to have needs no second look.
+                let known = if form.itself { found.word } else { found.other };
+                if known & bit != 0 {
+                    continue;
+                }
+                if let Some(equal) = form.stands_at(&name[at..]) {
+                    found.add(form, equal);
+                }
+            }
         }
     }
-    mask
+
+    /// Whether the last token of a form can stand in the extension.
+    fn may_end_in(&self, ext: &str) -> bool {
+        self.ordered.iter().any(|form| {
+            form.text
+                .rsplit(' ')
+                .next()
+                .is_some_and(|last| ext.contains(last))
+        })
+    }
+}
+
+/// What the names are asked for.
+struct NameQuery<'q> {
+    concepts: &'q [Concept],
+    /// The forms that stand in one name.
+    inside: Forms,
+    /// The forms of several tokens, which can also run from the title into the
+    /// extension.
+    into_ext: Forms,
+    /// The forms of paths, which are asked of the folders, the title, and the
+    /// extension as one text.
+    paths: Forms,
+    /// The folded name that the text ends in, without folders and extension,
+    /// for the bonus of an equal stem.
+    stem: String,
+    /// The last letter or digit of `stem`.
+    last: Option<char>,
+    /// The extension that the text ends in.
+    ext: Option<String>,
+}
+
+impl<'q> NameQuery<'q> {
+    /// `None` when there is no word to search.
+    fn new(query: &'q FilenameQuery) -> Option<Self> {
+        let concepts = &query.concepts[..query.concepts.len().min(MAX_CONCEPTS)];
+        if concepts.is_empty() {
+            return None;
+        }
+        let (mut inside, mut into_ext, mut paths) = (Vec::new(), Vec::new(), Vec::new());
+        for (at, concept) in concepts.iter().enumerate() {
+            for (number, form) in concept.forms.iter().enumerate() {
+                let text = folded_form(form);
+                if text.is_empty() {
+                    continue;
+                }
+                let typed_code = concept.kind.is_code() && concept.start == WordStart::Typing;
+                let form = NameForm {
+                    itself: number == 0,
+                    by_start: concept.start != WordStart::Never && (number == 0 || typed_code),
+                    ..NameForm::new(text, at)
+                };
+                if concept.kind == ConceptKind::Path {
+                    paths.push(form);
+                    continue;
+                }
+                if form.text.contains(' ') {
+                    into_ext.push(form.clone());
+                }
+                inside.push(form);
+            }
+        }
+        let (stem, ext) = split_trailing_extension(query.text.trim());
+        let stem = crate::fold::fold_token(stem);
+        let stem = stem
+            .rsplit_once(['/', '\\'])
+            .map_or(stem.as_str(), |(_, base)| base)
+            .trim()
+            .to_owned();
+        Some(Self {
+            concepts,
+            inside: Forms::new(inside),
+            into_ext: Forms::new(into_ext),
+            paths: Forms::new(paths),
+            last: last_character(&stem),
+            stem,
+            ext,
+        })
+    }
+
+    /// The bit of every concept.
+    fn all(&self) -> u64 {
+        u64::MAX >> (64 - self.concepts.len())
+    }
+
+    /// The concepts that may match the start of a word, after `seen`, what all
+    /// names hold (SPEC-0010-R82).
+    fn by_start(&self, seen: Found) -> u64 {
+        let mut by_start = 0;
+        for (at, concept) in self.concepts.iter().enumerate() {
+            let bit = 1_u64 << at;
+            let has = |form: &str| {
+                let found = if concept.forms.first().is_some_and(|word| word == form) {
+                    seen.word
+                } else {
+                    seen.other
+                };
+                found & bit != 0
+            };
+            if concept.by_its_start(has) {
+                by_start |= bit;
+            }
+        }
+        by_start
+    }
+}
+
+/// The tokens of a form folded like a name, with one space between them.
+fn folded_form(form: &str) -> String {
+    form.split(' ')
+        .map(crate::fold::fold_token)
+        .filter(|token| !token.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What one extension of the table is to a query.
+struct ExtName {
+    /// The extension as a word of a name, marked like a title.
+    marked: String,
+    found: Found,
+    /// Whether forms in a row can end in it.
+    into_ext: bool,
+    /// Whether the text of the query ends in it.
+    asked: bool,
 }
 
 /// Pure normalized `(0, 1]` score for one matched filename candidate
@@ -410,79 +654,45 @@ fn compute_scored_filename_score(
     normalized as f32
 }
 
-#[cfg(test)]
-struct ScoredCandidate {
-    file_id: i64,
-    passage_id: Option<i64>,
-    modified: i64,
-    title: String,
-    folders: String,
-    ext: String,
-    title_mask: u64,
-    dir_mask: u64,
-    exact_stem: bool,
-    ext_match: bool,
-    score: f32,
+/// The last letter or digit of a folded name. Two names of the same words end
+/// in the same one, so most names need no comparison of their words.
+fn last_character(folded: &str) -> Option<char> {
+    folded.chars().rev().find(|c| c.is_alphanumeric())
 }
 
-/// Whether two already-folded stems have the exact same alphanumeric token
-/// sequence (ignoring punctuation such as `—`, `()`, `_`, or `-`).
-fn stem_tokens_equal(left: &str, right: &str) -> bool {
-    let mut a = left
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|piece| !piece.is_empty());
-    let mut b = right
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|piece| !piece.is_empty());
+/// Whether the words of a folded stem of a name are those of the folded stem of
+/// the query (ignoring punctuation such as `—`, `()`, `_`, or `-`).
+fn stem_tokens_equal(name: &str, query: &str) -> bool {
+    // From the end, where the names of numbered files and versions differ.
+    let mut a = name_words(name).rev();
+    let mut b = name_words(query).rev();
     let mut matched_any = false;
     loop {
         match (a.next(), b.next()) {
-            (Some(x), Some(y)) if x == y => matched_any = true,
+            (Some(x), Some(y)) if same_word(x, y) => matched_any = true,
             (None, None) => return matched_any,
             _ => return false,
         }
     }
 }
 
+/// A folded title without its extension, whose pieces may be marked.
 fn strip_folded_extension<'a>(folded_title: &'a str, ext: &str) -> &'a str {
     if ext.is_empty() {
         return folded_title;
     }
-    let needed = ext.len() + 1;
-    if folded_title.len() > needed
-        && folded_title.as_bytes()[folded_title.len() - needed] == b'.'
-        && folded_title[folded_title.len() - ext.len()..].eq_ignore_ascii_case(ext)
-    {
-        &folded_title[..folded_title.len() - needed]
-    } else {
-        folded_title
+    let mut rest = folded_title
+        .char_indices()
+        .rev()
+        .filter(|&(_, character)| character != PIECE_MARK);
+    let ends = ext.chars().rev().all(|wanted| {
+        rest.next()
+            .is_some_and(|(_, character)| character.eq_ignore_ascii_case(&wanted))
+    });
+    match rest.next() {
+        Some((at, '.')) if ends && at > 0 => &folded_title[..at],
+        _ => folded_title,
     }
-}
-
-/// 64-bit Bloom bit for a folded token's first two UTF-8 bytes.
-///
-/// Every query term has at least two characters (hence at least two UTF-8
-/// bytes), and both exact and prefix matches share the first two bytes, so a
-/// candidate whose title bloom has zero overlap with the query bloom can be
-/// rejected in two instructions with zero false negatives.
-#[inline]
-fn prefix2_bloom_bit(token: &str) -> u64 {
-    let bytes = token.as_bytes();
-    if bytes.len() < 2 {
-        return 0;
-    }
-    let hash = (u32::from(bytes[0]).wrapping_mul(31) ^ u32::from(bytes[1]).wrapping_mul(17)) & 63;
-    1_u64 << hash
-}
-
-fn title_token_bloom(folded_title: &str) -> u64 {
-    let mut bloom = 0_u64;
-    for token in folded_title.split(|character: char| !character.is_alphanumeric()) {
-        if token.len() >= 2 {
-            bloom |= prefix2_bloom_bit(token);
-        }
-    }
-    bloom
 }
 
 /// The unit of a file in the text path: its first passage, else the file.
@@ -490,36 +700,16 @@ fn name_unit(file: FileId, passage: Option<i64>) -> UnitRef {
     passage.map_or(UnitRef::File(file), |id| UnitRef::Passage(PassageId(id)))
 }
 
+/// One file. Its titles stand at its number in the arenas of the table.
 #[derive(Clone, Copy)]
 struct FoldedFileEntry {
     file_id: i64,
     /// `None` for a file without a passage.
     passage_id: Option<NonZeroI64>,
     modified: i64,
-    token_bloom: u64,
-    folded_title_start: u32,
-    folded_title_len: u32,
-    raw_title_start: u32,
-    raw_title_len: u32,
     dir_id: u32,
     ext_id: u16,
     root: u16,
-}
-
-impl FoldedFileEntry {
-    #[inline]
-    fn folded_title<'a>(&self, arena: &'a str) -> &'a str {
-        let start = self.folded_title_start as usize;
-        let end = start + self.folded_title_len as usize;
-        &arena[start..end]
-    }
-
-    #[inline]
-    fn raw_title<'a>(&self, arena: &'a str) -> &'a str {
-        let start = self.raw_title_start as usize;
-        let end = start + self.raw_title_len as usize;
-        &arena[start..end]
-    }
 }
 
 /// Snapshot-pinned in-memory folded filename table for `FilenameScoring::Scored`
@@ -528,14 +718,19 @@ impl FoldedFileEntry {
 /// Built lazily from one pass over `FILENAME_SCORED_SCAN_SQL` on the reader's
 /// own SQLite transaction, keyed by `commit_seq` so every snapshot observes
 /// only its committed state (SPEC-0006-R21), and cleared on memory pressure
-/// and shutdown.
+/// and shutdown. A search reads it by the places of the pieces of its names
+/// (`places`), not name by name.
 pub(crate) struct NameTable {
     commit_seq: u64,
     entries: Vec<FoldedFileEntry>,
-    folded_titles: String,
-    raw_titles: String,
-    /// Interned folded `rel_path` directory segments (`dirs[0] == ""`).
-    dirs: Vec<String>,
+    /// The folded and marked title of each entry.
+    titles: Arena,
+    title_places: Places,
+    raw_titles: Arena,
+    /// Interned folded and marked `rel_path` directory segments; number 0 is
+    /// no folder.
+    dirs: Arena,
+    dir_places: Places,
     /// Interned lowercase ASCII file extensions (`exts[0] == ""`).
     exts: Vec<String>,
     /// The folded last component of the path of each root (`roots[0] == ""`).
@@ -554,15 +749,16 @@ impl NameTable {
         let mut rows = statement.query([]).map_err(sqlite_to_store_error)?;
 
         let mut entries: Vec<FoldedFileEntry> = Vec::new();
-        let mut folded_titles = String::new();
-        let mut raw_titles = String::new();
-        let mut dirs: Vec<String> = vec![String::new()];
+        let mut titles = Arena::new();
+        let mut raw_titles = Arena::new();
+        let mut dirs = Arena::new();
+        // Number 0: an empty arena takes an empty name.
+        let _ = dirs.push(|_| {});
         let mut dir_index: std::collections::HashMap<String, u32> =
             std::collections::HashMap::new();
         let mut exts: Vec<String> = vec![String::new()];
         let mut ext_index: std::collections::HashMap<String, u16> =
             std::collections::HashMap::new();
-        let mut dir_buf = String::new();
         let (roots, root_index) = root_names(conn)?;
         // The identity of each entry that has one.
         let mut identities: Vec<(IdentityPrefix, u32)> = Vec::new();
@@ -577,31 +773,20 @@ impl NameTable {
             let passage_id = passage_id.and_then(NonZeroI64::new);
             let root = root_index.get(text_column(row, 6)?).copied().unwrap_or(0);
 
-            let folded_start = folded_titles.len();
-            crate::bm25::fold_into(raw_title, &mut folded_titles);
-            let folded_len = folded_titles.len() - folded_start;
-            let token_bloom = title_token_bloom(&folded_titles[folded_start..]);
-
-            let raw_start = raw_titles.len();
-            raw_titles.push_str(raw_title);
-            let raw_len = raw_titles.len() - raw_start;
-
             let dir_part = rel_path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
+            // Looked up as it is written, so that a folder of many files is
+            // folded once.
             let dir_id = if dir_part.is_empty() {
                 0
+            } else if let Some(&existing) = dir_index.get(dir_part) {
+                existing
+            } else if let Ok(next_id) = u32::try_from(dirs.len())
+                && dirs.push(|folded| fold_name(dir_part, folded)).is_some()
+            {
+                dir_index.insert(dir_part.to_owned(), next_id);
+                next_id
             } else {
-                dir_buf.clear();
-                crate::bm25::fold_into(dir_part, &mut dir_buf);
-                if let Some(&existing) = dir_index.get(dir_buf.as_str()) {
-                    existing
-                } else if let Ok(next_id) = u32::try_from(dirs.len()) {
-                    let owned = dir_buf.clone();
-                    dir_index.insert(owned.clone(), next_id);
-                    dirs.push(owned);
-                    next_id
-                } else {
-                    0
-                }
+                0
             };
 
             let fallback_ext = if raw_ext.is_empty() {
@@ -628,19 +813,6 @@ impl NameTable {
                 }
             };
 
-            let Ok(folded_title_start) = u32::try_from(folded_start) else {
-                break;
-            };
-            let Ok(folded_title_len) = u32::try_from(folded_len) else {
-                continue;
-            };
-            let Ok(raw_title_start) = u32::try_from(raw_start) else {
-                break;
-            };
-            let Ok(raw_title_len) = u32::try_from(raw_len) else {
-                continue;
-            };
-
             let identity = row
                 .get_ref(7)
                 .map_err(sqlite_to_store_error)?
@@ -653,15 +825,17 @@ impl NameTable {
                 identities.push((prefix, entry));
             }
 
+            // The titles of an entry have its number: the last steps that
+            // can end the load stand together.
+            if titles.push(|folded| fold_name(raw_title, folded)).is_none()
+                || raw_titles.push(|raw| raw.push_str(raw_title)).is_none()
+            {
+                break;
+            }
             entries.push(FoldedFileEntry {
                 file_id,
                 passage_id,
                 modified,
-                token_bloom,
-                folded_title_start,
-                folded_title_len,
-                raw_title_start,
-                raw_title_len,
                 dir_id,
                 ext_id,
                 root,
@@ -669,12 +843,16 @@ impl NameTable {
         }
 
         let copies = CopyTable::new(identities, &entries);
+        let title_places = Places::new(&titles);
+        let dir_places = Places::new(&dirs);
         Ok(Self {
             commit_seq,
             entries,
-            folded_titles,
+            titles,
+            title_places,
             raw_titles,
             dirs,
+            dir_places,
             exts,
             roots,
             copies,
@@ -701,25 +879,26 @@ impl NameTable {
         if words.is_empty() {
             return FileSet::default();
         }
-        let fold = |text: &String| crate::bm25::fold_token(text);
+        let fold = |text: &String| crate::fold::fold_token(text);
         let words: Vec<String> = words.iter().map(fold).collect();
         let exts: Vec<String> = self.exts.iter().map(fold).collect();
         // Once per interned folder, not per file.
         let in_folder: Vec<bool> = self
             .dirs
-            .iter()
-            .map(|dir| components(dir).any(|name| holds(crate::bm25::tokens(name), &words)))
+            .names()
+            .map(|dir| components(dir).any(|name| holds(name_words(name), &words)))
             .collect();
         FileSet::new(
             self.entries
                 .iter()
-                .filter(|entry| {
+                .enumerate()
+                .filter(|&(at, entry)| {
                     let ext = exts.get(usize::from(entry.ext_id));
-                    let file_name = crate::bm25::tokens(entry.folded_title(&self.folded_titles))
-                        .chain(crate::bm25::tokens(ext.map_or("", String::as_str)));
+                    let file_name = name_words(self.titles.name(at))
+                        .chain(name_words(ext.map_or("", String::as_str)));
                     in_folder.get(entry.dir_id as usize) == Some(&true) || holds(file_name, &words)
                 })
-                .map(|entry| FileId(entry.file_id))
+                .map(|(_, entry)| FileId(entry.file_id))
                 .collect(),
         )
     }
@@ -738,188 +917,286 @@ impl NameTable {
         FolderMatch {
             below_root: self
                 .dirs
-                .iter()
+                .names()
                 .map(|dir| holds(components(dir), chain))
                 .collect(),
             after_root: self
                 .dirs
-                .iter()
+                .names()
                 .map(|dir| starts(components(dir), rest))
                 .collect(),
             root: self.roots.iter().map(|root| root == first).collect(),
         }
     }
 
-    /// Every entry of `files` that matches a term of the query, with its score,
-    /// in the order of the table. The weight of a term comes from the same
-    /// pass (SPEC-0006-R57).
-    fn score_entries(
+    /// What `title`, the stem of the title of an entry, holds: what stands in
+    /// it, the forms that run from it into the extension, and the paths.
+    /// `buffer` is reused.
+    fn stem_found(
         &self,
-        parsed: &ParsedScoredQuery,
-        files: Option<&FileSet>,
-    ) -> Vec<ScoredEntry> {
-        let all_bits = if parsed.terms.len() == 64 {
-            u64::MAX
-        } else {
-            (1_u64 << parsed.terms.len()) - 1
-        };
-        let query_bloom = parsed
-            .terms
+        query: &NameQuery<'_>,
+        entry: &FoldedFileEntry,
+        ext: &ExtName,
+        stem: &str,
+        buffer: &mut String,
+    ) -> Found {
+        let mut found = Found::default();
+        query.inside.scan(stem, usize::MAX, &mut found);
+        if ext.into_ext {
+            buffer.clear();
+            buffer.extend([stem, " ", &ext.marked]);
+            query.into_ext.scan(buffer, stem.len(), &mut found);
+        }
+        self.scan_paths(query, entry, ext, stem, buffer, &mut found);
+        found
+    }
+
+    /// Add the paths that stand in the folders, the stem, and the extension of
+    /// an entry as one text. They have no list of places: a path runs over the
+    /// names, so every file is asked.
+    fn scan_paths(
+        &self,
+        query: &NameQuery<'_>,
+        entry: &FoldedFileEntry,
+        ext: &ExtName,
+        stem: &str,
+        buffer: &mut String,
+        found: &mut Found,
+    ) {
+        if query.paths.ordered.is_empty() {
+            return;
+        }
+        buffer.clear();
+        buffer.extend([self.dirs.name(entry.dir_id as usize), "/", stem]);
+        let until = buffer.len();
+        buffer.extend([" ", &ext.marked]);
+        query.paths.scan(buffer, until, found);
+    }
+
+    /// The title of an entry without its extension.
+    fn stem(&self, at: usize) -> &str {
+        let ext = &self.exts[usize::from(self.entries[at].ext_id)];
+        strip_folded_extension(self.titles.name(at), ext)
+    }
+
+    /// What the title of each entry holds, apart from its extension alone.
+    fn titles_found(&self, query: &NameQuery<'_>, exts: &[ExtName]) -> Vec<Found> {
+        let mut found = vec![Found::default(); self.entries.len()];
+        let mut buffer = String::new();
+        query.inside.look_up(
+            &self.titles,
+            &self.title_places,
+            &mut found,
+            |at, offset, form| {
+                let inside = form.stands_at(&self.titles.name(at)[offset..]);
+                let ext = &exts[usize::from(self.entries[at].ext_id)];
+                if inside == Some(true) || !ext.into_ext {
+                    return inside;
+                }
+                let Some(rest) = self.stem(at).get(offset..).filter(|rest| !rest.is_empty()) else {
+                    return inside;
+                };
+                buffer.clear();
+                buffer.extend([rest, " ", &ext.marked]);
+                form.stands_at(&buffer).max(inside)
+            },
+        );
+        if !query.paths.ordered.is_empty() {
+            for (at, (entry, found)) in self.entries.iter().zip(&mut found).enumerate() {
+                let ext = &exts[usize::from(entry.ext_id)];
+                self.scan_paths(query, entry, ext, self.stem(at), &mut buffer, found);
+            }
+        }
+        found
+    }
+
+    /// What each interned folder path holds, in one folder name.
+    fn dirs_found(&self, query: &NameQuery<'_>) -> Vec<Found> {
+        let mut found = vec![Found::default(); self.dirs.len()];
+        query.inside.look_up(
+            &self.dirs,
+            &self.dir_places,
+            &mut found,
+            |at, offset, form| {
+                let rest = &self.dirs.name(at)[offset..];
+                let end = rest.find(['/', '\\']).unwrap_or(rest.len());
+                form.stands_at(&rest[..end])
+            },
+        );
+        found
+    }
+
+    /// What all names say, before a file is scored: which words may be matched
+    /// by their start, decided by the names of the whole index
+    /// (SPEC-0010-R82), and the weight of each concept among the files of
+    /// `files` (SPEC-0006-R57).
+    fn weigh(&self, query: &NameQuery<'_>, files: Option<&FileSet>) -> Weighed {
+        // Once per interned extension, not per file.
+        let exts: Vec<ExtName> = self
+            .exts
             .iter()
-            .fold(0_u64, |acc, term| acc | prefix2_bloom_bit(&term.text));
-
-        // Match each unique interned directory string once per query.
-        let mut dir_masks: Vec<u64> = Vec::with_capacity(self.dirs.len());
-        dir_masks.push(0);
-        for dir in self.dirs.iter().skip(1) {
-            dir_masks.push(match_folded_tokens(dir, parsed));
-        }
-
-        // Match each unique interned extension once per query so queries naming
-        // an extension word without a dot (e.g. "report pdf") score it.
-        let mut ext_term_masks: Vec<u64> = Vec::with_capacity(self.exts.len());
-        ext_term_masks.push(0);
-        for ext in self.exts.iter().skip(1) {
-            ext_term_masks.push(match_extension_tokens(ext, parsed));
-        }
-
-        // Resolve the query extension to an interned id once per query.
-        let matching_ext_id: Option<u16> = parsed.ext.as_deref().and_then(|qext| {
-            self.exts
-                .iter()
-                .enumerate()
-                .skip(1)
-                .find(|(_, ext)| ext.as_str() == qext)
-                .and_then(|(index, _)| u16::try_from(index).ok())
-        });
+            .map(|ext| {
+                let mut marked = String::new();
+                fold_name(ext, &mut marked);
+                let mut found = Found::default();
+                query.inside.scan(&marked, usize::MAX, &mut found);
+                ExtName {
+                    found,
+                    into_ext: query.into_ext.may_end_in(ext),
+                    asked: !ext.is_empty() && query.ext.as_deref() == Some(ext.as_str()),
+                    marked,
+                }
+            })
+            .collect();
+        let dirs = self.dirs_found(query);
+        let titles = self.titles_found(query, &exts);
+        let seen = exts
+            .iter()
+            .map(|ext| ext.found)
+            .chain(dirs.iter().copied())
+            .chain(titles.iter().copied())
+            .fold(Found::default(), Found::bitor);
+        let mut weighed = Weighed {
+            by_start: query.by_start(seen),
+            titles,
+            dirs,
+            exts,
+            idf: [0.0; MAX_CONCEPTS],
+            total_idf: 0.0,
+        };
 
         let mut total_docs = 0_u64;
-        let mut df = [0_u64; MAX_SCORED_FILENAME_TERMS];
-        let mut candidates: Vec<ScoredEntry> = Vec::new();
-
-        for (entry_idx, entry) in self.entries.iter().enumerate() {
-            if let Some(allowed) = files
-                && !allowed.contains(FileId(entry.file_id))
-            {
+        let mut df = [0_u64; MAX_CONCEPTS];
+        for (at, entry) in self.entries.iter().enumerate() {
+            if files.is_some_and(|set| !set.contains(FileId(entry.file_id))) {
                 continue;
             }
             total_docs = total_docs.saturating_add(1);
-            let dir_mask = dir_masks[entry.dir_id as usize];
-            let raw_title_mask = if (entry.token_bloom & query_bloom) == 0 {
-                0
-            } else {
-                match_folded_tokens(entry.folded_title(&self.folded_titles), parsed)
-            };
-            let title_mask = raw_title_mask | ext_term_masks[usize::from(entry.ext_id)];
-            let matched_any = title_mask | dir_mask;
-            if matched_any == 0 {
-                continue;
-            }
-            let mut bits = matched_any;
+            let (title, dir) = self.masks(&weighed, at);
+            let mut bits = title | dir;
             while bits != 0 {
-                let index = bits.trailing_zeros() as usize;
-                df[index] = df[index].saturating_add(1);
+                df[bits.trailing_zeros() as usize] += 1;
                 bits &= bits - 1;
             }
-            let ext_match = matching_ext_id.is_some_and(|id| id == entry.ext_id);
-            let exact_stem = if title_mask == all_bits && !parsed.folded_stem_basename.is_empty() {
-                let title_trimmed = entry.folded_title(&self.folded_titles).trim();
-                let file_ext = self.exts[usize::from(entry.ext_id)].as_str();
-                let title_stem = match parsed.ext.as_deref() {
-                    Some(qext) => strip_folded_extension(title_trimmed, qext),
-                    None => strip_folded_extension(title_trimmed, file_ext),
-                };
-                stem_tokens_equal(title_stem, &parsed.folded_stem_basename)
-            } else {
-                false
-            };
-            candidates.push(ScoredEntry {
-                entry_idx,
-                title_mask,
-                dir_mask,
-                exact_stem,
-                ext_match,
-                score: 0.0,
-            });
         }
-
         let doc_count = total_docs as f64;
-        let term_count = parsed.terms.len();
-        let mut idf = [0.0_f64; MAX_SCORED_FILENAME_TERMS];
-        let mut total_idf = 0.0_f64;
-        for index in 0..term_count {
-            let value = ((doc_count + 1.0) / (df[index] as f64 + 1.0)).ln() + 1.0;
-            idf[index] = value;
-            total_idf += value;
+        for (idf, df) in weighed.idf.iter_mut().zip(df).take(query.concepts.len()) {
+            *idf = ((doc_count + 1.0) / (df as f64 + 1.0)).ln() + 1.0;
+            weighed.total_idf += *idf;
         }
+        weighed
+    }
 
-        let has_query_ext = parsed.ext.is_some();
-        for candidate in &mut candidates {
-            candidate.score = compute_scored_filename_score(
-                candidate.title_mask,
-                candidate.dir_mask,
-                candidate.exact_stem,
-                candidate.ext_match,
-                &idf[..term_count],
-                total_idf,
-                has_query_ext,
-            );
+    /// The concepts of the title, the extension, and the paths of a file, and
+    /// those of its folder names.
+    #[inline]
+    fn masks(&self, weighed: &Weighed, at: usize) -> (u64, u64) {
+        let entry = &self.entries[at];
+        let title = weighed.exts[usize::from(entry.ext_id)].found | weighed.titles[at];
+        (
+            title.held(weighed.by_start),
+            weighed.dirs[entry.dir_id as usize].held(weighed.by_start),
+        )
+    }
+
+    /// The score of a file; `None` when its names have no concept of the query.
+    #[inline]
+    fn score(&self, query: &NameQuery<'_>, weighed: &Weighed, at: usize) -> Option<f32> {
+        let (title_mask, dir_mask) = self.masks(weighed, at);
+        if title_mask | dir_mask == 0 {
+            return None;
         }
-        candidates
+        let entry = &self.entries[at];
+        let file_ext = self.exts[usize::from(entry.ext_id)].as_str();
+        let title_stem = strip_folded_extension(
+            self.titles.name(at).trim(),
+            query.ext.as_deref().unwrap_or(file_ext),
+        );
+        Some(compute_scored_filename_score(
+            title_mask,
+            dir_mask,
+            last_character(title_stem) == query.last && stem_tokens_equal(title_stem, &query.stem),
+            weighed.exts[usize::from(entry.ext_id)].asked,
+            &weighed.idf[..query.concepts.len()],
+            weighed.total_idf,
+            query.ext.is_some(),
+        ))
     }
 
     /// Run `FilenameScoring::Scored` entirely in memory against this snapshot.
     pub(crate) fn search(
         &self,
-        query: &str,
+        query: &FilenameQuery,
         limit: usize,
         files: Option<&FileSet>,
     ) -> Vec<NameHit> {
         if limit == 0 || files.is_some_and(FileSet::is_empty) || self.entries.is_empty() {
             return Vec::new();
         }
-        let Some(parsed) = parse_scored_query(query) else {
+        let Some(query) = NameQuery::new(query) else {
             return Vec::new();
         };
         let cap = limit.clamp(1, 200);
-        let mut candidates = self.score_entries(&parsed, files);
+        let weighed = self.weigh(&query, files);
 
-        let order = |left: &ScoredEntry, right: &ScoredEntry| {
-            let left_entry = &self.entries[left.entry_idx];
-            let right_entry = &self.entries[right.entry_idx];
+        // A score and the number of its entry.
+        let order = |left: &(f32, usize), right: &(f32, usize)| {
+            let left_entry = &self.entries[left.1];
+            let right_entry = &self.entries[right.1];
             right
-                .score
-                .total_cmp(&left.score)
+                .0
+                .total_cmp(&left.0)
                 .then_with(|| right_entry.modified.cmp(&left_entry.modified))
                 .then_with(|| {
-                    left_entry
-                        .raw_title(&self.raw_titles)
-                        .cmp(right_entry.raw_title(&self.raw_titles))
+                    self.raw_titles
+                        .name(left.1)
+                        .cmp(self.raw_titles.name(right.1))
                 })
                 .then_with(|| left_entry.file_id.cmp(&right_entry.file_id))
         };
-        if candidates.len() > cap {
-            candidates.select_nth_unstable_by(cap - 1, order);
-            candidates.truncate(cap);
+        // The best `cap` are kept while the files are scored: a file behind the
+        // last of them is dropped at once.
+        let mut best: Vec<(f32, usize)> = Vec::with_capacity(2 * cap);
+        let mut last: Option<(f32, usize)> = None;
+        for (at, entry) in self.entries.iter().enumerate() {
+            if files.is_some_and(|set| !set.contains(FileId(entry.file_id))) {
+                continue;
+            }
+            let Some(score) = self.score(&query, &weighed, at) else {
+                continue;
+            };
+            let candidate = (score, at);
+            if last.is_some_and(|last| order(&candidate, &last).is_gt()) {
+                continue;
+            }
+            best.push(candidate);
+            if best.len() == 2 * cap {
+                best.select_nth_unstable_by(cap - 1, order);
+                best.truncate(cap);
+                last = best.last().copied();
+            }
         }
-        candidates.sort_unstable_by(order);
+        best.sort_unstable_by(order);
+        best.truncate(cap);
 
-        // Asked of the hits only: it reads the name a second time.
-        let words = NameWords::of(query);
-        candidates
-            .into_iter()
-            .map(|candidate| {
-                let entry = &self.entries[candidate.entry_idx];
+        // Asked of the hits only: it reads the title again, without its
+        // extension.
+        let mut buffer = String::new();
+        best.into_iter()
+            .map(|(score, at)| {
+                let entry = &self.entries[at];
+                let ext = &weighed.exts[usize::from(entry.ext_id)];
+                let in_stem = self
+                    .stem_found(&query, entry, ext, self.stem(at), &mut buffer)
+                    .held(weighed.by_start);
+                let (_, in_dirs) = self.masks(&weighed, at);
                 let file = FileId(entry.file_id);
                 NameHit {
                     file,
                     unit: name_unit(file, entry.passage_id.map(NonZeroI64::get)),
-                    score: candidate.score,
-                    every_word: words.all_held_by(
-                        entry.folded_title(&self.folded_titles),
-                        &self.exts[usize::from(entry.ext_id)],
-                        &self.dirs[entry.dir_id as usize],
-                    ),
+                    score,
+                    every_word: in_stem != 0
+                        && in_stem | ext.found.held(weighed.by_start) | in_dirs == query.all(),
                 }
             })
             .collect()
@@ -951,9 +1228,11 @@ fn components(dir: &str) -> impl Iterator<Item = &str> + Clone {
     dir.split(['/', '\\']).filter(|name| !name.is_empty())
 }
 
-/// Whether `words` are the first items of `items`.
+/// Whether `words` are the first items of `items`, their marks aside.
 fn starts<'a>(mut items: impl Iterator<Item = &'a str>, words: &[String]) -> bool {
-    words.iter().all(|word| items.next() == Some(word.as_str()))
+    words
+        .iter()
+        .all(|word| items.next().is_some_and(|item| same_word(item, word)))
 }
 
 /// Whether `words` stand one behind the other somewhere in `items`.
@@ -984,19 +1263,23 @@ fn root_names(conn: &Connection) -> Result<(Vec<String>, std::collections::HashM
             break;
         };
         index.insert(text_column(row, 0)?.to_owned(), next);
-        names.push(crate::bm25::fold_token(name));
+        names.push(crate::fold::fold_token(name));
     }
     Ok((names, index))
 }
 
-/// One entry that [`NameTable::score_entries`] matched.
-struct ScoredEntry {
-    entry_idx: usize,
-    title_mask: u64,
-    dir_mask: u64,
-    exact_stem: bool,
-    ext_match: bool,
-    score: f32,
+/// What [`NameTable::weigh`] reads from all names.
+struct Weighed {
+    /// What the title of each entry holds, apart from its extension alone.
+    titles: Vec<Found>,
+    /// One for each interned folder path.
+    dirs: Vec<Found>,
+    /// One for each interned extension.
+    exts: Vec<ExtName>,
+    /// The concepts that match by their start too.
+    by_start: u64,
+    idf: [f64; MAX_CONCEPTS],
+    total_idf: f64,
 }
 
 // --- Copies (SPEC-0006-R72, SPEC-0010-R76) ----------------------------------
@@ -1085,7 +1368,7 @@ impl NameTable {
     /// to choose from, with the members that are in `allowed`.
     pub(crate) fn copies_of(
         &self,
-        query: &str,
+        query: &FilenameQuery,
         asked: &[FileId],
         allowed: Option<&FileSet>,
     ) -> Vec<Copies> {
@@ -1129,12 +1412,12 @@ impl NameTable {
             return found;
         }
         // The pass over the table, only when there is something to order.
-        let scored =
-            parse_scored_query(query).map_or_else(Vec::new, |p| self.score_entries(&p, allowed));
+        let query = NameQuery::new(query);
+        let weighed = query.as_ref().map(|query| self.weigh(query, allowed));
         for copies in &mut found {
             for member in &mut copies.members {
-                if let Ok(at) = scored.binary_search_by_key(&member.entry_idx, |s| s.entry_idx) {
-                    member.score = scored[at].score;
+                if let (Some(query), Some(weighed)) = (&query, &weighed) {
+                    member.score = self.score(query, weighed, member.entry_idx).unwrap_or(0.0);
                 }
             }
             copies.members.sort_by(|left, right| {
@@ -1203,193 +1486,6 @@ impl NameTableCache {
     }
 }
 
-/// Scored filename/path retrieval (`FilenameScoring::Scored`, SPEC-0006-R57).
-///
-/// Reads `(id, title, rel_path, ext, modified, first passage)` in one pass with
-/// the existing `FileSet` pushdown and no SQL prefilter, folds with
-/// `bm25::fold_into`, matches at token boundaries, computes IDF from the same
-/// pass, ranks title above `rel_path` directory segments with stem and
-/// extension bonuses, and breaks score ties by `modified DESC, title, id`.
-#[cfg(test)]
-pub(crate) fn filename_files_scored(
-    conn: &Connection,
-    query: &str,
-    limit: usize,
-    files: Option<&FileSet>,
-) -> Result<Vec<NameHit>> {
-    if limit == 0 || files.is_some_and(FileSet::is_empty) {
-        return Ok(Vec::new());
-    }
-    let Some(parsed) = parse_scored_query(query) else {
-        return Ok(Vec::new());
-    };
-    let cap = limit.clamp(1, 200);
-    let inline_files = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
-    let post_filter = files.filter(|set| set.len() > MAX_INLINE_FILE_BINDS);
-
-    let mut sql = String::from(FILENAME_SCORED_SCAN_SQL);
-    let mut values = Vec::new();
-    if !push_file_predicate(inline_files, "f.id", &mut sql, &mut values) {
-        return Ok(Vec::new());
-    }
-    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let mut rows = statement
-        .query(rusqlite::params_from_iter(values.iter()))
-        .map_err(sqlite_to_store_error)?;
-
-    let all_bits = if parsed.terms.len() == 64 {
-        u64::MAX
-    } else {
-        (1_u64 << parsed.terms.len()) - 1
-    };
-
-    let mut total_docs = 0_u64;
-    let mut df = [0_u64; MAX_SCORED_FILENAME_TERMS];
-    let mut candidates: Vec<ScoredCandidate> = Vec::new();
-    let mut title_buf = String::new();
-    let mut dir_buf = String::new();
-
-    while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
-        let id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
-        if let Some(allowed) = post_filter
-            && !allowed.contains(FileId(id))
-        {
-            continue;
-        }
-        total_docs = total_docs.saturating_add(1);
-        let raw_title = text_column(row, 1)?;
-        let rel_path = text_column(row, 2)?;
-
-        title_buf.clear();
-        crate::bm25::fold_into(raw_title, &mut title_buf);
-        let raw_ext = text_column(row, 3)?.trim().trim_start_matches('.');
-        let fallback_ext = if raw_ext.is_empty() {
-            let basename = rel_path
-                .rsplit_once(['/', '\\'])
-                .map_or(rel_path, |(_, base)| base);
-            split_trailing_extension(basename).1
-        } else {
-            None
-        };
-        let file_ext = fallback_ext.as_deref().unwrap_or(raw_ext);
-        let title_mask =
-            match_folded_tokens(&title_buf, &parsed) | match_extension_tokens(file_ext, &parsed);
-
-        let dir_part = rel_path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
-        let dir_mask = if dir_part.is_empty() {
-            0
-        } else {
-            dir_buf.clear();
-            crate::bm25::fold_into(dir_part, &mut dir_buf);
-            match_folded_tokens(&dir_buf, &parsed)
-        };
-
-        let matched_any = title_mask | dir_mask;
-        if matched_any == 0 {
-            continue;
-        }
-        let mut bits = matched_any;
-        while bits != 0 {
-            let index = bits.trailing_zeros() as usize;
-            df[index] = df[index].saturating_add(1);
-            bits &= bits - 1;
-        }
-
-        let ext_match = parsed
-            .ext
-            .as_deref()
-            .is_some_and(|qext| !file_ext.is_empty() && file_ext.eq_ignore_ascii_case(qext));
-
-        let exact_stem = if title_mask == all_bits && !parsed.folded_stem_basename.is_empty() {
-            let title_trimmed = title_buf.trim();
-            let title_stem = match parsed.ext.as_deref() {
-                Some(qext) => strip_folded_extension(title_trimmed, qext),
-                None => strip_folded_extension(title_trimmed, file_ext),
-            };
-            stem_tokens_equal(title_stem, &parsed.folded_stem_basename)
-        } else {
-            false
-        };
-
-        let modified: i64 = row.get(4).map_err(sqlite_to_store_error)?;
-        let passage_id: Option<i64> = row.get(5).map_err(sqlite_to_store_error)?;
-        candidates.push(ScoredCandidate {
-            file_id: id,
-            passage_id,
-            modified,
-            title: raw_title.to_owned(),
-            folders: if dir_part.is_empty() {
-                String::new()
-            } else {
-                dir_buf.clone()
-            },
-            ext: file_ext.to_ascii_lowercase(),
-            title_mask,
-            dir_mask,
-            exact_stem,
-            ext_match,
-            score: 0.0,
-        });
-    }
-
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let doc_count = total_docs as f64;
-    let term_count = parsed.terms.len();
-    let mut idf = [0.0_f64; MAX_SCORED_FILENAME_TERMS];
-    let mut total_idf = 0.0_f64;
-    for index in 0..term_count {
-        let value = ((doc_count + 1.0) / (df[index] as f64 + 1.0)).ln() + 1.0;
-        idf[index] = value;
-        total_idf += value;
-    }
-
-    let has_query_ext = parsed.ext.is_some();
-    for candidate in &mut candidates {
-        candidate.score = compute_scored_filename_score(
-            candidate.title_mask,
-            candidate.dir_mask,
-            candidate.exact_stem,
-            candidate.ext_match,
-            &idf[..term_count],
-            total_idf,
-            has_query_ext,
-        );
-    }
-
-    let order = |left: &ScoredCandidate, right: &ScoredCandidate| {
-        right
-            .score
-            .total_cmp(&left.score)
-            .then_with(|| right.modified.cmp(&left.modified))
-            .then_with(|| left.title.cmp(&right.title))
-            .then_with(|| left.file_id.cmp(&right.file_id))
-    };
-    if candidates.len() > cap {
-        candidates.select_nth_unstable_by(cap - 1, order);
-        candidates.truncate(cap);
-    }
-    candidates.sort_unstable_by(order);
-
-    let words = NameWords::of(query);
-    Ok(candidates
-        .into_iter()
-        .map(|candidate| {
-            let file = FileId(candidate.file_id);
-            let mut title = String::new();
-            crate::bm25::fold_into(&candidate.title, &mut title);
-            NameHit {
-                file,
-                unit: name_unit(file, candidate.passage_id),
-                score: candidate.score,
-                every_word: words.all_held_by(&title, &candidate.ext, &candidate.folders),
-            }
-        })
-        .collect())
-}
-
 /// A text column as `&str`; a NULL or non-text value reads as empty.
 fn text_column<'row>(row: &'row rusqlite::Row<'_>, index: usize) -> Result<&'row str> {
     let value = row.get_ref(index).map_err(sqlite_to_store_error)?;
@@ -1404,7 +1500,7 @@ fn folded_filename_terms(query: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     for term in filename_terms(query) {
         let mut folded = String::with_capacity(term.len());
-        crate::bm25::fold_into(&term, &mut folded);
+        crate::fold::fold_into(&term, &mut folded);
         if folded.chars().count() >= 2 && !terms.contains(&folded) {
             terms.push(folded);
         }
@@ -1434,7 +1530,407 @@ mod tests {
 
     use proptest::prelude::*;
     use rusqlite::Connection;
-    use seeky_core::{CopyGroup, FileId, FileSet, PassageId, UnitRef};
+    use seeky_core::{
+        Concept, ConceptKind, CopyGroup, FileId, FileSet, FilenameQuery, FilenameScoring, NameHit,
+        PassageId, UnitRef, WordStart,
+    };
+
+    /// One concept as the analyzer gives it.
+    fn concept(forms: &[&str], kind: ConceptKind, start: WordStart) -> Concept {
+        Concept {
+            word: forms[0].to_owned(),
+            forms: forms.iter().map(|form| (*form).to_owned()).collect(),
+            kind,
+            start,
+        }
+    }
+
+    /// An ordinary word that is not being typed, with its other forms.
+    fn word(forms: &[&str]) -> Concept {
+        concept(forms, ConceptKind::Word, WordStart::WhenAlone)
+    }
+
+    /// A query of these concepts, typed as their first words.
+    fn asked(concepts: &[Concept]) -> FilenameQuery {
+        let words: Vec<&str> = concepts.iter().map(|one| one.word.as_str()).collect();
+        FilenameQuery {
+            text: words.join(" "),
+            concepts: concepts.to_vec(),
+            scoring: FilenameScoring::Scored,
+        }
+    }
+
+    /// Plain words as the analyzer reads them, as far as these tests need it:
+    /// cut at every sign, without function words unless there is nothing else,
+    /// and the start of a word only for two or more letters.
+    fn typed(text: &str) -> FilenameQuery {
+        let words: Vec<String> = text
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(crate::fold::fold_token)
+            .filter(|word| !word.is_empty())
+            .collect();
+        let only_function_words = words
+            .iter()
+            .all(|word| crate::function_words::is_function_word(word));
+        let mut concepts: Vec<Concept> = Vec::new();
+        for word in &words {
+            if (!only_function_words && crate::function_words::is_function_word(word))
+                || concepts.iter().any(|seen| seen.word == *word)
+            {
+                continue;
+            }
+            let start = if word.chars().count() >= 2 && word.chars().all(char::is_alphabetic) {
+                WordStart::WhenAlone
+            } else {
+                WordStart::Never
+            };
+            concepts.push(concept(&[word.as_str()], ConceptKind::Word, start));
+        }
+        FilenameQuery {
+            text: text.to_owned(),
+            concepts,
+            scoring: FilenameScoring::Scored,
+        }
+    }
+
+    /// The hits of the table of names, which the reference has to give too.
+    fn searched(
+        conn: &Connection,
+        query: &FilenameQuery,
+        limit: usize,
+        files: Option<&FileSet>,
+    ) -> Vec<NameHit> {
+        let table = super::NameTable::load(conn, 1).unwrap();
+        let found = table.search(query, limit, files);
+        assert_eq!(
+            found,
+            reference(conn, query, limit, files),
+            "table and reference differ for {:?}",
+            query.text
+        );
+        found
+    }
+
+    fn ids(hits: &[NameHit]) -> Vec<i64> {
+        hits.iter().map(|hit| hit.file.0).collect()
+    }
+
+    /// The files that these concepts find, by ID.
+    fn found(conn: &Connection, concepts: &[Concept]) -> Vec<i64> {
+        let mut found = ids(&searched(conn, &asked(concepts), 200, None));
+        found.sort_unstable();
+        found
+    }
+
+    /// Files below one root, numbered from 1 in the order of their paths. The
+    /// later a file is in the list, the older it is.
+    fn names_db(paths: &[&str]) -> Connection {
+        let connection = seed_scored_db(&[]);
+        for (id, path) in (1_i64..).zip(paths) {
+            let name = path.rsplit('/').next().unwrap();
+            let (title, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+            connection
+                .execute(
+                    "INSERT INTO files (id, title, rel_path, path, ext, modified)
+                     VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
+                    rusqlite::params![id, title, path, ext, 1000 - id],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO passages (id, file_id, ordinal) VALUES (?1, ?1, 0)",
+                    rusqlite::params![id],
+                )
+                .unwrap();
+        }
+        connection
+    }
+
+    fn every_word(hits: &[NameHit]) -> Vec<i64> {
+        let mut held: Vec<i64> = hits
+            .iter()
+            .filter(|hit| hit.every_word)
+            .map(|hit| hit.file.0)
+            .collect();
+        held.sort_unstable();
+        held
+    }
+
+    // --- The rules of the reference -----------------------------------------
+
+    /// A name of the reference: the folded pieces of a file or folder name,
+    /// each with whether it begins a word.
+    type Pieces = Vec<(String, bool)>;
+
+    fn pieces_of(name: &str) -> Pieces {
+        let mut found = Vec::new();
+        for run in name.split(|c: char| !c.is_alphanumeric() && !super::is_combining_mark(c)) {
+            for (at, piece) in seeky_core::pieces(run).enumerate() {
+                found.push((crate::fold::fold_token(piece), at == 0));
+            }
+        }
+        found
+    }
+
+    /// Whether `tokens` stand at the piece `from`: every token is a piece or
+    /// pieces of one word in a row, or, for the last one, their beginning.
+    /// `true` for equal.
+    fn stands(name: &Pieces, from: usize, tokens: &[String]) -> Vec<bool> {
+        let (token, rest) = tokens.split_first().unwrap();
+        let mut run = String::new();
+        let mut answers = Vec::new();
+        for (at, (piece, begins_word)) in name.iter().enumerate().skip(from) {
+            if at > from && *begins_word {
+                break;
+            }
+            run.push_str(piece);
+            if rest.is_empty() {
+                if run == *token {
+                    answers.push(true);
+                } else if run.starts_with(token.as_str()) {
+                    answers.push(false);
+                }
+            } else if run == *token && at + 1 < name.len() {
+                answers.extend(stands(name, at + 1, rest));
+            }
+        }
+        answers
+    }
+
+    /// What the names of one file hold: by the word itself, by another form,
+    /// and by the start.
+    #[derive(Clone, Copy, Default)]
+    struct Held {
+        word: u64,
+        other: u64,
+        begins: u64,
+    }
+
+    impl Held {
+        fn mask(self, by_start: u64) -> u64 {
+            self.word | self.other | (self.begins & by_start)
+        }
+    }
+
+    /// Add what `name` holds from its first `starts` pieces: paths, forms of
+    /// several tokens, or all forms of the other concepts.
+    fn holds_in(
+        name: &Pieces,
+        starts: usize,
+        concepts: &[Concept],
+        wanted: impl Fn(&Concept, &[String]) -> bool,
+        held: &mut Held,
+    ) {
+        for (at, concept) in concepts.iter().enumerate().take(64) {
+            for (number, form) in concept.forms.iter().enumerate() {
+                let tokens: Vec<String> = form
+                    .split_whitespace()
+                    .map(crate::fold::fold_token)
+                    .filter(|token| !token.is_empty())
+                    .collect();
+                if tokens.is_empty() || !wanted(concept, &tokens) {
+                    continue;
+                }
+                let by_start = concept.start != WordStart::Never
+                    && (number == 0
+                        || (concept.kind.is_code() && concept.start == WordStart::Typing));
+                for from in 0..starts.min(name.len()) {
+                    for equal in stands(name, from, &tokens) {
+                        if equal && number == 0 {
+                            held.word |= 1 << at;
+                        } else if equal {
+                            held.other |= 1 << at;
+                        } else if by_start {
+                            held.begins |= 1 << at;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    struct ReferenceFile {
+        id: i64,
+        passage: Option<i64>,
+        modified: i64,
+        raw_title: String,
+        ext: String,
+        /// The title, with what the extension and the paths add to it.
+        title: Held,
+        /// The same without the extension.
+        stem: Held,
+        ext_held: Held,
+        dir: Held,
+    }
+
+    /// The reference of the table of names: the rules of the scored mode over
+    /// the raw names, with none of the shortcuts of the table.
+    fn reference(
+        conn: &Connection,
+        query: &FilenameQuery,
+        limit: usize,
+        files: Option<&FileSet>,
+    ) -> Vec<NameHit> {
+        let concepts = &query.concepts[..query.concepts.len().min(64)];
+        if limit == 0 || files.is_some_and(FileSet::is_empty) || concepts.is_empty() {
+            return Vec::new();
+        }
+        let path = |concept: &Concept, _: &[String]| concept.kind == ConceptKind::Path;
+        let inside = |concept: &Concept, _: &[String]| concept.kind != ConceptKind::Path;
+        let in_a_row = |concept: &Concept, tokens: &[String]| {
+            concept.kind != ConceptKind::Path && tokens.len() > 1
+        };
+        let mut statement = conn.prepare(super::FILENAME_SCORED_SCAN_SQL).unwrap();
+        let mut rows = statement.query([]).unwrap();
+        let mut read: Vec<ReferenceFile> = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            let raw_title: String = row.get(1).unwrap();
+            let rel_path: String = row.get(2).unwrap();
+            let stored: String = row.get(3).unwrap();
+            let mut ext = stored.trim().trim_start_matches('.').to_ascii_lowercase();
+            let (folders, base) = rel_path
+                .rsplit_once(['/', '\\'])
+                .unwrap_or(("", rel_path.as_str()));
+            if ext.is_empty() {
+                ext = super::split_trailing_extension(base).1.unwrap_or_default();
+            }
+            let without = raw_title
+                .len()
+                .checked_sub(ext.len() + 1)
+                .filter(|&at| {
+                    !ext.is_empty()
+                        && at > 0
+                        && raw_title.is_char_boundary(at)
+                        && raw_title[at..].eq_ignore_ascii_case(&format!(".{ext}"))
+                })
+                .map_or(raw_title.as_str(), |at| &raw_title[..at]);
+
+            let mut ext_held = Held::default();
+            let ext_name = pieces_of(&ext);
+            holds_in(&ext_name, usize::MAX, concepts, inside, &mut ext_held);
+            let mut dir = Held::default();
+            for folder in folders.split(['/', '\\']) {
+                holds_in(&pieces_of(folder), usize::MAX, concepts, inside, &mut dir);
+            }
+            let title_of = |title: &str| {
+                let mut held = Held::default();
+                holds_in(&pieces_of(title), usize::MAX, concepts, inside, &mut held);
+                let mut name = pieces_of(without);
+                let stem_pieces = name.len();
+                name.extend(ext_name.clone());
+                holds_in(&name, stem_pieces, concepts, in_a_row, &mut held);
+                let mut whole = pieces_of(folders);
+                let folder_pieces = whole.len();
+                whole.extend(name);
+                holds_in(
+                    &whole,
+                    folder_pieces + stem_pieces,
+                    concepts,
+                    path,
+                    &mut held,
+                );
+                held
+            };
+            read.push(ReferenceFile {
+                id: row.get(0).unwrap(),
+                passage: row.get(5).unwrap(),
+                modified: row.get(4).unwrap(),
+                title: title_of(&raw_title),
+                stem: title_of(without),
+                raw_title,
+                ext,
+                ext_held,
+                dir,
+            });
+        }
+
+        // The start of a word, by the words of all names.
+        let mut by_start = 0_u64;
+        for (at, concept) in concepts.iter().enumerate() {
+            let bit = 1_u64 << at;
+            let has = |form: &str| {
+                read.iter().any(|file| {
+                    [file.title, file.ext_held, file.dir].iter().any(|held| {
+                        let found = if concept.forms.first().is_some_and(|word| word == form) {
+                            held.word
+                        } else {
+                            held.other
+                        };
+                        found & bit != 0
+                    })
+                })
+            };
+            if concept.by_its_start(has) {
+                by_start |= bit;
+            }
+        }
+
+        read.retain(|file| files.is_none_or(|set| set.contains(FileId(file.id))));
+        let title_mask =
+            |file: &ReferenceFile| file.title.mask(by_start) | file.ext_held.mask(by_start);
+        let dir_mask = |file: &ReferenceFile| file.dir.mask(by_start);
+        let documents = read.len() as f64;
+        let idf: Vec<f64> = (0..concepts.len())
+            .map(|at| {
+                let holding = read
+                    .iter()
+                    .filter(|file| (title_mask(file) | dir_mask(file)) & (1 << at) != 0)
+                    .count() as f64;
+                ((documents + 1.0) / (holding + 1.0)).ln() + 1.0
+            })
+            .collect();
+        let total: f64 = idf.iter().sum();
+        let all = u64::MAX >> (64 - concepts.len());
+        let (stem, query_ext) = super::split_trailing_extension(query.text.trim());
+        let stem = crate::fold::fold_token(stem);
+        let stem = stem.rsplit(['/', '\\']).next().unwrap().trim();
+
+        let mut scored: Vec<(f32, &ReferenceFile)> = read
+            .iter()
+            .filter(|file| title_mask(file) | dir_mask(file) != 0)
+            .map(|file| {
+                let title = crate::fold::fold_token(&file.raw_title);
+                let title_stem = super::strip_folded_extension(
+                    title.trim(),
+                    query_ext.as_deref().unwrap_or(&file.ext),
+                );
+                let score = super::compute_scored_filename_score(
+                    title_mask(file),
+                    dir_mask(file),
+                    super::stem_tokens_equal(title_stem, stem),
+                    query_ext.as_deref() == Some(file.ext.as_str()) && !file.ext.is_empty(),
+                    &idf,
+                    total,
+                    query_ext.is_some(),
+                );
+                (score, file)
+            })
+            .collect();
+        scored.sort_by(|left, right| {
+            right
+                .0
+                .total_cmp(&left.0)
+                .then_with(|| right.1.modified.cmp(&left.1.modified))
+                .then_with(|| left.1.raw_title.cmp(&right.1.raw_title))
+                .then_with(|| left.1.id.cmp(&right.1.id))
+        });
+        scored.truncate(limit.clamp(1, 200));
+        scored
+            .into_iter()
+            .map(|(score, file)| {
+                let stem = file.stem.mask(by_start);
+                let file_id = FileId(file.id);
+                NameHit {
+                    file: file_id,
+                    unit: super::name_unit(file_id, file.passage),
+                    score,
+                    every_word: stem != 0
+                        && stem | file.ext_held.mask(by_start) | dir_mask(file) == all,
+                }
+            })
+            .collect()
+    }
 
     #[test]
     fn instant_stage_queries_avoid_full_table_scans() {
@@ -1658,7 +2154,12 @@ mod tests {
                     )
                     .unwrap();
                 for id in 1..=files {
-                    let title = format!("Relatório anual de prestação de contas {id}");
+                    // Every third name is glued, so that it has pieces.
+                    let title = if id % 3 == 0 {
+                        format!("RelatorioAnual_NotaFiscal{id}")
+                    } else {
+                        format!("Relatório anual de prestação de contas {id}")
+                    };
                     let rel_path = format!("pasta-{}/{}/{title}.pdf", id % 97, id % 13);
                     file.execute(rusqlite::params![
                         id,
@@ -1686,15 +2187,56 @@ mod tests {
                 })
                 .collect();
             samples.sort_by(f64::total_cmp);
-            let entries = super::NameTable::load(&connection, 1)
-                .unwrap()
-                .entries
-                .len();
+            let table = super::NameTable::load(&connection, 1).unwrap();
+            let entries = table.entries.len();
+            let bytes = entries * std::mem::size_of::<super::FoldedFileEntry>()
+                + table.titles.bytes()
+                + table.raw_titles.bytes()
+                + table.dirs.bytes()
+                + table.title_places.bytes()
+                + table.dir_places.bytes();
             println!(
-                "{files} files: {entries} entries, p50 {:.1} ms, max {:.1} ms",
+                "{files} files: {entries} entries, {bytes} bytes, p50 {:.1} ms, max {:.1} ms",
                 samples[samples.len() / 2],
                 samples[samples.len() - 1]
             );
+            // The scored search of the same table (S1: p95 at most 30 ms).
+            // With the other forms, as the analyzer gives them; the last one
+            // is a path, which is asked of every file.
+            let mut queries: Vec<FilenameQuery> = [
+                "relatorio anual",
+                "prestação de contas 31",
+                "nota fiscal",
+                "relatorio anual de prestacao de contas da nota fiscal 2024",
+                "relat",
+                "zzqx nonexistent",
+            ]
+            .map(typed)
+            .into();
+            for concept in queries.iter_mut().flat_map(|query| &mut query.concepts) {
+                concept
+                    .forms
+                    .extend(seeky_core::other_numbers(&concept.word));
+            }
+            queries.push(asked(&[concept(
+                &["pasta 1 2 relatorio pdf"],
+                ConceptKind::Path,
+                WordStart::Never,
+            )]));
+            for query in &queries {
+                let mut samples: Vec<f64> = (0..40)
+                    .map(|_| {
+                        let started = std::time::Instant::now();
+                        std::hint::black_box(table.search(query, 40, None));
+                        started.elapsed().as_secs_f64() * 1_000.0
+                    })
+                    .collect();
+                samples.sort_by(f64::total_cmp);
+                println!(
+                    "  search {:?}: p50 {:.1} ms, p95 {:.1} ms",
+                    query.text, samples[20], samples[37]
+                );
+            }
         }
     }
 
@@ -1766,7 +2308,7 @@ mod tests {
 
     /// The files below the folders that `in:` names with `/`.
     fn files_in(table: &super::NameTable, typed: &str) -> Vec<i64> {
-        let chain: Vec<String> = typed.split('/').map(crate::bm25::fold_token).collect();
+        let chain: Vec<String> = typed.split('/').map(crate::fold::fold_token).collect();
         let files = table.files_below(std::slice::from_ref(&chain));
         assert_eq!(table.has_folder(&chain), !files.is_empty(), "{typed}");
         files.ids().iter().map(|file| file.0).collect()
@@ -1908,11 +2450,11 @@ mod tests {
     /// What the table and the direct scan say of each file that they return:
     /// the files whose name holds every word.
     fn files_with_every_word(conn: &Connection, table: &super::NameTable, query: &str) -> Vec<i64> {
-        let hits = table.search(query, 10, None);
+        let hits = table.search(&typed(query), 10, None);
         assert_eq!(
             hits,
-            super::filename_files_scored(conn, query, 10, None).unwrap(),
-            "table and direct scan differ for {query:?}"
+            reference(conn, &typed(query), 10, None),
+            "table and reference differ for {query:?}"
         );
         let mut files: Vec<i64> = hits
             .iter()
@@ -1981,7 +2523,7 @@ mod tests {
             row(3, "praia", "ferias na praia/praia.png"),
         ]);
         let table = super::NameTable::load(&conn, 1).unwrap();
-        assert_eq!(table.search("ferias praia", 10, None).len(), 3);
+        assert_eq!(table.search(&typed("ferias praia"), 10, None).len(), 3);
         assert_eq!(files_with_every_word(&conn, &table, "ferias praia"), [3]);
     }
 
@@ -2014,8 +2556,7 @@ mod tests {
                 950,
             ),
         ]);
-        let hits =
-            super::filename_files_scored(&conn, "relatorio manutencao predial", 10, None).unwrap();
+        let hits = searched(&conn, &typed("relatorio manutencao predial"), 10, None);
         assert_eq!(hits.len(), 3);
         assert_eq!(
             hits[0].file.0, 1,
@@ -2057,7 +2598,7 @@ mod tests {
                 400,
             ),
         ]);
-        let hits = super::filename_files_scored(&conn, "31", 10, None).unwrap();
+        let hits = searched(&conn, &typed("31"), 10, None);
         let ids: Vec<i64> = hits.into_iter().map(|hit| hit.file.0).collect();
         assert_eq!(ids, vec![1]);
     }
@@ -2101,13 +2642,12 @@ mod tests {
                 800,
             ),
         ]);
-        let hits = super::filename_files_scored(
+        let hits = searched(
             &conn,
-            "go package main func extraction_pipeline_helper_2_002Sum",
+            &typed("go package main func extraction_pipeline_helper_2_002Sum"),
             10,
             None,
-        )
-        .unwrap();
+        );
         assert_eq!(hits.first().map(|hit| hit.file.0), Some(1));
         assert!(
             hits[0].score > hits[1].score,
@@ -2115,30 +2655,22 @@ mod tests {
         );
 
         // The digit alone matches only the equal whole token: not `12`, not `20`.
-        let digit_only = super::filename_files_scored(&conn, "2", 10, None).unwrap();
+        let digit_only = searched(&conn, &typed("2"), 10, None);
         let ids: Vec<i64> = digit_only.into_iter().map(|hit| hit.file.0).collect();
         assert_eq!(ids, vec![1]);
     }
 
     #[test]
-    fn filename_scorer_still_drops_single_letter_terms() {
-        // SPEC-0006-R57 (v0.16, ADR-0086): one-character non-digit terms stay
-        // dropped, so pt function words add no term and match nothing.
-        let conn = seed_scored_db(&[
-            (1, "a e o", "a e o.txt", "/r/1.txt", "txt", 100),
-            (2, "relatorio", "relatorio.txt", "/r/2.txt", "txt", 200),
-        ]);
-        for query in ["a", "e", "o", "a e o"] {
-            assert!(
-                super::filename_files_scored(&conn, query, 10, None)
-                    .unwrap()
-                    .is_empty(),
-                "{query:?} must add no term"
-            );
-        }
-        let hits = super::filename_files_scored(&conn, "o relatorio", 10, None).unwrap();
-        let ids: Vec<i64> = hits.into_iter().map(|hit| hit.file.0).collect();
-        assert_eq!(ids, vec![2]);
+    fn filename_scorer_keeps_single_letter_terms() {
+        // SPEC-0006-R57, SPEC-0010-R80 (ADR-0109): a character that stands
+        // alone counts, as a whole word only.
+        let conn = names_db(&["vitamina d.txt", "vitamina c.txt", "carta.txt", "a e o.txt"]);
+        let hits = searched(&conn, &typed("vitamina c"), 10, None);
+        assert_eq!(ids(&hits), [2, 1]);
+        assert_eq!(every_word(&hits), [2]);
+        assert_eq!(found(&conn, &typed("c").concepts), [2]);
+        // Function words alone are all the query has, so they stay.
+        assert_eq!(found(&conn, &typed("a e o").concepts), [4]);
     }
 
     #[test]
@@ -2153,13 +2685,13 @@ mod tests {
             500,
         )]);
         for forbidden in ["users", "alice", "documents", "secretroot"] {
-            let hits = super::filename_files_scored(&conn, forbidden, 10, None).unwrap();
+            let hits = searched(&conn, &typed(forbidden), 10, None);
             assert!(
                 hits.is_empty(),
                 "root/user component {forbidden:?} must not match"
             );
         }
-        let dir_hits = super::filename_files_scored(&conn, "finance", 10, None).unwrap();
+        let dir_hits = searched(&conn, &typed("finance"), 10, None);
         assert_eq!(dir_hits.len(), 1);
         assert_eq!(dir_hits[0].file.0, 1);
     }
@@ -2197,7 +2729,7 @@ mod tests {
             "Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
             "ACORDO DE FORNECIMENTO MANUTENCAO PREDIAL COPIA IDENTICA 31.PDF",
         ] {
-            let hits = super::filename_files_scored(&conn, query, 10, None).unwrap();
+            let hits = searched(&conn, &typed(query), 10, None);
             assert_eq!(hits.len(), 3, "query {query:?}");
             assert_eq!(
                 hits[0].file.0, 1,
@@ -2244,7 +2776,7 @@ mod tests {
                 200,
             ),
         ]);
-        let hits = super::filename_files_scored(&conn, "report", 10, None).unwrap();
+        let hits = searched(&conn, &typed("report"), 10, None);
         let ids: Vec<i64> = hits.iter().map(|hit| hit.file.0).collect();
         assert_eq!(ids, vec![3, 4, 2, 1]);
         for pair in hits.windows(2) {
@@ -2290,37 +2822,13 @@ mod tests {
                 400,
             ),
         ]);
-        assert_eq!(
-            super::filename_files_scored(&conn, "契約書", 10, None).unwrap()[0]
-                .file
-                .0,
-            1
-        );
-        assert_eq!(
-            super::filename_files_scored(&conn, "ДОКУМЕНТ", 10, None).unwrap()[0]
-                .file
-                .0,
-            2
-        );
+        assert_eq!(searched(&conn, &typed("契約書"), 10, None)[0].file.0, 1);
+        assert_eq!(searched(&conn, &typed("ДОКУМЕНТ"), 10, None)[0].file.0, 2);
         // Greek tonos stays unfolded: `αριθμός` matches `αριθμός` and does not
         // spuriously fold to `αριθμος`.
-        assert_eq!(
-            super::filename_files_scored(&conn, "αριθμός", 10, None).unwrap()[0]
-                .file
-                .0,
-            3
-        );
-        assert!(
-            super::filename_files_scored(&conn, "αριθμος", 10, None)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            super::filename_files_scored(&conn, "تقرير", 10, None).unwrap()[0]
-                .file
-                .0,
-            4
-        );
+        assert_eq!(searched(&conn, &typed("αριθμός"), 10, None)[0].file.0, 3);
+        assert!(searched(&conn, &typed("αριθμος"), 10, None).is_empty());
+        assert_eq!(searched(&conn, &typed("تقرير"), 10, None)[0].file.0, 4);
     }
 
     proptest! {
@@ -2407,16 +2915,12 @@ mod tests {
             huge.as_str(),
         ];
         for query in hostile {
-            let hits = super::filename_files_scored(&conn, query, 40, None).unwrap();
+            let hits = searched(&conn, &typed(query), 40, None);
             for score in hits.iter().map(|hit| hit.score) {
                 assert!(score.is_finite() && score > 0.0 && score <= 1.0);
             }
         }
-        assert!(
-            super::filename_files_scored(&conn, "report", 0, None)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(searched(&conn, &typed("report"), 0, None).is_empty());
     }
 
     // --- Copies (SPEC-0006-R72, SPEC-0010-R76) ------------------------------
@@ -2502,7 +3006,7 @@ mod tests {
     ) -> Vec<CopyGroup> {
         let table = super::NameTable::load(conn, 1).unwrap();
         let allowed = allowed.map(|ids| FileSet::new(ids.iter().map(|&id| FileId(id)).collect()));
-        crate::db::copy_groups(conn, &table, query, units, allowed.as_ref()).unwrap()
+        crate::db::copy_groups(conn, &table, &typed(query), units, allowed.as_ref()).unwrap()
     }
 
     fn files(ids: &[i64]) -> Vec<FileId> {
@@ -2539,7 +3043,7 @@ mod tests {
         assert!(table.has_copies());
         let every: Vec<FileId> = (1..=10).map(FileId).collect();
         let kept: Vec<usize> = table
-            .copies_of("", &every, None)
+            .copies_of(&typed(""), &every, None)
             .iter()
             .map(|copies| copies.members.len())
             .collect();
@@ -2813,12 +3317,12 @@ mod tests {
         let units: Vec<UnitRef> = (1..=440_i64)
             .map(|at| passage(at * 20 * 10 + at % 4))
             .collect();
-        for query in ["relatorio prestacao contas", "zzz"] {
+        for query in ["relatorio prestacao contas", "zzz"].map(typed) {
             let mut samples: Vec<f64> = (0..15)
                 .map(|_| {
                     let started = std::time::Instant::now();
                     let groups =
-                        crate::db::copy_groups(&snapshot, &table, query, &units, None).unwrap();
+                        crate::db::copy_groups(&snapshot, &table, &query, &units, None).unwrap();
                     let elapsed = started.elapsed().as_secs_f64() * 1_000.0;
                     assert_eq!(std::hint::black_box(groups).len(), 440);
                     elapsed
@@ -2826,7 +3330,8 @@ mod tests {
                 .collect();
             samples.sort_by(f64::total_cmp);
             println!(
-                "{query:?}: p50 {:.1} ms, max {:.1} ms",
+                "{:?}: p50 {:.1} ms, max {:.1} ms",
+                query.text,
                 samples[samples.len() / 2],
                 samples[samples.len() - 1]
             );
@@ -2904,13 +3409,402 @@ mod tests {
             "report 3 alpha",
             "",
         ] {
-            let direct = super::filename_files_scored(&conn, query, 40, None).unwrap();
-            let cached = table.search(query, 40, None);
-            assert_eq!(cached, direct, "unfiltered mismatch for {query:?}");
+            let query = typed(query);
+            let direct = reference(&conn, &query, 40, None);
+            let cached = table.search(&query, 40, None);
+            assert_eq!(cached, direct, "unfiltered mismatch for {:?}", query.text);
 
-            let direct_sub = super::filename_files_scored(&conn, query, 40, Some(&subset)).unwrap();
-            let cached_sub = table.search(query, 40, Some(&subset));
-            assert_eq!(cached_sub, direct_sub, "filtered mismatch for {query:?}");
+            let direct_sub = reference(&conn, &query, 40, Some(&subset));
+            let cached_sub = table.search(&query, 40, Some(&subset));
+            assert_eq!(
+                cached_sub, direct_sub,
+                "filtered mismatch for {:?}",
+                query.text
+            );
+        }
+    }
+
+    // --- The rules of ADR-0109 -----------------------------------------------
+
+    #[test]
+    fn an_extension_word_is_evidence_for_files_of_that_type() {
+        // SPEC-0010-R78.
+        let conn = names_db(&["contrato.docx", "contrato.pdf", "planta.pdf", "video.mp4"]);
+        let hits = searched(&conn, &typed("contrato pdf"), 10, None);
+        assert_eq!(ids(&hits), [2, 1, 3]);
+        assert_eq!(every_word(&hits), [2]);
+        // The extension alone does not make a name hold every word, also not
+        // when it is asked as pieces in a row.
+        let mp4 = word(&["mp4", "mp 4"]);
+        let hits = searched(&conn, &asked(&[mp4]), 10, None);
+        assert_eq!(ids(&hits), [4]);
+        assert!(every_word(&hits).is_empty());
+    }
+
+    #[test]
+    fn singular_and_plural_find_each_other_in_names() {
+        // SPEC-0010-R79.
+        let conn = names_db(&[
+            "contratos 2024.txt",
+            "contrato.txt",
+            "contratado.txt",
+            "Animais/foto.txt",
+            "reuniões.txt",
+        ]);
+        let contract = |forms: &[&str]| found(&conn, &[word(forms)]);
+        assert_eq!(contract(&["contrato", "contratos"]), [1, 2]);
+        assert_eq!(contract(&["contratos", "contrato"]), [1, 2]);
+        assert_eq!(contract(&["animal", "animais"]), [4]);
+        assert_eq!(contract(&["reuniao", "reunioes"]), [5]);
+    }
+
+    #[test]
+    fn a_glued_name_is_found_by_its_pieces_and_as_a_whole() {
+        // SPEC-0010-R80.
+        let conn = names_db(&[
+            "NotaFiscal123.pdf",
+            "ContaCorrente/extrato.txt",
+            "aula10.txt",
+            "notas fiscais.txt",
+        ]);
+        let one = |form: &str| {
+            found(
+                &conn,
+                &[concept(&[form], ConceptKind::Word, WordStart::Never)],
+            )
+        };
+        for form in [
+            "nota",
+            "fiscal",
+            "123",
+            "notafiscal",
+            "fiscal123",
+            "notafiscal123",
+            "nota fiscal",
+        ] {
+            assert_eq!(one(form), [1], "{form}");
+        }
+        assert_eq!(one("corrente"), [2]);
+        assert_eq!(one("contacorrente"), [2]);
+        assert_eq!(one("aula"), [3]);
+        assert_eq!(one("10"), [3]);
+        assert_eq!(one("aula10"), [3]);
+        for form in ["ota", "iscal", "ula", "1"] {
+            assert!(one(form).is_empty(), "{form}");
+        }
+        // The start of a word is the start of a piece, over the pieces too.
+        assert_eq!(found(&conn, &[word(&["notafis"])]), [1]);
+        assert!(found(&conn, &[word(&["otafis"])]).is_empty());
+
+        // The exact searches read whole words.
+        let table = super::NameTable::load(&conn, 1).unwrap();
+        assert_eq!(files_named(&table, "notafiscal123"), [1]);
+        assert_eq!(files_named(&table, "aula10"), [3]);
+        assert!(files_named(&table, "nota").is_empty());
+        assert!(files_named(&table, "aula").is_empty());
+        assert_eq!(files_named(&table, "contacorrente"), [2]);
+        assert_eq!(files_in(&table, "contacorrente"), [2]);
+        assert!(files_in(&table, "conta").is_empty());
+
+        // So does the bonus of an equal stem.
+        let glued = names_db(&["NotaFiscal123 b.txt", "NotaFiscal123.txt"]);
+        let query = FilenameQuery {
+            text: "NotaFiscal123".to_owned(),
+            ..asked(&[word(&["nota", "notafiscal123"]), word(&["fiscal"])])
+        };
+        let hits = searched(&glued, &query, 10, None);
+        assert_eq!(ids(&hits), [2, 1]);
+        assert!(hits[0].score > hits[1].score);
+    }
+
+    #[test]
+    fn the_start_of_a_word_is_decided_by_all_names() {
+        // SPEC-0010-R82: by the names of the whole index, whatever the filter.
+        let ata = [word(&["ata", "atas"])];
+        let only = |conn: &Connection, file: i64| {
+            let filter = FileSet::new(vec![FileId(file)]);
+            ids(&searched(conn, &asked(&ata), 10, Some(&filter)))
+        };
+
+        // The word and another form: whole words only.
+        let both = names_db(&["atacado.txt", "ata.txt", "atas.txt"]);
+        assert_eq!(found(&both, &ata), [2, 3]);
+        assert!(only(&both, 1).is_empty());
+        // The other form in a folder name or an extension counts too.
+        let folder = names_db(&["atacado.txt", "ata.txt", "atas/x.txt"]);
+        assert_eq!(found(&folder, &ata), [2, 3]);
+        assert!(only(&folder, 1).is_empty());
+        let ext = names_db(&["atacado.txt", "ata.txt", "x.atas"]);
+        assert_eq!(found(&ext, &ata), [2, 3]);
+
+        // No other form, or not the word: the start is searched.
+        let alone = names_db(&["atacado.txt", "ata.txt"]);
+        assert_eq!(found(&alone, &ata), [1, 2]);
+        assert_eq!(only(&alone, 1), [1]);
+        let plural = names_db(&["atacado.txt", "atas.txt"]);
+        assert_eq!(found(&plural, &ata), [1, 2]);
+        let neither = names_db(&["atacado.txt", "data.txt"]);
+        assert_eq!(found(&neither, &ata), [1]);
+        assert_eq!(only(&neither, 1), [1]);
+    }
+
+    #[test]
+    fn the_word_being_typed_is_searched_by_its_start_in_names() {
+        // SPEC-0010-R82 (a).
+        let conn = names_db(&[
+            "animal.txt",
+            "animais.txt",
+            "animalia.txt",
+            "animaisinhos.txt",
+        ]);
+        let forms = ["animal", "animais"];
+        assert_eq!(found(&conn, &[word(&forms)]), [1, 2]);
+        // Only the word itself, never another form of it.
+        let typing = concept(&forms, ConceptKind::Word, WordStart::Typing);
+        assert_eq!(found(&conn, &[typing]), [1, 2, 3]);
+        let never = concept(&["anim"], ConceptKind::Word, WordStart::Never);
+        assert!(found(&conn, &[never]).is_empty());
+    }
+
+    #[test]
+    fn a_code_in_a_name_is_found_in_every_spelling() {
+        // SPEC-0010-R83.
+        let conn = names_db(&[
+            "XT-6578.pdf",
+            "xt6578.pdf",
+            "laudo XT 6578.pdf",
+            "XT_6578.pdf",
+            "XT-65789.pdf",
+            "XT-657.pdf",
+            "xt/6578.pdf",
+            "XT6578b.pdf",
+        ]);
+        let code =
+            |forms: &[&str], start| found(&conn, &[concept(forms, ConceptKind::Code, start)]);
+        // As `XT-6578` and as `xt6578` are read.
+        assert_eq!(
+            code(&["xt 6578", "xt6578"], WordStart::Never),
+            [1, 2, 3, 4, 8]
+        );
+        assert_eq!(
+            code(&["xt6578", "xt 6578"], WordStart::Never),
+            [1, 2, 3, 4, 8]
+        );
+        // While it is typed, the last token of every form is a start.
+        assert_eq!(
+            code(&["xt 657", "xt657"], WordStart::Typing),
+            [1, 2, 3, 4, 5, 6, 8]
+        );
+        // The file type at the end of the name is part of the name.
+        assert_eq!(code(&["6578 pdf"], WordStart::Never), [1, 2, 3, 4, 7]);
+    }
+
+    #[test]
+    fn a_path_is_matched_over_folders() {
+        // SPEC-0010-R83.
+        let conn = names_db(&[
+            "x/docs/plans/relatorio.pdf",
+            "docs/other/relatorio.pdf",
+            "docs/plans/relatorio.docx",
+            "plans/docs relatorio.pdf",
+        ]);
+        let path = |form: &str, start| concept(&[form], ConceptKind::Path, start);
+        let whole = path("docs plans relatorio pdf", WordStart::Never);
+        let hits = searched(&conn, &asked(std::slice::from_ref(&whole)), 10, None);
+        assert_eq!(ids(&hits), [1]);
+        // It counts as a match in the name.
+        assert_eq!(every_word(&hits), [1]);
+        assert_eq!(
+            found(&conn, &[path("plans relatorio doc", WordStart::Typing)]),
+            [3]
+        );
+        assert!(found(&conn, &[path("plans relatorio doc", WordStart::Never)]).is_empty());
+        // A form of another kind stands in one name.
+        let code = concept(&["docs plans"], ConceptKind::Code, WordStart::Never);
+        assert!(found(&conn, &[code]).is_empty());
+    }
+
+    #[test]
+    fn function_words_count_for_nothing_in_names() {
+        // SPEC-0010-R81: they are no concept, and the text is not matched.
+        let conn = names_db(&["de.txt", "relatorio anual.txt"]);
+        let query = FilenameQuery {
+            text: "o relatorio de anual".to_owned(),
+            ..asked(&[word(&["relatorio"]), word(&["anual"])])
+        };
+        let hits = searched(&conn, &query, 10, None);
+        assert_eq!(ids(&hits), [2]);
+        assert_eq!(every_word(&hits), [2]);
+    }
+
+    #[test]
+    fn quotes_stay_exact_in_names() {
+        // SPEC-0010-R78: a quoted word has no other form and no start.
+        let conn = names_db(&["contrato.txt", "contratos.txt", "contratado.txt"]);
+        let quoted = concept(&["contrato"], ConceptKind::Word, WordStart::Never);
+        assert_eq!(found(&conn, &[quoted]), [1]);
+    }
+
+    #[test]
+    fn a_letter_that_the_analyzer_writes_out_still_finds_its_name() {
+        // SPEC-0006-R45: the analyzer writes `ß` out, and the fold of the
+        // names does too.
+        let conn = names_db(&["Straße.txt", "strasse.txt"]);
+        let typed = Concept {
+            word: "Straße".to_owned(),
+            ..word(&["strasse"])
+        };
+        assert_eq!(found(&conn, &[typed]), [1, 2]);
+    }
+
+    #[test]
+    fn only_the_best_files_are_kept_while_they_are_scored() {
+        // SPEC-0006-R57: better files come after worse ones, so the files that
+        // are kept change while the table is read.
+        let paths: Vec<String> = (0..60)
+            .map(|number| match (number * 7) % 4 {
+                0 => format!("fiscal/{number}.txt"),
+                1 => format!("nota {number}.txt"),
+                2 => format!("fiscal/nota {number}.txt"),
+                _ => format!("nota fiscal {number}.txt"),
+            })
+            .collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let conn = names_db(&paths);
+        for limit in 1..=20 {
+            let hits = searched(&conn, &typed("nota fiscal"), limit, None);
+            assert_eq!(hits.len(), limit);
+        }
+    }
+
+    /// Words from which the random names and forms are made: pieces of one
+    /// letter, pieces that a mark parts, and letters of several bytes.
+    const PARTS: [&str; 20] = [
+        "x",
+        "C",
+        "eSocial",
+        "αβ",
+        "Straße",
+        "中",
+        "Nota",
+        "fiscal",
+        "ata",
+        "atas",
+        "atacado",
+        "a",
+        "c",
+        "1º",
+        "10",
+        "mp",
+        "4",
+        "Relatório",
+        "XT",
+        "de",
+    ];
+
+    fn random_name() -> impl Strategy<Value = String> {
+        let part = (
+            proptest::sample::select(&PARTS[..]),
+            proptest::sample::select(&["", "", " ", "-", "_", "."][..]),
+        );
+        proptest::collection::vec(part, 1..4).prop_map(|parts| {
+            let mut name = String::new();
+            for (part, sign) in parts {
+                name.push_str(part);
+                name.push_str(sign);
+            }
+            name
+        })
+    }
+
+    fn random_concept() -> impl Strategy<Value = Concept> {
+        let token = || {
+            (proptest::sample::select(&PARTS[..]), 1_usize..12).prop_map(|(part, length)| {
+                crate::fold::fold_token(part)
+                    .chars()
+                    .take(length)
+                    .collect::<String>()
+            })
+        };
+        let form = proptest::collection::vec(token(), 1..3).prop_map(|tokens| tokens.join(" "));
+        let glued = (token(), token()).prop_map(|(left, right)| format!("{left}{right}"));
+        (
+            proptest::collection::vec(prop_oneof![4 => form, 1 => glued], 1..4),
+            proptest::sample::select(
+                &[
+                    ConceptKind::Word,
+                    ConceptKind::Word,
+                    ConceptKind::Code,
+                    ConceptKind::Path,
+                ][..],
+            ),
+            proptest::sample::select(
+                &[WordStart::Never, WordStart::WhenAlone, WordStart::Typing][..],
+            ),
+        )
+            .prop_map(|(mut forms, kind, start)| {
+                let mut seen = std::collections::HashSet::new();
+                forms.retain(|form| seen.insert(form.clone()));
+                Concept {
+                    word: forms[0].clone(),
+                    forms,
+                    kind,
+                    start,
+                }
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(400))]
+
+        #[test]
+        fn the_table_of_names_gives_what_the_reference_gives(
+            names in proptest::collection::vec(
+                (
+                    proptest::collection::vec(random_name(), 0..3),
+                    random_name(),
+                    proptest::sample::select(&["", "txt", "pdf", "mp4", "7z"][..]),
+                    proptest::bool::ANY,
+                ),
+                1..8,
+            ),
+            concepts in proptest::collection::vec(random_concept(), 1..4),
+            suffix in proptest::sample::select(&["", "", ".pdf", ".mp4"][..]),
+            keep in proptest::option::of(proptest::collection::vec(proptest::bool::ANY, 8)),
+            limit in 1_usize..6,
+        ) {
+            // SPEC-0006-R57, SPEC-0006-R72: no shortcut of the table changes an answer.
+            let conn = seed_scored_db(&[]);
+            for (id, (folders, title, ext, extension_in_title)) in (1_i64..).zip(&names) {
+                let folders: String = folders.iter().map(|folder| format!("{folder}/")).collect();
+                let file = if ext.is_empty() {
+                    title.clone()
+                } else {
+                    format!("{title}.{ext}")
+                };
+                let rel_path = format!("{folders}{file}");
+                let stored = if *extension_in_title { &file } else { title };
+                conn.execute(
+                    "INSERT INTO files (id, title, rel_path, path, ext, modified)
+                     VALUES (?1, ?2, ?3, ?3 || ?1, ?4, ?5)",
+                    rusqlite::params![id, stored, rel_path, ext, id % 3],
+                )
+                .unwrap();
+            }
+            let mut query = asked(&concepts);
+            query.text.push_str(suffix);
+            let filter = keep.map(|keep| {
+                FileSet::new(
+                    (1_i64..).zip(keep).filter(|(_, keep)| *keep).map(|(id, _)| FileId(id)).collect(),
+                )
+            });
+            let table = super::NameTable::load(&conn, 1).unwrap();
+            prop_assert_eq!(
+                table.search(&query, limit, filter.as_ref()),
+                reference(&conn, &query, limit, filter.as_ref()),
+                "{:?}",
+                concepts.iter().map(|one| (&one.forms, one.kind, one.start)).collect::<Vec<_>>()
+            );
         }
     }
 }

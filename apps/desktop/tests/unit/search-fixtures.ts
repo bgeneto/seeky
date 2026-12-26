@@ -73,6 +73,7 @@ export type UpdateOptions = {
   snippets?: HitSnippet[];
   capabilities?: ProvisionCapabilities;
   filter?: SearchUpdate["filter"];
+  marks?: SearchUpdate["marks"];
 };
 
 export function makeUpdate(options: UpdateOptions = {}): SearchUpdate {
@@ -88,6 +89,7 @@ export function makeUpdate(options: UpdateOptions = {}): SearchUpdate {
       took_ms: options.took_ms ?? 4,
     },
     snippets: options.snippets ?? [],
+    marks: options.marks ?? [],
     events: [],
     depth: {
       requested_hits: 24,

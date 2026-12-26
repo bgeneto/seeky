@@ -667,7 +667,9 @@ pub struct QueryClassRules {
     pub identifier_requires_no_phrase: bool,
     /// Maximum terms of a single quoted phrase that still reads navigational.
     pub navigational_max_phrase_terms: usize,
-    /// Minimum analyzed content terms of a conceptual query.
+    /// Minimum content terms of a conceptual query: the different words of the
+    /// person that are concepts, so that function words and repetitions do not
+    /// count and the pieces of one word count once (SPEC-0010-R19).
     pub conceptual_min_terms: usize,
 }
 
@@ -1506,15 +1508,17 @@ pub struct QueryAnalysis {
     /// (`AND`, `OR`, parentheses), unary `+`, and `-excluded` terms/phrases
     /// removed (ADR-0055, SPEC-0010-R60). Equals `normalized` for plain queries.
     pub semantic_text: String,
-    /// Folded positive terms for the lexical and filename retrievers.
-    pub lexical_keys: Vec<String>,
+    /// The words of the query with their forms, in the order of the query, at
+    /// most [`crate::MAX_CONCEPTS`] (SPEC-0010-R78).
+    pub concepts: Vec<crate::Concept>,
+    /// The function words that are no concept: folded, each once, in the order
+    /// of the query (SPEC-0010-R81).
+    pub function_words: Vec<String>,
     /// Positive exact-phrase constraints, NFC, original case.
     pub phrases: Vec<String>,
     /// Strict Boolean/phrase predicate when explicit operators or quoted
     /// phrases are present; `None` for unconstrained hybrid queries (ADR-0055).
     pub boolean: Option<crate::BooleanExpr>,
-    /// Identifier-shaped tokens.
-    pub identifiers: Vec<String>,
     /// Whether a filename-like token was detected.
     pub filename_like: bool,
     /// Metadata filter built from inline filter syntax.
@@ -1554,24 +1558,20 @@ pub enum QueryRule {
     IdentifierUuid,
     /// A 32, 40, or 64 character hexadecimal hash.
     IdentifierHash,
-    /// A mixed digit/letter code token, 4–32 characters.
+    /// Letters with at least three digits, 4–32 characters (SPEC-0010-R83).
     IdentifierCode,
     /// A `v?<digits>.<digits>(.<digits>)?(-<alnum>)?` version token.
     IdentifierVersion,
     /// A local-part `@` domain with a dot.
     IdentifierEmail,
-    /// A token with a path separator and one component.
+    /// A path that ends in the name of a file.
     IdentifierPath,
-    /// A recognised extension token (`.pdf`, `ext:pdf`).
+    /// The name of a file with an extension of the index (`report.pdf`).
     FilenameExtension,
-    /// A path separator in the query.
+    /// A path that ends in the name of a file.
     FilenamePathSeparator,
-    /// A camelCase or PascalCase token.
-    FilenameCamelCase,
     /// A snake_case token.
     FilenameSnakeCase,
-    /// A `<name> <ext>` known-item shape.
-    FilenameKnownItemShape,
     /// An `ext:` inline filter.
     FilterExtension,
     /// An `in:` inline filter.
@@ -1609,9 +1609,7 @@ impl QueryRule {
             Self::IdentifierPath => "identifier_path",
             Self::FilenameExtension => "filename_extension",
             Self::FilenamePathSeparator => "filename_path_separator",
-            Self::FilenameCamelCase => "filename_camel_case",
             Self::FilenameSnakeCase => "filename_snake_case",
-            Self::FilenameKnownItemShape => "filename_known_item_shape",
             Self::FilterExtension => "filter_extension",
             Self::FilterFolder => "filter_folder",
             Self::FilterDate => "filter_date",

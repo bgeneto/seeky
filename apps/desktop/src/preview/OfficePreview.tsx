@@ -9,11 +9,13 @@ import {
   Fragment,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import type {
+  Mark,
   OfficeDocBlock,
   OfficeSheet,
   OfficeSlide,
@@ -22,7 +24,8 @@ import type {
 } from "../api/types.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { OfficePreviewMode } from "./adapters.ts";
-import { splitFoldedHighlights } from "./markdown.ts";
+import { createMarker } from "./markdown.ts";
+import { marksKey } from "./pages.ts";
 import {
   groupOfficeDocBlocks,
   groupOfficeSlideItems,
@@ -52,7 +55,8 @@ export type OfficePreviewProps = {
   /** 1-based slide from the hit's `slide` locator, if any. */
   slideHint: number | null;
   fetchOffice: FetchPreviewOffice;
-  highlightTerms: readonly string[];
+  /** The words to mark, from the update of the results (R123). */
+  marks: readonly Mark[];
   onSwitchToText: () => void;
   onFailed: () => void;
 };
@@ -69,7 +73,7 @@ export function OfficePreview({
   rowHint,
   slideHint,
   fetchOffice,
-  highlightTerms,
+  marks,
   onSwitchToText,
   onFailed,
 }: OfficePreviewProps) {
@@ -118,7 +122,10 @@ export function OfficePreview({
     onFailed,
   ]);
 
-  const termsKey = highlightTerms.join("\u0000");
+  const split = useMemo(() => createMarker(marks), [marks]);
+  // A new update with the same words must not scroll again.
+  const wanted = marksKey(marks);
+
   useEffect(() => {
     if (state.status !== "ready") return;
     const container = containerRef.current;
@@ -140,10 +147,10 @@ export function OfficePreview({
     if (target !== null && typeof target.scrollIntoView === "function") {
       target.scrollIntoView({ block: "center" });
     }
-  }, [state, termsKey]);
+  }, [state, wanted]);
 
   const renderText = (text: string, keyPrefix: string): ReactNode => {
-    const segments = splitFoldedHighlights(text, highlightTerms);
+    const segments = split(text);
     if (segments.length === 1 && !segments[0].highlighted) {
       return segments[0].text;
     }
@@ -159,9 +166,7 @@ export function OfficePreview({
   };
 
   const hasHighlight = (text: string): boolean =>
-    splitFoldedHighlights(text, highlightTerms).some(
-      (segment) => segment.highlighted,
-    );
+    split(text).some((segment) => segment.highlighted);
 
   const renderRuns = (
     runs: readonly OfficeTextRun[],

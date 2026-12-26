@@ -3,10 +3,12 @@
 // as a `data:image/png` URL with an optional `<svg>` highlight overlay slot;
 // builds no HTML and holds no layout/width math of its own.
 import { useEffect, useState } from "react";
-import type { PreviewPageHighlights } from "../api/types.ts";
+import type { Mark, PreviewPageHighlights } from "../api/types.ts";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import {
+  marksKey,
+  NO_MARKS,
   pageCacheKey,
   stepPage,
   type PreviewPageCache,
@@ -29,7 +31,7 @@ export type FetchPreviewPage = (
 export type FetchPreviewPageHighlights = (
   id: string,
   page: number,
-  terms: string[],
+  marks: Mark[],
 ) => Promise<PreviewPageHighlights | null>;
 
 export type PreviewPageProps = {
@@ -42,10 +44,10 @@ export type PreviewPageProps = {
   widthPx: number;
   fetchPage: FetchPreviewPage;
   cache: PreviewPageCache;
-  /** Optional SVG highlight fetcher for literal/folded snippet terms (PDF only). */
+  /** Optional SVG highlight fetcher for the marks (PDF only). */
   fetchHighlights?: FetchPreviewPageHighlights;
-  /** Bounded literal/folded terms extracted from the active hit snippet. */
-  highlightTerms?: readonly string[];
+  /** The words to mark, from the update of the results (R118). */
+  marks?: readonly Mark[];
   /** Optional static highlight rects (useful for isolated view tests). */
   highlightRects?: readonly PreviewHighlightRect[];
   onPageChange: (nextPage: number) => void;
@@ -64,7 +66,7 @@ export function PreviewPage({
   fetchPage,
   cache,
   fetchHighlights,
-  highlightTerms = [],
+  marks = NO_MARKS,
   highlightRects,
   onPageChange,
   onZoomChange,
@@ -73,7 +75,7 @@ export function PreviewPage({
   const { i18n } = useI18n();
   const { t } = i18n;
   const key = pageCacheKey(docId, page, widthPx);
-  const termsKey = `${docId}\0${page}\0${highlightTerms.join("\0")}`;
+  const highlightKey = `${docId}\0${page}\0${marksKey(marks)}`;
   const [state, setState] = useState<{
     key: string;
     url: string | null;
@@ -128,35 +130,27 @@ export function PreviewPage({
       highlightRects !== undefined ||
       kind !== "pdf" ||
       fetchHighlights === undefined ||
-      highlightTerms.length === 0
+      marks.length === 0
     ) {
       return;
     }
 
     let cancelled = false;
-    fetchHighlights(docId, page, [...highlightTerms])
+    fetchHighlights(docId, page, [...marks])
       .then((reply) => {
         if (cancelled) return;
         const rects = reply !== null && reply.has_text_layer ? reply.rects : [];
-        setFetchedHighlights({ key: termsKey, rects });
+        setFetchedHighlights({ key: highlightKey, rects });
       })
       .catch(() => {
         if (cancelled) return;
-        setFetchedHighlights({ key: termsKey, rects: [] });
+        setFetchedHighlights({ key: highlightKey, rects: [] });
       });
 
     return () => {
       cancelled = true;
     };
-  }, [
-    docId,
-    fetchHighlights,
-    highlightRects,
-    highlightTerms,
-    kind,
-    page,
-    termsKey,
-  ]);
+  }, [docId, fetchHighlights, highlightRects, marks, kind, page, highlightKey]);
 
   const activeUrl = state.key === key ? state.url : cache.get(key);
   const failed = state.key === key && state.error;
@@ -165,8 +159,8 @@ export function PreviewPage({
   const activeHighlightRects: readonly PreviewHighlightRect[] =
     highlightRects ??
     (kind === "pdf" &&
-    highlightTerms.length > 0 &&
-    fetchedHighlights.key === termsKey
+    marks.length > 0 &&
+    fetchedHighlights.key === highlightKey
       ? fetchedHighlights.rects
       : []);
 

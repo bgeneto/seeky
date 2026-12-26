@@ -65,7 +65,7 @@ pub use seeky_core::{
     GovernorStatus, GpuInfo, GpuVendor, HardwareProfile, HealthIssue, HealthIssueDomain,
     HealthIssueKind, HitSnippet, HitUnit, IndexHealth, IndexProgress, IndexStatus, IndexSummary,
     IndexerEvent, IndexerEventReceiver, MAX_PREVIEW_CONTEXT_BYTES, MAX_PREVIEW_SOURCE_BYTES,
-    MIN_PREVIEW_SOURCE_BYTES, MeasurementTable, MetadataFilter, ModelIdentity, NoTextReason,
+    MIN_PREVIEW_SOURCE_BYTES, Mark, MeasurementTable, MetadataFilter, ModelIdentity, NoTextReason,
     NormalizedRect, OfficeDocBlock, OfficeSheet, OfficeSheetRow, OfficeSlide, OfficeSlideItem,
     OfficeTextRun, PREVIEW_MAX_PIXELS, PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH,
     PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PreviewHtml, PreviewInfo, PreviewKind, PreviewOffice,

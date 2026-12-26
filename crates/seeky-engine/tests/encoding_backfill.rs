@@ -155,6 +155,7 @@ fn encoding_backfill_reenqueues_only_text_files_with_replacement_chars_once() {
             query: "Física".to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         }) else {
             return false;
         };
@@ -262,6 +263,7 @@ fn upgraded_engine_repairs_previously_corrupted_latin1_tex_file_for_search() {
             query: "Física".to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         }) else {
             return false;
         };
@@ -277,6 +279,7 @@ fn upgraded_engine_repairs_previously_corrupted_latin1_tex_file_for_search() {
             query: "Brasília".to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         })
         .unwrap();
     let hit = brasilia

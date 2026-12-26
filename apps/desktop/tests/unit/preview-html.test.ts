@@ -45,7 +45,7 @@ describe("HtmlPreview component (SPEC-0014 R121)", () => {
             has_first_hit: true,
             external_resources_blocked: false,
           }),
-          highlightTerms: ["report"],
+          marks: [{ text: "report", start: false }],
           onSwitchToText: () => undefined,
           onFailed: () => undefined,
         }),
@@ -88,7 +88,7 @@ describe("HtmlPreview component (SPEC-0014 R121)", () => {
         fetchHtml: async () => {
           throw new Error("read failed");
         },
-        highlightTerms: ["broken"],
+        marks: [{ text: "broken", start: false }],
         onSwitchToText: () => undefined,
         onFailed: () => {
           failedCount += 1;
@@ -124,7 +124,7 @@ describe("HtmlPreview component (SPEC-0014 R121)", () => {
             has_first_hit: false,
             external_resources_blocked: true,
           }),
-          highlightTerms: [],
+          marks: [],
           onSwitchToText: () => undefined,
           onOpenFile: () => {
             opened += 1;
@@ -166,7 +166,7 @@ describe("HtmlPreview component (SPEC-0014 R121)", () => {
             has_first_hit: false,
             external_resources_blocked: false,
           }),
-          highlightTerms: [],
+          marks: [],
           onSwitchToText: () => undefined,
           onOpenFile: () => undefined,
           onFailed: () => undefined,

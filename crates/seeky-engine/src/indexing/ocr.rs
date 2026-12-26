@@ -711,12 +711,7 @@ impl OcrPass {
     /// recorded engine activity (SPEC-0009-R26).
     #[must_use]
     pub fn idle_elapsed(&self) -> bool {
-        let idle_ms = i64::from(self.config.session_idle_seconds).saturating_mul(1_000);
-        let idle = self
-            .clock
-            .now_ms()
-            .saturating_sub(self.last_used_ms.load(Ordering::SeqCst));
-        idle >= idle_ms
+        self.idle_in_ms() <= 0
     }
 
     /// Milliseconds until [`Self::idle_elapsed`]; zero or less after it.

@@ -6,10 +6,10 @@
 use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, BooleanExpr, CancelToken, ChunkContext,
     CrossEncoderReranker, DegradeReason, Emission, FileId, FileSet, FilenameIndex, FilenameQuery,
-    FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalIndex, LexicalQuery,
-    Metric, Modality, ModelRole, NameHit, PassageId, Precision, ProviderKind, QueryVector,
-    RankingConfig, RankingEvent, RerankConfig, RerankOptions, ResolvedFilter, Scored, StoreError,
-    UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalAnswer, LexicalIndex,
+    LexicalQuery, Metric, Modality, ModelRole, NameHit, PassageId, Precision, ProviderKind,
+    QueryVector, RankingConfig, RankingEvent, RerankConfig, RerankOptions, ResolvedFilter, Scored,
+    StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FirstStage, IndexState,
@@ -110,15 +110,19 @@ impl LexicalIndex for Fake {
         _query: &LexicalQuery,
         filter: UnitFilter<'_>,
         _limit: usize,
-    ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-        Ok(self
+    ) -> Result<LexicalAnswer, IndexError> {
+        let passages = self
             .hits(LEXICAL, filter)?
             .into_iter()
             .map(|(id, score)| Scored {
                 unit: PassageId(id),
                 score,
             })
-            .collect())
+            .collect();
+        Ok(LexicalAnswer {
+            passages,
+            by_start: Vec::new(),
+        })
     }
 
     fn matching_files(
@@ -251,6 +255,7 @@ impl Indexes {
     fn params<'a>(&'a self, query: &'a str, vector: Option<&'a [f32]>) -> SearchParameters<'a> {
         SearchParameters {
             query,
+            typing: false,
             query_vector: vector,
             limit: 10,
             filter: None,

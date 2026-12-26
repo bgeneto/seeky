@@ -1,23 +1,17 @@
 //! Lexical (BM25) retrieval (SPEC-0010 §4.1, SPEC-0006 §4.4).
 
 use crate::RankingError;
-use crate::query;
 use seeky_core::{
-    Bm25Parameters, IdentifierContext, LengthConfig, LexicalIndex, LexicalQuery, PassageId,
-    QueryAnalysis, Scored, UnitFilter,
+    Bm25Parameters, IdentifierContext, LengthConfig, LexicalAnswer, LexicalIndex, LexicalQuery,
+    QueryAnalysis, UnitFilter,
 };
 
 /// Run the lexical retriever.
 ///
 /// At most `depth` passages. A depth of zero means the retriever is disabled and
-/// is not called (SPEC-0010-R3). The backend text is the identifier-aware form
-/// of [`query::lexical_query_for_mode`]: an identifier-bearing query requires its
-/// exact identifier tokens instead of listing them as optional terms (R15).
-///
-/// The configured BM25 pair reaches the backend with the query (SPEC-0010-R34):
-/// the as-built pair keeps the stock `search` path byte-for-byte, and any other
-/// pair goes through [`LexicalIndex::search_with_bm25`], where a backend that
-/// cannot honor it fails typed instead of substituting its own constants.
+/// is not called (SPEC-0010-R3), and neither is it for a query without a word.
+/// The backend gets the concepts and function words of the analysis (ADR-0109),
+/// the identifier context (R70), and the configured BM25 pair (R34).
 ///
 /// # Errors
 ///
@@ -30,36 +24,32 @@ pub fn retrieve(
     identifier_context: IdentifierContext,
     unit_filter: UnitFilter<'_>,
     length: &LengthConfig,
-) -> Result<Vec<Scored<PassageId>>, RankingError> {
-    if depth == 0 {
-        return Ok(Vec::new());
-    }
-    let Some(index) = index else {
-        return Ok(Vec::new());
-    };
-    let Some(text) = query::lexical_query_for_mode(analysis, identifier_context) else {
-        return Ok(Vec::new());
+) -> Result<LexicalAnswer, RankingError> {
+    let no_word = analysis.concepts.is_empty() && analysis.function_words.is_empty();
+    let Some(index) = index.filter(|_| depth > 0 && !no_word) else {
+        return Ok(LexicalAnswer::default());
     };
     let _span = tracing::info_span!("search.lexical", limit = depth).entered();
-    let bm25 = Bm25Parameters {
-        k1: length.bm25_k1,
-        b: length.bm25_b,
+    let query = LexicalQuery {
+        concepts: analysis.concepts.clone(),
+        function_words: analysis.function_words.clone(),
+        context: identifier_context,
+        bm25: Bm25Parameters {
+            k1: length.bm25_k1,
+            b: length.bm25_b,
+        },
     };
-    let query = LexicalQuery { text };
-    let hits = if bm25.is_default() {
-        index.search(&query, unit_filter, depth)
-    } else {
-        index.search_with_bm25(&query, Some(bm25), unit_filter, depth)
-    }
-    .map_err(RankingError::Index)?;
-    for hit in &hits {
+    let answer = index
+        .search(&query, unit_filter, depth)
+        .map_err(RankingError::Index)?;
+    for hit in &answer.passages {
         if !hit.score.is_finite() {
             return Err(RankingError::NonFiniteScore {
                 retriever: "lexical",
             });
         }
     }
-    Ok(hits)
+    Ok(answer)
 }
 
 #[cfg(test)]
@@ -68,13 +58,11 @@ mod tests {
     use crate::query::QueryEnvironment;
     use seeky_core::{BackendDescriptor, IndexError, IndexKind, QueryConfig};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// A backend that records which BM25 path the retriever took (R34).
+    /// A backend that records the queries the retriever sends (R34).
     struct RecordingLexical {
         descriptor: BackendDescriptor,
-        pairs: Mutex<Vec<Option<Bm25Parameters>>>,
-        stock_calls: AtomicUsize,
+        queries: Mutex<Vec<LexicalQuery>>,
     }
 
     impl RecordingLexical {
@@ -87,8 +75,7 @@ mod tests {
                     build_key: "bk".into(),
                     supports_pushdown: true,
                 },
-                pairs: Mutex::new(Vec::new()),
-                stock_calls: AtomicUsize::new(0),
+                queries: Mutex::new(Vec::new()),
             }
         }
     }
@@ -100,23 +87,12 @@ mod tests {
 
         fn search(
             &self,
-            _query: &LexicalQuery,
+            query: &LexicalQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-            self.stock_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(Vec::new())
-        }
-
-        fn search_with_bm25(
-            &self,
-            _query: &LexicalQuery,
-            bm25: Option<Bm25Parameters>,
-            _filter: UnitFilter<'_>,
-            _limit: usize,
-        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-            self.pairs.lock().unwrap().push(bm25);
-            Ok(Vec::new())
+        ) -> Result<LexicalAnswer, IndexError> {
+            self.queries.lock().unwrap().push(query.clone());
+            Ok(LexicalAnswer::default())
         }
     }
 
@@ -127,11 +103,11 @@ mod tests {
             extensions: &[],
             folders: None,
         };
-        crate::query::analyze("renewal", &QueryConfig::default(), &environment)
+        crate::query::analyze("the renewal", &QueryConfig::default(), &environment)
     }
 
-    // SPEC-0010-R34: the configured k1/b reach the lexical query, and the
-    // as-built pair keeps the stock backend path.
+    // SPEC-0010-R34: the configured k1/b reach the lexical query, with the
+    // words of the analysis.
     #[test]
     fn bm25_parameters_reach_the_lexical_query() {
         let index = RecordingLexical::new();
@@ -140,41 +116,50 @@ mod tests {
             bm25_b: 0.4,
             ..LengthConfig::default()
         };
-        retrieve(
-            Some(&index),
-            &analysis(),
-            10,
-            IdentifierContext::Required,
-            UnitFilter::All,
-            &configured,
-        )
-        .expect("retrieve");
+        for length in [configured, LengthConfig::default()] {
+            retrieve(
+                Some(&index),
+                &analysis(),
+                10,
+                IdentifierContext::Dropped,
+                UnitFilter::All,
+                &length,
+            )
+            .expect("retrieve");
+        }
+        let queries = index.queries.lock().unwrap();
         assert_eq!(
-            index.pairs.lock().unwrap().as_slice(),
-            &[Some(Bm25Parameters { k1: 0.9, b: 0.4 })],
-            "the configured pair is carried with the query"
+            queries.iter().map(|query| query.bm25).collect::<Vec<_>>(),
+            [
+                Bm25Parameters { k1: 0.9, b: 0.4 },
+                Bm25Parameters::FTS5_DEFAULT
+            ]
         );
-        assert_eq!(
-            index.stock_calls.load(Ordering::SeqCst),
-            0,
-            "a non-default pair never takes the stock path"
-        );
+        let asked = analysis();
+        assert_eq!(queries[0].concepts, asked.concepts);
+        assert_eq!(queries[0].function_words, ["the"]);
+        assert_eq!(queries[0].context, IdentifierContext::Dropped);
+    }
 
-        let as_built = RecordingLexical::new();
-        retrieve(
-            Some(&as_built),
-            &analysis(),
-            10,
-            IdentifierContext::Required,
-            UnitFilter::All,
-            &LengthConfig::default(),
-        )
-        .expect("retrieve");
-        assert!(as_built.pairs.lock().unwrap().is_empty());
-        assert_eq!(
-            as_built.stock_calls.load(Ordering::SeqCst),
-            1,
-            "the as-built pair keeps FTS5's own scorer"
-        );
+    // A query without a word, and a disabled retriever, make no call (R3).
+    #[test]
+    fn a_query_without_a_word_is_not_sent() {
+        let index = RecordingLexical::new();
+        let mut without_words = analysis();
+        without_words.concepts.clear();
+        without_words.function_words.clear();
+        for (analysis, depth) in [(&without_words, 10), (&analysis(), 0)] {
+            let answer = retrieve(
+                Some(&index),
+                analysis,
+                depth,
+                IdentifierContext::Scored,
+                UnitFilter::All,
+                &LengthConfig::default(),
+            )
+            .expect("retrieve");
+            assert!(answer.passages.is_empty());
+        }
+        assert!(index.queries.lock().unwrap().is_empty());
     }
 }

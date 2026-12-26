@@ -28,9 +28,10 @@ use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DedupeHydration, DedupeReport,
     DepthReport, DocId, DocumentMetadata, Emission, FileSet, FilterApplication, FilterKind,
     FilterMode, FilterReport, FilterSupport, Hydration, MaxStage, Modality, PassageId,
-    QueryAnalysis, QueryEmbeddingTiming, RankingCandidateDepths, RankingConfig, RankingEvent,
-    RankingStage, ResolvedFilter, RetrieverKind, RetrieverRank, SearchHit, SearchStage, StageEvent,
-    StageSwitch, StoreError, UnitFilter, UnitRef, document_matches,
+    QueryAnalysis, QueryEmbeddingTiming, QueryWords, RankingCandidateDepths, RankingConfig,
+    RankingEvent, RankingStage, ResolvedFilter, RetrieverKind, RetrieverRank, SearchHit,
+    SearchStage, StageEvent, StageSwitch, StoreError, UnitFilter, UnitRef, WordStart,
+    document_matches,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -44,6 +45,8 @@ use crate::query::QueryEnvironment;
 pub struct SearchParameters<'a> {
     /// Query text.
     pub query: &'a str,
+    /// The person may still be typing the last word (SPEC-0002-R75).
+    pub typing: bool,
     /// Query embedding when the semantic channel runs.
     pub query_vector: Option<&'a [f32]>,
     /// Effective result depth; the caller has already applied the mode clamp
@@ -267,7 +270,7 @@ fn run_layered(
     // Analyze (§5.1: Instant). The budget the class allows shortens the pass.
     retrieve::poll(cancel)?;
     let started = Instant::now();
-    let analysis = query::analyze(params.query, &ranking.query, environment);
+    let analysis = query::analyze_typing(params.query, &ranking.query, environment, params.typing);
     let mut budget = analysis.stage_budget;
     if let Some(options) = progress.as_ref() {
         budget = crate::progressive::effective_budget(budget, options.stop_after);
@@ -352,6 +355,8 @@ fn run_layered(
         },
         cancel,
     )?;
+    // One list of words for the whole pass, as the full text searched them.
+    let words = words_for(&analysis, &retrieval.by_start);
     // An index that can serve has answered when no file is left to rank.
     retrieval.answered |= no_file_passes
         && ((depths.lexical > 0 && first_stage.lexical.ready().is_some())
@@ -408,6 +413,7 @@ fn run_layered(
         let instant = instant_emission(
             params,
             &analysis,
+            &words,
             &retrieval,
             &depths,
             &filters,
@@ -453,6 +459,7 @@ fn run_layered(
                 is_final,
                 hits: instant.hits.clone(),
                 snippets: instant.snippets,
+                marks: words.marks().to_vec(),
                 depth: instant.depth,
                 filter: instant.filter.clone(),
                 events: Vec::new(),
@@ -836,7 +843,7 @@ fn run_layered(
             .as_ref()
             .unwrap_or(&ranking.document),
         &ranking.length,
-        &analysis,
+        &words,
         &retrieval,
         &survivors,
         &depths,
@@ -969,6 +976,7 @@ fn run_layered(
         };
         let mut built = build_hit_list(
             &analysis,
+            &words,
             hybrid_top,
             &retrieval,
             doc_sources.as_ref(),
@@ -1013,6 +1021,7 @@ fn run_layered(
                 is_final,
                 hits: built.hits.clone(),
                 snippets: built.snippets,
+                marks: words.marks().to_vec(),
                 depth,
                 filter: filter_report.clone(),
                 events: Vec::new(),
@@ -1063,12 +1072,6 @@ fn run_layered(
     } else {
         None
     };
-    let diversity_aspects: Vec<String> =
-        query::content_terms(&analysis.lexical_keys, &analysis.identifiers)
-            .into_iter()
-            .map(str::to_string)
-            .chain(analysis.phrases.iter().cloned())
-            .collect();
     retrieve::poll(cancel)?;
     let started = Instant::now();
     let diversity_in = grouping.documents.len();
@@ -1084,7 +1087,8 @@ fn run_layered(
                 depth: limit,
                 vectors: diversity_vectors.as_ref(),
                 texts: &diversity_texts,
-                aspects: &diversity_aspects,
+                words: &words,
+                phrases: &analysis.phrases,
                 protected_documents: &protected_documents,
                 protected_units: &protected_units,
             },
@@ -1145,6 +1149,7 @@ fn run_layered(
         let started_snippets = Instant::now();
         let mut refined = build_hit_list(
             &analysis,
+            &words,
             refined_top,
             &retrieval,
             doc_sources.as_ref(),
@@ -1246,7 +1251,7 @@ fn run_layered(
                     pre_diversity: pre_diversity.clone(),
                     dropped_by_cap,
                     diversity_vectors: diversity_vectors.clone(),
-                    diversity_aspects: diversity_aspects.clone(),
+                    words: words.clone(),
                     protected_documents: protected_documents.clone(),
                     protected_units: protected_units.clone(),
                     document: document.clone(),
@@ -1279,6 +1284,7 @@ fn run_layered(
                     is_final: true,
                     hits: refined.hits.clone(),
                     snippets: refined.snippets,
+                    marks: words.marks().to_vec(),
                     depth,
                     filter: refined_filter.clone(),
                     events: Vec::new(),
@@ -1309,6 +1315,7 @@ fn run_layered(
                 is_final: false,
                 hits: refined.hits.clone(),
                 snippets: refined.snippets.clone(),
+                marks: words.marks().to_vec(),
                 depth,
                 filter: refined_filter,
                 events: Vec::new(),
@@ -1324,6 +1331,7 @@ fn run_layered(
     // copy of it yields the same list (SPEC-0002-R37).
     let rerank_allowed = analysis.stage_budget.rerank_allowed;
     let state = RefinedState {
+        words,
         analysis,
         retrieval,
         depths,
@@ -1333,7 +1341,6 @@ fn run_layered(
         pre_diversity,
         dropped_by_cap,
         diversity_vectors,
-        diversity_aspects,
         protected_documents,
         protected_units,
         document,
@@ -1379,6 +1386,8 @@ fn run_layered(
 #[derive(Clone)]
 pub struct RefinedState {
     analysis: QueryAnalysis,
+    /// The words of the query as the full text searched them.
+    words: QueryWords,
     retrieval: retrieve::Retrieval,
     depths: RankingCandidateDepths,
     doc_sources: Option<HashMap<DocId, u8>>,
@@ -1387,7 +1396,6 @@ pub struct RefinedState {
     pre_diversity: Option<Vec<crate::document::DocumentGroup>>,
     dropped_by_cap: usize,
     diversity_vectors: Option<HashMap<PassageId, Vec<f32>>>,
-    diversity_aspects: Vec<String>,
     protected_documents: HashSet<DocId>,
     protected_units: HashSet<UnitRef>,
     document: Option<DocumentLayerReport>,
@@ -1497,6 +1505,7 @@ fn run_reranked_stage(
     mut progress: Option<&mut crate::progressive::ProgressiveOptions<'_>>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
     let RefinedState {
+        words,
         analysis,
         retrieval,
         depths,
@@ -1506,7 +1515,6 @@ fn run_reranked_stage(
         pre_diversity,
         dropped_by_cap,
         diversity_vectors,
-        diversity_aspects,
         protected_documents,
         protected_units,
         mut document,
@@ -1689,7 +1697,7 @@ fn run_reranked_stage(
                 &mut reaggregation,
                 &rerank_doc_config,
                 &ranking.length,
-                &analysis,
+                &words,
                 &retrieval,
                 &survivors,
                 &depths,
@@ -1730,7 +1738,8 @@ fn run_reranked_stage(
                     depth: limit,
                     vectors: diversity_vectors.as_ref(),
                     texts: &reranked_texts,
-                    aspects: &diversity_aspects,
+                    words: &words,
+                    phrases: &analysis.phrases,
                     protected_documents: &protected_documents,
                     protected_units: &protected_units,
                 },
@@ -1858,7 +1867,8 @@ fn run_reranked_stage(
             &outcome::SnippetPass {
                 enabled: refine_allowed && ranking.snippets.enabled,
                 config: &ranking.snippets,
-                lexical_keys: &analysis.lexical_keys,
+                words: &words,
+                phrases: &analysis.phrases,
                 scorer: snippet_wiring.scorer,
                 clock: snippet_clock,
                 cancel,
@@ -1981,6 +1991,7 @@ fn run_reranked_stage(
                 is_final: true,
                 hits: hits.clone(),
                 snippets: built_snippets,
+                marks: words.marks().to_vec(),
                 depth,
                 filter: filter_report.clone(),
                 events: Vec::new(),
@@ -2022,6 +2033,21 @@ fn switch_for(enabled: bool) -> StageSwitch {
     } else {
         StageSwitch::DisabledByConfig
     }
+}
+
+/// The words of one query as the full text searched them (SPEC-0002-R76).
+/// Without its answer, only the word that is being typed is searched by its
+/// start.
+fn words_for(analysis: &QueryAnalysis, by_start: &[bool]) -> QueryWords {
+    if !by_start.is_empty() {
+        return QueryWords::new(&analysis.concepts, by_start);
+    }
+    let typed: Vec<bool> = analysis
+        .concepts
+        .iter()
+        .map(|concept| concept.start == WordStart::Typing)
+        .collect();
+    QueryWords::new(&analysis.concepts, &typed)
 }
 
 /// Hand one emission to the observer after attaching its own events and
@@ -2358,6 +2384,7 @@ fn is_file_group(document: &crate::document::DocumentGroup) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn build_hit_list(
     analysis: &seeky_core::QueryAnalysis,
+    words: &QueryWords,
     top: Vec<(ChunkContext, f64)>,
     retrieval: &retrieve::Retrieval,
     doc_sources: Option<&HashMap<DocId, u8>>,
@@ -2388,7 +2415,8 @@ fn build_hit_list(
         &outcome::SnippetPass {
             enabled: snippets_enabled,
             config: &ranking.snippets,
-            lexical_keys: &analysis.lexical_keys,
+            words,
+            phrases: &analysis.phrases,
             scorer: snippet_wiring.scorer,
             clock,
             cancel,
@@ -2509,6 +2537,7 @@ struct HydrationTiming {
 fn instant_emission(
     params: &SearchParameters<'_>,
     analysis: &seeky_core::QueryAnalysis,
+    words: &QueryWords,
     retrieval: &retrieve::Retrieval,
     depths: &RankingCandidateDepths,
     filters: &SearchFilters<'_>,
@@ -2578,6 +2607,7 @@ fn instant_emission(
     top.truncate(limit);
     let built = build_hit_list(
         analysis,
+        words,
         top,
         retrieval,
         doc_sources.as_ref(),
@@ -2793,13 +2823,13 @@ fn aggregate_documents(
     grouping: &mut crate::document::Grouping,
     config: &seeky_core::DocumentConfig,
     length: &seeky_core::LengthConfig,
-    analysis: &QueryAnalysis,
+    words: &QueryWords,
     retrieval: &retrieve::Retrieval,
     survivors: &[(ChunkContext, f64)],
     depths: &RankingCandidateDepths,
 ) -> Option<DocumentLayerReport> {
     aggregate_documents_scoped(
-        grouping, config, length, analysis, retrieval, survivors, depths, None,
+        grouping, config, length, words, retrieval, survivors, depths, None,
     )
 }
 
@@ -2808,7 +2838,7 @@ fn aggregate_documents_scoped(
     grouping: &mut crate::document::Grouping,
     config: &seeky_core::DocumentConfig,
     length: &seeky_core::LengthConfig,
-    analysis: &QueryAnalysis,
+    words: &QueryWords,
     retrieval: &retrieve::Retrieval,
     survivors: &[(ChunkContext, f64)],
     depths: &RankingCandidateDepths,
@@ -2818,11 +2848,6 @@ fn aggregate_documents_scoped(
         order_by_best_passage_scoped(&mut grouping.documents, scored_units);
         return None;
     }
-    let content_terms: Vec<String> =
-        query::content_terms(&analysis.lexical_keys, &analysis.identifiers)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
     let mut evidence: BTreeMap<UnitRef, PassageEvidence<'_>> = BTreeMap::new();
     for (context, _) in survivors {
         evidence.entry(context.unit).or_insert(PassageEvidence {
@@ -2870,7 +2895,7 @@ fn aggregate_documents_scoped(
         &AggregateInput {
             config,
             length,
-            content_terms: &content_terms,
+            words,
             rankings: &enabled_rankings,
             evidence: &evidence,
             scored_units,
@@ -3188,8 +3213,8 @@ mod tests {
     use seeky_core::{
         BackendDescriptor, ChunkContext, DedupeHydration, DocumentDigest, Emission, FileId,
         FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError, IndexKind,
-        LexicalIndex, LexicalQuery, Modality, NameHit, PassageDigest, PassageId, RankingConfig,
-        Scored, StoreError, UnitFilter, UnitRef,
+        LexicalAnswer, LexicalIndex, LexicalQuery, Modality, NameHit, PassageDigest, PassageId,
+        RankingConfig, Scored, StoreError, UnitFilter, UnitRef,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -3315,13 +3340,16 @@ mod tests {
             _query: &LexicalQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-            Ok((1..=8)
-                .map(|id| Scored {
-                    unit: PassageId(id),
-                    score: 10.0 - id as f32,
-                })
-                .collect())
+        ) -> Result<LexicalAnswer, IndexError> {
+            Ok(LexicalAnswer {
+                passages: (1..=8)
+                    .map(|id| Scored {
+                        unit: PassageId(id),
+                        score: 10.0 - id as f32,
+                    })
+                    .collect(),
+                by_start: Vec::new(),
+            })
         }
     }
 
@@ -3381,6 +3409,7 @@ mod tests {
         let ranking = RankingConfig::default();
         let params = SearchParameters {
             query: "alpha",
+            typing: false,
             query_vector: None,
             limit: 10,
             filter: None,
@@ -3477,6 +3506,7 @@ mod tests {
         let ranking = RankingConfig::default();
         let params = SearchParameters {
             query: "alpha",
+            typing: false,
             query_vector: None,
             limit: 10,
             filter: None,

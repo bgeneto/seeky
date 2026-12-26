@@ -49,6 +49,7 @@ fn drain(engine: &Engine, query: &str) {
                 query: query.to_string(),
                 limit: Some(10),
                 utc_offset_minutes: None,
+                typing: false,
             },
             &SearchSessionOptions::default(),
         )
@@ -119,6 +120,7 @@ fn full_session_log_contains_no_sentinels() {
         query: format!("{PREFIX}wordbeta"),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     });
     std::fs::rename(
         corpus.join(format!("{PREFIX}moving.txt")),

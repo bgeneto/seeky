@@ -376,7 +376,7 @@ fn store_spans_contain_no_sentinels() -> TestResult {
     let path = corpus.join(format!("{SENTINEL}.txt"));
     write_file(&store, &root_id, &path, SENTINEL, SENTINEL)?;
     let snapshot = store.read()?;
-    let ids: Vec<PassageId> = lexical_ids(&snapshot, &format!("\"{SENTINEL}\"*"), 10)?
+    let ids: Vec<PassageId> = lexical_ids(&snapshot, SENTINEL, 10)?
         .into_iter()
         .map(PassageId)
         .collect();
@@ -493,7 +493,7 @@ fn search_works_while_writer_paused() -> TestResult {
     .expect_err("paused after the full-disk fault");
     let snapshot = store.read()?;
     assert_eq!(snapshot.counts()?.documents, 1);
-    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(lexical_ids(&snapshot, "alpha", 10)?.len(), 1);
     assert!(filename_passage_ids(&snapshot, "alpha", 10)?.len() == 1);
     Ok(())
 }

@@ -15,6 +15,7 @@
 
 use crate::Result;
 use rusqlite::{Connection, OptionalExtension, params};
+use seeky_core::Concept;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -98,6 +99,90 @@ pub(crate) struct CommonTerms {
     /// function word that is not dropped, and two or three Latin letters that
     /// too many words start with.
     pub(crate) whole_words: HashSet<String>,
+}
+
+/// What the rules for common words leave of a query in the full text.
+pub(crate) struct Kept {
+    /// For each concept, whether it is searched.
+    pub(crate) concepts: Vec<bool>,
+    /// For each function word, whether it is searched.
+    pub(crate) function_words: Vec<bool>,
+}
+
+impl CommonTerms {
+    /// The rules of SPEC-0010-R63 on the words of a query (ADR-0109).
+    /// `by_start` says for each concept whether its start is searched, and says
+    /// it no more for one that leaves or is searched as a whole word.
+    ///
+    /// A concept is judged by its first form, the word itself. A code never
+    /// leaves and is never narrowed. When no concept would stay, nothing
+    /// leaves.
+    pub(crate) fn apply(
+        &self,
+        concepts: &[Concept],
+        function_words: &[String],
+        by_start: &mut [bool],
+    ) -> Kept {
+        let has = |set: &HashSet<String>, concept: &Concept| {
+            concept.forms.first().is_some_and(|word| set.contains(word))
+        };
+        let mut stays: Vec<bool> = concepts
+            .iter()
+            .map(|concept| concept.kind.is_code() || !has(&self.dropped, concept))
+            .collect();
+        let none_stays = !stays.contains(&true);
+        if none_stays {
+            stays.fill(true);
+        }
+        let words_stay: Vec<bool> = function_words
+            .iter()
+            .map(|word| none_stays || !self.dropped.contains(word))
+            .collect();
+        let narrowed: Vec<bool> = concepts
+            .iter()
+            .zip(&stays)
+            .zip(by_start.iter())
+            .map(|((concept, &stays), &start)| {
+                stays && start && !concept.kind.is_code() && has(&self.whole_words, concept)
+            })
+            .collect();
+        // A fragment may not be a word of the index at all. When only fragments
+        // are left, the last one, which the user may still be typing, keeps its
+        // start, so the query finds what the fragment alone would find.
+        let only_fragments = stays
+            .iter()
+            .zip(&narrowed)
+            .all(|(&stays, &narrowed)| !stays || narrowed);
+        let spared = narrowed
+            .iter()
+            .rposition(|&narrowed| narrowed)
+            .filter(|_| only_fragments);
+        for (index, ((start, &stays), &narrowed)) in
+            by_start.iter_mut().zip(&stays).zip(&narrowed).enumerate()
+        {
+            *start &= stays && (!narrowed || spared == Some(index));
+        }
+
+        let pruned_terms = stays
+            .iter()
+            .chain(&words_stay)
+            .filter(|&&stays| !stays)
+            .count();
+        let whole_word_terms =
+            narrowed.iter().filter(|&&narrowed| narrowed).count() - usize::from(spared.is_some());
+        if pruned_terms + whole_word_terms > 0 {
+            tracing::debug!(
+                target: "seeky::store",
+                pruned_terms,
+                whole_word_terms,
+                "common terms rewritten in a lexical query"
+            );
+        }
+        Kept {
+            concepts: stays,
+            function_words: words_stay,
+        }
+    }
 }
 
 /// One immutable high-DF set of one lexical instance.
@@ -655,6 +740,269 @@ fn common_terms(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seeky_core::{ConceptKind, LexicalQuery, WordStart};
+
+    fn common(dropped: &[&str], whole_words: &[&str]) -> CommonTerms {
+        let set = |terms: &[&str]| terms.iter().map(|term| (*term).to_string()).collect();
+        CommonTerms {
+            dropped: set(dropped),
+            whole_words: set(whole_words),
+        }
+    }
+
+    /// The concepts of plain words, each with its start searched.
+    fn typed(words: &str) -> Vec<Concept> {
+        LexicalQuery::of_words(words, WordStart::Typing).concepts
+    }
+
+    fn code(word: &str) -> Concept {
+        Concept {
+            word: word.to_string(),
+            forms: vec![word.to_string()],
+            kind: ConceptKind::Code,
+            start: WordStart::Never,
+        }
+    }
+
+    /// The words that stay, and those of them whose start is still searched.
+    /// The start of every concept that is not a code is searched before.
+    fn applied<'a>(
+        common: &CommonTerms,
+        concepts: &'a [Concept],
+        function_words: &[&'a str],
+    ) -> (Vec<&'a str>, Vec<&'a str>) {
+        let words: Vec<String> = function_words.iter().map(|w| (*w).to_string()).collect();
+        let mut by_start: Vec<bool> = concepts.iter().map(|c| !c.kind.is_code()).collect();
+        let kept = common.apply(concepts, &words, &mut by_start);
+        let stays = concepts
+            .iter()
+            .zip(&kept.concepts)
+            .filter(|(_, stays)| **stays)
+            .map(|(concept, _)| concept.word.as_str());
+        let words_stay = function_words
+            .iter()
+            .zip(&kept.function_words)
+            .filter(|(_, stays)| **stays)
+            .map(|(word, _)| *word);
+        let start = concepts
+            .iter()
+            .zip(&by_start)
+            .filter(|(_, start)| **start)
+            .map(|(concept, _)| concept.word.as_str());
+        (stays.chain(words_stay).collect(), start.collect())
+    }
+
+    // SPEC-0010-R63 / ADR-0104: a function word leaves at any length, a content
+    // word of the same length stays.
+    #[test]
+    fn function_words_common_in_the_corpus_leave_the_query() {
+        let common = common(&["de", "da", "no", "depois", "durante"], &["de", "no"]);
+        let concepts = typed("campos lei");
+        let (stays, start) = applied(&common, &concepts, &["no", "depois", "de", "durante"]);
+        assert_eq!(stays, ["campos", "lei"]);
+        assert_eq!(start, ["campos", "lei"]);
+    }
+
+    // SPEC-0010-R63 / ADR-0104.
+    #[test]
+    fn a_short_fragment_with_a_wide_prefix_becomes_a_whole_word() {
+        let common = common(&["de"], &["de", "con", "co"]);
+        let concepts = typed("laser con");
+        let (stays, start) = applied(&common, &concepts, &["de"]);
+        assert_eq!(stays, ["laser", "con"]);
+        assert_eq!(start, ["laser"]);
+        // A fragment may be no word at all: with nothing else left, the last
+        // one keeps its start, as in a query of this fragment alone.
+        for (words, expected) in [("de con", "con"), ("co con", "con"), ("con co", "co")] {
+            let concepts = typed(words);
+            assert_eq!(applied(&common, &concepts, &[]).1, [expected], "{words}");
+        }
+        // One single word is what the user is still typing: it keeps its start.
+        assert_eq!(applied(&common, &typed("con"), &[]).1, ["con"]);
+        // Beside a code, the fragment is not all that is left.
+        let concepts = [code("inv2024"), typed("con").remove(0)];
+        let (stays, start) = applied(&common, &concepts, &["de"]);
+        assert_eq!(stays, ["inv2024", "con"]);
+        assert_eq!(start, [""; 0]);
+    }
+
+    // SPEC-0010-R63 / ADR-0104: nothing is dropped, only the wide prefixes are
+    // narrowed.
+    #[test]
+    fn a_query_of_common_words_only_keeps_every_word() {
+        let common = common(&["de", "para", "que"], &["de"]);
+        let concepts = typed("para que de");
+        let (stays, start) = applied(&common, &concepts, &[]);
+        assert_eq!(stays, ["para", "que", "de"]);
+        assert_eq!(start, ["para", "que"]);
+        // A function word beside them is not dropped either.
+        let concepts = typed("para");
+        assert_eq!(applied(&common, &concepts, &["de"]).0, ["para", "de"]);
+    }
+
+    // SPEC-0010-R63 / ADR-0070: common words leave a natural-language query
+    // while the content words stay, at any length and with all their forms.
+    #[test]
+    fn high_df_pruning_skips_common_or_terms_when_content_terms_remain() {
+        let common = common(&["de", "o", "the", "documento"], &[]);
+        let concepts = typed("documento contrato");
+        let (stays, start) = applied(&common, &concepts, &["de", "o", "the"]);
+        assert_eq!(stays, ["contrato"]);
+        assert_eq!(start, ["contrato"]);
+        // A function word that is not common enough stays.
+        assert_eq!(
+            applied(&common, &concepts, &["sobre"]).0,
+            ["contrato", "sobre"]
+        );
+    }
+
+    // SPEC-0010-R63 / ADR-0070: an all-high-DF query keeps every word; search
+    // never turns into an empty constraint.
+    #[test]
+    fn high_df_pruning_keeps_all_terms_when_every_term_is_high_df() {
+        let common = common(&["de", "o", "documento"], &[]);
+        let concepts = typed("documento o");
+        let (stays, start) = applied(&common, &concepts, &["de"]);
+        assert_eq!(stays, ["documento", "o", "de"]);
+        assert_eq!(start, ["documento", "o"]);
+    }
+
+    // SPEC-0010-R63 / R70: a code never leaves and keeps the start that it has,
+    // whatever the sets say; the other words follow the rules.
+    #[test]
+    fn high_df_pruning_never_alters_phrases_boolean_or_identifiers() {
+        let common = common(&["e 3123", "inv2024", "de", "contrato"], &["inv2024"]);
+        let mut being_typed = code("inv2024");
+        being_typed.start = WordStart::Typing;
+        let mut concepts = vec![being_typed, code("e 3123")];
+        concepts.extend(typed("contrato fatura"));
+        let mut by_start = vec![true, false, true, true];
+        let kept = common.apply(&concepts, &["de".to_string()], &mut by_start);
+        assert_eq!(kept.concepts, [true, true, false, true]);
+        assert_eq!(kept.function_words, [false]);
+        assert_eq!(by_start, [true, false, false, true]);
+    }
+
+    proptest::proptest! {
+        // SPEC-0010-R63: any words and any sets: codes stay, some concept
+        // stays, only common words leave, and no start is added.
+        #[test]
+        fn high_df_pruning_is_total_and_preserves_eligibility(
+            words in proptest::collection::vec(("[a-c]{1,3}", proptest::bool::ANY, proptest::bool::ANY), 0..8),
+            function_words in proptest::collection::vec("[a-c]{1,3}", 0..4),
+            dropped in proptest::collection::hash_set("[a-c]{1,3}", 0..12),
+            whole_words in proptest::collection::hash_set("[a-c]{1,3}", 0..12),
+        ) {
+            let concepts: Vec<Concept> = words
+                .iter()
+                .map(|(word, is_code, _)| {
+                    let mut concept = typed(word).remove(0);
+                    if *is_code {
+                        concept.kind = ConceptKind::Code;
+                    }
+                    concept
+                })
+                .collect();
+            let before: Vec<bool> = words.iter().map(|(_, _, start)| *start).collect();
+            let mut by_start = before.clone();
+            let common = CommonTerms { dropped, whole_words };
+            let kept = common.apply(&concepts, &function_words, &mut by_start);
+            proptest::prop_assert_eq!(kept.concepts.len(), concepts.len());
+            proptest::prop_assert_eq!(kept.function_words.len(), function_words.len());
+            proptest::prop_assert!(concepts.is_empty() || kept.concepts.contains(&true));
+            for (index, concept) in concepts.iter().enumerate() {
+                let stays = kept.concepts[index];
+                proptest::prop_assert!(stays || !concept.kind.is_code());
+                proptest::prop_assert!(stays || common.dropped.contains(&concept.forms[0]));
+                proptest::prop_assert!(!by_start[index] || (before[index] && stays));
+            }
+            for (word, stays) in function_words.iter().zip(&kept.function_words) {
+                proptest::prop_assert!(*stays || common.dropped.contains(word));
+            }
+        }
+    }
+
+    /// Release-only evidence for ADR-0070: a natural-language query with a word
+    /// that every passage has reads the whole corpus; without it, only the
+    /// passages of the content words are read.
+    ///
+    /// Run with:
+    /// `cargo test --release -p seeky-store --lib high_df_pruning_microbenchmark -- --ignored --nocapture`
+    #[test]
+    #[ignore = "release microbenchmark; run explicitly with --release --ignored"]
+    #[allow(clippy::print_stdout)]
+    fn high_df_pruning_microbenchmark() {
+        use std::time::Instant;
+        let connection = Connection::open_in_memory().expect("in-memory sqlite");
+        connection
+            .execute_batch(
+                "CREATE VIRTUAL TABLE bench_fts USING fts5(
+                   text, content='', contentless_delete=1,
+                   tokenize='unicode61 remove_diacritics 2'
+                 );
+                 BEGIN;",
+            )
+            .expect("bench schema");
+        {
+            let mut insert = connection
+                .prepare("INSERT INTO bench_fts(rowid, text) VALUES (?1, ?2)")
+                .expect("insert");
+            for rowid in 1_i64..=190_000 {
+                let text = if rowid % 100 == 0 {
+                    format!("documento {rowid} de contrato anual")
+                } else {
+                    format!("documento {rowid} de rotina")
+                };
+                insert.execute(params![rowid, text]).expect("bench row");
+            }
+        }
+        connection.execute_batch("COMMIT;").expect("commitbench");
+        crate::evidence::register(&connection).expect("function");
+
+        let concepts = typed("contrato");
+        let kept = common(&["de"], &[]).apply(&concepts, &["de".to_string()], &mut [true]);
+        assert_eq!(
+            (kept.concepts, kept.function_words),
+            (vec![true], vec![false])
+        );
+
+        let run = |expression: &str, concept_of: &[u8]| -> Vec<u128> {
+            let mut samples = Vec::with_capacity(30);
+            for _ in 0..30 {
+                let started = Instant::now();
+                let phrases = crate::evidence::Phrases {
+                    expression,
+                    concept_of,
+                };
+                let found = crate::evidence::read(&connection, "bench_fts", &phrases)
+                    .expect("bench query")
+                    .scores(seeky_core::Bm25Parameters::FTS5_DEFAULT, &[]);
+                let elapsed = started.elapsed().as_micros();
+                assert!(!found.is_empty());
+                samples.push(elapsed);
+            }
+            samples
+        };
+        let original = ("\"de\" OR \"contrato\"*", &[1_u8, 0][..]);
+        let pruned = ("\"contrato\"*", &[0_u8][..]);
+        // Warm the page cache before timing.
+        let _ = run(original.0, original.1);
+        let _ = run(pruned.0, pruned.1);
+        let mut baseline = run(original.0, original.1);
+        let mut improved = run(pruned.0, pruned.1);
+        baseline.sort_unstable();
+        improved.sort_unstable();
+        let baseline_median = baseline[baseline.len() / 2];
+        let improved_median = improved[improved.len() / 2];
+        println!(
+            "high_df_pruning_microbenchmark: 190k passages, unpruned p50 {baseline_median} us, pruned p50 {improved_median} us, ratio {:.2}x",
+            baseline_median as f64 / improved_median.max(1) as f64
+        );
+        assert!(
+            improved_median < baseline_median,
+            "pruning must reduce the postings walk (baseline {baseline_median} us, pruned {improved_median} us)"
+        );
+    }
 
     fn vocabulary_database() -> Connection {
         let connection = Connection::open_in_memory().expect("in-memory sqlite");
@@ -692,6 +1040,16 @@ mod tests {
 
     // SPEC-0006-R44 / SPEC-0010-R63: fts5vocab reports the exact per-term
     // document frequencies without walking the postings lists.
+    // SPEC-0006-R44: the version of a stored set is a hash of the rules and of
+    // the words. A change of the words or of their order rebuilds every set.
+    #[test]
+    fn the_stored_version_of_the_rules_is_pinned() {
+        assert_eq!(
+            rules_version(HIGH_DF_RATIO, MIN_PASSAGES_FOR_PRUNING),
+            "67521cba9669d77aa7ce53aeb7abcf4e14ce35d508910db8ade1efbd6c72c5f5"
+        );
+    }
+
     #[test]
     fn fts5vocab_reports_exact_term_document_frequencies() {
         let connection = vocabulary_database();

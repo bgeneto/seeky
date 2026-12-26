@@ -16,7 +16,7 @@
 //!   `<mark class="seeky-hit">` (`id="seeky-first-hit"` on the first match).
 
 use crate::preview::markdown::read_bounded_source;
-use seeky_core::{PreviewHtml, find_folded_term_char_ranges};
+use seeky_core::{Mark, Marker, PreviewHtml};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -60,11 +60,11 @@ pub struct SanitizedHtml {
 #[must_use]
 pub fn read_html_preview(
     path: &Path,
-    terms: &[String],
+    marks: &[Mark],
     max_bytes: Option<usize>,
 ) -> Option<PreviewHtml> {
     let (raw_html, truncated, bytes_read) = read_bounded_source(path, max_bytes)?;
-    let sanitized = sanitize_and_highlight_html_with_base(&raw_html, terms, path.parent());
+    let sanitized = sanitize_and_highlight_html_with_base(&raw_html, marks, path.parent());
     Some(PreviewHtml {
         html: sanitized.html,
         truncated,
@@ -75,22 +75,23 @@ pub fn read_html_preview(
     })
 }
 
-/// Sanitize raw HTML and wrap folded query term matches in text nodes.
+/// Sanitize raw HTML and wrap the matches of `marks` in text nodes.
 #[must_use]
-pub fn sanitize_and_highlight_html(raw_html: &str, terms: &[String]) -> (String, u32, bool) {
-    let result = sanitize_and_highlight_html_with_base(raw_html, terms, None);
+pub fn sanitize_and_highlight_html(raw_html: &str, marks: &[Mark]) -> (String, u32, bool) {
+    let result = sanitize_and_highlight_html_with_base(raw_html, marks, None);
     (result.html, result.match_count, result.has_first_hit)
 }
 
 /// Sanitize raw HTML, optionally inlining bounded local sibling CSS stylesheets
-/// and raster images strictly contained within `base_dir`, and wrap folded
-/// query term matches in text nodes (SPEC-0002-R67).
+/// and raster images strictly contained within `base_dir`, and wrap the matches
+/// of `marks` in text nodes (SPEC-0002-R67).
 #[must_use]
 pub fn sanitize_and_highlight_html_with_base(
     raw_html: &str,
-    terms: &[String],
+    marks: &[Mark],
     base_dir: Option<&Path>,
 ) -> SanitizedHtml {
+    let marker = Marker::new(marks);
     let mut inliner = LocalAssetInliner::new(base_dir);
     let mut out = String::with_capacity(raw_html.len() + 384);
     let mut match_count: u32 = 0;
@@ -125,7 +126,7 @@ pub fn sanitize_and_highlight_html_with_base(
                 let decoded = decode_html_entities(text_chunk);
                 emit_highlighted_text(
                     &decoded,
-                    terms,
+                    &marker,
                     &mut out,
                     &mut match_count,
                     &mut has_first_hit,
@@ -874,7 +875,7 @@ fn skip_balanced_parens(text: &str, open_paren_index: usize) -> usize {
 
 fn emit_highlighted_text(
     text: &str,
-    terms: &[String],
+    marker: &Marker,
     out: &mut String,
     match_count: &mut u32,
     has_first_hit: &mut bool,
@@ -883,32 +884,20 @@ fn emit_highlighted_text(
         return;
     }
     let remaining = MAX_HTML_HIGHLIGHTS.saturating_sub(*match_count as usize);
-    if terms.is_empty() || remaining == 0 {
+    if remaining == 0 {
         out.push_str(&escape_html_text(text));
         return;
     }
 
     let chars: Vec<char> = text.chars().collect();
-    let ranges = find_folded_term_char_ranges(&chars, terms, remaining);
+    let ranges = marker.ranges(&chars, remaining);
     if ranges.is_empty() {
         out.push_str(&escape_html_text(text));
         return;
     }
 
-    // Merge overlapping ranges so nested <mark> tags are never emitted.
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for (start, end) in ranges {
-        if let Some(last) = merged.last_mut()
-            && start <= last.1
-        {
-            last.1 = last.1.max(end);
-            continue;
-        }
-        merged.push((start, end));
-    }
-
     let mut cursor = 0usize;
-    for (start, end) in merged {
+    for (start, end) in ranges {
         if start > cursor {
             let prefix: String = chars[cursor..start].iter().collect();
             out.push_str(&escape_html_text(&prefix));
@@ -1267,8 +1256,8 @@ mod tests {
             </html>
         "#;
 
-        let terms = vec!["orcamento".to_string()];
-        let (clean, count, has_first) = sanitize_and_highlight_html(html, &terms);
+        let marks = [mark("orcamento")];
+        let (clean, count, has_first) = sanitize_and_highlight_html(html, &marks);
 
         assert_eq!(count, 3);
         assert!(has_first);
@@ -1285,6 +1274,26 @@ mod tests {
         assert!(clean.contains("data-label=\"Orçamento\""));
         assert!(clean.contains(".orcamento { color: red; }"));
         assert!(clean.contains("<title>Orcamento</title>"));
+    }
+
+    fn mark(text: &str) -> Mark {
+        Mark {
+            text: text.into(),
+            start: false,
+        }
+    }
+
+    // SPEC-0002-R67, R76
+    #[test]
+    fn html_preview_marks_a_plural_and_no_part_of_a_word() {
+        let marks = [mark("contratos"), mark("ata")];
+        let (clean, count, _) =
+            sanitize_and_highlight_html("<p>Os Contratos, o atacado e a data.</p>", &marks);
+        assert_eq!(count, 1);
+        assert!(
+            clean.contains(">Contratos</mark>, o atacado e a data."),
+            "{clean}"
+        );
     }
 
     // SPEC-0002-R67
@@ -1305,7 +1314,7 @@ mod tests {
         ];
 
         for sample in cases {
-            let (clean, _, _) = sanitize_and_highlight_html(sample, &["hello".to_string()]);
+            let (clean, _, _) = sanitize_and_highlight_html(sample, &[mark("hello")]);
             assert!(clean.contains(PREVIEW_HTML_META_CSP));
         }
     }
@@ -1374,7 +1383,7 @@ mod tests {
         )
         .expect("write page.html");
 
-        let preview = read_html_preview(&html_path, &["local".to_string()], None)
+        let preview = read_html_preview(&html_path, &[mark("local")], None)
             .expect("html preview must succeed");
         assert!(preview.html.contains("<style data-seeky-inlined-css>"));
         assert!(preview.html.contains(".hero { color: #b45309;"));

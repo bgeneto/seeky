@@ -61,6 +61,7 @@ fn eval_request(query: &str, limit: usize) -> SearchRequest {
         query: query.to_string(),
         limit: Some(limit),
         utc_offset_minutes: None,
+        typing: false,
     }
 }
 
@@ -196,6 +197,7 @@ fn eval_depth_accepts_1000_and_rejects_1001() -> TestResult {
                 query: "needle".into(),
                 limit: None,
                 utc_offset_minutes: None,
+                typing: false,
             },
             &eval_options(),
         )
@@ -309,6 +311,7 @@ fn interactive_search_keeps_v1_depth_clamp() -> TestResult {
             query: "needle".into(),
             limit,
             utc_offset_minutes: None,
+            typing: false,
         })?;
         assert_eq!(response.hits.len(), expected, "limit={limit:?}");
     }
@@ -1108,6 +1111,7 @@ fn v1_search_results_and_payload_are_unchanged() -> TestResult {
         query: "needle".into(),
         limit: Some(10),
         utc_offset_minutes: None,
+        typing: false,
     };
     let v1 = engine.search(&request)?;
     let with = engine.search_with(&request, &SearchOptions::default())?;

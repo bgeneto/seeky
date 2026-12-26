@@ -9,6 +9,7 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import type {
   HitSnippet,
+  Mark,
   PreviewInfo,
   SearchHit,
   TextContextWindow,
@@ -33,9 +34,9 @@ import { OfficePreview, type FetchPreviewOffice } from "./OfficePreview.tsx";
 import {
   clampPage,
   createPreviewPageCache,
-  extractHighlightTerms,
   initialPreviewPage,
   MIN_PREVIEW_PAGE_WIDTH,
+  NO_MARKS,
   widthBucket,
   type PreviewPageCache,
   type PreviewZoom,
@@ -57,6 +58,8 @@ export type PreviewPaneProps = {
   hit: SearchHit;
   /** The `HitSnippet` aligned to this hit in the current emission, if any. */
   snippet: HitSnippet | null;
+  /** The words to mark, from the update whose results are shown (R76). */
+  marks?: readonly Mark[];
   /** The surrounding document metadata/text fallback, when the shell offered it. */
   document: DocumentView | null;
   /** Backend-projected neighbor-passage context window (SPEC-0002-R63). */
@@ -86,6 +89,7 @@ export type PreviewPaneProps = {
 export function PreviewPane({
   hit,
   snippet,
+  marks = NO_MARKS,
   document: documentView,
   textContext = null,
   previewInfo = null,
@@ -210,7 +214,6 @@ export function PreviewPane({
     setModeChoice({ key: hitKey, mode: "text" });
   }, [hitKey]);
 
-  const highlightTerms = extractHighlightTerms(hit, snippet);
   // ADR-0089: sheet/row/slide hints come from the engine's locator only.
   const officeHints =
     officeMode === null
@@ -503,7 +506,7 @@ export function PreviewPane({
           fetchPage={fetchPreviewPage}
           cache={pageCacheRef.current}
           fetchHighlights={fetchPreviewPageHighlights}
-          highlightTerms={highlightTerms}
+          marks={marks}
           onPageChange={(nextPage) =>
             setPageChoice({ key: hitKey, page: nextPage })
           }
@@ -518,7 +521,7 @@ export function PreviewPane({
         <MarkdownPreview
           docId={hit.doc_id}
           fetchMarkdown={fetchPreviewMarkdown}
-          highlightTerms={highlightTerms}
+          marks={marks}
           onSwitchToText={handleSwitchToText}
           onFailed={handleVisualFailed}
         />
@@ -529,7 +532,7 @@ export function PreviewPane({
           docId={hit.doc_id}
           title={hit.title}
           fetchHtml={fetchPreviewHtml}
-          highlightTerms={highlightTerms}
+          marks={marks}
           onSwitchToText={handleSwitchToText}
           onOpenFile={onOpen}
           onFailed={handleVisualFailed}
@@ -547,7 +550,7 @@ export function PreviewPane({
           rowHint={officeHints.rowHint}
           slideHint={officeHints.slideHint}
           fetchOffice={fetchPreviewOffice}
-          highlightTerms={highlightTerms}
+          marks={marks}
           onSwitchToText={handleSwitchToText}
           onFailed={handleVisualFailed}
         />

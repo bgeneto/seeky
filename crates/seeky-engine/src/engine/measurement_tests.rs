@@ -192,6 +192,7 @@ fn session_hits(engine: &Engine, query: &str) -> (bool, Vec<(String, i64, f64)>)
         query: query.into(),
         limit: Some(10),
         utc_offset_minutes: None,
+        typing: false,
     };
     let session = engine
         .start_search(&request, &SearchSessionOptions::default())

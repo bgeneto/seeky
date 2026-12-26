@@ -4,6 +4,7 @@
 // `(doc_id, chunk_id)` so an emission that repeats a hit keeps one row.
 import type {
   HitSnippet,
+  Mark,
   RankingEvent,
   SearchHit,
   SearchUpdate,
@@ -27,6 +28,8 @@ export type ResultView = {
   took_ms: number;
   is_final: boolean;
   filter: SearchUpdate["filter"];
+  /** The words to mark in the previews of these rows (R118, R120). */
+  marks: Mark[];
   /** The parts that did not answer in this emission (R134). */
   notSearched: SearchPart[];
 };
@@ -147,6 +150,7 @@ export function applyUpdate(
     took_ms: Number(response?.took_ms) || 0,
     is_final: update?.is_final === true,
     filter: update?.filter ?? null,
+    marks: Array.isArray(update?.marks) ? update.marks : [],
     notSearched: unsearchedParts(update?.events),
   };
 }

@@ -5,12 +5,13 @@
 // `<mark class="seeky-hit" id="seeky-first-hit">` highlights. Holds at most
 // one active Blob URL and revokes it immediately on hit change or unmount.
 import { useEffect, useState } from "react";
-import type { PreviewHtml } from "../api/types.ts";
+import type { Mark, PreviewHtml } from "../api/types.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
+import { marksKey } from "./pages.ts";
 
 export type FetchPreviewHtml = (
   id: string,
-  terms: string[],
+  marks: Mark[],
   maxBytes?: number,
 ) => Promise<PreviewHtml | null>;
 
@@ -18,7 +19,8 @@ export type HtmlPreviewProps = {
   docId: string;
   title: string;
   fetchHtml: FetchPreviewHtml;
-  highlightTerms: readonly string[];
+  /** The words to mark, from the update of the results (R121). */
+  marks: readonly Mark[];
   onSwitchToText: () => void;
   onOpenFile?: () => void;
   onFailed: () => void;
@@ -40,7 +42,7 @@ export function HtmlPreview({
   docId,
   title,
   fetchHtml,
-  highlightTerms,
+  marks,
   onSwitchToText,
   onOpenFile,
   onFailed,
@@ -48,8 +50,7 @@ export function HtmlPreview({
   const { i18n } = useI18n();
   const { t } = i18n;
 
-  const termsKey = highlightTerms.join("\u0000");
-  const requestKey = `${docId}\u0001${termsKey}`;
+  const requestKey = `${docId}\u0001${marksKey(marks)}`;
 
   const [state, setState] = useState<HtmlState>({
     status: "loading",
@@ -61,7 +62,7 @@ export function HtmlPreview({
     let createdUrl: string | null = null;
     setState({ status: "loading", key: requestKey });
 
-    void fetchHtml(docId, [...highlightTerms])
+    void fetchHtml(docId, [...marks])
       .then((payload) => {
         if (!active) return;
         if (payload === null || typeof URL.createObjectURL !== "function") {

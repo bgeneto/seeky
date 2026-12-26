@@ -13,10 +13,11 @@
 
 use seeky_core::{
     BackendDescriptor, ChunkContext, DocumentMetadata, Emission, FileId, FileSet, FilenameIndex,
-    FilenameQuery, FilterReport, Hydration, IndexError, IndexKind, LexicalIndex, LexicalQuery,
-    MaxStage, Metric, Modality, NameHit, PassageId, QueryClass, QueryRule, QueryVector,
-    RankingConfig, RankingEvent, RankingStage, RerankOutcome, ResolvedFilter, Scored, SkipReason,
-    StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace, document_matches,
+    FilenameQuery, FilterReport, Hydration, IndexError, IndexKind, LexicalAnswer, LexicalIndex,
+    LexicalQuery, MaxStage, Metric, Modality, NameHit, PassageId, QueryClass, QueryRule,
+    QueryVector, RankingConfig, RankingEvent, RankingStage, RerankOutcome, ResolvedFilter, Scored,
+    SkipReason, StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    document_matches,
 };
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FirstStage, FolderNames,
@@ -168,6 +169,19 @@ fn terms(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The words the fake looks for: the word of each concept as typed, folded, and
+/// the function words.
+fn wanted_of(query: &LexicalQuery) -> Vec<String> {
+    let words: Vec<&str> = query
+        .concepts
+        .iter()
+        .filter_map(|concept| concept.forms.first())
+        .chain(&query.function_words)
+        .map(String::as_str)
+        .collect();
+    terms(&words.join(" "))
+}
+
 struct FakeLexical<'a> {
     corpus: &'a Corpus,
 }
@@ -182,8 +196,8 @@ impl LexicalIndex for FakeLexical<'_> {
         query: &LexicalQuery,
         _filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-        let wanted = terms(&query.text);
+    ) -> Result<LexicalAnswer, IndexError> {
+        let wanted = wanted_of(query);
         let mut hits: Vec<Scored<PassageId>> = self
             .corpus
             .docs
@@ -207,7 +221,10 @@ impl LexicalIndex for FakeLexical<'_> {
                 .then_with(|| left.unit.cmp(&right.unit))
         });
         hits.truncate(limit);
-        Ok(hits)
+        Ok(LexicalAnswer {
+            passages: hits,
+            by_start: Vec::new(),
+        })
     }
 }
 
@@ -380,6 +397,7 @@ impl Fixture {
         search_with_ranking_in(
             &SearchParameters {
                 query,
+                typing: false,
                 query_vector: None,
                 limit,
                 filter: None,
@@ -426,6 +444,78 @@ fn stage_label(emission: Emission) -> &'static str {
 
 fn top_ids(outcome: &RankingOutcome) -> Vec<i64> {
     outcome.hits.iter().map(|hit| hit.chunk_id).collect()
+}
+
+/// Keeps the queries that the names were asked for.
+struct AskedNames<'a> {
+    inner: FakeFilename<'a>,
+    asked: Mutex<Vec<FilenameQuery>>,
+}
+
+impl FilenameIndex for AskedNames<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn search(
+        &self,
+        query: &FilenameQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<NameHit>, IndexError> {
+        self.asked.lock().unwrap().push(query.clone());
+        self.inner.search(query, filter, limit)
+    }
+}
+
+#[test]
+fn an_extension_word_is_evidence_for_files_of_that_type() {
+    // SPEC-0010-R78: a typed extension is a word of the query, not a filter,
+    // and the names get it as a concept. How a name has it is tested with the
+    // table of names in `seeky-store`.
+    let fixture = Fixture::new();
+    let filename = AskedNames {
+        inner: FakeFilename {
+            corpus: &fixture.corpus,
+        },
+        asked: Mutex::new(Vec::new()),
+    };
+    let hydration = FakeHydration {
+        corpus: &fixture.corpus,
+    };
+    let outcome = search_with_ranking_in(
+        &SearchParameters {
+            query: "contrato pdf",
+            typing: false,
+            query_vector: None,
+            limit: 10,
+            filter: None,
+            filter_support: seeky_core::FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Off,
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
+            },
+            hydration: &hydration,
+            dedupe_hydration: None,
+            telemetry: false,
+        },
+        &RankingConfig::default(),
+        None,
+        &fixture.environment(),
+    )
+    .expect("router run");
+
+    assert!(outcome.analysis.filters.is_none());
+    assert!(!outcome.analysis.filename_like);
+    let asked = filename.asked.lock().unwrap();
+    let words: Vec<&str> = asked[0]
+        .concepts
+        .iter()
+        .map(|concept| concept.word.as_str())
+        .collect();
+    assert_eq!(words, ["contrato", "pdf"]);
 }
 
 #[test]
@@ -495,7 +585,8 @@ fn inline_filter_is_applied_before_the_first_ranking_stage() {
     let config = RankingConfig::default();
     let outcome = fixture.run("budget ext:pdf", &config, &fixture.environment());
     assert_eq!(outcome.analysis.normalized, "budget");
-    assert!(!outcome.analysis.lexical_keys.contains(&"ext".to_string()));
+    let forms = outcome.analysis.concepts.iter().flat_map(|c| &c.forms);
+    assert!(forms.into_iter().all(|form| form != "ext"));
     let report = outcome.filter.expect("filter report");
     assert_eq!(report.mode, seeky_core::FilterMode::Post);
     assert_eq!(
@@ -677,6 +768,7 @@ fn filters_are_honored_by_every_stage() {
     let outcome = search_with_ranking_in(
         &SearchParameters {
             query: "alpha beta",
+            typing: false,
             query_vector: None,
             limit: 10,
             filter: Some(&filter),
@@ -759,9 +851,15 @@ impl LexicalIndex for Recording<'_, FakeLexical<'_>> {
         query: &LexicalQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-        let all = self.inner.search(query, UnitFilter::All, usize::MAX)?;
-        Ok(self.take("lexical", filter, limit, all, |hit| FileId(hit.unit.0)))
+    ) -> Result<LexicalAnswer, IndexError> {
+        let all = self
+            .inner
+            .search(query, UnitFilter::All, usize::MAX)?
+            .passages;
+        Ok(LexicalAnswer {
+            passages: self.take("lexical", filter, limit, all, |hit| FileId(hit.unit.0)),
+            by_start: Vec::new(),
+        })
     }
 }
 
@@ -906,6 +1004,7 @@ fn inline_filter_reaches_every_retriever_before_cap() {
         let outcome = search_with_ranking_in(
             &SearchParameters {
                 query,
+                typing: false,
                 query_vector: Some(&[1.0]),
                 limit: 10,
                 filter: None,
@@ -1015,6 +1114,7 @@ fn a_typed_filter_that_no_file_passes_searches_nothing() {
         search_with_ranking_progressive_in(
             &SearchParameters {
                 query,
+                typing: false,
                 query_vector: None,
                 limit: 10,
                 filter: screen.map(|(filter, _)| filter),
@@ -1111,6 +1211,7 @@ fn a_typed_filter_costs_what_a_filter_of_the_screen_costs() {
         let outcome = search_with_ranking_in(
             &SearchParameters {
                 query,
+                typing: false,
                 query_vector: Some(&[1.0]),
                 limit: 10,
                 filter: screen,
@@ -1287,16 +1388,17 @@ fn cases() -> Vec<Case> {
             class: QueryClass::Navigational,
         },
         Case {
+            // `ext:` narrows the files; it makes no search for names (R16).
             query: "budget ext:pdf",
             language: "en",
             category: "filter",
-            class: QueryClass::Navigational,
+            class: QueryClass::Mixed,
         },
         Case {
             query: "report ext:docx",
             language: "en",
             category: "filter",
-            class: QueryClass::Navigational,
+            class: QueryClass::Mixed,
         },
         Case {
             query: "budget 2026-11-01..2026-12-01",

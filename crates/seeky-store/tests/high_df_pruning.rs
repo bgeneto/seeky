@@ -58,7 +58,7 @@ fn high_df_cache_refreshes_on_corpus_growth_and_generation_switch() -> TestResul
         "the writer refreshes the high-DF set as the corpus crosses the minimum"
     );
 
-    let pruned = common::lexical_ids(&store.read()?, "\"de\"* OR \"garantia\"*", 50)?;
+    let pruned = common::lexical_ids(&store.read()?, "de garantia", 50)?;
     assert_eq!(
         pruned.len(),
         2,
@@ -67,18 +67,14 @@ fn high_df_cache_refreshes_on_corpus_growth_and_generation_switch() -> TestResul
     // The same rule applies to an explicit k1/b pair (SPEC-0010-R34/R63).
     let snapshot = store.read()?;
     let index = snapshot.lexical()?.expect("lexical index");
+    let mut query =
+        seeky_core::LexicalQuery::of_words("de garantia", seeky_core::WordStart::Typing);
+    query.bm25 = seeky_core::Bm25Parameters { k1: 1.0, b: 0.6 };
     let tuned = index
-        .search_with_bm25(
-            &seeky_core::LexicalQuery {
-                text: "\"de\"* OR \"garantia\"*".to_string(),
-            },
-            Some(seeky_core::Bm25Parameters { k1: 1.0, b: 0.6 }),
-            seeky_core::UnitFilter::All,
-            50,
-        )
+        .search(&query, seeky_core::UnitFilter::All, 50)
         .map_err(seeky_store::StoreError::Index)?;
     assert_eq!(
-        tuned.len(),
+        tuned.passages.len(),
         2,
         "custom BM25 uses the same pruned expression"
     );
@@ -101,7 +97,7 @@ fn high_df_cache_refreshes_on_corpus_growth_and_generation_switch() -> TestResul
             .is_some_and(|units| (18..=20).contains(&units)),
         "the writer refreshed within the 20% band as the corpus grew"
     );
-    let grown = common::lexical_ids(&store.read()?, "\"alpha\"* OR \"raridade\"*", 50)?;
+    let grown = common::lexical_ids(&store.read()?, "alpha raridade", 50)?;
     assert_eq!(
         grown.len(),
         6,
@@ -138,7 +134,7 @@ fn high_df_cache_refreshes_on_corpus_growth_and_generation_switch() -> TestResul
             .is_some_and(|units| (21..=22).contains(&units)),
         "the promoted lexical instance has its own refreshed set"
     );
-    let after_switch = common::lexical_ids(&snapshot, "\"de\"* OR \"garantia\"*", 50)?;
+    let after_switch = common::lexical_ids(&snapshot, "de garantia", 50)?;
     assert_eq!(
         after_switch.len(),
         2,

@@ -4,12 +4,16 @@
 //! Responsibilities and allowed dependencies:
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
 
+mod concepts;
 mod evaluation;
 mod extraction;
+pub mod function_words;
 mod indexing;
 mod infer;
+mod marks;
 mod normalize;
 mod notice;
+mod number;
 mod ocr;
 mod preview;
 mod provider;
@@ -19,6 +23,7 @@ mod reconcile;
 mod session;
 mod snippet;
 mod storage;
+pub use concepts::{Concept, ConceptKind, MAX_CONCEPTS, WordStart, pieces};
 pub use evaluation::{
     CandidateDepths, DeliveryStage, DepthReport, DocumentMetadata, FilterApplication, FilterKind,
     FilterMode, FilterReport, FilterSupport, FilterValidationError, FolderFilter, InlineFilter,
@@ -59,13 +64,12 @@ pub use infer::{
     TensorRole, TensorSpec, TextEmbedder, TokenizerErrorKind, TokenizerSpec, VisionEmbedder,
     Workload, indexing_batch_defaults,
 };
-pub use normalize::{
-    MAX_HIGHLIGHT_RECTS, MAX_HIGHLIGHT_TERM_CHARS, MAX_HIGHLIGHT_TERMS, collapse_whitespace,
-    find_folded_term_char_ranges, fold, is_combining_mark, nfc,
-};
+pub use marks::{MAX_MARK_CHARS, MAX_MARKS, Mark, Marker, QueryWords};
+pub use normalize::{MAX_HIGHLIGHT_RECTS, collapse_whitespace, fold, is_combining_mark, nfc};
 pub use notice::{
     DependencyLicense, NoticeEntry, NoticeKind, THIRD_PARTY_NOTICES_FORMAT, ThirdPartyNotices,
 };
+pub use number::other_numbers;
 pub use ocr::{
     OcrCapabilityIdentity, OcrFailure, OcrFileOutcome, OcrJobSummary, OcrPageOutcome,
     OcrUnavailableReason,
@@ -112,7 +116,7 @@ pub use session::{
 };
 pub use snippet::{
     Highlight, HighlightKind, PassageSpan, Snippet, SnippetEngineKind, SnippetError,
-    SnippetOptions, SnippetRequest, SnippetScorer, SnippetScorerId, SnippetStrategy,
+    SnippetOptions, SnippetQuery, SnippetRequest, SnippetScorer, SnippetScorerId, SnippetStrategy,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use storage::{
@@ -120,10 +124,10 @@ pub use storage::{
     ChunkContext, CopyGroup, DedupeHydration, DocumentDigest, EntityKind, FileChange, FileId,
     FileSet, FilenameIndex, FilenameIndexWriter, FilenameQuery, FilenameScoring,
     GenerationConflict, GenerationId, GenerationRecipe, GenerationState, Hydration, IndexError,
-    IndexKind, LexicalIndex, LexicalIndexWriter, LexicalQuery, Locator, NameHit, PassageChange,
-    PassageDigest, PassageId, QueryVector, RankingTag, RetrieverKind, Scored, StorageEvent,
-    StoreComponent, StoreError, TaggedRanking, UnavailableReason, UnitFilter, UnitRef,
-    VectorChange, VectorChoice, VectorIndex, VectorIndexWriter, VectorSpace, VisualUnit,
+    IndexKind, LexicalAnswer, LexicalIndex, LexicalIndexWriter, LexicalQuery, Locator, NameHit,
+    PassageChange, PassageDigest, PassageId, QueryVector, RankingTag, RetrieverKind, Scored,
+    StorageEvent, StoreComponent, StoreError, TaggedRanking, UnavailableReason, UnitFilter,
+    UnitRef, VectorChange, VectorChoice, VectorIndex, VectorIndexWriter, VectorSpace, VisualUnit,
     VisualUnitId, VisualUnitKind, path_quality_cmp,
 };
 
@@ -458,6 +462,9 @@ pub struct SearchRequest {
     /// (SPEC-0002-R72). A day in the query begins at midnight of this offset;
     /// without one it begins at midnight UTC.
     pub utc_offset_minutes: Option<i32>,
+    /// The person is still writing the last word of the query
+    /// (SPEC-0002-R75); only then is that word searched by its start.
+    pub typing: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

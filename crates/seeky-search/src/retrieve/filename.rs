@@ -10,6 +10,7 @@ use seeky_core::{
 pub fn names_query(analysis: &QueryAnalysis, scoring: FilenameScoring) -> FilenameQuery {
     FilenameQuery {
         text: analysis.normalized.clone(),
+        concepts: analysis.concepts.clone(),
         scoring,
     }
 }

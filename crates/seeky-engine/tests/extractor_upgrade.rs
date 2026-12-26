@@ -196,6 +196,7 @@ fn hits(engine: &Engine, query: &str) -> Vec<String> {
             query: query.to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         })
         .map(|response| response.hits.into_iter().map(|hit| hit.title).collect())
         .unwrap_or_default()

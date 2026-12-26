@@ -14,6 +14,7 @@ use common::{NoopEvents, TestDir, config, wait_until};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, InferError, JobState, Lane, LexicalQuery,
     Modality, ModelRole, Precision, ProviderKind, TaggedVector, TextEmbedder, UnitFilter,
+    WordStart,
 };
 use seeky_engine::Engine;
 use seeky_store::{Store, StoreConfig, VolumeDiskSpace};
@@ -255,13 +256,14 @@ fn code_distillation_skips_pure_body_passages_and_keeps_fts_searchable() -> comm
     // The body token stays lexically searchable (SPEC-0008-R5, R31).
     let lexical = snapshot.lexical()?.expect("lexical index");
     let hits = lexical.search(
-        &LexicalQuery {
-            text: "\"bodyneedlealpha\"".into(),
-        },
+        &LexicalQuery::of_words("bodyneedlealpha", WordStart::Never),
         UnitFilter::All,
         10,
     )?;
-    assert!(!hits.is_empty(), "the skipped body passage stays in FTS5");
+    assert!(
+        !hits.passages.is_empty(),
+        "the skipped body passage stays in FTS5"
+    );
 
     // The engine's public search still reaches it too.
     drop(snapshot);
@@ -304,13 +306,14 @@ fn uncommented_short_code_file_falls_back_to_first_passage_embedding() -> common
     );
     let lexical = snapshot.lexical()?.expect("lexical index");
     let hits = lexical.search(
-        &LexicalQuery {
-            text: "\"fallback_needle\"".into(),
-        },
+        &LexicalQuery::of_words("fallback_needle", WordStart::Never),
         UnitFilter::All,
         10,
     )?;
-    assert!(!hits.is_empty(), "the uncommented script stays in FTS5");
+    assert!(
+        !hits.passages.is_empty(),
+        "the uncommented script stays in FTS5"
+    );
     drop(snapshot);
     store.shutdown()?;
     Ok(())

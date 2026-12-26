@@ -29,14 +29,14 @@ use seeky_core::{
     AssetClass, AssetEntry, Backend, CapabilityFailure, CapabilityKind, CapabilityState,
     DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FileClass,
     FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, HitUnit, IndexHealth,
-    IndexProgress, IndexSummary, JobErrorKind, Lane, LaneStatus, MeasurementTable, MetadataFilter,
-    NoTextReason, PlatformArch, PlatformOs, ProviderAvailability, ProviderDiagnostics,
-    ProviderEvent, ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal,
-    ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming,
-    RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root, RootCoverage, RootId,
-    SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
-    SearchSessionOptions, SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionConfig,
-    SessionId, Supersession, TextEmbedder, Workload,
+    IndexProgress, IndexSummary, JobErrorKind, Lane, LaneStatus, MAX_MARKS, Mark, MeasurementTable,
+    MetadataFilter, NoTextReason, PlatformArch, PlatformOs, ProviderAvailability,
+    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
+    ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
+    QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
+    RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
+    SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
+    SequencedProviderEventSink, SessionConfig, SessionId, Supersession, TextEmbedder, Workload,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
@@ -6220,6 +6220,7 @@ impl Engine {
             seeky_search::search_with_ranking_reranked_in(
                 &seeky_search::SearchParameters {
                     query: &request.query,
+                    typing: request.typing,
                     query_vector: query_vector.as_deref(),
                     limit,
                     filter: filter.as_ref(),
@@ -6662,6 +6663,7 @@ impl Engine {
             query: request.query.clone(),
             limit,
             utc_offset_minutes: request.utc_offset_minutes,
+            typing: request.typing,
             options: options.clone(),
             filter,
             ranking,
@@ -6857,14 +6859,13 @@ impl Engine {
         Ok(rendered)
     }
 
-    /// Return normalized `[0.0, 1.0]` top-left highlight rectangles for
-    /// bounded literal/folded `terms` on one clamped PDF page
-    /// (SPEC-0002-R66, ADR-0084).
+    /// Return normalized `[0.0, 1.0]` top-left highlight rectangles for the
+    /// matches of `marks` on one clamped PDF page (SPEC-0002-R66, ADR-0084).
     pub fn preview_page_highlights(
         &self,
         id: &DocId,
         page: u32,
-        terms: &[String],
+        marks: &[Mark],
     ) -> Result<Option<seeky_core::PreviewPageHighlights>> {
         let started = Instant::now();
         let Some((path, ext)) = self.verified_document_meta(id)? else {
@@ -6876,20 +6877,16 @@ impl Engine {
         let Some(pdfium) = pdfium_library(&self.inner) else {
             return Ok(None);
         };
-        let bounded_terms: Vec<String> = terms
-            .iter()
-            .take(seeky_core::MAX_HIGHLIGHT_TERMS)
-            .cloned()
-            .collect();
-        let term_count = bounded_terms.len();
+        let marks: Vec<Mark> = marks.iter().take(MAX_MARKS).cloned().collect();
+        let mark_count = marks.len();
         let highlights = self
             .inner
             .preview
-            .pdf_page_highlights(pdfium, path, page, bounded_terms);
+            .pdf_page_highlights(pdfium, path, page, marks);
         tracing::debug!(
             target: "seeky::preview",
             requested_page = page,
-            term_count,
+            mark_count,
             rect_count = highlights.as_ref().map_or(0, |h| h.rects.len()),
             has_text_layer = highlights.as_ref().is_some_and(|h| h.has_text_layer),
             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -6930,7 +6927,7 @@ impl Engine {
     pub fn preview_html(
         &self,
         id: &DocId,
-        terms: &[String],
+        marks: &[Mark],
         max_bytes: Option<usize>,
     ) -> Result<Option<seeky_core::PreviewHtml>> {
         let started = Instant::now();
@@ -6940,20 +6937,15 @@ impl Engine {
         if seeky_extract::preview::preview_kind_for_ext(&ext) != seeky_core::PreviewKind::Html {
             return Ok(None);
         }
-        let bounded_terms: Vec<String> = terms
-            .iter()
-            .take(seeky_core::MAX_HIGHLIGHT_TERMS)
-            .cloned()
-            .collect();
-        let term_count = bounded_terms.len();
-        let html =
-            seeky_extract::preview::html::read_html_preview(&path, &bounded_terms, max_bytes);
+        let marks = &marks[..marks.len().min(MAX_MARKS)];
+        let mark_count = marks.len();
+        let html = seeky_extract::preview::html::read_html_preview(&path, marks, max_bytes);
         tracing::debug!(
             target: "seeky::preview",
             available = html.is_some(),
             truncated = html.as_ref().is_some_and(|h| h.truncated),
             bytes_read = html.as_ref().map_or(0, |h| h.bytes_read),
-            term_count,
+            mark_count,
             match_count = html.as_ref().map_or(0, |h| h.match_count),
             has_first_hit = html.as_ref().is_some_and(|h| h.has_first_hit),
             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -7134,6 +7126,7 @@ struct SessionJob {
     query: String,
     limit: usize,
     utc_offset_minutes: Option<i32>,
+    typing: bool,
     options: SearchSessionOptions,
     filter: Option<ResolvedFilter>,
     ranking: RankingConfig,
@@ -7179,6 +7172,7 @@ impl RefinedHandoffKey {
             telemetry: job.options.search.telemetry,
             digest: refined_request_digest(
                 &job.query,
+                job.typing,
                 job.filter.as_ref(),
                 job.limit,
                 job.utc_offset_minutes.unwrap_or(0),
@@ -7209,14 +7203,15 @@ impl seeky_search::RefinedHandoffSink for SessionHandoffSink {
     }
 }
 
-/// SHA-256 over `(query, filters, limit, offset from UTC, ranking config
-/// hash)`.
+/// SHA-256 over `(query, typing, filters, limit, offset from UTC, ranking
+/// config hash)`.
 ///
 /// Every field is length-prefixed, so two different requests never serialize to
 /// the same bytes. The digest is the only form the handoff cache keeps
 /// (SPEC-0002-R44).
 fn refined_request_digest(
     query: &str,
+    typing: bool,
     filter: Option<&ResolvedFilter>,
     limit: usize,
     utc_offset_minutes: i32,
@@ -7224,6 +7219,7 @@ fn refined_request_digest(
 ) -> String {
     let mut canonical = String::with_capacity(query.len() + 512);
     push_digest_field(&mut canonical, "query", query);
+    push_digest_field(&mut canonical, "typing", &typing.to_string());
     push_digest_field(&mut canonical, "limit", &limit.to_string());
     push_digest_field(&mut canonical, "offset", &utc_offset_minutes.to_string());
     push_digest_field(&mut canonical, "ranking", &ranking.config_hash());
@@ -7565,8 +7561,7 @@ impl seeky_core::LexicalIndex for LeasedLexical<'_> {
         query: &seeky_core::LexicalQuery,
         filter: seeky_core::UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::PassageId>>, seeky_core::IndexError>
-    {
+    ) -> std::result::Result<seeky_core::LexicalAnswer, seeky_core::IndexError> {
         let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Lexical)?;
         let index = snapshot
             .lexical()
@@ -7577,26 +7572,6 @@ impl seeky_core::LexicalIndex for LeasedLexical<'_> {
                 kind: seeky_core::IndexKind::Lexical,
             })?;
         index.search(query, filter, limit)
-    }
-
-    fn search_with_bm25(
-        &self,
-        query: &seeky_core::LexicalQuery,
-        bm25: Option<seeky_core::Bm25Parameters>,
-        filter: seeky_core::UnitFilter<'_>,
-        limit: usize,
-    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::PassageId>>, seeky_core::IndexError>
-    {
-        let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Lexical)?;
-        let index = snapshot
-            .lexical()
-            .map_err(|_| seeky_core::IndexError::Unavailable {
-                kind: seeky_core::IndexKind::Lexical,
-            })?
-            .ok_or(seeky_core::IndexError::Unavailable {
-                kind: seeky_core::IndexKind::Lexical,
-            })?;
-        index.search_with_bm25(query, bm25, filter, limit)
     }
 
     fn matching_files(
@@ -7830,6 +7805,7 @@ fn run_session_pass(
     });
     let params = seeky_search::SearchParameters {
         query: &job.query,
+        typing: job.typing,
         query_vector: None,
         limit: job.limit,
         filter: job.filter.as_ref(),
@@ -8149,6 +8125,7 @@ impl EmissionObserver for SessionObserver<'_> {
                 took_ms: elapsed_ns / 1_000_000,
             },
             snippets,
+            marks: payload.marks,
             events: payload.events,
             depth: payload.depth,
             filter: payload.filter,
@@ -11203,6 +11180,7 @@ mod tests {
                     query: "needle".into(),
                     limit: Some(5),
                     utc_offset_minutes: None,
+                    typing: false,
                 },
                 &SearchOptions::default(),
             )
@@ -11226,6 +11204,7 @@ mod tests {
                     query: "haystack".into(),
                     limit: Some(5),
                     utc_offset_minutes: None,
+                    typing: false,
                 },
                 &SearchOptions::default(),
             )
@@ -11380,6 +11359,7 @@ mod tests {
                         query: (*query).into(),
                         limit: Some(5),
                         utc_offset_minutes: None,
+                        typing: false,
                     },
                     &SearchOptions::default(),
                 )
@@ -11398,6 +11378,7 @@ mod tests {
                     query: queries[RERANK_COST_PROBE_AFTER as usize].into(),
                     limit: Some(5),
                     utc_offset_minutes: None,
+                    typing: false,
                 },
                 &SearchOptions::default(),
             )
@@ -11705,6 +11686,15 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_list_is_not_shared_between_typing_and_not() {
+        // SPEC-0002-R75: the two requests have different lists.
+        let ranking = RankingConfig::default();
+        let digest = |typing| refined_request_digest("contrato", typing, None, 10, 0, &ranking);
+        assert_ne!(digest(false), digest(true));
+        assert_eq!(digest(true), digest(true));
+    }
+
+    #[test]
     fn refined_handoff_respects_semantic_availability_telemetry_and_clear() {
         struct NoopEvents;
         impl EngineEvents for NoopEvents {
@@ -11786,6 +11776,7 @@ mod tests {
             query: "needle".into(),
             limit: Some(5),
             utc_offset_minutes: None,
+            typing: false,
         };
         let populate_tier1 = |telemetry: bool| {
             let options = SearchSessionOptions {
@@ -11862,6 +11853,41 @@ mod tests {
         let other_digest = slot.as_ref().map(|entry| entry.key.digest.clone());
         drop(slot);
         assert!(other_digest.is_some_and(|digest| digest != stored_key.digest));
+        clear_refined_handoff(&engine.inner);
+
+        // So is whether the person is typing (SPEC-0002-R75).
+        let while_typing = SearchRequest {
+            typing: true,
+            ..request.clone()
+        };
+        let session = engine
+            .start_search(
+                &while_typing,
+                &SearchSessionOptions {
+                    stop_after: Some(seeky_core::Emission::Refined),
+                    ..SearchSessionOptions::default()
+                },
+            )
+            .unwrap();
+        drain_session(&session);
+        let slot = engine.inner.refined_handoff.lock().unwrap();
+        let other_digest = slot.as_ref().map(|entry| entry.key.digest.clone());
+        drop(slot);
+        assert!(other_digest.is_some_and(|digest| digest != stored_key.digest));
+        // The upgrade of a kept list carries the words to mark too (R76).
+        let session = engine
+            .start_search(&while_typing, &SearchSessionOptions::default())
+            .unwrap();
+        let mut marked = Vec::new();
+        loop {
+            match session.next() {
+                crate::session::SearchPoll::Finished(_) => break,
+                crate::session::SearchPoll::Update(update) => marked.push(update.marks),
+                crate::session::SearchPoll::Timeout => {}
+            }
+        }
+        assert_eq!(marked.len(), 1, "one update: the kept list was used");
+        assert!(marked[0][0].text == "needle" && marked[0][0].start);
         clear_refined_handoff(&engine.inner);
 
         // 4. Advancing the clock past REFINED_HANDOFF_TTL_MS expires the slot.

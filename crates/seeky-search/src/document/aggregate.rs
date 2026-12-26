@@ -17,10 +17,9 @@
 
 use super::group::DocumentGroup;
 use super::length::{self, LengthBiasReport};
-use crate::query::normalize;
 use seeky_core::{
-    DocumentConfig, DocumentSignals, DocumentWeights, LengthConfig, RankingTag, RetrieverKind,
-    UnitRef,
+    DocumentConfig, DocumentSignals, DocumentWeights, LengthConfig, QueryWords, RankingTag,
+    RetrieverKind, UnitRef,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -167,8 +166,8 @@ pub struct AggregateInput<'a> {
     pub config: &'a DocumentConfig,
     /// Length configuration: `reference_tokens` and `prior_gamma`.
     pub length: &'a LengthConfig,
-    /// Folded content terms of the analyzed query, in first-occurrence order.
-    pub content_terms: &'a [String],
+    /// The words of the analyzed query, for the term coverage (§5.4).
+    pub words: &'a QueryWords,
     /// Enabled first-stage rankings of the pass, in fusion order.
     pub rankings: &'a [RankingEvidence],
     /// Evidence by unit; a candidate without an entry covers no term and
@@ -490,41 +489,21 @@ fn top_k_mean(document: &DocumentGroup, k: usize, scored_units: Option<&HashSet<
     scores.iter().sum::<f64>() / k as f64
 }
 
-/// Fraction of content terms matched in at least one capped passage (§5.4).
+/// Share of the concepts that some capped passage of the document has (§5.4).
 fn coverage(document: &DocumentGroup, input: &AggregateInput<'_>) -> f64 {
-    let terms = input.content_terms;
-    if terms.is_empty() {
-        // No content terms to cover: no evidence is invented.
+    let concepts = input.words.concepts();
+    if concepts == 0 {
+        // No word to cover: no evidence is invented.
         return 0.0;
     }
-    let mut covered = vec![false; terms.len()];
-    for candidate in &document.candidates {
-        let Some(evidence) = input.evidence.get(&candidate.unit) else {
-            continue;
-        };
-        for (slot, matched) in covered.iter_mut().zip(covered_terms(evidence.text, terms)) {
-            *slot |= matched;
-        }
-    }
-    let matched = covered.iter().filter(|value| **value).count();
-    (matched as f64 / terms.len() as f64).min(1.0)
-}
-
-/// Which of the folded content terms one passage text contains.
-fn covered_terms(text: &str, terms: &[String]) -> Vec<bool> {
-    let folded = normalize::fold(text);
-    let mut matched = vec![false; terms.len()];
-    for token in folded.split(|character: char| !character.is_alphanumeric()) {
-        if token.is_empty() {
-            continue;
-        }
-        for (slot, term) in terms.iter().enumerate() {
-            if !matched[slot] && token == term {
-                matched[slot] = true;
-            }
-        }
-    }
-    matched
+    let covered = document
+        .candidates
+        .iter()
+        .filter_map(|candidate| input.evidence.get(&candidate.unit))
+        .fold(0_u64, |covered, evidence| {
+            covered | input.words.concepts_in(evidence.text)
+        });
+    f64::from(covered.count_ones()) / concepts as f64
 }
 
 /// Distinct (retriever kind, channel) rankings that surfaced the document,
@@ -610,7 +589,7 @@ fn title_signal(raw: &[RawSignals], mask: SignalMask, absolute: bool) -> Vec<f64
 mod tests {
     use super::*;
     use crate::document::Candidate;
-    use seeky_core::{ChannelId, DocId, Modality, PassageId};
+    use seeky_core::{ChannelId, Concept, ConceptKind, DocId, Modality, PassageId, WordStart};
 
     fn unit(passage: i64) -> UnitRef {
         UnitRef::Passage(PassageId(passage))
@@ -662,6 +641,27 @@ mod tests {
         }
     }
 
+    /// A query with one concept for each list of forms.
+    fn concepts(forms: &[&[&str]]) -> QueryWords {
+        let concepts: Vec<Concept> = forms
+            .iter()
+            .map(|forms| Concept {
+                word: forms[0].to_string(),
+                forms: forms.iter().map(|form| (*form).to_string()).collect(),
+                kind: ConceptKind::Word,
+                start: WordStart::Never,
+            })
+            .collect();
+        QueryWords::new(&concepts, &[])
+    }
+
+    /// One concept with one form for each term.
+    fn words(terms: &[String]) -> QueryWords {
+        let forms: Vec<[&str; 1]> = terms.iter().map(|term| [term.as_str()]).collect();
+        let forms: Vec<&[&str]> = forms.iter().map(<[&str; 1]>::as_slice).collect();
+        concepts(&forms)
+    }
+
     /// Three documents with distinct values in every signal.
     struct Fixture<'a> {
         documents: Vec<DocumentGroup>,
@@ -701,7 +701,7 @@ mod tests {
             &AggregateInput {
                 config,
                 length: &length,
-                content_terms: &fixture.terms,
+                words: &words(&fixture.terms),
                 rankings: &fixture.rankings,
                 evidence: &fixture.evidence,
                 scored_units: None,
@@ -935,6 +935,31 @@ mod tests {
         assert!(close(f64::from(a.1.consensus), 0.5));
         let b = scored.iter().find(|(id, _, _)| id == "b").expect("b");
         assert!(close(f64::from(b.1.consensus), 0.0));
+    }
+
+    #[test]
+    fn coverage_counts_concepts_not_spellings() {
+        // SPEC-0010-R25, R78: the singular and the plural are one word, and a
+        // word that is missing lowers the share.
+        let words = concepts(&[&["contrato", "contratos"], &["aluguel", "alugueis"]]);
+        let document = group("a", vec![candidate(1, "a", 2.0), candidate(2, "a", 1.0)]);
+        let mut documents = vec![document];
+        let evidence = BTreeMap::from([
+            (unit(1), passage("Os Contratos.", None)),
+            (unit(2), passage("Um contrato, outro contrato.", None)),
+        ]);
+        let _ = aggregate(
+            &mut documents,
+            &AggregateInput {
+                config: &DocumentConfig::default(),
+                length: &LengthConfig::default(),
+                words: &words,
+                rankings: &[],
+                evidence: &evidence,
+                scored_units: None,
+            },
+        );
+        assert!(close(f64::from(documents[0].signals.coverage), 0.5));
     }
 
     #[test]

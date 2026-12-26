@@ -266,6 +266,7 @@ fn indexed_path_ends_with(engine: &Engine, suffix: &str) -> bool {
             query: "renovação contratual".into(),
             limit: Some(5),
             utc_offset_minutes: None,
+            typing: false,
         })
         .is_ok_and(|response| response.hits.iter().any(|hit| hit.path.ends_with(suffix)))
 }
@@ -335,6 +336,7 @@ fn rename_keeps_vectors() -> common::TestResult {
         query: "renovação contratual".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         response

@@ -5,14 +5,15 @@
 // never external link navigation. Highlights folded query terms and scrolls
 // the first `<mark>` into view on load.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { PreviewSource } from "../api/types.ts";
+import type { Mark, PreviewSource } from "../api/types.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import {
+  createMarker,
   parseMarkdownBlocks,
-  splitFoldedHighlights,
   type MarkdownBlockNode,
   type MarkdownInlineNode,
 } from "./markdown.ts";
+import { marksKey } from "./pages.ts";
 
 export type FetchPreviewMarkdown = (
   id: string,
@@ -22,7 +23,8 @@ export type FetchPreviewMarkdown = (
 export type MarkdownPreviewProps = {
   docId: string;
   fetchMarkdown: FetchPreviewMarkdown;
-  highlightTerms: readonly string[];
+  /** The words to mark, from the update of the results (R120). */
+  marks: readonly Mark[];
   onSwitchToText: () => void;
   onFailed: () => void;
 };
@@ -30,7 +32,7 @@ export type MarkdownPreviewProps = {
 export function MarkdownPreview({
   docId,
   fetchMarkdown,
-  highlightTerms,
+  marks,
   onSwitchToText,
   onFailed,
 }: MarkdownPreviewProps) {
@@ -70,6 +72,8 @@ export function MarkdownPreview({
     return parseMarkdownBlocks(state.source.content);
   }, [state, docId]);
 
+  // A new update with the same words must not scroll again.
+  const wanted = marksKey(marks);
   useEffect(() => {
     if (state.status !== "ready" || state.docId !== docId) return;
     const container = containerRef.current;
@@ -78,10 +82,12 @@ export function MarkdownPreview({
     if (firstMark !== null && typeof firstMark.scrollIntoView === "function") {
       firstMark.scrollIntoView({ block: "center" });
     }
-  }, [state, docId, highlightTerms]);
+  }, [state, docId, wanted]);
+
+  const split = useMemo(() => createMarker(marks), [marks]);
 
   const renderText = (text: string, keyPrefix: string): ReactNode => {
-    const segments = splitFoldedHighlights(text, highlightTerms);
+    const segments = split(text);
     if (segments.length === 1 && !segments[0].highlighted) {
       return segments[0].text;
     }

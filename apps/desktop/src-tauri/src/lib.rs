@@ -210,6 +210,7 @@ async fn search_documents(
             query,
             limit,
             utc_offset_minutes: None,
+            typing: false,
         })
     })
     .await
@@ -233,6 +234,7 @@ fn start_search(
     filters: Option<SearchFilters>,
     stop_after: Option<String>,
     utc_offset_minutes: Option<i32>,
+    typing: Option<bool>,
     channel: Channel<SessionMessage>,
 ) -> Result<SessionId, String> {
     let options = sessions::session_options_with_stop_after(
@@ -246,6 +248,7 @@ fn start_search(
             query,
             limit,
             utc_offset_minutes,
+            typing: typing.unwrap_or(false),
         },
         &options,
     )

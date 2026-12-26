@@ -48,6 +48,7 @@ fn eval_request(query: &str, limit: usize) -> SearchRequest {
         query: query.to_string(),
         limit: Some(limit),
         utc_offset_minutes: None,
+        typing: false,
     }
 }
 
@@ -385,7 +386,7 @@ fn ocr_doc_context_boosts_retrieval_and_rerank_without_leaking_into_snippets() -
     Ok(())
 }
 
-/// SPEC-0006-R45 / ADR-0083: the store's shared filename fold (`bm25::fold_into`)
+/// SPEC-0006-R45 / ADR-0083: the store's shared filename fold (`fold::fold_into`)
 /// agrees with the query analyzer's fold (`seeky_search::analyze`) on Latin
 /// fixtures in both NFC and NFD forms.
 #[test]
@@ -417,12 +418,12 @@ fn filename_fold_agrees_with_query_fold_on_latin_fixtures() {
         let filename_folded = seeky_store::fold_filename_text(fixture);
         let analysis = seeky_search::analyze(fixture, &config, &env);
         assert_eq!(
-            analysis.lexical_keys.len(),
+            analysis.concepts.len(),
             1,
-            "single-token fixture {fixture:?} should produce one analyzed lexical key"
+            "single-token fixture {fixture:?} should produce one analyzed word"
         );
         assert_eq!(
-            filename_folded, analysis.lexical_keys[0],
+            filename_folded, analysis.concepts[0].forms[0],
             "filename fold must match query fold for {fixture:?}"
         );
     }

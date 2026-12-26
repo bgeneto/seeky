@@ -476,6 +476,7 @@ pub fn run_golden(mode: Mode) -> TestResult {
             query: (*query).to_string(),
             limit: Some(20),
             utc_offset_minutes: None,
+            typing: false,
         })?;
         match mode {
             Mode::Lexical => assert!(!response.semantic_used),

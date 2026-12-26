@@ -33,7 +33,8 @@ fs4.workspace = true
 fst = { workspace = true, optional = true }
 memmap2.workspace = true
 # `hooks`: the progress handler ends a statement at an exit (ADR-0099).
-rusqlite = { workspace = true, features = ["hooks"] }
+# `pointer`: binds the state of a query to the function in FTS5 (ADR-0109).
+rusqlite = { workspace = true, features = ["hooks", "pointer"] }
 seeky-core = { path = "../seeky-core" }
 serde.workspace = true
 serde_json.workspace = true

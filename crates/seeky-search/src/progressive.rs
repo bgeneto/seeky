@@ -18,7 +18,7 @@ use crate::query::QueryEnvironment;
 use crate::rerank::RerankWiring;
 use crate::snippet::SnippetWiring;
 use seeky_core::{
-    CancelToken, DepthReport, Emission, FilterReport, QueryEmbeddingTiming, RankingConfig,
+    CancelToken, DepthReport, Emission, FilterReport, Mark, QueryEmbeddingTiming, RankingConfig,
     RankingEvent, SearchHit, SearchStage, Snippet, StageTiming,
 };
 use std::time::Instant;
@@ -35,6 +35,8 @@ pub struct EmissionPayload {
     pub hits: Vec<SearchHit>,
     /// The structured snippet of each hit, aligned 1:1; `None` without one.
     pub snippets: Vec<Option<Snippet>>,
+    /// The words to mark in the texts of these hits (SPEC-0002-R76).
+    pub marks: Vec<Mark>,
     /// The stages of this emission, canonical order, plus degraded signals.
     pub events: Vec<RankingEvent>,
     /// Depth diagnostics of this emission.

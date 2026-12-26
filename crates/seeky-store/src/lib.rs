@@ -11,19 +11,19 @@
 #![deny(unsafe_code)]
 
 mod analyzer;
-mod bm25;
 mod cache_orphans;
 mod checks;
 mod codec;
 mod db;
 mod derived_sets;
 mod error;
+mod evidence;
 mod exit;
 mod file_texts;
 #[cfg(feature = "filename-challenger")]
 mod filename_challenger;
 mod flat_vector;
-mod function_words;
+mod fold;
 mod generations;
 mod high_df;
 mod history;
@@ -49,6 +49,7 @@ mod vector_challenger;
 mod writer;
 
 use rusqlite::Connection;
+use seeky_core::function_words;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
@@ -73,7 +74,7 @@ pub use file_texts::FileText;
 #[must_use]
 pub fn fold_filename_text(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
-    bm25::fold_into(text, &mut folded);
+    fold::fold_into(text, &mut folded);
     folded
 }
 #[cfg(feature = "filename-challenger")]

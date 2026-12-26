@@ -12,11 +12,9 @@
 
 ## Current state
 
-
-- **Next:** the gates of Wave 2 on a quiet computer: S1, S2, R1, R2, and R5. O2 holds with large pictures (at most 986
-  MB of 1,000).
-- **Work in progress:** none on this branch. Every step of Waves 1 and 2 is done. The later waves are on branches that
-  start from this one: `-3`, then `-5`, then `-4`.
+- **Next:** the time gates of Waves 2 and 3 on a quiet computer: S1, S2, R1, R2, and R5. O2 holds (at most 986 MB of 1,000).
+- **Work in progress:** none on this branch. Every step of Waves 1, 2, and 3 is done, and the quality gate of Wave 3
+  holds. The later waves are on branches that start from this one: `-5` (the screen), then `-4` (one score).
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0114, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -161,8 +159,8 @@ supersedes that decision, in part or whole, and that the index of ADRs says so.
 |---|---|---|
 | 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (R3, R4, R17, R25, R41, R42, R69, R70), 0003 (R17 to R19, R23, R24, R32, R41 to R49), 0004 (R15, R17, R20 to R22, R24, R28 to R32), 0005 (R19), 0006 (R23, R30, R44), 0008 (R8), 0009 (R2), 0010 (R1, R4, R17, R42, R45, R58, R70) |
 | 2 | [ADR-0106](../../adr/0106-every-file-can-be-found.md): every file can be found. Changes 0083 (the table of names also holds files without text), 0055 (quotes and minus read the name), 0078 (every page of a TIFF), and 0091 (a second recipe version for files without text). [ADR-0107](../../adr/0107-a-page-that-is-too-large-is-made-smaller.md), small: a page that is too large is made smaller, not refused; changes 0078 (its limit of pixels) | 0002 (R25, R41, R61, R64, R70 to R74), 0006 (R19, R57, R71, R72), 0007 (R62), 0008 (R8, R26, R27, R33, R36 to R38), 0009 (R17, R21, R38, R39), 0010 (R14, R17, R18, R28, R31 to R33, R61, R71 to R77), 0014 (R131 to R134) |
-| 3 | new: one reading of the query. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0070, 0084, and 0104 | 0006 (R44, R57), 0010 (R14 to R16, R19, R63), 0014 |
-| 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0001 (§5.3, `unsafe`), 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
+| 3 | [ADR-0109](../../adr/0109-the-words-of-a-query-are-read-once.md): the words of a query are read once. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0046, 0055 (decision 3), 0070, 0084, and 0104 | 0001 (§5.3, `unsafe`), 0002 (R66, R67, R75, R76), 0006 (R44, R45, R57, R73, R74), 0010 (R15, R16, R19, R63, R70, R78 to R83), 0011 (R9, R11, R13), 0014 (R118, R120, R123, R135) |
+| 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
 | 5 | new, small: more rows on request. The setting of 0082 stays, for the first rows | 0014 |
 | 6 | none | 0002 and 0010 (when each stage starts) |
 | 7 | new: the reranker on or off, by gate Q6 | 0010 (R45, R49) |
@@ -312,26 +310,29 @@ of names grows by a third.
 
 ### Wave 3 — The query is read once
 
-- [ ] S3.1 The records of this wave, reviewed
-- [ ] S3.2 `QueryAnalysis` holds the concepts; nothing changes yet (characterization tests first)
-- [ ] S3.3 Singular and plural in Portuguese and English: rules, exceptions, accents. A form
+- [x] S3.1 The records of this wave, reviewed
+- [x] S3.2 `QueryAnalysis` holds the concepts; nothing changes yet (characterization tests first)
+- [x] S3.3 Singular and plural in Portuguese and English: rules, exceptions, accents. A form
   matches only when it is identical, never as the start of a word
-- [ ] S3.4 The list of function words moves to `seeky-core`; a derived set stores the version
-  of the rule that made it, and is made again when that changes
-- [ ] S3.5 Function words and repetitions count for nothing in names, class, snippet, and
+- [x] S3.4 The list of function words moves to `seeky-core`. (That a derived set stores the version
+  of the rule that made it, and is made again when that changes, was done in S1.12)
+- [x] S3.5 Function words and repetitions count for nothing in names, class, snippet, and
   highlight. The full text keeps the limits of ADR-0070 and ADR-0104 until S4.8 compares them
-- [ ] S3.6 Pieces: `NotaFiscal123` is three words, `covid-19` is `covid19`, `1º` and `1°`
+- [x] S3.6 Pieces: `NotaFiscal123` is three words, `covid-19` is `covid19`, `1º` and `1°`
   are `1o`; in `vitamina c`, `C#` and `aula 5` the last character counts. A glued word also stays whole,
   because the text index holds `getUserName` as one word
-- [ ] S3.7 A word equal to an extension is a word, and also evidence for files of that type
-- [ ] S3.8 The full text and the names search whole words and their forms. The start of a word
+- [x] S3.7 A word equal to an extension is a word, and also evidence for files of that type
+- [x] S4.2 Full-text evidence per word in one pass: a function inside FTS5, in one audited
+  `unsafe` module; the old path for BM25 parameters is removed. (From Wave 4: without it the forms
+  of a word lose, D30)
+- [x] S3.8 The full text and the names search whole words and their forms. The start of a word
   is still searched for the word being typed (the request says whether the user is typing), for
   a word that the index does not have, and for a word without another form in the index. The
   last two need no guess about the language, and keep the plurals of every other language
-- [ ] S3.9 Snippet and highlight use the concepts
-- [ ] S3.10 The previews (PDF, HTML, Markdown, Office) mark whole words and their forms, with no
+- [x] S3.9 Snippet and highlight use the concepts
+- [x] S3.10 The previews (PDF, HTML, Markdown, Office) mark whole words and their forms, with no
   limit of eight spellings
-- [ ] S3.11 What a code is, in upper or lower case: letters together with at least three digits
+- [x] S3.11 What a code is, in upper or lower case: letters together with at least three digits
   (`xt-6578`), a UUID, a hash, a version, an e-mail, a path that ends in a file name. A year glued
   to a word does not count as digits. `aula10`, `e/ou` and `covid-19` are ordinary words, and no
   file must have them exactly
@@ -339,21 +340,21 @@ of names grows by a third.
 **Acceptance:** what is found is what is highlighted; full text p95 on the desk copy is not
 above today's.
 **Gates:** Q2 in every language (P5), with `miracl-es` for a language without rules; Q3; S1.
-**Tests:** `the_plural_table_of_the_plan_holds_both_ways` (11 pairs of a grammar table and 27
-hard ones, with and without accents), `no_form_is_a_prefix_match`,
+**Tests:** `the_plural_table_of_the_plan_holds_both_ways` (11 pairs of a grammar table and 44
+hard ones, with and without accents; section 8 of `evidence.md`), `no_form_is_a_prefix_match`,
 `function_words_are_never_a_concept`, `a_query_of_function_words_only_keeps_them`,
 `glued_names_split_at_case_and_digits`, `a_glued_word_still_finds_itself_in_the_text`,
-`an_extension_word_does_not_change_the_order_rule`,
-`a_derived_set_of_another_rule_version_is_rebuilt`,
+`an_extension_word_changes_the_type_only_after_another_word`, `an_extension_word_is_evidence_for_files_of_that_type`,
+`a_memo_of_other_rules_is_rebuilt` (S1.12),
 `search_snippet_and_preview_agree_on_every_form`, `quotes_stay_exact`,
 `half_a_word_still_finds_after_enter`, `a_word_without_forms_keeps_its_prefix_search`,
-`a_code_needs_three_digits`, `a_code_in_lower_case_is_a_code`.
+`a_code_needs_three_digits`, `a_code_in_lower_case_is_a_code`; for S4.2 `fts_evidence_equals_the_reference`,
+`one_offset_counts_once_per_concept`, `the_evidence_function_survives_any_match_expression`; and the
+other tests that SPEC-0002, SPEC-0010, and SPEC-0014 name for these steps.
 
 ### Wave 4 — One score
 
 - [ ] S4.1 The records of this wave, reviewed, with the grid of S4.8 written down before it runs
-- [ ] S4.2 Full-text evidence per word in one pass: a function inside FTS5, in one audited
-  `unsafe` module; the old path for BM25 parameters is removed
 - [ ] S4.3 Evidence per word from the name and the folder, for every file
 - [ ] S4.4 Evidence per word from the whole document, from the pass of S4.2
 - [ ] S4.5 The score as one pure function, with the rules for the cases without a value. The
@@ -383,8 +384,7 @@ than the old one. If the blind pairs disagree with the numbers, the default does
 and the plan returns to the maintainer.
 **Gates:** Q1 to Q4 and Q7; S1, S2, S3, and S6 (with the reranker) as the methodology measures
 them; on the desk copy, p95 not above today's; R1 and R2.
-**Tests:** `fts_evidence_equals_the_reference`, `one_offset_counts_once_per_concept`,
-`the_evidence_function_survives_any_match_expression`; properties
+**Tests:** properties
 `one_more_word_beats_repetition_up_to_four_words`, `more_evidence_never_lowers_a_text_score`,
 `the_score_does_not_depend_on_the_order_of_words`, `the_score_stays_between_zero_and_one`;
 `a_file_without_a_vector_is_worth_its_text`, `a_word_that_no_file_has_does_not_move_the_balance`,
@@ -968,6 +968,21 @@ for new indexing; a tie keeps what exists.
   read again for a newer reader also tries its failed pages again, once.
 - It is a step of its own (S2.20), with a small ADR, because ADR-0078 set the limit for pictures.
 
+### D30 — The forms of a word count as one word, so S4.2 comes into Wave 3 (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Options: S3.8 as planned, with each form as its own word of the FTS5 expression, and the function of S4.2 in
+  Wave 4; S4.2 before S3.8; no forms before Wave 4
+- Chosen: S4.2 before S3.8. As separate words each form brings its own credit, and the same rule falls from 61.8 to 57.1 on
+  the questions of the desk; counted as one word it rises to 62.1, and by 0.6 to 2.7 in the old sets (section 8 of
+  `evidence.md`). The order between two waves would have been worse than today's, and Q2 would have stopped it. Without
+  forms, Wave 3 would leave names, snippet, and previews with a reading that the text does not share.
+- The rule of S3.8 stays as planned. The start of a word for everything was equal, and it finds and marks what
+  nobody asked for (A15, G9); the start of a word only for unknown words loses the plurals of other languages.
+- Small additions that the records of the wave name: a function word in capitals is a word (`OS 1234`), and the Spanish
+  plural in `-les`.
+- Revert: an empty table of endings gives words without forms, and they are searched by their start
+
 ### D28 — "A little related" also takes the question out (2026-12-26)
 
 - By: llm:claude-opus-5-6
@@ -1029,6 +1044,14 @@ for new indexing; a tie keeps what exists.
   changes. The 33 answers from before are not used; they are kept beside the new ones.
 - What it costs: the note tells the model to answer the checks of the question itself with "yes", so these fields say nothing here.
   The questions had their own check by a second model (S1.16).
+
+### D34 — Four public sets take the place of `miracl-es` (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The plan names `miracl-es` for the languages of text without stemming. It has 10.4 million documents and no files. An
+  index of it takes days on this computer, and it says nothing about files.
+- Decision: the 149 questions in Spanish, French, and German of four sets of this repository take its place in the
+  comparison of the waves. They are few, so a loss is only seen when it is large.
 
 ## Log
 
@@ -1260,6 +1283,64 @@ for new indexing; a tie keeps what exists.
   up after 2 s and keeps the lock on purpose (ADR-0099). The measuring tool opens or deletes the folder next, so it
   waits for the end of the store now (`shutdown_and_wait`, at most five minutes, then an error). The exit of the
   application is as before.
+- 2026-12-26 — llm:claude-opus-5-6 — S3.1: ADR-0109 and the amendments of SPEC-0001, 0002, 0006, 0010, 0011, and 0014
+  are accepted by the delegated reader after two readings. The first found seven rules that could not be built as
+  written (glued names read as codes, the order of the forms of a code, a joined spelling that made two words one,
+  single capital letters, function words before joining, paths in names, and how the index says which words it has). The
+  second asked for six sentences: punctuation around a word is taken off before a code is looked for, `1°` keeps its
+  sign, a path needs a separator, the function words inside quotes count, the first 64 words count, and a path in a name
+  scores like a title.
+- 2026-12-26 — llm:claude-opus-5-6 — S4.2: a function inside FTS5 counts, for each matching passage, how often it has
+  each word of the query. The forms of a word count as one word, and one place counts once. The store computes the score
+  from the counts with the formula of `bm25()`. The reference test compares it with SQLite's own `bm25()` and with a
+  plain count; ten faults put in by hand are each caught. One release run on a busy computer: 18.5 ms (median) and 51.9
+  ms (p95), against 20.3 and 60.0 ms for `bm25()` on the same data. Nothing calls it before S3.8, so SPEC-0006-R73 stays
+  open until then. A query has at most 64 words; function words take the numbers that the others leave.
+- 2026-12-26 — llm:claude-opus-5-6 — S3.2, S3.3, S3.4, S3.6: a query is read once, into words with their forms: singular
+  and plural in Portuguese and English, the pieces and the joined spelling of a glued name, numbers, ordinals, dates,
+  single characters. The list of function words is in `seeky-core` now. No search uses the words yet: the class, the
+  terms, and the rules of 32 queries were written down in a test before the change and are the same after it. The
+  plurals equal the prototype of `evidence.md` section 8 on 19,023 words. While reviewing: a date joined to a word
+  (`ata_2024-03-15`) counted as a code, so a file would have needed it exactly; its digits do not count now
+  (SPEC-0010-R83). `vil` and `veis`,
+  or `sol` and `sois`, do not count as one word, as in the prototype.
+- 2026-12-26 — llm:claude-opus-5-6 — S3.11, and the parts of S3.5 and S3.7 about the type of a query: a code has at
+  least three digits that are no year and no date, so `aula10`, `covid-19`, and `e/ou` are ordinary words. Only the name
+  of a file with its extension, a path to one, and snake case ask for names; `java`, `pdf`, `ext:pdf`, and `GitHub` do
+  not. Four different words make a question; function words and repeated words do not count. This is order 11. How the
+  forms of a code are searched comes with S3.8.
+- 2026-12-26 — llm:claude-opus-5-6 — S3.10, and the part of S3.8 that says who is typing: an update carries the words to
+  mark, and the PDF, HTML, Markdown, and Office previews mark them as whole words, in singular and plural, with one
+  matcher in Rust and one in TypeScript that pass the same file of examples. Words in a row are not marked across the
+  border of a tag; that stays so. The start of a word is marked for the word being typed; when the full text searches by
+  concept (S3.8), it says for which words the start counted.
+- 2026-12-26 — llm:claude-opus-5-6 — S3.8, first half: the full text searches the words of a query with their forms, as
+  whole words, and says for which ones it searched the start. The scorer inside FTS5 is the only one left; the second
+  BM25 in Rust and the builders of FTS5 expressions are gone. Order 12. Reading, scoring, and choosing the best 200 of
+  50,000 synthetic passages took 20 ms at the median and 54 ms at the 95th percentile, against 24 ms and 59 ms for
+  `bm25()` in the same run on a busy computer; the gate S1 is measured at the end of the wave.
+- 2026-12-26 — llm:claude-opus-5-6 — S3.9, and the part of S3.5 about snippet and highlight: one matcher finds the words
+  of a query for the marks, the snippet, the coverage of a document, and the choice of further passages, as the full
+  text searched them. The lists and splitters of each of them are gone, with the field for the folded terms. A test over
+  sixteen files and twelve searches checks that the full text, the snippet, and the preview find the same forms. A code
+  now counts in the coverage. Order 13. Fifty snippets of 1,800 characters took 2.8 ms at the median, 4.8 ms before, on
+  a busy computer (release build, seven paired runs).
+- 2026-12-26 — llm:claude-opus-5-6 — S3.5, S3.7, and S3.8 are done: the names are searched with the words that the
+  analyzer read, with their forms, and no longer with a second reading of the text. The table of names lists the places
+  of its words by their first two bytes. With 100,000 names the median of a search is 4.3 ms for `relatorio anual` (8.1
+  before the step), 7.6 for ten words (8.2), 2.8 for a word being typed (5.9), 11.1 for a path (9.1), 2.8 for `nota
+  fiscal` (2.1), and 1.5 for words that no name has (1.1): the shortest searches and paths cost up to 2 ms more. The
+  table takes 116 ms to build (80) and 15.4 MB (13.7). The step also repairs a fault of the step before it, which was
+  never released: the analyzer writes `ß`, `ø`, `đ`, and `ł` out and the full text keeps them, so a text with such a
+  word was not found; now the word as typed is searched too, and a test asks every letter of Unicode. The searches with
+  quotation marks, AND, OR, and NOT have the same fault since before this plan (finding B37); their repair is a commit
+  of its own.
+- 2026-12-26 — llm:claude-opus-5-6 — The unsteady `readers` tests are steady: an idle release could take a text
+  recognition engine that was just installed. The idle time now starts before the engine is visible, and the release
+  asks and drops under one lock. B37 is not severe (0.7.9 has it too) and moves to the list of S10.1, with B39 and C56.
+- 2026-12-26 — llm:claude-opus-5-6 — Gate Q2 of the wave failed at first: the exact questions of the old sets lost 5.1
+  points nDCG@10, all of it from queries such as `<title> em pdf` (C57). The rule that makes them *navigational* had
+  been removed (ADR-0109, 9); it stays until the weights by type go away in Wave 4. Order 15.
 - 2026-12-26 — llm:claude-opus-5-6 — third reading of Wave 1, by the same two readers: the last amendments of SPEC-0003 and
   SPEC-0004, and the code of the last five commits. One rule was too soft (D28), the order of the work around the pool was
   not whole, `trim` could leave too small a set, and a stored judgment did not say which text its question had (C49 to C52).
@@ -1289,10 +1370,18 @@ for new indexing; a tie keeps what exists.
   a changed grade and accepted 88; the last 9 files were read by the owner of this plan, who agrees with the third
   model. The application of before the plan has a mean nDCG@10 of 55.8 on `dev`. The reference report has the numbers by
   kind.
+- 2026-12-26 — llm:claude-opus-5-6 — Waves 2 and 3 are measured for quality
+  ([report](../../benchmarks/results/2026-12-26-search-waves-2-3/report.md)). On `sdc-desk-v1` the mean nDCG@10 is 55.8,
+  63.4, and 65.7 (Wave 1, 2, 3); on the copy of a real index the right file is first for 40.8, 47.0, and 48.7 % of the
+  questions. Wave 2 misses Q2 for typed filters (A35) and for questions in another language (A36). The first version of
+  Wave 3 missed it for exact questions; the final one holds it. The times are not measured yet.
 - 2026-12-26 — llm:claude-opus-5-6 — The gate O2 with large pictures: the tool counts the decoding now (C60). Before:
   802 MB for an A4 page, 904 to 956 MB for RGB pictures of 16.7 and 40 million pixels, and above the limit for
   transparency (1,067) and progressive JPEG (1,021 and 1,140). After: at most 986 MB; progressive JPEG and 16-bit
   pictures that need more than 200 MB are refused (ADR-0113).
+- 2026-12-26 — llm:claude-opus-5-6 — The times of Waves 1 to 3 are measured. S1, S2, S3, R1, R3, R5, and O2 hold. S5
+  misses: a search while Seeky indexes   takes 3.1 to 3.5 times as long as an idle one (limit 1.5). Wave 6 works on it.
+  D34 and finding A37 are new.
 - 2026-12-26 — llm:claude-opus-5-6 — Two tests of the engine that failed once under load. One showed a defect of the
   program: a scan removed files that were indexed while it ran (B40), corrected with a test. The waits of the tests have
   one helper with a limit of 120 s.

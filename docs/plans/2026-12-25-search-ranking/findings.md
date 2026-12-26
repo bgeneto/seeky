@@ -46,6 +46,9 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | A32 | The score had no rule for a file without a vector, a query without any match, or a missing list; a wrong rule costs up to 9.5 points | R M | S4.5 |
 | A33 | A stray word in a long document must not count as "this file has the word" | M | S4.4, S4.5 (divided by the length of the document) |
 | A34 | A bonus for coverage, a penalty for code, less weight for names | M | **No**: patches for symptoms; S4.5 replaces them |
+| A35 | A typed filter such as `ext:pdf` acts before the lists are cut since step S2.10, so more files compete. In 200 public searches of two words the right file is first in 105 (139 before) and found in 198 (192 before). Of 368 rows above the right file, 367 show at most one of the two words: the positions of the lists win against the words | M | S4.6, checked in S4.8 by the kind `typed_filter` |
+| A36 | Questions in another language than the file lost 2.2 points of nDCG@10 with Wave 2 on `sdc-desk-v1` (the limit is 2.0); Wave 3 does not change it. In 7 of 52 questions the right file goes down one or two places behind a file that was already close | M | S4.6, checked in S4.8 by the kind `two_languages` |
+| A37 | Data files (`json`, `xml`, `log`, `csv`, and others) hold 308,243 of the 597,600 vectors of the private index, 52 %. Without the test files of this project it is 48 %. 128 files with more than 100 passages hold 41 % of all vectors. Minified code holds 0.14 % | E | S8.4; S8.3 for the minified code |
 
 ## B. Files that no search shows
 
@@ -85,6 +88,9 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | B33 | The lock of an index lasts as long as the last copy of its file handle. On Linux and macOS a child process that is being started holds a copy for a moment, so an index that was just closed can be refused as busy | E | S2.7 |
 | B34 | While Seeky indexes, a search can fail (since S2.7: lose its part by meaning): it reads the list of the vector files, a commit replaces them and deletes the old ones, and the search misses a file. In a measurement that searched while files were read again, 6 of 6 runs met it | E | S2.7 |
 | B35 | `seeky-bench` closes an index as the application does at its exit: after 2 seconds it leaves the store behind and keeps the lock. On a slow disk the next command in the same process is refused, and the private copy of `desk-check` cannot be deleted | E | S1.7 |
+| B36 | After every commit the first search opens all vector files again (31 segments of three files, about 60 ms in one log), although the files of a segment never change | E | S6.6 |
+| B37 | A search with quotation marks, AND, OR, or NOT does not find a text that writes the asked word with `ß`, `ø`, `đ`, or `ł`: the analyzer writes these letters out, and the full text keeps them. Version 0.7.9 has it too | E | S10.1, for a later fix |
+| B39 | When a text recognition engine was released and cannot be loaded again, the pictures of an index run stay unread and `seeky-bench index --with-images` still ends well. From reading the code, not tried | E | S10.1, for a later fix |
 | B22 | A page that is recognized again goes to the end of the file: the preview shows it after the last page, and the file has no first passage (the cause of B4). No file of the real copy has it yet | E | S2.2 |
 | B40 | A scan of a folder took out of the index a file that was indexed while the scan ran, for example a picture right after text recognition was switched on: the scan had not seen it and read the list of the index later. The next scan brought it back. Seen as a test that failed once in a full run | M | Wave 2 (`reconcile.rs`: only files from before the scan can be missing) |
 | B41 | The rebuild of a folder (`scheduler.rs`, `walk_root`) also compares the index with an older list of files, so a file made while it runs could be taken out. Read in the code, not reproduced | P | S10.1 |
@@ -141,6 +147,10 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C46 | Three questions of `sdc-desk` asked for a `.css` file, a format that the application does not read, so no search could find it | W | S1.6 |
 | C47 | An index that is paused could still start one file: a queue looked for the pause before it chose the file and not after | W | Corrected in Wave 1 (`7198d256`) |
 | C48 | The English articles of `sdc-desk` had their whole first paragraph as title, and the text without it | W | S1.18 |
+| C54 | Searched as separate words, the forms of a word lose 4.7 points in the full text, because each form brings its own credit | M | S4.2, now in Wave 3 (D30) |
+| C55 | The optional full-text engine behind the feature `lexical-challenger` fails at random when it commits on Windows. No check of the CI builds it | E | S10.2: repair it, or remove the engine that nothing uses |
+| C56 | Two engine tests fail at times when many run at once: `companions_commit_in_single_transaction_and_emit_job_finished` counts one commit too many, and `no_update_after_shutdown_begins`; `code_files_batch_together_as_semantic_companions_while_skipping_bodies` counts too many calls | M | S10.1 |
+| C57 | Without the rule "a word followed by an extension", a query such as `Contrato de Prestação de Serviços em pdf` was of the type *conceptual*, where a name counts a tenth: files with one word of the name came before the file with all of them. The exact questions lost 5.1 points | M | S3.5 (the rule stays for now), S4.11 (the types go) |
 | C49 | A public file that the checking model calls "a little related" got the grade 0 of the rule, with that model as its checker. Recall and MRR count such a file as relevant | W | S1.16 (D28) |
 | C50 | The lists of the pool name questions that `trim` removes later, and `draft` refuses such lists: the order of the work was not written down whole | W | S1.16 |
 | C51 | `trim` could cut a set below 50 questions of a kind; only the next command refused it, after the questions were gone | W | S1.6 |

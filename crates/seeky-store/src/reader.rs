@@ -100,6 +100,8 @@ pub(crate) fn open_reader(path: &std::path::Path) -> Result<Connection> {
         [],
         |row| row.get::<_, i64>(0),
     );
+    // The lexical search runs a function inside FTS5 (SPEC-0006-R73).
+    crate::evidence::register(&connection)?;
     Ok(connection)
 }
 
@@ -434,7 +436,7 @@ impl ReadSnapshot {
     pub fn find_folder(&self, names: &[&str]) -> Result<Option<Vec<String>>> {
         let chain: Vec<String> = names
             .iter()
-            .map(|name| crate::bm25::fold_token(name))
+            .map(|name| crate::fold::fold_token(name))
             .collect();
         Ok(self.name_table()?.has_folder(&chain).then_some(chain))
     }
@@ -1491,7 +1493,7 @@ impl seeky_core::DedupeHydration for ReadSnapshot {
         files: Option<&FileSet>,
     ) -> Result<Vec<CopyGroup>> {
         let table = self.name_table()?;
-        self.with(|connection| db::copy_groups(connection, &table, &names.text, units, files))
+        self.with(|connection| db::copy_groups(connection, &table, names, units, files))
     }
 
     fn passage_document_frequencies(&self, hashes: &[[u8; 32]]) -> Result<Vec<([u8; 32], u32)>> {

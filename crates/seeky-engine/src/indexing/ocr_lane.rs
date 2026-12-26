@@ -382,11 +382,18 @@ impl OcrLane {
     /// Release the loaded OCR engine when it has been idle for
     /// `ocr.session_idle_seconds` (SPEC-0009-R26).
     pub fn release_if_idle(&self) -> bool {
-        if !self.pass.idle_elapsed() {
-            return false;
-        }
-        let cached = self.pass.release_now();
-        self.drop_installed() || cached
+        // Asked and dropped under one lock: an engine that is installed after
+        // the answer stays.
+        let dropped = {
+            let Ok(mut installed) = self.installed.lock() else {
+                return false;
+            };
+            if !self.pass.idle_elapsed() {
+                return false;
+            }
+            self.take_reloadable(&mut installed)
+        };
+        self.pass.release_now() || dropped
     }
 
     /// Milliseconds until [`Self::release_if_idle`] has something to release.
@@ -419,13 +426,15 @@ impl OcrLane {
     /// The next job rebuilds one through the factory; with no factory there is
     /// nothing to reload from, so the engine stays installed.
     fn drop_installed(&self) -> bool {
-        let has_factory = self.factory.lock().is_ok_and(|factory| factory.is_some());
-        if !has_factory {
-            return false;
-        }
         self.installed
             .lock()
-            .is_ok_and(|mut stored| stored.take().is_some())
+            .is_ok_and(|mut installed| self.take_reloadable(&mut installed))
+    }
+
+    /// [`Self::drop_installed`] for a caller that holds the engine.
+    fn take_reloadable(&self, installed: &mut Option<Arc<dyn OcrEngine>>) -> bool {
+        let has_factory = self.factory.lock().is_ok_and(|factory| factory.is_some());
+        has_factory && installed.take().is_some()
     }
 
     /// Install the engine a capability transition made available (R14).
@@ -437,14 +446,14 @@ impl OcrLane {
         if let Ok(mut last_identity) = self.last_identity.lock() {
             *last_identity = Some(identity);
         }
+        // The idle time starts before the engine can be seen, so that an idle
+        // release never finds a new engine with the old time (R26).
+        self.pass.touch_last_used();
         if let Ok(mut installed) = self.installed.lock() {
             *installed = Some(engine);
         }
         // A cached load failure belongs to the previous engine (R27).
         self.pass.reset_engine_failure();
-        // Start the idle timer from install time so an unused engine is
-        // released only after `ocr.session_idle_seconds` elapses (R26).
-        self.pass.touch_last_used();
         self.ready.store(true, Ordering::SeqCst);
     }
 
@@ -1326,6 +1335,84 @@ mod tests {
         assert!(bare.active_identity().is_some());
         assert_eq!(drops.load(Ordering::SeqCst), 3, "nothing was dropped");
         assert_eq!(installed.engine_id, "ocr/installed");
+    }
+
+    /// Runs one action at the next read of the time, so that a test can put
+    /// it between two steps of the lane.
+    #[derive(Default)]
+    struct HookClock {
+        next: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl Clock for HookClock {
+        fn now_ms(&self) -> i64 {
+            let action = self.next.lock().unwrap().take();
+            if let Some(action) = action {
+                action();
+            }
+            10_000
+        }
+    }
+
+    // SPEC-0009-R26: the idle time of an engine starts when it is installed.
+    // An idle release that runs at the same time must leave it: a factory that
+    // finds no pack brings nothing back, and every later picture stays unread.
+    #[test]
+    fn an_idle_release_during_an_install_keeps_the_new_engine() {
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let never_used = |clock: &Arc<HookClock>| {
+            let lane = OcrLane::production(
+                OcrRunConfig {
+                    session_idle_seconds: 1,
+                    ..OcrRunConfig::default()
+                },
+                Arc::new(OnePageRasterizers),
+                clock.clone(),
+                Arc::new(NoMemoryPressure),
+                Arc::new(|| GovernorMode::Default),
+                OcrPassHooks::default(),
+            );
+            lane.set_engine_factory(Arc::new(|| None));
+            Arc::new(lane)
+        };
+
+        // The release runs while the install reads the time.
+        let clock = Arc::new(HookClock::default());
+        let lane = never_used(&clock);
+        let releasing = Arc::clone(&lane);
+        *clock.next.lock().unwrap() = Some(Box::new(move || {
+            releasing.release_if_idle();
+        }));
+        lane.install(droppable_engine("ocr/first", &drops, &calls));
+        assert!(lane.active_identity().is_some(), "released in its install");
+
+        // The install runs while the release asks how long the lane was idle.
+        let clock = Arc::new(HookClock::default());
+        let lane = never_used(&clock);
+        let installing = Arc::clone(&lane);
+        let engine = droppable_engine("ocr/second", &drops, &calls);
+        let waiting = Arc::new(Mutex::new(None));
+        let installer = Arc::clone(&waiting);
+        *clock.next.lock().unwrap() = Some(Box::new(move || {
+            // A release that holds the engine while it asks makes the install
+            // wait, so the install needs a thread of its own then.
+            if installing.installed.try_lock().is_ok() {
+                installing.install(engine);
+            } else {
+                let install = std::thread::spawn(move || installing.install(engine));
+                *installer.lock().unwrap() = Some(install);
+            }
+        }));
+        lane.release_if_idle();
+        if let Some(install) = waiting.lock().unwrap().take() {
+            install.join().unwrap();
+        }
+        assert!(
+            lane.active_identity().is_some(),
+            "released after its install"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
     }
 
     // SPEC-0009-R26: `release_if_idle` and `release_on_pressure` must drop

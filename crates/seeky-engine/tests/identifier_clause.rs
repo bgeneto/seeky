@@ -68,6 +68,7 @@ fn search_titles(
             query: query.to_string(),
             limit: Some(limit),
             utc_offset_minutes: None,
+            typing: false,
         },
         &eval_options(),
     )?;

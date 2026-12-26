@@ -214,6 +214,8 @@ export type SearchUpdate = {
   is_final: boolean;
   response: SearchResponse;
   snippets: HitSnippet[];
+  /** The words to mark in the texts of these results (SPEC-0002-R76). */
+  marks: Mark[];
   events: RankingEvent[];
   depth: DepthReport;
   filter: FilterReport | null;
@@ -298,6 +300,12 @@ export type MetadataFilter = {
 };
 
 /**
+ * One word, or several words in a row, to mark in a text (SPEC-0002-R76):
+ * folded text, and whether its last word is only the start of a word.
+ */
+export type Mark = { text: string; start: boolean };
+
+/**
  * The arguments of `start_search(query, limit, filters, stop_after, channel)`
  * that the caller chooses. The client adds `utc_offset_minutes` itself.
  */
@@ -307,6 +315,8 @@ export type StartSearchRequest = {
   filters: MetadataFilter | null;
   /** Optional stage ceiling (SPEC-0002-R28) for two-tier live search. */
   stopAfter?: Emission | null;
+  /** The person is still writing the last word (SPEC-0002-R75). */
+  typing?: boolean;
 };
 
 // ---------------------------------------------------------------- WP-7.4

@@ -770,6 +770,7 @@ fn run_engine_system(
                 query: query.text.clone(),
                 limit: Some(input.limit),
                 utc_offset_minutes: None,
+                typing: false,
             },
             SearchOptions {
                 mode: SearchMode::Evaluation,

@@ -1,11 +1,12 @@
-//! Portuguese and English function words of a plain search (ADR-0104,
-//! SPEC-0010-R63).
+//! Portuguese and English function words of a plain search (ADR-0104, ADR-0109,
+//! SPEC-0010-R63, R81).
 //!
 //! Closed word classes only: articles, prepositions and their contractions,
 //! pronouns, conjunctions, common adverbs, and the forms of the auxiliary
-//! verbs. What happens to a word depends on the index that is searched
-//! ([`crate::high_df`]): a very common one leaves the query, a less common one
-//! is searched as a whole word, and a rare one is a word like any other.
+//! verbs. The analyzer gives such a word no concept ([`crate::Concept`]). What
+//! the full text does with it depends on the index that is searched: a very
+//! common one leaves the query, a less common one is searched as a whole word,
+//! and a rare one is a word like any other.
 //!
 //! Left out on purpose, because the index folds case and they are also common
 //! names, acronyms, or content words: `sao` (São Carlos), `eu`, `us`, `tem`,
@@ -85,12 +86,13 @@ const ENGLISH: [&str; 203] = [
 
 /// Whether a folded term is a Portuguese or English function word.
 #[must_use]
-pub(crate) fn is_function_word(folded: &str) -> bool {
+pub fn is_function_word(folded: &str) -> bool {
     PORTUGUESE.binary_search(&folded).is_ok() || ENGLISH.binary_search(&folded).is_ok()
 }
 
-/// Every word of the list, in a fixed order, for the version of the rules.
-pub(crate) fn all() -> impl Iterator<Item = &'static str> {
+/// Every word of the list, in a fixed order, for the version of the rules of
+/// the common terms.
+pub fn all() -> impl Iterator<Item = &'static str> {
     PORTUGUESE.into_iter().chain(ENGLISH)
 }
 
@@ -104,9 +106,7 @@ mod tests {
         for list in [&PORTUGUESE[..], &ENGLISH[..]] {
             assert!(list.windows(2).all(|pair| pair[0] < pair[1]));
             for word in list {
-                let mut folded = String::new();
-                crate::bm25::fold_into(word, &mut folded);
-                assert_eq!(&folded, word);
+                assert_eq!(crate::fold(word), *word);
             }
         }
         for word in [

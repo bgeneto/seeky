@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.2 |
+| Version | 0.3 (plan `2026-12-25-search-ranking`, step S3.1, [ADR-0109](../adr/0109-the-words-of-a-query-are-read-once.md)), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); 0.2 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 4 — WP-4.10 (snippet engine and the snippet-scorer bake-off) |
 | Crates touched | `seeky-search` (`snippet/`: offset conversion, segmentation, windowing, highlighting, heuristic scorer; the engine-side call site); `seeky-core` (`SnippetScorer` trait slot and snippet types); `seeky-engine` (wiring and config projection); `seeky-infer` (model-backed scorers only, after the bake-off); `seeky-eval`/`tools/seeky-bench` (the two §6.2 metrics, report only) |
@@ -109,11 +109,11 @@ default changes without that report and, where a rule is set, an ADR
 | SPEC-0011-R6 | The snippet window shall be chosen within `snippets.window_min_chars`–`window_max_chars` (initial 200–320 **characters**), shall be clipped to a sentence boundary when one exists inside the window, and otherwise to the nearest preceding word boundary; clipping shall never cross the passage's character span. Character counts are converted to byte offsets by R33's one conversion. | unit `window_respects_min_and_max_bounds`; unit `window_clips_at_sentence_then_word_boundary`; unit `window_never_crosses_passage_span`; unit `window_bounds_are_characters_not_bytes` (CJK window keeps 200 characters, not 200 bytes) | Implemented (WP-4.10) |
 | SPEC-0011-R7 | Sentence segmentation shall follow Unicode sentence rules over the passage, shall not split after the Portuguese and English abbreviations listed in §5.1, shall handle scripts without spaces, shall need no dictionary or locale data supplied by the OS, and shall produce the same character boundaries for the same text on every platform. | unit `segmentation_abbreviation_table_pt_and_en`; unit `segmentation_handles_cjk_and_thai`; property `segmentation_is_platform_independent` (committed golden boundary fixture, identical on every CI OS that runs the suite) | Implemented (WP-4.10) |
 | SPEC-0011-R8 | When a document has more than one candidate passage, the engine shall select the snippet from the single best-scoring passage of the result and shall never emit a snippet that spans two non-adjacent passages or concatenates text across a gap. | unit `snippet_comes_from_one_passage_only`; property `snippets_never_concatenate_gaps` | Implemented (WP-4.10) |
-| SPEC-0011-R9 | Where the query has terms present in the window, the engine shall emit highlight spans for exact and diacritic-folded matches, sorted ascending, non-overlapping, and fully inside the snippet's byte range, each tagged `Exact` or `Folded`. | unit `highlights_are_sorted_non_overlapping_and_in_bounds`; property `highlight_spans_match_the_original_text` (folded match maps back to the original byte range); property `no_highlight_overlaps_another` | Implemented (WP-4.10) |
+| SPEC-0011-R9 | Where the window has words of the query, the engine shall emit highlight spans for exact and diacritic-folded matches, sorted ascending, non-overlapping, and fully inside the snippet's byte range, each tagged `Exact` or `Folded`. The words are the forms of the concepts of SPEC-0010-R78 as the full text searched them, matched as whole words (inside the text for the scripts of R12) or, where SPEC-0010-R82 allows it, as the start of one. | unit `highlights_are_sorted_non_overlapping_and_in_bounds`; property `highlight_spans_match_the_original_text` (folded match maps back to the original byte range); property `no_highlight_overlaps_another` | Implemented (WP-4.10; ADR-0109) |
 | SPEC-0011-R10 | Where no query term occurs in the selected passage (a semantic-only match), the engine shall still return a snippet chosen by the scorer, with an empty highlight list, and shall never fabricate a highlight or a query term. | unit `semantic_only_match_returns_snippet_without_highlights`; property `highlights_only_where_a_query_term_occurs` | Implemented (WP-4.10) |
-| SPEC-0011-R11 | When the query is empty or contains only stopwords, the engine shall return the leading window of the best passage, deterministically, with no highlights. | unit `empty_or_stopword_query_returns_leading_window` | Implemented (WP-4.10) |
+| SPEC-0011-R11 | When the query has no word, the engine shall return the leading window of the best passage, deterministically, with no highlights. A query of function words only has them as its words (SPEC-0010-R81). | unit `a_query_without_a_word_returns_the_leading_window` | Implemented (WP-4.10; ADR-0109) |
 | SPEC-0011-R12 | The engine shall make no assumption that words are space-separated: for CJK, Thai, and other scripts without spaces, window selection and highlight matching shall operate on the text as recorded, without inserting spaces, zero-width characters, or line breaks. | property `no_whitespace_is_inserted_for_unspaced_scripts` (CJK, Thai, Japanese fixtures byte-compared) | Implemented (WP-4.10) |
-| SPEC-0011-R13 | Snippet output shall be independent of the host locale, time zone, and environment, and folding shall use the Unicode tables of the analyzer version recorded in the active lexical generation (ADR-0030 `LexicalAnalyzer`/`DEFAULT_ANALYZER_CONFIG`): the same document, passage, query, config, and analyzer version shall produce identical offsets, text, order, and highlights regardless of `LANG`, `LC_*`, and `TZ`; a table change is a generation build-key change, never a silent runtime difference. | property `snippet_is_locale_and_timezone_independent` (same fixture run under two locale/timezone settings); unit `folding_tables_match_the_active_analyzer_version` | Implemented (WP-4.10) |
+| SPEC-0011-R13 | Snippet output shall be independent of the host locale, time zone, and environment, and folding shall use the Unicode tables of the analyzer version recorded in the active lexical generation (ADR-0030 `LexicalAnalyzer`/`DEFAULT_ANALYZER_CONFIG`): the same document, passage, query, config, and analyzer version shall produce identical offsets, text, order, and highlights regardless of `LANG`, `LC_*`, and `TZ`; a table change is a generation build-key change, never a silent runtime difference. The snippet shall have no list of stopwords of its own (SPEC-0010-R81). | property `snippet_is_locale_and_timezone_independent` (same fixture run under two locale/timezone settings); unit `folding_tables_match_the_active_analyzer_version` | Implemented (WP-4.10) |
 | SPEC-0011-R14 | The engine shall emit plain text plus structured spans only: it shall never generate HTML, Markdown, ANSI escapes, or any markup around highlights, and characters in the source text (`<`, `>`, `&`, `"`) shall pass through unchanged. | property `snippet_never_emits_generated_markup` (sentinel texts with markup characters); unit `angle_brackets_pass_through_unchanged` | Implemented (WP-4.10) |
 | SPEC-0011-R15 | For a fixed index state, passage span, query, config, scorer variant, **and fixed scorer outcome** (the scores a scorer returns and the budget decision for that call), snippet extraction shall be deterministic across runs, processes, and platforms, with no dependence on hash-map iteration order or wall clock; a budget-driven fallback is not part of that claim: it shall be recorded in the snippet's `strategy` and in the `Degraded` event. | property `snippet_extraction_is_deterministic_given_a_fixed_scorer_outcome` (fake scorer returns a fixed vector; two runs in one process, one in a fresh process; byte comparison); unit `budget_fallback_is_reported_as_strategy` (fake clock) | Implemented (WP-4.10) |
 | SPEC-0011-R16 | The engine shall bound its work: at most `snippets.max_sentences_examined` (initial 60) sentences per result, at most one snippet per result, and at most `snippets.max_results` results per query, where the default is the response depth after mode clamping and an evaluation run may raise it to its requested depth up to `snippets.max_results_cap` (initial 1000); hits beyond that cap shall carry no snippet and the count shall be reported. | unit `work_is_bounded_by_config` (counting scorer); unit `no_snippet_beyond_max_results`; unit `evaluation_depth_above_cap_gets_no_snippet_and_is_counted` | Implemented (WP-4.10) |
@@ -150,9 +150,15 @@ pub struct PassageSpan {
     pub locator: Locator,         // SPEC-0006/SPEC-0004 locator; never derived from offsets
 }
 
+/// What a snippet is chosen and marked for.
+pub struct SnippetQuery<'a> {
+    pub text: &'a str,            // NFC, original case, for a scorer that reads it with a model
+    pub words: &'a QueryWords,    // the concepts as the full text searched them (SPEC-0010-R78)
+    pub phrases: &'a [String],    // quoted phrases of the analysis
+}
+
 pub struct SnippetRequest<'a> {
-    pub query: &'a str,           // NFC, original case
-    pub lexical_keys: &'a [String], // folded keys from SPEC-0010 analysis
+    pub query: SnippetQuery<'a>,
     pub document_text: &'a str,   // canonical text; character spans index it
     pub passage: &'a PassageSpan,
     pub passage_rank: usize,      // within the result's shown passages
@@ -194,7 +200,7 @@ pub trait SnippetScorer: Send + Sync {
     fn id(&self) -> &SnippetScorerId;
     fn score_sentences(
         &self,
-        query: &str,
+        query: &SnippetQuery<'_>,
         sentences: &[&str],
         options: SnippetOptions,
         cancel: &CancelToken,
@@ -203,7 +209,7 @@ pub trait SnippetScorer: Send + Sync {
 ```
 
 The heuristic baseline is a `SnippetScorer` with `SnippetScorerId::Heuristic
-{ version: 1 }`, so it needs no manifest entry and no model identity, while still
+{ version: 2 }`, so it needs no manifest entry and no model identity, while still
 having a stable identity for the config snapshot and the cache key. A model
 scorer's id comes from the manifest (SPEC-0005 §4.2). A bi-encoder challenger's
 batch method is the additive `TextEmbedder::embed_query_batch(&self, texts:
@@ -267,14 +273,15 @@ a test asserts the difference explicitly (R6, R33).
 
 ### 4.4 Highlight mapping
 
-`lexical_keys` (folded) are matched against a folded copy of the window with a
-character-position map back to the original text; each match is converted to a
-byte range by the same R33 conversion. Matching is leftmost-longest,
-non-overlapping, case- and diacritic-insensitive (`HighlightKind::Folded`) or
-byte-exact (`HighlightKind::Exact`) when the term is already folded. A match that
-starts before the window or ends after it is dropped; a match is never clipped
-into a partial word. Overlapping candidates resolve to the earliest start, then
-the longest.
+The places come from `QueryWords` in `seeky-core`, the one matcher of the words of
+a query, which the coverage of SPEC-0010 §5.4 and the PDF and HTML previews use
+too (ADR-0109 decision 10). It compares folded words, and of the forms that begin
+at one word it takes the longest. Places that touch or overlap are one highlight.
+Its edges move outward to grapheme boundaries (R3), and the R33 conversion makes a
+byte range of it. A highlight is `HighlightKind::Exact` when its text is a form
+letter for letter, and `HighlightKind::Folded` otherwise. A match that starts
+before the window or ends after it is dropped; a match is never clipped into a
+partial word.
 
 ### 4.5 Errors
 
@@ -339,7 +346,7 @@ Per sentence, in `[0, 1]`:
 
 ```text
 score = 0.6·coverage + 0.3·position + 0.1·exact_phrase
-coverage      = matched folded query terms / total folded query terms (unique)
+coverage      = concepts of the query (SPEC-0010-R78) in the sentence / all its concepts
 position      = 1 − (sentence index / number of sentences)
 exact_phrase  = 1 when a quoted phrase from the query occurs in the sentence, else 0
 ```
@@ -426,7 +433,7 @@ fakes of the SPEC-0005 traits.
 | `snippet_comes_from_one_passage_only`, `snippets_never_concatenate_gaps` | unit / property | R8 |
 | `highlights_are_sorted_non_overlapping_and_in_bounds`, `highlight_spans_match_the_original_text`, `no_highlight_overlaps_another` | unit / property | R9 |
 | `semantic_only_match_returns_snippet_without_highlights`, `highlights_only_where_a_query_term_occurs` | unit / property | R10 |
-| `empty_or_stopword_query_returns_leading_window` | unit | R11 |
+| `a_query_without_a_word_returns_the_leading_window` | unit | R11 |
 | `no_whitespace_is_inserted_for_unspaced_scripts` | property (byte comparison) | R12 |
 | `snippet_is_locale_and_timezone_independent`, `folding_tables_match_the_active_analyzer_version` | property / unit | R13 |
 | `snippet_never_emits_generated_markup`, `angle_brackets_pass_through_unchanged` | property / unit | R14 |
@@ -575,6 +582,7 @@ needed, and §7 Q5 records the user-visible snippet-string change.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.3 | 2026-12-26 | R9, R11, and R13 change, since step S3.9, because the words of a query are read once ([ADR-0109](../adr/0109-the-words-of-a-query-are-read-once.md), plan `2026-12-25-search-ranking`): the terms are the concepts of SPEC-0010-R78, and the snippet has no list of stopwords of its own |
 | 0.1 | 2026-12-01 | Records only: section 6.1 now names the test that exists for R32 (`highlight_ranges_are_valid_into_the_hit_snippet`), as `tools/spec-tests` reports it; no requirement text changed. |
 | 0.1 | 2026-11-29 | Initial Draft for WP-4.10 |
 | 0.2 | 2026-11-29 | First-review revision: added the character-span → byte-range rule and its tests (R33, §4.3); defined the two snippet metrics in §6.2 so the adoption gate is measurable (R28); `RankingStage::Snippets` and the `SnippetScorer*` degrade reasons now name a real event (R26, R30); named the query-priority batch method and its cap (R25, §7 Q2); determinism qualified to a fixed scorer outcome (R15); plus the review's non-blocking corrections (bare-slice v1 string, char-based window bounds, evaluation depth cap, tokenizer budgets, S3-headroom precedence, engine enum values, analyzer-version folding tables, golden exclusion note) |

@@ -300,6 +300,96 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
     assert.equal(utcOffsetMinutes(new Date()), 0);
   });
 
+  test("only_a_search_that_starts_by_itself_says_typing", async () => {
+    // SPEC-0014-R135.
+    const fake = fakeDesktopTransport({ searchHistoryEnabled: true });
+    const api = createDesktopApi(fake.transport);
+    const clock = createFakeClock(1000);
+    let rerankOn = true;
+    const controller = createSearchController(api, {
+      nowMs: clock.nowMs,
+      schedule: clock.schedule,
+      isRerankEnabled: () => rerankOn,
+    });
+    controller.start();
+    const sent = () =>
+      fake.invocations
+        .filter((call) => call.command === "start_search")
+        .map((call) => [call.args?.query, call.args?.typing ?? false]);
+    let session = 0;
+    const settle = async () => {
+      clock.advance(1000);
+      await Promise.resolve();
+    };
+    const refined = async () => {
+      session += 1;
+      fake.emitSearch(
+        sent().length - 1,
+        makeUpdate({
+          session_id: session,
+          sequence: 1,
+          stage: "refined",
+          hits: [makeHit("a", 1)],
+          is_final: true,
+        }),
+      );
+      await Promise.resolve();
+      await settle();
+    };
+
+    // The person writes; the pass of the reranker says the same.
+    controller.inputDraft("contr", "typing");
+    await settle();
+    await refined();
+    assert.deepEqual(sent(), [
+      ["contr", true],
+      ["contr", true],
+    ]);
+
+    // A deletion is writing too. A space at the end ends the word.
+    rerankOn = false;
+    controller.inputDraft("cont", "delete");
+    await settle();
+    controller.inputDraft("nota ", "typing");
+    await settle();
+    // A pasted text is complete.
+    controller.inputDraft("aluguel", "paste");
+    await settle();
+    assert.deepEqual(sent().slice(2), [
+      ["cont", true],
+      ["nota", false],
+      ["aluguel", false],
+    ]);
+
+    // Enter, the history, a change of filters, and a repetition say nothing.
+    const before = sent().length;
+    await controller.submit();
+    await controller.activateHistory({
+      id: "1",
+      query: "recibo",
+      filters: {},
+      recorded_at_ms: 0,
+    });
+    controller.setFilterDraft({
+      ...controller.getState().filterDraft,
+      extensions: ["pdf"],
+    });
+    await controller.applyFilters();
+    fake.emitSearch(sent().length - 1, {
+      session_id: 99,
+      cause: "internal",
+    });
+    await controller.retry();
+    const explicit = sent().slice(before);
+    assert.equal(explicit.length, 4);
+    assert.deepEqual(
+      explicit.map(([, typing]) => typing),
+      [false, false, false, false],
+    );
+
+    controller.stop();
+  });
+
   test("two_tier_live_search_gates_rerank_until_settle", async () => {
     const fake = fakeDesktopTransport({ searchHistoryEnabled: true });
     const api = createDesktopApi(fake.transport);
