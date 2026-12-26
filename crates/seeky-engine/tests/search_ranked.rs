@@ -113,7 +113,6 @@ fn bench_reads_ablation_signals_through_search_ranked() -> TestResult {
             .iter()
             .any(|event| event.stage == RankingStage::Document)
     );
-    assert!(!ranked.ranking.signals.is_empty());
     assert!(ranked.ranking.dedupe.is_some());
     assert!(matches!(ranked.ranking.rerank, RerankOutcome::Disabled));
     assert!(!ranked.ranking.hits.is_empty());

@@ -37,9 +37,8 @@ pub struct EmissionPayload {
     pub snippets: Vec<Option<Snippet>>,
     /// The words to mark in the texts of these hits (SPEC-0002-R76).
     pub marks: Vec<Mark>,
-    /// The words of the query and why each hit is there (SPEC-0002-R79);
-    /// `None` when the score of SPEC-0010-R85 does not order the list.
-    pub reasons: Option<Reasons>,
+    /// The words of the query and why each hit is there (SPEC-0002-R79).
+    pub reasons: Reasons,
     /// The stages of this emission, canonical order, plus degraded signals.
     pub events: Vec<RankingEvent>,
     /// Depth diagnostics of this emission.

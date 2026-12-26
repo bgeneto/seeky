@@ -110,18 +110,14 @@ fn paths(outcome: &RankedOutcome) -> Vec<String> {
 }
 
 /// Every observation of one analysis pass, as one comparable string: the
-/// class, the budget, the rules that fired, the emphasis, the filter report,
-/// and the ranked hits with their scores. R18 asserts two passes agree on all
+/// class, the budget, the rules that fired, the filter report, and the ranked
+/// hits with their scores. R18 asserts two passes agree on all
 /// of it; nothing here is query text.
 fn analysis_fingerprint(outcome: &RankedOutcome) -> String {
     let ranking = &outcome.ranking;
     let mut fingerprint = format!(
-        "class={:?} budget={:?} rules={:?} emphasis={:?} filter={:?}",
-        ranking.query_class,
-        ranking.stage_budget,
-        ranking.query_rules,
-        ranking.query_emphasis,
-        outcome.outcome.filter,
+        "class={:?} budget={:?} rules={:?} filter={:?}",
+        ranking.query_class, ranking.stage_budget, ranking.query_rules, outcome.outcome.filter,
     );
     for hit in &outcome.outcome.response.hits {
         fingerprint.push_str(&format!("|{}={}", hit.path, hit.score));

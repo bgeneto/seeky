@@ -12,9 +12,8 @@
 
 ## Current state
 
-- **Next:** S4.8 (the weights, on the `dev` half), then S4.11 and S4.12. S4.1, S4.3 to S4.7, S4.9, S4.10, and S5.5 are
-  done.
-- **Work in progress:** none on this branch. Every step of Waves 1, 2, 3, and 5 is done.
+- **Next:** S4.12, the report of Wave 4. Every other step of this wave is done.
+- **Work in progress:** none on this branch. Waves 1, 2, 3, and 5 are done, each with its pull request.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0114, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -364,7 +363,7 @@ other tests that SPEC-0002, SPEC-0010, and SPEC-0014 name for these steps.
   decides how long a search may take. Files that have a code of the query come first, and the
   others stay below
 - [x] S4.7 Equal scores: newer first, then the better path; never a hash
-- [ ] S4.8 Fit on the `dev` split of `sdc-desk`; the full-text query with the limits of ADR-0070
+- [x] S4.8 Fit on the `dev` split of `sdc-desk`; the full-text query with the limits of ADR-0070
   and ADR-0104 and without them. Guards, on groups with at least 50 distinct questions: no kind
   of query beyond Q2; *conceptual* questions within 2 points; questions in another language not
   below today. The old sets are reported beside them, and so are questions without an answer.
@@ -373,7 +372,7 @@ other tests that SPEC-0002, SPEC-0010, and SPEC-0014 name for these steps.
 - [x] S4.10 With the reranker on, its result is added to the score and does not replace it; the
   weight comes from `dev`. This comes before the new default: the rule of today would throw the
   new order away, and it uses the name signal that S4.11 removes
-- [ ] S4.11 The new score is the default and the old path leaves the application: strategies,
+- [x] S4.11 The new score is the default and the old path leaves the application: strategies,
   weights by type, unused signals. The baseline of the CI moves as in S1.3
 - [ ] S4.12 Report: `sdc-desk` (`test`, once), the old sets, the desk check, 30 blind pairs
   judged by the maintainer, and the gates
@@ -1462,3 +1461,6 @@ for new indexing; a tie keeps what exists.
   questions lost 2.8 points at best. The cause was a rule and not a value: a word that no file has counted as found
   (A38). With ADR-0115 and the same grid, 3,088 settings pass and 2,291 lie within 1 point of the best. The chosen one
   takes the mean of the kinds from 65.7 to 87.4 points on `dev`.
+- 2026-12-26 — llm:claude-opus-5-6 — S4.8 and S4.11. The new score is the only order, with the values of the fit and a
+  weight of 0.35 for the reranker. The path of before is gone from the application: 10,000 lines, five ways to join
+  lists, three weights by class, three document signals. `PIPELINE_VERSION` is 16.

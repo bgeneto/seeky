@@ -544,7 +544,7 @@ fn limit_passages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seeky_core::{Concept, ConceptKind, DocumentSignals, WordStart};
+    use seeky_core::{Concept, ConceptKind, WordStart};
 
     fn unit(passage: i64) -> UnitRef {
         UnitRef::Passage(PassageId(passage))
@@ -568,7 +568,6 @@ mod tests {
                 .map(|passage| candidate(*passage, doc, score))
                 .collect(),
             score,
-            signals: DocumentSignals::default(),
             dropped: 0,
         }
     }

@@ -3,9 +3,9 @@
 | Field | Value |
 |---|---|
 | Status | Accepted target contract (stages exist; defaults are benchmark-owned) |
-| Date | 2026-11-27 (v2; supersedes v1 of 2026-11-26) |
-| Governs | Query analysis, candidate generation, fusion, ranking stages, snippets, progressive delivery |
-| Related | [ADR-0003](../adr/0003-hybrid-retrieval-rrf.md), [ADR-0013](../adr/0013-hierarchical-multilingual-retrieval.md), [methodology](../benchmarks/methodology.md), [candidates](../benchmarks/candidates.md) |
+| Date | 2026-11-27 (v2; supersedes v1 of 2026-11-26); updated 2026-12-26 for one relevance score |
+| Governs | Query analysis, candidate generation, the relevance score, ranking stages, snippets, progressive delivery |
+| Related | [ADR-0110](../adr/0110-one-relevance-score.md), [ADR-0115](../adr/0115-a-word-that-no-file-has-is-missing.md), [ADR-0013](../adr/0013-hierarchical-multilingual-retrieval.md), [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md), [methodology](../benchmarks/methodology.md), [candidates](../benchmarks/candidates.md) |
 
 The retrieval engine optimizes, in order: **finding the right documents**, then
 **showing the right passages**, then **avoiding redundancy** — while meeting
@@ -13,9 +13,8 @@ interactive latency budgets on CPU. It is a cascade: cheap, high-recall stages
 first; expensive neural stages on a bounded candidate set; results delivered
 progressively.
 
-Every numeric value in this document is an **initial value for benchmarking**,
-not a final default. Final defaults live in `RankingConfig` and change only with
-a benchmark report.
+The numbers in this document are the defaults of `RankingConfig` (SPEC-0010
+§4.2). They change only with a benchmark report.
 
 ## 1. Definitions
 
@@ -27,7 +26,7 @@ a benchmark report.
 | Retriever | Filename/path, lexical (BM25), dense, (gated) learned-sparse, and (optional pack) visual first-stage search |
 | Visual unit | An image, slide, figure, or page region embedded as one vector by the visual pack ([ADR-0023](../adr/0023-multimodal-ready-engine.md)); never sent to the text cross-encoder or snippet engine |
 | Reranker | Multilingual cross-encoder scoring `(query, passage)` pairs |
-| Aggregation | Function mapping passage evidence to a document score |
+| Relevance score | The one number from 0 to 1 that orders candidates and documents; the reranker can add to it |
 | Near-duplicate | Substantially redundant document/passage (copies, versions, boilerplate) |
 | Snippet engine | Query-aware extractive selection of original sentences for display (the search-engine "pruner") |
 
@@ -36,78 +35,99 @@ a benchmark report.
 ```text
 query
   │
-  ├─ 0. Query analysis & routing (no LLM)
-  │      normalize · language ID · quoted phrases · identifiers · filename-like ·
-  │      inline filters (ext:, in:, date) · query class → stage budget
+  ├─ 0. Query analysis (no LLM)
+  │      normalize · language ID · words · quoted phrases · identifiers ·
+  │      filename-like · inline filters (ext:, in:, date) · query class → stage budget
   │
-  ├─ 1. Candidate generation (parallel)
+  ├─ 1. Candidate generation (parallel) and score
   │      filename/path ─┐
-  │      lexical BM25 ──┼─► fusion (RRF baseline) ─► passage candidates
-  │      dense ANN/flat ┘            │
-  │      [learned sparse: gated]     ▼
-  │      [visual: optional pack]
-  │                         ═══ Stage "Instant" emitted after filename+lexical ═══
+  │      lexical BM25 ──┼─► copies joined ─► one relevance score per candidate
+  │      dense ANN/flat ┘
+  │      [learned sparse: gated] [visual: optional pack]
+  │                         ═══ Stage "Instant": filename+lexical, score without meaning ═══
   │
   ├─ 2. Document layer
-  │      group by document · per-document candidate cap · aggregation ·
-  │      exact/near-duplicate collapsing · length-bias correction
+  │      group by document · per-document candidate cap · passage and
+  │      near-duplicate collapsing · a document is worth its best candidate
   │                         ═══ Stage "Hybrid" emitted ═══
   │
-  ├─ 3. Refinement (bounded, adaptive)
-  │      cross-encoder on best passages of top documents ·
-  │      document re-aggregation · diversity (MMR) · final per-document limits
+  ├─ 3. Diversity and presentation
+  │      diversity (MMR, off by default) · final per-document limits ·
+  │      extractive snippets + highlights · locators
+  │                         ═══ Stage "Refined" emitted ═══
   │
-  └─ 4. Presentation
-         extractive snippets + highlights for visible results · locators
-                            ═══ Stage "Refined" emitted ═══
+  └─ 4. Reranking (bounded, adaptive, optional)
+         cross-encoder on best passages of top documents · adds to the score
+                            ═══ Stage "Reranked" emitted ═══
 ```
 
-## 3. Query analysis and routing
+## 3. Query analysis
 
 Deterministic, sub-millisecond, multilingual:
 
 - Unicode normalization; case folding and diacritic folding for lexical keys
   (the original query is kept for dense/reranker input).
+- The words of the query are one list of concepts (a word with its singular and
+  plural), read by every stage ([ADR-0109](../adr/0109-the-words-of-a-query-are-read-once.md)).
 - Quoted phrases → exact phrase constraints; must be preserved through every
   stage (exact-match candidates are never dropped by neural stages).
 - **Identifier detection** (UUIDs, hashes, letters with at least three digits,
   version strings, e-mail-like tokens, paths that end in the name of a file) →
-  lexical/filename emphasis, dense optional.
+  class `identifier`.
 - **Filename-like detection** (the name of a file with its extension, a path that
-  ends in one, snake case) → filename retriever emphasis. An extension typed as a
+  ends in one, snake case) → class `navigational`. An extension typed as a
   word is a word.
 - Inline filters: `ext:pdf`, `in:<folder>`, date expressions (pt/en) → metadata
   pre-filters pushed into every retriever (filtering after retrieval destroys
   recall).
-- Query class (navigational / identifier / conceptual / mixed) sets the stage
-  budget: navigational queries may stop after the Instant or Hybrid stage;
-  conceptual queries get the full reranking budget.
-
-Routing rules are evaluated per query category in the benchmark program; a rule
-that hurts any category beyond tolerance is removed.
+- Query class (navigational / identifier / mixed) only decides the stage budget
+  and whether the reranker may run. It changes no weight and no order.
+  Identifier queries stop after Hybrid; the other classes may run every stage.
+  A class rule that hurts any query category beyond tolerance is removed.
 
 ## 4. Candidate generation
 
-| Retriever | Unit | Initial depth | Notes |
+| Retriever | Unit | Default depth | Notes |
 |---|---|---:|---|
 | Filename/path | document | 40 | Prefix/substring/fuzzy over names and path segments; instant |
 | Lexical BM25 | passage | 200 | Language-aware analyzers (stemming for pt/en is benchmark-gated); phrase support |
 | Dense | passage | 200 | Quantized first pass + rescoring if selected; metadata pre-filtering |
 | Learned sparse (gated) | passage | 200 | Inference-free document-side models only if they beat BM25 at equal latency |
-| Visual (optional pack) | visual unit | 50 | Text queries are embedded by the visual channel's text encoder (or reuse the text query vector in a unified model); image queries load the vision encoder on demand. Never runs on the text query path when the pack is off |
+| Visual (optional pack) | visual unit | 0 (pack off) | Text queries are embedded by the visual channel's text encoder (or reuse the text query vector in a unified model); image queries load the vision encoder on demand. Never runs on the text query path when the pack is off |
 
-### 4.1 Fusion
+### 4.1 One relevance score
 
-- **Baseline:** RRF, `k = 60`, equal weights ([ADR-0003](../adr/0003-hybrid-retrieval-rrf.md)).
-- **Challengers:** weighted RRF; convex combination of normalized scores
-  (min-max/z-score per retriever, tuned on the dev split); query-class-specific
-  weights.
-- Per-retriever ranks are kept for diagnostics and result tags.
+One score orders every query ([ADR-0110](../adr/0110-one-relevance-score.md),
+[ADR-0115](../adr/0115-a-word-that-no-file-has-is-missing.md), SPEC-0010 §5.9).
+The lists only say which passages and files are candidates, and give the cosines.
+No ranks are joined. Each candidate gets the evidence of all sources for each
+word: places in the passage (`p`), words of the file name (`n_name`), folders
+(`n_folder`), and places in all passages of the file (`d`). Rarer words weigh
+more (`w`).
+
+```text
+x       = p / L_passage + 40 · n_name / L_name + 3 · n_folder + 0.05 · d / L_document
+text    = ( Σ w · x / (x + 0.3)  /  Σ w )²
+a       = min(0.6, 0.2 + 3 · (1 − cover))
+meaning = 0.7 · (cosine − lowest) / max(highest − lowest, u)
+score   = a · meaning + (1 − a) · text
+```
+
+- `cover` is the largest weighted share of the words that one candidate has. A
+  word that no file has counts as missing in it, and takes no part in `text`.
+- `u` is the usual difference of cosines of the model, from its manifest.
+- Without a vector, or without a list by meaning, `score = text`. A candidate
+  with a vector outside that list has `meaning = 0`.
+- **Files with a code first.** Files that have more codes of the query (in a
+  passage, the name, or a folder) come first, then the score. Equal scores: the
+  newer file, then the better path (SPEC-0010-R88, R89).
+- The place of each result in each list, and the parts of its score, are kept for
+  diagnostics and result tags.
 - **Cross-modal rule** ([ADR-0023](../adr/0023-multimodal-ready-engine.md)):
   raw similarity scores from different modalities are never compared or
-  summed, even inside one shared embedding space (modality gap). Visual
-  candidates enter fusion by rank, or through per-modality calibration if the
-  visual bake-off selects it. Whether image results are interleaved with
+  summed, even inside one shared embedding space (modality gap). A visual
+  channel needs its own scaling inside its own list before it enters the score;
+  this is not designed yet. Whether image results are interleaved with
   documents or shown as a separate group is decided in SPEC-0014, informed by
   gate Q8 (text-intent slices must not regress with the pack enabled).
 
@@ -116,46 +136,23 @@ that hurts any category beyond tolerance is removed.
 ### 5.1 Grouping and candidate caps
 
 - Group passage candidates by document.
-- Candidate-stage cap: at most **8** passages per document enter later stages,
-  preventing long documents from monopolizing the budget.
+- At most **8** passages per document are kept, for the snippet and the preview.
 
-### 5.2 Document-level aggregation
+### 5.2 A document is worth its best candidate
 
-Document retrieval is a first-class stage, not a side effect of sorting chunks.
-
-Signals per document:
-
-| Signal | Definition |
-|---|---|
-| `p_max` | Best passage score |
-| `p_topk` | Mean of the top-k passage scores (k ∈ {2, 3}) |
-| `coverage` | Fraction of the concepts of the query (SPEC-0010-R78) that the document's passages have |
-| `title` | Filename/path relevance |
-| `consensus` | Number of independent retrievers that surfaced the document |
-| `length_prior` | Correction term for document length (see §5.4) |
-
-Initial form (normalized components, weights tuned on the dev split):
-
-```text
-doc_score = w_max·p_max + w_topk·p_topk + w_cov·coverage
-          + w_title·title + w_cons·consensus + w_len·length_prior
-```
-
-`w_max` protects a single highly relevant passage (needle in a haystack);
-`w_topk` prevents a one-passage fluke from dominating. Few parameters on purpose:
-the golden set is small and overfitting is the main risk. Ablations decide which
-signals stay.
+A document, and a group of copies, has the score of its best candidate. Its other
+passages add nothing. Equal scores are ordered as in §4.1.
 
 ### 5.3 Copies and near duplicates
 
 - Copies (files with the same text, also recognized text) are one document. They are joined before the
-  lists are fused; the file whose name fits the query is shown, else the newest
+  candidates are scored; the file whose name fits the query is shown, else the newest
   ([ADR-0106](../adr/0106-every-file-can-be-found.md), SPEC-0010-R76).
 - Near-duplicate documents: SimHash (64-bit over word shingles) computed at
   index time; Hamming threshold tuned; optional MinHash-LSH clusters.
 - Near-duplicate passages of one document: passage hash + embedding cosine threshold.
 - Boilerplate: passages whose hash appears in many documents (copies count once) are
-  down-weighted.
+  down-weighted before the document takes its best.
 - Canonical selection by score, then freshness, then path quality; alternates
   remain reachable through a duplicate-cluster indicator.
 - False-collapse guard: documents with small but meaningful differences (two
@@ -165,9 +162,10 @@ signals stay.
 
 - BM25 keeps its length normalization; `k1` and `b` are tuned per analyzer.
 - Dense: very short passages (titles, fragments) produce spuriously high
-  cosines → minimum-length handling and length-bucket calibration.
-- Cross-encoder: score calibration by passage length bucket.
-- Document level: `length_prior` so long files do not win by having more
+  cosines → minimum-length handling and length-bucket calibration (off by default).
+- Cross-encoder: score calibration by passage length bucket (neutral by default).
+- Score: the counts of a passage, a name, and a file are divided by their length,
+  `L = 1 − b + b · length / average`, so long files do not win by having more
   chances to match.
 - Evaluated on length-stratified queries; reported as its own ablation.
 
@@ -175,30 +173,33 @@ signals stay.
 
 ### 6.1 Cascaded, adaptive reranking
 
-- Rerank the **best 1–2 passages of the top N documents** (initial N = 30;
-  depth is a benchmark knob), not all passages. WP-4.8 caps the default
-  depth at the largest that meets S6, with a floor of 10 pairs (ADR-0027).
+- Off by default; a setting turns it on.
+- Rerank the **best passage of the top N documents** (default N = 10, up to 2
+  passages each; depth is a benchmark knob), not all passages. The depth is the
+  largest that meets S6, with a floor of 10 pairs (ADR-0027).
+- For each document that it reads, `score + 0.35 · r`, where `r` is the highest
+  probability of its read passages. Other documents keep their score and may stay
+  above. Files with a code stay first (SPEC-0010-R91).
 - Progressive: reranked results replace the Refined ordering when they
   arrive and never block it; the reorder does not move the item under the
   pointer or keyboard focus.
-- Passage input truncated to a tuned token budget (initial 192 tokens) — the
+- Passage input truncated to a tuned token budget (default 512 tokens) — the
   cost driver on CPU.
-- Adaptive budget by query class and observed latency; skip for confident
-  navigational/identifier queries (exact filename hit with a strong margin).
+- Adaptive budget by query class and observed latency; a confident filename hit
+  can skip it (off until a margin is tuned).
 - Score caching per `(query, passage-hash)` for incremental typing.
-- **Fail open:** reranker absent, slow, or failing → keep the Hybrid ordering.
+- **Fail open:** reranker absent, slow, or failing → keep the Refined ordering.
 - Visual units are not reranked; a multimodal reranker is out of scope until a
   bake-off justifies its cost (ADR-0023).
 - Optionally offloaded to the NPU when validated.
 
-### 6.2 Re-aggregation and diversity
+### 6.2 Diversity
 
-- Recompute document scores with reranked passage evidence (same aggregation
-  contract).
 - Cross-document diversity with MMR over document vectors (mean of passage
-  vectors):
-  `MMR(d) = λ·rel(d) − (1−λ)·max_sim(d, selected)`, initial `λ = 0.8`.
-  Diversity never promotes an irrelevant document to fill a quota.
+  vectors), off by default:
+  `MMR(d) = λ·rel(d) − (1−λ)·max_sim(d, selected)`, `λ = 0.8`.
+  Diversity never promotes an irrelevant document to fill a quota, and reorders
+  only files with the same number of codes.
 - Final per-document passage limit: **3** shown passages, and only when they
   cover different aspects.
 
@@ -224,10 +225,10 @@ never compresses, summarizes, or rewrites.
 
 | Stage | Includes | Budget source |
 |---|---|---|
-| Instant | Analysis, filename, lexical, grouping | S1 in methodology |
-| Hybrid | + dense, fusion, document layer | S2 |
+| Instant | Analysis, filename, lexical, score without meaning, copies, grouping, snippets | S1 in methodology |
+| Hybrid | + dense, score with meaning, document layer | S2 |
 | Refined | + diversity, snippets | S3 |
-| Reranked | + cross-encoder reranking, reordered in place ([ADR-0027](../adr/0027-progressive-reranking-budget.md)) | S6 |
+| Reranked | + cross-encoder added to the score, reordered in place ([ADR-0027](../adr/0027-progressive-reranking-budget.md)) | S6 |
 
 Performance techniques required by design: resident models; query embedding in
 parallel with lexical/filename retrieval; LRU cache of query embeddings; bounded
@@ -236,24 +237,24 @@ only for visible results; memory-mapped indexes.
 
 ## 9. Configuration
 
-All knobs live in one versioned `RankingConfig` with defaults owned by benchmark
-reports:
+All knobs live in one versioned `RankingConfig`
+(`crates/seeky-core/src/ranking.rs`), with defaults owned by benchmark reports:
 
-| Parameter | Initial value |
+| Parameter | Default |
 |---|---:|
-| Filename depth | 40 |
-| Lexical depth | 200 |
-| Dense depth | 200 |
-| Visual depth (optional pack) | 50 |
-| RRF `k` | 60 |
-| Passages per document entering refinement | 8 |
-| Documents reranked (N) | 30 (default depth capped by S6, ADR-0027) |
-| Passages reranked per document | 1–2 |
-| Reranker passage token budget | 192 |
-| MMR `λ` | 0.8 |
+| Filename / lexical / dense / visual depth | 40 / 200 / 200 / 0 (no pack) |
+| BM25 `k1` / `b` | 1.2 / 0.75 |
+| Score: saturation | 0.3 |
+| Score: name / folder / document weight | 40 / 3 / 0.05 |
+| Score: text power / meaning height | 2 / 0.7 |
+| Score: share of meaning (min / slope / max) | 0.2 / 3 / 0.6 |
+| Score: cover saturation | 1.2 |
+| Passages per document kept | 8 |
+| Reranker (off): documents / passages of each / pairs per call | 10 / 1 / 10 |
+| Reranker passage token budget / weight | 512 / 0.35 |
+| MMR `λ` (diversity off) | 0.8 |
 | Passages shown per document | 3 |
-| SimHash Hamming threshold | tuned |
-| Passage duplicate cosine threshold | tuned per model |
+| SimHash Hamming / passage cosine threshold | unset (exact hash only) |
 
 ## 10. Invariants (property-tested)
 
@@ -266,19 +267,16 @@ reports:
 5. Metadata filters are honored by every stage.
 6. Results are deterministic for a fixed index, config, and query.
 
-## 11. Module plan (`crates/seeky-search`)
+## 11. Modules (`crates/seeky-search`)
 
 | Module | Responsibility |
 |---|---|
-| `query/` | Normalization, classification, filter parsing, routing |
-| `retrieve/` | Filename, lexical, dense, (sparse), (visual) adapters over `seeky-store` traits |
-| `fuse.rs` | RRF and challengers |
-| `document/` | Grouping, aggregation, dedupe, length correction |
+| `query/` | Normalization, concepts, classification, filter and Boolean parsing |
+| `retrieve/` | Filename, lexical, and dense adapters over the `seeky-core` index traits |
+| `score.rs`, `score/` | The relevance score: counts, candidates, order, why a result is there |
+| `document/` | Copies, grouping, dedupe, length correction |
 | `rerank.rs` | Cross-encoder orchestration, budgets, caching, fail-open |
 | `diversity.rs` | MMR, final limits |
 | `snippet/` | Sentence segmentation, scoring, highlighting, locators |
-| `pipeline.rs` | Stage orchestration, progressive emission, cancellation |
-| `config.rs` | `RankingConfig` and defaults |
-
-The PoC's `search.rs` is refactored into this structure behind golden tests
-before any new stage is added.
+| `pipeline.rs` | Stage orchestration, cancellation |
+| `progressive.rs`, `outcome.rs` | Progressive emission, result and diagnostics types |

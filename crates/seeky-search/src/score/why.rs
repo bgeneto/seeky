@@ -6,7 +6,7 @@
 use super::evidence::{Evidence, Rows};
 use super::{Rarity, weight};
 use crate::RankingError;
-use crate::retrieve::{FusionRanking, Unanswered};
+use crate::retrieve::{SourceRanking, Unanswered};
 use seeky_core::{
     ChunkContext, Concept, FilterMode, FilterReport, HitWhy, HitWord, Hydration, MAX_CONCEPTS,
     QueryAnalysis, QueryWord, QueryWords, Reasons, RetrieverKind, UnitRef, WordPassage,
@@ -64,7 +64,7 @@ pub(super) struct Candidates<'a> {
     /// The counts of `contexts`, in their order.
     pub rows: &'a Rows,
     /// The lists of the retrievers.
-    pub rankings: &'a [FusionRanking],
+    pub rankings: &'a [SourceRanking],
     pub concepts: usize,
     pub words: &'a QueryWords,
 }
@@ -143,7 +143,7 @@ impl Why {
         &mut self,
         contexts: &[&ChunkContext],
         rows: &Rows,
-        rankings: &[FusionRanking],
+        rankings: &[SourceRanking],
         evidence: &Evidence,
         hydration: &dyn Hydration,
         unanswered: &mut Unanswered,

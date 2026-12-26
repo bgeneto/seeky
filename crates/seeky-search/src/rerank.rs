@@ -297,8 +297,6 @@ pub struct RerankRequest<'a> {
     pub texts: &'a BTreeMap<UnitRef, &'a str>,
     /// Length configuration: the cross-encoder bucket calibration (R36).
     pub length: &'a LengthConfig,
-    /// Give each score as a probability, before the factor of R36 (R91).
-    pub probability: bool,
     /// Rolling per-pair cost estimate in milliseconds; `None` until measured.
     pub per_pair_ms: Option<f64>,
     /// Where the pass reports the per-pair cost it measured (S3.4).
@@ -481,12 +479,11 @@ pub fn run(
     }
 
     let variant = variant_identity(reranker.descriptor());
-    let activation = request.probability.then(|| reranker.output_activation());
-    // The cache keeps the model's own score; this is what the pass makes of it.
-    let read = |raw: f32, text: &str| {
-        let value = activation.map_or(raw, |activation| probability(raw, activation));
-        calibrated_score(value, text, request.length)
-    };
+    let activation = reranker.output_activation();
+    // The cache keeps the model's own score; the pass makes a probability of it
+    // (R91), before the factor of R36.
+    let read =
+        |raw: f32, text: &str| calibrated_score(probability(raw, activation), text, request.length);
     let query_digest = sha256_hex_bytes(request.query.as_bytes());
     let mut scores: BTreeMap<UnitRef, f32> = BTreeMap::new();
     let mut uncached: Vec<(UnitRef, String, &str)> = Vec::with_capacity(pairs.len());
@@ -739,8 +736,7 @@ mod tests {
     use super::*;
     use crate::document::Candidate;
     use seeky_core::{
-        DocumentSignals, Modality, ModelRole, PassageId, Precision, ProviderKind, RankingConfig,
-        RetrieverRank,
+        Modality, ModelRole, PassageId, Precision, ProviderKind, RankingConfig, RetrieverRank,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -799,7 +795,6 @@ mod tests {
             doc_id: doc.to_string(),
             candidates,
             score,
-            signals: DocumentSignals::default(),
             dropped: 0,
         }
     }
@@ -979,11 +974,10 @@ mod tests {
         RerankRequest {
             config,
             query: "the query",
-            class: QueryClass::Conceptual,
+            class: QueryClass::Mixed,
             documents,
             texts,
             length: default_length(),
-            probability: false,
             per_pair_ms: None,
             cost_sink: None,
             skip: None,
@@ -1364,7 +1358,7 @@ mod tests {
         // A conceptual query, a larger margin, an unset margin, and a leader
         // that no filename hit surfaced never skip.
         assert_eq!(
-            confident_filename_skip(QueryClass::Conceptual, &config, &documents),
+            confident_filename_skip(QueryClass::Mixed, &config, &documents),
             None
         );
         assert_eq!(

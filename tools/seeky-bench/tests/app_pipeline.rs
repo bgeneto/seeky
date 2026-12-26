@@ -346,7 +346,11 @@ fn a_ranking_variant_uses_the_same_index() {
     let fixture = support::build();
     let shipped = config(&fixture, "shipped", None);
     let data = index(&fixture, "tiny", &shipped, &[]);
-    let variant = config(&fixture, "k-30", Some(json!({"fusion": {"k": 30}})));
+    let variant = config(
+        &fixture,
+        "depth-30",
+        Some(json!({"candidate": {"lexical": 30}})),
+    );
     eval(&fixture, "tiny", &variant, &data, "variant", &[]).expect("the same index");
     eval(&fixture, "tiny", &shipped, &data, "shipped", &[]).expect("and the shipped one");
 }
@@ -367,11 +371,8 @@ fn the_record_names_the_pipeline_and_each_derived_set() {
     assert_eq!(pipeline["changed"], json!({}));
     assert_eq!(pipeline["ranking_version"], ranking.version);
     assert_eq!(pipeline["ranking_sha256"], ranking.sha256());
-    // Every knob, also those that the hashed form leaves out.
-    assert_eq!(
-        pipeline["ranking_config"]["document"]["absolute_title_signal"],
-        false
-    );
+    // Every knob.
+    assert_eq!(pipeline["ranking_config"], json!(ranking));
     let sets = pipeline["derived_sets"].as_array().unwrap();
     assert_eq!(sets.len(), 2);
     assert_eq!(sets[0]["name"], "common_terms");
@@ -379,12 +380,16 @@ fn the_record_names_the_pipeline_and_each_derived_set() {
     let summary = std::fs::read_to_string(record.join("summary.md")).unwrap();
     assert!(summary.contains("Pipeline: `app` version"), "{summary}");
 
-    let variant = config(&fixture, "k-30", Some(json!({"fusion": {"k": 30}})));
+    let variant = config(
+        &fixture,
+        "depth-30",
+        Some(json!({"candidate": {"lexical": 30}})),
+    );
     let record = eval(&fixture, "tiny", &variant, &data, "variant-run", &[]).expect("eval");
     let other = read_json(&record.join("results.json"));
     let changed = &other["system"]["pipeline"];
     assert_eq!(changed["ranking"], "variant");
-    assert_eq!(changed["changed"], json!({"fusion.k": 30.0}));
+    assert_eq!(changed["changed"], json!({"candidate.lexical": 30}));
     assert_eq!(changed["base_config_hash"], pipeline["base_config_hash"]);
     assert_ne!(
         other["system"]["config_hash"],
@@ -401,7 +406,7 @@ fn compare_names_the_ranking_knobs_that_differ() {
     let variant = config(
         &fixture,
         "variant",
-        Some(json!({"fusion": {"k": 30}, "document": {"absolute_title_signal": true}})),
+        Some(json!({"candidate": {"lexical": 30}, "score": {"saturation": 0.5}})),
     );
     let baseline = eval(&fixture, "tiny", &shipped, &data, "baseline", &[]).expect("eval");
     // The same rule holds where a run compares itself with an older one.
@@ -419,6 +424,9 @@ fn compare_names_the_ranking_knobs_that_differ() {
     let output = compare(&fixture, &baseline, &candidate, "compared", &[]).expect("compare");
 
     let sha = read_json(&baseline)["commit"]["sha"].clone();
+    let shipped = seeky_engine::RankingConfig::default();
+    let shipped_depth = json!(shipped.candidate.lexical);
+    let shipped_saturation = json!(shipped.score.saturation);
     for report in [
         read_json(&candidate),
         read_json(&output.join("results.json")),
@@ -427,15 +435,21 @@ fn compare_names_the_ranking_knobs_that_differ() {
         assert_eq!(
             comparison["ranking_knobs"],
             json!({
-                "document.absolute_title_signal": {"baseline": false, "candidate": true},
-                "fusion.k": {"baseline": 60.0, "candidate": 30.0},
+                "candidate.lexical": {"baseline": shipped_depth, "candidate": 30},
+                "score.saturation": {"baseline": shipped_saturation, "candidate": 0.5},
             })
         );
         assert_eq!(comparison["commits"]["baseline"]["sha"], sha);
         assert_eq!(comparison["commits"]["candidate"]["sha"], sha);
     }
     let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();
-    for text in ["fusion.k", "60.0", "30.0", sha.as_str().unwrap(), "ndcg_10"] {
+    for text in [
+        "candidate.lexical",
+        &shipped_depth.to_string(),
+        "score.saturation",
+        sha.as_str().unwrap(),
+        "ndcg_10",
+    ] {
         assert!(summary.contains(text), "{text} is missing in {summary}");
     }
 }

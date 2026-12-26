@@ -94,16 +94,14 @@ pub(crate) fn read(dir: &Path) -> Result<(InputsMeta, Vec<InputLine>)> {
     Ok((meta, lines))
 }
 
-/// The ranking of the run with the score on, and with or without the reranker.
+/// The ranking of the run, with or without the reranker.
 fn measured_ranking(mut ranking: RankingConfig, reranker: bool) -> Result<RankingConfig> {
-    ranking.score.enabled = true;
     ranking.rerank.enabled = reranker;
     if reranker {
         ranking.rerank.latency_budget_ms = Some(NO_TIME_LIMIT_MS);
     }
-    // A replay orders as the document layer of the application does.
+    // A replay orders as the application does without these stages.
     let refused = [
-        (!ranking.document.enabled, "document.enabled = false"),
         (ranking.diversity.enabled, "diversity.enabled"),
         (
             ranking.dedupe.simhash_hamming_threshold.is_some(),

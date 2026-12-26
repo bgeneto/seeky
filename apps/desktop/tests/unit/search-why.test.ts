@@ -235,18 +235,7 @@ for (const locale of ["en", "pt"] as const) {
   });
 }
 
-describe("why a row is there, without the score", () => {
-  afterEach(resetDom);
-
-  test("a_row_without_why_shows_what_it_showed", async () => {
-    const { emit } = await mountSearch("budget", "en");
-    emit({ hits: [makeHit("a", 1, 1, { matched: ["filename"] })] });
-    assert.equal(reasonOf(rows()[0]), null);
-    assert.equal(rows()[0].getAttribute("aria-describedby"), null);
-    assert.equal(textOf(rows()[0]), "snippet of a");
-    assert.equal(noWordLine(), null);
-  });
-
+describe("why a row is there, a query without words", () => {
   test("a_query_without_words_has_no_line", () => {
     assert.deepEqual(rowReasons([], why(0, {}), ["semantic"], false), {
       parts: [],

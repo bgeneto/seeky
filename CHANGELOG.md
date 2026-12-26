@@ -52,6 +52,7 @@ lines, the oldest released versions move to
 - Letters and signs that web pages, e-books, and mail write by name (`&ccedil;`, `&mdash;`) are read, so those words are found. Seeky reads these files again once.
 - Every list of results shows its line of text, also the first one and for codes and version numbers; a row without a passage says so.
 - Each result says which words of your search it has in its name, folder, or text, or that meaning found it. The relevance percentage is gone.
+- Search has a new order. Each word of the search counts where it stands (text, file name, folders), a file with more of the words comes before a file that repeats one, and meaning decides when words are missing. A file with a code such as `FR-2024-1242` comes first.
 - For contributors: `seeky-bench score-inputs`, `usual-range`, and `score-fit` fit the new score on the `dev` half of a judged set. The fit first shows that it gives the same order as the engine.
 - Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
 - For contributors: the engine has one search, the one of the application, from every entry point. The ranking of the prototype, which `seeky-bench` measured by default, is gone, and the golden files hold the order of the application (`PIPELINE_VERSION` 3). Numbers of older reports about the order of results have expired ([decisions](docs/benchmarks/decisions.md), [ADR-0105](docs/adr/0105-a-measurement-names-what-it-measured-and-expires.md)).

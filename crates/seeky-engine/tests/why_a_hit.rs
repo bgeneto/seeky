@@ -30,14 +30,7 @@ fn scored(test_dir: &TestDir, files: &[(&str, &str)]) -> Result<Engine, Box<dyn 
     }
     let engine = lexical_engine(test_dir, Arc::new(NoopEvents))?;
     engine.index_path(&root)?;
-    engine.set_ranking_config(switched_on())?;
     Ok(engine)
-}
-
-fn switched_on() -> RankingConfig {
-    let mut config = RankingConfig::default();
-    config.score.enabled = true;
-    config
 }
 
 fn drain(session: &SearchSession) -> Vec<SearchUpdate> {
@@ -78,8 +71,6 @@ fn name_of(hit: &SearchHit) -> String {
 fn words_of(update: &SearchUpdate) -> Vec<(String, bool)> {
     update
         .words
-        .as_ref()
-        .expect("words")
         .iter()
         .map(|word| (word.word.clone(), word.whole_text))
         .collect()
@@ -98,7 +89,7 @@ fn index_of(update: &SearchUpdate, file: &str) -> usize {
 /// folders, and the text have it.
 fn has(update: &SearchUpdate, file: &str) -> Vec<(usize, bool, bool, bool)> {
     let at = index_of(update, file);
-    let why = update.why.as_ref().expect("why");
+    let why = &update.why;
     assert_eq!(
         why.len(),
         update.response.hits.len(),
@@ -166,7 +157,7 @@ fn an_update_says_which_words_a_hit_has() -> TestResult {
     let last = session(&engine, "zzzzz qqqqq")?.pop().unwrap();
     assert!(last.response.hits.is_empty());
     assert_eq!(last.no_word, Some(true));
-    assert_eq!(last.why.as_deref(), Some(&[][..]));
+    assert!(last.why.is_empty());
 
     // A file has the words, and the filter does not allow it.
     let last = session(&engine, "budget ext:md")?.pop().unwrap();
@@ -179,16 +170,9 @@ fn an_update_says_which_words_a_hit_has() -> TestResult {
     assert_eq!(last.no_word, Some(false));
     // A query of filters only has no word.
     let last = session(&engine, "ext:txt")?.pop().unwrap();
-    assert_eq!(last.words.as_deref(), Some(&[][..]));
+    assert!(last.words.is_empty());
     assert_eq!(last.no_word, Some(false));
 
-    // Without the score the fields are not there.
-    engine.set_ranking_config(RankingConfig::default())?;
-    for update in session(&engine, "budget")? {
-        assert_eq!(update.words, None);
-        assert_eq!(update.why, None);
-        assert_eq!(update.no_word, None);
-    }
     engine.shutdown()?;
     Ok(())
 }
@@ -260,7 +244,7 @@ fn a_hit_by_name_shows_a_passage_with_a_word() -> TestResult {
         ],
     )?;
     // The search by text has one place, so `orchid.txt` is found by its name.
-    let mut config = switched_on();
+    let mut config = RankingConfig::default();
     config.candidate.lexical = 1;
     engine.set_ranking_config(config)?;
 

@@ -1,24 +1,19 @@
 //! Length-bias correction (SPEC-0010 §5.4, R34–R39; WP-4.6).
 //!
 //! Every correction this module computes reads its numbers from
-//! [`LengthConfig`]: the dense gate and the shared bucket table, the document
-//! prior's reference and curve, and the BM25 parameters the lexical backend
-//! consumes. Nothing here defaults to a constant, and a neutral configuration
-//! (all bucket factors `1.0`, `dense_min_tokens` unset, `document.weights.length`
-//! at `0`) is the identity (R38).
+//! [`LengthConfig`]: the dense gate and the shared bucket table. Nothing here
+//! defaults to a constant, and a neutral configuration (all bucket factors
+//! `1.0`, `dense_min_tokens` unset) is the identity (R38).
 //!
 //! The rules of §5.4/§5.1:
 //!
 //! - **Dense (R35).** The bucket factor multiplies each candidate's *raw* dense
-//!   score inside the dense retriever, before the ranking fusion consumes is
-//!   formed, so the calibration can change the dense rank order. It is gated by
-//!   `length.dense_min_tokens`: `None` means off. Fusion still sees only ranks
-//!   (R40), so the within-ranking operation stays legal (R41).
+//!   score inside the dense retriever, before the ranking is formed, so the
+//!   calibration can change the dense rank order. It is gated by
+//!   `length.dense_min_tokens`: `None` means off. The operation stays inside
+//!   one list (R41).
 //! - **Cross-encoder (R36).** The bucket factor of a passage's token count
-//!   multiplies its cross-encoder score before re-aggregation.
-//! - **Document prior (R37).** `length_prior` is the §5.4 log curve over the
-//!   document's token count, clamped to `[0, 1]`; the aggregation computes it
-//!   only when `document.weights.length` is positive.
+//!   multiplies its cross-encoder score before it is added to the score.
 //! - **Invariants (R39).** No correction may produce a non-finite or negative
 //!   score. [`calibrate`] returns [`RankingError::NonFiniteScore`] instead of
 //!   clamping, so a defect is visible rather than hidden.
@@ -29,12 +24,11 @@
 //! compared against itself with each correction disabled.
 
 use crate::RankingError;
-use seeky_core::{DocumentWeights, LengthConfig};
+use seeky_core::LengthConfig;
 
 /// Token count of one passage, the unit every length rule uses.
 ///
-/// This is the same definition the document aggregation uses for `tokens(d)`
-/// (§5.4): whitespace-separated tokens of the hydrated passage text.
+/// Whitespace-separated tokens of the hydrated passage text.
 #[must_use]
 pub fn tokens(text: &str) -> usize {
     text.split_whitespace().count()
@@ -116,29 +110,13 @@ pub fn rerank_calibrate(
     Ok(calibrated)
 }
 
-/// The document length prior of §5.4 (R37).
-///
-/// `clamp(1 − γ · max(0, ln(1 + tokens) / ln(1 + ref) − 1), 0, 1)`, with
-/// `ref = length.reference_tokens` and `γ = length.prior_gamma`. It is `1.0` for
-/// a document at or below the reference length and decreases for longer ones;
-/// the curve never leaves `[0, 1]` and is non-increasing in `tokens`.
-#[must_use]
-pub fn length_prior(tokens: usize, config: &LengthConfig) -> f64 {
-    let reference = config.reference_tokens as f64;
-    let ratio = (1.0 + tokens as f64).ln() / (1.0 + reference).ln();
-    let prior = 1.0 - config.prior_gamma * (ratio - 1.0).max(0.0);
-    prior.clamp(0.0, 1.0)
-}
-
 /// Whether any length correction is enabled (R38).
 ///
 /// A pipeline with none of them on is the reference row every ablation compares
 /// against.
 #[must_use]
-pub fn corrections_enabled(config: &LengthConfig, weights: &DocumentWeights) -> bool {
-    weights.length > 0.0
-        || config.dense_min_tokens.is_some()
-        || config.buckets.iter().any(|bucket| bucket.factor != 1.0)
+pub fn corrections_enabled(config: &LengthConfig) -> bool {
+    config.dense_min_tokens.is_some() || config.buckets.iter().any(|bucket| bucket.factor != 1.0)
 }
 
 /// One bucket's length-bias row (R38).
@@ -287,7 +265,7 @@ pub fn bias_report(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seeky_core::{DocumentWeights, LengthBucket};
+    use seeky_core::LengthBucket;
 
     fn table(factors: &[(usize, f64)]) -> LengthConfig {
         LengthConfig {
@@ -333,7 +311,11 @@ mod tests {
                 0.25
             );
         }
-        assert!(!corrections_enabled(&config, &DocumentWeights::default()));
+        assert!(!corrections_enabled(&config));
+        assert!(corrections_enabled(&LengthConfig {
+            dense_min_tokens: Some(64),
+            ..config
+        }));
     }
 
     #[test]
@@ -379,7 +361,6 @@ mod tests {
             let tokens = (rng.next() % 5_000) as usize;
             let config = LengthConfig {
                 dense_min_tokens: Some(1),
-                prior_gamma: factor.min(1.0),
                 bm25_k1: 1.2,
                 bm25_b: 0.75,
                 ..table(&[(32, factor), (1_024, factor * 0.5), (4_096, 1.0)])
@@ -390,9 +371,6 @@ mod tests {
                 assert!(value.is_finite(), "{value}");
                 assert!(value >= 0.0, "{value}");
             }
-            let prior = length_prior(tokens, &config);
-            assert!(prior.is_finite());
-            assert!((0.0..=1.0).contains(&prior), "{prior}");
         }
     }
 
@@ -430,60 +408,6 @@ mod tests {
         let config = LengthConfig::default();
         let calibrated = rerank_calibrate(-4.25, 128, &config).expect("negative logit is finite");
         assert!((calibrated - (-4.25)).abs() < 1e-12);
-    }
-
-    #[test]
-    fn length_prior_matches_reference_curve() {
-        // SPEC-0010-R37: table of token counts against the §5.4 curve.
-        let config = LengthConfig {
-            reference_tokens: 1_000,
-            prior_gamma: 0.1,
-            ..LengthConfig::default()
-        };
-        let reference = (1_001.0_f64).ln();
-        for tokens in [0, 1, 10, 999, 1_000, 2_000, 10_000, 1_000_000] {
-            let expected = (1.0 - 0.1 * ((1.0 + tokens as f64).ln() / reference - 1.0).max(0.0))
-                .clamp(0.0, 1.0);
-            let observed = length_prior(tokens, &config);
-            assert!(
-                (observed - expected).abs() < 1e-12,
-                "{tokens}: {observed} != {expected}"
-            );
-            assert!((0.0..=1.0).contains(&observed), "{tokens}: {observed}");
-        }
-        // At or below the reference the prior is 1.0, and it is non-increasing.
-        assert_eq!(length_prior(0, &config), 1.0);
-        assert_eq!(length_prior(1_000, &config), 1.0);
-        let mut previous = 1.0;
-        for tokens in (1_000..20_000).step_by(137) {
-            let value = length_prior(tokens, &config);
-            assert!(value <= previous + 1e-12, "{tokens}: {value} > {previous}");
-            previous = value;
-        }
-        // A gamma of zero is flat at 1.0, and gamma is bounded by validation.
-        let flat = LengthConfig {
-            prior_gamma: 0.0,
-            ..config.clone()
-        };
-        for tokens in [0, 10, 1_000, 100_000] {
-            assert_eq!(length_prior(tokens, &flat), 1.0);
-        }
-    }
-
-    #[test]
-    fn length_prior_is_absent_with_zero_weight() {
-        // SPEC-0010-R37/R38: the prior term belongs to the aggregation only when
-        // its weight is positive; zero weight is disabled, not a zero-valued term.
-        let weights = DocumentWeights::default();
-        assert_eq!(weights.length, 0.0);
-        let config = LengthConfig::default();
-        // The curve itself is still defined; the aggregation is what skips it.
-        let prior = length_prior(10_000, &config);
-        assert!((0.0..=1.0).contains(&prior));
-        assert!(!corrections_enabled(&config, &weights));
-        let mut enabled = config.clone();
-        enabled.dense_min_tokens = Some(64);
-        assert!(corrections_enabled(&enabled, &weights));
     }
 
     #[test]

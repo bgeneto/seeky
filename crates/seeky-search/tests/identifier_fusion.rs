@@ -1,37 +1,27 @@
-//! Identifier-bearing ordering tests (SPEC-0010-R15, R19; WP-4.2).
+//! Identifier-bearing ordering tests (SPEC-0010-R15, R19, R88; WP-4.2).
 //!
 //! The post-R58 B1 run on `sdc-v1` dev regressed `exact_identifier`
 //! (−7.36 points), `known_item` (−3.85) and the non-Latin slice (−16.0) while
 //! recall@100 stayed identical
-//! (`docs/benchmarks/results/2026-11-30-b1/report.md` §3.2). Every one of
-//! those SDC queries is identifier-bearing (a code such as `FR-2024-1242` or
-//! `CT-2019-01291`), so the analyzer assigns the `Identifier` class: the pass
-//! stops at Hybrid, never reranks, and never runs MMR
-//! (`identifier_class_stops_before_refined_and_never_reranks` in
-//! `query_router.rs`). The regression is therefore a **fusion contribution**
-//! effect, not MMR: the lexical retriever used to receive every folded key as
-//! an optional `OR` prefix term, so the exact identifier matched only one more
-//! term than the common ones, and a document with a rank-1 filename hit (the
-//! as-built matcher orders by recency) and a rank-1 lexical noise hit
-//! accumulated more reciprocal-rank mass than the exact match.
-//!
-//! These tests pin the repair: an identifier-bearing query requires its
-//! identifier tokens, so no document that fails the constraint can outrank the
-//! exact match. Retrieval uses fake, text-aware backends (no store, model, or
+//! (`docs/benchmarks/results/2026-11-30-b1/report.md` §3.2): documents with the
+//! common parts of a code, or with a name match, stood before the document that
+//! has the code. These tests keep that repaired: the files with the code come
+//! first (R88). Retrieval uses fake, text-aware backends (no store, model, or
 //! PDFium); every fixture is synthetic.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use seeky_core::{
-    BackendDescriptor, ChunkContext, Emission, FileId, FilenameIndex, FilenameQuery, Hydration,
-    IdentifierContext, IndexError, IndexKind, LexicalAnswer, LexicalIndex, LexicalQuery, Metric,
-    Modality, NameAnswer, NameHit, PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent,
-    RankingStage, Scored, StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    BackendDescriptor, ChunkContext, Concept, Emission, FileId, FilenameIndex, FilenameQuery,
+    Hydration, IndexError, IndexKind, LexicalAnswer, LexicalIndex, LexicalQuery, Metric, Modality,
+    NameAnswer, NameHit, PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent,
+    RankingStage, Scored, StageSwitch, StoreError, TextCounts, TextEvidence, UnitFilter, UnitPlace,
+    UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, IndexState, QueryEnvironment, RankingOutcome, SearchParameters,
     search_with_ranking_in,
 };
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const NOW: i64 = 1_795_966_200_000_000_000;
 const NS_PER_DAY: i64 = 86_400_000_000_000;
@@ -151,11 +141,12 @@ impl FakeLexical {
     }
 }
 
-/// The score of one text, or `None` when it lacks what the query requires.
-fn full_text_score(query: &LexicalQuery, tokens: &[String]) -> Option<usize> {
-    let code_occurrences = |code: &str| -> usize {
-        let parts = folded_tokens(code);
-        let counts: Vec<usize> = parts
+/// How often a text has a concept: a code as all of its parts, another word
+/// also by its start.
+fn count(concept: &Concept, tokens: &[String]) -> u32 {
+    let first = &concept.forms[0];
+    let found = if concept.kind.is_code() {
+        let counts: Vec<usize> = folded_tokens(first)
             .iter()
             .map(|part| occurrences(tokens, part, false))
             .collect();
@@ -164,31 +155,61 @@ fn full_text_score(query: &LexicalQuery, tokens: &[String]) -> Option<usize> {
         } else {
             counts.iter().sum()
         }
+    } else {
+        occurrences(tokens, first, true)
     };
-    let (codes, words): (Vec<_>, Vec<_>) = query
-        .concepts
-        .iter()
-        .partition(|concept| concept.kind.is_code());
-    let exact: usize = codes
-        .iter()
-        .map(|concept| code_occurrences(&concept.forms[0]))
-        .sum();
-    let context: usize = words
-        .iter()
-        .map(|concept| occurrences(tokens, &concept.forms[0], true))
-        .sum();
-    if !codes.is_empty() {
-        if exact == 0 {
-            return None;
-        }
-        match query.context {
-            IdentifierContext::Required if !words.is_empty() && context == 0 => return None,
-            IdentifierContext::Dropped => return Some(exact),
-            _ => {}
-        }
+    u32::try_from(found).unwrap_or(u32::MAX)
+}
+
+/// The counts of the words of one query, for the score (SPEC-0006-R76). Each
+/// document is one file with one passage.
+struct FakeEvidence {
+    docs: Vec<Doc>,
+    concepts: Vec<Concept>,
+}
+
+impl TextEvidence for FakeEvidence {
+    fn counts(
+        &self,
+        passages: &[PassageId],
+        files: &[FileId],
+        _reader: &dyn Hydration,
+    ) -> Result<TextCounts, IndexError> {
+        let texts: Vec<Vec<String>> = self
+            .docs
+            .iter()
+            .map(|doc| folded_tokens(&doc.text))
+            .collect();
+        let tokens_of = |id: i64| {
+            let at = self.docs.iter().position(|doc| doc.chunk == id);
+            at.map_or(&[][..], |at| texts[at].as_slice())
+        };
+        let row = |id: i64| {
+            let tokens = tokens_of(id);
+            self.concepts
+                .iter()
+                .map(move |concept| count(concept, tokens))
+        };
+        Ok(TextCounts {
+            passages: self.docs.len() as u64,
+            average_tokens: texts.iter().map(Vec::len).sum::<usize>() as f64 / texts.len() as f64,
+            with: self
+                .concepts
+                .iter()
+                .map(|concept| {
+                    let with = texts.iter().filter(|text| count(concept, text) > 0);
+                    Some(with.count() as u64)
+                })
+                .collect(),
+            tokens: passages
+                .iter()
+                .map(|id| u32::try_from(tokens_of(id.0).len()).ok())
+                .collect(),
+            in_passages: passages.iter().flat_map(|id| row(id.0)).collect(),
+            file_passages: files.iter().map(|_| 1).collect(),
+            in_files: files.iter().flat_map(|file| row(file.0)).collect(),
+        })
     }
-    let score = exact + context;
-    (score > 0).then_some(score)
 }
 
 /// The word of each concept as typed, folded.
@@ -220,8 +241,13 @@ impl LexicalIndex for FakeLexical {
             .docs
             .iter()
             .filter_map(|doc| {
-                let score = full_text_score(query, &folded_tokens(&doc.text))?;
-                Some(Scored {
+                let tokens = folded_tokens(&doc.text);
+                let score: u32 = query
+                    .concepts
+                    .iter()
+                    .map(|concept| count(concept, &tokens))
+                    .sum();
+                (score > 0).then_some(Scored {
                     unit: PassageId(doc.chunk),
                     score: score as f32,
                 })
@@ -237,7 +263,10 @@ impl LexicalIndex for FakeLexical {
         Ok(LexicalAnswer {
             passages: hits,
             by_start: Vec::new(),
-            evidence: None,
+            evidence: Some(Arc::new(FakeEvidence {
+                docs: self.corpus.docs.clone(),
+                concepts: query.concepts.clone(),
+            })),
         })
     }
 }
@@ -287,7 +316,6 @@ impl FilenameIndex for FakeFilename {
                 file: FileId(doc.chunk),
                 unit: UnitRef::Passage(PassageId(doc.chunk)),
                 score: 1.0 / (position as f32 + 1.0),
-                every_word: false,
             })
             .collect::<Vec<_>>()
             .into())
@@ -359,6 +387,18 @@ impl Hydration for FakeHydration {
 
     fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
         Ok(Vec::new())
+    }
+
+    fn places(&self, units: &[UnitRef]) -> Result<Vec<UnitPlace>, StoreError> {
+        Ok(units
+            .iter()
+            .map(|&unit| UnitPlace {
+                unit,
+                file: FileId(unit.id()),
+                ordinal: 0,
+                rel_path: format!("{}.txt", unit.id()),
+            })
+            .collect())
     }
 
     fn matching_files(
@@ -474,10 +514,8 @@ fn identifier_corpus() -> Vec<Doc> {
     ]
 }
 
-/// The regression the post-R58 B1 run exposed: the exact identifier document is
-/// not the fused #1 because the optional `OR` lets the recency-ordered filename
-/// channel outvote it. The recorded query is the failing-first assertion: before
-/// the repair every part of the code was an optional word of its own.
+/// The regression the post-R58 B1 run exposed. Before the repair every part of
+/// the code was an optional word of its own.
 #[test]
 fn exact_identifier_orders_the_exact_match_first() {
     // SPEC-0010-R15, R19.
@@ -488,7 +526,7 @@ fn exact_identifier_orders_the_exact_match_first() {
     assert_eq!(asked(&recorded), ["fr 2024 1242"]);
     assert!(
         recorded.concepts[0].kind.is_code(),
-        "the identifier must be required, not optional"
+        "the identifier is one code"
     );
     assert_eq!(
         top_ids(&outcome).first().copied(),
@@ -498,8 +536,7 @@ fn exact_identifier_orders_the_exact_match_first() {
     );
 }
 
-/// A known-item title with an embedded code is an `Identifier` query too, so the
-/// same fusion dilution moved it from #1 to #3 on `sdc-v1` dev.
+/// A known-item title with an embedded code is an `Identifier` query too.
 #[test]
 fn known_item_with_an_identifier_orders_the_item_first() {
     // SPEC-0010-R15, R19.
@@ -522,12 +559,9 @@ fn known_item_with_an_identifier_orders_the_item_first() {
         ),
     ]);
     let query = "documento Contrato de Prestação de Serviços — Cooperativa Delta CT-2019-01291";
-    let mut config = RankingConfig::default();
-    config.query.identifier_context = IdentifierContext::Required;
-    let outcome = fixture.run(query, &config);
+    let outcome = fixture.run(query, &RankingConfig::default());
     assert_eq!(outcome.analysis.class, QueryClass::Identifier);
-    // Diagnosis guard: an identifier query never reaches MMR, so the regression
-    // cannot be the diversity floor (it is the fusion dilution above).
+    // An identifier query never reaches MMR.
     assert!(
         outcome.events.iter().any(|event| matches!(
             event,
@@ -539,20 +573,18 @@ fn known_item_with_an_identifier_orders_the_item_first() {
         "the identifier budget must skip MMR"
     );
     let recorded = fixture.lexical.last_query().expect("lexical query");
-    assert_eq!(recorded.context, IdentifierContext::Required);
     assert!(
         recorded
             .concepts
             .iter()
             .any(|concept| concept.kind.is_code() && concept.forms[0] == "ct 2019 01291"),
-        "the code must be one required concept: {recorded:?}"
+        "the code must be one concept: {recorded:?}"
     );
     assert_eq!(top_ids(&outcome).first().copied(), Some(1));
 }
 
-/// The non-Latin slice's largest losses are the Japanese identifier and
-/// known-item queries; folding keeps the script intact (R13), so the repair is
-/// the same requirement, not a tokenizer change.
+/// The non-Latin slice's largest losses were the Japanese identifier and
+/// known-item queries; folding keeps the script intact (R13).
 #[test]
 fn non_latin_identifier_keeps_the_exact_match_first() {
     // SPEC-0010-R15; vision P5 (multilingual-first).
@@ -574,18 +606,15 @@ fn non_latin_identifier_keeps_the_exact_match_first() {
             today(0),
         ),
     ]);
-    let mut config = RankingConfig::default();
-    config.query.identifier_context = IdentifierContext::Required;
-    let outcome = fixture.run("概要レポート JA-2022-0869", &config);
+    let outcome = fixture.run("概要レポート JA-2022-0869", &RankingConfig::default());
     assert_eq!(outcome.analysis.class, QueryClass::Identifier);
     let recorded = fixture.lexical.last_query().expect("lexical query");
-    assert_eq!(recorded.context, IdentifierContext::Required);
     assert_eq!(asked(&recorded), ["概要レポート", "ja 2022 0869"]);
     assert_eq!(top_ids(&outcome).first().copied(), Some(1));
 }
 
-/// Property (R15, §5.7): no document that fails the identifier constraint may
-/// outrank the exact match, however deep the noise tail is.
+/// Property (R15, R88): no document without the code may stand before the exact
+/// match, however deep the noise tail is.
 #[test]
 fn identifier_ranking_keeps_non_exact_documents_behind() {
     // SPEC-0010-R15.
@@ -617,26 +646,11 @@ fn identifier_ranking_keeps_non_exact_documents_behind() {
     }
     let fixture = Fixture::new(docs);
     let outcome = fixture.run("FR-2024-1242", &RankingConfig::default());
-    let target = outcome
-        .hits
-        .iter()
-        .find(|hit| hit.chunk_id == 1)
-        .expect("the exact match is returned");
     assert_eq!(top_ids(&outcome).first().copied(), Some(1));
-    for hit in &outcome.hits {
-        if hit.chunk_id == 1 {
-            continue;
-        }
-        assert!(
-            hit.score <= target.score + 1e-9,
-            "a non-exact document (chunk {}) outranked the exact match",
-            hit.chunk_id
-        );
-    }
 }
 
-/// The v1 lexical form is unchanged for a query the router does not classify as
-/// identifier-bearing, so the goldens and the as-built ordering stand.
+/// A query that the router does not classify as identifier-bearing has no
+/// code.
 #[test]
 fn non_identifier_query_keeps_the_v1_or_form() {
     // SPEC-0010-R13.
@@ -653,15 +667,11 @@ fn non_identifier_query_keeps_the_v1_or_form() {
     );
 }
 
-/// SPEC-0010-R15, R42 (ADR-0083 S2.2): for an identifier query, an exact
-/// lexical match at lexical rank r <= 3 must outrank a noise document surfaced
-/// only by dense #1 + filename #1 whenever `w_l / (60 + r) > (1 + w_f) / 61`.
+/// SPEC-0010-R15, R88: files that have the code stand before a file without it,
+/// also when that file has the higher score.
 #[test]
 fn identifier_lexical_match_outranks_dense_plus_filename_noise() {
-    // Doc 10 and 11 match FR-2024-1242 with higher term frequency so doc 1
-    // lands at lexical rank 3 (worst case of r <= 3), while doc 2 fails the
-    // identifier constraint but sits at dense #1 AND filename #1 (newest title
-    // matching `2024`).
+    // Doc 2 has no code, is first by meaning, and its name matches `2024`.
     let docs = vec![
         Doc::new(
             10,
@@ -697,52 +707,27 @@ fn identifier_lexical_match_outranks_dense_plus_filename_noise() {
         ),
     ];
     let fixture = Fixture::new(docs);
-    let vector = FakeVector::new(vec![Scored {
-        unit: UnitRef::Passage(PassageId(2)),
-        score: 0.99,
-    }]);
+    let vector = FakeVector::new(vec![
+        Scored {
+            unit: UnitRef::Passage(PassageId(2)),
+            score: 0.99,
+        },
+        Scored {
+            unit: UnitRef::Passage(PassageId(10)),
+            score: 0.5,
+        },
+    ]);
+    // Meaning is the whole score, so that the file without the code has the
+    // highest one.
+    let mut config = RankingConfig::default();
+    config.score.share_min = 1.0;
+    config.score.share_max = 1.0;
 
-    // Under the ADR-0054 weights (lexical 1.0, dense 1.0, filename 0.1), the
-    // dense #1 + filename #1 noise document (`1.1 / 61`) beats the exact lexical
-    // match (`1.0 / 63` at rank 3 and even `1.0 / 61` at rank 1).
-    let mut old_cfg = RankingConfig::default();
-    old_cfg.fusion.class_weights.identifier.lexical = 1.0;
-    old_cfg.fusion.class_weights.identifier.dense = 1.0;
-    old_cfg.fusion.class_weights.identifier.filename = 0.1;
-    let old_outcome = fixture.run_with_vector("FR-2024-1242", &old_cfg, Some(&vector));
-    assert_eq!(old_outcome.analysis.class, QueryClass::Identifier);
-    assert_eq!(
-        top_ids(&old_outcome).first().copied(),
-        Some(2),
-        "baseline 1.0/1.0/0.1 lets dense #1 + filename #1 beat exact lexical"
-    );
-
-    // Every S2.2 grid point satisfies `w_l / (60 + r) > (1 + w_f) / 61` for
-    // r <= 3, so all three exact lexical matches (ranks 1..=3) must outrank
-    // the dense #1 + filename #1 noise document end-to-end.
-    for w_l in [2.0_f64, 3.0, 4.0] {
-        for w_f in [0.1_f64, 0.25, 0.5] {
-            assert!(
-                w_l / 63.0 > (1.0 + w_f) / 61.0,
-                "grid point ({w_l}, {w_f}) must satisfy the S2.2 invariant at r = 3"
-            );
-            let mut cfg = RankingConfig::default();
-            cfg.fusion.class_weights.identifier.lexical = w_l;
-            cfg.fusion.class_weights.identifier.dense = 1.0;
-            cfg.fusion.class_weights.identifier.filename = w_f;
-            let outcome = fixture.run_with_vector("FR-2024-1242", &cfg, Some(&vector));
-            let ids = top_ids(&outcome);
-            let pos = |chunk: i64| {
-                ids.iter()
-                    .position(|id| *id == chunk)
-                    .expect("chunk ranked")
-            };
-            assert!(
-                pos(1) < pos(2),
-                "lexical={w_l}, filename={w_f}: lexical rank-3 exact match (pos {}) must beat dense+filename noise (pos {})",
-                pos(1),
-                pos(2)
-            );
-        }
-    }
+    let outcome = fixture.run_with_vector("FR-2024-1242", &config, Some(&vector));
+    assert_eq!(outcome.analysis.class, QueryClass::Identifier);
+    let ids = top_ids(&outcome);
+    let mut first: Vec<i64> = ids.iter().take(3).copied().collect();
+    first.sort_unstable();
+    assert_eq!(first, [1, 10, 11], "{ids:?}");
+    assert_eq!(ids.get(3), Some(&2), "{ids:?}");
 }

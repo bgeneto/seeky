@@ -1,20 +1,12 @@
-//! WP-4.4 document-layer tests and the per-signal ablation report.
+//! WP-4.4 document-layer tests: the passage cap and a stable document order.
 //!
 //! The corpus is synthetic and the backends are fake but text-aware: the
 //! lexical ranking counts the query's folded terms per passage, the filename
 //! ranking counts them in the file title, and the dense ranking scales a fixed
 //! per-passage affinity by the term overlap. No store, model, or PDFium is
-//! involved, and every input is fixed, so the ablation numbers are reproducible.
-//!
-//! The ablation measures the **document-layer ordering** (`outcome.documents`),
-//! which is what the layer produces and what WP-4.9's diversity consumes. It is
-//! not the v1 hit order: the blocking hit list is still passage-level, so a
-//! document-layer signal cannot change it before diversity exists (WP-4.9).
-//!
-//! Run the report with:
-//! `cargo test -p seeky-search --test document_layer document_layer_ablation_report -- --nocapture`
+//! involved, and every input is fixed.
 
-#![allow(clippy::expect_used, clippy::print_stdout, clippy::unwrap_used)]
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use seeky_core::{
     BackendDescriptor, ChunkContext, FileId, FilenameIndex, FilenameQuery, Hydration, IndexError,
@@ -23,8 +15,7 @@ use seeky_core::{
     VectorSpace,
 };
 use seeky_search::{
-    DocumentSignal, FirstStage, IndexState, RankingOutcome, SearchParameters,
-    search_with_ranking_in,
+    FirstStage, IndexState, RankingOutcome, SearchParameters, search_with_ranking_in,
 };
 
 /// Embedding dimension of the synthetic vectors.
@@ -288,7 +279,6 @@ impl FilenameIndex for FakeFilename<'_> {
                     file,
                     unit: UnitRef::Passage(*passage),
                     score: score as f32,
-                    every_word: false,
                 });
             }
         }
@@ -440,51 +430,14 @@ fn run(corpus: &Corpus, query: &str, config: &RankingConfig) -> RankingOutcome {
     .expect("document-layer run")
 }
 
-/// The base ablation config: only the document layer is on, so a row isolates it.
+/// The base config: only the document layer is on.
 fn base() -> RankingConfig {
     let mut config = RankingConfig::default();
     config.dedupe.enabled = false;
     config.rerank.enabled = false;
     config.diversity.enabled = false;
     config.snippets.enabled = false;
-    config.document.enabled = true;
     config
-}
-
-fn all_signals_disabled() -> RankingConfig {
-    let mut config = base();
-    config.document.weights = seeky_core::DocumentWeights {
-        p_max: 0.0,
-        p_topk: 0.0,
-        coverage: 0.0,
-        title: 0.0,
-        consensus: 0.0,
-        length: 0.0,
-    };
-    config
-}
-
-/// Leave-one-out configs plus the two reference rows.
-fn ablation_rows() -> Vec<(String, RankingConfig)> {
-    let mut rows: Vec<(String, RankingConfig)> = Vec::new();
-    let mut off = base();
-    off.document.enabled = false;
-    rows.push(("document layer off".to_string(), off));
-    rows.push(("all signals".to_string(), base()));
-    for signal in DocumentSignal::ALL {
-        let mut config = base();
-        match signal {
-            DocumentSignal::PMax => config.document.weights.p_max = 0.0,
-            DocumentSignal::PTopk => config.document.weights.p_topk = 0.0,
-            DocumentSignal::Coverage => config.document.weights.coverage = 0.0,
-            DocumentSignal::Title => config.document.weights.title = 0.0,
-            DocumentSignal::Consensus => config.document.weights.consensus = 0.0,
-            DocumentSignal::LengthPrior => config.document.weights.length = 0.0,
-        }
-        rows.push((format!("without {}", signal.label()), config));
-    }
-    rows.push(("no signals".to_string(), all_signals_disabled()));
-    rows
 }
 
 fn document_order(outcome: &RankingOutcome) -> Vec<String> {
@@ -493,211 +446,6 @@ fn document_order(outcome: &RankingOutcome) -> Vec<String> {
         .iter()
         .map(|document| document.doc_id.clone())
         .collect()
-}
-
-/// Discounted cumulative gain with exponential gains `2^rel - 1`.
-fn dcg(order: &[String], judgments: &[(&str, u32)], k: usize) -> f64 {
-    let mut total = 0.0;
-    for (index, doc) in order.iter().take(k).enumerate() {
-        let relevance = judgments
-            .iter()
-            .find(|(id, _)| id == doc)
-            .map_or(0, |(_, relevance)| *relevance);
-        let gain = 2_f64.powi(i32::try_from(relevance).unwrap_or(i32::MAX)) - 1.0;
-        total += gain / (index as f64 + 2.0).log2();
-    }
-    total
-}
-
-fn ndcg_at(order: &[String], judgments: &[(&str, u32)], k: usize) -> f64 {
-    let mut ideal: Vec<u32> = judgments.iter().map(|(_, relevance)| *relevance).collect();
-    ideal.sort_unstable_by(|left, right| right.cmp(left));
-    let ideal_gain: f64 = ideal
-        .iter()
-        .take(k)
-        .enumerate()
-        .map(|(index, relevance)| {
-            let gain = 2_f64.powi(i32::try_from(*relevance).unwrap_or(i32::MAX)) - 1.0;
-            gain / (index as f64 + 2.0).log2()
-        })
-        .sum();
-    if ideal_gain == 0.0 {
-        return 0.0;
-    }
-    dcg(order, judgments, k) / ideal_gain
-}
-
-/// Reciprocal rank of the first highly relevant (grade 2) document.
-///
-/// Every evaluation query has at least one grade-2 document, so a row that
-/// ranks a grade-1 document first scores 0.5 rather than 1.0.
-fn reciprocal_rank(order: &[String], judgments: &[(&str, u32)]) -> f64 {
-    order
-        .iter()
-        .position(|doc| {
-            judgments
-                .iter()
-                .any(|(id, relevance)| id == doc && *relevance >= 2)
-        })
-        .map_or(0.0, |index| 1.0 / (index as f64 + 1.0))
-}
-
-/// The fixed evaluation queries and their document-level judgments.
-const QUERIES: [(&str, &[(&str, u32)]); 3] = [
-    (
-        "alpha beta gamma",
-        &[
-            ("d1", 2),
-            ("d5", 2),
-            ("d3", 1),
-            ("d2", 1),
-            ("d4", 1),
-            ("d6", 0),
-        ],
-    ),
-    (
-        "beta gamma",
-        &[
-            ("d2", 2),
-            ("d3", 2),
-            ("d1", 1),
-            ("d5", 1),
-            ("d4", 0),
-            ("d6", 0),
-        ],
-    ),
-    (
-        "alpha delta",
-        &[
-            ("d6", 2),
-            ("d4", 2),
-            ("d1", 1),
-            ("d3", 1),
-            ("d5", 1),
-            ("d2", 0),
-        ],
-    ),
-];
-
-#[test]
-fn document_layer_ablation_report() {
-    // SPEC-0010-R26: one leave-one-out row per signal, same setup, dev fixture.
-    // The table is generated, never hand-edited; the committed means below fail
-    // if the aggregation changes.
-    let corpus = Corpus::new();
-    let rows = ablation_rows();
-    println!("| setting | mean nDCG@10 | mean MRR | q1 | q2 | q3 |");
-    println!("|---|---:|---:|---|---|---|");
-    let mut means: Vec<(String, f64, f64)> = Vec::new();
-    for (label, config) in &rows {
-        let mut ndcg_sum = 0.0;
-        let mut mrr_sum = 0.0;
-        let mut orders: Vec<String> = Vec::new();
-        for (query, judgments) in QUERIES {
-            let outcome = run(&corpus, query, config);
-            let order = document_order(&outcome);
-            let ndcg = ndcg_at(&order, judgments, 10);
-            let mrr = reciprocal_rank(&order, judgments);
-            assert!((0.0..=1.0).contains(&ndcg), "{label}/{query}: {ndcg}");
-            assert!((0.0..=1.0).contains(&mrr), "{label}/{query}: {mrr}");
-            ndcg_sum += ndcg;
-            mrr_sum += mrr;
-            orders.push(format!("{} {ndcg:.3}/{mrr:.3}", order.join(",")));
-        }
-        let mean_ndcg = ndcg_sum / QUERIES.len() as f64;
-        let mean_mrr = mrr_sum / QUERIES.len() as f64;
-        println!(
-            "| {label} | {mean_ndcg:.4} | {mean_mrr:.4} | {} | {} | {} |",
-            orders[0], orders[1], orders[2]
-        );
-        means.push((label.clone(), mean_ndcg, mean_mrr));
-    }
-    // Committed means of the fixed fixture (generated by this test; the same
-    // numbers are in the WP-4.4 report under docs/benchmarks/results/).
-    let expected: [(&str, f64, f64); 9] = [
-        ("document layer off", 0.8629, 0.6667),
-        ("all signals", 0.9166, 0.8333),
-        ("without p_max", 0.9166, 0.8333),
-        ("without p_topk", 0.8629, 0.6667),
-        ("without coverage", 0.9166, 0.8333),
-        ("without title", 0.9166, 0.8333),
-        ("without consensus", 0.9166, 0.8333),
-        ("without length_prior", 0.9166, 0.8333),
-        ("no signals", 0.8367, 0.6111),
-    ];
-    assert_eq!(means.len(), expected.len());
-    for ((label, ndcg, mrr), (expected_label, expected_ndcg, expected_mrr)) in
-        means.iter().zip(expected)
-    {
-        assert_eq!(label, expected_label);
-        assert!(
-            (ndcg - expected_ndcg).abs() < 1e-4,
-            "{label}: nDCG {ndcg} != {expected_ndcg}"
-        );
-        assert!(
-            (mrr - expected_mrr).abs() < 1e-4,
-            "{label}: MRR {mrr} != {expected_mrr}"
-        );
-    }
-}
-
-#[test]
-fn document_layer_threads_every_signal_from_config() {
-    // SPEC-0010-R2, R24, R26: disabling a signal changes its diagnostics field
-    // and never another signal, and enabling the length prior is observable.
-    let corpus = Corpus::new();
-    let query = "alpha beta gamma";
-    let signals = |outcome: &RankingOutcome| {
-        outcome
-            .documents
-            .iter()
-            .map(|document| (document.doc_id.clone(), document.signals))
-            .collect::<Vec<_>>()
-    };
-    for signal in DocumentSignal::ALL {
-        let mut on = base();
-        if signal == DocumentSignal::LengthPrior {
-            // The length term ships at weight 0 (R38); enable it to observe it.
-            on.document.weights.length = 1.0;
-        }
-        let mut off = on.clone();
-        match signal {
-            DocumentSignal::PMax => off.document.weights.p_max = 0.0,
-            DocumentSignal::PTopk => off.document.weights.p_topk = 0.0,
-            DocumentSignal::Coverage => off.document.weights.coverage = 0.0,
-            DocumentSignal::Title => off.document.weights.title = 0.0,
-            DocumentSignal::Consensus => off.document.weights.consensus = 0.0,
-            DocumentSignal::LengthPrior => off.document.weights.length = 0.0,
-        }
-        let enabled = run(&corpus, query, &on);
-        let disabled = run(&corpus, query, &off);
-        for (doc_id, values) in signals(&disabled) {
-            let value = match signal {
-                DocumentSignal::PMax => values.p_max,
-                DocumentSignal::PTopk => values.p_topk,
-                DocumentSignal::Coverage => values.coverage,
-                DocumentSignal::Title => values.title,
-                DocumentSignal::Consensus => values.consensus,
-                DocumentSignal::LengthPrior => values.length_prior,
-            };
-            assert_eq!(value, 0.0, "{signal:?} on {doc_id} must be absent");
-        }
-        assert_ne!(
-            signals(&enabled),
-            signals(&disabled),
-            "{signal:?} must be observable in the diagnostics"
-        );
-    }
-    // The length prior is on when its weight is positive (WP-4.6 owns its value).
-    let mut length = base();
-    length.document.weights.length = 1.0;
-    let scored = run(&corpus, query, &length);
-    assert!(
-        scored
-            .documents
-            .iter()
-            .all(|document| document.signals.length_prior > 0.0)
-    );
 }
 
 #[test]
@@ -723,40 +471,6 @@ fn truncation_sets_candidate_cap_reached() {
     let generous = run(&corpus, "alpha beta gamma", &base());
     let report = generous.document.expect("document layer report");
     assert_eq!(report.dropped_by_cap, 0);
-}
-
-#[test]
-fn document_layer_disabled_scores_by_best_passage() {
-    // SPEC-0010-R12: the fail-open form is the as-built v1 document view.
-    let corpus = Corpus::new();
-    let query = "alpha beta gamma";
-    let mut disabled = base();
-    disabled.document.enabled = false;
-    let outcome = run(&corpus, query, &disabled);
-    assert!(outcome.document.is_none());
-    let order: Vec<(&str, f64)> = outcome
-        .documents
-        .iter()
-        .map(|document| {
-            let best = document
-                .candidates
-                .iter()
-                .map(|candidate| candidate.score)
-                .fold(f64::MIN, f64::max);
-            assert_eq!(document.score, best);
-            (document.doc_id.as_str(), document.score)
-        })
-        .collect();
-    for pair in order.windows(2) {
-        assert!(pair[0].1 >= pair[1].1);
-    }
-    // Every signal is zero without the layer.
-    assert!(
-        outcome
-            .documents
-            .iter()
-            .all(|document| document.signals == seeky_core::DocumentSignals::default())
-    );
 }
 
 #[test]
@@ -789,46 +503,7 @@ fn document_order_is_deterministic_and_unique() {
         .map(|document| &document.doc_id)
         .collect();
     assert_eq!(unique.len(), first.documents.len());
-    // Equal scores fall back to document ID ascending (R8).
     for pair in first.documents.windows(2) {
         assert!(pair[0].score >= pair[1].score);
-        if pair[0].score == pair[1].score {
-            assert!(pair[0].doc_id < pair[1].doc_id);
-        }
-    }
-}
-
-#[test]
-fn diagnostics_carry_the_document_signals() {
-    // SPEC-0010-R25/R27/R58: every ordered document reports its signals, and a
-    // disabled signal is absent from the diagnostics.
-    let corpus = Corpus::new();
-    let outcome = run(&corpus, "alpha beta gamma", &base());
-    let diagnostics = outcome.diagnostics();
-    assert_eq!(diagnostics.signals.len(), outcome.documents.len());
-    assert_eq!(
-        diagnostics
-            .signals
-            .iter()
-            .map(|(doc_id, _)| doc_id.clone())
-            .collect::<Vec<_>>(),
-        document_order(&outcome)
-    );
-    let report = outcome.document.expect("report");
-    assert!(report.enabled_signals.enabled_labels().contains(&"p_max"));
-    assert!(
-        !report
-            .enabled_signals
-            .enabled_labels()
-            .contains(&"length_prior")
-    );
-    assert_eq!(
-        report.enabled_signals.disabled_labels(),
-        vec!["length_prior"]
-    );
-    for (_, signals) in &diagnostics.signals {
-        assert_eq!(signals.length_prior, 0.0);
-        assert!((0.0..=1.0).contains(&signals.coverage));
-        assert!((0.0..=1.0).contains(&signals.consensus));
     }
 }

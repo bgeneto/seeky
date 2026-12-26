@@ -1,6 +1,6 @@
-//! The one order of passages, documents, and results when the score orders
-//! them (SPEC-0010-R87, R88, §5.9): more codes of the query, then the score,
-//! then the keys that break a tie. Nothing sorts again after it.
+//! The one order of passages, documents, and results (SPEC-0010-R87, R88,
+//! §5.9): more codes of the query, then the score, then the keys that break a
+//! tie. Nothing sorts again after it.
 
 use crate::document::DocumentGroup;
 use seeky_core::{ChunkContext, DocId, UnitPlace, UnitRef, path_quality_cmp};
@@ -201,7 +201,7 @@ pub(crate) fn within_codes(
 mod tests {
     use super::*;
     use crate::document::Candidate;
-    use seeky_core::{DocumentSignals, FileId, Modality, PassageId};
+    use seeky_core::{FileId, Modality, PassageId};
 
     fn unit(id: i64) -> UnitRef {
         UnitRef::Passage(PassageId(id))
@@ -251,7 +251,6 @@ mod tests {
                 })
                 .collect(),
             score: passages[0].1,
-            signals: DocumentSignals::default(),
             dropped: 0,
         }
     }
@@ -275,6 +274,49 @@ mod tests {
                 .map(|(context, score)| (context.unit, *score))
                 .collect();
         assert_eq!(shown, [(unit(1), 0.9), (unit(3), 0.8)]);
+    }
+
+    /// SPEC-0010-R27, R87: the order of the documents and of their passages
+    /// does not depend on the order in which they are given.
+    #[test]
+    fn document_order_is_deterministic() {
+        let mut state = 23;
+        for _ in 0..200 {
+            let mut keys = Keys::default();
+            let mut documents = Vec::new();
+            for doc in 0..5 {
+                let mut passages = Vec::new();
+                for at in 0..3 {
+                    let id = doc * 10 + at;
+                    // Few values, so that documents and passages tie.
+                    let score = (next(&mut state) % 3) as f64 / 2.0;
+                    let codes = (next(&mut state) % 2) as u32;
+                    let context = passage(id, &format!("d{doc}"));
+                    keys.insert(unit(id), Key::of(&context, None, codes));
+                    passages.push((id, score));
+                }
+                documents.push(document(&format!("d{doc}"), &passages));
+            }
+            let ordered = |mut documents: Vec<DocumentGroup>| {
+                keys.documents(&mut documents);
+                documents
+                    .iter()
+                    .map(|document| {
+                        let units = document.candidates.iter().map(|one| one.unit);
+                        (document.doc_id.clone(), units.collect::<Vec<_>>())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let first = ordered(documents.clone());
+            let mut shuffled = documents;
+            for document in &mut shuffled {
+                document.candidates.reverse();
+            }
+            for at in (1..shuffled.len()).rev() {
+                shuffled.swap(at, (next(&mut state) % (at as u64 + 1)) as usize);
+            }
+            assert_eq!(ordered(shuffled), first);
+        }
     }
 
     /// SPEC-0010-R88: diversity moves only documents with one number of codes,

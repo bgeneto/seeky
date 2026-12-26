@@ -264,7 +264,6 @@ impl FilenameIndex for Fake {
             file: FileId(BARE),
             unit: UnitRef::File(FileId(BARE)),
             score: 2.0,
-            every_word: true,
         });
         Ok(NameAnswer {
             files: bare
@@ -273,7 +272,6 @@ impl FilenameIndex for Fake {
                     file: FileId(id),
                     unit: UnitRef::Passage(PassageId(id)),
                     score: 1.0,
-                    every_word: false,
                 }))
                 .take(limit)
                 .collect(),
@@ -374,12 +372,6 @@ fn context(unit: UnitRef) -> ChunkContext {
     }
 }
 
-fn switched_on() -> RankingConfig {
-    let mut config = RankingConfig::default();
-    config.score.enabled = true;
-    config
-}
-
 /// SPEC-0010-R84: what the score reads is asked once for all candidates, never
 /// once for each.
 #[test]
@@ -388,7 +380,7 @@ fn the_reads_of_the_score_do_not_grow_with_the_candidates() {
         .into_iter()
         .map(|passages| {
             let fake = Fake::new(passages);
-            let outcome = fake.search(&switched_on());
+            let outcome = fake.search(&RankingConfig::default());
             assert_eq!(outcome.hits.len(), 10);
             assert_eq!(outcome.score[0].results.len(), 10);
             fake.reads.all()
@@ -403,7 +395,7 @@ fn the_reads_of_the_score_do_not_grow_with_the_candidates() {
 fn counts_that_fail_are_said_and_the_search_answers() {
     let mut fake = Fake::new(20);
     fake.text_fails = true;
-    let outcome = fake.search(&switched_on());
+    let outcome = fake.search(&RankingConfig::default());
     assert_eq!(outcome.hits.len(), 10);
     let missing = outcome
         .events
@@ -434,7 +426,7 @@ fn counts_that_fail_are_said_and_the_search_answers() {
 #[test]
 fn nothing_is_counted_twice() {
     let fake = Fake::new(20);
-    let (outcome, lists) = fake.progressive(&switched_on());
+    let (outcome, lists) = fake.progressive(&RankingConfig::default());
     // R92: each list that the score ordered has its parts.
     let noted: Vec<Emission> = outcome.score.iter().map(|list| list.emission).collect();
     let shown: Vec<Emission> = lists.iter().map(|list| list.emission).collect();
@@ -513,7 +505,7 @@ fn without_and_with(
 ) -> (RankingOutcome, RankingOutcome) {
     let mut params = fake.params(Some(&[1.0, 0.0]));
     params.limit = 30;
-    let mut config = switched_on();
+    let mut config = RankingConfig::default();
     let without = search_with_ranking(&params, &config, None).expect("without");
     config.rerank.enabled = true;
     config.rerank.weight = weight;

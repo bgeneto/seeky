@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use crate::infer::{ChannelId, Metric, Modality, SpaceRecipe};
-use crate::{Concept, ConceptKind, IdentifierContext, WordStart};
+use crate::{Concept, ConceptKind, WordStart};
 use std::fmt;
 use std::sync::Arc;
 
@@ -387,9 +387,6 @@ pub struct NameHit {
     pub unit: UnitRef,
     /// Finite score; higher is better.
     pub score: f32,
-    /// Whether the name, the extension, and the folders together hold every
-    /// word of the query, and the name at least one of them (SPEC-0010-R71).
-    pub every_word: bool,
 }
 
 /// What a search by names found.
@@ -494,8 +491,8 @@ pub enum RetrieverKind {
 
 /// Provenance of one first-stage ranking (SPEC-0006-R30).
 ///
-/// Fusion consumes ranks, so a ranking is tagged with where it came from
-/// instead of carrying raw scores that are not comparable across modalities.
+/// A ranking is tagged with where it came from: raw scores are not comparable
+/// across modalities.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct RankingTag {
     /// Retriever that produced the ranking.
@@ -504,42 +501,6 @@ pub struct RankingTag {
     pub channel: ChannelId,
     /// Modality of the ranked units.
     pub modality: Modality,
-}
-
-/// One ranked unit list; only order is normative (SPEC-0006-R27, R30).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TaggedRanking {
-    /// Where the ranking came from.
-    pub tag: RankingTag,
-    /// Units in rank order, best first.
-    pub units: Vec<UnitRef>,
-}
-
-impl TaggedRanking {
-    /// Build a ranking from backend hits, discarding their raw scores.
-    ///
-    /// Scores from different instances (and never from different modalities)
-    /// are not comparable, so fusion keeps only the order the backend
-    /// established (ADR-0023 decision 1.5).
-    #[must_use]
-    pub fn from_scored(tag: RankingTag, hits: &[Scored<UnitRef>]) -> Self {
-        Self {
-            tag,
-            units: hits.iter().map(|hit| hit.unit).collect(),
-        }
-    }
-
-    /// Number of ranked units.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.units.len()
-    }
-
-    /// Whether the ranking is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.units.is_empty()
-    }
 }
 
 /// The units a retrieval may return (SPEC-0006-R22).
@@ -592,15 +553,8 @@ pub struct LexicalQuery {
     pub concepts: Vec<Concept>,
     /// The function words that are no concept, folded (SPEC-0010-R81).
     pub function_words: Vec<String>,
-    /// How the other words take part in a query with a code (SPEC-0010-R70).
-    pub context: IdentifierContext,
     /// `k1` and `b` of the scorer (SPEC-0010-R34).
     pub bm25: Bm25Parameters,
-    /// The score of SPEC-0010-R85 orders the results: no concept is required,
-    /// also no code, and `context` requires none. The cut at the depth takes
-    /// the passages with more codes of the query first (R88), then by score,
-    /// then by ID.
-    pub codes_first: bool,
     /// No limit for common words (ADR-0070, ADR-0104): every word is searched,
     /// as it is written. For a measurement only; a search of the application
     /// never sets it.
@@ -625,9 +579,7 @@ impl LexicalQuery {
                 })
                 .collect(),
             function_words: Vec::new(),
-            context: IdentifierContext::default(),
             bm25: Bm25Parameters::FTS5_DEFAULT,
-            codes_first: false,
             every_word: false,
         }
     }
@@ -640,9 +592,7 @@ impl fmt::Debug for LexicalQuery {
             .debug_struct("LexicalQuery")
             .field("concepts", &self.concepts)
             .field("function_words", &self.function_words.len())
-            .field("context", &self.context)
             .field("bm25", &self.bm25)
-            .field("codes_first", &self.codes_first)
             .field("every_word", &self.every_word)
             .finish()
     }
@@ -707,7 +657,7 @@ pub struct TextCounts {
     /// For each concept of the query, in its order, the passages that have one
     /// of its forms; `None` when the search left the word out
     /// (SPEC-0010-R63) or could not ask for it (shorter than the tokenizer
-    /// matches, or `Dropped` context).
+    /// matches).
     pub with: Vec<Option<u64>>,
     /// For each asked passage its length in tokens; `None` when the search did
     /// not match it.
@@ -814,10 +764,6 @@ pub struct FilenameQuery {
     /// Scoring mode for `sql-filename` (SPEC-0006-R23, R57; ADR-0083).
     /// External challengers ignore this field.
     pub scoring: FilenameScoring,
-    /// The score of SPEC-0010-R85 orders the results: the cut at the depth
-    /// takes the files whose name or folders have more codes of the query
-    /// first (R88), then by the order of the names.
-    pub codes_first: bool,
 }
 
 impl FilenameQuery {
@@ -828,7 +774,6 @@ impl FilenameQuery {
             text: text.into(),
             concepts: Vec::new(),
             scoring: FilenameScoring::Substring,
-            codes_first: false,
         }
     }
 
@@ -860,7 +805,6 @@ impl FilenameQuery {
             text,
             concepts,
             scoring: FilenameScoring::Scored,
-            codes_first: false,
         }
     }
 }
@@ -873,7 +817,6 @@ impl fmt::Debug for FilenameQuery {
             .field("text_len", &self.text.len())
             .field("concepts", &self.concepts)
             .field("scoring", &self.scoring)
-            .field("codes_first", &self.codes_first)
             .finish()
     }
 }
@@ -1985,54 +1928,6 @@ mod tests {
             assert_eq!(VisualUnitKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(VisualUnitKind::parse("video"), None);
-    }
-
-    // SPEC-0006-R30: fusion keeps order and discards raw scores.
-    #[test]
-    fn tagged_ranking_keeps_only_ranks() {
-        let tag = RankingTag {
-            retriever: RetrieverKind::Dense,
-            channel: ChannelId::visual(),
-            modality: Modality::Image,
-        };
-        let first = TaggedRanking::from_scored(
-            tag.clone(),
-            &[
-                Scored {
-                    unit: UnitRef::Visual(VisualUnitId(9)),
-                    score: 0.9,
-                },
-                Scored {
-                    unit: UnitRef::Visual(VisualUnitId(4)),
-                    score: 0.1,
-                },
-            ],
-        );
-        let rescaled = TaggedRanking::from_scored(
-            tag.clone(),
-            &[
-                Scored {
-                    unit: UnitRef::Visual(VisualUnitId(9)),
-                    score: 1.0e6,
-                },
-                Scored {
-                    unit: UnitRef::Visual(VisualUnitId(4)),
-                    score: -3.5,
-                },
-            ],
-        );
-        assert_eq!(first, rescaled);
-        assert_eq!(
-            first.units,
-            vec![
-                UnitRef::Visual(VisualUnitId(9)),
-                UnitRef::Visual(VisualUnitId(4))
-            ]
-        );
-        assert_eq!(first.len(), 2);
-        assert!(!first.is_empty());
-        assert_eq!(first.tag.retriever, RetrieverKind::Dense);
-        assert_eq!(first.tag.modality, Modality::Image);
     }
 
     // SPEC-0006-R25: a visual unit carries its locator, size, and hash.

@@ -44,13 +44,14 @@ questions (allowed: 2.0), while the mean of all kinds rose from 65.7 to more tha
    | `share_max` | 0.8 | 0.6 |
    | `saturation`, `name_weight`, `folder_weight`, `share_slope`, `text_power` | 0.3, 40, 3, 3, 2 | the same |
    | The limits of ADR-0070 and ADR-0104 in the full text | on | on |
-   | `rerank.weight` | - | see below |
+   | `rerank.weight` | - | 0.35 |
 
    The usual difference `u` of the text model is 0.1357 (95 % interval 0.1314 to 0.1415; 946 questions with a full
    list). It enters the manifest of the model when the maintainer publishes that asset.
 
    Of the 27,648 settings 13,824 do not keep "one more word beats repetition", 10,736 fail a guard, 3,088 pass, and 2,291
-   of these lie within 1 point of the best one. The chosen one is the middle of these.
+   of these lie within 1 point of the best one. The chosen one is the middle of these. The weight of the reranker is that
+   with the highest mean on the 932 questions that it read; 0.2, 0.35, and 0.5 give 88.1 points, and no reranker 87.6.
 
 ## Consequences
 

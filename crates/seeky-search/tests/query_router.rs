@@ -259,7 +259,6 @@ impl FilenameIndex for FakeFilename<'_> {
                     file: FileId(doc.chunk),
                     unit: UnitRef::Passage(PassageId(doc.chunk)),
                     score: score as f32,
-                    every_word: false,
                 })
             })
             .collect();
@@ -523,7 +522,7 @@ fn an_extension_word_is_evidence_for_files_of_that_type() {
 
 #[test]
 fn quoted_phrase_result_is_never_dropped() {
-    // SPEC-0010-R14: the phrase match is third by fusion and the request asks
+    // SPEC-0010-R14: the phrase match is third by the lists and the request asks
     // for two hits; it still comes back.
     let fixture = Fixture::new();
     let config = RankingConfig::default();
@@ -719,36 +718,10 @@ fn query_class_and_rules_reach_the_diagnostics() {
     let diagnostics = outcome.diagnostics();
     assert_eq!(diagnostics.query_class, QueryClass::Identifier);
     assert!(diagnostics.query_rules.contains(&QueryRule::IdentifierHash));
-    assert!(diagnostics.query_emphasis.filename);
-    assert!(diagnostics.query_emphasis.lexical);
     // No content or path leaves the internal view (R55).
     let rendered = format!("{diagnostics:?}");
     assert!(!rendered.contains("da39a3ee5e6b4b0d3255bfef95601890afd80709"));
     assert!(!rendered.contains("C:/corpus"));
-}
-
-#[test]
-fn identifier_weights_reach_the_fusion_stage() {
-    // SPEC-0010-R15: emphasis is data (`fusion.class_weights`), applied by the
-    // class-aware fusion strategy, and it flips an exact-tie order.
-    let fixture = Fixture::new();
-    let mut config = RankingConfig::default();
-    config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-    config.fusion.class_weights = seeky_core::ClassWeights::default();
-    let query = "INV20240017";
-    let equal = fixture.run(query, &config, &fixture.environment());
-    config.fusion.class_weights.identifier.lexical = 5.0;
-    let emphasized = fixture.run(query, &config, &fixture.environment());
-    assert!(equal.hits.len() >= 2);
-    assert_ne!(
-        top_ids(&equal),
-        top_ids(&emphasized),
-        "the class weight did not reach fusion"
-    );
-    let analysis = analyze(query, &config.query, &fixture.environment());
-    assert_eq!(analysis.class, QueryClass::Identifier);
-    let located = seeky_search::route(analysis.class, &analysis.rules);
-    assert!(located.emphasis.filename && located.emphasis.lexical);
 }
 
 #[test]
@@ -1350,19 +1323,19 @@ fn cases() -> Vec<Case> {
             query: "annual budget report summary",
             language: "en",
             category: "conceptual",
-            class: QueryClass::Conceptual,
+            class: QueryClass::Mixed,
         },
         Case {
             query: "alpha beta gamma delta",
             language: "en",
             category: "conceptual",
-            class: QueryClass::Conceptual,
+            class: QueryClass::Mixed,
         },
         Case {
             query: "relatório anual orçamento resumo",
             language: "pt",
             category: "conceptual",
-            class: QueryClass::Conceptual,
+            class: QueryClass::Mixed,
         },
         Case {
             query: "budget",
@@ -1380,7 +1353,7 @@ fn cases() -> Vec<Case> {
             query: "annual report fiscal year review",
             language: "en",
             category: "mixed",
-            class: QueryClass::Conceptual,
+            class: QueryClass::Mixed,
         },
         Case {
             query: "\"needle phrase\"",

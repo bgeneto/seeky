@@ -166,9 +166,8 @@ impl Evidence {
         groups
     }
 
-    /// BM25 of every passage that has one of the concepts of each mask of
-    /// `needs` (all passages when there is no mask), larger is better.
-    pub(crate) fn scores(&self, parameters: Bm25Parameters, needs: &[u64]) -> Vec<(i64, f64)> {
+    /// BM25 of every matched passage, larger is better.
+    pub(crate) fn scores(&self, parameters: Bm25Parameters) -> Vec<(i64, f64)> {
         let Bm25Parameters { k1, b } = parameters;
         let passages = self.instance_passages as f64;
         // The formula of FTS5's `bm25()`, in its order of operations.
@@ -184,18 +183,14 @@ impl Evidence {
             let counts = self.counts.get(start..end).unwrap_or_default();
             start = end;
             let length = f64::from(passage.length);
-            let mut found = 0_u64;
             let mut score = 0.0;
             for count in counts {
-                found |= 1 << count.concept;
                 let times = f64::from(count.times);
                 score += rarity[usize::from(count.concept)]
                     * ((times * (k1 + 1.0))
                         / (times + k1 * (1.0 - b + b * length / self.average_length)));
             }
-            if needs.iter().all(|mask| found & mask != 0) {
-                scores.push((passage.id, score));
-            }
+            scores.push((passage.id, score));
         }
         scores
     }
@@ -896,7 +891,7 @@ mod tests {
         let found = evidence(conn, expression, &concept_of).expect(expression);
         let got = best(
             conn,
-            found.scores(Bm25Parameters::FTS5_DEFAULT, &[]),
+            found.scores(Bm25Parameters::FTS5_DEFAULT),
             None,
             usize::MAX,
         )
@@ -946,7 +941,7 @@ mod tests {
     }
 
     /// The score of every passage, counted over the tokens of the texts.
-    fn reference(corpus: &Corpus, needs: &[u64]) -> (Vec<(i64, f64)>, [u64; 6]) {
+    fn reference(corpus: &Corpus) -> (Vec<(i64, f64)>, [u64; 6]) {
         let rows: Vec<(i64, f64, [f64; 6])> = corpus
             .iter()
             .map(|(id, tokens)| {
@@ -961,18 +956,16 @@ mod tests {
         let mut scores = Vec::new();
         for (id, length, times) in rows {
             let mut score = 0.0;
-            let mut found = 0_u64;
             for (concept, &times) in times.iter().enumerate() {
                 if times == 0.0 {
                     continue;
                 }
-                found |= 1 << concept;
                 let n = with[concept] as f64;
                 let idf = ((passages - n + 0.5) / (n + 0.5)).ln();
                 score += if idf <= 0.0 { 1e-6 } else { idf }
                     * ((times * 2.2) / (times + 1.2 * (0.25 + 0.75 * length / average)));
             }
-            if found != 0 && needs.iter().all(|mask| found & mask != 0) {
+            if times.iter().any(|&times| times > 0.0) {
                 scores.push((id, score));
             }
         }
@@ -995,14 +988,12 @@ mod tests {
     fn assert_equals_reference(conn: &Connection, corpus: &Corpus) {
         let (expression, concept_of) = all_forms();
         let found = evidence(conn, &expression, &concept_of).expect("evidence");
-        for needs in [&[][..], &[0b10], &[0b1_0100], &[0b10, 0b1_0100]] {
-            let (expected, with) = reference(corpus, needs);
-            assert!(!expected.is_empty(), "the corpus has these words");
-            let got = found.scores(Bm25Parameters::FTS5_DEFAULT, needs);
-            assert_scores(&got, &expected, "forms of one concept");
-            for (concept, with) in (0..).zip(with) {
-                assert_eq!(found.passages_with(concept), with, "concept {concept}");
-            }
+        let (expected, with) = reference(corpus);
+        assert!(!expected.is_empty(), "the corpus has these words");
+        let got = found.scores(Bm25Parameters::FTS5_DEFAULT);
+        assert_scores(&got, &expected, "forms of one concept");
+        for (concept, with) in (0..).zip(with) {
+            assert_eq!(found.passages_with(concept), with, "concept {concept}");
         }
     }
 
@@ -1140,7 +1131,7 @@ mod tests {
         let found = evidence(&conn, "alfa", &[0]).expect("evidence");
         // 7 passages, 2 with the word, 14 tokens in all.
         let idf = (5.5_f64 / 2.5).ln();
-        let scores = |k1, b| found.scores(Bm25Parameters { k1, b }, &[]);
+        let scores = |k1, b| found.scores(Bm25Parameters { k1, b });
 
         assert_scores(&scores(0.0, 0.75), &[(1, idf), (2, idf)], "k1 0");
         assert_scores(&scores(1.2, 0.0), &[(1, idf), (2, idf * 6.6 / 4.2)], "b 0");
@@ -1165,7 +1156,7 @@ mod tests {
         add(&conn, 4, 1, "nada aqui");
         let scores = |form: &str| {
             let found = evidence(&conn, &format!("\"{form}\""), &[0]).expect("evidence");
-            found.scores(Bm25Parameters::FTS5_DEFAULT, &[])
+            found.scores(Bm25Parameters::FTS5_DEFAULT)
         };
         let expected = scores("relatorio");
         assert_eq!(expected.len(), 3);
@@ -1301,7 +1292,7 @@ mod tests {
                         for (concept, times) in counts.iter().flat_map(|row| &row.1) {
                             prop_assert!(concept_of.contains(concept) && *times >= 1);
                         }
-                        for (_, score) in found.scores(Bm25Parameters::FTS5_DEFAULT, &[]) {
+                        for (_, score) in found.scores(Bm25Parameters::FTS5_DEFAULT) {
                             prop_assert!(score.is_finite() && score >= 0.0);
                         }
                         if let Some(phrases) = phrases {
@@ -1401,7 +1392,7 @@ mod tests {
 
         let best: Vec<i64> = shared
             .with(|conn| {
-                let scores = found.evidence.scores(Bm25Parameters::FTS5_DEFAULT, &[]);
+                let scores = found.evidence.scores(Bm25Parameters::FTS5_DEFAULT);
                 best(conn, scores, None, 200)
             })
             .expect("best")
@@ -1694,7 +1685,7 @@ mod tests {
             .collect();
         let new = |expression: &str, concept_of: &[u8]| {
             let found = evidence(&conn, expression, concept_of).expect("evidence");
-            let scores = found.scores(Bm25Parameters::FTS5_DEFAULT, &[]);
+            let scores = found.scores(Bm25Parameters::FTS5_DEFAULT);
             best(&conn, scores, None, 200).expect("best")
         };
         let time = |run: &dyn Fn() -> Vec<(i64, f64)>| {

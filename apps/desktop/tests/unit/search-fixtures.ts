@@ -76,6 +76,8 @@ export type UpdateOptions = {
   typed_filters?: SearchUpdate["typed_filters"];
   meaning?: SearchUpdate["meaning"];
   events?: SearchUpdate["events"];
+  words?: SearchUpdate["words"];
+  why?: SearchUpdate["why"];
 };
 
 export function makeUpdate(options: UpdateOptions = {}): SearchUpdate {
@@ -94,6 +96,8 @@ export function makeUpdate(options: UpdateOptions = {}): SearchUpdate {
     marks: options.marks ?? [],
     typed_filters: options.typed_filters ?? [],
     ...(options.meaning ? { meaning: options.meaning } : {}),
+    words: options.words ?? [],
+    why: options.why ?? [],
     events: options.events ?? [],
     depth: {
       requested_hits: 24,

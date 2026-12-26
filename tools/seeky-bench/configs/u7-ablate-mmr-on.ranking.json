@@ -21,53 +21,7 @@
     "passages_per_document": 3
   },
   "document": {
-    "enabled": true,
-    "passages_per_document": 8,
-    "topk_k": 3,
-    "weights": {
-      "consensus": 1,
-      "coverage": 1,
-      "length": 0,
-      "p_max": 1,
-      "p_topk": 1,
-      "title": 1
-    }
-  },
-  "fusion": {
-    "class_weights": {
-      "conceptual": {
-        "dense": 3.0,
-        "filename": 0.1,
-        "lexical": 1.0,
-        "visual": 1.0
-      },
-      "identifier": {
-        "dense": 1.0,
-        "filename": 0.1,
-        "lexical": 1.0,
-        "visual": 1.0
-      },
-      "mixed": {
-        "dense": 1.0,
-        "filename": 1.0,
-        "lexical": 1.0,
-        "visual": 1.0
-      },
-      "navigational": {
-        "dense": 1.0,
-        "filename": 1.0,
-        "lexical": 1.0,
-        "visual": 1.0
-      }
-    },
-    "k": 60,
-    "kind": "query_class_weighted",
-    "weights": {
-      "dense": 1,
-      "filename": 1,
-      "lexical": 1,
-      "visual": 1
-    }
+    "passages_per_document": 8
   },
   "length": {
     "bm25_b": 0.75,
@@ -102,13 +56,10 @@
         "tokens": 2048
       }
     ],
-    "dense_min_tokens": null,
-    "prior_gamma": 0.1,
-    "reference_tokens": 1000
+    "dense_min_tokens": null
   },
   "query": {
     "class_rules": {
-      "conceptual_min_terms": 4,
       "identifier_requires_no_phrase": true,
       "navigational_max_phrase_terms": 3
     },

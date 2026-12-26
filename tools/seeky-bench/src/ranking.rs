@@ -7,7 +7,7 @@ use seeky_eval::KnobValues;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The value of each knob, by its path (`fusion.k`). A list is one knob.
+/// The value of each knob, by its path (`rerank.documents`). A list is one knob.
 pub type Knobs = BTreeMap<String, Value>;
 
 /// No search reaches this time limit of the reranker: one hour.
@@ -150,20 +150,23 @@ mod tests {
 
         let section = json!({
             "version": RANKING_CONFIG_VERSION,
-            "fusion": {"k": 30, "class_weights": {"identifier": {"lexical": 2.5}}},
-            "query": {"date_locales": ["en"]},
+            "candidate": {"lexical": 30},
+            "query": {
+                "date_locales": ["en"],
+                "class_rules": {"navigational_max_phrase_terms": 2},
+            },
         });
         let ranking = over_shipped(&section).expect("known knobs");
         let mut expected = shipped;
-        expected.fusion.k = 30.0;
-        expected.fusion.class_weights.identifier.lexical = 2.5;
+        expected.candidate.lexical = 30;
+        expected.query.class_rules.navigational_max_phrase_terms = 2;
         expected.query.date_locales.remove(0);
         assert_eq!(ranking, expected);
         assert_eq!(
             json!(changed(&document(&ranking))),
             json!({
-                "fusion.class_weights.identifier.lexical": 2.5,
-                "fusion.k": 30.0,
+                "candidate.lexical": 30,
+                "query.class_rules.navigational_max_phrase_terms": 2,
                 "query.date_locales": ["en"],
             })
         );
@@ -198,27 +201,45 @@ mod tests {
             "{}",
             failure.message
         );
-        let ranking = over_shipped(&json!({"version": 3, "score": {"enabled": true}}))
+        let ranking = over_shipped(&json!({"version": 3, "score": {"saturation": 0.5}}))
             .expect("the score is a section of the ranking");
-        assert!(ranking.score.enabled);
-        let failure = over_shipped(&json!({"score": {"weight": 1}})).expect_err("no knob");
-        assert!(
-            failure.message.contains("`score.weight`"),
-            "{}",
-            failure.message
-        );
+        assert_eq!(ranking.score.saturation, 0.5);
+        // The knobs of the order that the score replaced, and one that never was.
+        for (section, knob) in [
+            (json!({"fusion": {"k": 30}}), "`fusion.k`"),
+            (json!({"score": {"enabled": true}}), "`score.enabled`"),
+            (
+                json!({"document": {"enabled": false}}),
+                "`document.enabled`",
+            ),
+            (
+                json!({"query": {"identifier_context": "required"}}),
+                "`query.identifier_context`",
+            ),
+            (json!({"score": {"weight": 1}}), "`score.weight`"),
+        ] {
+            let failure = over_shipped(&section).expect_err("no knob");
+            assert_eq!(failure.code, 2);
+            assert!(failure.message.contains(knob), "{}", failure.message);
+        }
     }
 
     // SPEC-0003-R42
     #[test]
     fn an_unknown_ranking_knob_is_refused_by_name() {
         for (section, knob) in [
-            (json!({"fusion": {"kk": 30}}), "`fusion.kk`"),
-            (json!({"fusion.k": 30}), "`fusion.k`"),
-            (json!({"fussion": {}}), "`fussion`"),
-            (json!({"fusion": 30}), "`fusion`"),
-            (json!({"fusion": {"k": {"value": 30}}}), "`fusion.k.value`"),
-            (json!({"fusion": {"k": "30"}}), "`fusion.k`"),
+            (json!({"candidate": {"kk": 30}}), "`candidate.kk`"),
+            (json!({"candidate.lexical": 30}), "`candidate.lexical`"),
+            (json!({"candidat": {}}), "`candidat`"),
+            (json!({"candidate": 30}), "`candidate`"),
+            (
+                json!({"candidate": {"lexical": {"value": 30}}}),
+                "`candidate.lexical.value`",
+            ),
+            (
+                json!({"candidate": {"lexical": "30"}}),
+                "`candidate.lexical`",
+            ),
             (
                 json!({"candidate": {"dense": 10, "lexical": -1}}),
                 "`candidate.lexical`",

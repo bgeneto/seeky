@@ -161,6 +161,8 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C58 | `qrels-drafter apply-review` leaves a passage as the evidence of a file when a checker gives the passage the grade 0 and keeps that of the file; `judgments add-pool` then refuses the pool. It happened once in 11,126 pairs, and the evidence was taken out by hand. (C54 to C57 are findings of the later waves) | M | S10.1 |
 | C59 | The reader of TIFF files has a memory limit of its own: a page in RGB above about 26.7 million pixels, or with transparency above 20 million, is refused, although ADR-0107 allows 40 million. None of the 154 TIFF files of the real copy is that large | E | S10.1 |
 | C60 | `seeky-bench ocr` decoded every page before the baseline of O2 and left out pictures above 16.8 million pixels, so the memory of decoding was never counted. With it, pictures of 40 million pixels with transparency (1,067 MB) and progressive JPEG (1,021 and 1,140 MB) passed the 1,000 MB of O2 | M | Repaired at the gate of Wave 2: transparency is taken out in place (954 MB), and a picture that needs more than 200 MB to be decoded is refused (ADR-0113) |
+| C61 | The list of the application still joins two rows of one document (`rowKeys`, SPEC-0014-R136), which the engine never sends any more | P | S10.1 |
+| C62 | SPEC-0010 §4.2 shows the first values of the reranker (30 documents, 2 passages, 60 pairs) beside the values of today (10, 1, 10), so a reader takes the wrong ones | P | S10.1 |
 
 ## D. Speed and wasted work
 

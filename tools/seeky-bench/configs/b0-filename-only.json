@@ -11,54 +11,8 @@
       "dense": 0,
       "visual": 0
     },
-    "fusion": {
-      "kind": "rrf",
-      "k": 60.0,
-      "weights": {
-        "filename": 1.0,
-        "lexical": 1.0,
-        "dense": 1.0,
-        "visual": 1.0
-      },
-      "class_weights": {
-        "navigational": {
-          "filename": 1.0,
-          "lexical": 1.0,
-          "dense": 1.0,
-          "visual": 1.0
-        },
-        "identifier": {
-          "filename": 1.0,
-          "lexical": 1.0,
-          "dense": 1.0,
-          "visual": 1.0
-        },
-        "conceptual": {
-          "filename": 1.0,
-          "lexical": 1.0,
-          "dense": 1.0,
-          "visual": 1.0
-        },
-        "mixed": {
-          "filename": 1.0,
-          "lexical": 1.0,
-          "dense": 1.0,
-          "visual": 1.0
-        }
-      }
-    },
     "document": {
-      "enabled": false,
-      "passages_per_document": 8,
-      "topk_k": 3,
-      "weights": {
-        "p_max": 1.0,
-        "p_topk": 1.0,
-        "coverage": 1.0,
-        "title": 1.0,
-        "consensus": 1.0,
-        "length": 0.0
-      }
+      "passages_per_document": 8
     },
     "dedupe": {
       "enabled": false,
@@ -101,9 +55,7 @@
           "tokens": 2048,
           "factor": 1.0
         }
-      ],
-      "reference_tokens": 1000,
-      "prior_gamma": 0.1
+      ]
     },
     "rerank": {
       "enabled": false,
@@ -144,8 +96,7 @@
       ],
       "class_rules": {
         "identifier_requires_no_phrase": true,
-        "navigational_max_phrase_terms": 3,
-        "conceptual_min_terms": 4
+        "navigational_max_phrase_terms": 3
       }
     }
   }

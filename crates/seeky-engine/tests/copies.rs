@@ -270,8 +270,8 @@ fn copies_do_not_make_a_text_repeated() -> TestResult {
 
 #[test]
 fn the_shown_copy_is_the_same_in_every_emission() -> TestResult {
-    // SPEC-0010-R76: `Instant` does not join; every later emission shows the
-    // same member, and the blocking search too.
+    // SPEC-0010-R76, R90: every emission shows the same member, and the blocking
+    // search too.
     let corpus = Corpus::new("copies-session")?;
     corpus.file("a/report.txt", TEXT, 1)?;
     corpus.file("b/report.txt", TEXT, 3)?;
@@ -289,9 +289,8 @@ fn the_shown_copy_is_the_same_in_every_emission() -> TestResult {
     }
 
     assert_eq!(updates[0].stage, Emission::Instant);
-    assert_eq!(updates[0].response.hits.len(), 3);
     assert!(updates.len() > 1);
-    for update in &updates[1..] {
+    for update in &updates {
         assert_eq!(paths(&update.response.hits), ["b/report.txt"]);
         assert_eq!(count(&update.response.hits[0]), 2);
     }

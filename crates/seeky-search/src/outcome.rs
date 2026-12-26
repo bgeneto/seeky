@@ -5,13 +5,11 @@ use crate::RankingError;
 use crate::document::{DocumentGroup, DocumentLayerReport, DuplicateCluster, LengthBiasReport};
 use crate::snippet::{self, ExtractOptions, PassageInput, SnippetClock, SnippetReport};
 use seeky_core::{
-    CancelToken, ChunkContext, DedupeReport, DegradeReason, DepthReport, DocId, DocumentSignals,
-    FilterReport, HitUnit, Locator, PassageId, PassageSpan, QueryAnalysis, QueryWords, RankedHit,
-    RankingCandidateDepths, RankingDiagnostics, RankingEvent, RerankOutcome, RetrieverRank,
-    ScoreDiagnostics, SearchHit, SnippetConfig, SnippetError, SnippetQuery, SnippetScorer,
-    StageTiming, UnitRef,
+    CancelToken, ChunkContext, DedupeReport, DegradeReason, DepthReport, FilterReport, HitUnit,
+    Locator, PassageId, PassageSpan, QueryAnalysis, QueryWords, RankedHit, RankingCandidateDepths,
+    RankingDiagnostics, RankingEvent, RerankOutcome, RetrieverRank, ScoreDiagnostics, SearchHit,
+    SnippetConfig, SnippetError, SnippetQuery, SnippetScorer, StageTiming, UnitRef,
 };
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 /// v1.1 pipeline output: hits plus depth and filter diagnostics.
@@ -58,15 +56,16 @@ pub struct RankingOutcome {
     pub analysis: QueryAnalysis,
     /// Document-layer groups.
     pub documents: Vec<DocumentGroup>,
-    /// What the document layer did; `None` when the layer is disabled (WP-4.4).
+    /// What the document layer did; `None` for a pass that stopped before the
+    /// reranked stage (WP-4.4).
     pub document: Option<DocumentLayerReport>,
     /// Dedupe counters when the stage ran.
     pub dedupe: Option<DedupeReport>,
-    /// Canonical results with the alternates they hide (R33); empty when the
-    /// document layer or dedupe is disabled.
+    /// Canonical results with the alternates they hide (R33); empty when dedupe
+    /// is disabled.
     pub duplicates: Vec<DuplicateCluster>,
     /// Per-bucket length-bias profile of the ordered document list (R38;
-    /// WP-4.6); `None` when the document layer is disabled.
+    /// WP-4.6); `None` when `document` is.
     pub length: Option<LengthBiasReport>,
     /// Reranked emission outcome.
     pub rerank: RerankOutcome,
@@ -116,13 +115,7 @@ impl RankingOutcome {
                     RankingEvent::Degraded { .. } => None,
                 })
                 .collect(),
-            signals: self
-                .documents
-                .iter()
-                .map(|document| (document.doc_id.clone(), document.signals))
-                .collect::<Vec<(DocId, DocumentSignals)>>(),
             query_rules: self.analysis.rules.clone(),
-            query_emphasis: crate::query::route(self.analysis.class, &self.analysis.rules).emphasis,
             dedupe: self.dedupe,
             rerank: self.rerank,
             shortfall: self.shortfall,
@@ -197,8 +190,6 @@ pub struct BuiltHits {
     /// does not say what kind of unit it is, and which is that of another
     /// passage of the file where [`SnippetPass::shown`] has one.
     pub units: Vec<UnitRef>,
-    /// The score of each hit as computed, before it is rounded, aligned 1:1.
-    pub scores: Vec<f64>,
     /// The structured snippet of each hit, aligned 1:1; `None` without a
     /// snippet. SPEC-0002 v2 projects these without duplicating the text.
     pub snippets: Vec<Option<seeky_core::Snippet>>,
@@ -247,19 +238,6 @@ impl ScoreScale {
     }
 }
 
-/// The order of the results (SPEC-0002-R18): the score as computed, then
-/// document ID, chunk start, chunk end, and unit.
-pub(crate) fn shown_order(left: (&ChunkContext, f64), right: (&ChunkContext, f64)) -> Ordering {
-    right
-        .1
-        .partial_cmp(&left.1)
-        .unwrap_or(Ordering::Equal)
-        .then_with(|| left.0.doc_id.cmp(&right.0.doc_id))
-        .then_with(|| left.0.start.cmp(&right.0.start))
-        .then_with(|| left.0.end.cmp(&right.0.end))
-        .then_with(|| left.0.unit.cmp(&right.0.unit))
-}
-
 /// Build the v1 hit list from hydrated candidates.
 ///
 /// The v1 `SearchHit.snippet` is exactly the snippet's `text` (R31) — the bare
@@ -268,10 +246,8 @@ pub(crate) fn shown_order(left: (&ChunkContext, f64), right: (&ChunkContext, f64
 /// its canonical text and the passage span as the whole text; the hit's
 /// character offsets stay the passage's own (SPEC-0002 v1 is unchanged).
 ///
-/// A file without text has no snippet. `held` names the files that stand at a
-/// place of their own among reranked documents, with that place (SPEC-0010-R49):
-/// they are not ordered by their score, and each takes the score of the nearest
-/// document before it, else of the first one after it.
+/// The results come in their order (SPEC-0010-R87 to R89, SPEC-0002-R18), and
+/// nothing sorts them again. A file without text has no snippet.
 ///
 /// # Errors
 ///
@@ -283,48 +259,13 @@ pub fn build_hits(
     query: &str,
     sources: &HitSources<'_>,
     snippets: &SnippetPass<'_>,
-    held: &[(UnitRef, usize)],
 ) -> Result<BuiltHits, RankingError> {
-    built(top, query, sources, snippets, Order::ByScore(held))
-}
-
-/// [`build_hits`] for results that are in their order already, as the score of
-/// SPEC-0010-R85 leaves them: nothing sorts them again.
-pub(crate) fn build_hits_in_order(
-    top: Vec<(ChunkContext, f64)>,
-    query: &str,
-    sources: &HitSources<'_>,
-    snippets: &SnippetPass<'_>,
-) -> Result<BuiltHits, RankingError> {
-    built(top, query, sources, snippets, Order::AsGiven)
-}
-
-/// Where each result of a list stands.
-#[derive(Clone, Copy)]
-enum Order<'a> {
-    /// By score; a held file at the place that it has.
-    ByScore(&'a [(UnitRef, usize)]),
-    AsGiven,
-}
-
-fn built(
-    top: Vec<(ChunkContext, f64)>,
-    query: &str,
-    sources: &HitSources<'_>,
-    snippets: &SnippetPass<'_>,
-    order: Order<'_>,
-) -> Result<BuiltHits, RankingError> {
-    let held = match order {
-        Order::ByScore(held) => held,
-        Order::AsGiven => &[],
-    };
     let lexical: HashSet<UnitRef> = sources.lexical.iter().copied().collect();
     let dense: HashSet<UnitRef> = sources.dense.iter().copied().collect();
     let filename: HashSet<UnitRef> = sources.filename.iter().copied().collect();
     let _span = tracing::info_span!("search.snippets", results = top.len()).entered();
 
-    // Snippets first, in result order, so the later sort cannot mis-associate
-    // them (R15): one bounded batch per hit list.
+    // Snippets in result order (R15): one bounded batch per hit list.
     let (texts, details, report, degraded) = if snippets.enabled {
         // S3.4: a hit an earlier emission of this pass already dressed keeps
         // that snippet, provided the passage text is the same one it was
@@ -416,66 +357,15 @@ fn built(
         )
     };
 
-    let place_of = |unit: UnitRef| {
-        held.iter()
-            .find(|(held, _)| *held == unit)
-            .map(|(_, place)| *place)
-    };
-    // A file at a place of its own does not stretch the scale of the others.
-    let ordered_scores = top
-        .iter()
-        .filter(|(context, _)| place_of(context.unit).is_none())
-        .map(|(_, score)| *score);
-    let scale = if ordered_scores.clone().next().is_some() {
-        ScoreScale::over(ordered_scores)
-    } else {
-        ScoreScale::over(top.iter().map(|(_, score)| *score))
-    };
-
-    // The structured snippets and the units move with their hits, so
-    // `hit_index` stays exact (SPEC-0002-R39).
-    let mut rows: Vec<(ChunkContext, f64, String, Option<seeky_core::Snippet>)> = top
-        .into_iter()
-        .zip(texts)
-        .zip(details)
-        .map(|(((context, score), text), detail)| (context, score, text, detail))
-        .collect();
-    // The score as computed orders the list, once: it is rounded afterwards.
-    if let Order::ByScore(_) = order {
-        rows.sort_by(|left, right| shown_order((&left.0, left.1), (&right.0, right.1)));
-    }
-    let (mut placed, mut rows): (Vec<_>, Vec<_>) = rows
-        .into_iter()
-        .partition(|row| place_of(row.0.unit).is_some());
-    placed.sort_by_key(|row| place_of(row.0.unit));
-    for row in placed {
-        let place = place_of(row.0.unit).unwrap_or(usize::MAX).min(rows.len());
-        rows.insert(place, row);
-    }
-
-    let mut scores: Vec<f64> = rows.iter().map(|row| scale.apply(row.1)).collect();
-    let is_document: Vec<bool> = rows
-        .iter()
-        .map(|row| place_of(row.0.unit).is_none())
-        .collect();
-    let mut nearest = scores
-        .iter()
-        .zip(&is_document)
-        .find(|(_, document)| **document)
-        .map(|(score, _)| *score);
-    for (score, document) in scores.iter_mut().zip(&is_document) {
-        if *document {
-            nearest = Some(*score);
-        } else if let Some(nearest) = nearest {
-            *score = nearest;
-        }
-    }
+    // The score as computed has ordered the list; it is rounded only here.
+    let scale = ScoreScale::over(top.iter().map(|(_, score)| *score));
 
     let shown = snippets.shown;
-    let mut hits: Vec<SearchHit> = Vec::with_capacity(rows.len());
-    let mut units = Vec::with_capacity(rows.len());
-    let mut snippets = Vec::with_capacity(rows.len());
-    for ((context, _, text, detail), computed) in rows.into_iter().zip(&scores) {
+    let mut hits: Vec<SearchHit> = Vec::with_capacity(top.len());
+    let mut units = Vec::with_capacity(top.len());
+    let mut snippets = Vec::with_capacity(top.len());
+    for (((context, computed), text), detail) in top.into_iter().zip(texts).zip(details) {
+        let computed = scale.apply(computed);
         let mut matched = Vec::new();
         if lexical.contains(&context.unit) {
             matched.push("bm25".to_string());
@@ -523,7 +413,6 @@ fn built(
     Ok(BuiltHits {
         hits,
         units,
-        scores,
         snippets,
         report,
         degraded,
@@ -548,12 +437,14 @@ fn passage_locator(context: &ChunkContext) -> Locator {
     })
 }
 
-/// The ranked view of hits whose order is the order of the list, as the score
-/// of SPEC-0010-R85 leaves them.
-pub(crate) fn ranked_hits_in_order(
+/// The R8 view of the returned hits: their order is the order of the list, as
+/// the score of SPEC-0010-R85 leaves them. The passage of a file without text is
+/// 0.
+#[must_use]
+pub fn ranked_hits(
     hits: &[SearchHit],
     units: &[UnitRef],
-    ranks: &std::collections::HashMap<UnitRef, Vec<RetrieverRank>>,
+    ranks: &HashMap<UnitRef, Vec<RetrieverRank>>,
 ) -> Vec<RankedHit> {
     hits.iter()
         .zip(units)
@@ -564,33 +455,6 @@ pub(crate) fn ranked_hits_in_order(
             ranks: ranks.get(unit).cloned().unwrap_or_default(),
         })
         .collect()
-}
-
-/// Build the R8-ranked view of the returned hits.
-///
-/// The hits are in their order already, so the view keeps it. Only the passages
-/// of one document whose scores are equal as computed order by their ID here
-/// (SPEC-0010-R8); the hits order those by their offsets (SPEC-0002-R18).
-/// `scores` are the scores as computed, aligned with `hits`. The passage of a
-/// file without text is 0.
-#[must_use]
-pub fn ranked_hits(
-    hits: &[SearchHit],
-    units: &[UnitRef],
-    scores: &[f64],
-    ranks: &std::collections::HashMap<UnitRef, Vec<RetrieverRank>>,
-) -> Vec<RankedHit> {
-    let mut ranked: Vec<(f64, RankedHit)> = scores
-        .iter()
-        .copied()
-        .zip(ranked_hits_in_order(hits, units, ranks))
-        .collect();
-    for tied in ranked.chunk_by_mut(|left, right| {
-        left.0.total_cmp(&right.0).is_eq() && left.1.doc_id == right.1.doc_id
-    }) {
-        tied.sort_by_key(|(_, hit)| hit.passage_id);
-    }
-    ranked.into_iter().map(|(_, hit)| hit).collect()
 }
 
 /// Unit tests of the v1 hit assembly and the snippet wiring.
@@ -717,8 +581,7 @@ mod tests {
                 .map(|_| {
                     let top = top.clone();
                     let started = std::time::Instant::now();
-                    let built =
-                        build_hits(top, query, &sources(), &pass.pass(), &[]).expect("hits");
+                    let built = build_hits(top, query, &sources(), &pass.pass()).expect("hits");
                     let elapsed = started.elapsed().as_secs_f64() * 1e3;
                     assert_eq!(built.report.expect("report").computed, hits);
                     elapsed
@@ -734,66 +597,6 @@ mod tests {
     }
 
     #[test]
-    fn hit_order_keeps_the_frozen_spec0002_order() {
-        // SPEC-0002-R18: score, document ID, start, end, chunk ID.
-        let pass = Pass::new(true, &["same"]);
-        let built = build_hits(
-            vec![
-                (context(6, "c", 0), 0.5),
-                (context(5, "c", 5), 0.5),
-                (context(2, "a", 0), 0.5),
-            ],
-            "same",
-            &sources(),
-            &pass.pass(),
-            &[],
-        )
-        .expect("hits");
-        let order: Vec<(&str, i64)> = built
-            .hits
-            .iter()
-            .map(|hit| (hit.doc_id.as_str(), hit.start))
-            .collect();
-        assert_eq!(order, vec![("a", 0), ("c", 0), ("c", 5)]);
-        assert_eq!(built.hits[0].score, 1.0);
-        assert_eq!(built.report.expect("report").computed, 3);
-    }
-
-    #[test]
-    fn rounding_a_score_moves_no_result() {
-        // SPEC-0010-R8, SPEC-0002-R18: both show the score 1.0, and the one
-        // with the higher score stays first.
-        let pass = Pass::new(false, &[]);
-        let built = build_hits(
-            vec![(context(2, "a", 0), 0.9999), (context(1, "b", 0), 1.0)],
-            "same",
-            &sources(),
-            &pass.pass(),
-            &[],
-        )
-        .expect("hits");
-        let order: Vec<(&str, f64)> = built
-            .hits
-            .iter()
-            .map(|hit| (hit.doc_id.as_str(), hit.score))
-            .collect();
-        assert_eq!(order, vec![("b", 1.0), ("a", 1.0)]);
-        let ranked = ranked_hits(
-            &built.hits,
-            &built.units,
-            &built.scores,
-            &std::collections::HashMap::new(),
-        );
-        assert_eq!(
-            ranked
-                .iter()
-                .map(|hit| hit.doc_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["b", "a"]
-        );
-    }
-
-    #[test]
     fn partial_hit_carries_the_typed_reason() {
         // ADR-0058 decision 9: a result-level flag carries both the partial
         // state and the typed reason; a complete hit still omits both keys.
@@ -802,7 +605,7 @@ mod tests {
         chunk.partial_reason = Some(seeky_core::PartialReason::CharBudget);
         let pass = Pass::new(false, &[]);
         let built =
-            build_hits(vec![(chunk, 1.0)], "chunk", &sources(), &pass.pass(), &[]).expect("hits");
+            build_hits(vec![(chunk, 1.0)], "chunk", &sources(), &pass.pass()).expect("hits");
         let hit = &built.hits[0];
         assert!(hit.partial);
         assert_eq!(
@@ -811,14 +614,8 @@ mod tests {
         );
 
         let complete = context(2, "b", 0);
-        let built = build_hits(
-            vec![(complete, 1.0)],
-            "chunk",
-            &sources(),
-            &pass.pass(),
-            &[],
-        )
-        .expect("hits");
+        let built =
+            build_hits(vec![(complete, 1.0)], "chunk", &sources(), &pass.pass()).expect("hits");
         assert!(!built.hits[0].partial);
         assert_eq!(built.hits[0].partial_reason, None);
     }
@@ -835,7 +632,6 @@ mod tests {
             "renovação",
             &sources(),
             &pass.pass(),
-            &[],
         )
         .expect("hits");
         let expected = crate::snippet::extract(
@@ -878,7 +674,6 @@ mod tests {
             "palavra",
             &sources(),
             &pass.pass(),
-            &[],
         )
         .expect("hits");
         let snippet = &built.hits[0].snippet;
@@ -901,7 +696,6 @@ mod tests {
                 filename: &[],
             },
             &pass.pass(),
-            &[],
         )
         .expect("hits");
         assert_eq!(built.hits[0].snippet, "");
@@ -919,7 +713,6 @@ mod tests {
             "any",
             &sources(),
             &pass.pass(),
-            &[],
         )
         .expect("hits");
         assert_eq!(built.hits[0].score, 1.0);
@@ -939,7 +732,6 @@ mod tests {
                 "any",
                 &sources(),
                 &pass.pass(),
-                &[],
             )
             .expect("hits");
             let ids: Vec<&str> = built.hits.iter().map(|hit| hit.doc_id.as_str()).collect();
@@ -965,7 +757,6 @@ mod tests {
             "any",
             &sources(),
             &pass.pass(),
-            &[],
         )
         .expect("hits");
         assert_eq!(built.hits[0].score, 1.0);
@@ -981,42 +772,12 @@ mod tests {
             "any",
             &sources(),
             &pass.pass(),
-            &[],
         )
         .expect_err("NaN must not become a hit");
         assert!(matches!(
             error,
             RankingError::NonFiniteScore { retriever: "fuse" }
         ));
-    }
-
-    #[test]
-    fn ties_are_broken_by_stable_ids_in_the_ranked_view() {
-        // SPEC-0010-R8: all scores equal, document then passage ascending.
-        let pass = Pass::new(true, &["same"]);
-        let built = build_hits(
-            vec![
-                (context(6, "c", 0), 1.0),
-                (context(5, "c", 5), 1.0),
-                (context(2, "a", 0), 1.0),
-            ],
-            "same",
-            &sources(),
-            &pass.pass(),
-            &[],
-        )
-        .expect("hits");
-        let ranked = ranked_hits(
-            &built.hits,
-            &built.units,
-            &built.scores,
-            &std::collections::HashMap::new(),
-        );
-        let order: Vec<(&str, i64)> = ranked
-            .iter()
-            .map(|hit| (hit.doc_id.as_str(), hit.passage_id.0))
-            .collect();
-        assert_eq!(order, vec![("a", 2), ("c", 5), ("c", 6)]);
     }
 
     #[test]
@@ -1075,7 +836,7 @@ mod tests {
 
         let mut snippet_pass = pass.pass();
         snippet_pass.reuse = Some(&reuse);
-        let built = build_hits(top, "chunk", &sources(), &snippet_pass, &[]).expect("hits");
+        let built = build_hits(top, "chunk", &sources(), &snippet_pass).expect("hits");
 
         let non_empty = built
             .hits

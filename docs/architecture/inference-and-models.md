@@ -191,8 +191,8 @@ token_budget = 280                    # visual soft tokens, for models that feed
   exists; a visual channel exists only in a specialized design (a unified model
   embeds images into the text channel's space). Rebuilding one channel never
   rebuilds another. Raw scores from different modalities are never compared,
-  even inside one shared space (modality gap); fusion works on ranks or
-  calibrated scores.
+  even inside one shared space (modality gap); a visual channel needs its own
+  scaling before it enters the relevance score (ADR-0110).
 - The provisioner knows which generation recipe the database expects; if its
   model is missing, the semantic lane pauses with a repair action while lexical
   search continues ([ADR-0018](../adr/0018-lexical-first-availability.md)).

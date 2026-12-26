@@ -23,9 +23,9 @@ use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
     BackendDescriptor, BooleanExpr, ChannelId, Concept, FileSet, FilenameIndex, FilenameQuery,
-    FilenameScoring, IdentifierContext, IndexError, IndexKind, LexicalAnswer, LexicalIndex,
-    LexicalQuery, MAX_CONCEPTS, Metric, Modality, NameAnswer, NameHit, PassageId, QueryVector,
-    Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    FilenameScoring, IndexError, IndexKind, LexicalAnswer, LexicalIndex, LexicalQuery,
+    MAX_CONCEPTS, Metric, Modality, NameAnswer, NameHit, PassageId, QueryVector, Scored,
+    UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use std::cell::RefCell;
 use std::cmp::{Ordering as Rank, Reverse};
@@ -280,23 +280,12 @@ impl SqliteLexicalIndex {
             )
         };
         let concepts = &query.concepts[..query.concepts.len().min(MAX_CONCEPTS)];
-        let has_code = concepts.iter().any(|concept| concept.kind.is_code());
-        // SPEC-0010-R70: with `Dropped`, only the codes of a query with a code
-        // are searched.
-        let codes_only =
-            has_code && !query.codes_first && query.context == IdentifierContext::Dropped;
-        let searched = |concept: &Concept| !codes_only || concept.kind.is_code();
         // The trigram variant matches parts of words as it is: it has no start
         // of a word, and its vocabulary holds no words to call common.
         if !self.analyzer.is_trigram() {
-            decide_starts(connection, &table, concepts, &searched, by_start)?;
+            decide_starts(connection, &table, concepts, by_start)?;
         }
-        // A query that must have its context keeps every word (SPEC-0010-R63).
-        let required =
-            has_code && !query.codes_first && query.context == IdentifierContext::Required;
-        let high_df = self
-            .high_df_terms()
-            .filter(|_| !required && !query.every_word);
+        let high_df = self.high_df_terms().filter(|_| !query.every_word);
         let none = CommonTerms::default();
         let kept = high_df.as_ref().map_or(&none, |terms| &terms.common).apply(
             concepts,
@@ -307,47 +296,35 @@ impl SqliteLexicalIndex {
         let shortest = self.analyzer.min_term_chars();
         let mut expression = Expression::default();
         for ((number, concept), stays) in (0_u8..).zip(concepts).zip(kept.concepts) {
-            if !stays || !searched(concept) {
+            if !stays {
                 continue;
             }
             let start = by_start.get(usize::from(number)) == Some(&true);
             expression.concept(number, concept, start, shortest);
         }
-        if !codes_only {
-            // The function words are whole words, numbered after the concepts
-            // while there is room.
-            let numbers = (0..MAX_CONCEPTS as u8).skip(concepts.len());
-            let words = query.function_words.iter().zip(kept.function_words);
-            for (number, (word, stays)) in numbers.zip(words) {
-                if stays {
-                    expression.phrase(number, word, false, shortest);
-                }
+        // The function words are whole words, numbered after the concepts while
+        // there is room.
+        let numbers = (0..MAX_CONCEPTS as u8).skip(concepts.len());
+        let words = query.function_words.iter().zip(kept.function_words);
+        for (number, (word, stays)) in numbers.zip(words) {
+            if stays {
+                expression.phrase(number, word, false, shortest);
             }
         }
         if expression.concept_of.is_empty() {
             let found = evidence::unmatched(connection, &table)?;
             return Ok((Vec::new(), kept_for(found, &[])));
         }
-        let needs = if query.codes_first {
-            Vec::new()
-        } else {
-            needs(concepts, query.context, &expression.concept_of)
-        };
         let phrases = Phrases {
             expression: &expression.text,
             concept_of: &expression.concept_of,
         };
         let found = evidence::read(connection, &table, &phrases)?;
-        let scores = found.scores(query.bm25, &needs);
-        let codes = if query.codes_first {
-            code_mask(concepts)
-        } else {
-            0
-        };
+        let scores = found.scores(query.bm25);
         // Those with more codes of the query first (SPEC-0010-R88); within one
         // number of codes by score, then by ID.
         let mut rows = Vec::new();
-        for scores in found.by_codes(scores, codes) {
+        for scores in found.by_codes(scores, code_mask(concepts)) {
             let room = limit - rows.len();
             rows.extend(evidence::best(connection, scores, files, room)?);
             if rows.len() == limit {
@@ -433,7 +410,6 @@ fn decide_starts(
     connection: &Connection,
     table: &str,
     concepts: &[Concept],
-    searched: &dyn Fn(&Concept) -> bool,
     by_start: &mut [bool],
 ) -> Result<()> {
     let sql = format!("SELECT 1 FROM {table} WHERE {table} MATCH ?1 LIMIT 1");
@@ -451,12 +427,10 @@ fn decide_starts(
         // The index has the word itself when it has either spelling.
         let typed = typed_spelling(concept);
         let word = concept.forms.first();
-        *start = searched(concept)
-            && concept.by_its_start(|form| {
-                has(form)
-                    || typed
-                        .is_some_and(|typed| word.is_some_and(|word| word == form) && has(typed))
-            });
+        *start = concept.by_its_start(|form| {
+            has(form)
+                || typed.is_some_and(|typed| word.is_some_and(|word| word == form) && has(typed))
+        });
     }
     failure
         .into_inner()
@@ -470,25 +444,6 @@ fn code_mask(concepts: &[Concept]) -> u64 {
         .enumerate()
         .filter(|(_, concept)| concept.kind.is_code())
         .fold(0, |mask, (number, _)| mask | (1 << number))
-}
-
-/// What a passage must have of a query with a code, as masks of which it needs
-/// one concept each (SPEC-0010-R70): one of the codes, and with `Required` one
-/// of the other words too, when the expression has any.
-fn needs(concepts: &[Concept], context: IdentifierContext, searched: &[u8]) -> Vec<u64> {
-    let (mut codes, mut words) = (0_u64, 0_u64);
-    for (number, concept) in concepts.iter().enumerate() {
-        if concept.kind.is_code() {
-            codes |= 1 << number;
-        } else if searched.iter().any(|&at| usize::from(at) == number) {
-            words |= 1 << number;
-        }
-    }
-    match context {
-        _ if codes == 0 => Vec::new(),
-        IdentifierContext::Required if words != 0 => vec![codes, words],
-        _ => vec![codes],
-    }
 }
 
 impl LexicalIndex for SqliteLexicalIndex {
@@ -629,7 +584,6 @@ impl FilenameIndex for SqlFilenameIndex {
                         file,
                         unit: UnitRef::Passage(passage),
                         score: 1.0 / (hits.len() as f32 + 1.0),
-                        every_word: false,
                     });
                 }
                 hits.truncate(limit);
@@ -1243,7 +1197,7 @@ mod tests {
     fn rows_of(connection: &Connection, concept: &Concept) -> (Vec<i64>, bool, String) {
         let mut by_start = [false];
         let asked = std::slice::from_ref(concept);
-        decide_starts(connection, "t", asked, &|_| true, &mut by_start).unwrap();
+        decide_starts(connection, "t", asked, &mut by_start).unwrap();
         let mut expression = Expression::default();
         expression.concept(0, concept, by_start[0], 1);
         let rows = connection

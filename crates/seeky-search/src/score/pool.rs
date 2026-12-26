@@ -9,7 +9,7 @@ use super::why::{Candidates, Why};
 use super::{Meaning, MeaningList, ScoreConcept, TextInput, score};
 use crate::RankingError;
 use crate::document::copies::by_place;
-use crate::retrieve::{FusionRanking, Unanswered};
+use crate::retrieve::{SourceRanking, Unanswered};
 use seeky_core::{
     ChunkContext, Concept, CosineRange, DocId, Emission, FilterReport, Hydration, MAX_CONCEPTS,
     Modality, QueryAnalysis, QueryWords, RankingConfig, Reasons, ResultScore, RetrieverKind,
@@ -20,7 +20,7 @@ use std::collections::HashMap;
 /// What the score of one list is made of.
 pub(crate) struct PoolRequest<'a> {
     /// The lists of the retrievers.
-    pub rankings: &'a [FusionRanking],
+    pub rankings: &'a [SourceRanking],
     /// The context of every candidate that the snapshot has.
     pub contexts: &'a HashMap<UnitRef, ChunkContext>,
     /// Whether the request may return a candidate. One that it may not takes
@@ -49,14 +49,14 @@ pub(crate) struct Pool {
 
 /// The candidates: the units of text of all lists, each once. A visual unit
 /// has no text to show (ADR-0023).
-pub(crate) fn candidates(rankings: &[FusionRanking]) -> Vec<UnitRef> {
+pub(crate) fn candidates(rankings: &[SourceRanking]) -> Vec<UnitRef> {
     let mut units = by_place(rankings);
     units.retain(|unit| unit.modality() == Modality::Text);
     units
 }
 
 /// The place of each unit in each list that has it (R43).
-pub(crate) fn ranks(rankings: &[FusionRanking]) -> HashMap<UnitRef, Vec<RetrieverRank>> {
+pub(crate) fn ranks(rankings: &[SourceRanking]) -> HashMap<UnitRef, Vec<RetrieverRank>> {
     let mut ranks: HashMap<UnitRef, Vec<RetrieverRank>> = HashMap::new();
     for list in rankings {
         for (place, unit) in list.units.iter().enumerate() {
@@ -332,15 +332,17 @@ impl ScoreLog {
     }
 
     /// The words of the query and why each of `units` is there
-    /// (SPEC-0002-R79); `None` when the score ordered no list.
+    /// (SPEC-0002-R79); empty before the first list is scored.
     pub(crate) fn reasons(
         &self,
         analysis: &QueryAnalysis,
         filter: Option<&FilterReport>,
         units: &[UnitRef],
-    ) -> Option<Reasons> {
-        let parts = self.parts.as_ref()?;
-        Some(parts.why.reasons(analysis, filter, units))
+    ) -> Reasons {
+        self.parts
+            .as_ref()
+            .map(|parts| parts.why.reasons(analysis, filter, units))
+            .unwrap_or_default()
     }
 
     /// The passages that results show in place of their own.
@@ -365,5 +367,67 @@ impl ScoreLog {
             .map_or(0, |parts| parts.of.len() * 48 + parts.why.estimated_bytes());
         let lists: usize = self.lists.iter().map(|list| list.results.len() * 96).sum();
         parts + lists
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seeky_core::{ChannelId, PassageId, RankingTag};
+
+    fn unit(passage: i64) -> UnitRef {
+        UnitRef::Passage(PassageId(passage))
+    }
+
+    fn list(retriever: RetrieverKind, passages: &[i64]) -> SourceRanking {
+        SourceRanking {
+            tag: RankingTag {
+                retriever,
+                channel: ChannelId::text(),
+                modality: Modality::Text,
+            },
+            units: passages.iter().copied().map(unit).collect(),
+            scores: Vec::new(),
+        }
+    }
+
+    fn places(ranks: &[RetrieverRank]) -> Vec<(RetrieverKind, u32)> {
+        ranks.iter().map(|rank| (rank.kind, rank.rank)).collect()
+    }
+
+    /// SPEC-0010-R43: the union keeps for each unit its place in each list.
+    #[test]
+    fn fused_unit_keeps_per_retriever_ranks() {
+        let lists = [
+            list(RetrieverKind::Filename, &[5, 2]),
+            list(RetrieverKind::Lexical, &[2, 7]),
+            list(RetrieverKind::Dense, &[5]),
+        ];
+        let ranks = ranks(&lists);
+        assert_eq!(
+            places(&ranks[&unit(2)]),
+            [(RetrieverKind::Filename, 2), (RetrieverKind::Lexical, 1)]
+        );
+        assert_eq!(
+            places(&ranks[&unit(5)]),
+            [(RetrieverKind::Filename, 1), (RetrieverKind::Dense, 1)]
+        );
+        assert_eq!(places(&ranks[&unit(7)]), [(RetrieverKind::Lexical, 2)]);
+        let mut units = candidates(&lists);
+        units.sort_unstable();
+        assert_eq!(units, [unit(2), unit(5), unit(7)]);
+    }
+
+    /// SPEC-0010-R43.
+    #[test]
+    fn duplicate_unit_in_one_ranking_keeps_best_rank() {
+        let lists = [list(RetrieverKind::Lexical, &[7, 8, 7])];
+        assert_eq!(
+            places(&ranks(&lists)[&unit(7)]),
+            [(RetrieverKind::Lexical, 1)]
+        );
+        let mut units = candidates(&lists);
+        units.sort_unstable();
+        assert_eq!(units, [unit(7), unit(8)]);
     }
 }

@@ -163,9 +163,8 @@ function snippetIndex(update: SearchUpdate, hits: readonly SearchHit[]) {
 /** The line of each row, aligned by `hit_index` like the snippets. */
 function reasonsIndex(update: SearchUpdate, hits: readonly SearchHit[]) {
   const byIndex = new Map<number, RowReasons>();
-  const words = update?.words;
+  const words = Array.isArray(update?.words) ? update.words : [];
   const why: HitWhy[] = Array.isArray(update?.why) ? update.why : [];
-  if (!Array.isArray(words)) return byIndex;
   for (const entry of why) {
     const hit = hits[entry?.hit_index];
     if (hit === undefined || !Array.isArray(entry.words)) continue;

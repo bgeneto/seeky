@@ -3,7 +3,7 @@
   "backend": "CPU",
   "model": "bekko-a8m/c721113d text-published_mixed",
   "seeky_version": "0.7.9",
-  "golden_baseline_version": 15,
+  "golden_baseline_version": 16,
   "queries": [
     {
       "query": "renewal",
@@ -32,7 +32,7 @@
             "semantic",
             "filename"
           ],
-          "score": 0.979
+          "score": 0.962
         },
         {
           "rank": 3,
@@ -44,7 +44,7 @@
             "bm25",
             "semantic"
           ],
-          "score": 0.665
+          "score": 0.689
         },
         {
           "rank": 4,
@@ -55,7 +55,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.319
+          "score": 0.016
         },
         {
           "rank": 5,
@@ -66,7 +66,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.315
+          "score": 0.0
         }
       ]
     },
@@ -95,7 +95,7 @@
             "bm25",
             "semantic"
           ],
-          "score": 0.984
+          "score": 0.83
         },
         {
           "rank": 3,
@@ -107,7 +107,7 @@
             "bm25",
             "semantic"
           ],
-          "score": 0.968
+          "score": 0.238
         },
         {
           "rank": 4,
@@ -118,7 +118,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.477
+          "score": 0.062
         },
         {
           "rank": 5,
@@ -129,7 +129,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.469
+          "score": 0.0
         }
       ]
     },
@@ -158,7 +158,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.328
+          "score": 0.046
         },
         {
           "rank": 3,
@@ -169,7 +169,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.323
+          "score": 0.036
         },
         {
           "rank": 4,
@@ -180,7 +180,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.318
+          "score": 0.021
         },
         {
           "rank": 5,
@@ -191,7 +191,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.313
+          "score": 0.0
         }
       ]
     },
@@ -219,7 +219,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.492
+          "score": 0.038
         },
         {
           "rank": 3,
@@ -230,7 +230,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.484
+          "score": 0.032
         },
         {
           "rank": 4,
@@ -241,7 +241,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.477
+          "score": 0.02
         },
         {
           "rank": 5,
@@ -252,7 +252,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.469
+          "score": 0.0
         }
       ]
     },
@@ -280,7 +280,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.508
+          "score": 0.17
         },
         {
           "rank": 3,
@@ -291,7 +291,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.5
+          "score": 0.052
         },
         {
           "rank": 4,
@@ -302,7 +302,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.484
+          "score": 0.029
         },
         {
           "rank": 5,
@@ -313,7 +313,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.477
+          "score": 0.0
         }
       ]
     },
@@ -343,7 +343,7 @@
             "bm25",
             "semantic"
           ],
-          "score": 0.656
+          "score": 0.115
         }
       ]
     },
@@ -370,7 +370,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.984
+          "score": 0.954
         },
         {
           "rank": 3,
@@ -381,7 +381,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.968
+          "score": 0.931
         },
         {
           "rank": 4,
@@ -392,7 +392,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.953
+          "score": 0.399
         },
         {
           "rank": 5,
@@ -403,7 +403,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.938
+          "score": 0.0
         }
       ]
     },
@@ -430,7 +430,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.984
+          "score": 0.204
         },
         {
           "rank": 3,
@@ -441,7 +441,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.968
+          "score": 0.129
         },
         {
           "rank": 4,
@@ -452,7 +452,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.953
+          "score": 0.086
         },
         {
           "rank": 5,
@@ -463,7 +463,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.938
+          "score": 0.0
         }
       ]
     },
@@ -490,7 +490,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.984
+          "score": 0.952
         },
         {
           "rank": 3,
@@ -501,7 +501,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.968
+          "score": 0.637
         },
         {
           "rank": 4,
@@ -512,7 +512,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.953
+          "score": 0.294
         },
         {
           "rank": 5,
@@ -523,7 +523,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.938
+          "score": 0.0
         }
       ]
     },
@@ -552,7 +552,7 @@
             "bm25",
             "semantic"
           ],
-          "score": 0.984
+          "score": 0.211
         },
         {
           "rank": 3,
@@ -563,7 +563,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.484
+          "score": 0.064
         },
         {
           "rank": 4,
@@ -574,7 +574,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.477
+          "score": 0.006
         },
         {
           "rank": 5,
@@ -585,7 +585,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.469
+          "score": 0.0
         }
       ]
     },
@@ -613,7 +613,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.492
+          "score": 0.117
         },
         {
           "rank": 3,
@@ -624,7 +624,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.484
+          "score": 0.103
         },
         {
           "rank": 4,
@@ -635,7 +635,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.477
+          "score": 0.003
         },
         {
           "rank": 5,
@@ -646,7 +646,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.469
+          "score": 0.0
         }
       ]
     },
@@ -673,7 +673,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.984
+          "score": 0.17
         },
         {
           "rank": 3,
@@ -684,7 +684,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.968
+          "score": 0.13
         },
         {
           "rank": 4,
@@ -695,7 +695,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.953
+          "score": 0.066
         },
         {
           "rank": 5,
@@ -706,7 +706,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.938
+          "score": 0.0
         }
       ]
     }

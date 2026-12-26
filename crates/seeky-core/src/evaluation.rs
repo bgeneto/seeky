@@ -137,7 +137,7 @@ impl FilterKind {
 pub enum FilterMode {
     /// Applied inside every enabled first-stage retriever before its cap.
     Pushdown,
-    /// Applied after candidate generation or fusion.
+    /// Applied after candidate generation.
     Post,
 }
 
@@ -188,7 +188,7 @@ impl FilterSupport {
         folder: true,
         size: true,
     };
-    /// Every predicate is applied after fusion.
+    /// Every predicate is applied after candidate generation.
     pub const NONE: Self = Self {
         extension: false,
         modified: false,
@@ -463,7 +463,7 @@ pub enum DeliveryStage {
     Single,
     /// Analysis, filename and lexical retrieval, grouping.
     Instant,
-    /// Dense retrieval, fusion, document layer.
+    /// Dense retrieval, the score, document layer.
     Hybrid,
     /// Diversity and snippets.
     Refined,
@@ -498,12 +498,13 @@ pub enum SearchStage {
     Lexical,
     /// Dense vector retrieval.
     Dense,
-    /// Reciprocal rank fusion.
+    /// The score of the candidates (SPEC-0010-R85); the name is that of the
+    /// fusion that it replaced.
     Fuse,
     /// Passage hydration and text decompression (SPEC-0002 §10.4.4).
     ///
-    /// Sits between fusion and grouping because it is the fused pool that is
-    /// hydrated, and it is the phase S3.2 of the 2026-12-06 performance plan
+    /// Sits between the score and grouping because it is the scored pool that
+    /// is hydrated, and it is the phase S3.2 of the 2026-12-06 performance plan
     /// makes single-pass.
     Hydrate,
     /// Document grouping and aggregation.

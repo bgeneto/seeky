@@ -258,12 +258,10 @@ export type SearchUpdate = {
   typed_filters: TypedFilter[];
   /** Only in a final update, and only when something is missing (R78). */
   meaning?: MissingMeaning;
-  /**
-   * The words of the query and why each hit is there (R79). Absent when the
-   * list is not ordered by the one score.
-   */
-  words?: QueryWord[];
-  why?: HitWhy[];
+  /** The words of the query (R79). */
+  words: QueryWord[];
+  /** Why each hit is there, one entry for each. */
+  why: HitWhy[];
   /** Only in a final update: no file that may be returned has any word. */
   no_word?: boolean;
   events: RankingEvent[];

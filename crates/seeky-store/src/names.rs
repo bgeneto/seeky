@@ -571,7 +571,7 @@ impl<'q> NameQuery<'q> {
         let first = concepts
             .iter()
             .enumerate()
-            .filter(|(_, concept)| query.codes_first && concept.kind.is_code())
+            .filter(|(_, concept)| concept.kind.is_code())
             .fold(0, |mask, (at, _)| mask | (1 << at));
         Some(Self {
             first,
@@ -585,11 +585,6 @@ impl<'q> NameQuery<'q> {
             stem,
             ext,
         })
-    }
-
-    /// The bit of every concept.
-    fn all(&self) -> u64 {
-        u64::MAX >> (64 - self.concepts.len())
     }
 
     /// The concepts that may match the start of a word, after `seen`, what all
@@ -1288,25 +1283,15 @@ impl NameTable {
         best.sort_unstable_by(order);
         best.truncate(cap);
 
-        // Asked of the hits only: it reads the title again, without its
-        // extension.
-        let mut buffer = String::new();
         let hits = best
             .into_iter()
             .map(|(score, at)| {
                 let entry = &self.entries[at];
-                let ext = &weighed.exts[usize::from(entry.ext_id)];
-                let in_stem = self
-                    .stem_found(&query.forms, entry, ext, self.stem(at), &mut buffer)
-                    .held(weighed.by_start);
-                let (_, in_dirs) = self.masks(&weighed, at);
                 let file = FileId(entry.file_id);
                 NameHit {
                     file,
                     unit: name_unit(file, entry.passage_id.map(NonZeroI64::get)),
                     score,
-                    every_word: in_stem != 0
-                        && in_stem | ext.found.held(weighed.by_start) | in_dirs == query.all(),
                 }
             })
             .collect();
@@ -1690,7 +1675,6 @@ mod tests {
             text: words.join(" "),
             concepts: concepts.to_vec(),
             scoring: FilenameScoring::Scored,
-            codes_first: false,
         }
     }
 
@@ -1725,7 +1709,6 @@ mod tests {
             text: text.to_owned(),
             concepts,
             scoring: FilenameScoring::Scored,
-            codes_first: false,
         }
     }
 
@@ -1780,16 +1763,6 @@ mod tests {
                 .unwrap();
         }
         connection
-    }
-
-    fn every_word(hits: &[NameHit]) -> Vec<i64> {
-        let mut held: Vec<i64> = hits
-            .iter()
-            .filter(|hit| hit.every_word)
-            .map(|hit| hit.file.0)
-            .collect();
-        held.sort_unstable();
-        held
     }
 
     // --- The rules of the reference -----------------------------------------
@@ -1897,8 +1870,6 @@ mod tests {
         without: String,
         /// The title, with what the extension and the paths add to it.
         title: Held,
-        /// The same without the extension.
-        stem: Held,
         ext_held: Held,
         dir: Held,
     }
@@ -1986,7 +1957,6 @@ mod tests {
                 passage: row.get(5).unwrap(),
                 modified: row.get(4).unwrap(),
                 title: title_of(&raw_title),
-                stem: title_of(without),
                 raw_title,
                 ext,
                 ext_held,
@@ -2134,7 +2104,13 @@ mod tests {
             })
             .collect();
         let total: f64 = idf.iter().sum();
-        let all = u64::MAX >> (64 - concepts.len());
+        let codes = concepts
+            .iter()
+            .enumerate()
+            .filter(|(_, concept)| concept.kind.is_code())
+            .fold(0_u64, |mask, (at, _)| mask | (1 << at));
+        let codes_of =
+            |file: &ReferenceFile| ((title_mask(file) | dir_mask(file)) & codes).count_ones();
         let (stem, query_ext) = super::split_trailing_extension(query.text.trim());
         let stem = crate::fold::fold_token(stem);
         let stem = stem.rsplit(['/', '\\']).next().unwrap().trim();
@@ -2161,9 +2137,9 @@ mod tests {
             })
             .collect();
         scored.sort_by(|left, right| {
-            right
-                .0
-                .total_cmp(&left.0)
+            codes_of(right.1)
+                .cmp(&codes_of(left.1))
+                .then_with(|| right.0.total_cmp(&left.0))
                 .then_with(|| right.1.modified.cmp(&left.1.modified))
                 .then_with(|| left.1.raw_title.cmp(&right.1.raw_title))
                 .then_with(|| left.1.id.cmp(&right.1.id))
@@ -2172,14 +2148,11 @@ mod tests {
         scored
             .into_iter()
             .map(|(score, file)| {
-                let stem = file.stem.mask(by_start);
                 let file_id = FileId(file.id);
                 NameHit {
                     file: file_id,
                     unit: super::name_unit(file_id, file.passage),
                     score,
-                    every_word: stem != 0
-                        && stem | file.ext_held.mask(by_start) | dir_mask(file) == all,
                 }
             })
             .collect()
@@ -2722,93 +2695,6 @@ mod tests {
         }
     }
 
-    /// What the table and the direct scan say of each file that they return:
-    /// the files whose name holds every word.
-    fn files_with_every_word(
-        conn: &Connection,
-        table: &Arc<super::NameTable>,
-        query: &str,
-    ) -> Vec<i64> {
-        let hits = table.search(&typed(query), 10, None).files;
-        assert_eq!(
-            hits,
-            reference(conn, &typed(query), 10, None),
-            "table and reference differ for {query:?}"
-        );
-        let mut files: Vec<i64> = hits
-            .iter()
-            .filter(|hit| hit.every_word)
-            .map(|hit| hit.file.0)
-            .collect();
-        files.sort_unstable();
-        files
-    }
-
-    #[test]
-    fn a_name_says_whether_it_holds_every_word() {
-        // SPEC-0006-R72
-        let row = |id, title, rel_path, ext| (id, title, rel_path, rel_path, ext, 100_i64);
-        let conn = seed_scored_db(&[
-            row(
-                1,
-                "Relatório anual",
-                "finanças/2024/Relatório anual.pdf",
-                "pdf",
-            ),
-            row(2, "vitamina c", "saude/vitamina c.txt", "txt"),
-            row(3, "vitamina d", "saude/vitamina d.txt", "txt"),
-            row(
-                4,
-                "carta de apresentação",
-                "carta de apresentação.txt",
-                "txt",
-            ),
-            row(5, "notas", "relatorio/anual/notas.txt", "txt"),
-        ]);
-        let table = Arc::new(super::NameTable::load(&conn, 1).unwrap());
-        let held = |query: &str| files_with_every_word(&conn, &table, query);
-
-        // The title alone; with folders; with the extension as a word.
-        assert_eq!(held("relatorio anual"), [1]);
-        assert_eq!(held("RELATÓRIO financas 2024"), [1]);
-        assert_eq!(held("relatorio pdf"), [1]);
-        // The match rules of R57: a prefix for a word, a whole token else.
-        assert_eq!(held("relat anu"), [1]);
-        assert!(held("relatorio 202").is_empty());
-        // One word of the query is nowhere.
-        assert!(held("relatorio orcamento").is_empty());
-        // The folders alone, or the extension alone, do not make a name.
-        assert!(held("financas 2024").is_empty());
-        assert!(held("pdf").is_empty());
-        // A query that ends in an extension needs it.
-        assert_eq!(held("relatorio anual.pdf"), [1]);
-        assert!(held("relatorio anual.docx").is_empty());
-        // Function words do not count, unless the query has no other word.
-        assert_eq!(held("o relatorio da anual"), [1]);
-        assert_eq!(held("de"), [4]);
-        // A token of one character that the score drops counts.
-        assert_eq!(held("vitamina c"), [2]);
-        assert_eq!(held("vitamina"), [2, 3]);
-    }
-
-    #[test]
-    fn the_folder_alone_does_not_make_a_name_count_twice() {
-        // SPEC-0010-R71: forty pictures of one folder whose name holds the
-        // words must not stand before the documents.
-        let row = |id, title, rel_path| (id, title, rel_path, rel_path, "png", 100_i64);
-        let conn = seed_scored_db(&[
-            row(1, "img 0001", "ferias na praia/img 0001.png"),
-            row(2, "img 0002", "ferias na praia/img 0002.png"),
-            row(3, "praia", "ferias na praia/praia.png"),
-        ]);
-        let table = Arc::new(super::NameTable::load(&conn, 1).unwrap());
-        assert_eq!(
-            table.search(&typed("ferias praia"), 10, None).files.len(),
-            3
-        );
-        assert_eq!(files_with_every_word(&conn, &table, "ferias praia"), [3]);
-    }
-
     #[test]
     fn filename_scorer_ranks_higher_term_coverage_above_newer_partial_match() {
         // SPEC-0006-R57: higher IDF-weighted term coverage beats recency.
@@ -2949,7 +2835,6 @@ mod tests {
         let conn = names_db(&["vitamina d.txt", "vitamina c.txt", "carta.txt", "a e o.txt"]);
         let hits = searched(&conn, &typed("vitamina c"), 10, None);
         assert_eq!(ids(&hits), [2, 1]);
-        assert_eq!(every_word(&hits), [2]);
         assert_eq!(found(&conn, &typed("c").concepts), [2]);
         // Function words alone are all the query has, so they stay.
         assert_eq!(found(&conn, &typed("a e o").concepts), [4]);
@@ -3836,13 +3721,10 @@ mod tests {
         let conn = names_db(&["contrato.docx", "contrato.pdf", "planta.pdf", "video.mp4"]);
         let hits = searched(&conn, &typed("contrato pdf"), 10, None);
         assert_eq!(ids(&hits), [2, 1, 3]);
-        assert_eq!(every_word(&hits), [2]);
-        // The extension alone does not make a name hold every word, also not
-        // when it is asked as pieces in a row.
+        // The extension is found also when it is asked as pieces in a row.
         let mp4 = word(&["mp4", "mp 4"]);
         let hits = searched(&conn, &asked(&[mp4]), 10, None);
         assert_eq!(ids(&hits), [4]);
-        assert!(every_word(&hits).is_empty());
     }
 
     #[test]
@@ -4016,8 +3898,6 @@ mod tests {
         let whole = path("docs plans relatorio pdf", WordStart::Never);
         let hits = searched(&conn, &asked(std::slice::from_ref(&whole)), 10, None);
         assert_eq!(ids(&hits), [1]);
-        // It counts as a match in the name.
-        assert_eq!(every_word(&hits), [1]);
         assert_eq!(
             found(&conn, &[path("plans relatorio doc", WordStart::Typing)]),
             [3]
@@ -4038,7 +3918,6 @@ mod tests {
         };
         let hits = searched(&conn, &query, 10, None);
         assert_eq!(ids(&hits), [2]);
-        assert_eq!(every_word(&hits), [2]);
     }
 
     #[test]

@@ -31,7 +31,7 @@ Five subsystems, mirroring the reference architecture for semantic file search:
 | 1 | Filesystem intelligence | Scan, watch, reconcile, change detection, exclusions | `seeky-engine` |
 | 2 | Document intelligence | Extraction, normalization, language ID, OCR, chunking, visual-unit selection, source offsets | `seeky-extract` |
 | 3 | Indexing engine | Metadata, lexical, filename, vector indexes; embedding cache; embedding channels and generations | `seeky-store`, `seeky-infer` |
-| 4 | Neural retrieval engine | Query analysis, candidate generation, fusion, reranking, document ranking | `seeky-search`, `seeky-infer` |
+| 4 | Neural retrieval engine | Query analysis, candidate generation, relevance score, reranking, document ranking | `seeky-search`, `seeky-infer` |
 | 5 | Semantic presentation | Extractive snippets, highlights, locators, result shaping | `seeky-search` |
 
 ## 2. Repository and workspace layout (target)
@@ -44,7 +44,7 @@ crates/
   seeky-infer/             ONNX Runtime sessions, EP selection, tokenizers, model registry
   seeky-store/             SQLite metadata/migrations, job queue, embedding cache,
                            LexicalIndex / FilenameIndex / VectorIndex implementations
-  seeky-search/            query analysis, retrieval, fusion, ranking stages, snippets
+  seeky-search/            query analysis, retrieval, scoring, ranking stages, snippets
   seeky-engine/            Engine façade, scheduler, watcher, reconcile, pipeline, status
   seeky-provision/         asset manifest, downloader, verifier, asset cache
   seeky-eval/              dataset loaders, qrels, metrics, statistics, report writer
@@ -115,9 +115,9 @@ through the same stages.
 | Stage | Contents | Typical trigger |
 |---|---|---|
 | `Instant` | Filename/path + lexical results, document-grouped | Always first |
-| `Hybrid` | + dense retrieval, fusion, and the full document layer (aggregation, dedupe, collapse, length) | When semantic capability is active |
+| `Hybrid` | + dense retrieval, the score with meaning, and the full document layer (copies, grouping, dedupe, collapse) | When semantic capability is active |
 | `Refined` | + diversity and snippets over the current ordering | When the budget reaches it |
-| `Reranked` | + cross-encoder reranking, re-aggregation, and final diversity; replaces the Refined ordering | When a reranker and its budget allow |
+| `Reranked` | + cross-encoder reranking, added to the score, and final diversity; replaces the Refined ordering | When a reranker and its budget allow |
 
 Each update carries the full ordered result list (not a diff), the query
 generation number, stage timings, and capability flags. A newer query cancels

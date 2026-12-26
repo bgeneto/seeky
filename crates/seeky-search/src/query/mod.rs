@@ -17,13 +17,11 @@ pub mod classify;
 mod concepts;
 pub mod filters;
 pub mod normalize;
-pub mod route;
 
 use crate::RankingError;
 use seeky_core::{QueryAnalysis, QueryConfig, QueryRule};
 
 pub use filters::{FilterInput, FolderNames, ParsedFilters, Segment, parse, parse_lenient, scan};
-pub use route::{Route, route};
 
 /// External inputs of one analysis pass.
 ///
@@ -161,9 +159,6 @@ fn assemble(
     }
     rules.extend(filename_rules);
     rules.extend(identifier_rules.iter().copied());
-    let known_item_shape = words
-        .windows(2)
-        .any(|pair| classify::is_known_item_pair(pair[0], pair[1], extensions));
 
     let phrase_term_counts: Vec<usize> = phrases.iter().map(|phrase| term_count(phrase)).collect();
     let reading = concepts::read(
@@ -176,14 +171,11 @@ fn assemble(
         &classify::ClassInput {
             identifiers: &identifier_rules,
             filename_like,
-            known_item_shape,
             phrase_term_counts: &phrase_term_counts,
-            content_terms: reading.content_terms,
         },
         &config.class_rules,
     );
     rules.push(class_rule);
-    let routed = route::route(class, &rules);
     QueryAnalysis {
         normalized: text,
         semantic_text,
@@ -196,7 +188,7 @@ fn assemble(
         filter_syntax: parsed.fragments,
         typed_filters: parsed.typed,
         class,
-        stage_budget: routed.budget,
+        stage_budget: class.stage_budget(),
         rules,
     }
 }
@@ -342,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn identifier_query_is_classified_and_emphasized() {
+    fn identifier_query_is_classified() {
         // SPEC-0010-R15, R19.
         let analysis = analyze(
             "123e4567-e89b-12d3-a456-426614174000",
@@ -358,9 +350,6 @@ mod tests {
         assert!(!analysis.stage_budget.rerank_allowed);
         assert!(analysis.rules.contains(&QueryRule::IdentifierUuid));
         assert!(analysis.rules.contains(&QueryRule::ClassIdentifier));
-        let located = route(analysis.class, &analysis.rules);
-        assert!(located.emphasis.filename);
-        assert!(located.emphasis.lexical);
     }
 
     #[test]
@@ -415,7 +404,7 @@ mod tests {
             ("annual_report.pdf", QueryClass::Navigational),
             (
                 "how does the ranking pipeline fuse results",
-                QueryClass::Conceptual,
+                QueryClass::Mixed,
             ),
             ("budget", QueryClass::Mixed),
         ];
@@ -444,11 +433,9 @@ mod tests {
     }
 
     #[test]
-    fn an_extension_word_changes_the_type_only_after_another_word() {
-        // SPEC-0010-R16, R19: an extension typed as a word is no name of a
-        // file. After another word it still makes the type navigational, until
-        // the weights by type go away. Alone, with a dot, or in
-        // `ext:`, the type is the one of the same query with an ordinary word.
+    fn an_extension_typed_as_a_word_changes_no_type() {
+        // SPEC-0010-R16: it is no name of a file, wherever it stands. The type
+        // is the one of the same query with an ordinary word.
         let extensions = ["java", "json", "c", "pdf"].map(String::from);
         let environment = QueryEnvironment {
             extensions: &extensions,
@@ -457,6 +444,9 @@ mod tests {
         for (query, same) in [
             ("java", "casa"),
             ("java curso", "casa curso"),
+            ("curso java", "curso casa"),
+            ("contrato pdf", "contrato casa"),
+            ("(contrato) PDF?", "(contrato) casa?"),
             ("contrato .pdf", "contrato casa"),
             ("contrato ext:pdf", "contrato"),
             ("GitHub contrato", "casa contrato"),
@@ -465,48 +455,6 @@ mod tests {
             let ordinary = analyze(same, &QueryConfig::default(), &environment);
             assert_eq!(analysis.class, ordinary.class, "{query}");
             assert!(!analysis.filename_like, "{query}");
-        }
-        for query in [
-            "curso java",
-            "contrato pdf",
-            "(contrato) PDF?",
-            "contrato de serviços em pdf",
-            "curso java basico escola",
-            "contrato \"de casa\" pdf",
-        ] {
-            let analysis = analyze(query, &QueryConfig::default(), &environment);
-            assert_eq!(analysis.class, QueryClass::Navigational, "{query}");
-            assert!(!analysis.filename_like, "{query}");
-        }
-    }
-
-    #[test]
-    fn content_terms_are_the_different_words_of_the_person() {
-        // SPEC-0010-R19: four of them make a conceptual query.
-        let config = QueryConfig::default();
-        for (query, expected) in [
-            ("fazer declaração imposto renda", QueryClass::Conceptual),
-            (
-                "como fazer a declaração de imposto de renda",
-                QueryClass::Conceptual,
-            ),
-            ("como fazer a declaração de imposto", QueryClass::Mixed),
-            // Repeated words and plurals count once.
-            ("sala salas casa casas sala", QueryClass::Mixed),
-            // The pieces of one word count once.
-            ("NotaFiscal123 janeiro", QueryClass::Mixed),
-            ("nota fiscal 123 janeiro", QueryClass::Conceptual),
-            ("nota-fiscal de janeiro 2024", QueryClass::Mixed),
-            // A slash parts two words.
-            ("nota/fiscal de janeiro 2024", QueryClass::Conceptual),
-            // Function words never count, not even alone or in a quote.
-            ("to be or not to be", QueryClass::Mixed),
-            ("\"to be or not to be\" contrato", QueryClass::Mixed),
-            // A function word in capitals names something.
-            ("IT budget OS 1234", QueryClass::Conceptual),
-        ] {
-            let analysis = analyze(query, &config, &empty_environment());
-            assert_eq!(analysis.class, expected, "{query}");
         }
     }
 
@@ -732,13 +680,7 @@ mod tests {
             ),
             ("docs/plans", &["docs", "plans"], &[], Mixed, &[ClassMixed]),
             ("java", &["java"], &[], Mixed, &[ClassMixed]),
-            (
-                "report pdf",
-                &["report", "pdf"],
-                &[],
-                Navigational,
-                &[ClassNavigational],
-            ),
+            ("report pdf", &["report", "pdf"], &[], Mixed, &[ClassMixed]),
             (
                 "ext:pdf budget",
                 &["budget"],

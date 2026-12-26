@@ -1,7 +1,7 @@
 {
   "emissions": [
     {
-      "events": "stage:analyze:Enabled:None:None,stage:retrieve:Enabled:None:Some(4),stage:document:DisabledByConfig:Some(4):Some(3),stage:snippets:Enabled:Some(3):Some(3)",
+      "events": "stage:analyze:Enabled:None:None,stage:retrieve:Enabled:None:Some(4),stage:document:Enabled:Some(4):Some(3),stage:snippets:Enabled:Some(3):Some(3)",
       "hits": [
         {
           "end": 90,
@@ -24,7 +24,7 @@
             "bm25"
           ],
           "page": null,
-          "score": 0.5,
+          "score": 0.009,
           "snippet": "The needle appears in this benchmark document so lexical retrieval can find it. beta body",
           "start": 0
         },
@@ -36,7 +36,7 @@
             "bm25"
           ],
           "page": null,
-          "score": 0.333,
+          "score": 0.009,
           "snippet": "The needle appears in this benchmark document so lexical retrieval can find it. gamma body with extra words",
           "start": 0
         }
@@ -110,7 +110,7 @@
       "stage": "instant"
     },
     {
-      "events": "stage:retrieve:DisabledByConfig:None:Some(0),stage:fuse:Enabled:Some(4):Some(3),stage:document:DisabledByConfig:Some(3):Some(3),stage:dedupe:DisabledByConfig:Some(3):Some(3),stage:length:DisabledByConfig:Some(3):Some(3),stage:snippets:Enabled:Some(3):Some(3)",
+      "events": "stage:retrieve:DisabledByConfig:None:Some(0),stage:fuse:Enabled:Some(4):Some(3),stage:document:Enabled:Some(3):Some(3),stage:dedupe:DisabledByConfig:Some(3):Some(3),stage:length:DisabledByConfig:Some(3):Some(3),stage:snippets:Enabled:Some(3):Some(3)",
       "hits": [
         {
           "end": 90,
@@ -133,7 +133,7 @@
             "bm25"
           ],
           "page": null,
-          "score": 0.492,
+          "score": 0.009,
           "snippet": "The needle appears in this benchmark document so lexical retrieval can find it. beta body",
           "start": 0
         },
@@ -145,7 +145,7 @@
             "bm25"
           ],
           "page": null,
-          "score": 0.484,
+          "score": 0.009,
           "snippet": "The needle appears in this benchmark document so lexical retrieval can find it. gamma body with extra words",
           "start": 0
         }
@@ -242,7 +242,7 @@
             "bm25"
           ],
           "page": null,
-          "score": 0.492,
+          "score": 0.009,
           "snippet": "The needle appears in this benchmark document so lexical retrieval can find it. beta body",
           "start": 0
         },
@@ -254,7 +254,7 @@
             "bm25"
           ],
           "page": null,
-          "score": 0.484,
+          "score": 0.009,
           "snippet": "The needle appears in this benchmark document so lexical retrieval can find it. gamma body with extra words",
           "start": 0
         }

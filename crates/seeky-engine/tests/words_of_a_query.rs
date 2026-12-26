@@ -7,9 +7,7 @@
 mod common;
 
 use common::{NoopEvents, TestDir, TestResult, lexical_engine};
-use seeky_core::{
-    Bm25Parameters, FileId, IdentifierContext, LexicalQuery, QueryConfig, UnitFilter,
-};
+use seeky_core::{Bm25Parameters, FileId, LexicalQuery, QueryConfig, UnitFilter};
 use seeky_search::{QueryEnvironment, analyze_typing};
 use seeky_store::{Store, StoreConfig, VolumeDiskSpace};
 use std::error::Error;
@@ -42,12 +40,7 @@ impl Corpus {
     }
 
     /// The names of the files whose text the full text finds, sorted.
-    fn search(
-        &self,
-        query: &str,
-        typing: bool,
-        context: IdentifierContext,
-    ) -> Result<Vec<String>, Box<dyn Error>> {
+    fn search(&self, query: &str, typing: bool) -> Result<Vec<String>, Box<dyn Error>> {
         let extensions = ["txt", "pdf", "rs"].map(String::from);
         let environment = QueryEnvironment {
             extensions: &extensions,
@@ -57,9 +50,7 @@ impl Corpus {
         let query = LexicalQuery {
             concepts: analysis.concepts,
             function_words: analysis.function_words,
-            context,
             bm25: Bm25Parameters::FTS5_DEFAULT,
-            codes_first: false,
             every_word: false,
         };
         let snapshot = self.store.read()?;
@@ -86,12 +77,12 @@ impl Corpus {
 
     /// The files found after Enter.
     fn entered(&self, query: &str) -> Result<Vec<String>, Box<dyn Error>> {
-        self.search(query, false, IdentifierContext::Scored)
+        self.search(query, false)
     }
 
     /// The files found while the last word is being typed.
     fn typed(&self, query: &str) -> Result<Vec<String>, Box<dyn Error>> {
-        self.search(query, true, IdentifierContext::Scored)
+        self.search(query, true)
     }
 }
 
@@ -235,45 +226,10 @@ fn a_function_word_counts_only_as_a_whole_word() -> TestResult {
     Ok(())
 }
 
-// SPEC-0010-R70: `Required` is a knob for variants. A document needs one of the
-// words and the whole identifier; the default needs only the identifier.
+// SPEC-0010-R15, R88: the search by text requires no code. A context word that
+// no file with the code has filters nothing out.
 #[test]
-fn required_identifier_context_needs_every_part() -> TestResult {
-    let corpus = Corpus::new(
-        "words-required",
-        &[
-            ("both.txt", "nota FR-2024-1242"),
-            ("code.txt", "FR-2024-1242 avulso"),
-            ("word.txt", "nota fiscal sem código"),
-            ("part.txt", "nota FR 2024"),
-        ],
-    )?;
-    let query = "nota fiscal FR-2024-1242";
-    assert_eq!(
-        corpus.search(query, false, IdentifierContext::Required)?,
-        ["both.txt"]
-    );
-    for context in [IdentifierContext::Scored, IdentifierContext::Dropped] {
-        assert_eq!(
-            corpus.search(query, false, context)?,
-            ["both.txt", "code.txt"],
-            "{context:?}"
-        );
-    }
-    assert_eq!(
-        seeky_core::RankingConfig::default()
-            .query
-            .identifier_context,
-        IdentifierContext::Scored
-    );
-    Ok(())
-}
-
-// SPEC-0010-R15, R70: in `Dropped` and `Scored`, a foreign or unmatched context
-// word never filters out an exact identifier match, while `Required` asks for
-// it.
-#[test]
-fn identifier_query_with_unmatched_context_word_keeps_exact_identifier_match() -> TestResult {
+fn the_search_by_text_requires_no_code() -> TestResult {
     let corpus = Corpus::new(
         "words-foreign",
         &[
@@ -281,18 +237,9 @@ fn identifier_query_with_unmatched_context_word_keeps_exact_identifier_match() -
             ("word.txt", "αριθμός 2024"),
         ],
     )?;
-    let query = "αριθμός FR-2024-1242";
-    for context in [IdentifierContext::Scored, IdentifierContext::Dropped] {
-        assert_eq!(
-            corpus.search(query, false, context)?,
-            ["code.txt"],
-            "{context:?}"
-        );
-    }
-    assert!(
-        corpus
-            .search(query, false, IdentifierContext::Required)?
-            .is_empty()
+    assert_eq!(
+        corpus.entered("αριθμός FR-2024-1242")?,
+        ["code.txt", "word.txt"]
     );
     Ok(())
 }

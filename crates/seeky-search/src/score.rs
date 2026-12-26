@@ -12,18 +12,18 @@
 //! w       = ln(1 + (N − n + 0.5) / (n + 0.5))                      for each concept
 //! L       = 1 − b + b · length / average                           1 when the average is 0
 //! y       = d / L_document
-//! x       = p / L_passage + 40 · n_name / L_name + 3 · n_folder + 0.1 · y
+//! x       = p / L_passage + 40 · n_name / L_name + 3 · n_folder + 0.05 · y
 //! has     = 1 when p + n_name + n_folder > 0, else y / (y + 1.2)
 //! text    = ( Σ w · x / (x + 0.3)  /  Σ w )²                       0 when Σ w = 0
 //! cover   = largest Σ w · has / (Σ w + m) among the candidates     0 when Σ w = 0
-//! a       = the smaller of 0.8 and 0.1 + 3 · (1 − cover)
-//! meaning = 0.5 · (cosine − lowest) / the larger of (highest − lowest) and u
+//! a       = the smaller of 0.6 and 0.2 + 3 · (1 − cover)
+//! meaning = 0.7 · (cosine − lowest) / the larger of (highest − lowest) and u
 //! score   = a · meaning + (1 − a) · text
 //! ```
 //!
-//! `40`, `3`, `0.1` are `name_weight`, `folder_weight`, `document_weight`;
-//! `0.3` is `saturation`; the power `2` is `text_power`; `0.5` is
-//! `meaning_height`; `0.8`, `0.1`, `3` are `share_max`, `share_min`,
+//! `40`, `3`, `0.05` are `name_weight`, `folder_weight`, `document_weight`;
+//! `0.3` is `saturation`; the power `2` is `text_power`; `0.7` is
+//! `meaning_height`; `0.6`, `0.2`, `3` are `share_max`, `share_min`,
 //! `share_slope`; `1.2` is `cover_saturation`. `m` is the weight of the words
 //! that no file has, each as rare as a word can be (ADR-0115).
 
@@ -390,6 +390,21 @@ mod tests {
 
     const CASES: u64 = 3000;
 
+    /// The values that the examples of this module were worked out with. They
+    /// test the formula, so a new default leaves them alone.
+    const BY_HAND: ScoreConfig = ScoreConfig {
+        saturation: 0.3,
+        name_weight: 40.0,
+        folder_weight: 3.0,
+        document_weight: 0.1,
+        text_power: 2.0,
+        meaning_height: 0.5,
+        share_min: 0.1,
+        share_slope: 3.0,
+        share_max: 0.8,
+        cover_saturation: 1.2,
+    };
+
     /// A list of candidates that owns its parts.
     #[derive(Clone, Debug)]
     struct Case {
@@ -419,7 +434,7 @@ mod tests {
                     name_words: 4.0,
                     file_passages: 2.0,
                 },
-                config: ScoreConfig::default(),
+                config: BY_HAND,
                 b: 0.75,
                 list: None,
             }
@@ -578,7 +593,6 @@ mod tests {
                 file_passages: average(rng, 30.0),
             },
             config: ScoreConfig {
-                enabled: rng.below(2) == 0,
                 saturation: 0.05 + rng.unit(),
                 name_weight: rng.unit() * 80.0,
                 folder_weight: rng.unit() * 6.0,
@@ -1028,7 +1042,6 @@ mod tests {
             };
             let (first, second) = (rng.pick(&RATIOS), rng.pick(&RATIOS));
             case.config = ScoreConfig {
-                enabled: true,
                 saturation: rng.pick(&POSITIVE),
                 name_weight: rng.pick(&WEIGHTS),
                 folder_weight: rng.pick(&WEIGHTS),

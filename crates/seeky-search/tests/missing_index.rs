@@ -154,7 +154,6 @@ impl FilenameIndex for Fake {
                 file: FileId(id),
                 unit: UnitRef::Passage(PassageId(id)),
                 score,
-                every_word: false,
             })
             .collect::<Vec<_>>()
             .into())
@@ -670,23 +669,4 @@ fn a_list_that_lacks_an_index_is_not_kept_for_the_next_search() {
         let indexes = Indexes::new(lexical, names, vectors);
         assert_eq!(progressive(&indexes, "alpha", &config, None).handoffs, 0);
     }
-}
-
-#[test]
-fn consensus_counts_only_the_indexes_that_answered() {
-    // Passage 2 is in the full text and in the names.
-    let consensus = |indexes: Indexes| {
-        let outcome = indexes.search("alpha").unwrap();
-        outcome
-            .diagnostics()
-            .signals
-            .iter()
-            .find(|(document, _)| document == "d2")
-            .map(|(_, signals)| signals.consensus)
-            .unwrap()
-    };
-    let healthy = consensus(Indexes::new(Does::Answer, Does::Answer, Does::Answer));
-    assert!((healthy - 2.0 / 3.0).abs() < 1e-6, "{healthy}");
-    let without = consensus(Indexes::new(Does::Answer, Does::Answer, Does::Closed));
-    assert!((without - 1.0).abs() < 1e-6, "{without}");
 }

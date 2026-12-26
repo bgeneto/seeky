@@ -7,8 +7,8 @@ mod common;
 
 use common::TestDir;
 use seeky_core::{
-    Concept, ConceptKind, FileId, FileSet, IdentifierContext, LexicalAnswer, LexicalQuery,
-    PassageId, TextCounts, UnitFilter, WordStart,
+    Concept, ConceptKind, FileId, FileSet, LexicalAnswer, LexicalQuery, PassageId, TextCounts,
+    UnitFilter, WordStart,
 };
 use seeky_store::{ReadSnapshot, Store, TestHooks, WriteCommand};
 
@@ -204,7 +204,6 @@ fn the_counts_follow_how_each_word_was_searched() {
         code,
         concept(&["zulu"], WordStart::Never),
     ]);
-    query.context = IdentifierContext::Scored;
     query.function_words = vec!["sobre".into()];
 
     let answer = search(&store, &query, UnitFilter::All);
@@ -219,12 +218,6 @@ fn the_counts_follow_how_each_word_was_searched() {
     // A function word is no concept and has no count.
     let second = counts_of(&snapshot, &answer, unit_of(&store, &dir, 1));
     assert_eq!(second.in_passages, [0, 1, 1, 0]);
-
-    query.context = IdentifierContext::Dropped;
-    let answer = search(&store, &query, UnitFilter::All);
-    let codes_only = counts_of(&snapshot, &answer, unit_of(&store, &dir, 0));
-    assert_eq!(codes_only.with, [None, None, Some(2), None]);
-    assert_eq!(codes_only.in_passages, [0, 0, 2, 0]);
 }
 
 // SPEC-0006-R76: a commit after the search changes nothing of what the

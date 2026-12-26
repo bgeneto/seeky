@@ -6,15 +6,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use seeky_core::{
-    ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChannelId,
-    ChunkContext, CopyGroup, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
-    DocumentConfig, DocumentDigest, DocumentWeights, Emission, FileId, FileSet, FilenameIndex,
-    FilterKind, FilterSupport, HitUnit, Hydration, IndexError, IndexKind, InferError,
-    LexicalAnswer, LexicalIndex, LexicalQuery, Metric, Modality, ModelRole, NameAnswer, NameHit,
-    PassageId, Precision, ProviderKind, QueryVector, RankingConfig, RankingEvent, RankingStage,
-    RankingTag, RerankConfig, RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored,
-    SkipReason, StageEvent, StageSwitch, StoreError, TaggedRanking, UnitFilter, UnitRef,
-    VectorIndex, VectorSpace,
+    ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChunkContext,
+    CopyGroup, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
+    DocumentConfig, DocumentDigest, Emission, FileId, FileSet, FilenameIndex, FilterKind,
+    FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalAnswer, LexicalIndex,
+    LexicalQuery, Metric, Modality, ModelRole, NameAnswer, NameHit, OutputActivation, PassageId,
+    Precision, ProviderKind, QueryVector, RankingConfig, RankingEvent, RankingStage, RerankConfig,
+    RerankOptions, RerankOutcome, ResolvedFilter, Scored, SkipReason, StageEvent, StageSwitch,
+    StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, IndexState, QueryEnvironment, RankingError, RankingOutcome, RerankCache,
@@ -232,7 +231,6 @@ impl FilenameIndex for FakeFilename<'_> {
                     id => UnitRef::Passage(PassageId(id)),
                 },
                 score: 1.0 / (index as f32 + 1.0),
-                every_word: false,
             })
             .collect::<Vec<_>>()
             .into())
@@ -644,39 +642,6 @@ fn length_probe_store() -> FakeStore {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn equal_scores_order_by_document_then_offsets() {
-    // SPEC-0002-R18
-    let chunks = vec![
-        context(2, "a", 0, 10, "txt"),
-        context(6, "c", 0, 10, "txt"),
-        context(5, "c", 5, 15, "txt"),
-    ];
-    let store = FakeStore::new(
-        chunks,
-        // One rank-0 candidate per channel: all three fuse to 1/61.
-        vec![(5, 1.0)],
-        vec![(2, 2)],
-        vec![(6, vec![1.0; TEST_DIM])],
-        true,
-    );
-    let query_vector = vec![1.0_f32; TEST_DIM];
-    // Equal weights and one row for each passage: the configuration in which
-    // two passages of one document can tie in a list.
-    let mut config = RankingConfig::default();
-    config.fusion.kind = seeky_core::FusionKind::Rrf;
-    config.document.enabled = false;
-    let outcome =
-        run_ranking(&store, "same", Some(&query_vector), 10, &config, None).expect("search");
-    let order: Vec<(&str, i64)> = outcome
-        .hits
-        .iter()
-        .map(|hit| (hit.doc_id.as_str(), hit.start))
-        .collect();
-    // Document ascending, then chunk start ascending for the tie.
-    assert_eq!(order, vec![("a", 0), ("c", 0), ("c", 5)]);
-}
-
-#[test]
 fn post_filter_examines_pool_before_limit_truncation() {
     // SPEC-0002-R22
     let chunks: Vec<ChunkContext> = (1..=10)
@@ -846,7 +811,7 @@ fn filter_report_records_pushdown_mode_per_predicate() {
     assert!(!report.possibly_incomplete);
 }
 
-/// Property (SPEC-0002-R18): the fused ranking does not depend on the
+/// Property (SPEC-0002-R18): the ranking does not depend on the
 /// order in which a backend yields its candidates.
 #[test]
 fn candidate_insertion_order_does_not_change_ranking() {
@@ -982,43 +947,6 @@ fn query_without_a_matching_space_degrades_to_lexical() {
     .expect("search");
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].matched, vec!["bm25".to_string()]);
-}
-
-// SPEC-0006-R30
-#[test]
-fn fusion_uses_ranks_not_raw_scores() {
-    let tag = |retriever: RetrieverKind| RankingTag {
-        retriever,
-        channel: ChannelId::text(),
-        modality: Modality::Text,
-    };
-    let lexical_a = vec![
-        Scored {
-            unit: UnitRef::Passage(PassageId(1)),
-            score: 100.0,
-        },
-        Scored {
-            unit: UnitRef::Passage(PassageId(2)),
-            score: 1.0,
-        },
-    ];
-    let lexical_b = vec![
-        Scored {
-            unit: UnitRef::Passage(PassageId(1)),
-            score: 0.001,
-        },
-        Scored {
-            unit: UnitRef::Passage(PassageId(2)),
-            score: 9.0e6,
-        },
-    ];
-    let ranking_a = TaggedRanking::from_scored(tag(RetrieverKind::Lexical), &lexical_a);
-    let ranking_b = TaggedRanking::from_scored(tag(RetrieverKind::Lexical), &lexical_b);
-    assert_eq!(
-        seeky_search::fuse_tagged_rankings(std::slice::from_ref(&ranking_a), 60.0),
-        seeky_search::fuse_tagged_rankings(&[ranking_b], 60.0)
-    );
-    assert!(seeky_search::fuse_tagged_rankings(&[], 60.0).is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -1226,8 +1154,9 @@ fn ranking_is_deterministic_given_fixed_component_outcomes() {
 
 #[test]
 fn ties_are_broken_by_stable_ids() {
-    // SPEC-0010-R8: all scores forced equal (convex with one unit per ranking and
-    // all-equal per-ranking scores), so the order is document then passage.
+    // SPEC-0010-R8, R89: no passage has a count and there is no list by
+    // meaning, so every score is equal; the path, then the place in the file
+    // order them, whatever order the passages come in.
     let mut expected: Option<Vec<(String, i64)>> = None;
     for rotation in 0..4 {
         let mut chunks = vec![
@@ -1239,55 +1168,33 @@ fn ties_are_broken_by_stable_ids() {
         chunks.rotate_left(rotation);
         let store = FakeStore::new(
             chunks,
-            vec![(5, 1.0), (2, 1.0)],
+            vec![(5, 1.0), (2, 1.0), (1, 1.0)],
             vec![(9, 9)],
-            vec![(1, vec![1.0_f32; TEST_DIM])],
+            Vec::new(),
             true,
         );
         let config = RankingConfig {
-            fusion: seeky_core::FusionConfig {
-                kind: seeky_core::FusionKind::Convex,
-                ..seeky_core::FusionConfig::default()
-            },
-            // R8 is a property of the final list; the diversity stage's
-            // selection is exercised by its own tests and by
-            // `disabled_diversity_preserves_previous_order`.
+            // The diversity stage's selection is exercised by its own tests.
             diversity: DiversityConfig {
                 enabled: false,
                 ..DiversityConfig::default()
             },
             ..RankingConfig::default()
         };
-        let outcome = run_ranking(
-            &store,
-            "any",
-            Some(&vec![1.0_f32; TEST_DIM]),
-            10,
-            &config,
-            None,
-        )
-        .expect("ranking");
-        assert_eq!(
-            outcome
-                .ranked_hits
-                .iter()
-                .map(|hit| hit.score)
-                .collect::<Vec<_>>(),
-            vec![1.0, 1.0, 1.0],
-            "every document must tie"
-        );
+        let outcome = run_ranking(&store, "any", None, 10, &config, None).expect("ranking");
+        let scores: Vec<f32> = outcome.ranked_hits.iter().map(|hit| hit.score).collect();
+        assert_eq!(scores, vec![scores[0]; 3], "every document must tie");
         let order: Vec<(String, i64)> = outcome
             .ranked_hits
             .iter()
             .map(|hit| (hit.doc_id.clone(), hit.passage_id.0))
             .collect();
-        // SPEC-0010-R8 + R9: one hit per document ordered by document ID
-        // ascending, picking the lowest passage ID (1 < 9) on a tie.
+        // One hit per document (R9); of `b` the passage that starts first.
         assert_eq!(
             order,
             vec![
                 ("a".to_string(), 2),
-                ("b".to_string(), 1),
+                ("b".to_string(), 9),
                 ("c".to_string(), 5),
             ]
         );
@@ -1300,50 +1207,18 @@ fn ties_are_broken_by_stable_ids() {
             .iter()
             .map(|candidate| candidate.unit.id())
             .collect();
-        assert_eq!(
-            b_passages,
-            vec![1, 9],
-            "within-document passage ties break ascending"
-        );
+        assert_eq!(b_passages, vec![9, 1], "ties inside a file follow its text");
         if let Some(expected) = &expected {
             assert_eq!(expected, &order);
         }
         expected = Some(order);
-
-        // With the document layer disabled (v1 passage view), all tied
-        // passages appear ordered by document then passage ascending.
-        let mut passage_config = config.clone();
-        passage_config.document.enabled = false;
-        let passage_outcome = run_ranking(
-            &store,
-            "any",
-            Some(&vec![1.0_f32; TEST_DIM]),
-            10,
-            &passage_config,
-            None,
-        )
-        .expect("passage ranking");
-        let passage_order: Vec<(String, i64)> = passage_outcome
-            .ranked_hits
-            .iter()
-            .map(|hit| (hit.doc_id.clone(), hit.passage_id.0))
-            .collect();
-        assert_eq!(
-            passage_order,
-            vec![
-                ("a".to_string(), 2),
-                ("b".to_string(), 1),
-                ("b".to_string(), 9),
-                ("c".to_string(), 5),
-            ]
-        );
     }
 }
 
 #[test]
 fn tie_break_is_total_and_ascending() {
-    // SPEC-0010-R8: no two ranked items compare equal, and equal scores order by
-    // document then passage ascending.
+    // SPEC-0010-R8: no two ranked items compare equal. In this store the path
+    // grows with the document, so equal scores order by document ascending.
     let store = small_store();
     let outcome = run_ranking(
         &store,
@@ -1395,7 +1270,7 @@ fn diversity_floor_reports_shortfall() {
     let outcome = run_ranking_in(
         &store,
         "orçamento",
-        None,
+        Some(&dense_vec(3)),
         3,
         &config,
         &QueryEnvironment::default(),
@@ -1426,7 +1301,7 @@ fn diversity_floor_zero_candidate_keeps_the_requested_depth() {
     let outcome = run_ranking_in(
         &store,
         "orçamento",
-        None,
+        Some(&dense_vec(3)),
         3,
         &config,
         &QueryEnvironment::default(),
@@ -1518,9 +1393,7 @@ fn stage_work_is_bounded_by_config() {
             visual: 0,
         },
         document: DocumentConfig {
-            enabled: true,
             passages_per_document: 1,
-            ..DocumentConfig::default()
         },
         rerank: RerankConfig {
             enabled: true,
@@ -1700,10 +1573,9 @@ fn disabling_each_stage_restores_previous_order() {
         assert_eq!(order, expected);
     }
 
-    // Diversity identity fixture: every document's aggregation score is equal
-    // (only `coverage` is weighted and it is uniform), each document has one
-    // passage, and the passages share no shingle, so MMR selects in the
-    // previous order with no penalty.
+    // Diversity identity fixture: each document has one passage, the scores are
+    // close, and the passages share no shingle, so MMR selects in the previous
+    // order with no penalty.
     let identity_store = FakeStore::new(
         vec![
             context(1, "a", 0, 10, "txt"),
@@ -1715,14 +1587,6 @@ fn disabling_each_stage_restores_previous_order() {
         Vec::new(),
         true,
     );
-    let uniform = seeky_core::DocumentWeights {
-        p_max: 0.0,
-        p_topk: 0.0,
-        coverage: 1.0,
-        title: 0.0,
-        consensus: 0.0,
-        length: 0.0,
-    };
     let identity_base = RankingConfig {
         dedupe: DedupeConfig {
             enabled: false,
@@ -1735,10 +1599,6 @@ fn disabling_each_stage_restores_previous_order() {
         diversity: DiversityConfig {
             enabled: false,
             ..DiversityConfig::default()
-        },
-        document: seeky_core::DocumentConfig {
-            weights: uniform,
-            ..seeky_core::DocumentConfig::default()
         },
         ..RankingConfig::default()
     };
@@ -1846,7 +1706,7 @@ fn ranking_spans_and_errors_contain_no_sentinels() {
             kind: FilterKind::Extension,
         },
         RankingError::InvalidConfig(seeky_core::RankingConfigError::InvalidField {
-            field: "fusion.k",
+            field: "score.saturation",
         }),
     ];
     for error in errors {
@@ -1863,17 +1723,14 @@ fn every_ranking_knob_is_threaded_from_config() {
     // Threaded knobs are probed by fingerprinting the observable outcome; inert
     // knobs are the §4.2 values whose stage lands in a later work package.
     const INERT: &[&str] = &[
-        "candidate.visual",                         // SPEC-0016
-        "fusion.weights.visual",                    // SPEC-0016 (no visual ranking)
-        "dedupe.simhash_hamming_threshold",         // WP-4.5
-        "dedupe.max_size_ratio",                    // WP-4.5
-        "dedupe.passage_cosine_threshold",          // WP-4.5
-        "dedupe.boilerplate_df_threshold",          // WP-4.5
-        "dedupe.boilerplate_factor",                // WP-4.5
+        "candidate.visual",                 // SPEC-0016
+        "dedupe.simhash_hamming_threshold", // WP-4.5
+        "dedupe.max_size_ratio",            // WP-4.5
+        "dedupe.passage_cosine_threshold",  // WP-4.5
+        "dedupe.boilerplate_df_threshold",  // WP-4.5
+        "dedupe.boilerplate_factor",        // WP-4.5
         "length.bm25_k1", // the fakes ignore it: `bm25_parameters_reach_the_lexical_query`
         "length.bm25_b",  // the fakes ignore it: `bm25_parameters_reach_the_lexical_query`
-        "length.reference_tokens", // inert below the document length weight
-        "length.prior_gamma", // inert below the document length weight
         "rerank.documents", // WP-4.8
         "rerank.passages_per_document", // WP-4.8
         "rerank.token_budget", // WP-4.8
@@ -1886,10 +1743,6 @@ fn every_ranking_knob_is_threaded_from_config() {
         "diversity.min_rel_ratio", // WP-4.9
         "diversity.passages_per_document", // WP-4.9
         "diversity.fallback_similarity", // WP-4.9
-        "fusion.class_weights.navigational.visual", // SPEC-0016 (no visual ranking)
-        "fusion.class_weights.identifier.visual", // SPEC-0016 (no visual ranking)
-        "fusion.class_weights.conceptual.visual", // SPEC-0016 (no visual ranking)
-        "fusion.class_weights.mixed.visual", // SPEC-0016 (no visual ranking)
     ];
 
     fn fingerprint(outcome: &RankingOutcome) -> String {
@@ -1979,7 +1832,7 @@ fn every_ranking_knob_is_threaded_from_config() {
     };
 
     // (knob, probe query, mutation). The query exercises the knob: a class
-    // weight is only observable for a query of that class, and a filter knob
+    // rule is only observable for a query that it matches, and a filter knob
     // only for a query that contains filter syntax.
     type Threaded = (&'static str, &'static str, fn(&mut RankingConfig));
     let threaded: Vec<Threaded> = vec![
@@ -1993,132 +1846,8 @@ fn every_ranking_knob_is_threaded_from_config() {
         ("candidate.dense", "any", |config| {
             config.candidate.dense = 1;
         }),
-        ("fusion.kind", "any", |config| {
-            config.fusion.kind = seeky_core::FusionKind::Convex;
-        }),
-        ("fusion.k", "any", |config| config.fusion.k = 1.0),
-        ("fusion.weights.filename", "any", |config| {
-            config.fusion.weights.filename = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
-        }),
-        ("fusion.weights.lexical", "any", |config| {
-            config.fusion.weights.lexical = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
-        }),
-        ("fusion.weights.dense", "any", |config| {
-            config.fusion.weights.dense = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
-        }),
-        ("fusion.class_weights.mixed.filename", "any", |config| {
-            config.fusion.class_weights.mixed.filename = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-        }),
-        ("fusion.class_weights.mixed.lexical", "any", |config| {
-            config.fusion.class_weights.mixed.lexical = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-        }),
-        ("fusion.class_weights.mixed.dense", "any", |config| {
-            config.fusion.class_weights.mixed.dense = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-        }),
-        (
-            "fusion.class_weights.navigational.filename",
-            "annual_report.pdf",
-            |config| {
-                config.fusion.class_weights.navigational.filename = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.navigational.lexical",
-            "annual_report.pdf",
-            |config| {
-                config.fusion.class_weights.navigational.lexical = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.navigational.dense",
-            "annual_report.pdf",
-            |config| {
-                config.fusion.class_weights.navigational.dense = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.identifier.filename",
-            "123e4567-e89b-12d3-a456-426614174000",
-            |config| {
-                config.fusion.class_weights.identifier.filename = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.identifier.lexical",
-            "123e4567-e89b-12d3-a456-426614174000",
-            |config| {
-                config.fusion.class_weights.identifier.lexical = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.identifier.dense",
-            "123e4567-e89b-12d3-a456-426614174000",
-            |config| {
-                config.fusion.class_weights.identifier.dense = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.conceptual.filename",
-            "alpha beta gamma delta",
-            |config| {
-                config.fusion.class_weights.conceptual.filename = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.conceptual.lexical",
-            "alpha beta gamma delta",
-            |config| {
-                config.fusion.class_weights.conceptual.lexical = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.conceptual.dense",
-            "alpha beta gamma delta",
-            |config| {
-                config.fusion.class_weights.conceptual.dense = 0.1;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        ("document.enabled", "any", |config| {
-            config.document.enabled = false;
-        }),
         ("document.passages_per_document", "any", |config| {
             config.document.passages_per_document = 1;
-        }),
-        ("document.topk_k", "chunk text", |config| {
-            config.document.topk_k = 1;
-        }),
-        ("document.weights.p_max", "chunk text", |config| {
-            config.document.weights.p_max = 0.0;
-        }),
-        ("document.weights.p_topk", "chunk text", |config| {
-            config.document.weights.p_topk = 0.0;
-        }),
-        ("document.weights.coverage", "chunk text", |config| {
-            config.document.weights.coverage = 0.0;
-        }),
-        ("document.weights.title", "chunk text", |config| {
-            config.document.weights.title = 0.0;
-        }),
-        ("document.weights.consensus", "chunk text", |config| {
-            config.document.weights.consensus = 0.0;
-        }),
-        ("document.weights.length", "chunk text", |config| {
-            config.document.weights.length = 1.0;
         }),
         ("dedupe.enabled", "any", |config| {
             config.dedupe.enabled = false;
@@ -2152,13 +1881,6 @@ fn every_ranking_knob_is_threaded_from_config() {
                 config.query.class_rules.navigational_max_phrase_terms = 1;
             },
         ),
-        (
-            "query.class_rules.conceptual_min_terms",
-            "alpha beta gamma delta",
-            |config| {
-                config.query.class_rules.conceptual_min_terms = 5;
-            },
-        ),
         // WP-4.6: the dense calibration is observable only through the gate and
         // the bucket table it enables, so each probe sets both (a neutral table
         // with the gate on, or the gate on with a non-neutral bucket, is the
@@ -2173,11 +1895,8 @@ fn every_ranking_knob_is_threaded_from_config() {
         }),
         // The values of the score need the counts of a real index; the test
         // `every_value_of_the_score_reaches_it` of `seeky-engine` probes them.
-        ("score.enabled", "chunk text", |config| {
-            config.score.enabled = true;
-        }),
     ];
-    // The weight of the reranker acts only with the score and a model (R91).
+    // The weight of the reranker acts only with a model (R91).
     let reranker = OrdinalReranker::new();
     let reranked = |weight: f64| {
         let store = small_store();
@@ -2187,7 +1906,6 @@ fn every_ranking_knob_is_threaded_from_config() {
             FakeVector { store: &store },
         );
         let mut config = base_config.clone();
-        config.score.enabled = true;
         config.rerank.enabled = true;
         config.rerank.weight = weight;
         let wiring = RerankWiring {
@@ -2255,7 +1973,7 @@ fn every_ranking_knob_is_threaded_from_config() {
             "{name} is both threaded and inert"
         );
     }
-    assert_eq!(INERT.len(), 27, "the inert list is the §4.2 remainder");
+    assert_eq!(INERT.len(), 20, "the inert list is the §4.2 remainder");
 }
 
 // ---------------------------------------------------------------------------
@@ -2302,6 +2020,10 @@ impl CrossEncoderReranker for OrdinalReranker {
         &self.descriptor
     }
 
+    fn output_activation(&self) -> OutputActivation {
+        OutputActivation::Sigmoid
+    }
+
     fn score_pairs(
         &self,
         _query: &str,
@@ -2311,7 +2033,7 @@ impl CrossEncoderReranker for OrdinalReranker {
     ) -> std::result::Result<Vec<f32>, InferError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         // The fixture text is "chunk {id} text"; prefer the later passages so
-        // the reranked ordering is observably different from the fused one.
+        // the reranked ordering is observably different from the one before it.
         Ok(passages
             .iter()
             .map(|text| {
@@ -2376,16 +2098,17 @@ fn run_ranking_reranked(
 
 #[test]
 fn reranked_order_replaces_refined_order() {
-    // SPEC-0010-R49: Reaggregate then Diversify replace the refined ordering,
-    // and the reranked emission never runs a second Document stage.
+    // SPEC-0010-R91: what the reranker adds can change the order, and the
+    // reranked emission never runs a second Document stage.
     let store = small_store();
     let config = RankingConfig {
         rerank: RerankConfig {
             enabled: true,
+            // More than any two scores differ, so the reranker has its say.
+            weight: 1.0,
             ..RerankConfig::default()
         },
-        // R49 tests the rerank -> reaggregate -> diversify replacement; the
-        // diversity selection itself is tested in `diversity` and by R54.
+        // The diversity selection is tested in `diversity` and by R54.
         diversity: DiversityConfig {
             enabled: false,
             ..DiversityConfig::default()
@@ -2512,129 +2235,30 @@ fn reranking_config() -> RankingConfig {
 }
 
 #[test]
-fn reaggregation_uses_same_signals_and_weights() {
-    // SPEC-0010-R49: the second aggregation keeps what the configuration names
-    // of `p_max`, `title`, and `length`, weighs the cross-encoder `p_max` 10:1
-    // over the filename `title`, and leaves out the lexical signals (ADR-0081).
-    // A configured value only switches `p_max` and `title` on or off.
-    let weights = |p_max, p_topk, coverage, title, consensus, length| DocumentWeights {
-        p_max,
-        p_topk,
-        coverage,
-        title,
-        consensus,
-        length,
-    };
-    // (configured weights, signals that stay, weights of p_max, title, length)
-    let cases: [(DocumentWeights, &[&str], [f64; 3]); 5] = [
-        (
-            DocumentWeights::default(),
-            &["p_max", "title"],
-            [10.0, 1.0, 0.0],
-        ),
-        (
-            weights(0.2, 3.0, 5.0, 7.0, 9.0, 0.0),
-            &["p_max", "title"],
-            [10.0, 1.0, 0.0],
-        ),
-        (
-            weights(1.0, 1.0, 1.0, 0.0, 1.0, 0.0),
-            &["p_max"],
-            [10.0, 0.0, 0.0],
-        ),
-        (
-            weights(0.0, 1.0, 1.0, 1.0, 1.0, 0.0),
-            &["title"],
-            [0.0, 1.0, 0.0],
-        ),
-        (
-            weights(1.0, 1.0, 1.0, 1.0, 1.0, 0.5),
-            &["p_max", "title", "length_prior"],
-            [10.0, 1.0, 0.5],
-        ),
-    ];
-    for (configured, stays, [p_max, title, length]) in cases {
-        let mut config = reranking_config();
-        config.document.weights = configured;
-        let outcome = rerank_three_documents(&config);
-        let report = outcome.document.as_ref().expect("document report");
-        assert_eq!(
-            report.enabled_signals.enabled_labels(),
-            stays,
-            "signals for {configured:?}"
-        );
-        assert_eq!(outcome.documents.len(), 3);
-        for document in &outcome.documents {
-            let signals = document.signals;
-            assert_eq!(
-                (signals.p_topk, signals.coverage, signals.consensus),
-                (0.0, 0.0, 0.0),
-                "lexical signals for {configured:?}"
-            );
-            let doc = document.doc_id.as_str();
-            // The double's logits are 0.1, 0.8, and 0.2, min-max normalized.
-            let logit = match doc {
-                "middle" => 1.0,
-                "last" => 1.0 / 7.0,
-                _ => 0.0,
-            };
-            let expected_p_max = if p_max > 0.0 { logit } else { 0.0 };
-            assert!(
-                (f64::from(signals.p_max) - expected_p_max).abs() < 1e-6,
-                "p_max of {doc} for {configured:?}: {signals:?}"
-            );
-            let expected_title = if title > 0.0 && doc == "first" {
-                1.0
-            } else {
-                0.0
-            };
-            assert_eq!(signals.title, expected_title, "title of {doc}");
-            assert_eq!(signals.length_prior > 0.0, length > 0.0);
-            let expected_score = p_max * f64::from(signals.p_max)
-                + title * f64::from(signals.title)
-                + length * f64::from(signals.length_prior);
-            assert!(
-                (document.score - expected_score).abs() < 1e-5,
-                "score of {doc} for {configured:?}: {} != {expected_score}",
-                document.score
-            );
-        }
-    }
-}
-
-#[test]
 fn reranked_pass_reports_reaggregate_not_document() {
-    // SPEC-0010-R49, R5: the second aggregation is the `Reaggregate` stage of
-    // the `Reranked` emission. The `Document` stage does not run again, also
-    // when the document layer is off.
-    for (enabled, switch) in [
-        (true, StageSwitch::Enabled),
-        (false, StageSwitch::DisabledByConfig),
-    ] {
-        let mut config = reranking_config();
-        config.document.enabled = enabled;
-        let outcome = rerank_three_documents(&config);
-        let runs = |wanted: RankingStage| -> Vec<(Emission, StageSwitch)> {
-            outcome
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    RankingEvent::Stage(stage) if stage.stage == wanted => {
-                        Some((stage.emission, stage.switch))
-                    }
-                    _ => None,
-                })
-                .collect()
-        };
-        assert_eq!(
-            runs(RankingStage::Reaggregate),
-            vec![(Emission::Reranked, switch)]
-        );
-        assert_eq!(
-            runs(RankingStage::Document),
-            vec![(Emission::Hybrid, switch)]
-        );
-    }
+    // SPEC-0010-R5: the order after the reranker is the `Reaggregate` stage of
+    // the `Reranked` emission. The `Document` stage does not run again.
+    let outcome = rerank_three_documents(&reranking_config());
+    let runs = |wanted: RankingStage| -> Vec<(Emission, StageSwitch)> {
+        outcome
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                RankingEvent::Stage(stage) if stage.stage == wanted => {
+                    Some((stage.emission, stage.switch))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        runs(RankingStage::Reaggregate),
+        vec![(Emission::Reranked, StageSwitch::Enabled)]
+    );
+    assert_eq!(
+        runs(RankingStage::Document),
+        vec![(Emission::Hybrid, StageSwitch::Enabled)]
+    );
 }
 
 #[test]
@@ -2863,7 +2487,8 @@ fn long_text(index: usize) -> String {
     )
 }
 
-/// Three long passages, one per document, ranked 1-2-3 by the lexical channel.
+/// Three long passages, one per document, ranked 1-2-3 by the lexical channel
+/// and, with a query vector, by meaning.
 fn long_store() -> FakeStore {
     let mut chunks = Vec::new();
     for (index, chunk_id) in [1_i64, 2, 3].into_iter().enumerate() {
@@ -2881,7 +2506,7 @@ fn long_store() -> FakeStore {
         chunks,
         vec![(1, 3.0), (2, 2.0), (3, 1.0)],
         vec![],
-        vec![],
+        vec![(1, dense_vec(3)), (2, dense_vec(2)), (3, dense_vec(1))],
         true,
     )
 }
@@ -3292,9 +2917,7 @@ fn filter_report_returned_counts_the_emitted_hits() {
             visual: 0,
         },
         document: DocumentConfig {
-            enabled: true,
             passages_per_document: 1,
-            ..DocumentConfig::default()
         },
         ..RankingConfig::default()
     };
@@ -3347,10 +2970,6 @@ fn dedupe_never_resurrects_filtered_document() {
             lexical: 8,
             dense: 0,
             visual: 0,
-        },
-        document: DocumentConfig {
-            enabled: true,
-            ..DocumentConfig::default()
         },
         dedupe: DedupeConfig {
             enabled: true,
@@ -3576,7 +3195,7 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
     }
 
     // Quoted phrase (SPEC-0010-R14): chunk 5 contains the exact phrase even
-    // though chunk 3 had a higher fused score; the collapsed hit selects chunk 5.
+    // though chunk 3 had a higher score before it; the collapsed hit selects chunk 5.
     let phrase_outcome = run_ranking(
         &store,
         "\"exact build error\"",
@@ -3594,72 +3213,6 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
     assert_eq!(
         phrase_hit.chunk_id, 5,
         "collapsed document hit must pick the phrase-matching passage"
-    );
-}
-
-#[test]
-fn reranked_negative_logit_is_not_overridden_by_unscored_sibling_chunk() {
-    // SPEC-0010-R9 / R49: when a cross-encoder scores one passage of a
-    // multi-chunk document with a negative logit, collapsing to one hit per
-    // document must keep the reranked passage instead of falling back to an
-    // unscored sibling chunk's positive RRF score.
-    struct NegativeReranker {
-        descriptor: ActiveModelDescriptor,
-    }
-    impl CrossEncoderReranker for NegativeReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
-                .iter()
-                .map(|text| if text.contains("chunk 1") { -2.0 } else { -1.0 })
-                .collect())
-        }
-    }
-    let store = small_store();
-    let config = RankingConfig {
-        rerank: RerankConfig {
-            enabled: true,
-            passages_per_document: 1,
-            ..RerankConfig::default()
-        },
-        ..RankingConfig::default()
-    };
-    let reranker = NegativeReranker {
-        descriptor: OrdinalReranker::new().descriptor,
-    };
-    let cache = RerankCache::new(64);
-    let outcome = run_ranking_reranked(
-        &store,
-        "chunk",
-        Some(&dense_vec(3)),
-        10,
-        &config,
-        &RerankWiring {
-            reranker: Some(&reranker),
-            cache: Some(&cache),
-            per_pair_ms: None,
-            clock: None,
-            cost_sink: None,
-        },
-    )
-    .expect("reranked");
-    let doc_a_hits: Vec<_> = outcome
-        .hits
-        .iter()
-        .filter(|hit| hit.doc_id == "a")
-        .collect();
-    assert_eq!(doc_a_hits.len(), 1, "doc a appears once");
-    assert_eq!(
-        doc_a_hits[0].chunk_id, 1,
-        "scored chunk 1 (-2.0) must not be replaced by unscored chunk 2 (+RRF)"
     );
 }
 
@@ -4247,690 +3800,6 @@ fn reranker_prepends_doc_context_before_truncation_budget() {
         !outcome.hits[0].snippet.contains("2026-10"),
         "doc_context must never leak into snippet"
     );
-}
-
-#[test]
-fn reranked_negative_logits_never_sink_below_unreranked_tail() {
-    // SPEC-0010-R49 / ADR-0081: when a cross-encoder scores the top-10 prefix
-    // with signed negative logits while tail documents (#11..#16) retain
-    // positive stage-1 RRF scores, every reranked document must remain
-    // strictly above every unreranked tail document.
-    struct AllNegativeReranker {
-        descriptor: ActiveModelDescriptor,
-    }
-    impl CrossEncoderReranker for AllNegativeReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
-                .iter()
-                .map(|text| if text.contains("doc-00") { -1.5 } else { -6.0 })
-                .collect())
-        }
-    }
-
-    let mut chunks = Vec::new();
-    let mut lexical = Vec::new();
-    let mut dense = Vec::new();
-    for i in 0..16_i64 {
-        let mut ctx = context(i + 1, &format!("doc-{i:02}"), 0, 40, "pdf");
-        ctx.text = format!("chunk text for doc-{i:02}");
-        chunks.push(ctx);
-        lexical.push((i + 1, (20 - i) as f64));
-        dense.push((i + 1, vec![1.0 - (i as f32 * 0.02), 0.1, 0.0, 0.0]));
-    }
-    let store = FakeStore::new(chunks, lexical, vec![(1, 1)], dense, true);
-    let mut config = RankingConfig::default();
-    config.rerank.enabled = true;
-    config.rerank.documents = 10;
-    config.rerank.passages_per_document = 1;
-    config.rerank.max_pairs = 10;
-    let reranker = AllNegativeReranker {
-        descriptor: OrdinalReranker::new().descriptor,
-    };
-    let outcome = run_ranking_reranked(
-        &store,
-        "chunk",
-        Some(&[1.0, 0.1, 0.0, 0.0]),
-        16,
-        &config,
-        &RerankWiring {
-            reranker: Some(&reranker),
-            cache: None,
-            per_pair_ms: None,
-            clock: None,
-            cost_sink: None,
-        },
-    )
-    .expect("reranked");
-    assert!(outcome.rerank.is_applied());
-    assert_eq!(outcome.hits.len(), 16);
-    assert_eq!(
-        outcome.hits[0].doc_id, "doc-00",
-        "highest reranked doc (-1.5) must lead even with a negative logit"
-    );
-    let top10_ids: std::collections::HashSet<&str> = outcome.hits[..10]
-        .iter()
-        .map(|h| h.doc_id.as_str())
-        .collect();
-    for i in 0..10 {
-        let expected = format!("doc-{i:02}");
-        assert!(
-            top10_ids.contains(expected.as_str()),
-            "reranked doc {expected} must stay in top 10, got {:?}",
-            outcome
-                .hits
-                .iter()
-                .map(|h| (&h.doc_id, h.score))
-                .collect::<Vec<_>>()
-        );
-    }
-    assert!(
-        outcome.hits[9].score > outcome.hits[10].score,
-        "lowest reranked hit ({}) must strictly exceed highest unreranked tail hit ({})",
-        outcome.hits[9].score,
-        outcome.hits[10].score
-    );
-}
-
-#[test]
-fn reranked_multi_passage_doc_ignores_unscored_sibling_rrf_in_reaggregate() {
-    // SPEC-0010-R49 / ADR-0081: inside a multi-passage reranked document,
-    // `p_max` and `p_topk` must read only scored passages so an unscored
-    // sibling chunk's positive RRF score never overrides a negative logit.
-    struct SelectiveReranker {
-        descriptor: ActiveModelDescriptor,
-    }
-    impl CrossEncoderReranker for SelectiveReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
-                .iter()
-                .map(|text| {
-                    if text.contains("single-doc") {
-                        -1.0
-                    } else {
-                        -8.0
-                    }
-                })
-                .collect())
-        }
-    }
-
-    let mut c1 = context(1, "multi-doc", 0, 30, "pdf");
-    c1.text = "chunk multi-doc passage 0".into();
-    let mut c2 = context(2, "multi-doc", 30, 60, "pdf");
-    c2.text = "chunk multi-doc passage 1".into();
-    let mut c3 = context(3, "single-doc", 0, 30, "pdf");
-    c3.text = "chunk single-doc passage 0".into();
-    let store = FakeStore::new(
-        vec![c1, c2, c3],
-        vec![(1, 3.0), (2, 2.5), (3, 2.0)],
-        vec![],
-        vec![(1, dense_vec(3)), (2, dense_vec(2)), (3, dense_vec(2))],
-        true,
-    );
-    let mut config = RankingConfig::default();
-    config.rerank.enabled = true;
-    config.rerank.passages_per_document = 1;
-    let reranker = SelectiveReranker {
-        descriptor: OrdinalReranker::new().descriptor,
-    };
-    let outcome = run_ranking_reranked(
-        &store,
-        "chunk",
-        Some(&dense_vec(3)),
-        10,
-        &config,
-        &RerankWiring {
-            reranker: Some(&reranker),
-            cache: None,
-            per_pair_ms: None,
-            clock: None,
-            cost_sink: None,
-        },
-    )
-    .expect("reranked");
-    assert_eq!(
-        outcome.hits[0].doc_id, "single-doc",
-        "single-doc (-1.0) must beat multi-doc (-8.0) instead of multi-doc being rescued by unscored sibling RRF"
-    );
-}
-
-#[test]
-fn reranked_hit_collapse_preserves_reaggregate_document_score_order() {
-    // SPEC-0010-R49 / ADR-0081: `collapse_to_document_hits` on the Reranked
-    // emission must emit `document.score` rather than raw passage `best.score`
-    // so document-level signals (`title`, `coverage`, `consensus`) are honored.
-    struct CloseLogitReranker {
-        descriptor: ActiveModelDescriptor,
-    }
-    impl CrossEncoderReranker for CloseLogitReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            // Give doc-a slightly lower logit than doc-b, but doc-a has title +
-            // full consensus + full coverage while doc-b has no title match.
-            Ok(passages
-                .iter()
-                .map(|text| {
-                    if text.contains("doc-a") {
-                        0.49
-                    } else if text.contains("doc-b") {
-                        0.50
-                    } else {
-                        -2.0
-                    }
-                })
-                .collect())
-        }
-    }
-
-    let mut ca = context(1, "doc-a", 0, 30, "pdf");
-    ca.text = "alpha beta doc-a".into();
-    let mut cb = context(2, "doc-b", 0, 30, "pdf");
-    cb.text = "alpha doc-b".into();
-    let mut cc = context(3, "doc-c", 0, 30, "pdf");
-    cc.text = "alpha doc-c".into();
-    let store = FakeStore::new(
-        vec![ca, cb, cc],
-        vec![(1, 3.0), (2, 2.0), (3, 1.0)],
-        vec![(1, 1)],
-        vec![(1, dense_vec(3)), (2, dense_vec(2)), (3, dense_vec(1))],
-        true,
-    );
-    let mut config = RankingConfig::default();
-    config.rerank.enabled = true;
-    let reranker = CloseLogitReranker {
-        descriptor: OrdinalReranker::new().descriptor,
-    };
-    let outcome = run_ranking_reranked(
-        &store,
-        "alpha beta",
-        Some(&dense_vec(3)),
-        10,
-        &config,
-        &RerankWiring {
-            reranker: Some(&reranker),
-            cache: None,
-            per_pair_ms: None,
-            clock: None,
-            cost_sink: None,
-        },
-    )
-    .expect("reranked");
-    let expected_doc_order: Vec<&str> = outcome
-        .documents
-        .iter()
-        .map(|d| d.doc_id.as_str())
-        .collect();
-    let hit_doc_order: Vec<&str> = outcome.hits.iter().map(|h| h.doc_id.as_str()).collect();
-    assert_eq!(
-        hit_doc_order, expected_doc_order,
-        "reranked hits must preserve Reaggregate document.score ordering"
-    );
-    assert_eq!(
-        outcome.hits[0].doc_id, "doc-a",
-        "doc-a's title + coverage + consensus signals must win over a 0.01 raw logit gap"
-    );
-}
-
-#[test]
-fn reranked_prefix_strictly_outranks_unreranked_tail_property() {
-    // SPEC-0010-R49 / ADR-0081 property: across varied signed logit ranges
-    // (all-negative, mixed, all-positive, tied) and tail sizes, every reranked
-    // document strictly outranks every unreranked tail document and all hit
-    // scores remain finite and in (0, 1].
-    struct TableReranker {
-        descriptor: ActiveModelDescriptor,
-        logits: Vec<f32>,
-    }
-    impl CrossEncoderReranker for TableReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
-                .iter()
-                .enumerate()
-                .map(|(i, _)| self.logits[i % self.logits.len()])
-                .collect())
-        }
-    }
-
-    let logit_cases: &[&[f32]] = &[
-        &[-10.0, -9.0, -8.0, -7.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0],
-        &[-5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0],
-        &[-8.0, 0.0, 4.5, -0.1, -12.0, 9.2, -3.3, 0.01, -0.01, 2.0],
-        &[
-            0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008, 0.009, 0.010,
-        ],
-    ];
-    for (case_idx, logits) in logit_cases.iter().enumerate() {
-        let mut chunks = Vec::new();
-        let mut lexical = Vec::new();
-        let mut dense = Vec::new();
-        for i in 0..18_i64 {
-            let mut ctx = context(i + 1, &format!("d-{i:02}"), 0, 30, "txt");
-            ctx.text = format!("query term doc {i:02}");
-            chunks.push(ctx);
-            lexical.push((i + 1, (30 - i) as f64));
-            dense.push((i + 1, vec![1.0 - (i as f32 * 0.01), 0.1, 0.0, 0.0]));
-        }
-        let store = FakeStore::new(chunks, lexical, vec![], dense, true);
-        let mut config = RankingConfig::default();
-        config.rerank.enabled = true;
-        config.rerank.documents = 10;
-        config.rerank.max_pairs = 10;
-        let reranker = TableReranker {
-            descriptor: OrdinalReranker::new().descriptor,
-            logits: logits.to_vec(),
-        };
-        let outcome = run_ranking_reranked(
-            &store,
-            "query term",
-            Some(&[1.0, 0.1, 0.0, 0.0]),
-            18,
-            &config,
-            &RerankWiring {
-                reranker: Some(&reranker),
-                cache: None,
-                per_pair_ms: None,
-                clock: None,
-                cost_sink: None,
-            },
-        )
-        .expect("reranked");
-        assert_eq!(outcome.hits.len(), 18, "case {case_idx}");
-        for hit in &outcome.hits {
-            assert!(
-                hit.score.is_finite() && hit.score > 0.0 && hit.score <= 1.0,
-                "case {case_idx}: hit score out of (0, 1]: {}",
-                hit.score
-            );
-        }
-        assert!(
-            outcome.hits[9].score > outcome.hits[10].score,
-            "case {case_idx}: boundary violated ({} <= {})",
-            outcome.hits[9].score,
-            outcome.hits[10].score
-        );
-    }
-}
-
-#[test]
-fn rerank_depth_respects_configured_document_limit_and_band_order() {
-    // SPEC-0010-R49 (ADR-0083 S3.2): moving `(documents, max_pairs)` together
-    // to `(15, 15)` or `(20, 20)` reranks exactly that prefix (even promoting
-    // the last document of the reranked prefix to rank 1) and stitches the
-    // reranked prefix strictly above the unreranked tail.
-    struct PromoteLastReranker {
-        descriptor: ActiveModelDescriptor,
-        target_marker: String,
-    }
-    impl CrossEncoderReranker for PromoteLastReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
-                .iter()
-                .map(|text| {
-                    if text.contains(&self.target_marker) {
-                        5.0
-                    } else {
-                        -2.0
-                    }
-                })
-                .collect())
-        }
-    }
-
-    for depth in [15_usize, 20] {
-        let total = 25_usize;
-        let mut chunks = Vec::new();
-        let mut lexical = Vec::new();
-        let mut dense = Vec::new();
-        for i in 0..total as i64 {
-            let mut ctx = context(i + 1, &format!("d-{i:02}"), 0, 30, "txt");
-            ctx.text = format!("conceptual query doc-{i:02}");
-            chunks.push(ctx);
-            lexical.push((i + 1, (50 - i) as f64));
-            dense.push((i + 1, vec![1.0 - (i as f32 * 0.01), 0.1, 0.0, 0.0]));
-        }
-        let store = FakeStore::new(chunks, lexical, vec![], dense, true);
-        let mut config = RankingConfig::default();
-        config.rerank.enabled = true;
-        config.rerank.documents = depth;
-        config.rerank.passages_per_document = 1;
-        config.rerank.max_pairs = depth;
-        let promoted_marker = format!("doc-{:02}", depth - 1);
-        let reranker = PromoteLastReranker {
-            descriptor: OrdinalReranker::new().descriptor,
-            target_marker: promoted_marker,
-        };
-        let outcome = run_ranking_reranked(
-            &store,
-            "conceptual query about long documents",
-            Some(&[1.0, 0.1, 0.0, 0.0]),
-            total,
-            &config,
-            &RerankWiring {
-                reranker: Some(&reranker),
-                cache: None,
-                per_pair_ms: None,
-                clock: None,
-                cost_sink: None,
-            },
-        )
-        .expect("reranked");
-        assert_eq!(outcome.hits.len(), total, "depth {depth}");
-        // The last document inside the configured rerank prefix (`depth - 1`)
-        // was promoted to rank 1 by the cross-encoder.
-        assert_eq!(
-            outcome.hits[0].doc_id,
-            format!("d-{:02}", depth - 1),
-            "depth {depth}: document at fused rank {depth} must be reranked to #1"
-        );
-        // Every reranked prefix document stays strictly above the unreranked tail.
-        assert!(
-            outcome.hits[depth - 1].score > outcome.hits[depth].score,
-            "depth {depth}: band boundary violated ({} <= {})",
-            outcome.hits[depth - 1].score,
-            outcome.hits[depth].score
-        );
-        // Tail order starts with the first unreranked document (`d-{depth}`).
-        assert_eq!(
-            outcome.hits[depth].doc_id,
-            format!("d-{depth:02}"),
-            "depth {depth}: first tail document must remain at index {depth}"
-        );
-    }
-}
-
-#[test]
-fn non_reranked_emission_orders_by_document_score_when_enabled() {
-    // ADR-0083 S3.4: when `order_non_reranked_by_document_score` is off (the
-    // as-built default), non-reranked emissions order by raw `best.score`;
-    // when enabled, they order by `document.score` (`p_max 10 : title 1`) so
-    // a filename hit breaks near-ties in favor of the named file.
-    let mut c1 = context(1, "doc-a", 0, 30, "txt");
-    c1.text = "acordo fornecimento manutencao predial".into();
-    let mut c2 = context(2, "doc-b", 0, 30, "txt");
-    c2.text = "acordo fornecimento manutencao predial".into();
-    let mut c3 = context(3, "doc-c", 0, 30, "txt");
-    c3.text = "outra nota arquivo".into();
-
-    // `doc-a` is lexical #1 + dense #1; `doc-b` is lexical #8 + dense #2 +
-    // filename #1, anchored by `doc-c` at lexical #7 (lexical-only min anchor)
-    // so `doc-a` leads on raw fused `best.score` while `p_max 10 : title 1`
-    // promotes `doc-b` above `doc-a`.
-    let mut chunks = vec![c1, c2, c3];
-    for i in 4..=8_i64 {
-        let mut filler = context(i, &format!("doc-z{i}"), 0, 30, "txt");
-        filler.text = format!("filler note {i}");
-        chunks.push(filler);
-    }
-    let lexical = vec![
-        (1, 10.0), // doc-a at lexical #1
-        (4, 9.0),
-        (5, 8.0),
-        (6, 7.0),
-        (7, 6.0),
-        (8, 5.0),
-        (3, 4.0), // doc-c at lexical #7 (lexical-only anchor for min)
-        (2, 1.0), // doc-b at lexical #8
-    ];
-    let dense = vec![
-        (1, vec![1.0, 0.0, 0.0, 0.0]),   // doc-a at dense #1
-        (2, vec![0.99, 0.05, 0.0, 0.0]), // doc-b at dense #2
-        (4, vec![0.7, 0.5, 0.0, 0.0]),
-        (5, vec![0.6, 0.6, 0.0, 0.0]),
-        (6, vec![0.5, 0.7, 0.0, 0.0]),
-        (7, vec![0.4, 0.8, 0.0, 0.0]),
-        (8, vec![0.3, 0.9, 0.0, 0.0]),
-    ];
-    // Only `doc-b` (`file_id = 2, ordinal_zero_passage = 2`) has a filename hit.
-    let filename = vec![(2, 2_i64)];
-    let store = FakeStore::new(chunks, lexical, filename, dense, true);
-
-    let mut config_off = RankingConfig::default();
-    config_off.rerank.enabled = false;
-    config_off.document.order_non_reranked_by_document_score = false;
-    let outcome_off = run_ranking(
-        &store,
-        "acordo fornecimento manutencao predial copia",
-        Some(&[1.0, 0.0, 0.0, 0.0]),
-        8,
-        &config_off,
-        None,
-    )
-    .expect("off");
-    assert_eq!(
-        outcome_off.hits[0].doc_id, "doc-a",
-        "with switch off, higher fused best.score (doc-a) leads"
-    );
-
-    let mut config_on = config_off;
-    config_on.document.order_non_reranked_by_document_score = true;
-    let outcome_on = run_ranking(
-        &store,
-        "acordo fornecimento manutencao predial copia",
-        Some(&[1.0, 0.0, 0.0, 0.0]),
-        8,
-        &config_on,
-        None,
-    )
-    .expect("on");
-    assert_eq!(
-        outcome_on.hits[0].doc_id, "doc-b",
-        "with switch on, p_max 10 : title 1 document.score promotes filename-matched doc-b above doc-a"
-    );
-}
-
-#[test]
-fn reranked_cross_language_hit_is_not_overruled_by_lexical_coverage_or_consensus() {
-    // SPEC-0010-R49 / ADR-0081 (Wave 4 sdc-v3 sweep): a cross-language document
-    // with zero literal term overlap (coverage=0, title=0, dense-only consensus)
-    // that wins decisively in the cross-encoder must outrank a lexical+title
-    // false positive in Reaggregate.
-    struct CrossLangReranker {
-        descriptor: ActiveModelDescriptor,
-    }
-    impl CrossEncoderReranker for CrossLangReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
-                .iter()
-                .map(|text| {
-                    if text.contains("recibo imposto") {
-                        6.0
-                    } else {
-                        -2.0
-                    }
-                })
-                .collect())
-        }
-    }
-
-    let mut false_pos = context(1, "doc-en-false-pos", 0, 30, "pdf");
-    false_pos.text = "tax receipt template unrelated".into();
-    let mut pt_match = context(2, "doc-pt-true-match", 0, 30, "pdf");
-    pt_match.text = "recibo imposto renda declarado".into();
-    let store = FakeStore::new(
-        vec![false_pos, pt_match],
-        vec![(1, 5.0)],
-        vec![(1, 1)],
-        vec![(1, dense_vec(2)), (2, dense_vec(3))],
-        true,
-    );
-    let mut config = RankingConfig::default();
-    config.rerank.enabled = true;
-    let reranker = CrossLangReranker {
-        descriptor: OrdinalReranker::new().descriptor,
-    };
-    let outcome = run_ranking_reranked(
-        &store,
-        "tax receipt",
-        Some(&dense_vec(3)),
-        5,
-        &config,
-        &RerankWiring {
-            reranker: Some(&reranker),
-            cache: None,
-            per_pair_ms: None,
-            clock: None,
-            cost_sink: None,
-        },
-    )
-    .expect("reranked");
-    assert_eq!(
-        outcome.hits[0].doc_id, "doc-pt-true-match",
-        "cross-encoder winner (+6.0) must beat lexical+title false positive (-2.0)"
-    );
-}
-
-/// The context of a file without text: its record, and no text.
-fn file_context(file: i64, doc: &str) -> ChunkContext {
-    ChunkContext {
-        unit: UnitRef::File(FileId(file)),
-        text: String::new(),
-        ..context(file, doc, 0, 0, "png")
-    }
-}
-
-/// Three documents and a picture that the name index finds first. `picture`
-/// decides where the tie with the best document puts it.
-fn store_with_a_picture(picture: &str) -> FakeStore {
-    FakeStore::new(
-        vec![
-            context(1, "a", 0, 10, "txt"),
-            context(2, "b", 0, 10, "txt"),
-            context(3, "c", 0, 10, "txt"),
-            file_context(7, picture),
-        ],
-        vec![(1, 4.0), (3, 3.0), (2, 2.0)],
-        vec![(7, 0)],
-        Vec::new(),
-        true,
-    )
-}
-
-#[test]
-fn a_file_without_text_keeps_its_place_among_reranked_documents() {
-    // SPEC-0010-R49, R71: the reranker turns the documents around, and the
-    // picture keeps the number of its place with the score of a neighbour.
-    let config = RankingConfig {
-        rerank: RerankConfig {
-            enabled: true,
-            ..RerankConfig::default()
-        },
-        diversity: DiversityConfig {
-            enabled: false,
-            ..DiversityConfig::default()
-        },
-        ..RankingConfig::default()
-    };
-    // (name of the picture, limit, list before, list after)
-    let cases: [(&str, usize, &[i64], &[i64]); 3] = [
-        // In the middle: the score of the nearest document before it.
-        ("picture", 10, &[1, 0, 3, 2], &[2, 0, 3, 1]),
-        // First: the score of the first document after it.
-        ("0-picture", 10, &[0, 1, 3, 2], &[0, 2, 3, 1]),
-        // A short list: the documents fill the places that are left.
-        ("picture", 3, &[1, 0, 3], &[2, 0, 3]),
-    ];
-    for (picture, limit, before, after) in cases {
-        let store = store_with_a_picture(picture);
-        let refined = run_ranking(&store, "chunk", None, limit, &config, None).expect("ranking");
-        assert_eq!(hit_ids(&refined), before, "{picture}, {limit}");
-
-        let reranker = OrdinalReranker::new();
-        let reranked = run_ranking_reranked(
-            &store,
-            "chunk",
-            None,
-            limit,
-            &config,
-            &RerankWiring {
-                reranker: Some(&reranker),
-                cache: None,
-                per_pair_ms: None,
-                clock: None,
-                cost_sink: None,
-            },
-        )
-        .expect("ranking");
-        assert!(
-            matches!(reranked.rerank, RerankOutcome::Applied { pairs: 3, .. }),
-            "the picture is not counted: {:?}",
-            reranked.rerank
-        );
-        assert_eq!(hit_ids(&reranked), after, "{picture}, {limit}");
-
-        let place = after.iter().position(|id| *id == 0).expect("the picture");
-        let file = &reranked.hits[place];
-        assert_eq!(file.unit, Some(HitUnit::File));
-        assert_eq!((file.start, file.end, file.page), (0, 0, None));
-        assert_eq!(file.snippet, "");
-        let neighbour = if place == 0 { 1 } else { place - 1 };
-        assert_eq!(file.score, reranked.hits[neighbour].score);
-        assert_eq!(reranked.ranked_hits[place].passage_id, PassageId(0));
-        assert_eq!(
-            reranked
-                .ranked_hits
-                .iter()
-                .map(|hit| hit.doc_id.as_str())
-                .collect::<Vec<_>>(),
-            reranked
-                .hits
-                .iter()
-                .map(|hit| hit.doc_id.as_str())
-                .collect::<Vec<_>>()
-        );
-    }
 }
 
 #[test]

@@ -2,25 +2,17 @@
 
 use crate::RankingError;
 use seeky_core::{
-    Bm25Parameters, IdentifierContext, LengthConfig, LexicalAnswer, LexicalIndex, LexicalQuery,
-    QueryAnalysis, UnitFilter,
+    Bm25Parameters, LengthConfig, LexicalAnswer, LexicalIndex, LexicalQuery, QueryAnalysis,
+    UnitFilter,
 };
-
-/// The switches of [`LexicalQuery`] that do not come from the analysis.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LexicalModes {
-    /// Passages with the codes of the query come first.
-    pub codes_first: bool,
-    /// No limit for common words, for a measurement (ADR-0070, ADR-0104).
-    pub every_word: bool,
-}
 
 /// Run the lexical retriever.
 ///
 /// At most `depth` passages. A depth of zero means the retriever is disabled and
 /// is not called (SPEC-0010-R3), and neither is it for a query without a word.
 /// The backend gets the concepts and function words of the analysis (ADR-0109),
-/// the identifier context (R70), and the configured BM25 pair (R34).
+/// and the configured BM25 pair (R34). With `every_word`, no limit for common
+/// words applies, for a measurement (ADR-0070, ADR-0104).
 ///
 /// # Errors
 ///
@@ -30,8 +22,7 @@ pub fn retrieve(
     index: Option<&dyn LexicalIndex>,
     analysis: &QueryAnalysis,
     depth: usize,
-    identifier_context: IdentifierContext,
-    modes: LexicalModes,
+    every_word: bool,
     unit_filter: UnitFilter<'_>,
     length: &LengthConfig,
 ) -> Result<LexicalAnswer, RankingError> {
@@ -43,13 +34,11 @@ pub fn retrieve(
     let query = LexicalQuery {
         concepts: analysis.concepts.clone(),
         function_words: analysis.function_words.clone(),
-        context: identifier_context,
         bm25: Bm25Parameters {
             k1: length.bm25_k1,
             b: length.bm25_b,
         },
-        codes_first: modes.codes_first,
-        every_word: modes.every_word,
+        every_word,
     };
     let answer = index
         .search(&query, unit_filter, depth)
@@ -133,8 +122,7 @@ mod tests {
                 Some(&index),
                 &analysis(),
                 10,
-                IdentifierContext::Dropped,
-                LexicalModes::default(),
+                false,
                 UnitFilter::All,
                 &length,
             )
@@ -151,7 +139,6 @@ mod tests {
         let asked = analysis();
         assert_eq!(queries[0].concepts, asked.concepts);
         assert_eq!(queries[0].function_words, ["the"]);
-        assert_eq!(queries[0].context, IdentifierContext::Dropped);
     }
 
     // A query without a word, and a disabled retriever, make no call (R3).
@@ -166,8 +153,7 @@ mod tests {
                 Some(&index),
                 analysis,
                 depth,
-                IdentifierContext::Scored,
-                LexicalModes::default(),
+                false,
                 UnitFilter::All,
                 &LengthConfig::default(),
             )

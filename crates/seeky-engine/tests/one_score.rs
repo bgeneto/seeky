@@ -145,12 +145,6 @@ fn hybrid(test_dir: &TestDir, files: &[(&str, &str)]) -> Result<Engine, Box<dyn 
     Ok(engine)
 }
 
-fn switched_on() -> RankingConfig {
-    let mut config = RankingConfig::default();
-    config.score.enabled = true;
-    config
-}
-
 fn request(query: &str) -> SearchRequest {
     SearchRequest {
         query: query.to_string(),
@@ -222,43 +216,6 @@ fn passages(words: &[&str]) -> String {
         .join("\n\n")
 }
 
-/// SPEC-0010-R87: with the switch off the order is that of before: the fusion
-/// puts the file that the names and the text have first, whatever the values of
-/// the score are, and the diagnostics have nothing of the score.
-#[test]
-fn the_switch_off_keeps_the_order_of_today() -> TestResult {
-    let test_dir = TestDir::new("score-off")?;
-    let engine = lexical(
-        &test_dir,
-        &[
-            ("budget.txt", "A list of things. The budget is one of them."),
-            (
-                "notes.txt",
-                "Budget forecast, budget forecast, budget forecast.",
-            ),
-        ],
-    )?;
-    let today = ranked(&engine, "budget forecast")?;
-    assert_eq!(files_of(&today), ["budget.txt", "notes.txt"]);
-    assert!(today.ranking.score.is_empty());
-
-    let mut config = RankingConfig::default();
-    config.score.name_weight = 0.0;
-    config.score.text_power = 1.0;
-    engine.set_ranking_config(config)?;
-    let other_values = ranked(&engine, "budget forecast")?;
-    assert_eq!(files_of(&other_values), files_of(&today));
-    assert_eq!(other_values.ranking.hits, today.ranking.hits);
-
-    // The same files with the switch on stand the other way round, so that the
-    // two orders are told apart.
-    engine.set_ranking_config(switched_on())?;
-    let score = ranked(&engine, "budget forecast")?;
-    assert_eq!(files_of(&score), ["notes.txt", "budget.txt"]);
-    engine.shutdown()?;
-    Ok(())
-}
-
 /// SPEC-0010-R87: more passages with less do not add up to a passage with more.
 #[test]
 fn a_document_is_worth_its_best_candidate() -> TestResult {
@@ -266,7 +223,6 @@ fn a_document_is_worth_its_best_candidate() -> TestResult {
     let many = passages(&["atlas", "atlas", "atlas", "atlas", "atlas"]);
     let one = passages(&["atlas budget forecast"]);
     let engine = lexical(&test_dir, &[("many.txt", &many), ("one.txt", &one)])?;
-    engine.set_ranking_config(switched_on())?;
     let found = ranked(&engine, "atlas budget forecast")?;
     assert_eq!(files_of(&found), ["one.txt", "many.txt"]);
     // The score of the document is that of the passage that is shown, and the
@@ -294,7 +250,6 @@ fn one_more_function_word_changes_nothing() -> TestResult {
             ("c.txt", "The budget, the budget, and no more."),
         ],
     )?;
-    engine.set_ranking_config(switched_on())?;
     let short = ranked(&engine, "atlas budget")?;
     let long = ranked(&engine, "the atlas of budget")?;
     assert_eq!(text_parts(&short), text_parts(&long));
@@ -313,29 +268,29 @@ fn the_class_changes_no_order() -> TestResult {
     let engine = hybrid(
         &test_dir,
         &[
-            ("atlas.txt", "A short note."),
-            ("notes.txt", "Atlas budget, atlas budget, atlas budget."),
+            ("atlas.txt", "A short note on the budget."),
+            ("notes.txt", "The budget, the budget, the budget."),
             (
                 "other.txt",
-                "One budget among many other words of this note.",
+                "One line of the budget among many other words of this note.",
             ),
         ],
     )?;
-    let mut config = switched_on();
+    let mut config = RankingConfig::default();
     config.rerank.enabled = false;
     engine.set_ranking_config(config.clone())?;
-    let mixed = ranked(&engine, "atlas budget")?;
-    assert_eq!(mixed.ranking.query_class, QueryClass::Mixed);
+    let query = "atlas \"the budget\"";
+    let navigational = ranked(&engine, query)?;
+    assert_eq!(navigational.ranking.query_class, QueryClass::Navigational);
+    assert_eq!(files_of(&navigational).len(), 3);
 
-    // The same words are a conceptual query now, and every weight of the
-    // fusion of before is another one.
-    config.query.class_rules.conceptual_min_terms = 2;
-    config.fusion.weights.filename = 50.0;
+    // The phrase of two words is not short any more.
+    config.query.class_rules.navigational_max_phrase_terms = 1;
     engine.set_ranking_config(config)?;
-    let conceptual = ranked(&engine, "atlas budget")?;
-    assert_eq!(conceptual.ranking.query_class, QueryClass::Conceptual);
-    assert_eq!(files_of(&conceptual), files_of(&mixed));
-    assert_eq!(text_parts(&conceptual), text_parts(&mixed));
+    let mixed = ranked(&engine, query)?;
+    assert_eq!(mixed.ranking.query_class, QueryClass::Mixed);
+    assert_eq!(files_of(&mixed), files_of(&navigational));
+    assert_eq!(text_parts(&mixed), text_parts(&navigational));
     engine.shutdown()?;
     Ok(())
 }
@@ -357,7 +312,6 @@ fn files_with_the_code_come_first() -> TestResult {
             ("ab1234.txt", "A scanned page."),
         ],
     )?;
-    engine.set_ranking_config(switched_on())?;
     let found = ranked(&engine, "budget forecast ab1234")?;
     let order = files_of(&found);
     assert_eq!(order[2], "budget-forecast.txt", "{order:?}");
@@ -383,7 +337,6 @@ fn a_code_that_no_file_has_changes_nothing() -> TestResult {
             ("c.txt", "Budget, budget, budget."),
         ],
     )?;
-    engine.set_ranking_config(switched_on())?;
     let plain = ranked(&engine, "budget forecast")?;
     let with_code = ranked(&engine, "budget forecast zz9999")?;
     assert_eq!(files_of(&plain).len(), 3);
@@ -393,7 +346,7 @@ fn a_code_that_no_file_has_changes_nothing() -> TestResult {
 }
 
 /// SPEC-0010-R88: the cut by text and the cut by name take the files with the
-/// code first, so that a small depth does not lose them. With the switch on a
+/// code first, so that a small depth does not lose them. A
 /// query with a code still finds the files that lack it.
 #[test]
 fn the_cut_keeps_the_passages_that_have_the_code() -> TestResult {
@@ -409,7 +362,7 @@ fn the_cut_keeps_the_passages_that_have_the_code() -> TestResult {
         ],
     )?;
     for (lexical_depth, name_depth, first) in [(1, 0, "weak.txt"), (0, 1, "list-ab1234.txt")] {
-        let mut config = switched_on();
+        let mut config = RankingConfig::default();
         config.candidate.lexical = lexical_depth;
         config.candidate.filename = name_depth;
         engine.set_ranking_config(config)?;
@@ -417,7 +370,7 @@ fn the_cut_keeps_the_passages_that_have_the_code() -> TestResult {
         assert_eq!(files_of(&found), [first]);
     }
 
-    engine.set_ranking_config(switched_on())?;
+    engine.set_ranking_config(RankingConfig::default())?;
     let all = ranked(&engine, "budget forecast ab1234")?;
     assert_eq!(files_of(&all).len(), 4);
     engine.shutdown()?;
@@ -443,7 +396,7 @@ fn each_source_gets_the_evidence_of_the_others() -> TestResult {
             ),
         ],
     )?;
-    let mut config = switched_on();
+    let mut config = RankingConfig::default();
     config.candidate.lexical = 2;
     config.candidate.filename = 1;
     engine.set_ranking_config(config.clone())?;
@@ -479,7 +432,7 @@ fn a_word_left_out_of_the_full_text_still_counts() -> TestResult {
     std::fs::write(root.join("only.txt"), "atlas survey of the coast")?;
     let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
     engine.index_path(&root)?;
-    let mut config = switched_on();
+    let mut config = RankingConfig::default();
     config.candidate.filename = 0;
     engine.set_ranking_config(config)?;
     let found = ranked(&engine, "atlas report")?;
@@ -509,7 +462,6 @@ fn without_vectors_the_order_is_the_text_order() -> TestResult {
             ),
         ],
     )?;
-    engine.set_ranking_config(switched_on())?;
     let found = ranked(&engine, "budget forecast")?;
     let list = found.ranking.score.last().unwrap();
     assert_eq!(list.meaning_list, None);
@@ -579,9 +531,9 @@ fn every_value_of_the_score_reaches_it() -> TestResult {
         }),
     ];
     for (name, query, change) in knobs {
-        let mut config = switched_on();
+        let mut config = RankingConfig::default();
         change(&mut config);
-        let mut base = switched_on();
+        let mut base = RankingConfig::default();
         // Without a passage that has all words, the cover comes from the other
         // passages of a file: `zebra` and `quartz` are in two of one file.
         if name == "cover_saturation" {
@@ -609,14 +561,13 @@ fn the_diagnostics_carry_the_parts_of_the_score() -> TestResult {
             ("forecast-budget.txt", ""),
         ],
     )?;
-    engine.set_ranking_config(switched_on())?;
     let found = ranked(&engine, "budget forecast ab1234")?;
     let list = found.ranking.score.last().unwrap();
     // A query with a code may stop at `Hybrid`.
     assert_eq!(list.emission, Emission::Hybrid);
     assert!(list.cover > 0.99 && list.cover <= 1.0, "{}", list.cover);
     assert!(
-        (list.meaning_share - 0.1).abs() < 0.03,
+        (list.meaning_share - 0.2).abs() < 0.03,
         "{}",
         list.meaning_share
     );
@@ -645,10 +596,6 @@ fn the_diagnostics_carry_the_parts_of_the_score() -> TestResult {
         "diagnostics hold content: {json}"
     );
 
-    engine.set_ranking_config(RankingConfig::default())?;
-    let off = ranked(&engine, "budget forecast ab1234")?;
-    assert!(off.ranking.score.is_empty());
-    assert!(!serde_json::to_string(&off.ranking)?.contains("\"score\":["));
     engine.shutdown()?;
     Ok(())
 }
@@ -666,7 +613,7 @@ fn the_quick_list_shows_a_document_once() -> TestResult {
             ("other.txt", "A forecast."),
         ],
     )?;
-    let mut config = switched_on();
+    let mut config = RankingConfig::default();
     config.rerank.enabled = false;
     engine.set_ranking_config(config)?;
     let session = engine.start_search(
@@ -717,7 +664,7 @@ fn the_quick_list_is_ordered_by_the_text_part() -> TestResult {
         Arc::new(EqualEmbedder::new()),
     )?;
     engine.index_path(&root)?;
-    let mut config = switched_on();
+    let mut config = RankingConfig::default();
     config.rerank.enabled = false;
     engine.set_ranking_config(config)?;
     let session = engine.start_search(
@@ -782,7 +729,7 @@ fn a_session_gets_the_evidence_of_the_names() -> TestResult {
             ("c.txt", "A forecast."),
         ],
     )?;
-    let mut config = switched_on();
+    let mut config = RankingConfig::default();
     config.candidate.filename = 0;
     engine.set_ranking_config(config.clone())?;
     let without_names = files_of(&ranked(&engine, "budget forecast")?);
@@ -888,7 +835,7 @@ fn coded(test_dir: &TestDir) -> Result<Engine, Box<dyn Error>> {
 const CODE_QUERY: &str = "\"budget forecast\" ab1234";
 
 fn reranking() -> RankingConfig {
-    let mut config = switched_on();
+    let mut config = RankingConfig::default();
     config.rerank.enabled = true;
     config.rerank.weight = 1.0;
     config
@@ -942,7 +889,7 @@ fn list_of(outcome: &RankedOutcome) -> Result<(String, String), Box<dyn Error>> 
 fn a_skipped_or_failed_reranker_leaves_the_list_bit_for_bit() -> TestResult {
     let test_dir = TestDir::new("score-reranker-fails")?;
     let engine = coded(&test_dir)?;
-    engine.set_ranking_config(switched_on())?;
+    engine.set_ranking_config(RankingConfig::default())?;
     let refined = list_of(&ranked(&engine, CODE_QUERY)?)?;
 
     engine.set_ranking_config(reranking())?;
@@ -1011,7 +958,7 @@ fn the_usual_difference_of_the_model_scales_the_meaning() -> TestResult {
             Arc::new(embedder),
         )?;
         engine.index_path(&root)?;
-        engine.set_ranking_config(switched_on())?;
+        engine.set_ranking_config(RankingConfig::default())?;
         let found = ranked(&engine, "budget forecast")?;
         let list = found.ranking.score.last().unwrap();
         assert_eq!(list.usual_difference, usual);
@@ -1035,8 +982,9 @@ fn the_usual_difference_of_the_model_scales_the_meaning() -> TestResult {
     let [(without, spread), (with, _)] = meaning[..] else {
         return Err("two engines".into());
     };
-    assert!((without - 0.5).abs() < 1e-9, "{without}");
-    assert!((with - 0.5 * spread).abs() < 1e-9, "{with}");
+    let height = RankingConfig::default().score.meaning_height;
+    assert!((without - height).abs() < 1e-9, "{without}");
+    assert!((with - height * spread).abs() < 1e-9, "{with}");
     Ok(())
 }
 
@@ -1087,7 +1035,7 @@ fn score_inputs_replay_the_order_of_the_engine() -> TestResult {
     )?;
     engine.index_path(&root)?;
 
-    let mut other = switched_on();
+    let mut other = RankingConfig::default();
     other.score.name_weight = 0.0;
     other.score.folder_weight = 40.0;
     other.score.text_power = 1.0;
@@ -1104,7 +1052,7 @@ fn score_inputs_replay_the_order_of_the_engine() -> TestResult {
         "yard 48213 harbor",
         "\"of the harbor\" crane",
     ] {
-        engine.set_ranking_config(switched_on())?;
+        engine.set_ranking_config(RankingConfig::default())?;
         let plain = ranked(&engine, query)?;
         let (outcome, measured) = engine.search_score_inputs(&request(query), &options)?;
         assert_eq!(
@@ -1113,7 +1061,11 @@ fn score_inputs_replay_the_order_of_the_engine() -> TestResult {
             "a measurement changes no result: {query}"
         );
         for one in &measured {
-            assert_eq!(replayed(one, &switched_on()), files_of(&plain), "{query}");
+            assert_eq!(
+                replayed(one, &RankingConfig::default()),
+                files_of(&plain),
+                "{query}"
+            );
             let order: Vec<String> = one
                 .order
                 .iter()
@@ -1133,13 +1085,6 @@ fn score_inputs_replay_the_order_of_the_engine() -> TestResult {
         );
     }
 
-    engine.set_ranking_config(RankingConfig::default())?;
-    assert!(
-        engine
-            .search_score_inputs(&request("harbor"), &options)
-            .is_err(),
-        "there is no score to measure with the switch off"
-    );
     engine.shutdown()?;
     Ok(())
 }
@@ -1159,7 +1104,6 @@ fn score_inputs_without_the_limits_count_every_word() -> TestResult {
     std::fs::write(root.join("both.txt"), "atlas report of the coast")?;
     let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
     engine.index_path(&root)?;
-    engine.set_ranking_config(switched_on())?;
     assert!(engine.wait_for_derived_sets(Duration::from_secs(120))?);
     let options = SearchOptions {
         mode: SearchMode::Evaluation,

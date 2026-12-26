@@ -175,13 +175,12 @@ fn rank(
 }
 
 /// A challenger knows files only, not their passages: every hit is the file as
-/// a unit, and none says that its name holds every word (SPEC-0006-R72).
+/// a unit (SPEC-0006-R72).
 fn name_hit(file: FileId, score: f32) -> NameHit {
     NameHit {
         file,
         unit: UnitRef::File(file),
         score,
-        every_word: false,
     }
 }
 

@@ -20,7 +20,7 @@
 | **Visual unit** | An image file, slide, embedded figure, or page region embedded as one vector by the visual pack; has a locator and content hash like a passage (ADR-0023) |
 | **Visual pack** | Optional asset pack with the vision encoder(s) for image search; outside the default download and never loaded on the text query path (ADR-0023) |
 | **Embedding channel** | One embedding space in the index (one model, revision, dimension, input recipe) with its own generation lineage; the text channel always exists, a visual channel only in a specialized design (ADR-0023) |
-| **Unified vs specialized multimodal** | One model and space for text and images (one channel) vs a text channel plus a separate visual channel, fused by rank |
+| **Unified vs specialized multimodal** | One model and space for text and images (one channel) vs a text channel plus a separate visual channel |
 | **Modality gap** | Systematic offset between text–text and text–image similarity scores, even inside one shared space; the reason raw scores are never compared across modalities |
 | **Two-speed indexing** | Fast lane (metadata, filename, lexical) within seconds; semantic lane (embeddings) in the background |
 | **Semantic coverage** | Fraction of a root's passages that have embeddings in the active generation |
@@ -28,15 +28,16 @@
 | **Embedding input recipe** | Exactly what text is embedded for a passage (heading path + passage text; never the filename) |
 | **Embedding cache** | Content-addressed store `hash(recipe output) → vector`, so copies, renames, and unchanged passages are never re-embedded |
 | **Reconcile** | Startup/resume comparison of the filesystem with stored signatures to catch offline changes |
-| **Instant / Hybrid / Refined** | Progressive search stages: filename+lexical; + dense, fusion, document layer; + reranking, diversity, snippets |
-| **Query routing** | Deterministic classification of a query (navigational, identifier, conceptual, mixed) that sets its stage budget |
+| **Instant / Hybrid / Refined** | Progressive search stages: filename+lexical; + dense, meaning in the score, document layer; + diversity, snippets. Reranking follows as `Reranked` |
+| **Query routing** | Deterministic classification of a query (navigational, identifier, mixed) that only sets its stage budget |
 | **BM25** | Lexical ranking with term-frequency saturation and length normalization |
 | **Dense retrieval** | Search by embedding similarity (bi-encoder) |
 | **Learned sparse retrieval** | Neural term weighting stored in an inverted index (SPLADE-style); gated in Seeky |
-| **RRF** | Reciprocal Rank Fusion: `Σ w / (k + rank)`; Seeky's baseline fusion |
-| **Convex combination fusion** | Weighted sum of normalized retriever scores; a fusion challenger |
+| **One relevance score** | The one number that orders every query, from the words a candidate has and its meaning; no ranks are joined (ADR-0110) |
+| **RRF** | Reciprocal Rank Fusion: `Σ w / (k + rank)`; ordered Seeky's lists until 2026-12-26, then the one relevance score took its place |
+| **Convex combination fusion** | Weighted sum of normalized retriever scores; a fusion challenger until 2026-12-26, when the one relevance score took the place of fusion |
 | **Cross-encoder / reranker** | Model reading `(query, passage)` jointly; accurate but expensive; used on a bounded set |
-| **Document aggregation** | Turning passage evidence into a document score (max, top-k mean, coverage, title, consensus, length prior) |
+| **Document aggregation** | Turning passage evidence into a document score; since 2026-12-26 a document is worth its best candidate |
 | **Near-duplicate collapsing** | Grouping copies/versions/boilerplate so one canonical result appears |
 | **MMR** | Maximal Marginal Relevance: diversity-aware selection |
 | **Length-bias correction** | Calibrations so long or very short texts do not win unfairly |

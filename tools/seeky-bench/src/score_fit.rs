@@ -47,7 +47,7 @@ impl Grid {
             return Err(Failure::usage("--grid needs `limits` with true or false"));
         }
         for (name, values) in &grid.0 {
-            if values.is_empty() || name == "enabled" {
+            if values.is_empty() {
                 return Err(Failure::usage(format!("--grid: `{name}` has no value")));
             }
             for value in values {

@@ -552,14 +552,18 @@ fn out_of_range_ranking_config_fails_before_search() {
     let fixture = support::build();
     let data = fixture.data_dir("ranking-range");
     let mut ranking = lexical_only_ranking();
-    ranking["fusion"]["k"] = json!(0.0);
+    ranking["diversity"]["lambda"] = json!(2.0);
     let config_path = ranking_config_file(&fixture, "lexical-bad.json", false, &ranking);
     let config = environment::load_run_config(&config_path).expect("shape loads");
     let Err(failure) = EngineAdapter::open(&data, &config) else {
-        panic!("an out-of-range fusion.k must be rejected");
+        panic!("an out-of-range diversity.lambda must be rejected");
     };
     assert_eq!(failure.code, 2);
-    assert!(failure.message.contains("fusion.k"), "{}", failure.message);
+    assert!(
+        failure.message.contains("diversity.lambda"),
+        "{}",
+        failure.message
+    );
 }
 
 /// SPEC-0003-R16

@@ -13,8 +13,8 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config as ProptestConfig, RngSeed, TestRunner};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, CrossEncoderReranker, Emission, GovernorHint, HitUnit,
-    InferError, Modality, ModelRole, NoTextReason, Precision, ProviderKind, RankingConfig,
-    RerankOptions, StageSwitch, TaggedVector, TextEmbedder,
+    InferError, Modality, ModelRole, NoTextReason, OutputActivation, Precision, ProviderKind,
+    RankingConfig, RerankOptions, StageSwitch, TaggedVector, TextEmbedder,
 };
 use seeky_engine::{
     Engine, EngineConfig, EngineError, SearchHit, SearchOptions, SearchPoll, SearchRequest,
@@ -77,14 +77,13 @@ fn superseding() -> SearchSessionOptions {
     }
 }
 
-/// One row for each passage and no optional stage: the smallest pipeline, for
-/// the tests that are about the session and not about the ranking.
-fn passage_rows() -> RankingConfig {
+/// No optional stage: the smallest pipeline, for the tests that are about the
+/// session and not about the ranking.
+fn smallest_ranking() -> RankingConfig {
     let mut config = RankingConfig::default();
     config.candidate.filename = 40;
     config.candidate.lexical = 80;
     config.candidate.dense = 80;
-    config.document.enabled = false;
     config.dedupe.enabled = false;
     config.rerank.enabled = false;
     config.diversity.enabled = false;
@@ -289,7 +288,7 @@ fn instant_is_always_the_first_emission() -> TestResult {
         &test_dir,
         &[("a.txt", NEEDLE), ("b.txt", &format!("{NEEDLE} b"))],
     )?;
-    engine.set_ranking_config(passage_rows())?;
+    engine.set_ranking_config(smallest_ranking())?;
     for query in ["needle", "zzyzx quaternion"] {
         let (updates, _outcome) =
             drain(&engine.start_search(&request(query, None), &interactive())?);
@@ -310,7 +309,7 @@ fn emissions_follow_the_stage_budget() -> TestResult {
         &test_dir,
         &[("a.txt", NEEDLE), ("b.txt", &format!("{NEEDLE} b"))],
     )?;
-    engine.set_ranking_config(passage_rows())?;
+    engine.set_ranking_config(smallest_ranking())?;
     let cases = [
         (Some(Emission::Instant), vec![Emission::Instant]),
         (
@@ -350,7 +349,7 @@ fn stop_after_only_lowers_the_budget() -> TestResult {
             ("b.txt", NEEDLE),
         ],
     )?;
-    engine.set_ranking_config(passage_rows())?;
+    engine.set_ranking_config(smallest_ranking())?;
     // An identifier-shaped query's class budget stops at Hybrid; asking for
     // Reranked cannot raise it.
     let options = SearchSessionOptions {
@@ -437,7 +436,7 @@ fn each_update_carries_the_full_list() -> TestResult {
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect();
     let (engine, _root) = corpus(&test_dir, &refs)?;
-    engine.set_ranking_config(passage_rows())?;
+    engine.set_ranking_config(smallest_ranking())?;
     let (updates, _outcome) =
         drain(&engine.start_search(&request("needle", Some(5)), &interactive())?);
     for update in &updates {
@@ -721,40 +720,28 @@ fn stage_events_match_spec_0010_order() -> TestResult {
     Ok(())
 }
 
-/// The default ranking with the one score on or off (SPEC-0010-R85).
-fn with_score(enabled: bool) -> RankingConfig {
-    let mut config = RankingConfig::default();
-    config.score.enabled = enabled;
-    config
-}
-
 /// SPEC-0002-R31: a stalled consumer does not block the writer, and its search
 /// holds no read of the store.
 #[test]
 fn stalled_consumer_does_not_block_the_writer() -> TestResult {
-    for score in [false, true] {
-        let test_dir = TestDir::new("stalled-writer")?;
-        let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
-        engine.set_ranking_config(with_score(score))?;
-        let stalled = engine.start_search(&request("needle", None), &interactive())?;
-        // No list is taken, so the hand-off fills up and the worker waits.
-        wait_until(|| {
-            stalled.waiting_updates_for_test() == 2 && engine.open_snapshots_for_test() == 0
-        });
-        // A second root's index write must complete while the first session is
-        // stalled on its full hand-off queue.
-        let extra = test_dir.join("extra");
-        std::fs::create_dir_all(&extra)?;
-        std::fs::write(extra.join("b.txt"), NEEDLE)?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let writer = engine.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(writer.index_path(&extra));
-        });
-        let result = rx.recv_timeout(DEADLINE).expect("writer finished");
-        assert!(result.is_ok(), "{result:?}");
-        engine.shutdown()?;
-    }
+    let test_dir = TestDir::new("stalled-writer")?;
+    let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
+    let stalled = engine.start_search(&request("needle", None), &interactive())?;
+    // No list is taken, so the hand-off fills up and the worker waits.
+    wait_until(|| stalled.waiting_updates_for_test() == 2 && engine.open_snapshots_for_test() == 0);
+    // A second root's index write must complete while the first session is
+    // stalled on its full hand-off queue.
+    let extra = test_dir.join("extra");
+    std::fs::create_dir_all(&extra)?;
+    std::fs::write(extra.join("b.txt"), NEEDLE)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let writer = engine.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(writer.index_path(&extra));
+    });
+    let result = rx.recv_timeout(DEADLINE).expect("writer finished");
+    assert!(result.is_ok(), "{result:?}");
+    engine.shutdown()?;
     Ok(())
 }
 
@@ -762,36 +749,33 @@ fn stalled_consumer_does_not_block_the_writer() -> TestResult {
 /// query, before and after the first list is taken.
 #[test]
 fn a_running_embedding_holds_no_read() -> TestResult {
-    for score in [false, true] {
-        let test_dir = TestDir::new("embedding-read")?;
-        let root = test_dir.join("corpus");
-        std::fs::create_dir_all(&root)?;
-        write(&root, "a.txt", NEEDLE)?;
-        let (model, blocked, release) = BlockingEmbedder::new();
-        let engine = Engine::open_with_embedder_for_test(
-            EngineConfig {
-                data_dir: test_dir.join("data"),
-                resource_dir: None,
-            },
-            Arc::new(NoopEvents),
-            Arc::new(model),
-        )?;
-        engine.index_path(&root)?;
-        engine.set_ranking_config(with_score(score))?;
-        let session = engine.start_search(&request("needle", None), &interactive())?;
-        assert!(blocked.recv_timeout(DEADLINE).is_ok(), "the model is asked");
-        assert_eq!(session.waiting_updates_for_test(), 1, "score {score}");
-        wait_until(|| engine.open_snapshots_for_test() == 0);
-        let SearchPoll::Update(first) = session.next_timeout(DEADLINE) else {
-            panic!("the first list");
-        };
-        assert_eq!(first.stage, Emission::Instant);
-        wait_until(|| engine.open_snapshots_for_test() == 0);
-        release.send(())?;
-        let (_, outcome) = drain(&session);
-        assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
-        engine.shutdown()?;
-    }
+    let test_dir = TestDir::new("embedding-read")?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    write(&root, "a.txt", NEEDLE)?;
+    let (model, blocked, release) = BlockingEmbedder::new();
+    let engine = Engine::open_with_embedder_for_test(
+        EngineConfig {
+            data_dir: test_dir.join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+        Arc::new(model),
+    )?;
+    engine.index_path(&root)?;
+    let session = engine.start_search(&request("needle", None), &interactive())?;
+    assert!(blocked.recv_timeout(DEADLINE).is_ok(), "the model is asked");
+    assert_eq!(session.waiting_updates_for_test(), 1);
+    wait_until(|| engine.open_snapshots_for_test() == 0);
+    let SearchPoll::Update(first) = session.next_timeout(DEADLINE) else {
+        panic!("the first list");
+    };
+    assert_eq!(first.stage, Emission::Instant);
+    wait_until(|| engine.open_snapshots_for_test() == 0);
+    release.send(())?;
+    let (_, outcome) = drain(&session);
+    assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
+    engine.shutdown()?;
     Ok(())
 }
 
@@ -1489,7 +1473,7 @@ fn final_emission_equals_blocking_ranking_pass() -> TestResult {
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect();
     let (engine, _root) = corpus(&test_dir, &refs)?;
-    engine.set_ranking_config(passage_rows())?;
+    engine.set_ranking_config(smallest_ranking())?;
     let (updates, _outcome) =
         drain(&engine.start_search(&request("needle", Some(10)), &interactive())?);
     let progressive = &updates.last().expect("a final emission").response.hits;
@@ -1766,26 +1750,27 @@ fn a_typed_filter_is_not_embedded_on_any_entry_point() -> TestResult {
 #[test]
 fn final_emission_tie_order_is_total_and_stable() -> TestResult {
     let test_dir = TestDir::new("tie-order")?;
-    let files: Vec<(String, String)> = (0..10)
-        .map(|index| (format!("tie-{index}.txt"), format!("{NEEDLE} {index}")))
-        .collect();
-    let refs: Vec<(&str, &str)> = files
-        .iter()
-        .map(|(name, text)| (name.as_str(), text.as_str()))
-        .collect();
-    let (engine, _root) = corpus(&test_dir, &refs)?;
-    engine.set_ranking_config(passage_rows())?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    // One time of change for all, so that the path orders equal scores (R89).
+    let changed = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for index in 0..10 {
+        let name = format!("tie-{index}.txt");
+        write(&root, &name, &format!("{NEEDLE} {index}"))?;
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(&name))?
+            .set_times(std::fs::FileTimes::new().set_modified(changed))?;
+    }
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    engine.index_path(&root)?;
+    engine.set_ranking_config(smallest_ranking())?;
     let first = engine.search(&request("needle", Some(10)))?;
     let second = engine.search(&request("needle", Some(10)))?;
     assert_eq!(hits_json(&first.hits), hits_json(&second.hits));
     for window in first.hits.windows(2) {
         let (left, right) = (&window[0], &window[1]);
-        assert!(
-            left.score > right.score
-                || (left.score == right.score
-                    && (left.doc_id.clone(), left.start, left.end, left.chunk_id)
-                        <= (right.doc_id.clone(), right.start, right.end, right.chunk_id))
-        );
+        assert!(left.score > right.score || (left.score == right.score && left.path < right.path));
     }
     engine.shutdown()?;
     Ok(())
@@ -2312,7 +2297,7 @@ fn config_snapshot_v2_has_no_duplicate_ranking_keys() -> TestResult {
             "{key} must live under ranking.config"
         );
     }
-    assert!(value["ranking"]["config"]["fusion"].is_object());
+    assert!(value["ranking"]["config"]["score"].is_object());
     assert!(value["ranking"]["config"]["snippets"].is_object());
     engine.shutdown()?;
     Ok(())
@@ -2352,10 +2337,10 @@ fn invalid_ranking_config_names_the_field_and_changes_nothing() -> TestResult {
     let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
     let before = engine.config_snapshot()?.sha256();
     let mut config = engine.ranking_config();
-    config.fusion.k = 0.0;
+    config.diversity.lambda = 2.0;
     let error = engine.set_ranking_config(config).unwrap_err();
     match error {
-        EngineError::InvalidInput(message) => assert_eq!(message, "fusion.k"),
+        EngineError::InvalidInput(message) => assert_eq!(message, "diversity.lambda"),
         other => panic!("expected InvalidInput, got {other:?}"),
     }
     assert_eq!(before, engine.config_snapshot()?.sha256());
@@ -2742,7 +2727,7 @@ fn progressive_and_blocking_agree_with_a_fake_model() -> TestResult {
         Arc::new(CountingEmbedder::new()),
     )?;
     engine.index_path(&root)?;
-    engine.set_ranking_config(passage_rows())?;
+    engine.set_ranking_config(smallest_ranking())?;
     let (updates, outcome) =
         drain(&engine.start_search(&request("needle", Some(10)), &interactive())?);
     assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
@@ -3013,7 +2998,7 @@ fn session_emissions_match_the_committed_fixture() -> TestResult {
             ),
         ],
     )?;
-    engine.set_ranking_config(passage_rows())?;
+    engine.set_ranking_config(smallest_ranking())?;
     let (updates, _) = drain(&engine.start_search(&request("needle alpha", None), &interactive())?);
     let projection = fixture_projection(&updates);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3268,7 +3253,7 @@ fn search_completes_while_reranker_holds_a_barrier() -> TestResult {
             ("c.txt", &format!("{NEEDLE} c")),
         ],
     )?;
-    let mut config = passage_rows();
+    let mut config = smallest_ranking();
     config.rerank.enabled = true;
     engine.set_ranking_config(config)?;
     let (entered, has_entered) = channel();
@@ -3382,6 +3367,9 @@ impl CrossEncoderReranker for PromotingReranker {
     fn descriptor(&self) -> &ActiveModelDescriptor {
         &self.descriptor
     }
+    fn output_activation(&self) -> OutputActivation {
+        OutputActivation::Sigmoid
+    }
     fn score_pairs(
         &self,
         _query: &str,
@@ -3393,9 +3381,9 @@ impl CrossEncoderReranker for PromotingReranker {
             .iter()
             .map(|passage| {
                 if passage.contains("promoted") {
-                    0.9
+                    1.0
                 } else {
-                    0.1
+                    0.0
                 }
             })
             .collect())
@@ -3417,11 +3405,11 @@ fn an_upgrade_of_a_session_names_the_copies_of_a_result_that_it_brings_up() -> T
             ("copy/contract.txt", promoted),
         ],
     )?;
-    let mut config = passage_rows();
+    let mut config = smallest_ranking();
     config.rerank.enabled = true;
+    // More than any two scores differ, so the reranker has its say (R91).
+    config.rerank.weight = 1.0;
     config.dedupe.enabled = true;
-    // With documents the pass keeps the whole pool, not one result.
-    config.document.enabled = true;
     engine.set_ranking_config(config)?;
     engine.set_reranker_for_test(Some(Arc::new(PromotingReranker {
         descriptor: fake_descriptor(ModelRole::Rerank, "promoting-reranker"),
@@ -3454,7 +3442,7 @@ fn an_upgrade_of_a_session_names_the_copies_of_a_result_that_it_brings_up() -> T
 fn a_reranked_upgrade_names_the_typed_filters() -> TestResult {
     let test_dir = TestDir::new("two-tier-typed")?;
     let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
-    let mut config = passage_rows();
+    let mut config = smallest_ranking();
     config.rerank.enabled = true;
     engine.set_ranking_config(config)?;
     engine.set_reranker_for_test(Some(Arc::new(RecordingReranker::new())));
@@ -3497,7 +3485,7 @@ fn tier2_rerank_upgrade_reuses_refined_handoff_without_running_retrieval() -> Te
             ("c.txt", &format!("{NEEDLE} c")),
         ],
     )?;
-    let mut config = passage_rows();
+    let mut config = smallest_ranking();
     config.rerank.enabled = true;
     engine.set_ranking_config(config)?;
     let reranker = Arc::new(RecordingReranker::new());

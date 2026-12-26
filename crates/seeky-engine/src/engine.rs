@@ -6155,9 +6155,6 @@ impl Engine {
         request: &SearchRequest,
         options: &SearchOptions,
     ) -> Result<(RankedOutcome, [ScoreMeasurement; 2])> {
-        if !self.ranking_config().score.enabled {
-            return Err(EngineError::InvalidInput("score.enabled".into()));
-        }
         let mut measured = [ScoreMeasurement::new(true), ScoreMeasurement::new(false)];
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
             self.run_blocking_pass(request, options, &mut measured)
@@ -8313,14 +8310,7 @@ impl EmissionObserver for SessionObserver<'_> {
         } else {
             self.job.backend.clone()
         };
-        let (words, why, no_word) = match payload.reasons {
-            Some(reasons) => (
-                Some(reasons.words),
-                Some(reasons.why),
-                payload.is_final.then_some(reasons.no_word),
-            ),
-            None => (None, None, None),
-        };
+        let reasons = payload.reasons;
         let update = SearchUpdate {
             session_id: self.job.id,
             stage: payload.emission,
@@ -8336,9 +8326,9 @@ impl EmissionObserver for SessionObserver<'_> {
             marks: payload.marks,
             typed_filters: self.typed_filters.clone(),
             meaning,
-            words,
-            why,
-            no_word,
+            words: reasons.words,
+            why: reasons.why,
+            no_word: payload.is_final.then_some(reasons.no_word),
             events: payload.events,
             depth: payload.depth,
             filter: payload.filter,

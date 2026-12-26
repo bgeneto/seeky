@@ -567,10 +567,10 @@ mod tests {
     // SPEC-0003-R16, SPEC-0003-R43
     #[test]
     fn combined_config_hash_is_path_independent_and_semantic() {
-        let snapshot = |fusion_k: u32, model: &str, reranker: &str| {
+        let snapshot = |depth: u32, model: &str, reranker: &str| {
             json!({
                 "schema_version": 2,
-                "ranking": {"config": {"fusion": {"k": fusion_k}}},
+                "ranking": {"config": {"candidate": {"lexical": depth}}},
                 "models": [
                     {"task": "text-embedding", "id": model},
                     {"task": "reranker", "id": reranker},
@@ -810,7 +810,6 @@ mod tests {
         // The optional stages stay off, so the retriever mix is the only
         // difference between the two.
         for ranking in [&dense, &filename] {
-            assert_eq!(ranking["document"]["enabled"], json!(false));
             assert_eq!(ranking["dedupe"]["enabled"], json!(false));
             assert_eq!(ranking["rerank"]["enabled"], json!(false));
             assert_eq!(ranking["diversity"]["enabled"], json!(false));

@@ -19,10 +19,6 @@ pub(crate) struct Reading {
     pub concepts: Vec<Concept>,
     /// The function words that are no concept, folded, each once (R81).
     pub function_words: Vec<String>,
-    /// The different words of the person: the parts of the query that gave a
-    /// concept which is no function word (R19). The pieces of one word count
-    /// once.
-    pub content_terms: usize,
 }
 
 /// One occurrence of a word, before the occurrences of one word become one
@@ -36,10 +32,6 @@ struct Occurrence {
     strict: bool,
     /// A function word, which is a concept only when the query has nothing else.
     function: bool,
-    /// The word that this comes from: a chain, a code, or a strict word.
-    source: usize,
-    /// Whether it counts as a content term.
-    content: bool,
 }
 
 /// Read the words of `text`, the query without filters, operators, and excluded
@@ -60,7 +52,6 @@ pub(crate) fn read(
         extensions,
         strict_terms,
         shouted: is_shouted(&text),
-        source: 0,
         found: Vec::new(),
     };
     for word in text.split_whitespace() {
@@ -84,8 +75,6 @@ fn gather(found: Vec<Occurrence>) -> Reading {
     let only_function_words = found.iter().all(|occurrence| occurrence.function);
     let mut kept: Vec<Occurrence> = Vec::new();
     let mut function_words = Vec::new();
-    let mut content_terms = 0;
-    let mut counted = None;
     for occurrence in found {
         if occurrence.function && !only_function_words {
             for form in occurrence.concept.forms.into_iter().take(1) {
@@ -109,17 +98,12 @@ fn gather(found: Vec<Occurrence>) -> Reading {
                 }
             }
         } else if kept.len() < MAX_CONCEPTS {
-            if occurrence.content && counted != Some(occurrence.source) {
-                content_terms += 1;
-                counted = Some(occurrence.source);
-            }
             kept.push(occurrence);
         }
     }
     Reading {
         concepts: kept.into_iter().map(|known| known.concept).collect(),
         function_words,
-        content_terms,
     }
 }
 
@@ -151,8 +135,6 @@ struct Reader<'a> {
     strict_terms: HashSet<&'a str>,
     /// The whole query is in capitals, so capitals say nothing about a word.
     shouted: bool,
-    /// The number of the word that is being read.
-    source: usize,
     found: Vec<Occurrence>,
 }
 
@@ -166,7 +148,6 @@ impl Reader<'_> {
         if tokens.is_empty() {
             return;
         }
-        self.source += 1;
         let kind = match classify::identifier_rule(typed, self.extensions) {
             Some(QueryRule::IdentifierPath) => ConceptKind::Path,
             Some(_) => ConceptKind::Code,
@@ -178,14 +159,13 @@ impl Reader<'_> {
                 .all(|token| self.strict_terms.contains(token.as_str()))
         {
             let itself = folded(&tokens.join(" "));
-            let content = !is_function_word(&itself);
             let mut found = occurrence(typed, vec![itself], kind, WordStart::Never);
             found.strict = true;
-            found.content = content;
-            self.push(found);
+            self.found.push(found);
         } else if kind.is_code() {
             let forms = code_forms(typed);
-            self.push(occurrence(typed, forms, kind, WordStart::Never));
+            self.found
+                .push(occurrence(typed, forms, kind, WordStart::Never));
         } else {
             self.chains(trim_token(word));
         }
@@ -214,7 +194,6 @@ impl Reader<'_> {
                     && !matches!(&word[previous.end..start], "-" | "_" | ".")
                 {
                     self.chain(typed, &word, &chain);
-                    self.source += 1;
                     chain.clear();
                 }
                 chain.push(Run { start, end: at });
@@ -288,18 +267,14 @@ impl Reader<'_> {
         } else {
             WordStart::Never
         };
-        self.push(occurrence(typed, forms, ConceptKind::Word, start));
-    }
-
-    fn push(&mut self, mut found: Occurrence) {
-        found.source = self.source;
-        self.found.push(found);
+        self.found
+            .push(occurrence(typed, forms, ConceptKind::Word, start));
     }
 
     /// An ISO date: its three numbers in a row, and joined.
     fn date(&mut self, typed: &str) {
         let forms = vec![typed.replace('-', " "), typed.replace('-', "")];
-        self.push(occurrence(
+        self.found.push(occurrence(
             typed,
             forms,
             ConceptKind::Word,
@@ -352,8 +327,7 @@ impl Reader<'_> {
                 push_new(&mut found.concept.forms, form.to_string());
             }
             found.function = function;
-            found.content = !function;
-            self.push(found);
+            self.found.push(found);
         }
     }
 }
@@ -370,8 +344,6 @@ fn occurrence(typed: &str, forms: Vec<String>, kind: ConceptKind, start: WordSta
         },
         strict: false,
         function: false,
-        source: 0,
-        content: true,
     }
 }
 

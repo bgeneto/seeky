@@ -1,5 +1,4 @@
-//! Seeky search: query parsing, candidate generation, fusion, ranking, and
-//! snippets.
+//! Seeky search: query parsing, candidate generation, ranking, and snippets.
 //!
 //! First-stage retrieval goes only through the `seeky-core` index traits, so
 //! this crate depends on neither SQLite nor `seeky-store` (SPEC-0006-R20).
@@ -8,10 +7,10 @@
 //! 4.4).
 //!
 //! The retrieval path is composed of the stage modules of SPEC-0010 §4.1:
-//! `query/` analyzes, `retrieve/` runs the first-stage retrievers, `fuse.rs`
-//! fuses their ranks, `document/` groups, dedupes, and orders, `rerank.rs` and
-//! `diversity.rs` are the later-stage seams, and `pipeline.rs` is the only place
-//! that knows the stage order.
+//! `query/` analyzes, `retrieve/` runs the first-stage retrievers, `score/`
+//! gives each candidate its one score and orders them, `document/` joins copies,
+//! groups, and dedupes, `rerank.rs` and `diversity.rs` are the later-stage
+//! seams, and `pipeline.rs` is the only place that knows the stage order.
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -97,11 +96,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Version 3 is the first order of the application in the golden files. The
 /// numbers before it belong to the pipeline of the prototype. What each version
 /// changed stands in `docs/benchmarks/decisions.md`.
-pub const PIPELINE_VERSION: u32 = 15;
+pub const PIPELINE_VERSION: u32 = 16;
 
 mod diversity;
 mod document;
-mod fuse;
 mod outcome;
 mod pipeline;
 pub mod progressive;
@@ -116,10 +114,9 @@ pub use document::Candidate as PassageCandidate;
 pub use document::length as length_bias;
 pub use document::{
     Candidate, CollapseOutcome, CollapseReason, CollapseReport, DedupeOutcome, DocumentGroup,
-    DocumentLayerReport, DocumentSignal, DuplicateCluster, LengthBiasReport, LengthBucketRow,
-    ScoredDocument, SignalMask, collapse_documents, dedupe_passages, down_weight_boilerplate,
+    DocumentLayerReport, DuplicateCluster, LengthBiasReport, LengthBucketRow, collapse_documents,
+    dedupe_passages, down_weight_boilerplate,
 };
-pub use fuse::{FusedUnit, fuse, fuse_tagged_rankings};
 pub use outcome::{HitSources, RankingOutcome, SearchResult};
 pub use pipeline::{
     RefinedState, SearchParameters, search_reranked_from_refined, search_with_ranking,
@@ -132,8 +129,8 @@ pub use progressive::{
     ProgressiveOptions, RefinedHandoffSink, search_progressive,
 };
 pub use query::{
-    FolderNames, QueryEnvironment, Route, analyze, analyze_typing, phrase_matches, route,
-    semantic_query, try_analyze,
+    FolderNames, QueryEnvironment, analyze, analyze_typing, phrase_matches, semantic_query,
+    try_analyze,
 };
 pub use rerank::{
     Pair, PassClock, RerankCache, RerankReport, RerankRequest, RerankTime, RerankWiring,

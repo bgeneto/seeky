@@ -3,7 +3,7 @@
 //! Hardware-free: a lexical engine, synthetic corpora, and a fake
 //! [`CrossEncoderReranker`] injected through the cache. The tests name the
 //! engine's construction/cache API, never `seeky-infer` types, and they prove
-//! that a failed reranker keeps the fusion order (SPEC-0010-R48).
+//! that a failed reranker keeps the previous order (SPEC-0010-R48).
 
 #![allow(clippy::unwrap_used)]
 
@@ -126,10 +126,10 @@ fn hit_order(ranked: &seeky_engine::RankedOutcome) -> Vec<(String, i64)> {
         .collect()
 }
 
-// SPEC-0010-R48: a loaded cross-encoder that fails keeps the fusion order and
+// SPEC-0010-R48: a loaded cross-encoder that fails keeps the previous order and
 // the search still succeeds.
 #[test]
-fn rerank_failure_keeps_the_fusion_order() -> TestResult {
+fn rerank_failure_keeps_the_previous_order() -> TestResult {
     let test_dir = TestDir::new("rerank-fail-open")?;
     let corpus = test_dir.join("corpus");
     for index in 0..6 {

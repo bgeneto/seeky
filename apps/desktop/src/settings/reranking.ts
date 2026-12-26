@@ -1,8 +1,9 @@
 // The opt-in progressive reranking setting as a pure view model (WP-4.8 / U5, D-0177).
 //
 // The engine owns the value and the reranker session: turning it on enables the
-// 10x1 cross-encoder pass after fusion when a reranker pack is installed; turning
-// it off skips reranking and keeps the faster fused ordering. Off by default.
+// 10x1 cross-encoder pass after the first ranking when a reranker pack is
+// installed; turning it off skips reranking and keeps the faster first
+// ordering. Off by default.
 import type { MessageKey } from "../i18n/messages.ts";
 
 /** WP-4.8 / U5 (D-0177): progressive reranking is opt-in; off by default. */

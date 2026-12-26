@@ -54,9 +54,7 @@ pub struct RankingConfig {
     pub version: u32,
     /// Per-retriever candidate depths; `0` disables a retriever (R3).
     pub candidate: RankingCandidateDepths,
-    /// Fusion strategy, `k`, and weights.
-    pub fusion: FusionConfig,
-    /// Document layer switch, passage cap, and signal weights.
+    /// The passage cap of the document layer.
     pub document: DocumentConfig,
     /// Near-duplicate and boilerplate controls.
     pub dedupe: DedupeConfig,
@@ -70,7 +68,7 @@ pub struct RankingConfig {
     pub snippets: SnippetConfig,
     /// Query analysis, filters, and class rules (WP-4.2).
     pub query: QueryConfig,
-    /// The one relevance score and its switch (SPEC-0010-R85, R93).
+    /// The one relevance score (SPEC-0010-R85, R93).
     #[serde(default)]
     pub score: ScoreConfig,
     /// Scoring mode of the `sql-filename` backend (SPEC-0006-R23, R57; ADR-0083).
@@ -83,7 +81,6 @@ impl Default for RankingConfig {
         Self {
             version: RANKING_CONFIG_VERSION,
             candidate: RankingCandidateDepths::default(),
-            fusion: FusionConfig::default(),
             document: DocumentConfig::default(),
             dedupe: DedupeConfig::default(),
             length: LengthConfig::default(),
@@ -124,224 +121,17 @@ impl Default for RankingCandidateDepths {
     }
 }
 
-/// Fusion strategy (closed set, R42).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FusionKind {
-    /// Reciprocal rank fusion, equal weights, ADR-0003 baseline (default).
-    #[default]
-    Rrf,
-    /// Reciprocal rank fusion with the per-retriever weights below.
-    WeightedRrf,
-    /// Per-ranking min-max normalized scores, then a weighted sum.
-    Convex,
-    /// Reciprocal rank fusion with the per-class weight table.
-    QueryClassWeighted,
-}
-
-/// Fusion configuration: strategy, `k`, and weights.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct FusionConfig {
-    /// Selected strategy; `rrf` until the WP-4.7 report and an ADR (R42).
-    pub kind: FusionKind,
-    /// RRF `k`; must be finite and greater than zero (R3).
-    pub k: f64,
-    /// Per-retriever weights, all `1.0` at the ADR-0003 baseline.
-    pub weights: FusionWeights,
-    /// Per-query-class weights used by [`FusionKind::QueryClassWeighted`].
-    pub class_weights: ClassWeights,
-}
-
-impl Default for FusionConfig {
-    fn default() -> Self {
-        // ADR-0054 (2026-12-01): 1.0 progressive fusion default (`u0b-cand-b`);
-        // ADR-0083 (2026-12-07): Identifier class `lexical = 2.0` (D15);
-        // ADR-0086 (2026-12-08): Navigational class `filename = 4.0`
-        // (Decision 2, the smallest eligible arm of the pre-registered grid).
-        Self {
-            kind: FusionKind::QueryClassWeighted,
-            k: 60.0,
-            weights: FusionWeights::default(),
-            class_weights: ClassWeights {
-                navigational: FusionWeights {
-                    filename: 4.0,
-                    ..FusionWeights::default()
-                },
-                conceptual: FusionWeights {
-                    dense: 3.0,
-                    lexical: 1.0,
-                    filename: 0.1,
-                    visual: 1.0,
-                },
-                identifier: FusionWeights {
-                    dense: 1.0,
-                    lexical: 2.0,
-                    filename: 0.1,
-                    visual: 1.0,
-                },
-                ..ClassWeights::default()
-            },
-        }
-    }
-}
-
-impl FusionConfig {
-    /// The WP-4.7 identifier-emphasis **candidate**, not a default (R42, R57).
-    ///
-    /// The fusion bake-off measured the filename channel as the only
-    /// significant lever: its as-built order is recency plus a boolean
-    /// substring match, so an identifier query's rank-1 lexical exact match
-    /// competes with a filename rank 1 that carries no name-similarity signal
-    /// (`docs/benchmarks/results/2026-11-29-fusion-bakeoff/report.md`).
-    /// This table keeps the ADR-0003 `k` and the lexical and dense channels at
-    /// their baseline weight and down-weights **only** the filename channel for
-    /// the identifier class to the report's measured 0.1 row. Every other class
-    /// stays at the equal-weight baseline, so the candidate changes exactly one
-    /// thing an ablation can attribute.
-    ///
-    /// The default stays `rrf` with equal weights until a report and, if this
-    /// candidate wins, an ADR superseding ADR-0003 (R42). This constructor only
-    /// gives the measurement one reproducible value to run.
-    #[must_use]
-    pub fn identifier_emphasis_candidate() -> Self {
-        Self {
-            kind: FusionKind::QueryClassWeighted,
-            class_weights: ClassWeights {
-                identifier: FusionWeights {
-                    filename: 0.1,
-                    ..FusionWeights::default()
-                },
-                ..ClassWeights::default()
-            },
-            ..Self::default()
-        }
-    }
-}
-
-/// Weights per retriever kind; the visual channel gets its own slot.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct FusionWeights {
-    /// Filename retriever weight.
-    pub filename: f64,
-    /// Lexical retriever weight.
-    pub lexical: f64,
-    /// Dense retriever weight.
-    pub dense: f64,
-    /// Visual channel weight.
-    pub visual: f64,
-}
-
-impl Default for FusionWeights {
-    fn default() -> Self {
-        Self {
-            filename: 1.0,
-            lexical: 1.0,
-            dense: 1.0,
-            visual: 1.0,
-        }
-    }
-}
-
-impl FusionWeights {
-    /// Weight of one tagged ranking; an image-modality ranking uses `visual`.
-    #[must_use]
-    pub fn for_retriever(&self, kind: RetrieverKind) -> f64 {
-        match kind {
-            RetrieverKind::Filename => self.filename,
-            RetrieverKind::Lexical => self.lexical,
-            RetrieverKind::Dense => self.dense,
-        }
-    }
-}
-
-/// One weight table per query class (WP-4.7 owns the values).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ClassWeights {
-    /// Navigational queries.
-    pub navigational: FusionWeights,
-    /// Identifier-bearing queries.
-    pub identifier: FusionWeights,
-    /// Conceptual queries.
-    pub conceptual: FusionWeights,
-    /// Mixed queries.
-    pub mixed: FusionWeights,
-}
-
-impl ClassWeights {
-    /// Weight table of one query class.
-    #[must_use]
-    pub fn for_class(&self, class: QueryClass) -> &FusionWeights {
-        match class {
-            QueryClass::Navigational => &self.navigational,
-            QueryClass::Identifier => &self.identifier,
-            QueryClass::Conceptual => &self.conceptual,
-            QueryClass::Mixed => &self.mixed,
-        }
-    }
-}
-
 /// Document layer configuration (§5.4; behavior lands in WP-4.4).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DocumentConfig {
-    /// Whether the document layer runs its weighted aggregation.
-    pub enabled: bool,
     /// Maximum passages per document kept for later stages (R23).
     pub passages_per_document: usize,
-    /// `k` of the `p_topk` signal.
-    pub topk_k: usize,
-    /// Signal weights; `length` ships at zero until the WP-4.6 report (R38).
-    pub weights: DocumentWeights,
-    /// When `true`, the `title` signal uses the absolute normalized filename
-    /// score clamped to `[0, 1]` instead of min-max normalizing over the
-    /// surfaced documents (ADR-0083 S4.5; default `false`).
-    #[serde(default)]
-    pub absolute_title_signal: bool,
-    /// When `true`, non-reranked emissions (Hybrid / Refined) aggregate and
-    /// emit `document.score` with the post-rerank `p_max 10 : title 1` weights
-    /// instead of raw `best.score` (ADR-0083 S3.4; default `false`).
-    #[serde(default)]
-    pub order_non_reranked_by_document_score: bool,
 }
 
 impl Default for DocumentConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
             passages_per_document: 8,
-            topk_k: 3,
-            weights: DocumentWeights::default(),
-            absolute_title_signal: false,
-            order_non_reranked_by_document_score: false,
-        }
-    }
-}
-
-/// Weights of the named document signals (§5.4).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DocumentWeights {
-    /// Best passage score weight.
-    pub p_max: f64,
-    /// Top-k mean passage score weight.
-    pub p_topk: f64,
-    /// Query-term coverage weight.
-    pub coverage: f64,
-    /// Filename signal weight.
-    pub title: f64,
-    /// Retriever consensus weight.
-    pub consensus: f64,
-    /// Length prior weight; zero until WP-4.6 (R38).
-    pub length: f64,
-}
-
-impl Default for DocumentWeights {
-    fn default() -> Self {
-        Self {
-            p_max: 1.0,
-            p_topk: 1.0,
-            coverage: 1.0,
-            title: 1.0,
-            consensus: 1.0,
-            length: 0.0,
         }
     }
 }
@@ -378,8 +168,8 @@ impl Default for DedupeConfig {
 
 /// Length-bias correction configuration (§5.4; WP-4.6).
 ///
-/// Every correction is off at this spec version: `dense_min_tokens` is unset,
-/// the buckets are neutral, and the document `length` weight is zero (R38).
+/// Every correction is off at this spec version: `dense_min_tokens` is unset and
+/// the buckets are neutral (R38).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LengthConfig {
     /// BM25 `k1` of the generation's analyzer family.
@@ -400,10 +190,6 @@ pub struct LengthConfig {
     pub dense_min_tokens: Option<usize>,
     /// Length buckets with their score factor.
     pub buckets: Vec<LengthBucket>,
-    /// Reference token count of the document length prior.
-    pub reference_tokens: usize,
-    /// Curve parameter of the document length prior.
-    pub prior_gamma: f64,
 }
 
 impl Default for LengthConfig {
@@ -419,8 +205,6 @@ impl Default for LengthConfig {
                     factor: 1.0,
                 })
                 .collect(),
-            reference_tokens: 1000,
-            prior_gamma: 0.1,
         }
     }
 }
@@ -456,7 +240,7 @@ pub struct RerankConfig {
     /// Latency budget in milliseconds; `None` uses the S6 remainder.
     pub latency_budget_ms: Option<u64>,
     /// What the probability of the reranker adds to the score of a document
-    /// that it read (R91). Used only with `score.enabled`.
+    /// that it read (R91).
     pub weight: f64,
 }
 
@@ -474,7 +258,7 @@ impl Default for RerankConfig {
             skip_margin: None,
             cache_capacity: 1024,
             latency_budget_ms: None,
-            weight: 0.2,
+            weight: 0.35,
         }
     }
 }
@@ -596,42 +380,6 @@ impl Default for SnippetConfig {
     }
 }
 
-/// How non-identifier context words enter the FTS5 lexical clause of an
-/// identifier-bearing query (SPEC-0010-R70, ADR-0083).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IdentifierContext {
-    /// The first `({context}) AND ({identifier})` clause: a knob for variants,
-    /// no longer the default of any search (ADR-0083, ADR-0105).
-    #[default]
-    Required,
-    /// Only the identifier group(s) enter the FTS5 `MATCH`; context words
-    /// never filter or score in BM25.
-    Dropped,
-    /// `({identifier}) AND ({context} OR {identifier})`: context words add
-    /// BM25 mass when present without excluding identifier-bearing documents
-    /// whose label differs.
-    Scored,
-}
-
-impl IdentifierContext {
-    /// Whether this mode is the as-built `Required` variant.
-    #[must_use]
-    pub const fn is_required(&self) -> bool {
-        matches!(self, Self::Required)
-    }
-
-    /// Canonical lowercase representation used in config hashing.
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Required => "required",
-            Self::Dropped => "dropped",
-            Self::Scored => "scored",
-        }
-    }
-}
-
 /// Query analysis configuration (WP-4.2; §5.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QueryConfig {
@@ -642,10 +390,6 @@ pub struct QueryConfig {
     pub date_locales: Vec<DateLocale>,
     /// Class assignment thresholds.
     pub class_rules: QueryClassRules,
-    /// How non-identifier context words enter the FTS5 clause of an
-    /// identifier-bearing query (SPEC-0010-R70, ADR-0083).
-    #[serde(default)]
-    pub identifier_context: IdentifierContext,
 }
 
 impl Default for QueryConfig {
@@ -654,7 +398,6 @@ impl Default for QueryConfig {
             filters_enabled: true,
             date_locales: vec![DateLocale::Pt, DateLocale::En],
             class_rules: QueryClassRules::default(),
-            identifier_context: IdentifierContext::Scored,
         }
     }
 }
@@ -676,10 +419,6 @@ pub struct QueryClassRules {
     pub identifier_requires_no_phrase: bool,
     /// Maximum terms of a single quoted phrase that still reads navigational.
     pub navigational_max_phrase_terms: usize,
-    /// Minimum content terms of a conceptual query: the different words of the
-    /// person that are concepts, so that function words and repetitions do not
-    /// count and the pieces of one word count once (SPEC-0010-R19).
-    pub conceptual_min_terms: usize,
 }
 
 impl Default for QueryClassRules {
@@ -687,7 +426,6 @@ impl Default for QueryClassRules {
         Self {
             identifier_requires_no_phrase: true,
             navigational_max_phrase_terms: 3,
-            conceptual_min_terms: 4,
         }
     }
 }
@@ -696,8 +434,6 @@ impl Default for QueryClassRules {
 /// ADR-0110).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScoreConfig {
-    /// Whether the score orders the results. False until it is proven.
-    pub enabled: bool,
     /// Count at which a word is worth half of what it can be worth.
     pub saturation: f64,
     /// Worth of a word of the file name, in places of a passage.
@@ -724,16 +460,15 @@ pub struct ScoreConfig {
 impl Default for ScoreConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
             saturation: 0.3,
             name_weight: 40.0,
             folder_weight: 3.0,
-            document_weight: 0.1,
+            document_weight: 0.05,
             text_power: 2.0,
-            meaning_height: 0.5,
-            share_min: 0.1,
+            meaning_height: 0.7,
+            share_min: 0.2,
             share_slope: 3.0,
-            share_max: 0.8,
+            share_max: 0.6,
             cover_saturation: 1.2,
         }
     }
@@ -795,7 +530,6 @@ impl RankingConfig {
         if self.version == 0 {
             return Err(invalid("version"));
         }
-        self.fusion.validate()?;
         self.document.validate()?;
         self.dedupe.validate()?;
         self.length.validate()?;
@@ -808,92 +542,10 @@ impl RankingConfig {
     }
 }
 
-impl FusionConfig {
-    fn validate(&self) -> Result<(), RankingConfigError> {
-        if !self.k.is_finite() || self.k <= 0.0 {
-            return Err(invalid("fusion.k"));
-        }
-        self.weights.validate(&WEIGHTS)?;
-        self.class_weights
-            .navigational
-            .validate(&NAVIGATIONAL_WEIGHTS)?;
-        self.class_weights
-            .identifier
-            .validate(&IDENTIFIER_WEIGHTS)?;
-        self.class_weights
-            .conceptual
-            .validate(&CONCEPTUAL_WEIGHTS)?;
-        self.class_weights.mixed.validate(&MIXED_WEIGHTS)?;
-        Ok(())
-    }
-}
-
-/// Field paths of one weight table, for the typed rejection.
-type WeightFields = [&'static str; 4];
-
-const WEIGHTS: WeightFields = [
-    "fusion.weights.filename",
-    "fusion.weights.lexical",
-    "fusion.weights.dense",
-    "fusion.weights.visual",
-];
-const NAVIGATIONAL_WEIGHTS: WeightFields = [
-    "fusion.class_weights.navigational.filename",
-    "fusion.class_weights.navigational.lexical",
-    "fusion.class_weights.navigational.dense",
-    "fusion.class_weights.navigational.visual",
-];
-const IDENTIFIER_WEIGHTS: WeightFields = [
-    "fusion.class_weights.identifier.filename",
-    "fusion.class_weights.identifier.lexical",
-    "fusion.class_weights.identifier.dense",
-    "fusion.class_weights.identifier.visual",
-];
-const CONCEPTUAL_WEIGHTS: WeightFields = [
-    "fusion.class_weights.conceptual.filename",
-    "fusion.class_weights.conceptual.lexical",
-    "fusion.class_weights.conceptual.dense",
-    "fusion.class_weights.conceptual.visual",
-];
-const MIXED_WEIGHTS: WeightFields = [
-    "fusion.class_weights.mixed.filename",
-    "fusion.class_weights.mixed.lexical",
-    "fusion.class_weights.mixed.dense",
-    "fusion.class_weights.mixed.visual",
-];
-
-impl FusionWeights {
-    fn validate(&self, fields: &WeightFields) -> Result<(), RankingConfigError> {
-        let values = [self.filename, self.lexical, self.dense, self.visual];
-        for (value, field) in values.into_iter().zip(fields) {
-            if !is_non_negative(value) {
-                return Err(invalid(field));
-            }
-        }
-        Ok(())
-    }
-}
-
 impl DocumentConfig {
     fn validate(&self) -> Result<(), RankingConfigError> {
         if self.passages_per_document == 0 {
             return Err(invalid("document.passages_per_document"));
-        }
-        if self.topk_k == 0 {
-            return Err(invalid("document.topk_k"));
-        }
-        let weights = self.weights;
-        for (value, field) in [
-            (weights.p_max, "document.weights.p_max"),
-            (weights.p_topk, "document.weights.p_topk"),
-            (weights.coverage, "document.weights.coverage"),
-            (weights.title, "document.weights.title"),
-            (weights.consensus, "document.weights.consensus"),
-            (weights.length, "document.weights.length"),
-        ] {
-            if !is_non_negative(value) {
-                return Err(invalid(field));
-            }
         }
         Ok(())
     }
@@ -947,12 +599,6 @@ impl LengthConfig {
             if !is_non_negative(bucket.factor) {
                 return Err(invalid("length.buckets.factor"));
             }
-        }
-        if self.reference_tokens == 0 {
-            return Err(invalid("length.reference_tokens"));
-        }
-        if !is_ratio(self.prior_gamma) {
-            return Err(invalid("length.prior_gamma"));
         }
         Ok(())
     }
@@ -1102,9 +748,6 @@ impl QueryConfig {
         if self.class_rules.navigational_max_phrase_terms == 0 {
             return Err(invalid("query.class_rules.navigational_max_phrase_terms"));
         }
-        if self.class_rules.conceptual_min_terms == 0 {
-            return Err(invalid("query.class_rules.conceptual_min_terms"));
-        }
         Ok(())
     }
 }
@@ -1130,7 +773,6 @@ impl RankingConfig {
             ("dedupe", self.dedupe.canonical()),
             ("diversity", self.diversity.canonical()),
             ("document", self.document.canonical()),
-            ("fusion", self.fusion.canonical()),
             ("length", self.length.canonical()),
             ("query", self.query.canonical()),
             ("rerank", self.rerank.canonical()),
@@ -1189,7 +831,6 @@ impl ScoreConfig {
         object(vec![
             ("cover_saturation", number(self.cover_saturation)),
             ("document_weight", number(self.document_weight)),
-            ("enabled", self.enabled.to_string()),
             ("folder_weight", number(self.folder_weight)),
             ("meaning_height", number(self.meaning_height)),
             ("name_weight", number(self.name_weight)),
@@ -1202,66 +843,12 @@ impl ScoreConfig {
     }
 }
 
-impl FusionConfig {
-    fn canonical(&self) -> String {
-        object(vec![
-            ("class_weights", self.class_weights.canonical()),
-            ("k", number(self.k)),
-            ("kind", enum_name(self.kind)),
-            ("weights", self.weights.canonical()),
-        ])
-    }
-}
-
-impl FusionWeights {
-    fn canonical(&self) -> String {
-        object(vec![
-            ("dense", number(self.dense)),
-            ("filename", number(self.filename)),
-            ("lexical", number(self.lexical)),
-            ("visual", number(self.visual)),
-        ])
-    }
-}
-
-impl ClassWeights {
-    fn canonical(&self) -> String {
-        object(vec![
-            ("conceptual", self.conceptual.canonical()),
-            ("identifier", self.identifier.canonical()),
-            ("mixed", self.mixed.canonical()),
-            ("navigational", self.navigational.canonical()),
-        ])
-    }
-}
-
 impl DocumentConfig {
     fn canonical(&self) -> String {
-        let mut fields = Vec::with_capacity(6);
-        if self.absolute_title_signal {
-            fields.push(("absolute_title_signal", boolean(true)));
-        }
-        fields.push(("enabled", boolean(self.enabled)));
-        if self.order_non_reranked_by_document_score {
-            fields.push(("order_non_reranked_by_document_score", boolean(true)));
-        }
-        fields.push(("passages_per_document", integer(self.passages_per_document)));
-        fields.push(("topk_k", integer(self.topk_k)));
-        fields.push(("weights", self.weights.canonical()));
-        object(fields)
-    }
-}
-
-impl DocumentWeights {
-    fn canonical(&self) -> String {
-        object(vec![
-            ("consensus", number(self.consensus)),
-            ("coverage", number(self.coverage)),
-            ("length", number(self.length)),
-            ("p_max", number(self.p_max)),
-            ("p_topk", number(self.p_topk)),
-            ("title", number(self.title)),
-        ])
+        object(vec![(
+            "passages_per_document",
+            integer(self.passages_per_document),
+        )])
     }
 }
 
@@ -1297,8 +884,6 @@ impl LengthConfig {
                 "dense_min_tokens",
                 optional_integer(self.dense_min_tokens.and_then(|v| u64::try_from(v).ok())),
             ),
-            ("prior_gamma", number(self.prior_gamma)),
-            ("reference_tokens", integer(self.reference_tokens)),
         ])
     }
 }
@@ -1367,25 +952,20 @@ impl SnippetConfig {
 
 impl QueryConfig {
     fn canonical(&self) -> String {
-        let mut fields = vec![
+        object(vec![
             ("class_rules", self.class_rules.canonical()),
             (
                 "date_locales",
                 array(&self.date_locales, |locale| enum_name(*locale)),
             ),
             ("filters_enabled", boolean(self.filters_enabled)),
-        ];
-        if !self.identifier_context.is_required() {
-            fields.push(("identifier_context", enum_name(self.identifier_context)));
-        }
-        object(fields)
+        ])
     }
 }
 
 impl QueryClassRules {
     fn canonical(&self) -> String {
         object(vec![
-            ("conceptual_min_terms", integer(self.conceptual_min_terms)),
             (
                 "identifier_requires_no_phrase",
                 boolean(self.identifier_requires_no_phrase),
@@ -1471,17 +1051,6 @@ impl WireName for FilenameScoring {
     }
 }
 
-impl WireName for FusionKind {
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Rrf => "rrf",
-            Self::WeightedRrf => "weighted_rrf",
-            Self::Convex => "convex",
-            Self::QueryClassWeighted => "query_class_weighted",
-        }
-    }
-}
-
 impl WireName for SimilarityFallback {
     fn wire(self) -> &'static str {
         match self {
@@ -1503,11 +1072,6 @@ impl WireName for DateLocale {
 impl WireName for SnippetEngineKind {
     fn wire(self) -> &'static str {
         self.label()
-    }
-}
-impl WireName for IdentifierContext {
-    fn wire(self) -> &'static str {
-        self.as_str()
     }
 }
 fn enum_name<T: WireName>(value: T) -> String {
@@ -1765,8 +1329,6 @@ pub enum QueryRule {
     ClassIdentifier,
     /// The `navigational` class row won.
     ClassNavigational,
-    /// The `conceptual` class row won.
-    ClassConceptual,
     /// The `mixed` catch-all row won.
     ClassMixed,
 }
@@ -1794,59 +1356,7 @@ impl QueryRule {
             Self::BooleanOperator => "boolean_operator",
             Self::ClassIdentifier => "class_identifier",
             Self::ClassNavigational => "class_navigational",
-            Self::ClassConceptual => "class_conceptual",
             Self::ClassMixed => "class_mixed",
-        }
-    }
-}
-
-/// Retriever the analyzer emphasized for a query class (§5.2, R15, R16).
-///
-/// Emphasis is applied by the fusion stage through
-/// [`FusionConfig::class_weights`] when the strategy is
-/// [`FusionKind::QueryClassWeighted`]; the router records the decision so a
-/// report can attribute an ordering change to it. It never enables a stage the
-/// class forbids (R19).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct RetrieverEmphasis {
-    /// Filename retrieval is emphasized.
-    pub filename: bool,
-    /// Lexical retrieval is emphasized.
-    pub lexical: bool,
-    /// Dense retrieval is emphasized.
-    pub dense: bool,
-}
-
-impl RetrieverEmphasis {
-    /// No retriever is emphasized.
-    #[must_use]
-    pub const fn none() -> Self {
-        Self {
-            filename: false,
-            lexical: false,
-            dense: false,
-        }
-    }
-
-    /// The §5.2 emphasis of a query class.
-    ///
-    /// `identifier` emphasizes lexical and filename retrieval (an exact-match
-    /// query), `navigational` emphasizes filename retrieval, and the two broad
-    /// classes emphasize nothing.
-    #[must_use]
-    pub const fn for_class(class: QueryClass) -> Self {
-        match class {
-            QueryClass::Identifier => Self {
-                filename: true,
-                lexical: true,
-                dense: false,
-            },
-            QueryClass::Navigational => Self {
-                filename: true,
-                lexical: false,
-                dense: false,
-            },
-            QueryClass::Conceptual | QueryClass::Mixed => Self::none(),
         }
     }
 }
@@ -1859,8 +1369,6 @@ pub enum QueryClass {
     Navigational,
     /// Identifier-bearing query.
     Identifier,
-    /// Broad topical query.
-    Conceptual,
     /// Anything else.
     Mixed,
 }
@@ -1869,7 +1377,7 @@ impl QueryClass {
     /// The stage budget of the §5.2 class table.
     ///
     /// This mapping is the spec's rule table, not a tunable: `identifier`
-    /// reaches Hybrid and never reranks, and the other three reach Refined
+    /// reaches Hybrid and never reranks, and the other two reach Refined
     /// with reranking allowed. A class may only shorten work, never enable a
     /// stage another class forbids (R19).
     #[must_use]
@@ -1879,7 +1387,7 @@ impl QueryClass {
                 max_stage: MaxStage::Hybrid,
                 rerank_allowed: false,
             },
-            Self::Navigational | Self::Conceptual | Self::Mixed => StageBudget::full(),
+            Self::Navigational | Self::Mixed => StageBudget::full(),
         }
     }
 }
@@ -1916,7 +1424,7 @@ impl StageBudget {
 pub enum MaxStage {
     /// Analysis, filename, lexical, grouping.
     Instant,
-    /// Dense retrieval, fusion, document layer.
+    /// Dense retrieval, the score, document layer.
     Hybrid,
     /// Diversity and snippets.
     Refined,
@@ -1932,7 +1440,7 @@ pub enum MaxStage {
 pub enum Emission {
     /// Analysis, filename and lexical retrieval, grouping.
     Instant,
-    /// Dense retrieval, fusion, document layer.
+    /// Dense retrieval, the score, document layer.
     Hybrid,
     /// Diversity and snippets.
     Refined,
@@ -1980,7 +1488,7 @@ pub enum RankingStage {
     Analyze,
     /// First-stage retrieval.
     Retrieve,
-    /// Rank fusion.
+    /// The score of the candidates (SPEC-0010-R85).
     Fuse,
     /// Document layer.
     Document,
@@ -2105,23 +1613,6 @@ pub enum DegradeReason {
     SnippetScorerBudget,
 }
 
-/// Normalized document signals (§5.4; WP-4.4 computes them).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct DocumentSignals {
-    /// Best passage score.
-    pub p_max: f32,
-    /// Mean of the top-k passage scores.
-    pub p_topk: f32,
-    /// Query-term coverage.
-    pub coverage: f32,
-    /// Filename signal.
-    pub title: f32,
-    /// Retriever consensus.
-    pub consensus: f32,
-    /// Document length prior.
-    pub length_prior: f32,
-}
-
 /// Collapse counters by reason (R33).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DedupeReport {
@@ -2146,7 +1637,7 @@ pub struct RankedHit {
     pub doc_id: DocId,
     /// Passage identifier.
     pub passage_id: PassageId,
-    /// Final fused score.
+    /// The score that ordered the unit (SPEC-0010-R85).
     pub score: f32,
     /// Rank and kind of every retriever that surfaced the unit.
     pub ranks: Vec<RetrieverRank>,
@@ -2222,12 +1713,8 @@ pub struct RankingDiagnostics {
     pub stage_budget: StageBudget,
     /// Analyzer rules that fired (WP-4.2): rule identities, never query text.
     pub query_rules: Vec<QueryRule>,
-    /// Retriever emphasis the class implied (R15, R16).
-    pub query_emphasis: RetrieverEmphasis,
     /// Executed stages, one per (emission, stage), in canonical order.
     pub stages: Vec<StageEvent>,
-    /// Per-document signals, empty until the document layer computes them.
-    pub signals: Vec<(DocId, DocumentSignals)>,
     /// Dedupe counters when the stage ran.
     pub dedupe: Option<DedupeReport>,
     /// Reranked emission outcome.
@@ -2237,7 +1724,7 @@ pub struct RankingDiagnostics {
     /// Ranked units in R8 order.
     pub hits: Vec<RankedHit>,
     /// The parts of the score of each list that it ordered (R92), in the order
-    /// of the emissions; empty while `score.enabled` is false.
+    /// of the emissions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub score: Vec<ScoreDiagnostics>,
 }
@@ -2314,7 +1801,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "a352a891a40912fb19c922ff7291989259fb732069d2b4d3f60dd911b4a217fb";
+        "bf0d7f640af56f74e6e7f7d2e64ec17025f0f8bfcfe9377f68d36ca96419adf7";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -2345,23 +1832,7 @@ mod tests {
                 visual: 0,
             }
         );
-        assert_eq!(config.fusion.kind, FusionKind::QueryClassWeighted);
-        assert_eq!(config.fusion.k, 60.0);
-        assert_eq!(config.fusion.weights, FusionWeights::default());
-        assert!(config.document.enabled);
         assert_eq!(config.document.passages_per_document, 8);
-        assert_eq!(config.document.topk_k, 3);
-        assert_eq!(
-            config.document.weights,
-            DocumentWeights {
-                p_max: 1.0,
-                p_topk: 1.0,
-                coverage: 1.0,
-                title: 1.0,
-                consensus: 1.0,
-                length: 0.0,
-            }
-        );
         assert!(config.dedupe.enabled);
         assert_eq!(config.dedupe.simhash_hamming_threshold, None);
         assert_eq!(config.dedupe.max_size_ratio, 1.5);
@@ -2381,8 +1852,6 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         );
-        assert_eq!(config.length.reference_tokens, 1000);
-        assert_eq!(config.length.prior_gamma, 0.1);
         // WP-4.8 / U5 (D-0177): reranking is opt-in (default-off) with the 10x1 profile.
         assert!(!config.rerank.enabled);
         assert_eq!(config.rerank.documents, 10);
@@ -2393,7 +1862,7 @@ mod tests {
         assert_eq!(config.rerank.skip_margin, None);
         assert_eq!(config.rerank.cache_capacity, 1024);
         assert_eq!(config.rerank.latency_budget_ms, None);
-        assert!((config.rerank.weight - 0.2).abs() < f64::EPSILON);
+        assert!((config.rerank.weight - 0.35).abs() < f64::EPSILON);
         assert_eq!(S6_RERANK_BUDGET_MS, 500);
         // R44: the configured depth keeps the ADR-0027 ten-pair floor.
         assert!(config.rerank.max_pairs >= RERANK_PAIR_FLOOR);
@@ -2425,15 +1894,8 @@ mod tests {
             vec![DateLocale::Pt, DateLocale::En]
         );
         assert_eq!(config.query.class_rules.navigational_max_phrase_terms, 3);
-        assert_eq!(config.query.class_rules.conceptual_min_terms, 4);
         assert!(config.query.class_rules.identifier_requires_no_phrase);
-        assert_eq!(config.query.identifier_context, IdentifierContext::Scored);
         assert_eq!(config.filename_scoring, FilenameScoring::Scored);
-        assert_eq!(config.fusion.class_weights.identifier.lexical, 2.0);
-        assert_eq!(config.fusion.class_weights.identifier.dense, 1.0);
-        assert_eq!(config.fusion.class_weights.identifier.filename, 0.1);
-        assert!(!config.document.absolute_title_signal);
-        assert!(!config.document.order_non_reranked_by_document_score);
         config.validate().expect("defaults are valid");
     }
 
@@ -2441,7 +1903,6 @@ mod tests {
     fn length_corrections_are_off_by_default() {
         // SPEC-0010-R38 (defaults only; the WP-4.6 report owns enabling them).
         let config = RankingConfig::default();
-        assert_eq!(config.document.weights.length, 0.0);
         assert_eq!(config.length.dense_min_tokens, None);
         assert!(
             config
@@ -2483,91 +1944,13 @@ mod tests {
     }
 
     #[test]
-    fn default_fusion_navigational_row_matches_adr_0086() {
-        // SPEC-0010-R42 / ADR-0086 Decision 2: the Navigational row is
-        // `filename 4 : lexical 1 : dense 1` (visual unchanged); every other
-        // class row keeps its ADR-0054 / ADR-0083 values.
-        let default = FusionConfig::default();
-        assert_eq!(
-            default.class_weights.navigational,
-            FusionWeights {
-                filename: 4.0,
-                lexical: 1.0,
-                dense: 1.0,
-                visual: 1.0,
-            }
-        );
-        assert_eq!(default.k, 60.0);
-        assert_eq!(default.class_weights.mixed, FusionWeights::default());
-        assert_eq!(default.class_weights.identifier.lexical, 2.0);
-        assert_eq!(default.class_weights.conceptual.dense, 3.0);
-        assert_eq!(RankingConfig::default().fusion, default);
-    }
-
-    #[test]
-    fn identifier_emphasis_candidate_is_selectable_and_not_the_default() {
-        // SPEC-0010-R15, R42, R57 / ADR-0054: the progressive default is
-        // `QueryClassWeighted` (`u0b-cand-b`, conceptual dense=3.0/filename=0.1,
-        // identifier filename=0.1), while `identifier_emphasis_candidate()`
-        // keeps conceptual at equal weights for ablation reproducibility.
-        let default = FusionConfig::default();
-        assert_eq!(default.kind, FusionKind::QueryClassWeighted);
-        assert_eq!(default.weights, FusionWeights::default());
-        assert_eq!(default.class_weights.conceptual.dense, 3.0);
-        assert_eq!(default.class_weights.conceptual.filename, 0.1);
-        assert_eq!(default.class_weights.identifier.filename, 0.1);
-        let candidate = FusionConfig::identifier_emphasis_candidate();
-        assert_eq!(candidate.kind, FusionKind::QueryClassWeighted);
-        assert_eq!(candidate.k, default.k);
-        assert_eq!(candidate.weights, default.weights);
-        assert_eq!(candidate.class_weights.identifier.filename, 0.1);
-        assert_eq!(candidate.class_weights.identifier.lexical, 1.0);
-        assert_eq!(candidate.class_weights.identifier.dense, 1.0);
-        // Every other class keeps the equal-weight baseline.
-        assert_eq!(
-            candidate.class_weights.navigational,
-            FusionWeights::default()
-        );
-        assert_eq!(candidate.class_weights.conceptual, FusionWeights::default());
-        assert_eq!(candidate.class_weights.mixed, FusionWeights::default());
-        assert_ne!(candidate, default);
-        let config = RankingConfig {
-            fusion: candidate,
-            ..RankingConfig::default()
-        };
-        config
-            .validate()
-            .expect("the identifier candidate is valid");
-        assert_eq!(
-            RankingConfig::default().fusion.kind,
-            FusionKind::QueryClassWeighted
-        );
-        assert_ne!(config.config_hash(), RankingConfig::default().config_hash());
-    }
-
-    #[test]
     fn out_of_range_config_is_rejected() {
         // SPEC-0010-R3: one case per field family, no clamping and no fallback.
         type Mutation = fn(&mut RankingConfig);
         let cases: Vec<(&'static str, Mutation)> = vec![
             ("version", |c| c.version = 0),
-            ("fusion.k", |c| c.fusion.k = 0.0),
-            ("fusion.k", |c| c.fusion.k = f64::NAN),
-            ("fusion.weights.lexical", |c| {
-                c.fusion.weights.lexical = -1.0;
-            }),
-            ("fusion.weights.dense", |c| {
-                c.fusion.weights.dense = f64::INFINITY;
-            }),
-            ("fusion.class_weights.conceptual.visual", |c| {
-                c.fusion.class_weights.conceptual.visual = f64::NAN;
-            }),
             ("document.passages_per_document", |c| {
                 c.document.passages_per_document = 0;
-            }),
-            ("document.topk_k", |c| c.document.topk_k = 0),
-            ("document.weights.length", |c| {
-                c.document.weights.length = -0.5;
             }),
             ("dedupe.simhash_hamming_threshold", |c| {
                 c.dedupe.simhash_hamming_threshold = Some(65);
@@ -2595,8 +1978,6 @@ mod tests {
             ("length.buckets.factor", |c| {
                 c.length.buckets[3].factor = -1.0;
             }),
-            ("length.reference_tokens", |c| c.length.reference_tokens = 0),
-            ("length.prior_gamma", |c| c.length.prior_gamma = 2.0),
             ("rerank.documents", |c| c.rerank.documents = 0),
             ("rerank.passages_per_document", |c| {
                 c.rerank.passages_per_document = 0;
@@ -2660,9 +2041,6 @@ mod tests {
             ("query.class_rules.navigational_max_phrase_terms", |c| {
                 c.query.class_rules.navigational_max_phrase_terms = 0;
             }),
-            ("query.class_rules.conceptual_min_terms", |c| {
-                c.query.class_rules.conceptual_min_terms = 0;
-            }),
         ];
         for (expected, apply) in cases {
             let config = mutated(apply);
@@ -2693,16 +2071,15 @@ mod tests {
         assert_eq!(
             ScoreConfig::default(),
             ScoreConfig {
-                enabled: false,
                 saturation: 0.3,
                 name_weight: 40.0,
                 folder_weight: 3.0,
-                document_weight: 0.1,
+                document_weight: 0.05,
                 text_power: 2.0,
-                meaning_height: 0.5,
-                share_min: 0.1,
+                meaning_height: 0.7,
+                share_min: 0.2,
                 share_slope: 3.0,
-                share_max: 0.8,
+                share_max: 0.6,
                 cover_saturation: 1.2,
             }
         );
@@ -2780,13 +2157,18 @@ mod tests {
     #[test]
     fn config_validation_names_the_field_and_no_content() {
         // SPEC-0010-R3: the error carries a field path and nothing else.
-        let config = mutated(|c| c.fusion.k = 0.0);
-        let error = config.validate().expect_err("k = 0");
-        assert_eq!(error.field(), "fusion.k");
-        assert_eq!(error.to_string(), "invalid ranking config: fusion.k");
+        let config = mutated(|c| c.rerank.documents = 0);
+        let error = config.validate().expect_err("no document to rerank");
+        assert_eq!(error.field(), "rerank.documents");
+        assert_eq!(
+            error.to_string(),
+            "invalid ranking config: rerank.documents"
+        );
         assert_eq!(
             error,
-            RankingConfigError::InvalidField { field: "fusion.k" }
+            RankingConfigError::InvalidField {
+                field: "rerank.documents"
+            }
         );
         // The only payload is a static field path, so no query text or path
         // can reach a report (R3, R55).
@@ -2808,9 +2190,7 @@ mod tests {
         assert!(json.contains(
             "\"candidate\":{\"dense\":200,\"filename\":40,\"lexical\":200,\"visual\":0}"
         ));
-        assert!(json.contains("\"fusion\":{\"class_weights\":{\"conceptual\":"));
-        assert!(json.contains("\"k\":60,"));
-        assert!(json.contains("\"kind\":\"query_class_weighted\""));
+        assert!(json.contains("\"document\":{\"passages_per_document\":8}"));
         assert!(json.contains("\"simhash_hamming_threshold\":null"));
         assert!(json.contains("\"date_locales\":[\"pt\",\"en\"]"));
         assert!(json.contains("\"fallback_similarity\":\"jaccard_shingles\""));
@@ -2823,7 +2203,6 @@ mod tests {
             "dedupe",
             "diversity",
             "document",
-            "fusion",
             "length",
             "query",
             "rerank",
@@ -2871,13 +2250,12 @@ mod tests {
         let base = RankingConfig::default();
         let mutations: Vec<fn(&mut RankingConfig)> = vec![
             |c| c.diversity.lambda = 0.79,
-            |c| c.fusion.k = 61.0,
-            |c| c.fusion.kind = FusionKind::WeightedRrf,
             |c| c.candidate.lexical = 80,
-            |c| c.document.enabled = false,
+            |c| c.document.passages_per_document = 7,
+            |c| c.score.name_weight = 12_345.0,
             |c| c.dedupe.passage_cosine_threshold = Some(0.95),
             |c| c.rerank.skip_margin = Some(0.5),
-            |c| c.rerank.weight = 0.35,
+            |c| c.rerank.weight = 0.5,
             |c| c.length.buckets[0].factor = 0.9,
             |c| c.query.date_locales = vec![DateLocale::En],
             |c| c.snippets.enabled = false,
@@ -2885,10 +2263,6 @@ mod tests {
             |c| c.snippets.window_max_chars = 300,
             |c| c.snippets.highlight_folded = false,
             |c| c.filename_scoring = FilenameScoring::Substring,
-            |c| c.query.identifier_context = IdentifierContext::Required,
-            |c| c.query.identifier_context = IdentifierContext::Dropped,
-            |c| c.document.absolute_title_signal = true,
-            |c| c.document.order_non_reranked_by_document_score = true,
         ];
         let mut seen = std::collections::HashSet::new();
         seen.insert(base.config_hash());
@@ -2972,44 +2346,31 @@ mod tests {
 
     #[test]
     fn old_ranking_config_without_new_fields_deserializes() {
-        // ADR-0083: committed schema-2 ranking configs predate `filename_scoring`
-        // and `identifier_context` and must continue to load with the as-built
-        // `Substring` / `Required` modes so existing serialized configs do not
-        // silently change behavior.
-        let mut legacy = RankingConfig {
+        // ADR-0083: a serialized config that predates `filename_scoring` loads
+        // with the as-built `Substring` mode, so it changes no behavior.
+        let legacy = RankingConfig {
             filename_scoring: FilenameScoring::Substring,
             ..RankingConfig::default()
         };
-        legacy.query.identifier_context = IdentifierContext::Required;
-        legacy.fusion.class_weights.identifier.lexical = 1.0;
         let legacy_json = legacy.canonical_json();
         assert!(
             !legacy_json.contains("filename_scoring"),
             "legacy canonical JSON omits as-built filename_scoring"
         );
-        assert!(
-            !legacy_json.contains("identifier_context"),
-            "legacy canonical JSON omits as-built identifier_context"
-        );
         let parsed: RankingConfig =
-            serde_json::from_str(&legacy_json).expect("legacy schema-2 config deserializes");
+            serde_json::from_str(&legacy_json).expect("legacy config deserializes");
         assert_eq!(parsed.filename_scoring, FilenameScoring::Substring);
-        assert_eq!(parsed.query.identifier_context, IdentifierContext::Required);
         parsed.validate().expect("legacy config is valid");
-        assert_ne!(parsed.config_hash(), DEFAULT_CONFIG_HASH);
+        assert_ne!(parsed.config_hash(), RankingConfig::default().config_hash());
 
-        // ADR-0083 default (`Scored` filename + `Scored` identifier context;
-        // ADR-0086 Navigational row `filename = 4.0`)
-        // serializes explicitly, round-trips, and matches DEFAULT_CONFIG_HASH.
+        // The default serializes `scored` explicitly and round-trips.
         let current = RankingConfig::default();
         let current_json = serde_json::to_string(&current).expect("default config serializes");
         assert!(current_json.contains("\"filename_scoring\":\"scored\""));
-        assert!(current_json.contains("\"identifier_context\":\"scored\""));
         let reparsed: RankingConfig =
             serde_json::from_str(&current_json).expect("default config deserializes");
         assert_eq!(reparsed.filename_scoring, FilenameScoring::Scored);
-        assert_eq!(reparsed.query.identifier_context, IdentifierContext::Scored);
-        assert_eq!(reparsed.config_hash(), DEFAULT_CONFIG_HASH);
+        assert_eq!(reparsed.config_hash(), current.config_hash());
     }
 
     #[test]

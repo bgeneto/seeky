@@ -141,13 +141,10 @@ pub struct SearchUpdate {
     /// a person expects (SPEC-0002-R78).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meaning: Option<MissingMeaning>,
-    /// The words of the query (SPEC-0002-R79). Absent, like `why`, when the
-    /// list is not ordered by the score of SPEC-0010-R85.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub words: Option<Vec<QueryWord>>,
+    /// The words of the query (SPEC-0002-R79).
+    pub words: Vec<QueryWord>,
     /// One entry for each hit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub why: Option<Vec<HitWhy>>,
+    pub why: Vec<HitWhy>,
     /// Only in the final update.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_word: Option<bool>,

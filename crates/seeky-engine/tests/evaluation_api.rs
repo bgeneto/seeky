@@ -281,15 +281,6 @@ fn depth_report_counts_distinct_documents_and_cap() -> TestResult {
     assert_eq!(rows.depth.returned_hits, rows.response.hits.len());
     assert_eq!(rows.response.hits.len(), 3);
     assert!(!rows.depth.candidate_cap_reached);
-    // The report counts documents, not rows: a variant that gives one row for
-    // each passage has more rows than documents.
-    let mut passages = engine.ranking_config();
-    passages.document.enabled = false;
-    engine.set_ranking_config(passages)?;
-    let outcome = engine.search_with(&eval_request("needle", 20), &eval_options())?;
-    assert!(outcome.response.hits.len() > 3);
-    assert_eq!(outcome.depth.distinct_documents, 3);
-    assert!(!outcome.depth.candidate_cap_reached);
     engine.shutdown()?;
     Ok(())
 }

@@ -5,7 +5,7 @@
 //! copy. The answer is kept for what each result says about the others
 //! (SPEC-0002-R73).
 
-use crate::retrieve::{FusionRanking, Retrieval};
+use crate::retrieve::{Retrieval, SourceRanking};
 use seeky_core::{
     CopyGroup, FileId, HitCopies, HitCopy, Hydration, SearchHit, StoreError, UnitRef,
 };
@@ -33,7 +33,7 @@ struct CopySet {
 
 /// The units of all lists, the best placed first; of two at one place the one
 /// of the earlier list.
-pub(crate) fn by_place(rankings: &[FusionRanking]) -> Vec<UnitRef> {
+pub(crate) fn by_place(rankings: &[SourceRanking]) -> Vec<UnitRef> {
     let longest = rankings.iter().map(|list| list.units.len()).max();
     let mut seen = HashSet::new();
     (0..longest.unwrap_or(0))
@@ -86,12 +86,6 @@ impl CopySets {
         }
         for list in &mut retrieval.rankings {
             let places = kept(&list.units, &stand_ins);
-            let every_word: HashSet<UnitRef> = list.every_word.iter().copied().collect();
-            list.every_word = places
-                .iter()
-                .filter(|&&(place, _)| every_word.contains(&list.units[place]))
-                .map(|&(_, unit)| unit)
-                .collect();
             list.scores = places
                 .iter()
                 .filter_map(|&(place, _)| list.scores.get(place).copied())
@@ -203,7 +197,7 @@ mod tests {
     fn units_are_asked_in_the_order_of_their_best_place() {
         // SPEC-0010-R76: the shown file must have the passage of the best
         // placed unit.
-        let list = |ids: &[i64]| FusionRanking {
+        let list = |ids: &[i64]| SourceRanking {
             tag: seeky_core::RankingTag {
                 retriever: seeky_core::RetrieverKind::Lexical,
                 channel: seeky_core::ChannelId::text(),
@@ -211,7 +205,6 @@ mod tests {
             },
             units: ids.iter().map(|&id| unit(id)).collect(),
             scores: Vec::new(),
-            every_word: Vec::new(),
         };
 
         let asked = by_place(&[list(&[5]), list(&[1, 2, 5]), list(&[3, 4])]);

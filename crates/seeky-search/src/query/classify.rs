@@ -131,20 +131,6 @@ pub fn filename_rule(token: &str, extensions: &[String]) -> Option<QueryRule> {
     None
 }
 
-/// Whether two adjacent tokens are a word and then an extension of the index
-/// (`contrato pdf`).
-///
-/// It changes the class only, not `filename_like`. It goes away with the
-/// weights by class (Wave 4 of the plan); until then the exact questions lose without it.
-#[must_use]
-pub fn is_known_item_pair(name: &str, extension: &str, extensions: &[String]) -> bool {
-    !name.is_empty()
-        && !extension.contains('.')
-        && extensions
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(extension))
-}
-
 /// Everything the class table reads; all of it is analysis output, never text
 /// at report time.
 #[derive(Clone, Copy, Debug)]
@@ -153,13 +139,8 @@ pub struct ClassInput<'a> {
     pub identifiers: &'a [QueryRule],
     /// Whether a filename-like rule matched.
     pub filename_like: bool,
-    /// Whether a `<name> <ext>` pair matched.
-    pub known_item_shape: bool,
     /// Analysis term count per quoted phrase.
     pub phrase_term_counts: &'a [usize],
-    /// The different words of the person: the parts of the query that gave a
-    /// concept which is no function word (R19).
-    pub content_terms: usize,
 }
 
 /// Assign exactly one class by the ordered §5.2 table; the first row wins.
@@ -171,18 +152,11 @@ pub fn classify(input: &ClassInput<'_>, rules: &QueryClassRules) -> (QueryClass,
     {
         return (QueryClass::Identifier, QueryRule::ClassIdentifier);
     }
-    // Row 2: known-item shape, filename-like, or one short quoted phrase.
+    // Row 2: filename-like, or one short quoted phrase.
     let single_short_phrase = input.phrase_term_counts.len() == 1
         && input.phrase_term_counts[0] <= rules.navigational_max_phrase_terms;
-    if input.filename_like || input.known_item_shape || single_short_phrase {
+    if input.filename_like || single_short_phrase {
         return (QueryClass::Navigational, QueryRule::ClassNavigational);
-    }
-    // Row 3: broad topical query.
-    if input.content_terms >= rules.conceptual_min_terms
-        && input.identifiers.is_empty()
-        && !input.filename_like
-    {
-        return (QueryClass::Conceptual, QueryRule::ClassConceptual);
     }
     (QueryClass::Mixed, QueryRule::ClassMixed)
 }
@@ -319,6 +293,7 @@ fn is_snake_case(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seeky_core::{MaxStage, StageBudget};
 
     fn extensions() -> Vec<String> {
         vec!["pdf".into(), "docx".into(), "txt".into()]
@@ -526,9 +501,6 @@ mod tests {
             filename_rule("report.pdf", &["pdf".to_string()]),
             Some(QueryRule::FilenameExtension)
         );
-        assert!(is_known_item_pair("report", "pdf", &extensions()));
-        assert!(!is_known_item_pair("report", "pdf", &[]));
-        assert!(!is_known_item_pair("report", "pdf.", &extensions()));
     }
 
     #[test]
@@ -542,9 +514,7 @@ mod tests {
             class(ClassInput {
                 identifiers: &identifier,
                 filename_like: false,
-                known_item_shape: false,
                 phrase_term_counts: &[],
-                content_terms: 0,
             }),
             QueryClass::Identifier
         );
@@ -553,20 +523,7 @@ mod tests {
             class(ClassInput {
                 identifiers: &[],
                 filename_like: true,
-                known_item_shape: false,
                 phrase_term_counts: &[3],
-                content_terms: 1,
-            }),
-            QueryClass::Navigational
-        );
-        // A word before an extension reads navigational, even with four words.
-        assert_eq!(
-            class(ClassInput {
-                identifiers: &[],
-                filename_like: false,
-                known_item_shape: true,
-                phrase_term_counts: &[],
-                content_terms: 4,
             }),
             QueryClass::Navigational
         );
@@ -575,31 +532,16 @@ mod tests {
             class(ClassInput {
                 identifiers: &[],
                 filename_like: false,
-                known_item_shape: false,
                 phrase_term_counts: &[3],
-                content_terms: 0,
             }),
             QueryClass::Navigational
-        );
-        // Four content terms without identifier or filename shape is conceptual.
-        assert_eq!(
-            class(ClassInput {
-                identifiers: &[],
-                filename_like: false,
-                known_item_shape: false,
-                phrase_term_counts: &[],
-                content_terms: 4,
-            }),
-            QueryClass::Conceptual
         );
         // Everything else is mixed.
         assert_eq!(
             class(ClassInput {
                 identifiers: &[],
                 filename_like: false,
-                known_item_shape: false,
                 phrase_term_counts: &[],
-                content_terms: 3,
             }),
             QueryClass::Mixed
         );
@@ -609,30 +551,9 @@ mod tests {
             class(ClassInput {
                 identifiers: &identifier,
                 filename_like: false,
-                known_item_shape: false,
                 phrase_term_counts: &[5],
-                content_terms: 9,
             }),
             QueryClass::Mixed
-        );
-        // The configured threshold moves the conceptual boundary.
-        let strict = QueryClassRules {
-            conceptual_min_terms: 2,
-            ..QueryClassRules::default()
-        };
-        assert_eq!(
-            classify(
-                &ClassInput {
-                    identifiers: &[],
-                    filename_like: false,
-                    known_item_shape: false,
-                    phrase_term_counts: &[],
-                    content_terms: 2,
-                },
-                &strict
-            )
-            .0,
-            QueryClass::Conceptual
         );
     }
 
@@ -643,14 +564,24 @@ mod tests {
             &ClassInput {
                 identifiers: &[],
                 filename_like: false,
-                known_item_shape: false,
                 phrase_term_counts: &[],
-                content_terms: 1,
             },
             &rules,
         );
         assert_eq!(class, QueryClass::Mixed);
         assert_eq!(rule, QueryRule::ClassMixed);
+    }
+
+    #[test]
+    fn class_never_enables_a_forbidden_stage() {
+        // SPEC-0010-R19: identifier forbids reranking; every other class allows
+        // all the work and none allows more.
+        let identifier = QueryClass::Identifier.stage_budget();
+        assert!(!identifier.rerank_allowed);
+        assert_eq!(identifier.max_stage, MaxStage::Hybrid);
+        for class in [QueryClass::Navigational, QueryClass::Mixed] {
+            assert_eq!(class.stage_budget(), StageBudget::full(), "{class:?}");
+        }
     }
 
     #[test]
@@ -677,7 +608,6 @@ mod tests {
         for token in hostile {
             let _ = identifier_rule(token, &extensions);
             let _ = filename_rule(token, &extensions);
-            let _ = is_known_item_pair(token, token, &extensions);
         }
     }
 }

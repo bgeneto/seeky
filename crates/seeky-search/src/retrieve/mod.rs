@@ -35,22 +35,18 @@ pub struct FirstStage<'a> {
     pub vector: IndexState<'a, dyn seeky_core::VectorIndex + 'a>,
 }
 
-/// One tagged first-stage ranking plus the raw scores needed by the challenger
-/// fusion strategies (§5.3).
+/// One tagged first-stage ranking with the raw scores of its backend.
 #[derive(Clone, Debug, PartialEq)]
-pub struct FusionRanking {
+pub struct SourceRanking {
     /// Retriever, channel, and modality of the ranking.
     pub tag: RankingTag,
     /// Units in rank order, best first.
     pub units: Vec<UnitRef>,
     /// Parallel raw scores; empty when only ranks are available.
     pub scores: Vec<f32>,
-    /// The units of this ranking whose name holds every word of the query
-    /// (SPEC-0006-R72). Only the ranking of the names fills it.
-    pub every_word: Vec<UnitRef>,
 }
 
-impl FusionRanking {
+impl SourceRanking {
     /// A text ranking of passages under the given retriever.
     fn text(retriever: RetrieverKind, hits: &[seeky_core::Scored<PassageId>]) -> Self {
         Self {
@@ -61,7 +57,6 @@ impl FusionRanking {
             },
             units: hits.iter().map(|hit| UnitRef::Passage(hit.unit)).collect(),
             scores: hits.iter().map(|hit| hit.score).collect(),
-            every_word: Vec::new(),
         }
     }
 
@@ -75,11 +70,6 @@ impl FusionRanking {
             },
             units: hits.iter().map(|hit| hit.unit).collect(),
             scores: hits.iter().map(|hit| hit.score).collect(),
-            every_word: hits
-                .iter()
-                .filter(|hit| hit.every_word)
-                .map(|hit| hit.unit)
-                .collect(),
         }
     }
 }
@@ -100,7 +90,7 @@ pub struct RetrievalTimings {
 #[derive(Clone, Debug)]
 pub struct Retrieval {
     /// Rankings in the fixed fusion order filename, lexical, dense (§5.3).
-    pub rankings: Vec<FusionRanking>,
+    pub rankings: Vec<SourceRanking>,
     /// Lexical units, in backend rank order.
     pub lexical: Vec<UnitRef>,
     /// For each concept of the query, whether the full text searched its start
@@ -160,11 +150,6 @@ pub struct RetrievalRequest<'a> {
     pub length: &'a LengthConfig,
     /// Scoring mode forwarded to the filename backend (SPEC-0006-R23, R57).
     pub filename_scoring: seeky_core::FilenameScoring,
-    /// Identifier lexical clause mode (SPEC-0010-R70).
-    pub identifier_context: seeky_core::IdentifierContext,
-    /// The score of R85 orders the results, so the two word indexes cut at
-    /// their depth with more codes of the query first (R88).
-    pub codes_first: bool,
     /// The full text keeps every word, also one that a limit of ADR-0070 or
     /// ADR-0104 leaves out. For a measurement only.
     pub every_word: bool,
@@ -198,12 +183,7 @@ pub fn retrieve(
     let lexical_depth = request.depths.lexical;
     let filename_depth = request.depths.filename;
     let filename_scoring = request.filename_scoring;
-    let identifier_context = request.identifier_context;
-    let codes_first = request.codes_first;
-    let modes = lexical::LexicalModes {
-        codes_first,
-        every_word: request.every_word,
-    };
+    let every_word = request.every_word;
     let both_enabled = lexical_depth > 0
         && lexical_index.is_some()
         && filename_depth > 0
@@ -218,8 +198,7 @@ pub fn retrieve(
                         lexical_index,
                         analysis,
                         lexical_depth,
-                        identifier_context,
-                        modes,
+                        every_word,
                         unit_filter,
                         length,
                     )
@@ -232,7 +211,6 @@ pub fn retrieve(
                         analysis,
                         filename_depth,
                         filename_scoring,
-                        codes_first,
                         unit_filter,
                     )
                 })
@@ -248,8 +226,7 @@ pub fn retrieve(
                     lexical_index,
                     analysis,
                     lexical_depth,
-                    identifier_context,
-                    modes,
+                    every_word,
                     unit_filter,
                     length,
                 )
@@ -260,7 +237,6 @@ pub fn retrieve(
                     analysis,
                     filename_depth,
                     filename_scoring,
-                    codes_first,
                     unit_filter,
                 )
             }),
@@ -346,12 +322,12 @@ pub fn retrieve(
         filename.len(),
     );
 
-    let filename = FusionRanking::names(&filename);
-    let lexical = FusionRanking::text(RetrieverKind::Lexical, &lexical);
+    let filename = SourceRanking::names(&filename);
+    let lexical = SourceRanking::text(RetrieverKind::Lexical, &lexical);
     let rankings = vec![
         filename,
         lexical,
-        FusionRanking {
+        SourceRanking {
             tag: RankingTag {
                 retriever: RetrieverKind::Dense,
                 channel: ChannelId::text(),
@@ -359,7 +335,6 @@ pub fn retrieve(
             },
             units: dense.iter().map(|hit| hit.unit).collect(),
             scores: dense.iter().map(|hit| hit.score).collect(),
-            every_word: Vec::new(),
         },
     ];
 
@@ -469,7 +444,7 @@ mod tests {
             filters: None,
             filter_syntax: Vec::new(),
             typed_filters: Vec::new(),
-            class: seeky_core::QueryClass::Conceptual,
+            class: seeky_core::QueryClass::Mixed,
             stage_budget: seeky_core::StageBudget::full(),
             rules: Vec::new(),
         }
@@ -576,7 +551,6 @@ mod tests {
                 file: FileId(file),
                 unit: UnitRef::Passage(PassageId(file)),
                 score,
-                every_word: false,
             })
             .collect()
     }
@@ -686,8 +660,6 @@ mod tests {
             hydration: &hydration,
             length: &length,
             filename_scoring: seeky_core::FilenameScoring::Substring,
-            identifier_context: seeky_core::IdentifierContext::Required,
-            codes_first: false,
             every_word: false,
             unit_filter: UnitFilter::All,
         };
@@ -787,8 +759,6 @@ mod tests {
             hydration: &hydration,
             length: &length,
             filename_scoring: seeky_core::FilenameScoring::Substring,
-            identifier_context: seeky_core::IdentifierContext::Required,
-            codes_first: false,
             every_word: false,
             unit_filter: UnitFilter::All,
         };
@@ -976,8 +946,7 @@ mod tests {
             Some(&reference_lexical),
             &analysis,
             depths.lexical,
-            seeky_core::IdentifierContext::Required,
-            lexical::LexicalModes::default(),
+            false,
             UnitFilter::All,
             &length,
         )
@@ -988,7 +957,6 @@ mod tests {
             &analysis,
             depths.filename,
             seeky_core::FilenameScoring::Substring,
-            false,
             UnitFilter::All,
         )
         .expect("reference filename")
@@ -1016,8 +984,6 @@ mod tests {
             hydration: &hydration,
             length: &length,
             filename_scoring: seeky_core::FilenameScoring::Substring,
-            identifier_context: seeky_core::IdentifierContext::Required,
-            codes_first: false,
             every_word: false,
             unit_filter: UnitFilter::All,
         };
@@ -1049,11 +1015,11 @@ mod tests {
         assert_eq!(retrieval.rankings.len(), 3);
         assert_eq!(
             retrieval.rankings[0],
-            FusionRanking::names(&expected_filename)
+            SourceRanking::names(&expected_filename)
         );
         assert_eq!(
             retrieval.rankings[1],
-            FusionRanking::text(RetrieverKind::Lexical, &expected_lexical)
+            SourceRanking::text(RetrieverKind::Lexical, &expected_lexical)
         );
         assert!(retrieval.rankings[2].units.is_empty());
         assert!(!retrieval.candidate_cap_reached);

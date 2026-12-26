@@ -29,7 +29,7 @@ candidates.
 | Lexical engines and analyzers | FTS5 vs Tantivy; stemming/stopwords per language |
 | Filename index | Instant filename/path search structure |
 | Vector stores and quantization | Flat vs HNSW; f32/int8/binary; rescoring depth |
-| Fusion | RRF vs challengers; weights |
+| Relevance score | Values of `score.*`; weight of the reranker |
 | Chunking | Size, overlap, structure awareness, contextual headers |
 | Ranking stages | Aggregation, dedupe, diversity, length correction, routing (ablations) |
 | Execution providers | CPU threading; NPU providers per vendor |
@@ -242,7 +242,7 @@ Search budgets use the `S` prefix; `P1`–`P8` are the product principles in
 | ID | Budget | Target |
 |---|---|---|
 | S1 | Instant stage (filename + lexical), p95 | ≤ 30 ms |
-| S2 | Hybrid stage (+ dense, fusion, document layer), p95 | ≤ 120 ms |
+| S2 | Hybrid stage (+ dense, relevance score, document layer), p95 | ≤ 120 ms |
 | S3 | Refined stage (+ diversity, snippets; reranking is S6), p95 | ≤ 400 ms |
 | S4 | Stale-query cancellation | ≤ 5 ms |
 | S5 | Interference ratio (S2 under indexing ÷ idle) | ≤ 1.5 |
