@@ -19,13 +19,19 @@ questions**: the 360 questions of `sdc-v1` contain all those of `sdc-v2` (264) a
 | | Real index (39,768 files, 547,144 passages)¹ | Main test set (`sdc-s`, `sdc-v1`) |
 |---|---:|---:|
 | Files that are documents / code / data / images | 28 / 9 / 34 / 29 % | 100 / 0 / 0 / 0 % |
-| Files with an identical copy | 60 % | 15 % |
+| Files with an identical copy² | 34 % | 15 % |
 | Files without any text | 26 % | 0 % |
 | Passages that are in long files | 79 % | 0 % |
 | Words in a query, median | 3 | 7 |
 
 ¹ Without the folder of this repository, which holds the test sets themselves. The whole
 index has 49,998 files, 617,589 passages, and 597,600 vectors.
+
+² Corrected on 2026-12-26; the first text said 60 %. That number compared the hash of the text,
+which is the same for every file without text. An index does not keep the hash of the bytes, so
+this one is an estimate: 26 % of the files have text and share text, type, and size with another
+file. Another 9 % have no text and share type and size (more than 2 KB) with another; about 1.5
+points of these can be chance. By kind: documents 17 %, source code 16 %, data 58 %, images 28 %.
 
 Judged questions of the test sets, asked inside the real index instead of alone (today's
 application): `sdc-v1` 40.3 → 24.3, `sdc-v2` 53.1 → 31.9, `sdc-v3` 55.2 → 42.5, `scifact`
@@ -204,7 +210,8 @@ is read again after each commit: 59 to 69 ms for 39,563 files. A search for `de`
   of the passages. Removing code from the vectors costs code search 95 → 65.
 - **Repeated work**: 19 % of 597,600 vectors are equal to another; equal passages take 7 to
   9 % of the candidate slots (median), 20 to 23 % at the 90th percentile.
-- **Names**: 10 % are glued (`WordWord`), and 21 % mix letters and digits.
+- **Names of documents**: 10 % are glued (`WordWord`), and 18 % have a word of letters and digits.
+  (Of PDF and office files alone: 10 and 21 %. Of all files: 6 and 15 %.)
 - **Codes.** Names hold 10,451 words that today's rule calls a code. 4,511 of them have only one or
   two digits, like `aula10`; 5,398 have three or more; 542 are a hash or a UUID. All 37 codes in the
   questions of `sdc-v1` have three digits or more.

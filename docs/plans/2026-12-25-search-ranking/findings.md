@@ -96,6 +96,7 @@ independent review of this plan.
 | C23 | The sets of one line judge the same question differently: 206 of the 264 questions of `sdc-v2` have other judgments than in `sdc-v1` | M R | S1.14 |
 | C24 | The index of ADRs had no line for four accepted ones (0082, 0085, 0086, 0092) | R | Corrected with S1.1 |
 | C25 | The hybrid golden file was last captured on the prototype (2026-11-27), with a model that Seeky may not distribute; no later change of the order could move it, and no check said so | R | S1.2: it runs the default model, and a test without a model compares the numbers of the two files |
+| C26 | "60 % of the files have an identical copy" was wrong: the 13,133 files without text counted as copies of each other. It is about 34 % | M | Corrected on 2026-12-26 in the evidence, ADR-0105, and SPEC-0004; S1.5 builds with the right number |
 
 ## D. Speed and wasted work
 

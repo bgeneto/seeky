@@ -34,10 +34,11 @@ had measured something other than what their reader believes:
 - **Small groups decided.** Gate Q2 is read on categories with 13 to 37 questions. In a
   group of 20, one question that goes from the first place to nowhere is worth 5 points, and
   the gate allows 2.
-- **The sets do not look like a desk.** In a real index of 39,768 files, 60 % have an identical
-  copy, 26 % have no text, 79 % of the passages are in long files, and half of the searches have
-  three words or less. In `sdc-s` the numbers are 15 %, 0 %, 0 %, and seven words. Questions asked
-  inside the real index score up to 21 points less than in the set alone.
+- **The sets do not look like a desk.** In a real index of 39,768 files, about 34 % have an identical
+  copy (corrected on 2026-12-26; the first text said 60 %), 26 % have no text, 79 % of the passages
+  are in long files, and half of the searches have three words or less. In `sdc-s` the numbers are
+  15 %, 0 %, 0 %, and seven words. Questions asked inside the real index score up to 21 points less
+  than in the set alone.
 - **Copies count as misses.** The application shows one copy of a file. A set that marks each copy as
   relevant gives a perfect answer with one of three copies 47 points of 100.
 - **With code, only code was asked.** `eval --code-enabled` asked only the code questions and counted
