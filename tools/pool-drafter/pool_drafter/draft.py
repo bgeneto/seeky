@@ -22,7 +22,7 @@ from typing import Iterable
 
 from .client import ChatClient, ClientError
 from .judge import FILES_WITHOUT_TEXT, Brief, Document, JudgmentError, parse_judgment, qrel_rows, twin_passages, user_message
-from .pool import Pool
+from .pool import Pool, load_judged
 
 _LLM_ID = re.compile(r"^llm:[^@\s]+@\S+$")
 RESPONSES = "responses.jsonl"
@@ -97,6 +97,39 @@ def require_synthetic(metadata: Iterable[dict], all_sources: bool, sources_dir: 
             f"{sum(foreign.values())} of {sum(counts.values())} documents of this run are not synthetic "
             f"({listed}), and a hosted model reads synthetic files only (ADR-0028). Nothing was sent. "
             "For a model on this computer, or after a decision of the maintainer, pass --all-sources"
+        )
+
+
+class LostJudgments(DraftError):
+    """An incomplete run that would take judgments out of its output."""
+
+
+def require_unreviewed(output: Path, copied_queries: dict[str, dict] | None = None) -> None:
+    """Refuse to write over what a review decided: a draft run writes every judgment as ``draft``.
+
+    ``copied_queries`` are the questions that the run copies into the output, when
+    it does. They can be verified already, so only one that differs was reviewed here.
+    """
+
+    def decided(row: dict) -> bool:
+        return row.get("provenance", {}).get("state") != "draft"
+
+    def changed(row: dict) -> bool:
+        return row.get("provenance") != copied_queries.get(row.get("_id"), {}).get("provenance")
+
+    reviewed = [
+        name
+        for name in ("qrels.draft.documents.jsonl", "qrels.draft.passages.jsonl")
+        if (output / name).exists() and any(decided(row) for row in stream_jsonl(output / name))
+    ]
+    queries = output / "queries.draft.jsonl"
+    if copied_queries is not None and queries.exists():
+        if any(decided(row) and changed(row) for row in stream_jsonl(queries)):
+            reviewed.append(queries.name)
+    if reviewed:
+        raise DraftError(
+            f"--output holds reviewed records ({', '.join(reviewed)}), and writing the draft again would "
+            "undo the review; nothing was written. Use another --output"
         )
 
 
@@ -285,11 +318,13 @@ def emit(
     split: str,
     depth: int,
     partial: bool = False,
+    add_only: bool = False,
 ) -> dict:
     """Write the sorted draft files and a provenance summary from the cache.
 
     A missing reply writes nothing unless ``partial``: a new brief or a changed
-    document has no cached reply, and the files would lose their judgments.
+    document has no cached reply, and the files would lose their judgments. With
+    ``add_only`` an incomplete result is also written when it loses none.
     """
 
     cache = load_cache(output)
@@ -318,7 +353,17 @@ def emit(
         grades[judgment.grade] += 1
         if entry.get("fingerprint"):
             fingerprints.add(entry["fingerprint"])
-    if missing and not partial:
+    if missing and add_only and not partial:
+        path = output / "qrels.draft.documents.jsonl"
+        written = {(row["query_id"], row["document_id"]) for row in documents_rows}
+        lost = (load_judged(path) if path.exists() else set()) - written
+        if lost:
+            raise LostJudgments(
+                f"{len(lost)} of the judgments in --output would be lost, because {len(missing)} of "
+                f"{len(targets)} replies are missing; nothing was written. The replies that came are cached: "
+                "run draft again, or pass --partial to write the judgments that there are"
+            )
+    elif missing and not partial:
         raise DraftError(
             f"{len(missing)} of {len(targets)} replies are missing from {RESPONSES}; nothing was written. "
             "A reply is cached for one brief, drafter, model, and document text. Run draft, "

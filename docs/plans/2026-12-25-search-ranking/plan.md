@@ -991,3 +991,6 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — two tests of the engine failed now and then, also on `main`. They wait now for what
   they need (a build that ended, a folder that Windows lets go). One of them had found a small fault of the application: a
   queue that had just looked for a pause could still start one file after it. Corrected, with a test that forces that moment.
+- 2026-12-26 — llm:claude-opus-5-6 — the second reading of the wave: two readers, no finding that blocks. Three findings
+  about the tools for judgments are corrected: a run with missing replies could write over the judgments of an earlier
+  one, a draft could be written again over a reviewed set, and a second reviewer who wanted another wording left no mark.

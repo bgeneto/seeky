@@ -246,15 +246,18 @@ records it covers (`--corpus`, `--set`, `--review`, `--reviewer`); see
 `docs/benchmarks/sdc-v1-second-review.md` for the verdict rules. A model
 reviewer's own drafts carry the SHA-256 of the review prompt block.
 
-Two reviewers disagree when the second one rejects a query that another one
-verified, or gives a verified record another grade. The record stays as it is,
+Two reviewers disagree when the second one says `reject`, `fix_query`, or
+`needs_adjudication` about a query that another one verified, or gives a
+verified record another grade. The record stays as it is,
 and `disputed_by` in its provenance names the second reviewer. The summary lists
 the queries with such a mark under `open_disagreements`. `trim`, `freeze-split`,
 `add-pool`, and `publish` refuse while one is open. A third reviewer closes it
 with `apply-review`: `accept` and `fix_grades` leave the marked records
 `adjudicated` (`fix_grades` can set the final grade), and `reject` rejects the
-query. A reviewer who drafted a record of the query, or already gave a verdict
-on one, cannot be the third: such a verdict changes nothing.
+query. `fix_query` and `needs_adjudication` of a third reviewer leave it open:
+a question as it stands is kept or rejected. A reviewer who drafted a record of
+the query, or already gave a verdict on one, cannot be the third: such a verdict
+changes nothing.
 
 A desk draft also has `negative_queries.draft.jsonl`, the questions that no
 file answers (SPEC-0004 R32): `accept` verifies such a row and `reject` rejects

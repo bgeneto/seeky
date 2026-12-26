@@ -107,10 +107,15 @@ python -m pool_drafter review --judgment-set bench/qrels/sdc/sdc-v1 --split dev 
 - Exit codes: 0 complete, 3 incomplete (pairs or queries still missing), 2 error.
 - **`emit` never loses judgments by accident.** A cached reply is for one brief,
   drafter, model, and document text. When a requested reply is missing, `emit`
-  writes nothing and says how many are missing. `emit --partial` writes the
-  judgments that there are. `draft` writes what came from the model.
+  writes nothing and says how many are missing. `draft` with missing replies
+  writes what came from the model, unless a judgment that is in the output
+  would be gone: then it writes nothing, says how many, and ends with code 3.
+  `--partial`, for both, writes the judgments that there are.
   `bench/qrels/sdc/pool-drafts/README.md` says how to rebuild the committed
   drafts.
+- **A reviewed output is not written over.** After `apply-review`, `draft` and
+  `emit` refuse the directory, before any request: they would write every record
+  as a draft again. Use another `--output`.
 
 ### What leaves the machine
 

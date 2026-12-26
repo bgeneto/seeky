@@ -273,9 +273,9 @@ class Disagreement(unittest.TestCase):
         query, documents, passages = self._rows(query_id)
         return [query, *documents, *passages]
 
-    def _disputed_query(self) -> str:
+    def _disputed_query(self, verdict: str = "reject") -> str:
         self._apply([{"query_id": self.ids[0], "verdict": "accept"}])
-        self._apply([{"query_id": self.ids[0], "verdict": "reject"}], reviewer=SECOND)
+        self._apply([{"query_id": self.ids[0], "verdict": verdict}], reviewer=SECOND)
         return self.ids[0]
 
     def _disputed_grade(self) -> tuple[str, str]:
@@ -307,8 +307,31 @@ class Disagreement(unittest.TestCase):
         # The grade and the rest of the provenance stay.
         self.assertEqual(after, before)
 
+    def test_a_rewrite_or_an_undecided_verdict_on_a_verified_question_marks_it(self):
+        for verdict in ("fix_query", "needs_adjudication"):
+            with self.subTest(verdict):
+                self.tearDown()
+                self.setUp()
+                query_id = self.ids[0]
+                self._apply([{"query_id": query_id, "verdict": "accept"}])
+                before = self._rows(query_id)
+                # The reviewer who verified it does not disagree with anyone.
+                self.assertEqual(self._apply([{"query_id": query_id, "verdict": verdict}])["open_disagreements"], [])
+                summary = self._apply([{"query_id": query_id, "verdict": verdict}], reviewer=SECOND)
+                self.assertEqual((summary[verdict], summary["open_disagreements"]), ([query_id], [query_id]))
+                self.assertEqual(validate(self.directory).returncode, 0)
+                after = self._rows(query_id)
+                self.assertEqual(after[0]["provenance"].pop("disputed_by"), [SECOND])
+                self.assertEqual(after, before)
+
     def test_the_third_reviewer_upholds_a_question(self):
-        query_id = self._disputed_query()
+        for second in ("reject", "fix_query", "needs_adjudication"):
+            with self.subTest(second):
+                self.tearDown()
+                self.setUp()
+                self._upholds(self._disputed_query(second))
+
+    def _upholds(self, query_id: str) -> None:
         summary = self._apply([{"query_id": query_id, "verdict": "accept"}], reviewer=THIRD)
         self.assertEqual((summary["open_disagreements"], summary["adjudicated_records"]), ([], 1))
         provenance = self._rows(query_id)[0]["provenance"]

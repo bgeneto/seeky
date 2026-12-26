@@ -1,8 +1,9 @@
-"""What may leave the machine: a hosted model reads synthetic files only (ADR-0028).
+"""What a run must not do: send a file, or lose a judgment.
 
-``draft``, ``review``, and ``adjudicate`` refuse other files before the first
-request; ``emit`` never replaces a draft when a reply is missing. Fake models
-only; no network.
+A hosted model reads synthetic files only (ADR-0028): ``draft``, ``review``, and
+``adjudicate`` refuse other files before the first request. ``draft`` and
+``emit`` never lose a judgment of their output, and never write over a reviewed
+one. Fake models only; no network.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import test_adjudicate
 import test_lists
 import test_review
 from pool_drafter import cli
+from pool_drafter.client import ClientError
 
 FOREIGN = "desk-public-v1"  # a committed source set that is not synthetic
 NOTE = "--all-sources: files that are not synthetic"
@@ -97,6 +99,115 @@ class DraftGateTests(test_lists.ListsCase):
 
 def cli_brief() -> str:
     return cli.DEFAULT_BRIEF.read_text(encoding="utf-8")
+
+
+def contents(directory) -> dict:
+    """Every file of a draft but the cache of replies, which only grows."""
+
+    return {path.name: path.read_bytes() for path in directory.iterdir() if path.name != "responses.jsonl"}
+
+
+class DownModel:
+    def complete(self, messages):
+        raise ClientError("the model endpoint is unreachable: URLError")
+
+
+class DraftKeepsJudgmentsTests(test_lists.ListsCase):
+    ANSWERS = DraftGateTests.ANSWERS
+    lists = DraftGateTests.lists
+    needle: str | None = None  # the text that the model finds; with none, no passage is judged
+
+    def arguments(self, brief_text: str) -> list[str]:
+        brief = self.tmp / "brief.md"
+        brief.write_text(brief_text, encoding="utf-8")
+        return [*self.lists(), "--brief", str(brief)]
+
+    def draft(self, *extra, model=None, brief: str | None = None) -> int:
+        arguments = self.arguments(brief or cli_brief())
+        return self.tool("draft", *arguments, *extra, model=model or test_lists.FakeModel(needle=self.needle))
+
+    def judged(self) -> int:
+        return len(test_lists.read_jsonl(self.tmp / "out" / "qrels.draft.documents.jsonl"))
+
+    def test_a_run_that_lacks_replies_loses_no_judgment(self):
+        self.assertEqual(self.draft(), 0, self.stderr)
+        before = contents(self.tmp / "out")
+        # A new version of the brief is part of the key of every cached reply.
+        newer = cli_brief().replace("You draft one", "You still draft one")
+        for name, run, lost in (
+            ("the endpoint is down", lambda: self.draft(model=DownModel(), brief=newer), "3 of the judgments"),
+            ("a trial run", lambda: self.draft("--limit", "1", brief=newer), "2 of the judgments"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(run(), 3, self.stderr)
+                self.assertIn(lost, self.stderr)
+                self.assertIn("--partial", self.stderr)
+                self.assertEqual(contents(self.tmp / "out"), before)
+        self.assertEqual(self.draft("--limit", "1", "--partial", brief=newer), 3, self.stderr)
+        self.assertEqual(self.judged(), 1)
+
+    def test_a_first_run_and_a_run_that_only_adds_write(self):
+        self.assertEqual(self.draft("--limit", "1"), 3, self.stderr)
+        self.assertEqual(self.judged(), 1)
+        self.assertEqual(self.draft("--limit", "2"), 3, self.stderr)
+        self.assertEqual(self.judged(), 2)
+        # One reply is still missing, and no judgment goes.
+        self.assertEqual(self.draft(model=DownModel()), 3, self.stderr)
+        self.assertEqual(self.judged(), 2)
+
+    def assert_review_kept(self, file_name: str, change) -> None:
+        self.assertEqual(self.draft(), 0, self.stderr)
+        out = self.tmp / "out"
+        rows = test_lists.read_jsonl(out / file_name)
+        change(rows[0]["provenance"])
+        test_lists.write_jsonl(out / file_name, rows)
+        before = {path.name: path.read_bytes() for path in out.iterdir()}
+        model = test_lists.FakeModel()
+        newer = cli_brief().replace("You draft one", "You still draft one")
+        for name, run in (
+            ("emit", lambda: self.tool("emit", *self.arguments(cli_brief()))),
+            ("emit --partial", lambda: self.tool("emit", *self.arguments(cli_brief()), "--partial")),
+            ("draft", lambda: self.draft(model=model, brief=newer)),
+            ("draft --partial", lambda: self.draft("--partial", model=model, brief=newer)),
+        ):
+            with self.subTest(file=file_name, run=name):
+                self.assertEqual(run(), 2, self.stderr)
+                self.assertIn(file_name, self.stderr)
+                self.assertIn("another --output", self.stderr)
+                self.assertEqual({path.name: path.read_bytes() for path in out.iterdir()}, before)
+        # Nothing was asked, so the refusal costs nothing.
+        self.assertEqual(model.requests, [])
+
+    def test_a_reviewed_document_judgment_is_not_written_over(self):
+        self.assert_review_kept("qrels.draft.documents.jsonl", lambda p: p.update(state="verified"))
+
+    def test_a_rejected_passage_judgment_is_not_written_over(self):
+        self.needle = test_lists.FILES["doc-a"][2][0].split()[0]
+        self.assert_review_kept("qrels.draft.passages.jsonl", lambda p: p.update(state="rejected"))
+
+    def test_a_disputed_question_of_a_family_pool_is_not_written_over(self):
+        # The pool of a desk set has a copy of its questions, which are verified already.
+        verified = {"drafted_by": "tool:x", "state": "verified", "verified_by": ["human:a"], "adjudicated_by": None}
+        self.make_family_set(verified)
+        self.assertEqual(self.draft(), 0, self.stderr)
+        # The copy does not count as a review: a second run writes.
+        self.assertEqual(self.tool("emit", *self.arguments(cli_brief())), 0, self.stderr)
+        self.assert_review_kept("queries.draft.jsonl", lambda p: p.update(disputed_by=["human:b"]))
+
+    def make_family_set(self, provenance: dict) -> None:
+        path = self.corpus / "corpus.jsonl"
+        documents = test_lists.read_jsonl(path)
+        for row in documents:
+            row["metadata"]["content_sha256"] = row["metadata"]["text_sha256"]
+        test_lists.write_jsonl(path, documents)
+        manifest = json.loads((self.set / "judgment-set.json").read_text(encoding="utf-8"))
+        (self.set / "judgment-set.json").write_text(
+            json.dumps(manifest | {"split_by": "family"}), encoding="utf-8"
+        )
+        queries = test_lists.read_jsonl(self.set / "queries.draft.jsonl")
+        test_lists.write_jsonl(
+            self.set / "queries.draft.jsonl", [row | {"provenance": provenance} for row in queries]
+        )
 
 
 class ReviewGateTests(test_review.ReviewFixture):

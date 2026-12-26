@@ -42,12 +42,14 @@ from .draft import (
     ALL_SOURCES_HELP,
     DraftContext,
     DraftError,
+    LostJudgments,
     check_drafted_by,
     corpus_hash,
     emit,
     load_documents,
     load_jsonl,
     require_synthetic,
+    require_unreviewed,
     run_drafts,
 )
 from .judge import load_brief
@@ -692,11 +694,13 @@ def main(argv: list[str] | None = None) -> int:
     emit_cmd = sub.add_parser("emit", help="rebuild the draft files from responses.jsonl (no network)")
     _common(emit_cmd)
     _draft_args(emit_cmd)
-    emit_cmd.add_argument(
-        "--partial",
-        action="store_true",
-        help="write the judgments that there are when replies are missing; by default nothing is written",
-    )
+    for writer in (draft, emit_cmd):
+        writer.add_argument(
+            "--partial",
+            action="store_true",
+            help="write the judgments that there are when replies are missing, also when the output loses some; "
+            "by default emit then writes nothing, and draft only writes when no judgment is lost",
+        )
     questions = sub.add_parser("draft-questions", help="a model writes the questions that no rule can make")
     add_question_arguments(questions)
     review = sub.add_parser("review", help="verify the pool's draft judgments with the review prompt and write the review log")
@@ -736,6 +740,7 @@ def main(argv: list[str] | None = None) -> int:
         if judgment_set.one_copy_per_family and args.output.resolve() == judgment_set.root.resolve():
             raise DraftError("--output must not be the judgment set itself")
         context = _context(args, judgment_set, pool, hits)
+        require_unreviewed(args.output, judgment_set.queries if judgment_set.one_copy_per_family else None)
         if args.command == "draft":
             asked = [pair for pair in pool.targets if context.asked(*pair) == pair[1]]
             targets = asked[: args.limit] if args.limit else asked
@@ -745,10 +750,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             stats = run_drafts(context, targets, args.output, workers=args.workers)
             print(json.dumps(stats, sort_keys=True), file=sys.stderr)
-        # A draft run has just asked for the replies: it keeps what came.
-        partial = args.command == "draft" or args.partial
+        # A draft run has just asked for the replies: it keeps what came, if that loses nothing.
         summary = emit(
-            context, pool, pool.targets, args.output, args.new_set_id, run_files, args.split, args.depth, partial=partial
+            context, pool, pool.targets, args.output, args.new_set_id, run_files, args.split, args.depth,
+            partial=args.partial, add_only=args.command == "draft",
         )
         if judgment_set.one_copy_per_family:
             write_pool_draft(judgment_set, {row.query_id for row in pool.rows}, args.output)
@@ -758,6 +763,10 @@ def main(argv: list[str] | None = None) -> int:
         # Auth or payment refused the run itself; one clean line, no traceback.
         print(f"pool-drafter: {exc}", file=sys.stderr)
         return 2
+    except LostJudgments as exc:
+        # An incomplete run, not a wrong one.
+        print(f"pool-drafter: {exc}", file=sys.stderr)
+        return 3
     except (PoolError, DraftError, OSError, ValueError) as exc:
         print(f"pool-drafter: {exc}", file=sys.stderr)
         return 2

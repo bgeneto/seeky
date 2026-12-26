@@ -11,16 +11,19 @@ is turned into provenance changes, touching only records that are still
   a record whose grade or evidence the reviewer changed, and every record the
   reviewer added, becomes the reviewer's own draft (it needs yet another
   reviewer). Changes to records that are not drafts are reported, not applied.
-- fix_query and needs_adjudication: nothing changes; the query is reported.
+- fix_query and needs_adjudication: the query is reported; only a
+  disagreement, below, changes anything.
 - reject of a query that another reviewer verified: the two disagree, so it is
   reported as needs_adjudication (ADR-0026).
 
-A disagreement stays in the draft (SPEC-0004 5.5): a second reviewer who
-rejects a verified query, or gives a verified record another grade, is named in
-`disputed_by` of its provenance; nothing else of the record changes. The
-generator freezes no set with such a mark. A third reviewer, who has no
-verdict on any record of the query and drafted none, closes it: `accept` and
-`fix_grades` leave the marked records `adjudicated`, `reject` rejects the query.
+A disagreement stays in the draft (SPEC-0004 5.5): a second reviewer who says
+reject, fix_query, or needs_adjudication about a verified query, or gives a
+verified record another grade, is named in `disputed_by` of its provenance;
+nothing else of the record changes. The generator freezes no set with such a
+mark. A third reviewer, who has no verdict on any record of the query and
+drafted none, closes it: `accept` and `fix_grades` leave the marked records
+`adjudicated`, `reject` rejects the query, and the two other verdicts leave it
+open.
 
 A question without an answer (SPEC-0004 R32) has a row in a file of its own and
 no judgments: accept verifies that row, reject rejects it.
@@ -196,9 +199,12 @@ def apply_review(
                         _decide(row["provenance"], reviewer, "rejected")
                         summary["rejected_records"] += 1
                 continue
-        elif verdict == "reject" and query["provenance"]["state"] in ("verified", "adjudicated"):
+        elif query["provenance"]["state"] in ("verified", "adjudicated") and verdict in (
+            "reject", "fix_query", "needs_adjudication",
+        ):
             _dispute(query["provenance"], reviewer)
-            verdict = "needs_adjudication"
+            if verdict == "reject":
+                verdict = "needs_adjudication"
         closing = {id(row) for row in disputed}
         if verdict in ("fix_query", "needs_adjudication"):
             summary[verdict].append(query_id)

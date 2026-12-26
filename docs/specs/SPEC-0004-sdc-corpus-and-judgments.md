@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.22 (which other file makes a question with words of two places useless: R31, §5.4; plan `2026-12-25-search-ranking` S1.9); 0.21 (the license of a dataset is that of its authors: §4.2, R29; plan `2026-12-25-search-ranking` S1.18); 0.20 (what may be sent to a model, and a disagreement of two reviewers: §5.5, §5.6; plan `2026-12-25-search-ranking` S1.16); 0.19 (the words of a question that a rule makes: §5.4; plan `2026-12-25-search-ranking` S1.6); 0.18 (which words of a question without an answer count: §4.5); 0.17 (the smallest numbers of Portuguese and English questions in a set split by family: R17, R31); 0.16 (the questions that a model writes for `sdc-desk-v1`, and their pool); 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.23 (a second reviewer who does not accept a verified question disagrees with it: §5.5, §5.6; plan `2026-12-25-search-ranking` S1.16); 0.22 (which other file makes a question with words of two places useless: R31, §5.4; plan `2026-12-25-search-ranking` S1.9); 0.21 (the license of a dataset is that of its authors: §4.2, R29; plan `2026-12-25-search-ranking` S1.18), 0.11 to 0.21 accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); 0.20 (what may be sent to a model, and a disagreement of two reviewers: §5.5, §5.6; plan `2026-12-25-search-ranking` S1.16); 0.19 (the words of a question that a rule makes: §5.4; plan `2026-12-25-search-ranking` S1.6); 0.18 (which words of a question without an answer count: §4.5); 0.17 (the smallest numbers of Portuguese and English questions in a set split by family: R17, R31); 0.16 (the questions that a model writes for `sdc-desk-v1`, and their pool); 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -1051,10 +1051,12 @@ adjudicator. Rejected records stay in drafts and are never published. At least
 10% of test items should receive independent second review (a human or a
 second model) as a quality check;
 disagreements entering a frozen set must be adjudicated.
+A second reviewer disagrees with a verified record by another grade, and with a verified
+question by `reject`, `fix_query`, or `needs_adjudication`.
 An open disagreement stays in the draft: `disputed_by` in the provenance of the record names
 the reviewer who disagrees, and `trim`, `freeze-split`, `add-pool`, and `publish` refuse while
 there is one. A third reviewer, with no earlier verdict on the question, decides it in either
-direction.
+direction: `accept`, `fix_grades`, or `reject`.
 
 For corpora built from real, private, or restricted documents the LLM drafting
 workflow is entirely offline: no corpus text, prompt, query, or judgment is
@@ -1116,8 +1118,8 @@ judgments of the pooled pairs that the draft does not judge yet. It changes no j
 draft, and it refuses the whole pool when a pooled pair has no such judgment (R24). With
 `answer = "family"` the judge and the reviewer read one file of each family, the one with the
 smallest document ID, and every pooled copy takes that judgment. When the reviewer of the pool
-rejects a question that is already verified, two reviewers disagree: the log changes nothing of that
-question but the mark of §5.5, and a third one decides.
+does not accept a question that is already verified, two reviewers disagree (§5.5): the log changes
+nothing of that question but the mark, and a third one decides.
 
 `sdc-m` retains the `sdc-s` targets and their text hashes. Its added distractors
 may enter depth-20 pools and therefore require new judgments. Those judgments
@@ -1287,6 +1289,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.23 | 2026-12-26 | §5.5 and §5.6: a second reviewer who says `fix_query` or `needs_adjudication` of a verified question disagrees with it, as one who says `reject`. Before, such a verdict left no mark, and the question could be published. A third reviewer decides with `accept`, `fix_grades`, or `reject` (plan `2026-12-25-search-ranking` S1.16) |
 | 0.22 | 2026-12-26 | R31 and §5.4: a question with words of the name or title and of the text is dropped when the folders, the name, and the text of another file have all its words together. Another version of a document has them in two places, and counted as a wrong answer (plan `2026-12-25-search-ranking` S1.9, finding C38) |
 | 0.21 | 2026-12-26 | §4.2 and R29: the license of a dataset is the one of its authors, and the notice names their page. The English texts of `sdc-desk` came from copies of FiQA and NFCorpus, whose cards say CC BY-SA 4.0, while the authors allow only non-commercial or academic use. They come from the English part of MLDR now, which is text of Wikipedia (plan `2026-12-25-search-ranking` S1.18, D23) |
 | 0.20 | 2026-12-26 | §5.5: every tool that calls a model sends synthetic files only, unless `--all-sources` is given; before, only the check of questions held to it. An open disagreement of two reviewers is written in the draft (`disputed_by`), no set is published with one, and a third reviewer decides it. §5.6: the review of a pool uses the same mark (plan `2026-12-25-search-ranking` S1.16) |
