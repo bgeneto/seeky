@@ -209,6 +209,12 @@ not act on it, and keep working on everything else:
   on top. The plan file itself belongs to its owner.
 - A worker that needs a change outside its plan's affected paths stops and
   reports it instead of making it.
+- **Build folders.** Each worktree builds into its own target folder; never
+  share one between worktrees on different commits. Whoever creates a worktree
+  or a separate `CARGO_TARGET_DIR` deletes that target folder when its work
+  ends (merged, dropped, or handed off), after checking that no build still
+  uses it. Never delete a target folder that another agent may be using;
+  report it instead.
 
 ### 4.7 Handoff, interruption, and resume
 
