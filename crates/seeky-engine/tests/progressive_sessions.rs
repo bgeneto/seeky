@@ -3173,6 +3173,81 @@ fn start_search_enforces_cross_chunk_boolean_exclusion() -> TestResult {
     Ok(())
 }
 
+/// Puts the passages with the word `promoted` first.
+struct PromotingReranker {
+    descriptor: ActiveModelDescriptor,
+}
+
+impl CrossEncoderReranker for PromotingReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        Ok(passages
+            .iter()
+            .map(|passage| {
+                if passage.contains("promoted") {
+                    0.9
+                } else {
+                    0.1
+                }
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn an_upgrade_of_a_session_names_the_copies_of_a_result_that_it_brings_up() -> TestResult {
+    // SPEC-0010-R76, SPEC-0002-R73: the upgrade opens no store, so the first
+    // pass hands on what it says about the copies, also of a result that it
+    // did not show itself.
+    let test_dir = TestDir::new("two-tier-copies")?;
+    let promoted = "The promoted contract names one needle among many ordinary words.";
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("top.txt", "needle needle needle needle"),
+            ("contract.txt", promoted),
+            ("copy/contract.txt", promoted),
+        ],
+    )?;
+    let mut config = passage_rows();
+    config.rerank.enabled = true;
+    config.dedupe.enabled = true;
+    // With documents the pass keeps the whole pool, not one result.
+    config.document.enabled = true;
+    engine.set_ranking_config(config)?;
+    engine.set_reranker_for_test(Some(Arc::new(PromotingReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "promoting-reranker"),
+    })));
+    let tier1 = SearchSessionOptions {
+        stop_after: Some(Emission::Refined),
+        ..SearchSessionOptions::default()
+    };
+    let shown = |updates: &[SearchUpdate]| -> SearchHit {
+        updates.last().expect("final update").response.hits[0].clone()
+    };
+
+    let (first, _) = drain(&engine.start_search(&request("needle", Some(1)), &tier1)?);
+    let (upgrade, _) = drain(&engine.start_search(&request("needle", Some(1)), &interactive())?);
+    let (full, _) = drain(&engine.start_search(&request("needle", Some(1)), &interactive())?);
+
+    assert_eq!(shown(&first).title, "top", "the fixture orders it first");
+    assert!(is_single_reranked(&upgrade), "{:?}", stages(&upgrade));
+    for hit in [shown(&upgrade), shown(&full)] {
+        assert_eq!(hit.title, "contract");
+        let copies = hit.copies.expect("it has a copy");
+        assert_eq!((copies.count, copies.files.len()), (1, 1));
+    }
+    Ok(())
+}
+
 /// Whether one session's update sequence is the single reranked emission of a
 /// handoff hit (SPEC-0002-R28).
 fn is_single_reranked(updates: &[SearchUpdate]) -> bool {

@@ -36,6 +36,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
+use crate::document::copies::{CopySets, by_place};
 use crate::query::QueryEnvironment;
 
 /// One search pipeline invocation.
@@ -557,6 +558,26 @@ fn run_layered(
         retrieval.timings.dense_ns.unwrap_or(0),
     );
 
+    // The files with the same text are one document before the lists are fused
+    // (R76). The `Instant` emission is out already and did not join.
+    let mut copies = CopySets::default();
+    if ranking.dedupe.enabled
+        && let Some(dedupe_hydration) = params.dedupe_hydration
+    {
+        let units = by_place(&retrieval.rankings);
+        if !units.is_empty() {
+            retrieve::poll(cancel)?;
+            let may_return = filters
+                .may_return(params.hydration, filter_files.as_deref(), &strict_files)
+                .map_err(RankingError::Store)?;
+            let names = retrieve::filename::names_query(&analysis, ranking.filename_scoring);
+            let groups = dedupe_hydration
+                .copy_groups(&names, &units, may_return.as_deref())
+                .map_err(RankingError::Store)?;
+            copies = CopySets::join(&mut retrieval, groups);
+        }
+    }
+
     // Fuse, then hydrate and post-filter the fused pool (§5.1: Hybrid).
     retrieve::poll(cancel)?;
     let started = Instant::now();
@@ -774,6 +795,7 @@ fn run_layered(
         0
     };
     let mut report = DedupeReport {
+        exact_collapsed: copies.joined,
         passage_collapsed: dedupe.passage_collapsed,
         passage_vector_unavailable: dedupe.passage_vector_unavailable,
         boilerplate_down_weighted,
@@ -871,7 +893,7 @@ fn run_layered(
         .map(|(context, _)| context.doc_id.clone())
         .collect();
 
-    // Exact then near collapse over the score-ordered documents (R28–R33).
+    // Near collapse over the score-ordered documents (R29, R30, R33).
     let duplicates = if ranking.document.enabled && ranking.dedupe.enabled {
         let ranked: Vec<ScoredDocument<'_>> = grouping
             .documents
@@ -899,7 +921,6 @@ fn run_layered(
         };
         let collapse =
             collapse_documents(&ranked, &identities, &ranking.dedupe, &protected_documents);
-        report.exact_collapsed = collapse.report.exact_collapsed;
         report.near_collapsed = collapse.report.near_collapsed;
         report.missing_digest = collapse.report.missing_digest;
         let hidden = collapse.hidden(&ranked);
@@ -946,7 +967,7 @@ fn run_layered(
             top.truncate(limit);
             top
         };
-        let built = build_hit_list(
+        let mut built = build_hit_list(
             &analysis,
             hybrid_top,
             &retrieval,
@@ -956,6 +977,9 @@ fn run_layered(
             &crate::snippet::SnippetWiring::none(),
             None,
         )?;
+        copies
+            .mark(&mut built.hits, &built.units, Some(params.hydration))
+            .map_err(RankingError::Store)?;
         // SPEC-0002-R22: `returned` is the number of hits the response carries,
         // so it follows the document layer's passage cap, dedupe, and collapse
         // instead of the filtered pool before it (F3 of the 2026-12-01 desktop
@@ -1119,7 +1143,7 @@ fn run_layered(
             .map(|(context, _)| (context.unit, context.text.clone()))
             .collect();
         let started_snippets = Instant::now();
-        let refined = build_hit_list(
+        let mut refined = build_hit_list(
             &analysis,
             refined_top,
             &retrieval,
@@ -1130,6 +1154,9 @@ fn run_layered(
             cancel,
         )?;
         let snippets_ns = retrieve::elapsed_ns(started_snippets);
+        copies
+            .mark(&mut refined.hits, &refined.units, Some(params.hydration))
+            .map_err(RankingError::Store)?;
         snippet_reuse = reusable_snippets(&refined, &refined_texts);
         for reason in &refined.degraded {
             events.push(RankingEvent::Degraded {
@@ -1200,7 +1227,16 @@ fn run_layered(
             if retrieval.unanswered.is_empty()
                 && let Some(sink) = options.handoff.as_deref_mut()
             {
+                // The upgrade of this state opens no store: every result that
+                // it can show needs its paths now.
+                copies
+                    .read(
+                        survivors.iter().map(|(context, _)| context.unit),
+                        params.hydration,
+                    )
+                    .map_err(RankingError::Store)?;
                 sink.publish(RefinedState {
+                    copies: copies.clone(),
                     analysis: analysis.clone(),
                     retrieval: retrieval.clone(),
                     depths,
@@ -1320,8 +1356,17 @@ fn run_layered(
             None
         },
         snippet_reuse,
+        copies,
     };
-    run_reranked_stage(state, ranking, cancel, wiring, snippet_wiring, progress)
+    run_reranked_stage(
+        state,
+        ranking,
+        cancel,
+        wiring,
+        snippet_wiring,
+        Some(params.hydration),
+        progress,
+    )
 }
 
 /// One pass's `Refined` state: everything the `Reranked` stage consumes.
@@ -1365,6 +1410,8 @@ pub struct RefinedState {
     /// Snippets already extracted during the `Refined` emission, carried so a
     /// Tier-2 `search_reranked_from_refined` upgrade reuses them (S3.4 / M4).
     snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>>,
+    /// What the results say about their copies (SPEC-0002-R73).
+    copies: CopySets,
 }
 
 impl RefinedState {
@@ -1401,7 +1448,7 @@ impl RefinedState {
                 .map(|entry| entry.text.len() + entry.snippet_text.len() + 96)
                 .sum()
         });
-        passages + vectors + groups + snippets + 4_096
+        passages + vectors + groups + snippets + self.copies.estimated_bytes() + 4_096
     }
 }
 
@@ -1433,17 +1480,20 @@ pub fn search_reranked_from_refined(
         cancel,
         wiring,
         snippet_wiring,
+        None,
         Some(options),
     )
 }
 
 /// The reranked stage of one pass over its `Refined` state (SPEC-0010 §5.5).
+/// `hydration` is `None` for a state that was handed off.
 fn run_reranked_stage(
     state: RefinedState,
     ranking: &RankingConfig,
     cancel: Option<&CancelToken>,
     wiring: &crate::rerank::RerankWiring<'_>,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
+    hydration: Option<&dyn Hydration>,
     mut progress: Option<&mut crate::progressive::ProgressiveOptions<'_>>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
     let RefinedState {
@@ -1475,6 +1525,7 @@ fn run_reranked_stage(
         semantic_ran,
         query_embedding,
         snippet_reuse,
+        mut copies,
     } = state;
     let pass_clock = crate::rerank::PassClock::default();
     let progressive = progress.is_some();
@@ -1863,6 +1914,10 @@ fn run_reranked_stage(
             built.report,
         )
     };
+    let mut hits = hits;
+    copies
+        .mark(&mut hits, &units, hydration)
+        .map_err(RankingError::Store)?;
     // SPEC-0002-R22: the final selection truncated the survivors again, so the
     // report's `returned` follows the hits this outcome carries.
     if let Some(report) = filter_report.as_mut() {
@@ -2975,6 +3030,29 @@ impl<'a> SearchFilters<'a> {
             Some(request) => request.intersect(&matching),
             None => matching,
         })))
+    }
+
+    /// The files that the request may return (SPEC-0010-R76): those that the
+    /// indexes were asked for, cut with every filter that acts after the cut.
+    /// `None` is every file.
+    fn may_return<'s>(
+        &self,
+        hydration: &dyn Hydration,
+        filtered: Option<&'s FileSet>,
+        exact: &'s Option<FileSet>,
+    ) -> std::result::Result<Option<Cow<'s, FileSet>>, StoreError> {
+        // The exact set was made from the filtered one.
+        let mut files = exact.as_ref().or(filtered).map(Cow::Borrowed);
+        for (filter, mode) in self.iter() {
+            if mode == FilterMode::Post && !filter.is_empty() {
+                let matching = hydration.matching_files(filter)?;
+                files = Some(Cow::Owned(match &files {
+                    Some(files) => files.intersect(&matching),
+                    None => matching,
+                }));
+            }
+        }
+        Ok(files)
     }
 
     fn acts_after_cut(&self) -> bool {

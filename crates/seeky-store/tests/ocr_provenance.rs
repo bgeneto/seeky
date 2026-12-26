@@ -1118,6 +1118,50 @@ fn a_page_recognized_again_keeps_its_place() {
     assert_eq!(stored_identity(&test_dir, file_id), identity);
 }
 
+// SPEC-0006-R72
+#[test]
+fn recognizing_page_one_again_keeps_the_name() {
+    use seeky_core::{FilenameQuery, PassageId, UnitFilter, UnitRef};
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato assinado.pdf", 900)]);
+    let file = FileId(ids[0]);
+    let named = || -> Vec<(FileId, UnitRef)> {
+        let snapshot = store.read().unwrap();
+        let names = snapshot.filename().unwrap().unwrap();
+        names
+            .search(&FilenameQuery::scored("contrato"), UnitFilter::All, 10)
+            .unwrap()
+            .into_iter()
+            .map(|hit| (hit.file, hit.unit))
+            .collect()
+    };
+    let first = || UnitRef::Passage(PassageId(places(&test_dir, file.0)[0].2));
+    assert_eq!(
+        named(),
+        [(file, UnitRef::File(file))],
+        "no page is read yet"
+    );
+
+    commit_ocr(
+        &store,
+        pages_commit(file.0, &[(1, "capa"), (2, "clausula")]),
+    );
+    let before = first();
+    assert_eq!(named(), [(file, before)]);
+
+    commit_ocr(&store, pages_commit(file.0, &[(1, "capa nova")]));
+    assert_ne!(first(), before, "page 1 has another passage now");
+    assert_eq!(named(), [(file, first())]);
+
+    // Nothing is left on page 1, so the passage of page 2 stands first.
+    let mut emptied = pages_commit(file.0, &[(1, "")]);
+    emptied.passages.clear();
+    emptied.replaced_pages = vec![1];
+    commit_ocr(&store, emptied);
+    assert_eq!(places(&test_dir, file.0)[0].1, 2);
+    assert_eq!(named(), [(file, first())]);
+}
+
 /// Give each passage of a file that has no vector one, as the semantic lane
 /// does.
 fn embed_missing(store: &Store, test_dir: &TestDir, file_id: i64) {

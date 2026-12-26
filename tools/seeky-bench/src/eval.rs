@@ -524,6 +524,7 @@ mod tests {
             matched: Vec::new(),
             unit: None,
             no_text: None,
+            copies: None,
         };
         assert_eq!(place_of(&hit).ok(), Some(Some((10, 20, Some(2)))));
         (hit.page, hit.start, hit.end) = (None, 0, 0);

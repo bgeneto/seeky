@@ -7,7 +7,7 @@
 
 use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChannelId,
-    ChunkContext, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
+    ChunkContext, CopyGroup, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
     DocumentConfig, DocumentDigest, DocumentWeights, Emission, FileId, FileSet, FilenameIndex,
     FilterKind, FilterSupport, HitUnit, Hydration, IndexError, IndexKind, InferError, LexicalIndex,
     LexicalQuery, Metric, Modality, ModelRole, NameHit, PassageId, Precision, ProviderKind,
@@ -47,6 +47,7 @@ struct FakeStore {
     cancel: Option<CancelToken>,
     cancel_on: Option<CancelPoint>,
     digests: std::collections::HashMap<String, DocumentDigest>,
+    copies: Vec<CopyGroup>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +99,7 @@ impl FakeStore {
             cancel: None,
             cancel_on: None,
             digests: std::collections::HashMap::new(),
+            copies: Vec::new(),
         }
     }
 
@@ -330,6 +332,15 @@ impl Hydration for FakeStore {
 }
 
 impl DedupeHydration for FakeStore {
+    fn copy_groups(
+        &self,
+        _names: &seeky_core::FilenameQuery,
+        _units: &[UnitRef],
+        _files: Option<&FileSet>,
+    ) -> std::result::Result<Vec<CopyGroup>, StoreError> {
+        Ok(self.copies.clone())
+    }
+
     fn document_digests(
         &self,
         documents: &[String],
@@ -2628,25 +2639,37 @@ fn identity(doc: &str, content_hash: [u8; 32], simhash: u64, ext: &str) -> Docum
     }
 }
 
+/// `small_store` with `b` as a copy of `a`: passage 3 of `b` is passage 1.
+/// `shown` is the passage that stands for both.
+fn store_with_a_copy(shown: i64, other: i64) -> FakeStore {
+    let mut store = small_store();
+    let passage = |id| UnitRef::Passage(PassageId(id));
+    store.copies = vec![CopyGroup {
+        units: vec![
+            (passage(1), Some(passage(shown))),
+            (passage(3), Some(passage(shown))),
+            (passage(2), None),
+        ],
+        joined: 1,
+        others: 1,
+        named: vec![FileId(other)],
+    }];
+    store.chunks.push(ChunkContext {
+        unit: UnitRef::File(FileId(other)),
+        ..context(other, "the-other", 0, 0, "txt")
+    });
+    store
+}
+
 #[test]
-fn exact_duplicate_documents_collapse_and_keep_the_top_result() {
-    // SPEC-0010-R28, R33: the pipeline hides the alternate from the hits and
-    // the document list, reports the collapse, and never removes the top
-    // result.
-    let digests = std::collections::HashMap::from([
-        ("a".to_string(), identity("a", [1; 32], 1, "txt")),
-        ("b".to_string(), identity("b", [1; 32], 1, "txt")),
-    ]);
-    let store = small_store().with_digests(digests);
+fn a_copy_of_another_list_gives_its_evidence_to_the_shown_one() {
+    // SPEC-0010-R76, R33: only `b` is shown. The text of `a` is in the lexical
+    // list and in the names; its evidence counts for `b`, and `a` is named.
+    let mut store = store_with_a_copy(3, 1);
+    store.lexical = vec![(1, 3.0), (4, 1.0)];
+    store.filename = Vec::new();
+    store.embeddings = vec![(3, dense_vec(3)), (4, dense_vec(1))];
     let config = RankingConfig {
-        document: DocumentConfig {
-            enabled: true,
-            ..DocumentConfig::default()
-        },
-        dedupe: DedupeConfig {
-            enabled: true,
-            ..DedupeConfig::default()
-        },
         diversity: DiversityConfig {
             enabled: false,
             ..DiversityConfig::default()
@@ -2657,35 +2680,45 @@ fn exact_duplicate_documents_collapse_and_keep_the_top_result() {
         },
         ..RankingConfig::default()
     };
+
+    let outcome =
+        run_ranking(&store, "any", Some(&dense_vec(3)), 10, &config, None).expect("ranking");
+
+    let documents: Vec<&str> = outcome.hits.iter().map(|hit| hit.doc_id.as_str()).collect();
+    assert_eq!(documents, ["b", "c"]);
+    let shown = &outcome.hits[0];
+    assert_eq!(shown.chunk_id, 3);
+    assert_eq!(shown.matched, ["bm25", "semantic"]);
+    let copies = shown.copies.as_ref().expect("the shown file has a copy");
+    assert_eq!(copies.count, 1);
+    assert_eq!(copies.files.len(), 1);
+    assert_eq!(copies.files[0].doc_id, "the-other");
+    assert!(outcome.hits[1].copies.is_none());
+    assert_eq!(outcome.dedupe.expect("the stage ran").exact_collapsed, 1);
+    assert_eq!(
+        outcome.ranked_hits[0].ranks.len(),
+        2,
+        "one rank in each of the two lists"
+    );
+}
+
+#[test]
+fn disabled_dedupe_joins_no_copies() {
+    // SPEC-0010-R12
+    let store = store_with_a_copy(3, 1);
+    let config = RankingConfig {
+        dedupe: DedupeConfig {
+            enabled: false,
+            ..DedupeConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+
     let outcome = run_ranking(&store, "any", None, 10, &config, None).expect("ranking");
-    assert_eq!(
-        outcome
-            .documents
-            .iter()
-            .map(|document| document.doc_id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["a", "c"],
-        "the collapsed alternate is not a document result"
-    );
-    assert!(
-        outcome.hits.iter().all(|hit| hit.doc_id != "b"),
-        "the collapsed alternate is not a hit"
-    );
-    assert_eq!(
-        outcome.hits.first().map(|hit| hit.doc_id.as_str()),
-        Some("a"),
-        "the top result survives the collapse"
-    );
-    let cluster = outcome
-        .duplicates
-        .iter()
-        .find(|cluster| cluster.canonical == "a")
-        .expect("the canonical carries the cluster");
-    assert_eq!(cluster.alternates, vec!["b"]);
-    let report = outcome.dedupe.expect("the stage ran");
-    assert_eq!(report.exact_collapsed, 1);
-    assert_eq!(report.near_collapsed, 0);
-    assert_eq!(report.missing_digest, 1, "c has no recorded digest");
+
+    assert!(outcome.hits.iter().any(|hit| hit.doc_id == "a"));
+    assert!(outcome.hits.iter().any(|hit| hit.doc_id == "b"));
+    assert!(outcome.hits.iter().all(|hit| hit.copies.is_none()));
 }
 
 #[test]
@@ -2996,7 +3029,7 @@ fn filter_report_returned_counts_the_emitted_hits() {
 
 #[test]
 fn dedupe_never_resurrects_filtered_document() {
-    // SPEC-0010-R20: "a" is the top-scored member of an exact-duplicate pair
+    // SPEC-0010-R20: "a" is the top-scored member of a near-duplicate pair
     // and would be the canonical result, but the request filter excludes it.
     // The backends ignore the filter (no pushdown), so the pipeline's own
     // filter must keep "a" out of the hits, the documents, and every dedupe
@@ -3007,9 +3040,11 @@ fn dedupe_never_resurrects_filtered_document() {
         context(3, "b", 0, 10, "md"),
         context(4, "c", 0, 10, "md"),
     ];
+    // The near rule pairs equal extensions only, so both are recorded as one;
+    // the filter reads the passages, where "a" is a text file.
     let digests = std::collections::HashMap::from([
-        ("a".to_string(), identity("a", [7; 32], 7, "txt")),
-        ("b".to_string(), identity("b", [7; 32], 7, "md")),
+        ("a".to_string(), identity("a", [7; 32], 7, "md")),
+        ("b".to_string(), identity("b", [8; 32], 7, "md")),
     ]);
     let store = FakeStore::new(
         chunks,
@@ -3032,6 +3067,7 @@ fn dedupe_never_resurrects_filtered_document() {
         },
         dedupe: DedupeConfig {
             enabled: true,
+            simhash_hamming_threshold: Some(0),
             ..DedupeConfig::default()
         },
         diversity: DiversityConfig {

@@ -20,8 +20,8 @@
   `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Wave 2** is on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1 (D25). Its
-  records are accepted (D26). Open are S2.12 with S2.13, and S2.14; their code exists and is being reviewed. Then come
-  the joined test run and the gates, which wait for the report of S1.9.
+  records are accepted (D26) and its steps are done. Open are the joined test run and the gates, which wait for the
+  report of S1.9.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -281,10 +281,10 @@ are equal.
   waits for the first two, and also for a `size:` that does not exist and leaves). `hoje`, `ontem`, `last week`, and the like stay filters, and appear as a
   chip (S5.7)
 - [x] S2.11 Quotes, `-`, `+`, AND and OR read the name as well as the text
-- [ ] S2.12 Copies: documents are compared before passages, so the newest copy is shown and
+- [x] S2.12 Copies: documents are compared before passages, so the newest copy is shown and
   two documents with one equal page both stay
-- [ ] S2.13 A result says how many copies it has and lists their folders (en, pt)
-- [ ] S2.14 The rule for repeated text counts different documents, not copies
+- [x] S2.13 A result says how many copies it has and lists their folders (en, pt)
+- [x] S2.14 The rule for repeated text counts different documents, not copies
 - [x] S2.15 RTF: a group that is not text hides nothing outside itself (SPEC-0008-R37)
 - [x] S2.16 TIFF: every page, also of the files whose first page is recognized already (their
   recognition counts as unfinished until then), and fax compression and palettes (SPEC-0009-R39)
@@ -1181,3 +1181,9 @@ for new indexing; a tie keeps what exists.
   word and each phrase from the full text and from the table of names, where a phrase has to stand in one name. A file
   without text counts by its names. The property test compares the results with a model of texts and names. A search of
   exclusions only still shows nothing, because no word is left to order by. Order 9.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.12 to S2.14: the table of names also knows which files have one identity. After
+  the lists are read, the store says for each unit which unit of the shown file stands for it, and the lists are joined
+  before they are fused; every later stage sees one document. The answer names the other files, at most 20. Passages are
+  compared inside one document only, and the rule for repeated text counts identities. One question for 440 units on
+  50,000 files with 10,000 copies takes 12 ms (median) when every group has to be ordered, 7 ms when no name matches.
+  `Instant` does not join. Order 10.

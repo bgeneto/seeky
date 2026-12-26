@@ -107,10 +107,12 @@ pub(crate) fn filename_files(
 /// — so root and user home components never match.
 ///
 /// Each file is there once, with or without passages (R72). The first passage of
-/// a file is a seek in the partial index of the ordinal 0.
+/// a file is a seek in the partial index of the ordinal 0. The identity is read
+/// for the copies of R76.
 const FILENAME_SCORED_SCAN_SQL: &str = "SELECT f.id, f.title, f.rel_path, f.ext, f.modified,
             (SELECT MIN(p.id) FROM passages p WHERE p.file_id = f.id AND p.ordinal = 0),
-            f.root_id
+            f.root_id,
+            f.content_hash
      FROM files f
      WHERE 1";
 
@@ -538,6 +540,8 @@ pub(crate) struct NameTable {
     exts: Vec<String>,
     /// The folded last component of the path of each root (`roots[0] == ""`).
     roots: Vec<String>,
+    /// The files that have copies.
+    copies: CopyTable,
 }
 
 impl NameTable {
@@ -560,6 +564,8 @@ impl NameTable {
             std::collections::HashMap::new();
         let mut dir_buf = String::new();
         let (roots, root_index) = root_names(conn)?;
+        // The identity of each entry that has one.
+        let mut identities: Vec<(IdentityPrefix, u32)> = Vec::new();
 
         while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
             let file_id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
@@ -635,6 +641,18 @@ impl NameTable {
                 continue;
             };
 
+            let identity = row
+                .get_ref(7)
+                .map_err(sqlite_to_store_error)?
+                .as_blob_or_null()
+                .map_err(|error| sqlite_to_store_error(error.into()))?;
+            if let Some(prefix) = crate::db::stored_identity(identity)
+                .and_then(|hash| hash.first_chunk::<16>().copied())
+                && let Ok(entry) = u32::try_from(entries.len())
+            {
+                identities.push((prefix, entry));
+            }
+
             entries.push(FoldedFileEntry {
                 file_id,
                 passage_id,
@@ -650,6 +668,7 @@ impl NameTable {
             });
         }
 
+        let copies = CopyTable::new(identities, &entries);
         Ok(Self {
             commit_seq,
             entries,
@@ -658,6 +677,7 @@ impl NameTable {
             dirs,
             exts,
             roots,
+            copies,
         })
     }
 
@@ -730,20 +750,14 @@ impl NameTable {
         }
     }
 
-    /// Run `FilenameScoring::Scored` entirely in memory against this snapshot.
-    pub(crate) fn search(
+    /// Every entry of `files` that matches a term of the query, with its score,
+    /// in the order of the table. The weight of a term comes from the same
+    /// pass (SPEC-0006-R57).
+    fn score_entries(
         &self,
-        query: &str,
-        limit: usize,
+        parsed: &ParsedScoredQuery,
         files: Option<&FileSet>,
-    ) -> Vec<NameHit> {
-        if limit == 0 || files.is_some_and(FileSet::is_empty) || self.entries.is_empty() {
-            return Vec::new();
-        }
-        let Some(parsed) = parse_scored_query(query) else {
-            return Vec::new();
-        };
-        let cap = limit.clamp(1, 200);
+    ) -> Vec<ScoredEntry> {
         let all_bits = if parsed.terms.len() == 64 {
             u64::MAX
         } else {
@@ -758,7 +772,7 @@ impl NameTable {
         let mut dir_masks: Vec<u64> = Vec::with_capacity(self.dirs.len());
         dir_masks.push(0);
         for dir in self.dirs.iter().skip(1) {
-            dir_masks.push(match_folded_tokens(dir, &parsed));
+            dir_masks.push(match_folded_tokens(dir, parsed));
         }
 
         // Match each unique interned extension once per query so queries naming
@@ -766,7 +780,7 @@ impl NameTable {
         let mut ext_term_masks: Vec<u64> = Vec::with_capacity(self.exts.len());
         ext_term_masks.push(0);
         for ext in self.exts.iter().skip(1) {
-            ext_term_masks.push(match_extension_tokens(ext, &parsed));
+            ext_term_masks.push(match_extension_tokens(ext, parsed));
         }
 
         // Resolve the query extension to an interned id once per query.
@@ -779,18 +793,9 @@ impl NameTable {
                 .and_then(|(index, _)| u16::try_from(index).ok())
         });
 
-        struct IndexedCandidate {
-            entry_idx: usize,
-            title_mask: u64,
-            dir_mask: u64,
-            exact_stem: bool,
-            ext_match: bool,
-            score: f32,
-        }
-
         let mut total_docs = 0_u64;
         let mut df = [0_u64; MAX_SCORED_FILENAME_TERMS];
-        let mut candidates: Vec<IndexedCandidate> = Vec::new();
+        let mut candidates: Vec<ScoredEntry> = Vec::new();
 
         for (entry_idx, entry) in self.entries.iter().enumerate() {
             if let Some(allowed) = files
@@ -803,7 +808,7 @@ impl NameTable {
             let raw_title_mask = if (entry.token_bloom & query_bloom) == 0 {
                 0
             } else {
-                match_folded_tokens(entry.folded_title(&self.folded_titles), &parsed)
+                match_folded_tokens(entry.folded_title(&self.folded_titles), parsed)
             };
             let title_mask = raw_title_mask | ext_term_masks[usize::from(entry.ext_id)];
             let matched_any = title_mask | dir_mask;
@@ -828,7 +833,7 @@ impl NameTable {
             } else {
                 false
             };
-            candidates.push(IndexedCandidate {
+            candidates.push(ScoredEntry {
                 entry_idx,
                 title_mask,
                 dir_mask,
@@ -836,10 +841,6 @@ impl NameTable {
                 ext_match,
                 score: 0.0,
             });
-        }
-
-        if candidates.is_empty() {
-            return Vec::new();
         }
 
         let doc_count = total_docs as f64;
@@ -864,8 +865,26 @@ impl NameTable {
                 has_query_ext,
             );
         }
+        candidates
+    }
 
-        let order = |left: &IndexedCandidate, right: &IndexedCandidate| {
+    /// Run `FilenameScoring::Scored` entirely in memory against this snapshot.
+    pub(crate) fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        files: Option<&FileSet>,
+    ) -> Vec<NameHit> {
+        if limit == 0 || files.is_some_and(FileSet::is_empty) || self.entries.is_empty() {
+            return Vec::new();
+        }
+        let Some(parsed) = parse_scored_query(query) else {
+            return Vec::new();
+        };
+        let cap = limit.clamp(1, 200);
+        let mut candidates = self.score_entries(&parsed, files);
+
+        let order = |left: &ScoredEntry, right: &ScoredEntry| {
             let left_entry = &self.entries[left.entry_idx];
             let right_entry = &self.entries[right.entry_idx];
             right
@@ -968,6 +987,166 @@ fn root_names(conn: &Connection) -> Result<(Vec<String>, std::collections::HashM
         names.push(crate::bm25::fold_token(name));
     }
     Ok((names, index))
+}
+
+/// One entry that [`NameTable::score_entries`] matched.
+struct ScoredEntry {
+    entry_idx: usize,
+    title_mask: u64,
+    dir_mask: u64,
+    exact_stem: bool,
+    ext_match: bool,
+    score: f32,
+}
+
+// --- Copies (SPEC-0006-R72, SPEC-0010-R76) ----------------------------------
+
+/// The first bytes of an identity, enough to compare two.
+type IdentityPrefix = [u8; 16];
+
+/// The files that have at least one other file with the same identity
+/// (SPEC-0006-R71). The other files and the identities are not kept.
+#[derive(Default)]
+struct CopyTable {
+    /// `(file id, group)`, by file ID.
+    group_of: Vec<(i64, u32)>,
+    /// The entries of all groups, those of one group together.
+    members: Vec<u32>,
+    /// The members of group `g` are `members[starts[g]..starts[g + 1]]`.
+    starts: Vec<u32>,
+}
+
+impl CopyTable {
+    /// From the identity of each entry that has one.
+    fn new(mut identities: Vec<(IdentityPrefix, u32)>, entries: &[FoldedFileEntry]) -> Self {
+        identities.sort_unstable();
+        let mut table = Self::default();
+        for group in identities.chunk_by(|left, right| left.0 == right.0) {
+            if group.len() < 2 {
+                continue;
+            }
+            // Both are at most the number of entries, which fits.
+            let number = table.starts.len() as u32;
+            table.starts.push(table.members.len() as u32);
+            for &(_, entry) in group {
+                table.members.push(entry);
+                table
+                    .group_of
+                    .push((entries[entry as usize].file_id, number));
+            }
+        }
+        table.starts.push(table.members.len() as u32);
+        table.group_of.sort_unstable();
+        table.group_of.shrink_to_fit();
+        table.members.shrink_to_fit();
+        table.starts.shrink_to_fit();
+        table
+    }
+
+    fn group(&self, file: FileId) -> Option<u32> {
+        let at = self
+            .group_of
+            .binary_search_by_key(&file.0, |&(file, _)| file)
+            .ok()?;
+        Some(self.group_of[at].1)
+    }
+
+    fn members(&self, group: u32) -> &[u32] {
+        let group = group as usize;
+        &self.members[self.starts[group] as usize..self.starts[group + 1] as usize]
+    }
+}
+
+/// One file of an identity, as the table orders it.
+#[derive(Clone, Copy)]
+pub(crate) struct CopyMember {
+    pub(crate) file: FileId,
+    /// The score of the name for the query; 0 when no term matches.
+    pub(crate) score: f32,
+    pub(crate) modified: i64,
+    entry_idx: usize,
+}
+
+/// The files of one identity that a request may return.
+pub(crate) struct Copies {
+    /// The asked files of this identity, in the order in which they were asked.
+    pub(crate) asked: Vec<FileId>,
+    /// By the score of the name, then the newest; equal ones by file ID.
+    pub(crate) members: Vec<CopyMember>,
+}
+
+impl NameTable {
+    /// Whether any file has a copy.
+    pub(crate) fn has_copies(&self) -> bool {
+        !self.copies.members.is_empty()
+    }
+
+    /// The identities of the `asked` files that have more than the asked file
+    /// to choose from, with the members that are in `allowed`.
+    pub(crate) fn copies_of(
+        &self,
+        query: &str,
+        asked: &[FileId],
+        allowed: Option<&FileSet>,
+    ) -> Vec<Copies> {
+        let mut found: Vec<Copies> = Vec::new();
+        let mut at_group: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        for &file in asked {
+            let Some(group) = self.copies.group(file) else {
+                continue;
+            };
+            let at = *at_group.entry(group).or_insert_with(|| {
+                let members = self
+                    .copies
+                    .members(group)
+                    .iter()
+                    .map(|&entry| {
+                        let entry_idx = entry as usize;
+                        let entry = &self.entries[entry_idx];
+                        CopyMember {
+                            file: FileId(entry.file_id),
+                            score: 0.0,
+                            modified: entry.modified,
+                            entry_idx,
+                        }
+                    })
+                    .filter(|member| allowed.is_none_or(|set| set.contains(member.file)))
+                    .collect();
+                found.push(Copies {
+                    asked: Vec::new(),
+                    members,
+                });
+                found.len() - 1
+            });
+            found[at].asked.push(file);
+        }
+        found.retain(|copies| match copies.members.as_slice() {
+            [] => false,
+            [only] => copies.asked != [only.file],
+            _ => true,
+        });
+        if found.is_empty() {
+            return found;
+        }
+        // The pass over the table, only when there is something to order.
+        let scored =
+            parse_scored_query(query).map_or_else(Vec::new, |p| self.score_entries(&p, allowed));
+        for copies in &mut found {
+            for member in &mut copies.members {
+                if let Ok(at) = scored.binary_search_by_key(&member.entry_idx, |s| s.entry_idx) {
+                    member.score = scored[at].score;
+                }
+            }
+            copies.members.sort_by(|left, right| {
+                right
+                    .score
+                    .total_cmp(&left.score)
+                    .then_with(|| right.modified.cmp(&left.modified))
+                    .then_with(|| left.file.cmp(&right.file))
+            });
+        }
+        found
+    }
 }
 
 /// Per-store cache holding the latest [`NameTable`], keyed by
@@ -1255,6 +1434,7 @@ mod tests {
 
     use proptest::prelude::*;
     use rusqlite::Connection;
+    use seeky_core::{CopyGroup, FileId, FileSet, PassageId, UnitRef};
 
     #[test]
     fn instant_stage_queries_avoid_full_table_scans() {
@@ -1529,7 +1709,8 @@ mod tests {
                      path TEXT NOT NULL,
                      ext TEXT NOT NULL,
                      modified INTEGER NOT NULL,
-                     root_id TEXT NOT NULL DEFAULT ''
+                     root_id TEXT NOT NULL DEFAULT '',
+                     content_hash BLOB
                  );
                  CREATE TABLE roots (id TEXT PRIMARY KEY, path TEXT NOT NULL);
                  CREATE TABLE passages (
@@ -1683,10 +1864,9 @@ mod tests {
     }
 
     #[test]
-    fn the_table_of_names_answers_for_words_folders_and_copies() {
-        // SPEC-0006-R72, SPEC-0010-R75: a word or a phrase is in the file name,
-        // whose extension is a part of it, or in the name of one folder below
-        // the root. The copies are added with step S2.12.
+    fn a_word_or_a_phrase_stands_in_one_name() {
+        // SPEC-0006-R72, SPEC-0010-R75: in the file name, whose extension is a
+        // part of it, or in the name of one folder below the root.
         let table = table_below(
             &["C:/corpus/root words"],
             &[
@@ -2237,6 +2417,420 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    // --- Copies (SPEC-0006-R72, SPEC-0010-R76) ------------------------------
+
+    /// One file for the tests of the copies. Its passages have the ordinals
+    /// `0..pages.len()` and a hash made of the page number.
+    struct CopyFile<'a> {
+        root: &'a str,
+        rel_path: &'a str,
+        title: &'a str,
+        modified: i64,
+        identity: Option<u8>,
+        pages: &'a [u8],
+    }
+
+    fn copy_file(rel_path: &str, modified: i64, identity: Option<u8>) -> CopyFile<'_> {
+        CopyFile {
+            root: "r1",
+            rel_path,
+            title: "report",
+            modified,
+            identity,
+            pages: &[1, 2],
+        }
+    }
+
+    /// The latest schema with one row for each file; the ID of a file is its
+    /// place in the list, from 1, and its passages have the IDs `10 * id + ordinal`.
+    fn copies_db(files: &[CopyFile<'_>]) -> Connection {
+        let mut connection = Connection::open_in_memory().unwrap();
+        crate::schema::create_latest_schema(&mut connection, &crate::BackendDefaults::default())
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO roots (id, path, created_at, watch_enabled)
+                 VALUES ('r1', 'C:/one', 0, 1), ('r2', 'C:/two', 0, 1);",
+            )
+            .unwrap();
+        for (id, file) in (1_i64..).zip(files) {
+            connection
+                .execute(
+                    "INSERT INTO files (id, doc_id, root_id, rel_path, path, title, ext,
+                                        size, modified, indexed_at, content_hash)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pdf', 1, ?7, 0, ?8)",
+                    rusqlite::params![
+                        id,
+                        format!("doc-{:03}", 100 - id),
+                        file.root,
+                        file.rel_path,
+                        format!("C:/{}/{}", file.root, file.rel_path),
+                        file.title,
+                        file.modified,
+                        file.identity.map(|identity| match identity {
+                            0 => blake3::hash(b"").as_bytes().to_vec(),
+                            other => vec![other; 32],
+                        }),
+                    ],
+                )
+                .unwrap();
+            for (ordinal, page) in (0_i64..).zip(file.pages) {
+                connection
+                    .execute(
+                        "INSERT INTO passages (id, file_id, chunking_id, ordinal, text_zstd,
+                                               start_offset, end_offset, text_hash)
+                         VALUES (?1, ?2, 1, ?3, zeroblob(4), 0, 1, ?4)",
+                        rusqlite::params![10 * id + ordinal, id, ordinal, vec![*page; 32]],
+                    )
+                    .unwrap();
+            }
+        }
+        connection
+    }
+
+    fn passage(id: i64) -> UnitRef {
+        UnitRef::Passage(PassageId(id))
+    }
+
+    fn ask(
+        conn: &Connection,
+        query: &str,
+        units: &[UnitRef],
+        allowed: Option<&[i64]>,
+    ) -> Vec<CopyGroup> {
+        let table = super::NameTable::load(conn, 1).unwrap();
+        let allowed = allowed.map(|ids| FileSet::new(ids.iter().map(|&id| FileId(id)).collect()));
+        crate::db::copy_groups(conn, &table, query, units, allowed.as_ref()).unwrap()
+    }
+
+    fn files(ids: &[i64]) -> Vec<FileId> {
+        ids.iter().map(|&id| FileId(id)).collect()
+    }
+
+    #[test]
+    fn the_table_of_names_answers_for_words_folders_and_copies() {
+        // SPEC-0006-R72, SPEC-0010-R76: which files have one identity, and in
+        // which order (name, date, path, ID).
+        let named = CopyFile {
+            title: "final report",
+            ..copy_file("final report.pdf", 50, Some(7))
+        };
+        let other_root = CopyFile {
+            root: "r2",
+            ..copy_file("b/report.pdf", 200, Some(7))
+        };
+        let conn = copies_db(&[
+            copy_file("a/report.pdf", 100, Some(7)),   // 1
+            copy_file("b/report.pdf", 200, Some(7)),   // 2
+            copy_file("x/y/report.pdf", 200, Some(7)), // 3
+            named,                                     // 4
+            other_root,                                // 5
+            copy_file("alone.pdf", 1, Some(8)),        // 6
+            copy_file("scan-1.pdf", 1, None),          // 7
+            copy_file("scan-2.pdf", 1, None),          // 8
+            copy_file("empty-1.pdf", 1, Some(0)),      // 9
+            copy_file("empty-2.pdf", 1, Some(0)),      // 10
+        ]);
+
+        // Only files with another file of the same identity are in the table.
+        let table = super::NameTable::load(&conn, 1).unwrap();
+        assert!(table.has_copies());
+        let every: Vec<FileId> = (1..=10).map(FileId).collect();
+        let kept: Vec<usize> = table
+            .copies_of("", &every, None)
+            .iter()
+            .map(|copies| copies.members.len())
+            .collect();
+        assert_eq!(kept, [5]);
+        // The same table answers for words and for folders.
+        assert_eq!(table.files_with(&["final".to_string()]).ids(), files(&[4]));
+        assert_eq!(
+            table.files_below(&[vec!["b".to_string()]]).ids(),
+            files(&[2, 5])
+        );
+
+        // The name that was searched is first; then the newest; then the better
+        // path; then the lower document ID (`doc-095` for file 5).
+        let by_name = ask(&conn, "final", &[passage(10)], None);
+        assert_eq!(
+            by_name,
+            [CopyGroup {
+                units: vec![(passage(10), Some(passage(40)))],
+                joined: 1,
+                others: 4,
+                named: files(&[5, 2, 3, 1]),
+            }]
+        );
+        let by_date = ask(&conn, "nothing", &[passage(10), passage(21)], None);
+        assert_eq!(
+            by_date,
+            [CopyGroup {
+                units: vec![
+                    (passage(10), Some(passage(50))),
+                    (passage(21), Some(passage(51))),
+                ],
+                joined: 2,
+                others: 4,
+                named: files(&[2, 3, 1, 4]),
+            }]
+        );
+
+        // Only the files that the request may return.
+        let filtered = ask(&conn, "nothing", &[passage(10)], Some(&[1, 3, 6]));
+        assert_eq!(
+            filtered,
+            [CopyGroup {
+                units: vec![(passage(10), Some(passage(30)))],
+                joined: 1,
+                others: 1,
+                named: files(&[1]),
+            }]
+        );
+        assert!(ask(&conn, "nothing", &[passage(10)], Some(&[1, 6])).is_empty());
+        // No copy, no identity, the empty text, and a file without passages.
+        let none = [
+            passage(60),
+            passage(70),
+            passage(90),
+            UnitRef::File(FileId(1)),
+        ];
+        assert!(ask(&conn, "nothing", &none, None).is_empty());
+    }
+
+    #[test]
+    fn a_member_without_the_equal_passage_is_passed_over() {
+        // SPEC-0010-R76: the shown member has the passage of the best placed
+        // unit; a unit that it has no equal passage for is left out.
+        let older = CopyFile {
+            pages: &[1, 2],
+            ..copy_file("older.pdf", 1, Some(7))
+        };
+        let newer = CopyFile {
+            pages: &[1, 3],
+            ..copy_file("newer.pdf", 2, Some(7))
+        };
+        let conn = copies_db(&[older, newer]);
+
+        let shared = ask(&conn, "x", &[passage(10), passage(11)], None);
+        assert_eq!(
+            shared[0].units,
+            [(passage(10), Some(passage(20))), (passage(11), None)]
+        );
+        let only_older = ask(&conn, "x", &[passage(11), passage(20)], None);
+        assert_eq!(
+            only_older[0].units,
+            [
+                (passage(11), Some(passage(11))),
+                (passage(20), Some(passage(10)))
+            ]
+        );
+        assert_eq!(only_older[0].named, files(&[2]));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_shown_copy_has_the_passage_that_was_found(
+            rows in proptest::collection::vec(
+                (0_u8..4, 0_i64..3, proptest::collection::vec(1_u8..4, 1..4)),
+                2..10,
+            ),
+            picks in proptest::collection::vec(proptest::prelude::any::<proptest::sample::Index>(), 1..12),
+            allowed in proptest::option::of(proptest::collection::vec(proptest::prelude::any::<bool>(), 10)),
+        ) {
+            // SPEC-0010-R76
+            let names: Vec<String> = (0..rows.len()).map(|at| format!("f{at}.pdf")).collect();
+            let table: Vec<CopyFile<'_>> = rows
+                .iter()
+                .zip(&names)
+                .map(|((identity, modified, pages), name)| CopyFile {
+                    pages,
+                    // Identity 0 stands for none here.
+                    ..copy_file(name, *modified, (*identity > 0).then_some(*identity))
+                })
+                .collect();
+            let conn = copies_db(&table);
+            let all: Vec<(i64, usize, u8)> = (1_i64..)
+                .zip(&rows)
+                .flat_map(|(id, (_, _, pages))| {
+                    pages.iter().enumerate().map(move |(ordinal, &page)| (id, ordinal, page))
+                })
+                .collect();
+            let id_of = |file: i64, ordinal: usize| passage(10 * file + ordinal as i64);
+            let mut units: Vec<UnitRef> = Vec::new();
+            for pick in &picks {
+                let &(file, ordinal, _) = pick.get(&all);
+                if !units.contains(&id_of(file, ordinal)) {
+                    units.push(id_of(file, ordinal));
+                }
+            }
+            let allowed: Option<Vec<i64>> = allowed.map(|keep| {
+                (1_i64..).zip(&rows).zip(keep).filter(|(_, keep)| *keep).map(|((id, _), _)| id).collect()
+            });
+            let may = |file: i64| allowed.as_ref().is_none_or(|set| set.contains(&file));
+            let row = |file: i64| &rows[file as usize - 1];
+            let page_of = |unit: UnitRef| {
+                let (file, ordinal) = (unit.id() / 10, (unit.id() % 10) as usize);
+                (file, ordinal, row(file).2[ordinal])
+            };
+            let holds = |file: i64, ordinal: usize, page: u8| row(file).2.get(ordinal) == Some(&page);
+
+            let groups = ask(&conn, "nothing", &units, allowed.as_deref());
+
+            let mut grouped: Vec<UnitRef> = Vec::new();
+            for group in &groups {
+                // The best placed unit of a file that the request may return.
+                let (best, best_stand) = group
+                    .units
+                    .iter()
+                    .copied()
+                    .find(|&(unit, _)| may(page_of(unit).0))
+                    .unwrap_or(group.units[0]);
+                let shown = page_of(best_stand.expect("the best unit is found")).0;
+                let identity = row(page_of(best).0).0;
+                proptest::prop_assert!(identity > 0);
+                for &(asked, stand) in &group.units {
+                    grouped.push(asked);
+                    let (file, ordinal, page) = page_of(asked);
+                    proptest::prop_assert_eq!(row(file).0, identity);
+                    match stand {
+                        Some(stand) => proptest::prop_assert_eq!(page_of(stand), (shown, ordinal, page)),
+                        None => proptest::prop_assert!(!holds(shown, ordinal, page)),
+                    }
+                }
+                // The first of the members, newest first and then by path, that
+                // has the passage; at the latest the retrieved one.
+                let (file, ordinal, page) = page_of(best);
+                let mut members: Vec<i64> = (1..=rows.len() as i64)
+                    .filter(|&member| may(member) && row(member).0 == identity)
+                    .collect();
+                members.sort_by_key(|&member| (-row(member).1, member));
+                let expected = members
+                    .iter()
+                    .copied()
+                    .find(|&member| member == file || holds(member, ordinal, page));
+                proptest::prop_assert_eq!(shown, expected.unwrap_or(file));
+                let others: Vec<FileId> = members
+                    .iter()
+                    .filter(|&&member| member != shown)
+                    .map(|&member| FileId(member))
+                    .collect();
+                proptest::prop_assert_eq!(group.others, others.len());
+                proptest::prop_assert_eq!(&group.named, &others);
+            }
+            // Every unit of a file with another file to choose from is grouped.
+            for &unit in &units {
+                let file = page_of(unit).0;
+                let identity = row(file).0;
+                let others = (1..=rows.len() as i64)
+                    .any(|member| member != file && may(member) && row(member).0 == identity);
+                if identity > 0 && may(file) && others {
+                    proptest::prop_assert!(grouped.contains(&unit));
+                }
+            }
+        }
+    }
+
+    /// The question about the copies of one pass: 440 units on 50,000 files of
+    /// which 10,000 are copies of others (step S2.12). Run it with:
+    ///
+    /// ```text
+    /// cargo test -p seeky-store --release --lib -- --ignored copy_question_latency --nocapture
+    /// ```
+    #[test]
+    #[ignore = "microbenchmark; run explicitly with --ignored --release"]
+    #[allow(clippy::print_stdout)]
+    fn copy_question_latency() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut connection = Connection::open(directory.path().join("copies.db")).unwrap();
+        crate::schema::create_latest_schema(&mut connection, &crate::BackendDefaults::default())
+            .unwrap();
+        let transaction = connection.unchecked_transaction().unwrap();
+        transaction
+            .execute_batch(
+                "INSERT INTO roots (id, path, created_at, watch_enabled)
+                 VALUES ('r1', 'C:/docs', 0, 1);",
+            )
+            .unwrap();
+        {
+            let mut file = transaction
+                .prepare(
+                    "INSERT INTO files (id, doc_id, root_id, rel_path, path, title, ext,
+                                        size, modified, indexed_at, content_hash)
+                     VALUES (?1, ?2, 'r1', ?3, ?3, ?4, 'pdf', 1, ?5, 0, ?6)",
+                )
+                .unwrap();
+            let mut passage = transaction
+                .prepare(
+                    "INSERT INTO passages (id, file_id, chunking_id, ordinal, text_zstd,
+                                           start_offset, end_offset, text_hash)
+                     VALUES (?1, ?2, 1, ?3, zeroblob(400), 0, 1, ?4)",
+                )
+                .unwrap();
+            for id in 1..=50_000_i64 {
+                // Files 40,001 to 50,000 repeat the text of files 1 to 10,000.
+                let document = if id > 40_000 { id - 40_000 } else { id };
+                let title = format!("Relatório anual de prestação de contas {document}");
+                let rel_path = format!("pasta-{}/{}/{title}.pdf", id % 97, id % 13);
+                let mut identity = [0_u8; 32];
+                identity[..8].copy_from_slice(&document.to_le_bytes());
+                identity[31] = 1;
+                file.execute(rusqlite::params![
+                    id,
+                    format!("doc-{id}"),
+                    rel_path,
+                    title,
+                    document % 5_000,
+                    identity.as_slice()
+                ])
+                .unwrap();
+                for ordinal in 0..4_i64 {
+                    let mut hash = identity;
+                    hash[30] = ordinal as u8;
+                    passage
+                        .execute(rusqlite::params![
+                            id * 10 + ordinal,
+                            id,
+                            ordinal,
+                            hash.as_slice()
+                        ])
+                        .unwrap();
+                }
+            }
+        }
+        transaction.commit().unwrap();
+        let table = super::NameTable::load(&connection, 1).unwrap();
+        let bytes = table.copies.group_of.len() * std::mem::size_of::<(i64, u32)>()
+            + (table.copies.members.len() + table.copies.starts.len()) * 4;
+        println!(
+            "copies in the table: {} files, {bytes} bytes",
+            table.copies.members.len()
+        );
+        // As on a read snapshot: one transaction over all the statements.
+        let snapshot = connection.unchecked_transaction().unwrap();
+        // 440 units, all of files that have a copy.
+        let units: Vec<UnitRef> = (1..=440_i64)
+            .map(|at| passage(at * 20 * 10 + at % 4))
+            .collect();
+        for query in ["relatorio prestacao contas", "zzz"] {
+            let mut samples: Vec<f64> = (0..15)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    let groups =
+                        crate::db::copy_groups(&snapshot, &table, query, &units, None).unwrap();
+                    let elapsed = started.elapsed().as_secs_f64() * 1_000.0;
+                    assert_eq!(std::hint::black_box(groups).len(), 440);
+                    elapsed
+                })
+                .collect();
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "{query:?}: p50 {:.1} ms, max {:.1} ms",
+                samples[samples.len() / 2],
+                samples[samples.len() - 1]
+            );
+        }
     }
 
     #[test]

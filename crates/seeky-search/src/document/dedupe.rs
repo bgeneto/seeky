@@ -1,20 +1,20 @@
-//! Passage and document near-duplicate handling (SPEC-0010 §5.4, R28–R33;
-//! WP-4.5).
+//! Passage dedupe and document near-duplicate handling (SPEC-0010 §5.4,
+//! R29–R33; WP-4.5). Documents with the same text are joined before the lists
+//! are fused, in [`super::copies`].
 //!
 //! Three rules run in the document layer's fixed order:
 //!
-//! 1. [`dedupe_passages`] collapses passages that share a recorded content hash
-//!    and, when the caller can hydrate vectors, passages whose cosine is at or
-//!    above the configured threshold (R31). It is idempotent and keeps the
-//!    best-scored member.
+//! 1. [`dedupe_passages`] collapses passages of one document that share a
+//!    recorded content hash and, when the caller can hydrate vectors, those
+//!    whose cosine is at or above the configured threshold (R31). It is
+//!    idempotent and keeps the best-scored member.
 //! 2. [`down_weight_boilerplate`] multiplies the score of a passage whose
 //!    recorded hash occurs in at least `dedupe.boilerplate_df_threshold`
 //!    distinct documents; it never removes the passage (R32).
-//! 3. [`collapse_documents`] collapses exact duplicates by recorded content
-//!    hash and near duplicates by SimHash within the extension and size-ratio
-//!    guards, choosing the canonical member by score, freshness, path quality,
-//!    then document ID (R28, R29); a collapsed alternate stays reachable
-//!    through the cluster on its canonical result (R33).
+//! 3. [`collapse_documents`] collapses near duplicates by SimHash within the
+//!    extension and size-ratio guards, choosing the canonical member by score,
+//!    freshness, path quality, then document ID (R29); a collapsed alternate
+//!    stays reachable through the cluster on its canonical result (R33).
 //!
 //! A missing digest is never guessed: the document is unique and counted
 //! (R30), and the cosine rule is skipped and counted when no vector is
@@ -22,14 +22,12 @@
 //! (R12).
 
 use super::group::Candidate;
-use seeky_core::{DedupeConfig, DocId, DocumentDigest, PassageId, UnitRef};
+use seeky_core::{DedupeConfig, DocId, DocumentDigest, PassageId, UnitRef, path_quality_cmp};
 use std::collections::{HashMap, HashSet};
 
 /// Why a document was collapsed into a canonical result (R33).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CollapseReason {
-    /// The pair recorded the same content hash (R28).
-    Exact,
     /// The pair's recorded SimHashes are within the Hamming threshold (R29).
     Near,
 }
@@ -39,7 +37,6 @@ impl CollapseReason {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Exact => "exact",
             Self::Near => "near",
         }
     }
@@ -68,8 +65,6 @@ pub struct ScoredDocument<'a> {
 /// Counters of one document-collapse pass.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CollapseReport {
-    /// Documents hidden by an equal content hash.
-    pub exact_collapsed: usize,
     /// Documents hidden by SimHash.
     pub near_collapsed: usize,
     /// Documents whose identity records neither digest.
@@ -114,9 +109,9 @@ pub struct DedupeOutcome {
     pub passage_vector_unavailable: usize,
 }
 
-/// Collapse passages that share a recorded content hash or a hydrated vector
-/// at or above `dedupe.passage_cosine_threshold`, keeping the best-scored
-/// member (R31).
+/// Collapse passages of one document that share a recorded content hash or a
+/// hydrated vector at or above `dedupe.passage_cosine_threshold`, keeping the
+/// best-scored member (R31). A group of copies is one document by now (R76).
 ///
 /// Duplicate clusters are the transitive closure of both rules, so the output
 /// carries at most one member per cluster and a second pass collapses nothing.
@@ -140,10 +135,10 @@ pub fn dedupe_passages(
     }
 
     let mut parent: Vec<usize> = (0..candidates.len()).collect();
-    let mut by_hash: HashMap<[u8; 32], usize> = HashMap::new();
+    let mut by_hash: HashMap<(&str, [u8; 32]), usize> = HashMap::new();
     for (index, candidate) in candidates.iter().enumerate() {
         if let Some(hash) = candidate.content_hash
-            && let Some(first) = by_hash.insert(hash, index)
+            && let Some(first) = by_hash.insert((candidate.doc_id.as_str(), hash), index)
         {
             union(&mut parent, first, index);
         }
@@ -165,7 +160,9 @@ pub fn dedupe_passages(
                 continue;
             }
             for &(other, other_vector) in &compared {
-                if cosine(vector, other_vector) >= threshold {
+                if candidates[other].doc_id == candidate.doc_id
+                    && cosine(vector, other_vector) >= threshold
+                {
                     union(&mut parent, other, index);
                 }
             }
@@ -235,8 +232,8 @@ pub fn down_weight_boilerplate(
     down_weighted
 }
 
-/// Collapse exact and near-duplicate documents into one canonical result each
-/// (R28, R29, R30, R33).
+/// Collapse near-duplicate documents into one canonical result each (R29, R30,
+/// R33).
 ///
 /// `ranked` is the aggregated document order; `digests` is what the index
 /// recorded for each document (an absent entry is a missing digest). The
@@ -300,68 +297,30 @@ pub fn collapse_documents(
 
     let mut cluster_of: Vec<Option<usize>> = vec![None; ranked.len()];
     let mut clusters: Vec<DuplicateCluster> = Vec::new();
-    let mut exact: Vec<usize> = Vec::new();
+    report.missing_digest = identities
+        .iter()
+        .filter(|identity| identity.content_hash.is_none() && identity.simhash.is_none())
+        .count();
 
-    for &index in &order {
-        let identity = &identities[index];
-        if identity.content_hash.is_none() && identity.simhash.is_none() {
-            report.missing_digest += 1;
-            continue;
-        }
-        if protected.contains(ranked[index].doc_id) {
-            continue;
-        }
-        let Some(hash) = identity.content_hash else {
-            continue;
-        };
-        match exact
-            .iter()
-            .copied()
-            .find(|&canonical| identities[canonical].content_hash == Some(hash))
-        {
-            Some(canonical) if same_identity(&identities[canonical], identity) => {
-                let cluster = cluster_of[canonical].unwrap_or_else(|| {
-                    clusters.push(DuplicateCluster {
-                        canonical: ranked[canonical].doc_id.to_string(),
-                        alternates: Vec::new(),
-                        reason: CollapseReason::Exact,
-                    });
-                    let position = clusters.len() - 1;
-                    cluster_of[canonical] = Some(position);
-                    position
-                });
-                clusters[cluster]
-                    .alternates
-                    .push(ranked[index].doc_id.to_string());
-                cluster_of[index] = Some(cluster);
-                report.exact_collapsed += 1;
-            }
-            _ => exact.push(index),
-        }
-    }
-
-    // Near duplicates: compare the remaining documents with each canonical
-    // that precedes them in canonical order. Chaining is deliberately not
-    // applied, so the guard is checked against a real recorded pair, not a
-    // transitive closure.
-    let mut position = vec![0_usize; ranked.len()];
-    for (rank, &index) in order.iter().enumerate() {
-        position[index] = rank;
-    }
+    // Compare each document with each that precedes it in canonical order.
+    // Chaining is deliberately not applied, so the guard is checked against a
+    // real recorded pair, not a transitive closure.
     if let Some(threshold) = config.simhash_hamming_threshold {
-        for &index in &order {
-            if cluster_of[index].is_some() || protected.contains(ranked[index].doc_id) {
+        for (rank, &index) in order.iter().enumerate() {
+            if protected.contains(ranked[index].doc_id)
+                || identities[index].simhash.is_none_or(|value| value == 0)
+            {
                 continue;
             }
-            let Some(_simhash) = identities[index].simhash.filter(|value| *value != 0) else {
-                continue;
-            };
-            for &canonical in &exact {
-                if position[canonical] >= position[index] {
-                    continue;
-                }
-                let candidate = &identities[canonical];
-                if !near_pair_allowed(candidate, &identities[index], config, threshold) {
+            for &canonical in &order[..rank] {
+                if protected.contains(ranked[canonical].doc_id)
+                    || !near_pair_allowed(
+                        &identities[canonical],
+                        &identities[index],
+                        config,
+                        threshold,
+                    )
+                {
                     continue;
                 }
                 let cluster = cluster_of[canonical].unwrap_or_else(|| {
@@ -411,24 +370,8 @@ fn canonical_order(
         .score
         .total_cmp(&left.score)
         .then_with(|| right_identity.modified_ns.cmp(&left_identity.modified_ns))
-        .then_with(|| {
-            path_components(&left_identity.rel_path).cmp(&path_components(&right_identity.rel_path))
-        })
-        .then_with(|| {
-            left_identity
-                .rel_path
-                .len()
-                .cmp(&right_identity.rel_path.len())
-        })
-        .then_with(|| left_identity.rel_path.cmp(&right_identity.rel_path))
+        .then_with(|| path_quality_cmp(&left_identity.rel_path, &right_identity.rel_path))
         .then_with(|| left.doc_id.cmp(right.doc_id))
-}
-
-fn path_components(rel_path: &str) -> usize {
-    rel_path
-        .split('/')
-        .filter(|component| !component.is_empty())
-        .count()
 }
 
 /// Whether two documents may collapse: a versioned document is never a
@@ -591,7 +534,7 @@ mod tests {
         let input = vec![
             candidate(1, "a", 0.9, Some(hash(7))),
             candidate(2, "a", 0.8, Some(hash(7))),
-            candidate(3, "b", 0.7, Some(hash(8))),
+            candidate(3, "b", 0.7, Some(hash(7))),
             candidate(4, "c", 0.6, None),
             candidate(5, "c", 0.5, Some(hash(9))),
         ];
@@ -637,15 +580,18 @@ mod tests {
         let input = vec![
             candidate(1, "a", 0.6, None),
             candidate(2, "a", 0.9, None),
-            candidate(3, "b", 0.7, None),
+            candidate(3, "a", 0.7, None),
+            candidate(4, "b", 0.5, None),
         ];
         let vectors = HashMap::from([
             (PassageId(1), vec![1.0, 0.0, 0.0]),
             (PassageId(2), vec![2.0, 0.0, 0.0]),
             (PassageId(3), vec![0.0, 1.0, 0.0]),
+            // Similar to passage 2, but of another document (R31).
+            (PassageId(4), vec![1.0, 0.0, 0.0]),
         ]);
         let outcome = dedupe_passages(&input, &config, Some(&vectors));
-        assert_eq!(outcome.candidates.len(), 2);
+        assert_eq!(outcome.candidates.len(), 3);
         assert_eq!(
             outcome.candidates[0].unit.id(),
             2,
@@ -739,6 +685,10 @@ mod tests {
             digest("a", Some(hash(1)), Some(1), "md", 10, 1, "a.md"),
             digest("b", Some(hash(2)), Some(1), "md", 10, 1, "b.md"),
         ]);
+        let config = DedupeConfig {
+            simhash_hamming_threshold: Some(0),
+            ..config
+        };
         let collapse = collapse_documents(&ranked, &entries, &config, &HashSet::new());
         assert_eq!(collapse.kept, vec!["a".to_string(), "b".to_string()]);
         assert!(collapse.clusters.is_empty());
@@ -748,26 +698,11 @@ mod tests {
     // --- Document rules (R28-R30, R33) ------------------------------------
 
     #[test]
-    fn exact_duplicates_collapse_to_one_result() {
-        // SPEC-0010-R28.
-        let ranked = vec![scored("a", 0.9), scored("b", 0.8), scored("c", 0.7)];
-        let entries = digests(vec![
-            digest("a", Some(hash(1)), Some(1), "md", 10, 1, "a.md"),
-            digest("b", Some(hash(1)), Some(1), "md", 10, 1, "b.md"),
-            digest("c", Some(hash(2)), Some(2), "md", 10, 1, "c.md"),
-        ]);
-        let outcome =
-            collapse_documents(&ranked, &entries, &DedupeConfig::default(), &HashSet::new());
-        assert_eq!(outcome.kept, vec!["a", "c"]);
-        assert_eq!(outcome.report.exact_collapsed, 1);
-        assert_eq!(outcome.report.near_collapsed, 0);
-    }
-
-    #[test]
     fn canonical_choice_order_is_score_freshness_path_id() {
         // SPEC-0010-R28: score, freshness, component count, path bytes,
-        // byte-wise path, then document ID.
-        let config = DedupeConfig::default();
+        // byte-wise path, then document ID. The near rule orders this way; the
+        // store orders the copies by name, then as here.
+        let config = near_config(0);
         let cases: Vec<(Vec<DocumentDigest>, &str)> = vec![
             (
                 vec![
@@ -918,7 +853,6 @@ mod tests {
             &HashSet::new(),
         );
         assert_eq!(outcome.kept, vec!["v1", "v2"]);
-        assert_eq!(outcome.report.exact_collapsed, 0);
         assert_eq!(outcome.report.near_collapsed, 0);
     }
 
@@ -930,7 +864,6 @@ mod tests {
             collapse_documents(&ranked, &HashMap::new(), &near_config(64), &HashSet::new());
         assert_eq!(outcome.kept, vec!["a", "b"]);
         assert_eq!(outcome.report.missing_digest, 2);
-        assert_eq!(outcome.report.exact_collapsed, 0);
         assert_eq!(outcome.report.near_collapsed, 0);
     }
 
@@ -940,10 +873,9 @@ mod tests {
         let ranked = vec![scored("a", 0.9), scored("a-copy", 0.8)];
         let entries = digests(vec![
             digest("a", Some(hash(1)), Some(1), "md", 10, 1, "a.md"),
-            digest("a-copy", Some(hash(1)), Some(1), "md", 10, 1, "copies/a.md"),
+            digest("a-copy", Some(hash(2)), Some(1), "md", 10, 1, "copies/a.md"),
         ]);
-        let outcome =
-            collapse_documents(&ranked, &entries, &DedupeConfig::default(), &HashSet::new());
+        let outcome = collapse_documents(&ranked, &entries, &near_config(0), &HashSet::new());
         assert!(
             !outcome.kept.contains(&"a-copy".to_string()),
             "the alternate is not a result"
@@ -962,37 +894,29 @@ mod tests {
 
     #[test]
     fn collapse_counts_are_reported_by_reason() {
-        // SPEC-0010-R33.
+        // SPEC-0010-R33: the near collapse counts its own; the copies are
+        // counted by the join (`a_copy_of_another_list_gives_its_evidence_to_
+        // the_shown_one`).
         let config = near_config(0);
-        let mut first = digest("a1", Some(hash(1)), Some(1), "md", 10, 1, "a1.md");
-        first.duplicate_cluster = Some("c1".to_string());
-        let mut second = digest("a2", Some(hash(1)), Some(1), "md", 10, 1, "a2.md");
-        second.duplicate_cluster = Some("c1".to_string());
-        let mut third = digest("b1", Some(hash(2)), Some(9), "md", 10, 1, "b1.md");
-        third.duplicate_cluster = Some("c2".to_string());
-        let mut fourth = digest("b2", Some(hash(3)), Some(9), "md", 10, 1, "b2.md");
-        fourth.duplicate_cluster = Some("c2".to_string());
-        let ranked = vec![
-            scored("a1", 1.0),
-            scored("a2", 0.9),
-            scored("b1", 0.8),
-            scored("b2", 0.7),
-        ];
+        let mut first = digest("b1", Some(hash(2)), Some(9), "md", 10, 1, "b1.md");
+        first.duplicate_cluster = Some("c2".to_string());
+        let mut second = digest("b2", Some(hash(3)), Some(9), "md", 10, 1, "b2.md");
+        second.duplicate_cluster = Some("c2".to_string());
+        let ranked = vec![scored("b1", 0.8), scored("b2", 0.7), scored("bare", 0.6)];
         let outcome = collapse_documents(
             &ranked,
-            &digests(vec![first, second, third, fourth]),
+            &digests(vec![first, second]),
             &config,
             &HashSet::new(),
         );
-        assert_eq!(outcome.report.exact_collapsed, 1);
         assert_eq!(outcome.report.near_collapsed, 1);
-        assert_eq!(outcome.report.missing_digest, 0);
+        assert_eq!(outcome.report.missing_digest, 1);
         let reasons: Vec<&str> = outcome
             .clusters
             .iter()
             .map(|cluster| cluster.reason.label())
             .collect();
-        assert_eq!(reasons, vec!["exact", "near"]);
+        assert_eq!(reasons, vec!["near"]);
     }
 
     #[test]
@@ -1057,14 +981,14 @@ mod tests {
         let ranked = vec![scored("plain", 1.0), scored("phrase", 0.9)];
         let entries = digests(vec![
             digest("plain", Some(hash(1)), Some(1), "md", 10, 1, "plain.md"),
-            digest("phrase", Some(hash(1)), Some(1), "md", 10, 1, "phrase.md"),
+            digest("phrase", Some(hash(2)), Some(1), "md", 10, 1, "phrase.md"),
         ]);
         let protected = HashSet::from(["phrase".to_string()]);
-        let outcome = collapse_documents(&ranked, &entries, &DedupeConfig::default(), &protected);
+        let outcome = collapse_documents(&ranked, &entries, &near_config(0), &protected);
         assert!(
             outcome.kept.contains(&"phrase".to_string()),
             "a quoted-phrase match survives dedupe"
         );
-        assert_eq!(outcome.report.exact_collapsed, 0);
+        assert_eq!(outcome.report.near_collapsed, 0);
     }
 }

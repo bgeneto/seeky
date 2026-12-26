@@ -10,16 +10,16 @@
 
 use crate::error::sqlite_to_store_error;
 use crate::index::{MAX_INLINE_FILE_BINDS, push_file_predicate};
-use crate::names::NameTable;
+use crate::names::{CopyMember, NameTable};
 use crate::root_removal::NOT_REMOVED;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError, IndexKind, JobErrorKind,
-    Locator, Modality, PartialReason, PassageDigest, PassageId, ResolvedFilter, Root,
-    StoreComponent, UnitRef, VectorSpace,
+    COPIES_NAMED, CopyGroup, Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError,
+    IndexKind, JobErrorKind, Locator, Modality, PartialReason, PassageDigest, PassageId,
+    ResolvedFilter, Root, StoreComponent, UnitRef, VectorSpace, path_quality_cmp,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// One chunk as the indexing pipeline prepared it.
 #[derive(Clone, Debug)]
@@ -2139,8 +2139,8 @@ const PASSAGE_IDENTITY_DOMAIN: &str = "seeky.identity.passages.v1";
 
 /// A stored `content_hash` as an identity. Older versions wrote the hash of the
 /// empty text for a file without text, which is no identity (SPEC-0006-R71).
-pub(crate) fn stored_identity(hash: Option<Vec<u8>>) -> Option<Vec<u8>> {
-    hash.filter(|hash| hash.as_slice() != blake3::hash(b"").as_bytes())
+pub(crate) fn stored_identity<H: AsRef<[u8]>>(hash: Option<H>) -> Option<H> {
+    hash.filter(|hash| hash.as_ref() != blake3::hash(b"").as_bytes())
 }
 
 /// The identity of a file whose text was not read whole in one pass: the hashes
@@ -2311,7 +2311,7 @@ pub(crate) fn document_digests(conn: &Connection, docs: &[String]) -> Result<Vec
         .query_map(parameters.as_slice(), |row| {
             Ok(DocumentDigest {
                 doc_id: row.get(0)?,
-                content_hash: stored_identity(row.get(1)?)
+                content_hash: stored_identity::<Vec<u8>>(row.get(1)?)
                     .map(|bytes| digest(&bytes))
                     .transpose()?,
                 simhash: row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
@@ -2335,7 +2335,190 @@ pub(crate) fn document_digests(conn: &Connection, docs: &[String]) -> Result<Vec
     Ok(digests)
 }
 
-/// Distinct-document frequencies of recorded passage hashes (R32).
+/// Where a passage stands in its file, and what it holds.
+struct PassagePlace {
+    file: FileId,
+    chunking: i64,
+    ordinal: i64,
+    text_hash: Option<Vec<u8>>,
+}
+
+fn passage_places(
+    conn: &Connection,
+    units: &[UnitRef],
+) -> Result<HashMap<PassageId, PassagePlace>> {
+    let ids: Vec<i64> = units
+        .iter()
+        .filter_map(|unit| unit.passage())
+        .map(|passage| passage.0)
+        .collect();
+    let mut places = HashMap::with_capacity(ids.len());
+    for window in ids.chunks(MAX_INLINE_FILE_BINDS) {
+        let sql = format!(
+            "SELECT id, file_id, chunking_id, ordinal, text_hash FROM passages
+             WHERE id IN ({})",
+            vec!["?"; window.len()].join(",")
+        );
+        let mut statement = conn.prepare_cached(&sql).map_err(sqlite_to_store_error)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(window), |row| {
+                Ok((
+                    PassageId(row.get(0)?),
+                    PassagePlace {
+                        file: FileId(row.get(1)?),
+                        chunking: row.get(2)?,
+                        ordinal: row.get(3)?,
+                        text_hash: row.get(4)?,
+                    },
+                ))
+            })
+            .map_err(sqlite_to_store_error)?;
+        for row in rows {
+            let (id, place) = row.map_err(sqlite_to_store_error)?;
+            places.insert(id, place);
+        }
+    }
+    Ok(places)
+}
+
+/// The passage of `file` with the ordinal and the content hash of `like`.
+fn equal_passage(
+    conn: &Connection,
+    file: FileId,
+    like: &PassagePlace,
+) -> Result<Option<PassageId>> {
+    // A passage without a hash is equal to none.
+    let Some(hash) = &like.text_hash else {
+        return Ok(None);
+    };
+    conn.prepare_cached(
+        "SELECT id FROM passages
+         WHERE file_id = ?1 AND chunking_id = ?2 AND ordinal = ?3 AND text_hash = ?4",
+    )
+    .map_err(sqlite_to_store_error)?
+    .query_row(params![file.0, like.chunking, like.ordinal, hash], |row| {
+        row.get(0).map(PassageId)
+    })
+    .optional()
+    .map_err(sqlite_to_store_error)
+}
+
+/// Order the members that are equal in the score of the name and in date by
+/// their path, then by their document ID. The table does not hold either.
+fn order_equal_members(conn: &Connection, members: &mut [CopyMember]) -> Result<()> {
+    let mut statement = conn
+        .prepare_cached("SELECT rel_path, doc_id FROM files WHERE id = ?1")
+        .map_err(sqlite_to_store_error)?;
+    for equal in members.chunk_by_mut(|left, right| {
+        left.score.total_cmp(&right.score).is_eq() && left.modified == right.modified
+    }) {
+        if equal.len() < 2 {
+            continue;
+        }
+        let mut keyed = Vec::with_capacity(equal.len());
+        for member in equal.iter() {
+            let key: (String, String) = statement
+                .query_row(params![member.file.0], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(sqlite_to_store_error)?;
+            keyed.push((key, *member));
+        }
+        keyed.sort_by(|((left_path, left_doc), _), ((right_path, right_doc), _)| {
+            path_quality_cmp(left_path, right_path).then_with(|| left_doc.cmp(right_doc))
+        });
+        for (slot, (_, member)) in equal.iter_mut().zip(keyed) {
+            *slot = member;
+        }
+    }
+    Ok(())
+}
+
+/// The copies among the files of `units` (SPEC-0010-R76). `units` are the best
+/// placed first, and `query` is the text that the names are scored against.
+pub(crate) fn copy_groups(
+    conn: &Connection,
+    table: &NameTable,
+    query: &str,
+    units: &[UnitRef],
+    allowed: Option<&FileSet>,
+) -> Result<Vec<CopyGroup>> {
+    if !table.has_copies() {
+        return Ok(Vec::new());
+    }
+    let places = passage_places(conn, units)?;
+    let placed: Vec<(UnitRef, &PassagePlace)> = units
+        .iter()
+        .filter_map(|&unit| Some((unit, places.get(&unit.passage()?)?)))
+        .collect();
+    let mut seen = HashSet::new();
+    let files: Vec<FileId> = placed
+        .iter()
+        .map(|(_, place)| place.file)
+        .filter(|&file| seen.insert(file))
+        .collect();
+    let found = table.copies_of(query, &files, allowed);
+    let group_of: HashMap<FileId, usize> = found
+        .iter()
+        .enumerate()
+        .flat_map(|(at, copies)| copies.asked.iter().map(move |&file| (file, at)))
+        .collect();
+    let mut asked: Vec<Vec<(UnitRef, &PassagePlace)>> = vec![Vec::new(); found.len()];
+    for &(unit, place) in &placed {
+        if let Some(&at) = group_of.get(&place.file) {
+            asked[at].push((unit, place));
+        }
+    }
+
+    let mut groups = Vec::with_capacity(found.len());
+    for (mut copies, asked) in found.into_iter().zip(asked) {
+        // A list that was filtered after its cut may hold units of files that
+        // the request does not return: those are not the ones to follow.
+        let may = |file: FileId| copies.members.iter().any(|member| member.file == file);
+        let Some(&(_, best)) = asked
+            .iter()
+            .find(|(_, place)| may(place.file))
+            .or_else(|| asked.first())
+        else {
+            continue;
+        };
+        order_equal_members(conn, &mut copies.members)?;
+        // The first member that has the passage of the best placed unit; at
+        // the latest the file of that unit, when the request may return it.
+        let mut shown = None;
+        for member in &copies.members {
+            if member.file == best.file || equal_passage(conn, member.file, best)?.is_some() {
+                shown = Some(member.file);
+                break;
+            }
+        }
+        let Some(shown) = shown else {
+            continue;
+        };
+        let mut stand_ins = Vec::with_capacity(asked.len());
+        for (unit, place) in asked {
+            let stand_in = if place.file == shown {
+                Some(unit)
+            } else {
+                equal_passage(conn, shown, place)?.map(UnitRef::Passage)
+            };
+            stand_ins.push((unit, stand_in));
+        }
+        let others = copies
+            .members
+            .iter()
+            .map(|member| member.file)
+            .filter(|&file| file != shown);
+        groups.push(CopyGroup {
+            units: stand_ins,
+            joined: copies.asked.iter().filter(|&&file| file != shown).count(),
+            others: others.clone().count(),
+            named: others.take(COPIES_NAMED).collect(),
+        });
+    }
+    Ok(groups)
+}
+
+/// Distinct-document frequencies of recorded passage hashes (R32). Files with
+/// one identity are one document (R76).
 pub(crate) fn passage_document_frequencies(
     conn: &Connection,
     hashes: &[[u8; 32]],
@@ -2344,13 +2527,16 @@ pub(crate) fn passage_document_frequencies(
         return Ok(Vec::new());
     }
     let placeholders = hashes.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    // The hash of the empty text is no identity (SPEC-0006-R71).
     let sql = format!(
-        "SELECT text_hash, COUNT(DISTINCT file_id) FROM passages
-         WHERE text_hash IN ({placeholders}) GROUP BY text_hash"
+        "SELECT p.text_hash, COUNT(DISTINCT COALESCE(NULLIF(f.content_hash, ?), f.id))
+         FROM passages p JOIN files f ON f.id = p.file_id
+         WHERE p.text_hash IN ({placeholders}) GROUP BY p.text_hash"
     );
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let parameters: Vec<&dyn rusqlite::ToSql> = hashes
-        .iter()
+    let empty = *blake3::hash(b"").as_bytes();
+    let parameters: Vec<&dyn rusqlite::ToSql> = std::iter::once(&empty)
+        .chain(hashes)
         .map(|hash| hash as &dyn rusqlite::ToSql)
         .collect();
     let rows = statement

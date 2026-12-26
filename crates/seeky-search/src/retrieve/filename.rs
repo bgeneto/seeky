@@ -5,6 +5,15 @@ use seeky_core::{
     FilenameIndex, FilenameQuery, FilenameScoring, NameHit, QueryAnalysis, UnitFilter,
 };
 
+/// The query as the filename index gets it.
+#[must_use]
+pub fn names_query(analysis: &QueryAnalysis, scoring: FilenameScoring) -> FilenameQuery {
+    FilenameQuery {
+        text: analysis.normalized.clone(),
+        scoring,
+    }
+}
+
 /// Run the filename index only, keeping the backend's order and score.
 ///
 /// A depth of zero means the retriever is disabled and is not called (R3).
@@ -28,14 +37,7 @@ pub fn search(
     };
     let _span = tracing::info_span!("search.filename", limit = depth).entered();
     let hits = index
-        .search(
-            &FilenameQuery {
-                text: analysis.normalized.clone(),
-                scoring,
-            },
-            unit_filter,
-            depth,
-        )
+        .search(&names_query(analysis, scoring), unit_filter, depth)
         .map_err(RankingError::Index)?;
     for hit in &hits {
         if !hit.score.is_finite() {

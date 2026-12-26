@@ -85,6 +85,7 @@ longer say how fast Seeky is. S6.10 of the plan measures S1 to S5 again.
 | 7 | A file without text is found by its name and can stand among the first; the scores as computed decide the order, not the rounded ones | [0106](../adr/0106-every-file-can-be-found.md), decision 1 |
 | 8 | `in:` takes the name of a folder, at any depth and below any registered folder, without regard to case and accents. Until now it needed the exact path from the only registered folder | [0106](../adr/0106-every-file-can-be-found.md), decision 7 |
 | 9 | Quotes, `+`, `-`, `AND`, and `OR` also read the name of a file, its extension, and the names of its folders below the registered one. Until now they read the text only | [0106](../adr/0106-every-file-can-be-found.md), decision 8 |
+| 10 | Files with the same text are joined before the lists are fused: they take one place, give their evidence together, and the one whose name was searched, else the newest, is shown. Equal passages of different documents both stay, and a text counts as repeated by different documents only | [0106](../adr/0106-every-file-can-be-found.md), decision 9 |
 
 ## How to keep this table
 

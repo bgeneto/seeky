@@ -958,8 +958,37 @@ pub struct DocumentDigest {
     pub duplicate_cluster: Option<String>,
 }
 
+/// How many of the other copies of a result are named (SPEC-0002-R73).
+pub const COPIES_NAMED: usize = 20;
+
+/// The files with one identity (SPEC-0006-R71) that a question about some units
+/// reached (SPEC-0010-R76).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CopyGroup {
+    /// Each asked unit of these files with the unit of the shown file that
+    /// stands for it: `None` when the shown file has no equal passage.
+    pub units: Vec<(UnitRef, Option<UnitRef>)>,
+    /// How many files of the asked units are not the shown one.
+    pub joined: usize,
+    /// How many files other than the shown one the request may return.
+    pub others: usize,
+    /// The first [`COPIES_NAMED`] of them, the best first.
+    pub named: Vec<FileId>,
+}
+
+/// The order of two root-relative paths by their quality (SPEC-0010-R28): fewer
+/// components, then fewer bytes, then byte-wise.
+#[must_use]
+pub fn path_quality_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    let components = |path: &str| path.split('/').filter(|part| !part.is_empty()).count();
+    components(left)
+        .cmp(&components(right))
+        .then_with(|| left.len().cmp(&right.len()))
+        .then_with(|| left.cmp(right))
+}
+
 /// Read-only near-duplicate seam the dedupe stage needs
-/// (SPEC-0010 R28–R32).
+/// (SPEC-0010 R28–R32, R76).
 ///
 /// Like [`Hydration`], this keeps SQL and `rusqlite` types out of
 /// `seeky-search` (SPEC-0006-R20). Every method has an empty default so a
@@ -985,6 +1014,26 @@ pub trait DedupeHydration {
     /// Typed store failures; malformed rows report `Corrupt`.
     fn document_digests(&self, documents: &[String]) -> Result<Vec<DocumentDigest>, StoreError> {
         let _ = documents;
+        Ok(Vec::new())
+    }
+
+    /// The copies among the files of `units` (SPEC-0010-R76).
+    ///
+    /// `units` are those of the lists of a pass, the best placed first.
+    /// `names` is the query as the filename index gets it, and `files` the set
+    /// that the request may return (`None` is every file). A file that has no
+    /// other file with its identity is in no group.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures; malformed rows report `Corrupt`.
+    fn copy_groups(
+        &self,
+        names: &FilenameQuery,
+        units: &[UnitRef],
+        files: Option<&FileSet>,
+    ) -> Result<Vec<CopyGroup>, StoreError> {
+        let _ = (names, units, files);
         Ok(Vec::new())
     }
 

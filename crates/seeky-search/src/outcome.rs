@@ -440,6 +440,7 @@ pub fn build_hits(
             matched,
             unit: file.then_some(HitUnit::File),
             no_text: None,
+            copies: None,
         });
         snippets.push(detail);
         units.push(context.unit);

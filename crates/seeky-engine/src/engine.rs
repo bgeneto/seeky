@@ -7691,6 +7691,15 @@ impl seeky_core::DedupeHydration for LeasedReader<'_> {
         self.read_phase(|snapshot| snapshot.document_digests(documents))
     }
 
+    fn copy_groups(
+        &self,
+        names: &seeky_core::FilenameQuery,
+        units: &[seeky_core::UnitRef],
+        files: Option<&seeky_core::FileSet>,
+    ) -> std::result::Result<Vec<seeky_core::CopyGroup>, seeky_core::StoreError> {
+        self.read_phase(|snapshot| snapshot.copy_groups(names, units, files))
+    }
+
     fn passage_document_frequencies(
         &self,
         hashes: &[[u8; 32]],

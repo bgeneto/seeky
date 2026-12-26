@@ -116,14 +116,15 @@ pub use snippet::{
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use storage::{
-    BackendChoice, BackendDescriptor, Bm25Parameters, BooleanExpr, ChangeSeq, ChunkContext,
-    DedupeHydration, DocumentDigest, EntityKind, FileChange, FileId, FileSet, FilenameIndex,
-    FilenameIndexWriter, FilenameQuery, FilenameScoring, GenerationConflict, GenerationId,
-    GenerationRecipe, GenerationState, Hydration, IndexError, IndexKind, LexicalIndex,
-    LexicalIndexWriter, LexicalQuery, Locator, NameHit, PassageChange, PassageDigest, PassageId,
-    QueryVector, RankingTag, RetrieverKind, Scored, StorageEvent, StoreComponent, StoreError,
-    TaggedRanking, UnavailableReason, UnitFilter, UnitRef, VectorChange, VectorChoice, VectorIndex,
-    VectorIndexWriter, VectorSpace, VisualUnit, VisualUnitId, VisualUnitKind,
+    BackendChoice, BackendDescriptor, Bm25Parameters, BooleanExpr, COPIES_NAMED, ChangeSeq,
+    ChunkContext, CopyGroup, DedupeHydration, DocumentDigest, EntityKind, FileChange, FileId,
+    FileSet, FilenameIndex, FilenameIndexWriter, FilenameQuery, FilenameScoring,
+    GenerationConflict, GenerationId, GenerationRecipe, GenerationState, Hydration, IndexError,
+    IndexKind, LexicalIndex, LexicalIndexWriter, LexicalQuery, Locator, NameHit, PassageChange,
+    PassageDigest, PassageId, QueryVector, RankingTag, RetrieverKind, Scored, StorageEvent,
+    StoreComponent, StoreError, TaggedRanking, UnavailableReason, UnitFilter, UnitRef,
+    VectorChange, VectorChoice, VectorIndex, VectorIndexWriter, VectorSpace, VisualUnit,
+    VisualUnitId, VisualUnitKind, path_quality_cmp,
 };
 
 pub type RootId = String;
@@ -304,6 +305,27 @@ pub struct SearchHit {
     /// recorded nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_text: Option<NoTextReason>,
+    /// The other files with the same text; left out when there is none
+    /// (SPEC-0002-R73).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copies: Option<HitCopies>,
+}
+
+/// The other files with the text of a result that the same search may return
+/// (SPEC-0002-R73).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HitCopies {
+    /// How many there are.
+    pub count: usize,
+    /// At most [`COPIES_NAMED`] of them, in the order of SPEC-0010-R76.
+    pub files: Vec<HitCopy>,
+}
+
+/// One of them: the fields of a hit that say which file it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HitCopy {
+    pub doc_id: String,
+    pub path: String,
 }
 
 const fn is_false(value: &bool) -> bool {
@@ -476,6 +498,7 @@ mod tests {
             matched: vec!["bm25".into()],
             unit: None,
             no_text: None,
+            copies: None,
         };
         assert_eq!(
             serde_json::to_string(&passage).expect("serialize"),
@@ -494,6 +517,56 @@ mod tests {
         assert!(
             json.ends_with(r#""unit":"file","no_text":"picture_too_small"}"#),
             "{json}"
+        );
+    }
+
+    #[test]
+    fn a_hit_without_copies_serializes_as_before() {
+        // SPEC-0002-R73
+        let mut hit = SearchHit {
+            chunk_id: 7,
+            doc_id: "doc-7".into(),
+            title: "contrato".into(),
+            path: "C:/corpus/contrato.pdf".into(),
+            ext: "pdf".into(),
+            snippet: "o contrato".into(),
+            score: 0.5,
+            page: None,
+            start: 10,
+            end: 20,
+            partial: false,
+            partial_reason: None,
+            matched: vec!["bm25".into()],
+            unit: None,
+            no_text: None,
+            copies: None,
+        };
+        let without = serde_json::to_string(&hit).expect("serialize");
+        assert_eq!(
+            without,
+            concat!(
+                r#"{"chunk_id":7,"doc_id":"doc-7","title":"contrato","#,
+                r#""path":"C:/corpus/contrato.pdf","ext":"pdf","snippet":"o contrato","#,
+                r#""score":0.5,"page":null,"start":10,"end":20,"matched":["bm25"]}"#
+            )
+        );
+        hit.copies = Some(HitCopies {
+            count: 21,
+            files: vec![HitCopy {
+                doc_id: "doc-8".into(),
+                path: "C:/corpus/copy/contrato.pdf".into(),
+            }],
+        });
+        assert_eq!(
+            serde_json::to_string(&hit).expect("serialize"),
+            format!(
+                "{},{}}}",
+                &without[..without.len() - 1],
+                concat!(
+                    r#""copies":{"count":21,"files":[{"doc_id":"doc-8","#,
+                    r#""path":"C:/corpus/copy/contrato.pdf"}]}"#
+                )
+            )
         );
     }
 
