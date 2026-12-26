@@ -12,17 +12,9 @@
 
 ## Current state
 
-- **Next:** the second check of the pool, `add-pool`, and the publication of `sdc-desk-v1` (S1.6, S1.16); then its
-  numbers go into the reference report (S1.9).
-- **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and `pool_drafter
-  draft-questions`, `judgments draft`, `seeky-bench blind --lists` for the three systems of the pool, `pool_drafter
-  check-others` and `apply-review` of its rejections (D24, D28), `review-questions`, `apply-review`, `judgments trim`,
-  `judgments freeze-split`; the lists again; then `pool_drafter draft --others-checked` and `review`, `apply-review`,
-  `judgments add-pool`, `judgments publish`. Everything up to `draft` is done and kept, with the answers of the
-  models, in the private repository `seeky-bench-data` (D31). `review` runs with `qwen4-35b-a3b`, the model that the
-  maintainer chose for it, and the note of D32. S1.9 has its
-  [report](../../benchmarks/results/2026-12-26-search-reference/report.md) for the old sets, `sdc-desk`, and the desk
-  check; the numbers of `sdc-desk-v1` are missing.
+- **Next:** Every step of Wave 1 is done. Its pull request waits for the maintainer: the label   `smoke-rebaseline`
+  and the merge. The later waves are on branches that start from this one.
+- **Work in progress:** none on this branch.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -214,7 +206,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
 - [x] S1.15 Corpus, second half: the profile `sdc-desk`, built on demand and not committed. It
   puts these parts together with long files, copies, source code, scans, and texts of public
   datasets, with their pins and notices; a test checks the proportions of a real desk
-- [~] S1.6 Queries of `sdc-desk` that are made from their target, at least 50 distinct ones of
+- [x] S1.6 Queries of `sdc-desk` that are made from their target, at least 50 distinct ones of
   each kind in `dev` and in `test`, split by document, with the lengths of real use: name; name
   and detail; title; title and detail; content; number swapped; function words; folder; file
   without text; scan; copies; data file; code number, also in lower case; quotes and minus; typed
@@ -227,7 +219,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
 - [x] S1.8 `seeky-bench blind`: writes one HTML file, which opens without a server, with two lists
   for each query, sides at random, "left / right / the same". The file has names of the user, so
   it follows the rules of S1.7, stays on that computer, and only totals can be exported
-- [~] S1.16 Queries that a model writes: *conceptual* (an idea in other words), two languages,
+- [x] S1.16 Queries that a model writes: *conceptual* (an idea in other words), two languages,
   and code, with the lists of S1.8 as their pool. A second model checks every question, as
   ADR-0026 asks. A hosted model reads the synthetic files only; the local one reads the others.
   The set is published
@@ -239,7 +231,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   be judged": the same rule
 - [x] S1.18 The English texts of `sdc-desk` come from a source that its authors allow for every use
   (D23): the sources, their notice, and the rule in the spec; then the corpus is built again
-- [~] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
+- [x] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
   It is the reference of every later wave
 
 **Acceptance:** the record of every run says what was measured; the desk check gives the
@@ -1138,3 +1130,9 @@ for new indexing; a tie keeps what exists.
   often than there, so later waves are compared with this report. The lists of the application before and after the wave
   are equal (1,679 searches without the reranker, 560 with it). The checker of the pool gets a note about its task
   (D32).
+- 2026-12-26 — llm:claude-opus-5-6 — S1.6, S1.9, S1.16: `sdc-desk-v1` is published in the private repository: 1,976
+  questions and 104 without an answer, 13,509 graded pairs of a question and a file. `qwen4-35b-a3b` checked 306
+  questions of the pool and changed 235 grades, 218 of them from 1 to 0; `mistral-5-0-flash` read the 93 questions with
+  a changed grade and accepted 88; the last 9 files were read by the owner of this plan, who agrees with the third
+  model. The application of before the plan has a mean nDCG@10 of 55.8 on `dev`. The reference report has the numbers by
+  kind.

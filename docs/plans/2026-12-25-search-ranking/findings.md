@@ -124,6 +124,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C51 | `trim` could cut a set below 50 questions of a kind; only the next command refused it, after the questions were gone | W | S1.6 |
 | C52 | The stored answers of `pool_drafter draft` had the number of a question and not its text. A new draft of the set gives the number to another question | W | S1.16 |
 | C53 | A run without the text model cannot open an index when `SEEKY_OCR_DIR` names a pack, and `blind` does not say why | W | S1.9 |
+| C58 | `qrels-drafter apply-review` leaves a passage as the evidence of a file when a checker gives the passage the grade 0 and keeps that of the file; `judgments add-pool` then refuses the pool. It happened once in 11,126 pairs, and the evidence was taken out by hand. (C54 to C57 are findings of the later waves) | M | S10.1 |
 
 ## D. Speed and wasted work
 

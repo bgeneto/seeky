@@ -73,6 +73,45 @@ nDCG@10 by category (number of questions):
 | `mixed_semantic_metadata` | 96.2 (42) | 97.6 (29) | 98.0 (18) | 96.2 (42) |
 | `needle_in_haystack` | 91.2 (50) | 88.9 (45) | 81.6 (44) | 91.2 (50) |
 
+### The judged set `sdc-desk-v1`
+
+988 questions of the split `dev`, 52 of each kind, on `sdc-desk` with source code and pictures. The mean over the questions is
+the first number of this set (SPEC-0003, §5). Rules made 16 of the kinds from the files, as the desk check does; a model wrote
+the last three, and their pools have grades for 11,126 pairs of a question and a file.
+
+| Questions | Number | nDCG@10 | First | MRR@10 | Recall@100 |
+|---|---:|---:|---:|---:|---:|
+| **All** | 988 | 55.8 | 43.5 | 52.1 | 87.3 |
+| Portuguese | 419 | 51.7 | 39.9 | 47.9 | 86.6 |
+| English | 462 | 57.0 | 46.1 | 53.8 | 85.3 |
+| other languages of one text | 55 | 78.2 | 67.3 | 74.8 | 100.0 |
+| two languages | 52 | 54.2 | 25.0 | 46.5 | 96.2 |
+| words of the name | 52 | 69.5 | 51.9 | 62.9 | 94.2 |
+| name and a detail | 52 | 47.4 | 36.5 | 43.6 | 100.0 |
+| title | 52 | 98.3 | 96.2 | 97.8 | 100.0 |
+| title and a detail | 52 | 87.0 | 80.8 | 84.8 | 100.0 |
+| words of the content | 52 | 55.6 | 46.2 | 52.4 | 100.0 |
+| content, singular and plural swapped | 52 | 57.3 | 51.9 | 55.4 | 96.2 |
+| content with prepositions and articles | 52 | 38.1 | 30.8 | 35.6 | 94.2 |
+| folder and content or name | 52 | 32.2 | 15.4 | 25.4 | 67.3 |
+| file without text | 52 | 0.0 | 0.0 | 0.0 | 0.0 |
+| scan | 52 | 49.7 | 36.5 | 45.3 | 88.5 |
+| one certain copy | 52 | 25.9 | 11.5 | 20.2 | 63.5 |
+| data file | 52 | 62.1 | 32.7 | 52.5 | 100.0 |
+| code number | 52 | 51.2 | 40.4 | 47.4 | 96.2 |
+| quotes and minus | 52 | 83.8 | 73.1 | 81.0 | 94.2 |
+| typed filter | 52 | 72.7 | 57.7 | 67.8 | 92.3 |
+| other languages | 52 | 77.0 | 65.4 | 73.3 | 100.0 |
+| an idea in other words | 52 | 55.0 | 46.2 | 57.3 | 94.2 |
+| a question in another language than the file | 52 | 54.2 | 25.0 | 46.5 | 96.2 |
+| source code | 52 | 42.5 | 28.8 | 40.2 | 81.1 |
+
+For the kinds that a rule makes, every file outside the pool counts as wrong without a grade: the rule proved that no other file has
+the words of the question. That is 74.1 % of the places among the first ten. For the last three kinds each place has a grade.
+
+The 52 questions without an answer never had an empty list: 84 files were shown for each on average, and
+41 of them have none of its words.
+
 ### The desk check on `sdc-desk`
 
 | Question | Asked | First | In the first 10 | MRR@10 | with the reranker: first | first 10 | MRR@10 |
@@ -203,8 +242,9 @@ questions: too few to decide anything. `sdc-desk-v1` is made for this.
 
 - These records are the baseline of the plan. A later wave repeats the same questions: `desk-check --baseline`
   for the desk, `compare` for the judged sets.
-- The judged set `sdc-desk-v1` is not finished: a second model checks its pool. Its numbers join this report when it
-  is published (S1.6, S1.16).
+- The grades of `sdc-desk-v1` come from models, and no person checked them. A second model changed 235 of the 11,126
+  grades of the pool, 218 of them from 1 to 0; a third accepted 226 of these changes and changed 9 more. The line
+  between "hardly" (1) and "not at all" (0) is the weak one: nDCG@10 feels it little, recall@100 more.
 - What is weak here has its step in the plan: files without text (S2.2 to S2.5), copies (S2.12 to S2.14), prepositions
   and word forms (Wave 3), names, titles, and folders with a detail (Wave 4), two languages (Wave 9), and the reranker
   (Wave 7).
@@ -219,5 +259,7 @@ seeky-bench desk-check --index <dir of sdc-desk> --output <out> --config reranke
 ```
 
 `sdc-desk` is built with the commands of [`bench/corpora/sdc/README.md`](../../../../bench/corpora/sdc/README.md).
+The questions and grades of `sdc-desk-v1` are in the private repository of the maintainer, `seeky-bench-data`
+(decision D31 of the plan). [`sdc-desk-v1.judgment-set.json`](sdc-desk-v1.judgment-set.json) has the hash of each of its files.
 The two configurations and the records of the desk check on `sdc-desk` are in this folder; those of the private index
 stay on the computer of its owner.
