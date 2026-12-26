@@ -1,0 +1,157 @@
+# ADR-0106 — Every file of the index can be found
+
+- **Status:** Proposed
+- **Date:** 2026-12-26
+- **Amends / Supersedes:** changes [ADR-0083](0083-relevance-funnel-filename-scoring-and-identifier-clause.md)
+  decision 2 (the table of names holds every file, also one without text),
+  [ADR-0055](0055-strict-boolean-and-phrase-search.md) (quotes, `+`, `-`, `AND`, and `OR` read the name of the file as
+  well as its text), [ADR-0078](0078-opt-in-standalone-image-ocr.md) decision 2 (a TIFF has all its pages, not only the
+  first), and [ADR-0091](0091-extractor-recipe-versions.md) decisions 2 and 4 (a second version for files without text).
+  The other decisions of these ADRs stay in force
+- **Related:** [ADR-0058](0058-large-document-work-budgets.md) (files that are skipped keep their name),
+  [ADR-0090](0090-short-document-passage-floor.md), [ADR-0105](0105-a-measurement-names-what-it-measured-and-expires.md)
+  (version of the pipeline, golden files); SPEC-0002, SPEC-0006 to SPEC-0010, SPEC-0014; plan
+  [`2026-12-25-search-ranking`](../plans/2026-12-25-search-ranking/plan.md), Wave 2
+
+## Context
+
+SPEC-0008-R8 promises that a file without text "stays findable by name". It does not. An audit of a copy of a real index
+(39,768 files, 2026-12-25) found several ways in which the search hides a file that is in the index:
+
+- **Files without text are never found.** The name search returns a file as its first passage. A picture without text, a
+  protected or damaged document, or an empty file has no passage: 10,432 files, 26 % of the index. 200 searches with
+  words of their names found none of them.
+- **Scans hide each other.** The identity of a file is the hash of its text when the file is read. Recognized text comes
+  later, and nobody writes the identity again. So 2,801 files with recognized text have the identity of the empty text, the
+  search takes them for copies of one another, and a list shows one of them at most.
+- **The copy shown is the first one indexed.** Equal passages are joined before equal documents. The passage with the lower
+  number stays, so the rule "the newest copy is shown" (SPEC-0010-R28) never acts. In 51 % of the results with copies,
+  the copy shown is not the newest one with the best path. Two *different* documents that share one page lose one of
+  them for the same reason, and nothing says that a result has copies.
+- **Typed filters act too late.** `ext:`, `in:`, and dates that are typed in the query remove files from the list of at most
+  440 candidates. When the files that the person wants are not in it, the answer is empty (SPEC-0010-R17 asks for
+  the opposite).
+- **A date in the text of a question filters by it.** `ata 2024-03-15` shows only the files that were changed on that day.
+  A sentence that ends in a date finds nothing.
+- **`in:` works with one folder only**, and there it wants the exact case and accents. With two or more registered
+  folders it never works.
+- **"Today" is the day in UTC.** In Brazil, `hoje` is wrong after 21:00.
+- **`-draft` does not read the name.** It even favors files with "draft" in their name.
+- **One missing index stops everything.** When the vectors or the full text are not available, the search fails, although the
+  other indexes could answer.
+- **Some files with text are taken for files without.** The reader of RTF skips everything after a marked group such as
+  `{\*\generator …}`, which Word writes near the start of every document. 26 scans in the fax compression of TIFF
+  (Group 3) cannot be opened, and a PDF is refused when a few bytes stand before its signature. Of a TIFF with several
+  pages, only the first is recognized: 1,242 pages of 89 files are in no index.
+- **A document that a person keeps in eight folders loses half of its score,** because its text counts as a standard text that is
+  "in eight documents".
+
+Vision: a search engine that does not show a file which is there fails at its first task (P4, P6). The decisions serve P5
+(names and folders in every language) and P8 (no list of types in the search).
+
+## Decision
+
+1. **A file is a result, with or without text.** The table of names reads the table of files, so it holds every file of the
+   index. A file with passages is still represented by its first passage. A file without passages is a
+   result by itself (`UnitRef::File`). It goes through the whole pipeline: filters, order, limits. It has no vector
+   and no snippet, and it is not sent to the reranker: it keeps its place in the list, and the documents that the reranker
+   orders share the other places. The result says that it is a file without text, and why, with the reason that indexing
+   recorded. A type of file that Seeky does not index is not in the index, and is not found.
+2. **The identity of a file is the identity of the text that the index holds.**
+   - A file without text has none. It is never joined with another file.
+   - For a text that was read whole and in one piece, it is the hash of that text, as before.
+   - For recognized text, and for a document that is indexed in parts or not to its end, it is made from the hashes of its
+     passages and the **size of the file**. Such a text is only an approximation of the file. In the real index, half of
+     the groups with the same recognized text below 60 characters were different pictures; of the longer ones, 82 of 90
+     had one size.
+   - When only the date of a file changes, its text stays, and so does its identity.
+   - An older index gets the identity of its scans once, in the background, from the passages that are stored. Nothing is
+     recognized or embedded again. Until then the scans have no identity and are not joined.
+3. **An index that is not available takes only its own answers away.** When the full text, the names, or the vectors are
+   missing or fail, the others answer, and the result says which one did not. Only when none can answer does the search fail.
+   A query with quotes, `+`, `-`, `AND`, or `OR` needs the full text to be exact: without it the result is empty and
+   says so.
+4. **A typed filter is a filter.** It becomes the same set of files as a filter of the screen, and every index gets that
+   set before it searches. Nothing is removed after the cut.
+5. **The day is the day of the person.** The caller sends its distance from UTC with the search, and days, weeks, months, and
+   years begin at local midnight. Without it they begin at midnight in UTC, as before. The analyzer stays a pure
+   function: it reads no clock and no time zone. Known limit: one distance holds for the whole search, so a date on the other
+   side of a change to summer time is wrong by one hour.
+6. **A date is a filter when a word says so.**
+   - `after:D` is from the start of D on, `before:D` is before the start of D, and `date:D` is within D. D is a day
+     (`2024-03-15`), a month (`2024-03`), or a year (`2024`).
+   - `date:D1..D2`, and `D1..D2` alone, is from the start of D1 to the **end** of D2. (Before, the last day was left out.)
+   - A date alone is text, like any other word.
+   - `today`, `ontem`, `last week`, and the others of SPEC-0010 §5.2 stay filters.
+7. **`in:` takes the name of a folder.** `in:reports` holds for every folder with that name, at any depth and under any
+   registered folder, the registered folder included, without regard to case and accents. `in:reports/2024` asks for these
+   folders one inside the other. When no folder has the name, the words stay text, like any filter that cannot be
+   read.
+8. **Quotes, `+`, `-`, `AND`, and `OR` read the name too.** A file has a word when its text, its name, or one of its folders below
+   the registered folder has it as a whole word. A phrase stands in one passage, in the name, or in the name of one
+   folder. So `-draft` leaves out `draft-3.docx`, and `+invoice` finds a scan that is called `invoice.jpg`.
+9. **Copies are joined as documents, and nothing else is.**
+   - Files with the same identity are one result, with the best score that one of them has. This happens before
+     passages are compared.
+   - The file shown is the one whose name fits the query best; then the newest; then the one with the better path
+     (SPEC-0010-R28); then the lower ID. It is chosen among **all** files with that identity that the search may return,
+     not only among those that a cut list held.
+   - The result says how many other files have the same text, and names up to 20 of them.
+   - Passages are joined only inside one document. Two different documents with one equal page are two results.
+   - The rule for repeated text (SPEC-0010-R32) counts documents with different identities. Copies count once.
+   - The rule for near copies (SimHash, off by default) stays as it is.
+10. **What can be read is read, and only that is read again.**
+    - A TIFF has pages, like a scanned PDF: each one is recognized, and a hit names its page.
+    - When a change lets Seeky read files that it refused before, it raises a second version of the format, which holds for
+      files without text only. TIFF has its own version among the images. After an update these files are read again once, in
+      the background; a PDF that has its text is not touched because another one became readable.
+11. **The order changes, so the version of the pipeline rises** and the golden files are captured again with each step that
+    changes it (ADR-0105, decision 3).
+
+## Consequences
+
+- The table of names grows by the files without text, about a third in the real index. Budgets S1, R1, and R2 are measured
+  with the plan's wave.
+- `SearchHit` gets optional fields: that a hit is a file, why it has no text, and its copies. They are absent from the
+  payload of every other hit, so a caller of today sees the shape that it knows. `SearchRequest` gets the optional distance from UTC.
+- No schema step, no reindex, no embedding. A binary of before opens the index: it finds identities that it does not
+  compute itself, which only join or separate copies.
+- Someone who used `2024-03-15` alone as a filter has to write `date:2024-03-15`. The tour says so.
+- More files compete for the first places. Pictures and data files with a word of the query in their name are results
+  now. The measurements of the wave say what this costs the documents, and Wave 4 weighs the name anew.
+- Forbidden from now on:
+  - a retriever, or a step after it, that drops a file because it has no passage;
+  - an identity for a file without text, or two files joined without the same identity;
+  - a filter that acts after a list was cut;
+  - reading the clock or the time zone in the analyzer.
+
+## Alternatives considered
+
+| Option | Why not chosen |
+|---|---|
+| Give every file without text an artificial passage with its name | The name would enter the full text and the vectors, which the architecture forbids (the name is never part of what is embedded), and every count of passages would be wrong |
+| A second list for files, beside the results | The person would have to know that the file has no text before looking for it |
+| The hash of the bytes as identity | Two exports of one text would no longer be joined, every file would have to be read again, and the copies in the real index are found by their text already: the identity from the stored passages and that from the text form the same groups for all 36,762 files with native text |
+| A minimum length of the recognized text instead of the size of the file | It would still join different pictures with one longer text, and separate true copies with a short one |
+| Leave typed filters after the cut, and cut later | Any fixed depth is too small for a filter that few files pass |
+| Read the time zone in the engine | The same query would give different lists on two computers in a test, and SPEC-0010-R18 forbids an ambient clock |
+| Rules for summer time from a time-zone database | A dependency for an error of one hour at the edge of a day |
+| `in:` with a path from the registered folder only | Nobody remembers under which registered folder a folder is; the screen offers that filter already |
+| A date alone filters, but the list says so | The person who typed a date from a file name still sees an empty list first |
+| Raise the version of all PDFs, as ADR-0091 asks | Every PDF of every user would be read again (6,461 in the real index) for the few that were refused |
+| Leave the other pages of a TIFF out, as ADR-0078 decided for its first version | The person sees page 1 as proof that the file is indexed, and never learns that the rest is not |
+| Show the copy with the best score | Copies have one text and so one score: the choice would fall to the order of indexing, as today |
+
+## Evidence
+
+- [`evidence.md`](../plans/2026-12-25-search-ranking/evidence.md) sections 1, 2, and 5, and
+  [`findings.md`](../plans/2026-12-25-search-ranking/findings.md) B1 to B15.
+- 200 searches for files without text by words of their names, on the copy: none was found. With a table of all files, in the
+  lab of the plan, all 200 were in the first ten.
+- The groups of recognized text, the two ways to make an identity, the RTF and the TIFF files were counted on the same copy
+  on 2026-12-26. Only totals are written here.
+
+## Revert
+
+Each decision is one step of the wave, with its own commit. The identities that were written stay valid for a binary of
+before; no stored format changes.

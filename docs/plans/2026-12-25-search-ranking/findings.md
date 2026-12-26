@@ -66,6 +66,12 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | B13 | Different documents with one equal page: one of them disappears | E S | S2.12 |
 | B14 | Nothing says that a result has copies | S | S2.13 |
 | B15 | A document kept in eight folders loses half of its score, as if it were a standard text | E S | S2.14 |
+| B16 | The reader of RTF loses all text after a marked group, such as the name of the program that wrote the file, or after a picture inside one. 12 of 654 RTF files of the real copy have no text; others may have lost their end | E M | S2.15 |
+| B17 | 26 TIFF scans in fax compression (Group 3) and 3 with a palette cannot be opened, and are recorded as damaged | E M | S2.16 |
+| B18 | Only the first page of a TIFF is recognized: 1,242 pages of 89 files are in no index, and nothing says so | E M | S2.16 |
+| B19 | The identity of a document that is indexed in parts is the one of its last part | E | S2.2 |
+| B20 | To repair the reading of a few refused files, Seeky would have to read every file of that format again | E | S2.17 |
+| B21 | A picture or PDF that has no text, or whose text was not recognized, gives no reason in the search | S | S2.4, S2.5 |
 
 ## C. How we measure
 

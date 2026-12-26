@@ -19,6 +19,9 @@
   `pool_drafter check-others` and `apply-review` of its rejections (D24), `review-questions`, `apply-review`,
   `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
+- **Wave 2** has begun on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1
+  (D25). Its records are proposed and wait for their review. S2.2, S2.6 with S2.15, S2.9 with S2.10, and S2.18 come
+  first, because they share no file.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -161,7 +164,7 @@ supersedes that decision, in part or whole, and that the index of ADRs says so.
 | Wave | ADR | Specs |
 |---|---|---|
 | 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (R3, R4, R17, R25, R41, R42, R69, R70), 0003 (R17 to R19, R23, R24, R32, R41 to R49), 0004 (R15, R17, R20 to R22, R24, R28 to R32), 0005 (R19), 0006 (R23, R30, R44), 0008 (R8), 0009 (R2), 0010 (R1, R4, R17, R42, R45, R58, R70) |
-| 2 | new: every file can be found. Changes 0083 (the table of names also holds files without text) and 0055 (quotes and minus read the name) | 0002, 0006 (R19, R57), 0008 (R8, R26), 0009 (R21), 0010 (R14, R17, R18, R28, R31 to R33, R61), 0014 |
+| 2 | [ADR-0106](../../adr/0106-every-file-can-be-found.md): every file can be found. Changes 0083 (the table of names also holds files without text), 0055 (quotes and minus read the name), 0078 (every page of a TIFF), and 0091 (a second recipe version for files without text) | 0002 (R25, R41, R61, R64, R70 to R74), 0006 (R19, R57, R71, R72), 0007 (R62), 0008 (R8, R26, R27, R33, R36 to R38), 0009 (R17, R21, R38, R39), 0010 (R14, R17, R18, R28, R31 to R33, R61, R71 to R77), 0014 (R131 to R134) |
 | 3 | new: one reading of the query. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0070, 0084, and 0104 | 0006 (R44, R57), 0010 (R14 to R16, R19, R63), 0014 |
 | 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0001 (§5.3, `unsafe`), 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
 | 5 | new, small: more rows on request. The setting of 0082 stays, for the first rows | 0014 |
@@ -264,7 +267,8 @@ are equal.
 - [ ] S2.5 The screen shows it with name, folder, and why there is no text; the preview opens
   the file (en, pt)
 - [ ] S2.6 Find out why 148 PDFs larger than 1 KB have no text, record the exact reason, and
-  repair what is ours
+  repair what is ours: a signature that does not stand first, and pages whose text has no
+  letter (SPEC-0008-R37)
 - [ ] S2.7 When one index is not available, the search answers with the others and says so
 - [ ] S2.8 Typed filters act before the cut, in text, names, and meaning
 - [ ] S2.9 "Today" is the day of the user: the shell sends its offset from UTC
@@ -278,6 +282,12 @@ are equal.
   two documents with one equal page both stay
 - [ ] S2.13 A result says how many copies it has and lists their folders (en, pt)
 - [ ] S2.14 The rule for repeated text counts different documents, not copies
+- [ ] S2.15 RTF: a group that is not text hides nothing outside itself (SPEC-0008-R37)
+- [ ] S2.16 TIFF: every page, and fax compression and palettes (SPEC-0009-R39)
+- [ ] S2.17 A second recipe version for files without text, so that an update reads again
+  only what was refused (SPEC-0008-R38)
+- [ ] S2.18 Before S2.3, and without a change of behavior: the pipeline names what it ranks as
+  a unit (`UnitRef`), not as a passage
 
 **Acceptance:** in the desk check, files without text and scans are found by name and by
 content like any other; two scans appear in one list.
@@ -293,8 +303,9 @@ names grows by a third.
 `today_is_the_local_day_late_in_the_evening`, `a_bare_date_is_text`,
 `after_and_before_filter_by_date`, `a_minus_word_in_the_name_excludes_the_file`,
 `the_newest_copy_is_shown` (SPEC-0010-R28), `two_documents_with_one_equal_page_are_two_results`,
-`copies_do_not_make_a_text_repeated`. Two of them are written and fail today: they wait in
-[`failing-tests/`](failing-tests/) for S2.3 and S2.8.
+`copies_do_not_make_a_text_repeated`, and the others that the new requirements name. Two of
+them are written and fail today: they wait in [`failing-tests/`](failing-tests/) for S2.3 and
+S2.8.
 
 ### Wave 3 — The query is read once
 
@@ -910,6 +921,17 @@ for new indexing; a tie keeps what exists.
 - The check comes before the reviews of the questions are applied, because only a draft question can be rejected.
 - Refused: to send public text to a hosted model; to publish the grades 1 to 3 of the local model as judgments.
 
+### D25 — Wave 2 begins beside the end of Wave 1, and some of its steps at the same time (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The last steps of Wave 1 wait for a model on this computer, which checks questions for hours. Meanwhile the records
+  and the first steps of Wave 2 are written on a branch that starts at the branch of Wave 1. No number of Wave 2 is
+  measured before the reference report of Wave 1 (S1.9) exists.
+- "One agent at a time" protects files that several steps change. Steps that share no file run at the same time, each in
+  its own worktree. The owner of the plan reads every change and puts them into one history, one step per commit.
+- Three steps are new, because S2.6 found more than the PDF files that it was about: S2.15 (RTF), S2.16 (TIFF), and
+  S2.17 (read again only what was refused). S2.18 is the part of S2.3 that changes no behavior.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1048,3 +1070,5 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.16, second part: `pool_drafter check-others`. A rule judges the pooled files that are not
   synthetic, a model on this computer checks each pair, and a question that such a file satisfies leaves the set (D24). The
   command sends nothing to another computer, neither the files nor the key. Errors put back on purpose were found by the tests.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.1, first part: ADR-0106 and the amendments of seven specs are
+  proposed; six new findings on hidden files (B16 to B21) and four new steps (D25). Next: their review.
