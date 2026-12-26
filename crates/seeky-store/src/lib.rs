@@ -598,9 +598,9 @@ pub(crate) struct StoreInner {
     pub(crate) commit_seq: AtomicU64,
     /// Monotonic counter incremented whenever the jobs queue changes outside a
     /// routine `CommitFile` / `CommitEmbeddings` completion (`EnqueueJobs`,
-    /// `DeferJob`, `FinishJob`, `RemovePath`, `PruneJobs`, `PruneMissing`,
-    /// `RemoveRoot`). Lets the scheduler's fast lane safely prefetch ready jobs
-    /// without polling SQLite on every file.
+    /// `DeferJob`, `FinishJob`, `RemovePath`, `PruneJobs`, `RemoveRoot`). Lets
+    /// the scheduler's fast lane safely prefetch ready jobs without polling
+    /// SQLite on every file.
     pub(crate) job_queue_seq: AtomicU64,
     pub(crate) subscribers: Mutex<Vec<EventSubscriber>>,
     /// Told about every commit (SPEC-0007-R72).

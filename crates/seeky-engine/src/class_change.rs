@@ -16,6 +16,8 @@ use crate::exclusions::{
     ChangeError, ExclusionChange, RefusedExclusion, SWEEP_KEY, SavedExclusions,
 };
 use crate::indexing::FileClass;
+#[cfg(test)]
+use crate::indexing::scheduler::REMOVE_BATCH;
 use crate::indexing::scheduler::Scheduler;
 use seeky_core::Root;
 use seeky_store::{Store, WriteCommand};
@@ -24,9 +26,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Files removed per transaction: large enough to share the commit, small
-/// enough that a lane's own commit does not wait long behind it.
-const REMOVE_BATCH: usize = 32;
 /// Files examined, and then queued in one transaction, at a time.
 const ENQUEUE_BATCH: usize = 256;
 
@@ -333,10 +332,9 @@ impl Shared {
                         .filter(|other| other.id != root.id && share_files(other, root))
                         .map(|other| other.id.clone()),
                 );
-                let gone = self.remove_paths(root, &paths, || is_current() && !self.stopping())?;
-                removed += gone;
-                self.scheduler
-                    .on_paths_removed(&root.id, &paths.into_iter().take(gone).collect());
+                removed += self
+                    .scheduler
+                    .remove_files(&root.id, &paths, || is_current() && !self.stopping())?;
             }
             if self.stopping() {
                 return Ok(removed);
@@ -351,30 +349,6 @@ impl Shared {
 
     fn stopping(&self) -> bool {
         locked(&self.queue).stopping
-    }
-
-    /// Remove the paths in small transactions while `wanted` holds.
-    fn remove_paths(
-        &self,
-        root: &Root,
-        paths: &[String],
-        wanted: impl Fn() -> bool,
-    ) -> Result<usize, seeky_store::StoreError> {
-        let mut removed = 0;
-        for batch in paths.chunks(REMOVE_BATCH) {
-            if !wanted() {
-                break;
-            }
-            self.store
-                .writer()
-                .submit(WriteCommand::RemovePaths {
-                    root_id: root.id.clone(),
-                    rel_paths: batch.to_vec(),
-                })?
-                .wait()?;
-            removed += batch.len();
-        }
-        Ok(removed)
     }
 
     fn enabled(&self, class: FileClass) -> bool {
@@ -471,7 +445,9 @@ impl Shared {
                 .into_iter()
                 .filter(|path| crate::indexing::class_of_rel_path(path) == Some(class))
                 .collect();
-            removed += self.remove_paths(&root, &paths, || !self.superseded(class, false))?;
+            removed += self
+                .scheduler
+                .remove_files(&root.id, &paths, || !self.superseded(class, false))?;
         }
         Ok(removed)
     }

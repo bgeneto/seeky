@@ -5,13 +5,14 @@
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-26
 - **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
-- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, R9, R22, R42), SPEC-0012 (§6.1),
+- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.6, R9, R22, R42, R70, R73),
+  SPEC-0012 (§6.1),
   SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34). Only test names: SPEC-0002 (R19, R22, R61,
   R62), SPEC-0006 (R53, R59), SPEC-0009 (R36), SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S2.1
+- **Next:** S2.9, then S2.10, then S2.2
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -123,7 +124,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 
 | # | Found | How | Goes to |
 |---|---|---|---|
-| F1 | **Reindex** empties the index of a folder out of reach. It walks the folder in its own way and removes what it did not see (`scheduler.rs:1851`). The automatic check of the same folder refuses this case (`reconcile.rs:1113`, SPEC-0007 §7 Q11). A subfolder that cannot be read loses its files in the same way | run; subfolder: read | S2.1 |
+| F1 | **Reindex** empties the index of a folder out of reach. It walks the folder in its own way and removes what it did not see (`scheduler.rs:1851`). The automatic check of the same folder refuses this case (`reconcile.rs:1113`, SPEC-0007 §7 Q11). A subfolder that cannot be read loses its files in the same way | run | S2.1 |
 | F2 | The released program obeys `SEEKY_STORE_FAIL_POINT`, `SEEKY_HIGH_DF_RATIO`, `SEEKY_HIGH_DF_MIN_PASSAGES` (`seeky-store/src/lib.rs:1688`), `SEEKY_ANALYZER_POLICY`, `SEEKY_CHUNK_PROFILE` (`engine.rs:3079`, `3171`), and `SEEKY_INDEX_BATCH_SIZE` (`seeky-core/src/infer.rs:676`) | read; the names are in release 0.7.9 | S4.4 |
 | F3 | Nothing looks inside the installers before they are published | read | S4.5 |
 | F4 | The program file carries the time of its build, which R11 forbids | run, on release 0.7.9 | S4.5 |
@@ -139,6 +140,11 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F14 | Three tests prove less than their names: one never looks at the pending jobs (SPEC-0007-R12); two only call a third one (SPEC-0007-R45) | read | S2.3, S2.5 |
 | F15 | A walk keeps one small record per file of the folder in memory. SPEC-0007-R20 asks for no buffer without a limit | read | S2.6 |
 | F16 | SPEC-0007 does not list two kinds of error (§4.5), and describes a removal with commands that the code no longer uses (R42) | read | S2.4, S2.7 |
+| F17 | A file that arrives, or comes back, while the automatic check or a reindex walks its folder leaves the index again: the walk had listed the folder before, so the file counts as missing. Nothing brings it back until the next check | run | S2.9 |
+| F18 | When the listing of a folder ends with an error, the walk does not notice it, and the files that it did not see count as missing | read | S2.10 |
+| F19 | When a folder goes out of reach, a change that still waits removes the entry of its file | read | S2.10 |
+| F20 | The automatic check removes files in a way of its own: at least one transaction for each file, and a reindex that waits for one of these files never ends | read | S2.9 |
+| F21 | On Linux and macOS, a file that is renamed and then deleted while the check runs makes the check fail | read | S2.10 |
 
 ## Approach and rejected alternatives
 
@@ -191,9 +197,13 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 
 ### Wave 2 — Indexing (SPEC-0007)
 
-- [ ] S2.1 Reindex keeps the entries of a folder out of reach, watched or not, and of a subfolder
+- [x] S2.1 Reindex keeps the entries of a folder out of reach, watched or not, and of a subfolder
   that cannot be read, and says that it failed. With **Reindex all folders**, the others go
   on (F1)
+- [ ] S2.9 What a walk did not find leaves the index only after a second look at the file. The
+  automatic check, a reindex, and the exclusions remove files in one way (F17, F20)
+- [ ] S2.10 An error in the middle of a walk, or a folder that goes out of reach, removes nothing
+  (F18, F19, F21)
 - [ ] S2.2 Jobs and modes: lines 2, 3, 4, and 20
 - [ ] S2.3 Cancel, `index_path`, and `cancel_indexing`: lines 5, 15, and 16, and the existing test
   of R12 looks at the pending jobs (F14)
@@ -245,7 +255,8 @@ No wave changes a budget. S2.1 is the only step that can change a speed.
 ## Affected files and modules
 
 - `crates/seeky-engine` (`src/indexing`, `src/engine.rs` for two variables, `tests`),
-  `crates/seeky-store` (`src/lib.rs`, `tests`), `crates/seeky-core/src/infer.rs`,
+  `crates/seeky-store` (`src/lib.rs`, `src/writer.rs`, `src/exit.rs`, `tests`),
+  `crates/seeky-core/src/infer.rs`,
   `crates/seeky-infer` (tests), the `Cargo.toml` of these crates and of `tools/seeky-bench`
 - `tools/spec-tests`, `tools/seeky-release`, `.github/workflows` (`release.yml`, `ci.yml`,
   `smoke-gate.yml`), `deny.toml`
@@ -341,3 +352,10 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 - 2026-12-26 — llm:claude-opus-5-6 — S1.4: the checker enforces 2,139 names, 309 more than
   before. Nine old names are corrected and three lines enter the list, which now has 83. Wave 1
   is complete.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.1: a reindex walks a folder as the automatic check does.
+  A folder out of reach, or a subfolder that cannot be read, keeps its entries, and the scan
+  shows as failed. Measured in release mode with 20,000 small files, on a quiet machine: a
+  reindex without changes takes 253 ms (287 ms before), and one after 5,000 files left takes
+  0.50 to 0.55 s (0.36 to 0.58 s before). The command `PruneMissing`, which deleted everything
+  that it was not told to keep, left the store. While writing the tests, F17 to F21 were found;
+  they get the steps S2.9 and S2.10.

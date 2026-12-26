@@ -32,6 +32,12 @@ const ALL_LANES: [Lane; 3] = [Lane::Fast, Lane::Semantic, Lane::Visual];
 /// Changes that wait for the ingest thread before a watcher has to wait.
 const INTAKE_CAPACITY: usize = 1024;
 
+/// Files removed in the first transaction of many. A commit has a fixed cost, so
+/// the next transactions take more files while they stay short.
+pub(crate) const REMOVE_BATCH: usize = 32;
+/// About how long a lane's own commit may wait behind one of them.
+const REMOVE_BATCH_TIME: Duration = Duration::from_millis(50);
+
 /// How long a speed test waits for in-flight indexing windows to yield before
 /// it runs anyway and records that it was contended (SPEC-0012-R60).
 pub(crate) const BENCHMARK_QUIESCE_WAIT: Duration = Duration::from_millis(2_000);
@@ -254,6 +260,15 @@ impl ScopeTracker {
             && !state.resolved
         {
             state.summary.unchanged += 1;
+        }
+    }
+
+    /// Folders of the scope that could not be read.
+    fn folders_failed(&self, count: usize) {
+        if let Ok(mut state) = self.state.lock()
+            && !state.resolved
+        {
+            state.summary.errors += count;
         }
     }
 
@@ -944,7 +959,8 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `InvalidScope` when the scope names no known root, and typed store errors;
+    /// `InvalidScope` when the scope names no known root, `Io` when none of its
+    /// folders can be read (their entries stay), and typed store errors;
     /// `Corrupt { Database }` once the page check found damage (R64).
     pub fn reindex(&self, scope: ReindexScope) -> Result<super::JobHandle, IndexerError> {
         let (tracker, receiver) = ScopeTracker::new(scope.clone());
@@ -972,39 +988,43 @@ impl Scheduler {
         // One discovery pass at a time: a v1 `index_path` racing the startup
         // walk waits instead of walking the same root twice (SPEC-0007-R27).
         let _walk_guard = self.inner.reconcile.lock_run();
-        match &scope {
+        if let Err(error) = self.enqueue_scope(&scope, &tracker) {
+            tracker.cancel();
+            return Err(error);
+        }
+        tracker.finish_walk();
+        self.inner.control.wake();
+        Ok(super::JobHandle::new(scope, receiver))
+    }
+
+    fn enqueue_scope(
+        &self,
+        scope: &ReindexScope,
+        tracker: &Arc<ScopeTracker>,
+    ) -> Result<(), IndexerError> {
+        let known_root = |id: &str| {
+            self.inner
+                .store
+                .read()?
+                .get_root(id)?
+                .ok_or(IndexerError::InvalidScope)
+        };
+        match scope {
             ReindexScope::All => {
                 let roots = self.inner.store.read()?.list_roots()?;
                 if roots.is_empty() {
                     return Err(IndexerError::InvalidScope);
                 }
-                for root in roots {
-                    if self.inner.control.exclusions.root(&root.id).blocked() {
-                        continue;
-                    }
-                    walk_root(&self.inner, &tracker, &root)?;
-                    self.inner.reconcile.mark_walked(&root.id);
-                }
+                self.reindex_roots(&roots, tracker)
             }
-            ReindexScope::Root(root_id) => {
-                let root = self
-                    .inner
-                    .store
-                    .read()?
-                    .get_root(root_id)?
-                    .ok_or(IndexerError::InvalidScope)?;
-                self.refuse_blocked(&root, &tracker)?;
-                walk_root(&self.inner, &tracker, &root)?;
-                self.inner.reconcile.mark_walked(&root.id);
+            ReindexScope::Root(id) => {
+                let root = known_root(id)?;
+                self.refuse_blocked(&root)?;
+                self.reindex_roots(&[root], tracker)
             }
             ReindexScope::Path { root, rel_path } => {
-                let root = self
-                    .inner
-                    .store
-                    .read()?
-                    .get_root(root)?
-                    .ok_or(IndexerError::InvalidScope)?;
-                self.refuse_blocked(&root, &tracker)?;
+                let root = known_root(root)?;
+                self.refuse_blocked(&root)?;
                 tracker.scanned(1);
                 accept_path(
                     &self.inner,
@@ -1012,25 +1032,53 @@ impl Scheduler {
                     rel_path,
                     JobTrigger::UserReindex,
                     self.inner.clock.now_ms(),
-                    Some(&tracker),
-                )?;
+                    Some(tracker),
+                )
             }
             // The reconcile owns this scope (SPEC-0007 §5.6).
-            ReindexScope::MissingOnly => {}
+            ReindexScope::MissingOnly => Ok(()),
         }
-        tracker.finish_walk();
-        self.inner.control.wake();
-        Ok(super::JobHandle::new(scope, receiver))
+    }
+
+    /// Walk each root. One that is out of reach does not stop the others: it
+    /// keeps its entries and shows as a failed scan, as in a reconcile
+    /// (SPEC-0007-R73). Only when no root could be read is that an error.
+    fn reindex_roots(
+        &self,
+        roots: &[seeky_core::Root],
+        tracker: &Arc<ScopeTracker>,
+    ) -> Result<(), IndexerError> {
+        let mut walked = false;
+        let mut out_of_reach = None;
+        for root in roots {
+            if self.inner.control.exclusions.root(&root.id).blocked() {
+                continue;
+            }
+            match walk_root(&self.inner, tracker, root) {
+                Ok(()) => {
+                    walked = true;
+                    self.inner.reconcile.mark_walked(&root.id);
+                }
+                Err(error @ IndexerError::Io(_)) => {
+                    tracker.folders_failed(1);
+                    out_of_reach = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let failed = out_of_reach
+            .is_some()
+            .then_some(seeky_core::JobErrorKind::Io);
+        self.inner.reconcile.note_reindex(failed);
+        match out_of_reach {
+            Some(error) if !walked => Err(error),
+            _ => Ok(()),
+        }
     }
 
     /// A folder whose exclusions cannot be read is not indexed (SPEC-0007-R70).
-    fn refuse_blocked(
-        &self,
-        root: &seeky_core::Root,
-        tracker: &ScopeTracker,
-    ) -> Result<(), IndexerError> {
+    fn refuse_blocked(&self, root: &seeky_core::Root) -> Result<(), IndexerError> {
         if self.inner.control.exclusions.root(&root.id).blocked() {
-            tracker.cancel();
             return Err(IndexerError::ExclusionsUnreadable);
         }
         Ok(())
@@ -1163,21 +1211,15 @@ impl Scheduler {
         Ok(enqueued)
     }
 
-    /// Let the open scopes go of paths whose jobs were removed, so a caller
-    /// that waits for a scope does not wait for them.
-    pub(crate) fn on_paths_removed(
+    /// Take files of one root out of the index, each with its waiting jobs, while
+    /// `wanted` holds. Returns how many left.
+    pub(crate) fn remove_files(
         &self,
         root_id: &str,
-        paths: &std::collections::HashSet<String>,
-    ) {
-        if let Ok(trackers) = self.inner.trackers.lock() {
-            for tracker in trackers.iter() {
-                // Not cancelled: a path can be wanted again at any time.
-                let _ = tracker.drop_keys(|key| {
-                    key.root_id == root_id && paths.contains(key.rel_path.as_str())
-                });
-            }
-        }
+        rel_paths: &[String],
+        wanted: impl Fn() -> bool,
+    ) -> Result<usize, seeky_store::StoreError> {
+        remove_files(&self.inner, root_id, rel_paths, wanted)
     }
 
     /// Settle any `ScopeTracker` keys belonging to a removed root so callers
@@ -1832,6 +1874,54 @@ fn remove_path(
     Ok(())
 }
 
+/// [`remove_path`] for many files of one root, in small transactions, while
+/// `wanted` holds. Returns how many left.
+fn remove_files(
+    inner: &Inner,
+    root_id: &str,
+    rel_paths: &[String],
+    wanted: impl Fn() -> bool,
+) -> Result<usize, seeky_store::StoreError> {
+    let mut removed = 0;
+    let mut batch = REMOVE_BATCH;
+    let mut result = Ok(());
+    while removed < rel_paths.len() && wanted() {
+        let end = rel_paths.len().min(removed + batch);
+        let started = Instant::now();
+        result = inner
+            .store
+            .writer()
+            .submit(WriteCommand::RemovePaths {
+                root_id: root_id.to_string(),
+                rel_paths: rel_paths[removed..end].to_vec(),
+            })
+            .and_then(seeky_store::Pending::wait)
+            .map(drop);
+        if result.is_err() {
+            break;
+        }
+        removed = end;
+        let took = started.elapsed();
+        if took < REMOVE_BATCH_TIME / 2 {
+            batch *= 2;
+        } else if took > REMOVE_BATCH_TIME {
+            batch = (batch / 2).max(1);
+        }
+    }
+    // Their jobs are gone, so nobody may wait for them. The keys are not
+    // cancelled: a path can be wanted again at any time.
+    let gone: HashSet<&str> = rel_paths[..removed].iter().map(String::as_str).collect();
+    if !gone.is_empty()
+        && let Ok(trackers) = inner.trackers.lock()
+    {
+        for tracker in trackers.iter() {
+            let _ = tracker
+                .drop_keys(|key| key.root_id == root_id && gone.contains(key.rel_path.as_str()));
+        }
+    }
+    result.map(|()| removed)
+}
+
 fn absolute_path(root: &str, rel_path: &str) -> PathBuf {
     let mut path = PathBuf::from(root);
     for component in rel_path.split('/') {
@@ -1846,35 +1936,48 @@ fn rel_path_of(root: &Path, path: &Path) -> RelPath {
     crate::indexer::relative_rel_path(root, path)
 }
 
-/// Walk one root and enqueue only the differences (SPEC-0007-R27 shape; the
-/// reconcile lands in WP-3.6).
+/// Walk one root as the reconcile does and enqueue only the differences; what
+/// left the folder leaves the index (SPEC-0007-R41, §5.6).
+///
+/// # Errors
+///
+/// `Io` when the root is out of reach, and typed store errors.
 fn walk_root(
     inner: &Arc<Inner>,
     tracker: &Arc<ScopeTracker>,
     root: &seeky_core::Root,
 ) -> Result<(), IndexerError> {
-    let root_path = PathBuf::from(&root.path);
-    let code_indexing = inner.code_indexing.load(Ordering::Acquire);
-    let image_ocr = inner.image_ocr.load(Ordering::Acquire);
     let exclusions = inner.control.exclusions.root(&root.id);
-    let files = crate::indexer::scan_root(&root_path, &root_path, &exclusions);
-    tracker.scanned(files.len());
-    for paths in files.chunks(128) {
-        if tracker.is_cancelled() || inner.control.is_stopping() {
+    let walk = inner
+        .reconcile
+        .walk(root, &exclusions, &tracker.cancelled)?;
+    tracker.scanned(walk.files.len());
+    tracker.folders_failed(walk.unreadable.len());
+    let goes_on = || !tracker.is_cancelled() && !inner.control.is_stopping();
+    let stored = inner.store.read()?.reconcile_files(&root.id)?;
+    let missing: Vec<String> = walk
+        .missing(&stored)
+        .into_iter()
+        .map(|file| file.rel_path.clone())
+        .collect();
+    drop(stored);
+    tracker.removed(remove_files(inner, &root.id, &missing, goes_on)?);
+    for files in walk.files.chunks(128) {
+        if !goes_on() {
             return Ok(());
         }
-        let observed = paths
+        // The size and time in a folder's listing can be old for a file that is
+        // open or has a second name, and the user asked for a full look.
+        let observed = files
             .iter()
-            .filter_map(|path| {
-                let rel_path = rel_path_of(&root_path, path);
-                let class = super::ingress::class_of_rel_path(rel_path.as_str())?;
-                if (class == super::ingress::FileClass::Code && !code_indexing)
-                    || (class == super::ingress::FileClass::Image && !image_ocr)
-                {
-                    return None;
-                }
+            .filter_map(|file| {
+                let path = Path::new(&file.path);
                 let metadata = std::fs::metadata(path).ok()?;
-                Some((path, rel_path, FileSignature::from_metadata(&metadata)))
+                Some((
+                    path,
+                    RelPath(file.rel_path.clone()),
+                    FileSignature::from_metadata(&metadata),
+                ))
             })
             .collect::<Vec<_>>();
         let pending_jobs = {
@@ -1916,31 +2019,6 @@ fn walk_root(
                 .wait()?;
             inner.control.wake();
         }
-    }
-    if tracker.is_cancelled() || inner.control.is_stopping() {
-        return Ok(());
-    }
-    // Files whose rows are gone from the walk leave the index (v1 behavior).
-    // Compute missing paths right before pruning so concurrent fast-lane
-    // inserts from this walk cannot skew the removed count.
-    let keep_set: std::collections::HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
-    let missing = inner
-        .store
-        .read()?
-        .file_paths_under_root(&root.id)?
-        .into_iter()
-        .filter(|path| !keep_set.contains(Path::new(path)))
-        .count();
-    if missing > 0 {
-        inner
-            .store
-            .writer()
-            .submit(WriteCommand::PruneMissing {
-                root_id: root.id.clone(),
-                keep: files,
-            })?
-            .wait()?;
-        tracker.removed(missing);
     }
     Ok(())
 }

@@ -132,7 +132,8 @@ impl IndexControl {
     ///
     /// # Errors
     ///
-    /// `InvalidScope` and typed store errors.
+    /// `InvalidScope`, `Io` when no folder of the scope can be read (their
+    /// entries stay, SPEC-0007-R73), and typed store errors.
     pub fn reindex(&self, scope: ReindexScope) -> Result<JobHandle, IndexerError> {
         self.scheduler.reindex(scope)
     }

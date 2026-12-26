@@ -96,20 +96,40 @@ type RenameOutcome<'a> = (
 
 /// One file the walk observed.
 #[derive(Clone, Debug)]
-struct ObservedFile {
-    path: String,
-    rel_path: String,
+pub(super) struct ObservedFile {
+    pub(super) path: String,
+    pub(super) rel_path: String,
     signature: FileSignature,
     file_key: Option<FileKey>,
 }
 
 /// What one root's walk produced.
 #[derive(Default)]
-struct WalkResult {
-    files: Vec<ObservedFile>,
-    unreadable: Vec<PathBuf>,
+pub(super) struct WalkResult {
+    pub(super) files: Vec<ObservedFile>,
+    /// Folders that could not be read.
+    pub(super) unreadable: HashSet<PathBuf>,
     scanned: u64,
-    root_unavailable: bool,
+}
+
+impl WalkResult {
+    /// The stored files that the walk did not find.
+    ///
+    /// Nothing is known about what is below a folder that could not be read, so
+    /// those files are not missing: a folder out of reach is degraded, never
+    /// emptied (SPEC-0007-R73).
+    pub(super) fn missing<'a>(&self, stored: &'a [ReconcileFile]) -> Vec<&'a ReconcileFile> {
+        let seen: HashSet<&str> = self.files.iter().map(|file| file.path.as_str()).collect();
+        stored
+            .iter()
+            .filter(|file| !seen.contains(file.path.as_str()))
+            .filter(|file| {
+                !Path::new(&file.path)
+                    .ancestors()
+                    .any(|folder| self.unreadable.contains(folder))
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -590,7 +610,6 @@ impl ReconcileCoordinator {
                 break;
             }
             report.roots += 1;
-            let root_path = PathBuf::from(&root.path);
             let exclusions = self.governor.control().exclusions.root(&root.id);
             if exclusions.blocked() {
                 // Without its exclusions the walk would take in what the user
@@ -599,21 +618,12 @@ impl ReconcileCoordinator {
                 report.degraded = true;
                 continue;
             }
-            let walk = walk_root(
-                &root_path,
-                &exclusions,
-                self.config.parallelism,
-                self.code_indexing.load(Ordering::Acquire),
-                self.image_ocr.load(Ordering::Acquire),
-                &cancel,
-                &self.scanned,
-                &self.pause,
-            );
-            if walk.root_unavailable {
+            let Ok(walk) = self.walk(&root, &exclusions, &cancel) else {
                 report.failed = Some(JobErrorKind::Io);
                 report.degraded = true;
                 continue;
-            }
+            };
+            self.scanned.fetch_add(walk.scanned, Ordering::Relaxed);
             if cancel.load(Ordering::SeqCst) {
                 report.cancelled = true;
                 break 'roots;
@@ -676,6 +686,48 @@ impl ReconcileCoordinator {
         report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.finish(report);
         report
+    }
+
+    /// Walk one root. The reconcile and a manual reindex see a folder in the
+    /// same way (SPEC-0007 §5.6).
+    ///
+    /// # Errors
+    ///
+    /// The folder is out of reach. Nothing is known about its files then, so its
+    /// entries stay (SPEC-0007-R73).
+    pub(super) fn walk(
+        &self,
+        root: &Root,
+        exclusions: &RootExclusions,
+        cancel: &AtomicBool,
+    ) -> std::io::Result<WalkResult> {
+        let span = tracing::info_span!("index.scan", files = tracing::field::Empty);
+        let _entered = span.enter();
+        let walk = walk_root(
+            Path::new(&root.path),
+            exclusions,
+            self.config.parallelism,
+            self.code_indexing.load(Ordering::Acquire),
+            self.image_ocr.load(Ordering::Acquire),
+            cancel,
+            &self.pause,
+        )?;
+        span.record("files", walk.files.len());
+        if !walk.unreadable.is_empty() {
+            tracing::warn!(
+                folders = walk.unreadable.len(),
+                "folders that cannot be read keep their entries"
+            );
+        }
+        Ok(walk)
+    }
+
+    /// Note how the walk of a manual reindex ended: it is the last scan of
+    /// [`Self::state`] like any other.
+    pub(super) fn note_reindex(&self, failed: Option<JobErrorKind>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.failed = failed;
+        }
     }
 
     /// The per-root extractor upgrade sweep (SPEC-0007-R62, ADR-0091).
@@ -801,11 +853,9 @@ impl ReconcileCoordinator {
         for file in stored {
             stored_by_path.insert(file.path.as_str(), file);
         }
-        let mut seen: HashSet<&str> = HashSet::with_capacity(walk.files.len());
         let mut created: Vec<&ObservedFile> = Vec::new();
         let mut modified: Vec<&ObservedFile> = Vec::new();
         for file in &walk.files {
-            seen.insert(file.path.as_str());
             match stored_by_path.get(file.path.as_str()) {
                 Some(committed) if signature_matches(committed, file) => {
                     report.unchanged += 1;
@@ -815,20 +865,7 @@ impl ReconcileCoordinator {
             }
         }
 
-        // Stored rows the walk did not see, except under an unreadable
-        // directory: an unavailable volume is degraded, never emptied
-        // (SPEC-0007 §7 Q11).
-        let missing: Vec<&ReconcileFile> = stored
-            .iter()
-            .filter(|file| !seen.contains(file.path.as_str()))
-            .filter(|file| {
-                !walk
-                    .unreadable
-                    .iter()
-                    .any(|prefix| Path::new(&file.path).starts_with(prefix))
-            })
-            .collect();
-
+        let missing = walk.missing(stored);
         let (paired, still_created, after_rename) =
             self.apply_renames(&missing, created, report)?;
         created = still_created;
@@ -1094,8 +1131,7 @@ fn maybe_abort_after_batch(batch: u64) {
 }
 
 /// Walk one root with bounded parallelism and no store lock held (SPEC-0007
-/// §5.6 steps 1-2).
-#[allow(clippy::too_many_arguments)]
+/// §5.6 steps 1-2). An error means that the root itself is out of reach.
 fn walk_root(
     root_path: &Path,
     exclusions: &RootExclusions,
@@ -1103,16 +1139,10 @@ fn walk_root(
     code_indexing: bool,
     image_ocr: bool,
     cancel: &AtomicBool,
-    scanned: &AtomicU64,
     pause: &PauseGate,
-) -> WalkResult {
-    let mut result = WalkResult::default();
-    match std::fs::metadata(root_path) {
-        Ok(metadata) if metadata.is_dir() => {}
-        _ => {
-            result.root_unavailable = true;
-            return result;
-        }
+) -> std::io::Result<WalkResult> {
+    if !std::fs::metadata(root_path)?.is_dir() {
+        return Err(std::io::ErrorKind::NotADirectory.into());
     }
     let workers = parallelism.clamp(1, 32);
     let queue = Mutex::new(QueueState {
@@ -1121,7 +1151,7 @@ fn walk_root(
     });
     let ready = Condvar::new();
     let files = Mutex::new(Vec::new());
-    let unreadable = Mutex::new(Vec::new());
+    let unreadable = Mutex::new(HashSet::new());
     let scanned_count = Mutex::new(0_u64);
     let root = root_path.to_path_buf();
 
@@ -1151,17 +1181,15 @@ fn walk_root(
         }
     });
 
-    result.files = files
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    result.unreadable = unreadable
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    result.scanned = scanned_count
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    scanned.fetch_add(result.scanned, Ordering::Relaxed);
-    result
+    Ok(WalkResult {
+        files: files.into_inner().unwrap_or_else(PoisonError::into_inner),
+        unreadable: unreadable
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner),
+        scanned: scanned_count
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1171,7 +1199,7 @@ fn walk_worker(
     queue: &Mutex<QueueState>,
     ready: &Condvar,
     files: &Mutex<Vec<ObservedFile>>,
-    unreadable: &Mutex<Vec<PathBuf>>,
+    unreadable: &Mutex<HashSet<PathBuf>>,
     scanned_count: &Mutex<u64>,
     cancel: &AtomicBool,
     code_indexing: bool,
