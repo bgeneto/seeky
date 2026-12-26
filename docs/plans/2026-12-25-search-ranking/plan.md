@@ -12,7 +12,8 @@
 
 ## Current state
 
-- **Next:** the time gates of Waves 2, 3, and 5 on a quiet computer: S1, S2, R1, R2, and R5. O2 holds (at most 986 MB of 1,000).
+- **Next:** the maintainer merges Waves 1, 2, 3, and 5 in this order. Every gate is measured. For Wave 5 p95 is 4.0 ms (S1)
+  and 16.6 ms (S2) on `sdc-s`; S5 misses (5.3 instead of 1.5) and is work of Wave 6.
 - **Work in progress:** none on this branch. Every step of Waves 1, 2, 3, and 5 is done, but S5.5: it needs the score
   and comes with Wave 4 (D33), whose branch `-4` starts from this one.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
@@ -1059,6 +1060,14 @@ for new indexing; a tie keeps what exists.
 - What it costs: the note tells the model to answer the checks of the question itself with "yes", so these fields say nothing here.
   The questions had their own check by a second model (S1.16).
 
+### D34 — Four public sets take the place of `miracl-es` (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The plan names `miracl-es` for the languages of text without stemming. It has 10.4 million documents and no files. An
+  index of it takes days on this computer, and it says nothing about files.
+- Decision: the 149 questions in Spanish, French, and German of four sets of this repository take its place in the
+  comparison of the waves. They are few, so a loss is only seen when it is large.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1401,3 +1410,6 @@ for new indexing; a tie keeps what exists.
   802 MB for an A4 page, 904 to 956 MB for RGB pictures of 16.7 and 40 million pixels, and above the limit for
   transparency (1,067) and progressive JPEG (1,021 and 1,140). After: at most 986 MB; progressive JPEG and 16-bit
   pictures that need more than 200 MB are refused (ADR-0113).
+- 2026-12-26 — llm:claude-opus-5-6 — The times of Waves 1 to 3 are measured. S1, S2, S3, R1, R3, R5, and O2 hold. S5
+  misses: a search while Seeky indexes   takes 3.1 to 3.5 times as long as an idle one (limit 1.5). Wave 6 works on it.
+  D34 and finding A37 are new.
