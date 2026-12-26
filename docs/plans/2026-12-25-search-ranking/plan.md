@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** the time gates of Waves 2 and 3 on a quiet computer: S1, S2, R1, R2, R5, and O2 with large pictures.
+- **Next:** the time gates of Waves 2 and 3 on a quiet computer: S1, S2, R1, R2, and R5. O2 holds (at most 986 MB of 1,000).
 - **Work in progress:** none on this branch. Every step of Waves 1, 2, and 3 is done, and the quality gate of Wave 3
   holds. The later waves are on branches that start from this one: `-5` (the screen), then `-4` (one score).
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
@@ -1367,3 +1367,7 @@ for new indexing; a tie keeps what exists.
   63.4, and 65.7 (Wave 1, 2, 3); on the copy of a real index the right file is first for 40.8, 47.0, and 48.7 % of the
   questions. Wave 2 misses Q2 for typed filters (A35) and for questions in another language (A36). The first version of
   Wave 3 missed it for exact questions; the final one holds it. The times are not measured yet.
+- 2026-12-26 — llm:claude-opus-5-6 — The gate O2 with large pictures: the tool counts the decoding now (C60). Before:
+  802 MB for an A4 page, 904 to 956 MB for RGB pictures of 16.7 and 40 million pixels, and above the limit for
+  transparency (1,067) and progressive JPEG (1,021 and 1,140). After: at most 986 MB; progressive JPEG and 16-bit
+  pictures that need more than 200 MB are refused (ADR-0113).

@@ -154,6 +154,8 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C52 | The stored answers of `pool_drafter draft` had the number of a question and not its text. A new draft of the set gives the number to another question | W | S1.16 |
 | C53 | A run without the text model cannot open an index when `SEEKY_OCR_DIR` names a pack, and `blind` does not say why | W | S1.9 |
 | C58 | `qrels-drafter apply-review` leaves a passage as the evidence of a file when a checker gives the passage the grade 0 and keeps that of the file; `judgments add-pool` then refuses the pool. It happened once in 11,126 pairs, and the evidence was taken out by hand. (C54 to C57 are findings of the later waves) | M | S10.1 |
+| C59 | The reader of TIFF files has a memory limit of its own: a page in RGB above about 26.7 million pixels, or with transparency above 20 million, is refused, although ADR-0107 allows 40 million. None of the 154 TIFF files of the real copy is that large | E | S10.1 |
+| C60 | `seeky-bench ocr` decoded every page before the baseline of O2 and left out pictures above 16.8 million pixels, so the memory of decoding was never counted. With it, pictures of 40 million pixels with transparency (1,067 MB) and progressive JPEG (1,021 and 1,140 MB) passed the 1,000 MB of O2 | M | Repaired at the gate of Wave 2: transparency is taken out in place (954 MB), and a picture that needs more than 200 MB to be decoded is refused (ADR-0113) |
 
 ## D. Speed and wasted work
 
