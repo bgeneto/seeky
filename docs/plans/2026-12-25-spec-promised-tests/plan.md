@@ -5,15 +5,15 @@
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-26
 - **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
-- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, R9, R12, R21, R22,
-  R41, R42, R70, R73, R74),
+- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, §5.8, R9, R12, R20,
+  R21, R22, R41, R42, R63, R70, R73, R74),
   SPEC-0012 (§6.1),
   SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34). Only test names: SPEC-0002 (R19, R22, R61,
   R62), SPEC-0006 (R53, R59), SPEC-0009 (R36), SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S2.6
+- **Next:** S2.7
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -139,7 +139,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F12 | The checker takes the "R3" of "gate (R3, §6.2)" for requirement R3 of the spec | run: the correction changes lines 21 and 22 and no other of 2,026 names | S1.2 |
 | F13 | The checker does not see 315 names: those that are only in the column Verification, in the tables of the extensions of SPEC-0002, or in a sentence. Of these, 303 exist, nine are old names of tests that exist (SPEC-0002-R19, R22, and R61, SPEC-0006-R53 and R59, SPEC-0009-R36, SPEC-0010-R17, SPEC-0011-R32, SPEC-0013-R23), one is a second name of a test that is in the list (SPEC-0004-R20), and two do not exist (SPEC-0008-R4, SPEC-0015-R30) | run | S1.4; SPEC-0015-R30 in S4.5 |
 | F14 | Four tests prove less than their names: one never looks at the pending jobs (SPEC-0007-R12); two only call a third one, and one only compares two lists of numbers (SPEC-0007-R45) | read | S2.3, S2.5 |
-| F15 | A walk keeps one small record per file of the folder in memory. SPEC-0007-R20 asks for no buffer without a limit | read | S2.6 |
+| F15 | A walk keeps one small record per file of the folder in memory. SPEC-0007-R20 asks for no buffer without a limit | read; then measured: 0.5 KB for each file, given back at the end | S2.6: R20 now says so ([D9](#decisions)) |
 | F16 | SPEC-0007 does not list two kinds of error (§4.5), and describes a removal with commands that the code no longer uses (R42) | read | S2.4, S2.7 |
 | F17 | A file that arrives, or comes back, while the automatic check or a reindex walks its folder leaves the index again: the walk had listed the folder before, so the file counts as missing. Nothing brings it back until the next check | run | S2.9 |
 | F18 | When the listing of a folder ends with an error, the walk does not notice it, and the files that it did not see count as missing | read | S2.10 |
@@ -168,8 +168,10 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F41 | What a lane finds about a cancelled job is still written down, as failed or as gone. The numbers of removed jobs are given again, so a late answer about a file of a removed folder (a network drive that is down) can end the job of a file of the next folder, which then stays out of the search until the next start | run | S2.13 |
 | F42 | R42 and §5.2 "Latest change wins" describe a comparison with the job row that the code does not make: the lane looks at the file again after it has read it, and a file that changed stays in the queue | read | S2.4 |
 | F43 | A file that a cancel reaches while it is read, and that is asked for again before the reading ends, enters the index with the text that was read so far, as if that were all | run | S2.13 |
-| F44 | On a very busy machine, five older unit tests fail at times. One looks at a counter before the lane has raised it, one gives a step of the exit one second, one expects that a search never ends before it is cancelled, and two failed once and left no message | run: five copies of the unit tests at once | S2.14 |
+| F44 | On a very busy machine, six older tests fail at times. One looks at a counter before the lane has raised it, one gives a step of the exit one second, one expects that a search never ends before it is cancelled, one counts the transactions while the engine still writes some of its own after it opened, and two failed once and left no message | run: five copies of the unit tests at once | S2.14; the third and the fourth are corrected already, each in a commit of its own |
 | F45 | Some older tests hold a lane until the test lets it go. When such a test fails, nobody lets it go, and the run never ends instead of showing the failure | run: a rule broken on purpose | S2.14 |
+| F46 | What the folder watchers report waits in a list without a limit: 20 MB for 20,000 new files that arrive at once. The worker that empties it also looks through its whole batch again for each event | run | S2.6 |
+| F47 | Each change that a watcher reports is a transaction of its own: 13 s for 20,000 new files, against 0.4 s for a walk that finds them | run | not done. The limit of F46 keeps this to about 10,000 files (7 s), after which a walk takes over. It runs in the background, no search waits for it, and reading the files takes far longer |
 
 ## Approach and rejected alternatives
 
@@ -238,8 +240,8 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
   are gone, whatever ended them. Then it gives its memory back (F22, F34 to F41, F43)
 - [x] S2.4 Removal: lines 17, 18, and 19; R42 describes the commands of today (F16)
 - [x] S2.5 Status and writes: lines 6 and 7; the two tests of R45 prove their own names (F14)
-- [ ] S2.6 Limits: line 8. The step also measures the memory of a walk (F15), and the result
-  becomes a fix with its own step or a clearer R20
+- [x] S2.6 Limits: line 8. What waits between the watchers and their worker gets a limit, and past
+  it the folder is walked (F46). The memory of a walk is measured, and R20 names it (F15)
 - [ ] S2.7 Events and errors: lines 10, 11, 12, and 14; §4.5 lists every kind of error (F16)
 - [ ] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
 - [ ] S2.14 The older unit tests that fail on a busy machine no longer depend on its speed (F44),
@@ -247,7 +249,9 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 
 **Acceptance:** SPEC-0007 has no line left. A manual reindex of 20,000 files is not slower than
 today, measured before and after S2.1.
-**Tests:** the names of the table, and `reindex_of_a_folder_out_of_reach_keeps_its_entries`,
+**Tests:** the names of the table, and `a_flood_of_watched_changes_loses_no_file`,
+`a_full_intake_holds_the_watcher_back`, `a_walk_takes_in_the_new_files_of_its_batch`,
+`reindex_of_a_folder_out_of_reach_keeps_its_entries`,
 `reindex_keeps_the_entries_of_an_unreadable_subfolder`,
 `reindex_all_goes_on_after_a_folder_out_of_reach`,
 `a_disk_that_goes_away_during_a_walk_keeps_its_entries`,
@@ -336,6 +340,21 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 | 3 | What happens to `tools/seeky-release`, which no release uses (F11)? | (a) a plan of its own: connect it or remove it, and correct the status of its requirements; (b) leave it | (a), after this plan. The 18 tests of this plan check the real workflow and do not need the answer | nothing here |
 
 ## Decisions
+
+### D9 — What R20 limits, and what happens past the limit (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Options for the watchers: (1) the watcher waits until there is room; (2) past 32,768 events
+  (about 10,000 new files, 10 MB), drop the events and walk their folder; (3) walk whenever a
+  batch has many changes
+- Chosen: (2). The engine already does the same when the operating system loses events. With (1)
+  the system loses them instead, because nobody reads its small buffer meanwhile. With (3) many
+  renamed files would be read again on Windows, where a walk cannot tell that a file was renamed
+- Options for a walk: compare folder by folder; keep a shorter record; say in R20 what a walk
+  keeps
+- Chosen: say it. 0.5 KB for each file is 50 MB for 100,000 files, for a second or two. A removal
+  and a rename are only known when the whole folder was seen
+- Revert: `WATCH_QUEUE` in `crates/seeky-engine/src/watcher/queue.rs`
 
 ### D8 — A renamed file that cannot be looked at leaves the index (2026-12-26)
 
@@ -492,3 +511,12 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   only compared two lists of numbers (F14). `index_status_matches_job_rows` now reads the rows
   on disk; before, it only saw zeros. Each rule was broken on purpose once, and a new test
   failed each time. That showed F45. 71 lines left.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.6: line 8 found F46. What waits between the watchers and
+  their worker now has a limit; past it the folder is walked, and that walk also takes in the
+  new files of the same batch. Measured in release mode, old and new code in turns, files
+  written by eight threads: 20,000 new files wait in the queue after 6.2 s (14.8 s before) and
+  60,000 after 26.6 s (45.8 s before; writing them took 23 to 25 s). 3,000 files stay below the
+  limit and take as long as before (2.6 s). 20,000 files in an ignored folder ask for no walk. A
+  walk of 20,000 files holds 0.5 KB for each (F15). Nine rules were broken on purpose, and a new
+  test failed each time. Each new test ran 400 times or more on a busy machine without a
+  failure. 70 lines left.

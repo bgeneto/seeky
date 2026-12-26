@@ -20,8 +20,8 @@ use crate::session::{SearchSession, SessionError, SessionOutcome, SessionRegistr
 use crate::shutdown::{Deadline, close_store, join_within};
 use crate::text_model_use::TextModelUse;
 use crate::watcher::{
-    RecoveryAction, Transition, WORKER_RESTART_BACKOFF, WatchErrorClass, WatchRecovery, backoff,
-    classify,
+    RecoveryAction, Transition, WORKER_RESTART_BACKOFF, Waiting, WatchErrorClass, WatchQueue,
+    WatchRecovery, backoff, classify,
 };
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -755,6 +755,28 @@ pub enum TestWatchEvent {
     RenameFrom(PathBuf),
     /// The destination half of a rename.
     RenameTo(PathBuf),
+    /// Events were lost.
+    Rescan,
+}
+
+impl TestWatchEvent {
+    fn into_notify(self) -> Event {
+        use notify::event::{CreateKind, DataChange, RemoveKind};
+        let (kind, path) = match self {
+            Self::Create(path) => (EventKind::Create(CreateKind::Any), path),
+            Self::Modify(path) => (
+                EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+                path,
+            ),
+            Self::Remove(path) => (EventKind::Remove(RemoveKind::Any), path),
+            Self::RenameFrom(path) => (EventKind::Modify(ModifyKind::Name(RenameMode::From)), path),
+            Self::RenameTo(path) => (EventKind::Modify(ModifyKind::Name(RenameMode::To)), path),
+            Self::Rescan => {
+                return Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+            }
+        };
+        Event::new(kind).add_path(path)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -768,6 +790,8 @@ enum WatchMessage {
     Fs {
         root_id: String,
         event: Event,
+        /// Its place in the queue. A test that skips the queue has none.
+        _waiting: Option<Waiting>,
     },
     Error {
         root_id: String,
@@ -824,7 +848,7 @@ struct WatchStartFailure {
 struct WatchManager {
     watchers: Mutex<HashMap<String, RecommendedWatcher>>,
     tx: Sender<WatchMessage>,
-    pending: Arc<AtomicUsize>,
+    queue: WatchQueue,
     /// Runtime state of degraded roots; `Root.watch_enabled` stays the
     /// user's preference (ADR-0092 §3).
     recovery: Mutex<WatchRecovery>,
@@ -846,7 +870,7 @@ impl WatchManager {
         Self {
             watchers: Mutex::new(HashMap::new()),
             tx,
-            pending: Arc::new(AtomicUsize::new(0)),
+            queue: WatchQueue::new(),
             recovery: Mutex::new(WatchRecovery::default()),
             log_throttle: Mutex::new(crate::diagnostics::LogThrottle::default()),
             shutting_down: AtomicBool::new(false),
@@ -889,6 +913,33 @@ impl WatchManager {
             .allow(event, root_id, now)
     }
 
+    /// What a root's watcher does with each event and error: hand it to the
+    /// worker, and never wait for it.
+    fn handler(&self, root_id: &str) -> impl Fn(notify::Result<Event>) + Send + 'static {
+        let tx = self.tx.clone();
+        let folder = self.queue.folder();
+        let root_id = root_id.to_string();
+        move |result| {
+            let message = match result {
+                Ok(event) => {
+                    let Some((event, waiting)) = folder.admit(event) else {
+                        return;
+                    };
+                    WatchMessage::Fs {
+                        root_id: root_id.clone(),
+                        event,
+                        _waiting: Some(waiting),
+                    }
+                }
+                Err(error) => WatchMessage::Error {
+                    root_id: root_id.clone(),
+                    error,
+                },
+            };
+            let _ = tx.send(message);
+        }
+    }
+
     /// Install the root's recursive watcher (ADR-0005), built from
     /// [`crate::watcher::watcher_config`] (ADR-0092 §1).
     fn start(
@@ -918,26 +969,9 @@ impl WatchManager {
             return Err(fail(&failure.to_notify()));
         }
 
-        let tx = self.tx.clone();
-        let pending = self.pending.clone();
-        let root_id = root.id.clone();
-        let handler = move |result: notify::Result<Event>| match result {
-            Ok(event) => {
-                pending.fetch_add(1, Ordering::Relaxed);
-                let _ = tx.send(WatchMessage::Fs {
-                    root_id: root_id.clone(),
-                    event,
-                });
-            }
-            Err(error) => {
-                let _ = tx.send(WatchMessage::Error {
-                    root_id: root_id.clone(),
-                    error,
-                });
-            }
-        };
-        let mut watcher = RecommendedWatcher::new(handler, crate::watcher::watcher_config())
-            .map_err(|error| fail(&error))?;
+        let mut watcher =
+            RecommendedWatcher::new(self.handler(&root.id), crate::watcher::watcher_config())
+                .map_err(|error| fail(&error))?;
         watcher
             .watch(root_path, RecursiveMode::Recursive)
             .map_err(|error| fail(&error))?;
@@ -3671,31 +3705,31 @@ impl Engine {
     /// Store errors from the batch.
     #[doc(hidden)]
     pub fn submit_watch_batch_for_test(&self, events: Vec<(String, TestWatchEvent)>) -> Result<()> {
-        use notify::event::{CreateKind, DataChange, RemoveKind};
         let messages = events
             .into_iter()
-            .map(|(root_id, test_event)| {
-                let (kind, path) = match test_event {
-                    TestWatchEvent::Create(path) => (EventKind::Create(CreateKind::Any), path),
-                    TestWatchEvent::Modify(path) => (
-                        EventKind::Modify(ModifyKind::Data(DataChange::Content)),
-                        path,
-                    ),
-                    TestWatchEvent::Remove(path) => (EventKind::Remove(RemoveKind::Any), path),
-                    TestWatchEvent::RenameFrom(path) => {
-                        (EventKind::Modify(ModifyKind::Name(RenameMode::From)), path)
-                    }
-                    TestWatchEvent::RenameTo(path) => {
-                        (EventKind::Modify(ModifyKind::Name(RenameMode::To)), path)
-                    }
-                };
-                WatchMessage::Fs {
-                    root_id,
-                    event: Event::new(kind).add_path(path),
-                }
+            .map(|(root_id, event)| WatchMessage::Fs {
+                root_id,
+                event: event.into_notify(),
+                _waiting: None,
             })
             .collect();
         process_watch_batch(&self.inner, messages)
+    }
+
+    /// Report events as the watcher of `root_id` does: through the queue, to the
+    /// worker, without waiting for it.
+    #[doc(hidden)]
+    pub fn report_watch_events_for_test(&self, root_id: &str, events: Vec<TestWatchEvent>) {
+        let report = self.inner.watcher.handler(root_id);
+        for event in events {
+            report(Ok(event.into_notify()));
+        }
+    }
+
+    /// Let only this many watcher events wait (SPEC-0007-R20).
+    #[doc(hidden)]
+    pub fn limit_watch_queue_for_test(&self, events: usize) {
+        self.inner.watcher.queue.set_limit(events);
     }
 
     /// The store's `FileId` for one root-relative path, so a test can tell a
@@ -5360,14 +5394,7 @@ impl Engine {
     /// The worker stopped.
     #[doc(hidden)]
     pub fn inject_watch_error_for_test(&self, root_id: &str, error: &TestWatchError) -> Result<()> {
-        self.inner
-            .watcher
-            .tx
-            .send(WatchMessage::Error {
-                root_id: root_id.to_string(),
-                error: error.to_notify(),
-            })
-            .map_err(|_| internal!("watch worker stopped"))?;
+        self.inner.watcher.handler(root_id)(Err(error.to_notify()));
         self.flush_watcher_for_test()
     }
 
@@ -5378,15 +5405,7 @@ impl Engine {
     /// The worker stopped.
     #[doc(hidden)]
     pub fn inject_watch_rescan_for_test(&self, root_id: &str) -> Result<()> {
-        let event = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
-        self.inner
-            .watcher
-            .tx
-            .send(WatchMessage::Fs {
-                root_id: root_id.to_string(),
-                event,
-            })
-            .map_err(|_| internal!("watch worker stopped"))?;
+        self.report_watch_events_for_test(root_id, vec![TestWatchEvent::Rescan]);
         self.flush_watcher_for_test()
     }
 
@@ -8099,12 +8118,12 @@ fn collect_watch_changes(messages: Vec<WatchMessage>) -> CollectedWatch {
             WatchMessage::Shutdown | WatchMessage::Barrier(_) => {}
             // SPEC-0007-R63: lost events (queue overflow, ERROR_NOTIFY_ENUM_DIR,
             // MustScanSubDirs) are a reconcile of the root, not an update.
-            WatchMessage::Fs { root_id, event } if event.need_rescan() => {
+            WatchMessage::Fs { root_id, event, .. } if event.need_rescan() => {
                 if !rescans.contains(&root_id) {
                     rescans.push(root_id);
                 }
             }
-            WatchMessage::Fs { root_id, event } => {
+            WatchMessage::Fs { root_id, event, .. } => {
                 let root = root_id.as_str();
                 let tracker = event.attrs.tracker();
                 match &event.kind {
@@ -8306,7 +8325,7 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
         changes = tracing::field::Empty
     )
     .entered();
-    let pending = state.watcher.pending.swap(0, Ordering::Relaxed);
+    let pending = state.watcher.queue.waiting();
     let (changes, watch_errors, rescans) = collect_watch_changes(messages);
     tracing::Span::current().record("changes", changes.len());
     // ADR-0092 §2: a watcher error is a typed watcher issue of its root, never
@@ -8324,13 +8343,13 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
         let class = classify(&error, Path::new(&root.path), &exclusions, false);
         note_watch_failure(state, &root.id, &root.path, class);
     }
-    for root_id in rescans {
-        if state.watcher.throttle("watcher.rescan", &root_id) {
-            crate::diagnostics::watcher_rescan(&root_id);
+    for root_id in &rescans {
+        if state.watcher.throttle("watcher.rescan", root_id) {
+            crate::diagnostics::watcher_rescan(root_id);
         }
         state
             .scheduler
-            .start_reconcile(crate::indexing::ReconcileScope::Root(root_id));
+            .start_reconcile(crate::indexing::ReconcileScope::Root(root_id.clone()));
     }
     if changes.is_empty() {
         return Ok(());
@@ -8435,6 +8454,14 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
     for change in moves {
         state.scheduler.submit_move(change);
     }
+    // The walks that were just asked for find what arrived or changed.
+    events.retain(|event| {
+        !rescans.contains(&event.root_id)
+            || !matches!(
+                event.kind,
+                IndexChangeKind::Created | IndexChangeKind::Modified
+            )
+    });
     state.scheduler.submit_batch(&events);
     update_health(state, |health| {
         health.pending = pending;
@@ -8641,17 +8668,21 @@ fn run_watch_worker(
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+        let ends_batch = |message: &WatchMessage| {
+            matches!(message, WatchMessage::Barrier(_) | WatchMessage::Shutdown)
+        };
+        let mut ended = messages.iter().any(ends_batch);
         let deadline = Instant::now() + Duration::from_millis(600);
-        while !messages
-            .iter()
-            .any(|message| matches!(message, WatchMessage::Barrier(_) | WatchMessage::Shutdown))
-        {
+        while !ended {
             let now = Instant::now();
             if now >= deadline {
                 break;
             }
             match receiver.recv_timeout(deadline - now) {
-                Ok(message) => messages.push(message),
+                Ok(message) => {
+                    ended = ends_batch(&message);
+                    messages.push(message);
+                }
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -9748,6 +9779,7 @@ mod tests {
         WatchMessage::Fs {
             root_id: "root".into(),
             event,
+            _waiting: None,
         }
     }
 
@@ -9817,6 +9849,7 @@ mod tests {
         WatchMessage::Fs {
             root_id: "r1".into(),
             event,
+            _waiting: None,
         }
     }
 
@@ -10046,6 +10079,7 @@ mod tests {
                     paths: vec![vanished_dir.clone()],
                     attrs: Default::default(),
                 },
+                _waiting: None,
             },
             WatchMessage::Fs {
                 root_id: "r1".into(),
@@ -10056,6 +10090,7 @@ mod tests {
                     paths: vec![existing_dir.clone()],
                     attrs: Default::default(),
                 },
+                _waiting: None,
             },
         ];
         let (changes, errors, _) = collect_watch_changes(messages);

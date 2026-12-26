@@ -42,7 +42,6 @@ SPEC-0009-R17 ocr_image_decode_never_panics  # not written yet
 SPEC-0004-R16 odd_split_stratum_is_rejected_before_freeze  # not written yet
 SPEC-0009-R2 os_component_tier_loads_no_graph_and_no_session  # not written yet
 SPEC-0004-R19 passage_qrels_validate_grades_and_target_hashes  # not written yet
-SPEC-0007-R20 pipeline_backpressure_is_bounded  # not written yet
 SPEC-0007-R36 pipeline_errors_are_typed_without_free_text  # not written yet
 SPEC-0003-R32 post_filtering_does_not_hide_truncated_depth  # not written yet
 SPEC-0004-R20 promotion_rejects_missing_provenance  # not written yet

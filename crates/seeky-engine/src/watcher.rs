@@ -8,6 +8,11 @@
 //!   and callback errors alike.
 //! - [`WatchRecovery`] is the per-root runtime state of degraded roots: when to
 //!   retry the watcher and when to reconcile the root instead.
+//! - [`WatchQueue`] limits the events that wait for the worker.
+
+mod queue;
+
+pub(crate) use queue::{Waiting, WatchQueue};
 
 use crate::exclusions::RootExclusions;
 use crate::indexer;

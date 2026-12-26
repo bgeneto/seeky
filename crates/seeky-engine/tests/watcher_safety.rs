@@ -12,7 +12,9 @@ mod common;
 
 use common::{RecordingEvents, TestDir, lexical_engine, write_documents};
 use seeky_core::{GovernorMode, ReindexScope};
-use seeky_engine::{Engine, HealthIssue, HealthIssueDomain, HealthIssueKind, Root, TestWatchError};
+use seeky_engine::{
+    Engine, HealthIssue, HealthIssueDomain, HealthIssueKind, Root, TestWatchError, TestWatchEvent,
+};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,6 +45,13 @@ fn settle(engine: &Engine) -> bool {
                 .iter()
                 .all(|lane| lane.pending == 0 && lane.in_flight == 0)
     })
+}
+
+/// Every path of a root that has a row or a waiting job.
+fn known_paths(engine: &Engine, root: &Root) -> Vec<String> {
+    let mut known = engine.known_paths_for_test(&root.id).expect("known paths");
+    known.sort();
+    known
 }
 
 fn files_total(engine: &Engine) -> u64 {
@@ -421,6 +430,70 @@ fn rescan_flag_triggers_a_reconcile() -> TestResult {
         "the rescan reconciled the root"
     );
     assert!(engine.reconcile_runs_for_test() > runs);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R20, R63: events that find no room are dropped, and a walk of their
+// folder finds what they told of.
+#[test]
+fn a_flood_of_watched_changes_loses_no_file() -> TestResult {
+    let (test_dir, engine, root) = watched_root("watch-flood")?;
+    let corpus = test_dir.join("corpus");
+    // Only the events below go to the worker.
+    engine.set_root_watching(&root.id, false)?;
+    assert!(settle(&engine));
+    let mut expected = vec!["document-01.txt".to_string(), "document-02.txt".to_string()];
+    let mut events = vec![TestWatchEvent::Remove(corpus.join("document-00.txt"))];
+    std::fs::remove_file(corpus.join("document-00.txt"))?;
+    for index in 0..20 {
+        let name = format!("new-{index:02}.txt");
+        std::fs::write(corpus.join(&name), "A renewal clause in a flood of files.")?;
+        events.push(TestWatchEvent::Create(corpus.join(&name)));
+        expected.push(name);
+    }
+    let runs = engine.reconcile_runs_for_test();
+    engine.limit_watch_queue_for_test(4);
+    engine.report_watch_events_for_test(&root.id, events);
+    assert!(
+        wait_until(|| known_paths(&engine, &root) == expected),
+        "the walk finds each file whose event was dropped"
+    );
+    assert!(settle(&engine));
+    assert!(engine.reconcile_runs_for_test() > runs);
+    assert!(issues(&engine).is_empty(), "{:?}", issues(&engine));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R63: the new files of a batch that asks for a walk are left to the
+// walk. A removal does not wait for it.
+#[test]
+fn a_walk_takes_in_the_new_files_of_its_batch() -> TestResult {
+    let (test_dir, engine, root) = watched_root("watch-walk-batch")?;
+    let corpus = test_dir.join("corpus");
+    engine.set_root_watching(&root.id, false)?;
+    assert!(settle(&engine));
+    let (gone, new) = (corpus.join("document-00.txt"), corpus.join("new.txt"));
+    std::fs::remove_file(&gone)?;
+    std::fs::write(&new, "A renewal clause next to a lost event.")?;
+    let control = engine.index_control();
+    control.set_reconcile_pause_after_scanned(Some(1));
+    engine.submit_watch_events_for_test(
+        &root.id,
+        vec![
+            TestWatchEvent::Remove(gone),
+            TestWatchEvent::Create(new),
+            TestWatchEvent::Rescan,
+        ],
+    )?;
+    assert!(control.wait_for_reconcile_pause(Duration::from_secs(30)));
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(30)));
+    let left = ["document-01.txt", "document-02.txt"];
+    assert_eq!(known_paths(&engine, &root), left);
+    control.release_reconcile_pause();
+    assert!(settle(&engine));
+    assert_eq!(known_paths(&engine, &root), [left[0], left[1], "new.txt"]);
     engine.shutdown()?;
     Ok(())
 }

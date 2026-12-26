@@ -4559,15 +4559,26 @@ mod tests {
         Ok(())
     }
 
-    // SPEC-0007-R67: the exit does not wait for room in a queue that the ingest
-    // thread no longer empties.
-    #[test]
-    fn shutdown_does_not_block_on_a_full_intake() -> Result<(), Box<dyn std::error::Error>> {
+    fn removed(harness: &Harness) -> FileChangeEvent {
+        FileChangeEvent {
+            root_id: harness.root.clone(),
+            rel_path: RelPath("committed.txt".into()),
+            kind: ChangeKind::Removed,
+            file_key: None,
+            observed_at_ms: 1,
+        }
+    }
+
+    /// A scheduler whose intake is full: the ingest thread waits at the commit
+    /// of a change until the sender is dropped.
+    fn full_intake(
+        name: &str,
+    ) -> Result<(Harness, std::sync::mpsc::Sender<()>), Box<dyn std::error::Error>> {
         let (parked_sender, parked) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let armed = Arc::new(AtomicBool::new(false));
         let (hook, released) = (Arc::clone(&armed), Mutex::new(released));
-        let dir = TestDir::new("full-intake")?;
+        let dir = TestDir::new(name)?;
         let data = dir.join("data");
         let store = Store::open_with(
             StoreConfig::new(data.clone()),
@@ -4591,23 +4602,54 @@ mod tests {
             None,
             true,
         )?;
-        let removed = || FileChangeEvent {
-            root_id: harness.root.clone(),
-            rel_path: RelPath("committed.txt".into()),
-            kind: ChangeKind::Removed,
-            file_key: None,
-            observed_at_ms: 1,
-        };
         assert!(wait_until(
             || harness.scheduler.status().lanes[0].in_flight == 0
         ));
         armed.store(true, Ordering::SeqCst);
-        harness.scheduler.submit(removed());
+        harness.scheduler.submit(removed(&harness));
         parked.recv()?;
         for _ in 0..INTAKE_CAPACITY {
-            harness.scheduler.submit(removed());
+            harness.scheduler.submit(removed(&harness));
         }
+        Ok((harness, release))
+    }
 
+    // SPEC-0007-R20: a change that finds the intake full waits with its sender,
+    // and is not lost.
+    #[test]
+    fn a_full_intake_holds_the_watcher_back() -> Result<(), Box<dyn std::error::Error>> {
+        let (harness, release) = full_intake("intake-holds")?;
+        std::fs::write(harness._dir.join("corpus").join("late.txt"), "late")?;
+        let late = FileChangeEvent {
+            rel_path: RelPath("late.txt".into()),
+            kind: ChangeKind::Created,
+            ..removed(&harness)
+        };
+        let (sent, taken) = std::sync::mpsc::channel();
+        let scheduler = Scheduler {
+            inner: Arc::clone(&harness.scheduler.inner),
+        };
+        let sender = std::thread::spawn(move || {
+            scheduler.submit(late);
+            let _ = sent.send(());
+        });
+        let early = taken.recv_timeout(Duration::from_millis(100));
+        assert!(early.is_err(), "the sender waits for room");
+        drop(release);
+        taken.recv_timeout(Duration::from_secs(60))?;
+        assert!(sender.join().is_ok());
+        assert!(harness.scheduler.wait_for_intake(Duration::from_secs(60)));
+        let known = harness.store.read()?.known_rel_paths(&harness.root)?;
+        assert!(known.contains(&"late.txt".to_string()), "{known:?}");
+        harness.finish();
+        Ok(())
+    }
+
+    // SPEC-0007-R67: the exit does not wait for room in a queue that the ingest
+    // thread no longer empties.
+    #[test]
+    fn shutdown_does_not_block_on_a_full_intake() -> Result<(), Box<dyn std::error::Error>> {
+        let (harness, release) = full_intake("full-intake")?;
         let (done, ended) = std::sync::mpsc::channel();
         let scheduler = Scheduler {
             inner: Arc::clone(&harness.scheduler.inner),
