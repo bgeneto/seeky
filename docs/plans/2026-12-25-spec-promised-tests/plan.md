@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S3.2
+- **Next:** S4.1
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -310,7 +310,7 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 ### Wave 3 — Providers and installation (SPEC-0012, SPEC-0013)
 
 - [x] S3.1 Providers: lines 24, 25, and 26, with models and sessions made for tests
-- [ ] S3.2 Installation: lines 27, 28, and 29, in `repository_hygiene.rs`
+- [x] S3.2 Installation: lines 27, 28, and 29, in `repository_hygiene.rs`
 
 **Acceptance:** SPEC-0013 has no line left, and SPEC-0012 only line 23, with its new reason.
 **Tests:** the names of the table.
@@ -718,3 +718,8 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   accelerator cannot do is done on the CPU in the same call, and a change of provider keeps the
   model, the generation, and the vectors. Six rules broken on purpose were noticed, and 60 runs
   in parallel passed
+- 2026-12-26 — llm:claude-opus-5-6 — S3.2 done, and with it Wave 3: lines 27, 28, and 29, in
+  `repository_hygiene.rs`. ADR-0007 is marked in both places. No text of the screens in English
+  or Portuguese, no field, and no download asks for an account or a key; three texts say that
+  there is none. Nothing in the packages, the settings, or the code replaces the program. No
+  defect found. Nine rules broken on purpose were noticed
