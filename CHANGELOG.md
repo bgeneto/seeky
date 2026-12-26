@@ -21,6 +21,7 @@ lines, the oldest released versions move to
 ### Changed
 
 - Searches with common words take less time on large indexes: very common Portuguese and English function words (`de`, `do`, `the`, `of`...) leave a plain query, and two or three letters that very many words start with match whole words only. Quoted phrases still use every word ([ADR-0104](docs/adr/0104-function-words-leave-the-full-text-query.md), [report](docs/benchmarks/results/2026-12-25-common-words-in-search/report.md)).
+- Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
 
 ## 0.7.9 - 2026-12-24
 
