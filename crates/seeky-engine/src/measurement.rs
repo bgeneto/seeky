@@ -12,9 +12,9 @@ use std::path::Path;
 pub struct IndexedFile {
     /// Number of the file in this index.
     pub file_id: i64,
-    /// The `doc_id` with which a search names the file. `None` when the file
-    /// has no passage: no search can give it.
-    pub document_id: Option<String>,
+    /// The `doc_id` with which a search names the file. A file without a
+    /// passage has one too: a search can find it by its name.
+    pub document_id: String,
     /// Path of the indexed folder.
     pub root: String,
     /// Path below that folder, with `/` separators.
@@ -37,10 +37,9 @@ pub struct IndexedFile {
 
 impl Engine {
     /// Give each file of the index to `each`, in the order of `file_id`, until
-    /// it breaks: the files that a search can give, and the files without
-    /// text. All of them are of one state of the index, and one file at a time
-    /// is in memory. Files of a folder whose removal is not finished are left
-    /// out, as a search leaves them out.
+    /// it breaks, with and without text. All of them are of one state of the
+    /// index, and one file at a time is in memory. Files of a folder whose
+    /// removal is not finished are left out, as a search leaves them out.
     ///
     /// For a measurement. Never a Tauri command: it gives paths and text.
     ///
@@ -69,7 +68,7 @@ impl Engine {
             };
             each(IndexedFile {
                 file_id: file.file_id,
-                document_id: (!file.passages.is_empty()).then_some(file.doc_id),
+                document_id: file.doc_id,
                 root: root.clone(),
                 relative_path: file.rel_path,
                 root_name: root_name.clone(),

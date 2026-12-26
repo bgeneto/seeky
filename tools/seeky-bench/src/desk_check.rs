@@ -19,10 +19,10 @@ use crate::engine::EngineAdapter;
 use crate::environment::{self, RunConfig};
 use crate::private_index::{
     self, QuietPanics, SCRATCH_NAME, ScratchIndex, refuse_live_folder, refuse_live_index,
-    refuse_repository, unsaid,
+    refuse_repository, require_vectors, search, unsaid,
 };
 use crate::{Failure, Result};
-use seeky_engine::{Engine, RootCoverage, SearchOptions, SearchRequest};
+use seeky_engine::Engine;
 use seeky_eval::{
     CommitInfo, ComparisonReport, EvaluationConfiguration, EvaluationResult, IndexReaders,
     LanguageSlice, QueryContext, QueryKind, Split, SystemInfo,
@@ -36,26 +36,17 @@ use std::io::{ErrorKind, Write as _};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
-/// The number of results that the application asks for
-/// (`apps/desktop/src/search/resultLimit.ts`).
-pub const SEARCH_LIMIT: usize = 24;
 const DEFAULT_PER_KIND: usize = 200;
 const MOST_PER_KIND: usize = 1000;
 const RECORD: &str = "desk-check.json";
 const SUMMARY: &str = "summary.md";
 const RECORD_KIND: &str = "desk_check";
 const SCHEMA: u32 = 1;
-/// A text for the first search of a run with a model. It is no question of the
-/// index.
-const PROBE: &str = "the report of the last meeting";
 /// Searches that run at the same time; none of them is timed here. The engine
 /// has places for four (SPEC-0002-R34), and a search gives its place back a
 /// moment after its last list, so two never find it full.
 const SEARCHES_AT_ONCE: usize = 2;
-/// How long a run waits until the store has counted its vectors.
-const COUNT_LIMIT: Duration = Duration::from_secs(600);
 
 /// The names of `desk.proportions` in the profile `sdc-desk`, each with the
 /// value of an index. An index does not know the bytes of a file without text,
@@ -466,72 +457,6 @@ fn measure(
     })
 }
 
-/// A run with a model measures the application only when each passage has a
-/// vector and the model of the run made them.
-fn require_vectors(adapter: &EngineAdapter) -> Result<()> {
-    let engine = adapter.engine();
-    let unreadable = |_| Failure::engine("cannot count the vectors of the copy");
-    let passages = engine.status().map_err(unreadable)?.counts.chunks;
-    if passages == 0 {
-        return Ok(());
-    }
-    let started = Instant::now();
-    let roots = loop {
-        let roots = engine.semantic_coverage().map_err(unreadable)?;
-        if !roots.iter().any(|root| root.counting) {
-            break roots;
-        }
-        if started.elapsed() > COUNT_LIMIT {
-            return Err(Failure::engine(
-                "INDEX_INCOMPATIBLE: the store has not finished to count its vectors",
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    };
-    let passages = u64::try_from(passages).unwrap_or_default();
-    if let Some((embedded, owed)) = missing_vectors(passages, &roots) {
-        return Err(Failure::engine(format!(
-            "INDEX_INCOMPATIBLE: {embedded} of {owed} passages of the index have vectors, and a \
-             run with a model needs all of them; copy an index with all its vectors, or name a \
-             --config with `\"semantic\": false`"
-        )));
-    }
-    if engine.ranking_config().candidate.dense == 0 {
-        return Ok(());
-    }
-    if search(adapter, PROBE)?.response.semantic_used {
-        return Ok(());
-    }
-    let embedded: u64 = roots.iter().map(|root| root.passages_embedded).sum();
-    Err(Failure::engine(format!(
-        "INDEX_INCOMPATIBLE: no query vector fits the {embedded} vectors of the index: the model \
-         of this run did not make them, or no model is loaded (SEEKY_MODEL_DIR, SEEKY_ORT_LIB)"
-    )))
-}
-
-/// The passages with a vector, and those that owe one, where one is missing. A
-/// file can leave passages without a vector on purpose; they are not owed.
-/// `passages` are all of the index.
-fn missing_vectors(passages: u64, roots: &[RootCoverage]) -> Option<(u64, u64)> {
-    let embedded: u64 = roots.iter().map(|root| root.passages_embedded).sum();
-    if roots.iter().any(|root| root.generation_id.is_none()) {
-        return Some((embedded, passages));
-    }
-    let owed: u64 = roots.iter().map(|root| root.passages_total).sum();
-    (embedded < owed).then_some((embedded, owed))
-}
-
-/// One search, as the application makes it.
-fn search(adapter: &EngineAdapter, query: &str) -> Result<seeky_engine::SearchOutcome> {
-    let request = SearchRequest {
-        query: query.to_string(),
-        limit: Some(SEARCH_LIMIT),
-    };
-    adapter
-        .final_list(&request, SearchOptions::default())
-        .map_err(|failure| unsaid("a search in the copy failed", failure))
-}
-
 /// Ask each question.
 fn ask(
     adapter: &EngineAdapter,
@@ -676,9 +601,7 @@ impl DeskSource for IndexSource<'_> {
                     .entry(language_name(file.language.as_deref()))
                     .or_default() += 1;
                 private_index::note_readers(&mut seen.readers, &file);
-                if let Some(document) = &file.document_id {
-                    seen.documents.insert(document.clone(), number);
-                }
+                seen.documents.insert(file.document_id.clone(), number);
                 ControlFlow::Continue(())
             })
             .map_err(|_| Failure::engine("cannot read the files of the copy"))?;
@@ -1066,21 +989,6 @@ mod tests {
         assert_eq!(place(hits, &documents, &[2, 3]), Some(2));
         assert_eq!(place(hits, &documents, &[4]), None);
         assert_eq!(place([], &documents, &[1]), None);
-    }
-
-    #[test]
-    fn a_passage_without_a_vector_is_missing_unless_it_is_left_out_on_purpose() {
-        let root =
-            |generation, total, embedded| RootCoverage::new("r", generation, total, embedded);
-
-        // 12 passages, of which 2 are left out on purpose.
-        assert_eq!(missing_vectors(12, &[root(Some(1), 10, 10)]), None);
-        assert_eq!(
-            missing_vectors(12, &[root(Some(1), 8, 8), root(Some(1), 4, 3)]),
-            Some((11, 12))
-        );
-        // No vectors at all: each passage owes one.
-        assert_eq!(missing_vectors(12, &[root(None, 0, 0)]), Some((0, 12)));
     }
 
     #[test]

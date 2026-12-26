@@ -1252,8 +1252,10 @@ pub fn render_markdown(report: &Report) -> String {
         let _ = writeln!(out, "### Quality\n");
         let _ = writeln!(
             out,
-            "| System | Weighted nDCG@10 | pt | en | cross-lingual | other | Recall@100 | MRR@10 |\n|---|---:|---:|---:|---:|---:|---:|---:|\n| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| System | Questions | Macro nDCG@10 | Weighted nDCG@10 | pt | en | cross-lingual | other | Recall@100 | MRR@10 |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             escape(&report.system.system_id),
+            report.dataset.query_count,
+            format_metric(quality.macro_metrics.get("ndcg_10").copied().flatten()),
             format_metric(quality.weighted_primary),
             language_metric(quality, "pt", "ndcg_10"),
             language_metric(quality, "en", "ndcg_10"),

@@ -265,6 +265,14 @@ button:focus-visible, h1:focus-visible { outline: 2px solid var(--focus); outlin
     byId("status").textContent = t("saved");
   }
 
+  // The second click of a double click would act on the next pair, which the
+  // person has not seen yet.
+  function onClick(id, action) {
+    byId(id).addEventListener("click", (event) => {
+      if (event.detail <= 1) action();
+    });
+  }
+
   document.documentElement.lang = language;
   byId("equal").textContent = t("equal", { count: data.equal });
   if (total === 0) {
@@ -280,12 +288,15 @@ button:focus-visible, h1:focus-visible { outline: 2px solid var(--focus); outlin
     byId(id).textContent = t(id);
   }
   for (const choice of CHOICES) {
-    byId("answer-" + choice).addEventListener("click", () => choose(choice));
+    onClick("answer-" + choice, () => choose(choice));
   }
-  byId("previous").addEventListener("click", () => show(at - 1));
-  byId("next").addEventListener("click", () => show(at + 1));
-  byId("save").addEventListener("click", save);
+  onClick("previous", () => show(at - 1));
+  onClick("next", () => show(at + 1));
+  onClick("save", save);
   document.addEventListener("keydown", (event) => {
+    // A browser clicks the focused button again and again while Enter or Space
+    // is held.
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
     // Alt with an arrow goes back in the browser; a held key is one answer.
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat) return;
     if (!Object.hasOwn(KEYS, event.key)) return;

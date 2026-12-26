@@ -10,12 +10,11 @@ use crate::corpus::BenchPaths;
 use crate::engine::{EngineAdapter, relative_path};
 use crate::environment::{self, RunConfig};
 use crate::private_index::{
-    self, QuietPanics, ScratchIndex, refuse_live_index, refuse_repository, unsaid,
+    self, QuietPanics, SEARCH_LIMIT, ScratchIndex, refuse_live_index, refuse_repository,
+    require_vectors, unsaid,
 };
 use crate::{Failure, Parsed, Result, parse_flags, perf};
-use seeky_engine::{
-    ComponentRole, ComponentStatus, SearchHit, SearchOptions, SearchRequest, SearchResponse,
-};
+use seeky_engine::{ComponentRole, ComponentStatus, SearchHit, SearchResponse};
 use seeky_eval::{CommitInfo, SystemInfo};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -30,8 +29,6 @@ const KEY_KIND: &str = "blind_key";
 const ANSWERS_KIND: &str = "blind_answers";
 /// Files in each list, when `--depth` does not say.
 const DEFAULT_DEPTH: usize = 20;
-/// The most results that a user of the application can see.
-const MAX_DEPTH: u64 = 50;
 const PAGE: &str = include_str!("blind.html");
 
 /// The lists of one system, as `--lists` writes them.
@@ -186,7 +183,8 @@ fn lists(paths: &BenchPaths, parsed: &Parsed) -> Result<()> {
     refuse_live_index(index)?;
     refuse_repository(target, "--lists")?;
     let depth = match parsed.value("--depth") {
-        Some(value) => perf::parse_positive("--depth", value, MAX_DEPTH)? as usize,
+        // A list cannot hold more files than the application asks results for.
+        Some(value) => perf::parse_positive("--depth", value, SEARCH_LIMIT as u64)? as usize,
         None => DEFAULT_DEPTH,
     };
     let config = match parsed.value("--config") {
@@ -240,6 +238,9 @@ fn measure(
              --config file",
         ));
     }
+    if config.semantic {
+        require_vectors(adapter)?;
+    }
     let system = adapter
         .measured_system(config, None, private_index::readers(engine)?)
         .map_err(|failure| unsaid("the system of the run cannot be named", failure))?
@@ -260,17 +261,9 @@ fn measure(
 
     let total = queries.len();
     for (number, query) in queries.iter_mut().enumerate() {
-        let request = SearchRequest {
-            query: query.text.clone(),
-            // More than any depth: the engine lowers it to the most that a
-            // user of the application can choose.
-            limit: Some(crate::DEFAULT_LIMIT),
-        };
-        let outcome = adapter
-            .final_list(&request, SearchOptions::default())
-            .map_err(|failure| {
-                unsaid(&format!("search {} of {total} failed", number + 1), failure)
-            })?;
+        let outcome = private_index::search(adapter, &query.text).map_err(|failure| {
+            unsaid(&format!("search {} of {total} failed", number + 1), failure)
+        })?;
         query.files = by_file(outcome.response, &roots, depth)?;
     }
     let size = IndexSize {

@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub use unanswered::{ValueChange, in_one_place, long_words, text_key, value_changes};
+pub(crate) use words::is_function_word;
 
 /// The seed of the questions when none is given.
 pub const DEFAULT_QUESTION_SEED: &str = "sdc-desk-v1";

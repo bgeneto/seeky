@@ -30,7 +30,7 @@ fn read_json(path: &Path) -> Value {
 
 /// `seeky-bench blind` with `args`, as a process. `home` is where the folders
 /// of the user are, and no model or pack is named.
-fn blind_at(home: Option<&Path>, args: &[&dyn AsRef<std::ffi::OsStr>]) -> Output {
+fn blind_command(home: Option<&Path>, args: &[&dyn AsRef<std::ffi::OsStr>]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_seeky-bench"));
     command.arg("blind");
     for argument in args {
@@ -53,7 +53,11 @@ fn blind_at(home: Option<&Path>, args: &[&dyn AsRef<std::ffi::OsStr>]) -> Output
             .env("HOME", home)
             .env("XDG_DATA_HOME", home.join("xdg"));
     }
-    command.output().unwrap()
+    command
+}
+
+fn blind_at(home: Option<&Path>, args: &[&dyn AsRef<std::ffi::OsStr>]) -> Output {
+    blind_command(home, args).output().unwrap()
 }
 
 fn blind(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Output {
@@ -695,9 +699,10 @@ function load() {
       setAttribute(name, value) { this.attributes[name] = String(value); },
       getAttribute(name) { return this.attributes[name]; },
       addEventListener(type, call) { this.listeners[type] = call; },
-      click() {
+      // `detail` counts the clicks of a double click; the keyboard gives 0.
+      click(detail = 0) {
         if (this.download) saved.push(blobs.get(this.href));
-        if (this.listeners.click) this.listeners.click();
+        if (this.listeners.click) this.listeners.click({ detail });
       },
       focus() {},
     };
@@ -731,9 +736,14 @@ function load() {
     const walk = (node) => [node.textContent, ...node.children.flatMap(walk)];
     return walk(document.getElementById(id)).filter(Boolean);
   };
-  const press = (key, more = {}) =>
-    keys.forEach((call) => call({ key, preventDefault() {}, ...more }));
-  return { document, text, press, click: (id) => document.getElementById(id).click() };
+  // Whether the page stopped what the browser would do with the key.
+  const press = (key, more = {}) => {
+    let prevented = false;
+    keys.forEach((call) => call({ key, preventDefault() { prevented = true; }, ...more }));
+    return prevented;
+  };
+  const click = (id, detail = 1) => document.getElementById(id).click(detail);
+  return { document, text, press, click };
 }
 
 const page = load();
@@ -749,7 +759,16 @@ page.press("1", { ctrlKey: true });
 page.press("ArrowLeft", { altKey: true });
 page.press("ArrowDown");
 page.press("x");
+// The second click of a double click, on each kind of button that moves.
+for (const id of ["answer-left", "answer-same", "answer-right", "next"]) page.click(id, 2);
 const untouched = page.text("heading");
+// The browser clicks a focused button again while Enter is held.
+const stopped = [
+  page.press("Enter", { repeat: true }),
+  page.press(" ", { repeat: true }),
+  page.press("Enter"),
+  page.press(" "),
+];
 page.press("1");
 page.press("ArrowRight");
 page.press("3");
@@ -760,7 +779,7 @@ page.click("save");
 const again = load();
 again.click("save");
 process.stdout.write(JSON.stringify({
-  first, untouched,
+  first, untouched, stopped,
   saved: saved.map((file) => JSON.parse(file)),
   reloaded: again.text("heading"),
   progress: again.text("progress"),
@@ -814,9 +833,11 @@ fn the_script_of_the_page_keeps_and_saves_answers_only() {
         assert!(shown.contains(&json!("synthetic/desk")), "{side}");
     }
     assert_eq!(run["first"]["notice"], "");
-    // A key with a modifier, the key that scrolls, and another key answer
-    // nothing.
+    // A key with a modifier, the key that scrolls, another key, and the second
+    // click of a double click answer nothing.
     assert_eq!(run["untouched"], json!(["Search 1 of 4"]));
+    // A held Enter or Space is one click; a single press stays one.
+    assert_eq!(run["stopped"], json!([true, true, false, false]));
     // Pairs 1 to 3 got left, right, same; then pair 2 was changed to right
     // again after two steps back.
     let answers = answers(&key["page"], &[(1, "left"), (2, "right"), (3, "same")]);
@@ -960,7 +981,8 @@ fn queries_come_from_a_text_file_too_and_equal_ids_are_refused() {
         assert!(!message.contains("secret"), "{name}: {message}");
         assert!(!lists.exists(), "{name}");
     }
-    for depth in ["0", "51"] {
+    // No list holds more files than the application shows results.
+    for depth in ["0", "25"] {
         let message = failed(
             &blind(&[
                 &"--index",
@@ -976,6 +998,43 @@ fn queries_come_from_a_text_file_too_and_equal_ids_are_refused() {
         );
         assert!(message.contains("--depth"), "{message}");
     }
+}
+
+/// A run that searches with a model is that of the application only when the
+/// passages of the index have the vectors of that model.
+#[test]
+fn an_index_without_vectors_makes_no_lists_of_a_model() {
+    let work = tempfile::tempdir().unwrap();
+    let data = small_index(work.path());
+    let queries = work.path().join("queries.txt");
+    write(&queries, "house\n");
+    let lists = work.path().join("output/lists.json");
+    // A folder that is named as the model and holds none: the check for a
+    // missing model passes, and no query gets a vector.
+    let model = work.path().join("model");
+    std::fs::create_dir_all(&model).unwrap();
+
+    let run = blind_command(
+        Some(&work.path().join("home")),
+        &[
+            &"--index",
+            &data,
+            &"--queries",
+            &queries,
+            &"--lists",
+            &lists,
+        ],
+    )
+    .env("SEEKY_MODEL_DIR", &model)
+    .output()
+    .unwrap();
+
+    let message = failed(&run, 4);
+    assert!(
+        message.contains("INDEX_INCOMPATIBLE: 0 of 3 passages"),
+        "{message}"
+    );
+    assert!(!lists.exists());
 }
 
 /// The application, without a model, would give lists of its words only, and
@@ -1186,8 +1245,8 @@ fn blind_refuses_the_live_index_and_each_path_in_a_repository() {
     assert!(!output.exists() && !new_output.exists());
 }
 
-/// The lists ask for more than the application shows by default, so what the
-/// application shows has to be the head of them.
+/// A shorter request gives the head of a longer one, so the limit changes no
+/// place in a list of words.
 #[test]
 fn a_search_with_the_limit_of_the_application_is_the_head_of_a_longer_one() {
     let work = tempfile::tempdir().unwrap();

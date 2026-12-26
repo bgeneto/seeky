@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use seeky_bench::desk_check::SEARCH_LIMIT;
+use seeky_bench::private_index::SEARCH_LIMIT;
 use seeky_engine::{Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

@@ -11,6 +11,7 @@ use crate::artifact::ArtifactDir;
 use crate::corpus::{self, BenchPaths};
 use crate::engine::{self, EngineAdapter};
 use crate::environment::EvaluationSettings;
+use crate::eval::was_cut_before_filter;
 use crate::perf::budget::Tier;
 use crate::{DEFAULT_METRICS, DEFAULT_SEED, Failure, Result, command_display};
 use seeky_engine::{SearchMode, SearchOptions, SearchRequest};
@@ -98,6 +99,13 @@ struct Quality {
     success_1: Option<f64>,
     queries_without_positive: usize,
     unavailable_metrics: Vec<String>,
+    /// SPEC-0003-R32; a run that does not search has none.
+    #[serde(skip_serializing_if = "is_zero")]
+    cut_before_filter: u64,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Serialize)]
@@ -198,6 +206,7 @@ struct EngineMeasurement {
     load_ms: f64,
     query_p95_ms: Option<f64>,
     queries: usize,
+    cut_before_filter: u64,
     system: SystemInfo,
     exposure: Option<serde_json::Value>,
 }
@@ -501,7 +510,10 @@ fn deployed_result(
             .clone()
             .unwrap_or_else(|| "seeky-engine".to_string()),
         run_trec_sha256: None,
-        quality: quality_from(&measurement.evaluation),
+        quality: Quality {
+            cut_before_filter: measurement.cut_before_filter,
+            ..quality_from(&measurement.evaluation)
+        },
         cost,
         measured: Some(Measured {
             system: measurement.system.clone(),
@@ -711,6 +723,7 @@ fn run_engine_system(
 
     let mut document_rows: BTreeMap<String, Vec<(String, f64)>> = BTreeMap::new();
     let mut samples_ms = Vec::new();
+    let mut cut_before_filter = 0_u64;
     for query in dataset.queries() {
         let filter = match query
             .filters
@@ -737,6 +750,7 @@ fn run_engine_system(
             },
         )?;
         samples_ms.push(began.elapsed().as_secs_f64() * 1000.0);
+        cut_before_filter += u64::from(was_cut_before_filter(&outcome, max_cutoff));
         if engine::depth_is_insufficient(
             &outcome.depth,
             outcome.filter.as_ref(),
@@ -792,6 +806,7 @@ fn run_engine_system(
     adapter.shutdown()?;
     Ok(EngineMeasurement {
         evaluation,
+        cut_before_filter,
         load_ms,
         query_p95_ms: percentile95(&samples_ms),
         queries: samples_ms.len(),
@@ -939,6 +954,7 @@ fn quality_from(evaluation: &EvaluationResult) -> Quality {
         success_1: macro_metric("success_1"),
         queries_without_positive: evaluation.queries_without_positive,
         unavailable_metrics: evaluation.unavailable_metrics.iter().cloned().collect(),
+        cut_before_filter: 0,
     }
 }
 

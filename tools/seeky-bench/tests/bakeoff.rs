@@ -546,6 +546,7 @@ fn bakeoff_deploy_writes_cost_table() {
     let candidate = &report["candidates"][0];
     assert_eq!(candidate["id"], "deployed");
     assert_eq!(candidate["measured"]["queries"], 4);
+    assert_eq!(candidate["quality"].get("cut_before_filter"), None);
     assert!(
         candidate["measured"]["query_p95_ms"].as_f64().unwrap() >= 0.0,
         "{candidate}"
@@ -574,6 +575,62 @@ fn bakeoff_deploy_writes_cost_table() {
     assert!(summary.contains("Budget-eligible"));
     assert!(summary.contains("| Tier | T2 |"));
     assert!(!summary.contains(fixture.root.to_str().unwrap()));
+}
+
+/// SPEC-0003-R32: a measured stage counts the lists that a typed filter cut,
+/// as `eval` does.
+#[test]
+fn bakeoff_deploy_counts_the_lists_that_a_typed_filter_cut() {
+    let fixture = support::build();
+    support::add_dev_query(&fixture, "q5", "needle alpha ext:md", Value::Null);
+    // One candidate from the words, so the list is cut before the filter.
+    let config = fixture.config("cut-depth.json");
+    support::write(
+        &config,
+        r#"{"schema_version":1,"name":"cut-depth","backend":"cpu","semantic":false,
+            "ranking":{"candidate":{"lexical":1,"filename":0,"dense":0}}}"#,
+    );
+    let data = fixture.data_dir("cut");
+    let paths = BenchPaths::at(fixture.root.clone());
+    run_with_paths(
+        &paths,
+        args(&[
+            "index",
+            "--corpus",
+            "tiny",
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--output",
+            fixture.output("cut-index").to_str().unwrap(),
+        ]),
+    )
+    .expect("index");
+    let directory = fixture.work.join("cut");
+    let candidates = directory.join("candidates.json");
+    std::fs::write(&candidates, deploy_document(&config, &data).to_string()).unwrap();
+    let output = directory.join("bakeoff");
+
+    bakeoff(
+        &fixture,
+        &[
+            "--stage",
+            "deploy",
+            "--candidates",
+            candidates.to_str().unwrap(),
+            "--corpus",
+            "tiny",
+            "--tier",
+            "T2",
+            "--output",
+            output.to_str().unwrap(),
+        ],
+    )
+    .expect("bakeoff deploy");
+
+    let report = read_json(&output.join("results.json"));
+    assert_eq!(report["candidates"][0]["quality"]["cut_before_filter"], 1);
 }
 
 /// SPEC-0003-R21 / SPEC-0005-R30 Stage C: the guarded test-split confirmation

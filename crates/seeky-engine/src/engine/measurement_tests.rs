@@ -9,7 +9,8 @@ use crate::indexing::{
 use crate::{IndexedFile, SearchSessionOptions};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, GovernorMode, ImageInput, InferError,
-    Modality, ModelRole, OcrCapabilityIdentity, OcrEngine, OcrPageText, Precision, TaggedVector,
+    JobErrorKind, JobOutcome, JobTrigger, Lane, Modality, ModelRole, NewJob, OcrCapabilityIdentity,
+    OcrEngine, OcrPageText, Precision, RelPath, TaggedVector,
 };
 use std::ops::ControlFlow;
 
@@ -60,6 +61,10 @@ struct ByteEmbedder(ActiveModelDescriptor);
 
 impl ByteEmbedder {
     fn new() -> Arc<Self> {
+        Self::of_space("fake/measurement")
+    }
+
+    fn of_space(space: &str) -> Arc<Self> {
         Arc::new(Self(ActiveModelDescriptor {
             role: ModelRole::Embedding,
             id: "fake-measurement".into(),
@@ -70,7 +75,7 @@ impl ByteEmbedder {
             precision: Precision::Fp32,
             provider: ProviderKind::Cpu,
             dimension: Some(8),
-            space_id: Some("fake/measurement".into()),
+            space_id: Some(space.into()),
             parity_group: Some("pg-fake-measurement".into()),
             tokenizer_revision: Some("fake-tokenizer".into()),
             preprocessing: "fake".into(),
@@ -373,6 +378,107 @@ fn it_gives_the_same_list_as_the_usual_engine() {
     engine.shutdown().expect("shutdown");
 }
 
+/// The jobs and the generations of the index, comparable.
+fn owed_work(engine: &Engine) -> (String, String) {
+    let jobs = engine.store().read().expect("read").job_counts();
+    let generations = engine.store().generation_status();
+    (
+        format!("{:?}", jobs.expect("jobs")),
+        format!("{:?}", generations.expect("generations")),
+    )
+}
+
+/// What a load of the text model does, without the files of a model.
+fn load(engine: &Engine, embedder: &Arc<ByteEmbedder>) {
+    *engine.inner.engine.lock().expect("slot") = Some(embedder.clone());
+    take_up_text_model(&engine.inner, embedder.descriptor(), Backend::Auto).expect("load");
+}
+
+/// A semantic job that failed because no model was loaded, as a run of the
+/// application without its model leaves it. A loaded model queues it again.
+fn leave_a_failed_job(engine: &Engine, file: &str) {
+    let store = engine.store();
+    let snapshot = store.read().expect("read");
+    let generation = snapshot.text().expect("vectors").generation;
+    let root = snapshot.list_roots().expect("roots").remove(0);
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+            root_id: root.id,
+            rel_path: RelPath(file.into()),
+            lane: Lane::Semantic,
+            trigger: JobTrigger::CapabilityReady,
+            priority: 0,
+            generation,
+            enqueued_at_ms: 0,
+        }]))
+        .expect("submit")
+        .wait()
+        .expect("enqueue");
+    let job = store
+        .read()
+        .expect("read")
+        .ready_jobs(Lane::Semantic, Some(generation), 1)
+        .expect("ready")
+        .remove(0);
+    store
+        .writer()
+        .submit(WriteCommand::FinishJob {
+            id: job.id,
+            outcome: JobOutcome::Failed {
+                reason: JobErrorKind::ModelUnavailable,
+                attempts: 1,
+            },
+        })
+        .expect("submit")
+        .wait()
+        .expect("fail");
+}
+
+#[test]
+fn a_model_that_loads_for_a_measurement_queues_no_job_and_starts_no_generation() {
+    let scratch = Scratch::new("model-load");
+    scratch.write(
+        "lease.txt",
+        "The lease of the house runs for twelve months.",
+    );
+    scratch.write("budget.txt", "The annual budget of the house association.");
+    scratch.write("notes.txt", "Meeting notes about the roof and the garden.");
+    let embedder = ByteEmbedder::new();
+    let engine = Engine::open_with_embedder_for_test(
+        scratch.config(),
+        Arc::new(NoopEvents),
+        embedder.clone(),
+    )
+    .expect("open");
+    engine.index_path(&scratch.corpus()).expect("index");
+    drain(&engine);
+    let queries = ["house", "annual budget", "garden roof"];
+    let expected: Vec<_> = queries
+        .iter()
+        .map(|query| session_hits(&engine, query))
+        .collect();
+    assert!(expected.iter().all(|(dense, _)| *dense), "{expected:?}");
+    engine.shutdown().expect("shutdown");
+
+    let mut resolved = resolve_without_model(&scratch.config()).expect("paths");
+    resolved.background = Background::Off;
+    let engine = Engine::open_resolved(resolved, Arc::new(NoopEvents), false, None).expect("open");
+    leave_a_failed_job(&engine, "notes.txt");
+    let before = owed_work(&engine);
+
+    load(&engine, &embedder);
+    assert_eq!(owed_work(&engine), before);
+    for (query, expected) in queries.iter().zip(&expected) {
+        assert_eq!(&session_hits(&engine, query), expected, "{query}");
+    }
+
+    // Another model: the application would start to build its vectors.
+    load(&engine, &ByteEmbedder::of_space("fake/other"));
+    assert_eq!(owed_work(&engine), before);
+    engine.shutdown().expect("shutdown");
+}
+
 #[test]
 fn every_file_of_the_index_is_visited_once() {
     let scratch = Scratch::new("visit");
@@ -426,7 +532,6 @@ fn every_file_of_the_index_is_visited_once() {
     assert_eq!(files.len(), 4);
 
     let report = named("long.txt");
-    assert!(report.document_id.is_some());
     assert_eq!(report.root_name, "corpus");
     assert!(report.root.ends_with("corpus"));
     assert_eq!(report.extension, "txt");
@@ -453,7 +558,18 @@ fn every_file_of_the_index_is_visited_once() {
 
     let empty = named("empty.txt");
     assert!(empty.passages.is_empty());
-    assert_eq!(empty.document_id, None);
+    // A file without text has its identifier too: a search can give such a
+    // file by its name.
+    let named_by_it = engine
+        .store()
+        .read()
+        .expect("read")
+        .document(&empty.document_id)
+        .expect("document");
+    assert!(
+        named_by_it.is_some_and(|document| document.path.ends_with("empty.txt")),
+        "the identifier names the file"
+    );
     assert_eq!(empty.content_hash, None);
 
     let scan = named("scan.bmp");
@@ -463,10 +579,10 @@ fn every_file_of_the_index_is_visited_once() {
     // The identifier is the one that a search gives. It shows one of two
     // copies.
     let (_, hits) = session_hits(&engine, "part599");
-    assert!(hits.iter().any(|hit| {
-        let id = Some(&hit.0);
-        id == report.document_id.as_ref() || id == copy.document_id.as_ref()
-    }));
+    assert!(
+        hits.iter()
+            .any(|hit| hit.0 == report.document_id || hit.0 == copy.document_id)
+    );
 
     let mut seen = 0;
     engine

@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal); v0.6 adds R35–R39, `Implemented` by plan `2026-12-06-performance-auto-storage-and-bench-hardening` Wave 2 (R37 lands with Wave 3); v0.8 adds R40, and v0.9 adds R41–R49, `Implemented` by plan `2026-12-25-search-ranking` Wave 1 (49 of 49) |
-| Version | 0.15 (where a declared folder is looked up: R32, plan `2026-12-25-search-ranking` S1.9); 0.14 (`desk-questions`, plan `2026-12-25-search-ranking` S1.6); 0.13 (`desk-check`: R46, R48, plan `2026-12-25-search-ranking` S1.7); 0.12 (`blind`: R47, the same plan, S1.8); 0.11 (records show what a search gives for questions without an answer, plan `2026-12-25-search-ranking` S1.6); 0.10 (a filter typed in a question is part of the search that is measured: R32; an index says what it has read, and PDF files need a reader: R17, R43; names of tests corrected; plan `2026-12-25-search-ranking`); 0.9 (one pipeline, records that name what they measured, distinct questions, `desk-check`, and `blind`: R41–R49, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029)); 0.8 (R40: `index` refuses an SDC tree whose files do not carry their declared `modified_at`, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; 0.6: Phase 1 quality, statistics, reporting, performance, CI smoke; Q4 per ADR-0036; SPEC-0002 v2 run records use schema 2; R35–R39 add truthful `perf` stages, cache control, per-stage telemetry, a complete `measured_auto` set, and a per-role routing record in the configuration snapshot, plan `2026-12-06-performance-auto-storage-and-bench-hardening`) |
+| Version | 0.16 (the first numbers of a summary, and the lists of `blind`: §4.7, §4.8, plan `2026-12-25-search-ranking` S1.9); 0.15 (where a declared folder is looked up: R32, plan `2026-12-25-search-ranking` S1.9); 0.14 (`desk-questions`, plan `2026-12-25-search-ranking` S1.6); 0.13 (`desk-check`: R46, R48, plan `2026-12-25-search-ranking` S1.7); 0.12 (`blind`: R47, the same plan, S1.8); 0.11 (records show what a search gives for questions without an answer, plan `2026-12-25-search-ranking` S1.6); 0.10 (a filter typed in a question is part of the search that is measured: R32; an index says what it has read, and PDF files need a reader: R17, R43; names of tests corrected; plan `2026-12-25-search-ranking`); 0.9 (one pipeline, records that name what they measured, distinct questions, `desk-check`, and `blind`: R41–R49, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029)); 0.8 (R40: `index` refuses an SDC tree whose files do not carry their declared `modified_at`, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; 0.6: Phase 1 quality, statistics, reporting, performance, CI smoke; Q4 per ADR-0036; SPEC-0002 v2 run records use schema 2; R35–R39 add truthful `perf` stages, cache control, per-stage telemetry, a complete `measured_auto` set, and a per-role routing record in the configuration snapshot, plan `2026-12-06-performance-auto-storage-and-bench-hardening`) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.1, WP-1.2, WP-1.5, WP-1.6, WP-1.8 |
 | Crates touched | `seeky-eval` (new implementation); `tools/seeky-bench` (new workspace tool); `bench/datasets/` and `bench/exposures/` data contracts |
@@ -894,9 +894,10 @@ but never content or paths.
 ## 5. Reproduction
 ```
 
-Quality writes a system table ordered baseline first with weighted nDCG@10 and
-the pt/en/cross-lingual/other columns, Recall@100, MRR@10, then per-category
-rows and paired differences with 95% CIs and p-values. A missing slice/metric
+Quality writes a system table ordered baseline first with the number of
+questions, macro and weighted nDCG@10 (§4.4), the pt/en/cross-lingual/other
+columns, Recall@100, and MRR@10, then per-category rows and paired differences
+with 95% CIs and p-values. A missing slice/metric
 is `—`; the writer must not turn `null` into 0. Performance uses the S1/S2/S3,
 passages/s, RSS idle/peak, disk/1M, download columns; missing values are `—`.
 The setup names the pipeline, the knobs that differ from the shipped ranking, and
@@ -940,7 +941,7 @@ under `<repo>`; external data directories are rendered as
 | `compare` | `--baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--pair <baseline.json>,<candidate.json> ...] [--allow-config-change <ADR-NNNN>] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--output <dir>] [--seed <seed>]`. No engine is opened. One or more candidates form one Holm family; `--pair`, which takes the place of `--baseline` and `--candidate` and goes with no gate, joins several sets into one comparison of two systems (R44); the report reads gate Q2 (R45), which does not change the exit code; `--gate wp1.8` requires exactly one candidate, its repeat input, and the current main SHA. |
 | `desk-check` | `--index <dir> --output <dir> [--config <path>] [--per-kind <1..=1000>] [--seed <seed>] [--baseline <desk-check.json>] [--allow-config-change <ADR-NNNN>]`. R46, R48, and the rules below. `--index` is a copy of a data folder, made while the application was closed. Default 200 queries of each kind. |
 | `desk-questions` | `--corpus <id> --per-kind <n> --output <file> [--seed <seed>] [--missing <file.jsonl>] [--changed <n>]`. SPEC-0004-R31, R32. Reads an SDC corpus and opens no engine. `--output` is a file. |
-| `blind` | `--index <dir> --queries <file> --lists <file> [--config <path>] [--depth <1..=50>]`, then `--baseline <lists> --candidate <lists> --output <dir>`, then `--score <answers.json> --key <key.json>`. R47, R48, and the rules below. |
+| `blind` | `--index <dir> --queries <file> --lists <file> [--config <path>] [--depth <1..=24>]`, then `--baseline <lists> --candidate <lists> --output <dir>`, then `--score <answers.json> --key <key.json>`. R47, R48, and the rules below. |
 | `report` | `--results <results.json> --output <summary.md> [--overwrite]`. Reads only report JSON and writes Markdown. |
 
 Common defaults and rules:
@@ -990,6 +991,8 @@ Rules of `blind`:
 - Without `--config` it runs the application: its model, the settings that are saved in the index (a
   reranker without its time limit, R48), and the ranking that ships. Without a text model it stops,
   since lists made by words alone would look like those of the application.
+- It asks for as many results as the application (24), so `--depth` is at most 24. The vectors are
+  checked as in `desk-check`, with the same `INDEX_INCOMPATIBLE`.
 - Two lists are equal when they have the same files in the same order, with the same passages.
 - An output that holds a `key.json` is refused: the answers of its page need that key.
 - The page speaks English or Portuguese, as the browser does. Keys: 1 or left arrow, 2 or right arrow,
@@ -1854,6 +1857,7 @@ an error, never a quality result.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.16 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.9. §4.7: the quality table starts with the number of questions and macro nDCG@10. §4.8: `blind` asks for as many results as the application (24, before 100) and refuses an index without the vectors of its model, as `desk-check` does. No requirement changes |
 | 0.15 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.9. R32 says that a declared folder is looked up in the root that holds it. With source code, the run took the first root of the index, and such a question found nothing |
 | 0.14 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.6: §4.8 has the command `desk-questions`, which makes questions from the files of a corpus with the maker of `desk-check` and the same default seed. No requirement changes |
 | 0.13 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.7: `desk-check` exists (R46), and both commands keep to R48, whose tests have their real names. §4.8 has the flags and rules of the command, and §4.9 its record. A ranking that reranks names its time limit (R42), and the reranker that is saved in an index has none in both commands (R48) |

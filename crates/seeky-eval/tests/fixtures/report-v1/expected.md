@@ -22,9 +22,9 @@
 
 ### Quality
 
-| System | Weighted nDCG@10 | pt | en | cross-lingual | other | Recall@100 | MRR@10 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| system | — | 1.000000 | 1.000000 | — | — | 1.000000 | 1.000000 |
+| System | Questions | Macro nDCG@10 | Weighted nDCG@10 | pt | en | cross-lingual | other | Recall@100 | MRR@10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| system | 2 | 1.000000 | — | 1.000000 | 1.000000 | — | — | 1.000000 | 1.000000 |
 
 | Category | nDCG@10 |
 |---|---:|

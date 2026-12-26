@@ -136,6 +136,11 @@ pub(super) fn is_function(word_key: u64) -> bool {
     FUNCTION_KEYS.contains(&word_key)
 }
 
+/// [`is_function`] for a word, without regard to case and accents.
+pub(crate) fn is_function_word(word: &str) -> bool {
+    is_function(key(word))
+}
+
 /// A word that can be a content word: 4 to 18 letters, no digit, and no
 /// function word. It is one when it is also known to at least two families.
 pub(super) fn can_be_content(word: &str) -> bool {

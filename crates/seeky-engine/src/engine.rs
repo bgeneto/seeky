@@ -227,7 +227,8 @@ enum Background {
     /// backfills, and resumes builds.
     Run,
     /// Nothing, for a measurement: no folder of the index is read, listed, or
-    /// watched, because the folders are the real folders of a person.
+    /// watched, because the folders are the real folders of a person, and a
+    /// text model that loads queues no job.
     Off,
 }
 
@@ -414,6 +415,7 @@ pub struct Engine {
 
 struct Inner {
     store: Store,
+    background: Background,
     /// Applies the source-code and image switches in the background.
     class_changes: crate::class_change::ClassChanges,
     engine: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>>,
@@ -2123,23 +2125,37 @@ fn ensure_engine(state: &Inner) -> Result<()> {
             state.text_model_use.fresh();
         }
         crate::diagnostics::model_loaded(&descriptor);
-        // The embedder is in its slot, so the end of a pending page check sees it
-        // there and does this instead (SPEC-0007-R64).
-        if state.scheduler.pages_sound() {
-            prepare_text_generation(state, &descriptor)?;
-        }
-        // Only now can a dense query be answered, so only now does the capability
-        // flip to `Ready` (one event; SPEC-0013-R18).
-        report_semantic_parity(state, backend, true);
-        // Files whose semantic job failed only because no model was loaded get a
-        // fresh run now that one is. A failed re-arm leaves them failed; it never
-        // fails the load.
-        let _ = state.scheduler.reenqueue_model_failures();
-        // Wake the lanes so backfill jobs queued by `resume_build` start right away
-        // even when there were no prior model-failure rows to re-arm.
-        state.scheduler.wake();
-        return Ok(());
+        return take_up_text_model(state, &descriptor, backend);
     }
+}
+
+/// What follows a load of the text model, once its embedder is in the slot.
+fn take_up_text_model(
+    state: &Inner,
+    descriptor: &seeky_core::ActiveModelDescriptor,
+    backend: Backend,
+) -> Result<()> {
+    // An engine for a measurement queues no job and starts no generation: it
+    // searches the generation that the copy has, and has no lanes to wake.
+    let fills = state.background == Background::Run;
+    // The embedder is in its slot, so the end of a pending page check sees it
+    // there and does this instead (SPEC-0007-R64).
+    if fills && state.scheduler.pages_sound() {
+        prepare_text_generation(state, descriptor)?;
+    }
+    // Only now can a dense query be answered, so only now does the capability
+    // flip to `Ready` (one event; SPEC-0013-R18).
+    report_semantic_parity(state, backend, true);
+    if fills {
+        // Files whose semantic job failed only because no model was loaded get
+        // a fresh run now that one is. A failed re-arm leaves them failed; it
+        // never fails the load.
+        let _ = state.scheduler.reenqueue_model_failures();
+        // Wake the lanes so backfill jobs queued by `resume_build` start right
+        // away even when there were no prior model-failure rows to re-arm.
+        state.scheduler.wake();
+    }
+    Ok(())
 }
 
 /// Register the provisioned reranker pack path without eagerly loading weights
@@ -3514,6 +3530,7 @@ impl Engine {
             crate::class_change::ClassChanges::new(store.clone(), scheduler.clone());
         let inner = Arc::new(Inner {
             store,
+            background,
             class_changes,
             engine: engine_slot,
             engine_load: Mutex::new(()),

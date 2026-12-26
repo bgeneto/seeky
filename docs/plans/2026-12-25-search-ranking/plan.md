@@ -12,9 +12,11 @@
 
 ## Current state
 
-- **Next:** repair what the independent review of the wave found (D22: C34 to C43 in
-  [`findings.md`](findings.md)), one commit for each group. Then the report (S1.9), with indexes and
-  records made again by the last commit: those of the days before have the faults C33 to C35.
+- **Next:** repair what the independent review of the wave found (D22, [`findings.md`](findings.md)),
+  one commit for each group. Open: C34 and C35 (pictures and the recognition model in the record),
+  C36 and C38 (questions that a later wave can ask again), C42 and C43 (what may be sent to a model).
+  Then the report (S1.9), with indexes and records made again by the last commit: those of the days
+  before have the faults C33 to C35.
 - **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
   `pool_drafter draft-questions`, `judgments draft`, `review-questions`, `apply-review`, `judgments trim`,
   `judgments freeze-split`; then `seeky-bench blind --lists`, `pool_drafter draft` and `review`,
@@ -934,3 +936,8 @@ for new indexing; a tie keeps what exists.
   corrected in this commit; the harness, the desk check, and the tools follow. The gate of the wave holds so far:
   1,679 searches of a copy of the real index give the same lists in every field with the code of before the wave and
   with that of `521fa0ba`, and so do 560 of them with the reranker.
+- 2026-12-26 — llm:claude-opus-5-6 — corrections of the review, first group (C32, C37, C39, C40, C41): the summary starts
+  with the number of questions and the plain mean; `bakeoff` counts lists that were cut before a filter; a file
+  without text has its identifier, so it can count as found; an engine that measures queues no job when its model
+  loads; `blind` asks for as many results as the application, wants the vectors of its model, and takes a double
+  click as one answer. Each new test failed before its correction.

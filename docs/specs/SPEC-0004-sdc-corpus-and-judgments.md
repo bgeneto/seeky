@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.17 (the smallest numbers of Portuguese and English questions in a set split by family: R17, R31); 0.16 (the questions that a model writes for `sdc-desk-v1`, and their pool); 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.18 (which words of a question without an answer count: §4.5); 0.17 (the smallest numbers of Portuguese and English questions in a set split by family: R17, R31); 0.16 (the questions that a model writes for `sdc-desk-v1`, and their pool); 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -665,9 +665,11 @@ A row has `_id`, `text`, `language`, `kind` (always `no_answer`), `reason`, `spl
 and nothing else. `reason` is `subject_missing` (no file is about it) or `value_changed` (a file is
 about it, with another number or name). No judgment may name such a question, and its ID is not one of a query.
 A run asks them after the queries, and reports how many files it shows and how many of these have none
-of the words. A word here has three letters or digits or more, without regard to case and accents, and
-counts when it stands whole in the name, the title, or the text of the file; what the engine reads as a
-filter (`ext:`, `in:`) or as a word to leave out does not count.
+of the words. The words of a question are those of three letters or digits or more that are no function
+words of Portuguese or English (the list of the maker of the questions); a question that has only
+function words keeps them. Case and accents do not matter. A file has a word when it stands whole in its
+name, title, or text. What the engine reads as a filter (`ext:`, `in:`) or as a word to leave out does
+not count.
 
 A query of the kind `typed_filter` has its filter in `text`, as the user types it, and
 `filters` stays null: this is the only exception to the rule of R15. `sdc-desk-v1` is
@@ -1254,6 +1256,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.18 | 2026-12-26 | §4.5: in the lists of questions without an answer, a function word of Portuguese or English is no word of the question. A file that shared only `para` with it counted as one that has its words (plan `2026-12-25-search-ranking` S1.9) |
 | 0.17 | 2026-12-26 | R31 and §5.4: a set split by family has at least 200 Portuguese and 200 English questions in each split, and §5.4 says why the numbers of R16 and R17 are not used there (plan `2026-12-25-search-ranking` S1.16) |
 | 0.16 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.16: §4.1 has `judgments add-pool`. §5.5 names the instruction with which a model writes the questions of `sdc-desk-v1` that no rule can make. §5.6 says how their pool enters the set, that one file of a family is judged for all its copies, and what happens when its reviewer rejects a verified question |
 | 0.15 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.6: §4.1 has `judgments draft`; §5.4 says where the questions of `sdc-desk-v1` come from, which of two with one text stays, and in which order `trim` keeps them. §5.5 names the prompt with which a model checks the questions of `sdc-desk-v1`, and says which of them a hosted model may read: those whose request shows synthetic files only |

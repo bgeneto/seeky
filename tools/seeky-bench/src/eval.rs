@@ -1,10 +1,13 @@
 //! `eval` execution (SPEC-0003 R18, R32; SPEC-0004 R32).
 
 use crate::corpus::{self, BenchPaths, Corpus};
+use crate::desk_questions::is_function_word;
 use crate::engine::{self, EngineAdapter, MeasuredSystem};
 use crate::environment::{self, EvaluationSettings};
 use crate::{EvalInput, Failure, Result};
-use seeky_engine::{MetadataFilter, SearchMode, SearchOptions, SearchRequest, fold};
+use seeky_engine::{
+    FilterMode, MetadataFilter, SearchMode, SearchOptions, SearchOutcome, SearchRequest, fold,
+};
 use seeky_eval::{
     Artifacts, ChunkHit, Dataset, Decision, DecisionStatus, Document, EvaluationResult,
     MetricSelection, QualityReport, Report, ReportKind, Run, RunRow, RunTarget, SCHEMA_VERSION,
@@ -131,13 +134,9 @@ pub(crate) fn execute(
         let outcome = search(&query.text, filter)?;
         if let Some(report) = &outcome.filter {
             saw_filter = true;
-            if report.mode == seeky_engine::FilterMode::Post {
-                saw_post = true;
-                if report.possibly_incomplete && outcome.depth.returned_hits < max_cutoff {
-                    cut_before_filter += 1;
-                }
-            }
+            saw_post |= report.mode == FilterMode::Post;
         }
+        cut_before_filter += u64::from(was_cut_before_filter(&outcome, max_cutoff));
         if engine::depth_is_insufficient(
             &outcome.depth,
             outcome.filter.as_ref(),
@@ -368,6 +367,17 @@ pub(crate) fn execute(
     Ok(())
 }
 
+/// Whether a filter acted on the hits of a list after its candidates had been
+/// cut, and the list is shorter than the largest cutoff (SPEC-0003-R32). Each
+/// run that searches counts these lists with this.
+pub(crate) fn was_cut_before_filter(outcome: &SearchOutcome, max_cutoff: usize) -> bool {
+    outcome.filter.as_ref().is_some_and(|report| {
+        report.mode == FilterMode::Post
+            && report.possibly_incomplete
+            && outcome.depth.returned_hits < max_cutoff
+    })
+}
+
 /// What the list of a question without an answer shows (SPEC-0004-R32): its
 /// files, and those of them that have none of its words.
 fn unanswered_list<'a>(
@@ -396,7 +406,9 @@ fn words(folded: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The words that a question asks a file for. A typed filter (`ext:`, `in:`)
-/// and a word or phrase with a minus are not among them.
+/// and a word or phrase with a minus are not among them. A function word is in
+/// most files, so it is not among them either, unless the question has no other
+/// word.
 fn question_words(question: &str) -> BTreeSet<String> {
     let opens_or_closes = |character| matches!(character, '"' | '\u{201c}' | '\u{201d}');
     let mut quoted = false;
@@ -421,7 +433,12 @@ fn question_words(question: &str) -> BTreeSet<String> {
         }
         asked.extend(words(&token).map(str::to_owned));
     }
-    asked
+    let content: BTreeSet<String> = asked
+        .iter()
+        .filter(|word| !is_function_word(word))
+        .cloned()
+        .collect();
+    if content.is_empty() { asked } else { content }
 }
 
 fn merge_results(base: &mut EvaluationResult, extra: EvaluationResult) {
@@ -533,5 +550,28 @@ mod tests {
             unanswered_list("relatorio", [].into_iter()),
             UnansweredList::default()
         );
+    }
+
+    /// SPEC-0004-R32: a file that shares only a word such as `para` with the
+    /// question has no word of it.
+    #[test]
+    fn a_function_word_of_a_question_is_no_word_of_a_file() {
+        let files = [file(
+            "files/documents/a.txt",
+            "Notes",
+            "Para que com the and.",
+        )];
+        for (question, without) in [
+            ("zebra para", 1),
+            ("zebra com the and", 1),
+            // A question that has only function words keeps them.
+            ("para com", 0),
+        ] {
+            assert_eq!(
+                unanswered_list(question, files.iter()).files_without_a_word,
+                without,
+                "{question}"
+            );
+        }
     }
 }
