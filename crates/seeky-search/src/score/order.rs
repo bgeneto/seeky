@@ -73,14 +73,17 @@ impl Keys {
 
     /// `Less` for the candidate that stands first: a total order.
     pub(crate) fn compare(&self, left: (UnitRef, f64), right: (UnitRef, f64)) -> Ordering {
-        self.codes(right.0)
-            .cmp(&self.codes(left.0))
-            .then_with(|| right.1.total_cmp(&left.1))
-            .then_with(|| match (self.0.get(&left.0), self.0.get(&right.0)) {
-                (Some(left), Some(right)) => left.then(right),
-                _ => Ordering::Equal,
-            })
-            .then_with(|| left.0.cmp(&right.0))
+        by_codes_then_score((self.codes(left.0), left.1), (self.codes(right.0), right.1))
+            .then_with(|| self.tie(left.0, right.0))
+    }
+
+    /// The order of two candidates whose codes and scores are equal (R89).
+    pub(crate) fn tie(&self, left: UnitRef, right: UnitRef) -> Ordering {
+        match (self.0.get(&left), self.0.get(&right)) {
+            (Some(left), Some(right)) => left.then(right),
+            _ => Ordering::Equal,
+        }
+        .then_with(|| left.cmp(&right))
     }
 
     /// Order the passages, best first.
@@ -111,6 +114,15 @@ impl Keys {
             }
         });
     }
+}
+
+/// `Less` for the one with more codes of the query, then for the higher score
+/// (R88). Each is a number of codes and a score.
+pub(crate) fn by_codes_then_score(left: (u32, f64), right: (u32, f64)) -> Ordering {
+    right
+        .0
+        .cmp(&left.0)
+        .then_with(|| right.1.total_cmp(&left.1))
 }
 
 /// One result for each document, in the order of the documents. It is the

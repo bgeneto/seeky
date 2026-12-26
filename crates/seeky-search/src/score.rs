@@ -27,15 +27,17 @@
 //! `share_slope`; `1.2` is `cover_saturation`.
 
 pub(crate) mod evidence;
+pub mod measure;
 pub(crate) mod order;
 pub(crate) mod pool;
 pub(crate) mod why;
 
 use crate::RankingError;
 use seeky_core::ScoreConfig;
+use serde::{Deserialize, Serialize};
 
 /// What is known of how rare a concept is, which gives its `N` and `n`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Rarity {
     /// Some passage has it: passages of the text index.
     Passages { with: u64, of: u64 },
@@ -107,7 +109,7 @@ pub struct TextInput<'a> {
 }
 
 /// What is known of the meaning of one candidate.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Meaning {
     /// A file without text, or a passage that still waits for its vector.
     NoVector,

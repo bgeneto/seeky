@@ -4795,6 +4795,7 @@ name = "seeky-search"
 version = "0.7.9"
 dependencies = [
  "seeky-core",
+ "serde",
  "thiserror 2.0.21",
  "tracing",
  "unicode-segmentation",

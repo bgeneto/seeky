@@ -295,7 +295,9 @@ impl SqliteLexicalIndex {
         // A query that must have its context keeps every word (SPEC-0010-R63).
         let required =
             has_code && !query.codes_first && query.context == IdentifierContext::Required;
-        let high_df = self.high_df_terms().filter(|_| !required);
+        let high_df = self
+            .high_df_terms()
+            .filter(|_| !required && !query.every_word);
         let none = CommonTerms::default();
         let kept = high_df.as_ref().map_or(&none, |terms| &terms.common).apply(
             concepts,

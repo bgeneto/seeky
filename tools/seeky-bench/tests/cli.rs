@@ -263,6 +263,8 @@ fn each_configuration_is_one_search_under_the_name_of_its_file() {
         let file = path.file_name().unwrap().to_str().unwrap().to_string();
         match file.strip_suffix(".ranking.json") {
             Some(name) => rankings.push(name.to_string()),
+            // A grid of a fit is not a configuration; `score-fit` reads it.
+            None if file.ends_with("-grid.json") => {}
             None => configurations.push(path),
         }
     }

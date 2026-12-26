@@ -46,6 +46,7 @@ use seeky_provision::{
     BuildKind, InstalledAssets, ProvisionOperation, ProvisionOutcome, ProvisionPlan,
     ProvisionSnapshot, SemanticParity, TargetProfile,
 };
+use seeky_search::score::measure::ScoreMeasurement;
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FolderNames,
     ProgressiveOptions, QueryEnvironment, RerankWiring, SnippetWiring,
@@ -6133,15 +6134,45 @@ impl Engine {
         options: &SearchOptions,
     ) -> Result<RankedOutcome> {
         std::panic::catch_unwind(AssertUnwindSafe(|| {
-            self.run_blocking_pass(request, options)
+            self.run_blocking_pass(request, options, &mut [])
         }))
         .unwrap_or_else(|_| Err(internal!("stage panic")))
     }
 
+    /// [`Self::search_ranked`] that also keeps what the score of its list is
+    /// made of, for a fit (SPEC-0003): with the limits of the full text and
+    /// without them, in this order. The query is embedded once. The outcome is
+    /// that with the limits. The score has to be on.
+    ///
+    /// For `seeky-bench`; never a Tauri command. The measurements name files by
+    /// their paths in memory, and their inputs have numbers only.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::search_ranked`], and `InvalidInput` when the score is off.
+    pub fn search_score_inputs(
+        &self,
+        request: &SearchRequest,
+        options: &SearchOptions,
+    ) -> Result<(RankedOutcome, [ScoreMeasurement; 2])> {
+        if !self.ranking_config().score.enabled {
+            return Err(EngineError::InvalidInput("score.enabled".into()));
+        }
+        let mut measured = [ScoreMeasurement::new(true), ScoreMeasurement::new(false)];
+        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.run_blocking_pass(request, options, &mut measured)
+        }))
+        .unwrap_or_else(|_| Err(internal!("stage panic")))?;
+        Ok((outcome, measured))
+    }
+
+    /// One pass, and one more for each measurement after the first. The list of
+    /// the first is returned.
     fn run_blocking_pass(
         &self,
         request: &SearchRequest,
         options: &SearchOptions,
+        measures: &mut [ScoreMeasurement],
     ) -> Result<RankedOutcome> {
         if options.filters.is_some() && options.mode != SearchMode::Evaluation {
             return Err(EngineError::InvalidInput(
@@ -6221,31 +6252,49 @@ impl Engine {
                 clock: rerank_clock.as_deref(),
                 cost_sink: Some(&cost_sink),
             };
-            seeky_search::search_with_ranking_reranked_in(
-                &seeky_search::SearchParameters {
-                    query: &request.query,
-                    typing: request.typing,
-                    query_vector: query_vector.as_deref(),
-                    usual_difference,
-                    limit,
-                    filter: filter.as_ref(),
-                    filter_support: FilterSupport::FULL,
-                    allowed_files: allowed.as_ref(),
-                    first_stage: seeky_search::FirstStage {
-                        lexical: lexical.as_ref().copied().into(),
-                        filename: filename.as_ref().copied().into(),
-                        vector: vector.as_ref().copied().into(),
-                    },
-                    hydration: &snapshot,
-                    dedupe_hydration: Some(&snapshot),
-                    telemetry: options.telemetry,
+            let parameters = seeky_search::SearchParameters {
+                query: &request.query,
+                typing: request.typing,
+                query_vector: query_vector.as_deref(),
+                usual_difference,
+                limit,
+                filter: filter.as_ref(),
+                filter_support: FilterSupport::FULL,
+                allowed_files: allowed.as_ref(),
+                first_stage: seeky_search::FirstStage {
+                    lexical: lexical.as_ref().copied().into(),
+                    filename: filename.as_ref().copied().into(),
+                    vector: vector.as_ref().copied().into(),
                 },
-                &ranking,
-                None,
-                &environment,
-                &wiring,
-            )
-            .map_err(|error| map_search_error(error.into()))?
+                hydration: &snapshot,
+                dedupe_hydration: Some(&snapshot),
+                telemetry: options.telemetry,
+            };
+            let pass = |measure: Option<&mut ScoreMeasurement>| {
+                match measure {
+                    Some(measure) => seeky_search::search_with_ranking_measured_in(
+                        &parameters,
+                        &ranking,
+                        &environment,
+                        &wiring,
+                        measure,
+                    ),
+                    None => seeky_search::search_with_ranking_reranked_in(
+                        &parameters,
+                        &ranking,
+                        None,
+                        &environment,
+                        &wiring,
+                    ),
+                }
+                .map_err(|error| map_search_error(error.into()))
+            };
+            let mut measures = measures.iter_mut();
+            let outcome = pass(measures.next())?;
+            for measure in measures {
+                pass(Some(measure))?;
+            }
+            outcome
         };
 
         // SPEC-0010 §4.3: the diagnostics projection drops the query text, the

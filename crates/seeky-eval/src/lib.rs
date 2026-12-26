@@ -29,8 +29,8 @@ pub use groups::{
     QuestionGroup,
 };
 pub use metrics::{
-    EvaluationResult, MetricKind, MetricSelection, MetricSpec, QueryContext, evaluate,
-    weighted_primary,
+    EvaluationResult, MetricKind, MetricSelection, MetricSpec, QueryContext, QuestionNdcg,
+    evaluate, weighted_primary,
 };
 pub use report::{
     Artifacts, CommitInfo, ComparedCommits, ComparedWithoutAnswer, ComparisonMetric,

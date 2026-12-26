@@ -6,6 +6,15 @@ use seeky_core::{
     QueryAnalysis, UnitFilter,
 };
 
+/// The switches of [`LexicalQuery`] that do not come from the analysis.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LexicalModes {
+    /// Passages with the codes of the query come first.
+    pub codes_first: bool,
+    /// No limit for common words, for a measurement (ADR-0070, ADR-0104).
+    pub every_word: bool,
+}
+
 /// Run the lexical retriever.
 ///
 /// At most `depth` passages. A depth of zero means the retriever is disabled and
@@ -22,7 +31,7 @@ pub fn retrieve(
     analysis: &QueryAnalysis,
     depth: usize,
     identifier_context: IdentifierContext,
-    codes_first: bool,
+    modes: LexicalModes,
     unit_filter: UnitFilter<'_>,
     length: &LengthConfig,
 ) -> Result<LexicalAnswer, RankingError> {
@@ -39,7 +48,8 @@ pub fn retrieve(
             k1: length.bm25_k1,
             b: length.bm25_b,
         },
-        codes_first,
+        codes_first: modes.codes_first,
+        every_word: modes.every_word,
     };
     let answer = index
         .search(&query, unit_filter, depth)
@@ -124,7 +134,7 @@ mod tests {
                 &analysis(),
                 10,
                 IdentifierContext::Dropped,
-                false,
+                LexicalModes::default(),
                 UnitFilter::All,
                 &length,
             )
@@ -157,7 +167,7 @@ mod tests {
                 analysis,
                 depth,
                 IdentifierContext::Scored,
-                false,
+                LexicalModes::default(),
                 UnitFilter::All,
                 &LengthConfig::default(),
             )

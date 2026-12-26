@@ -722,19 +722,79 @@ fn ndcg(returned: &[Returned<'_>], grades: &BTreeMap<Target<'_>, u8>, cutoff: us
         .enumerate()
         .map(|(index, place)| f64::from(place.grade(grades)) / discount(index + 1))
         .sum();
+    let ideal = ideal_gain(grades, cutoff);
+    if ideal == 0.0 { 0.0 } else { actual / ideal }
+}
+
+/// The discounted gain of the best list of `cutoff` places.
+fn ideal_gain(grades: &BTreeMap<Target<'_>, u8>, cutoff: usize) -> f64 {
     let mut ideal_grades: Vec<u8> = grades
         .values()
         .copied()
         .filter(|grade| *grade > 0)
         .collect();
     ideal_grades.sort_unstable_by(|left, right| right.cmp(left));
-    let ideal: f64 = ideal_grades
+    ideal_grades
         .iter()
         .take(cutoff)
         .enumerate()
         .map(|(index, grade)| f64::from(*grade) / discount(index + 1))
-        .sum();
-    if ideal == 0.0 { 0.0 } else { actual / ideal }
+        .sum()
+}
+
+/// nDCG of one question for a run that orders the same documents many times,
+/// such as a fit. The gains, the copies of a file, and the ideal are those of
+/// [`evaluate`].
+#[derive(Clone, Debug)]
+pub struct QuestionNdcg {
+    /// For each document, the number of what it stands for, and its grade.
+    places: Vec<(usize, u8)>,
+    ideal: f64,
+    cutoff: usize,
+}
+
+impl QuestionNdcg {
+    /// The question `query` of `dataset`, over the documents `documents`.
+    #[must_use]
+    pub fn new(dataset: &Dataset, query: &Query, documents: &[&str], cutoff: usize) -> Self {
+        let concepts = TargetConcepts::from_documents(dataset, query);
+        let mut numbers: BTreeMap<Target<'_>, usize> = BTreeMap::new();
+        let places = documents
+            .iter()
+            .map(|id| {
+                let target = target_of(dataset, query, id, false);
+                let next = numbers.len();
+                let grade = concepts.grades.get(&target).copied().unwrap_or(0);
+                (*numbers.entry(target).or_insert(next), grade)
+            })
+            .collect();
+        Self {
+            places,
+            ideal: ideal_gain(&concepts.grades, cutoff),
+            cutoff,
+        }
+    }
+
+    /// The nDCG of a list, given as places in `documents`, best first.
+    #[must_use]
+    pub fn of(&self, ranked: &[u32]) -> f64 {
+        if self.ideal == 0.0 {
+            return 0.0;
+        }
+        let ranked = &ranked[..ranked.len().min(self.cutoff)];
+        let target = |document: &u32| self.places[*document as usize].0;
+        let gain: f64 = ranked
+            .iter()
+            .enumerate()
+            .filter(|&(at, document)| {
+                !ranked[..at]
+                    .iter()
+                    .any(|one| target(one) == target(document))
+            })
+            .map(|(at, document)| f64::from(self.places[*document as usize].1) / discount(at + 1))
+            .sum();
+        gain / self.ideal
+    }
 }
 
 fn unjudged_rate(returned: &[Returned<'_>], grades: &BTreeMap<Target<'_>, u8>) -> f64 {
@@ -1369,6 +1429,37 @@ mod tests {
         let result = evaluate(&fixture(), &run(), &selection).unwrap();
         assert!(result.kind_metrics.is_empty());
         assert_eq!(result.query_contexts["q1"].kind, None);
+    }
+
+    /// A fit reads the same nDCG as an evaluation, copies included.
+    #[test]
+    fn a_question_gives_the_ndcg_of_the_evaluation() {
+        let dataset = fixture();
+        let selection = MetricSelection::from_ids(&["ndcg_10"]).unwrap();
+        let run = run();
+        let result = evaluate(&dataset, &run, &selection).unwrap();
+        for query in dataset.queries() {
+            let ids: Vec<&str> = run
+                .rows
+                .iter()
+                .filter(|row| row.query_id == query.id)
+                .map(|row| row.target.id())
+                .collect();
+            let order: Vec<u32> = (0..ids.len() as u32).collect();
+            let one = QuestionNdcg::new(&dataset, query, &ids, 10);
+            assert_eq!(one.of(&order), result.per_query[&query.id]["ndcg_10"]);
+        }
+
+        let dataset = copies(Some(AnswerUnit::Family))
+            .document_judgment("q", "a", 3, &[], &[])
+            .document_judgment("q", "other", 1, &[], &[])
+            .build();
+        let ids = ["other", "a-third", "a", "almost", "a-second"];
+        let one = QuestionNdcg::new(&dataset, &dataset.queries()[0], &ids, 10);
+        assert_eq!(
+            vec![one.of(&[0, 1, 2, 3, 4])],
+            measure(&dataset, &documents(&ids), &["ndcg_10"])
+        );
     }
 
     #[test]

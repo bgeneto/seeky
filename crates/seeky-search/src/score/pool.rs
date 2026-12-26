@@ -3,6 +3,7 @@
 //! passages and files are candidates, and the cosines.
 
 use super::evidence::{Evidence, answered};
+use super::measure::{ScoreMeasurement, Scored};
 use super::order::{Key, Keys};
 use super::why::{Candidates, Why};
 use super::{Meaning, MeaningList, ScoreConcept, TextInput, score};
@@ -81,6 +82,7 @@ pub(crate) fn scored(
     request: &PoolRequest<'_>,
     evidence: &mut Evidence,
     unanswered: &mut Unanswered,
+    measure: Option<&mut ScoreMeasurement>,
 ) -> Result<Pool, RankingError> {
     let units = candidates(request.rankings);
     evidence.read(&units, request.hydration, unanswered)?;
@@ -197,6 +199,22 @@ pub(crate) fn scored(
             .of
             .insert(context.unit, (candidate.text, candidate.meaning, codes));
         ordered.push((context.unit, candidate.score));
+    }
+    if let Some(measure) = measure {
+        measure.scored(
+            &Scored {
+                contexts: &kept,
+                concepts: &score_concepts,
+                counts: &rows.counts,
+                lengths: &rows.lengths,
+                averages: rows.averages,
+                meaning: &meaning,
+                range: range.map(|range| (range.lowest, range.highest)),
+                usual_difference,
+                keys: &keys,
+            },
+            request.config,
+        );
     }
     for context in dropped {
         keys.insert(

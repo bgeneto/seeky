@@ -309,7 +309,7 @@ pub struct RankingCandidateDepths {      // distinct from SPEC-0002 CandidateDep
 | `score.meaning_height` | 0.5 (in [0, 1]) | — | ADR-0110; step S4.8 report |
 | `score.share_min` / `share_slope` / `share_max` | 0.1 / 3 / 0.8 (`share_min` and `share_max` in [0, 1], `share_min` not above `share_max`; slope 0 or more) | — | ADR-0110; step S4.8 report |
 | `score.cover_saturation` | 1.2 (finite, above 0) | — | ADR-0110 |
-| `rerank.weight` | the value of the fit of step S4.10, from 0.1, 0.2, 0.35, 0.5 (in [0, 1]) | — | ADR-0110; step S4.10 report |
+| `rerank.weight` | the value of the fit of step S4.8, from 0.1, 0.2, 0.35, 0.5 (in [0, 1]) | — | ADR-0110; step S4.8 report |
 | `diversity.enabled` | false (ADR-0051; Q1 report) | false | WP-4.9 report (gate Q7), ADR-0051 |
 | `diversity.lambda` | 0.8 | — | WP-4.9 report |
 | `diversity.min_rel_ratio` | 0.25 (provisional; see §7 Q4) | — | WP-4.9 report |

@@ -165,6 +165,9 @@ pub struct RetrievalRequest<'a> {
     /// The score of R85 orders the results, so the two word indexes cut at
     /// their depth with more codes of the query first (R88).
     pub codes_first: bool,
+    /// The full text keeps every word, also one that a limit of ADR-0070 or
+    /// ADR-0104 leaves out. For a measurement only.
+    pub every_word: bool,
     /// Unit restriction derived from the request filter.
     pub unit_filter: seeky_core::UnitFilter<'a>,
 }
@@ -197,6 +200,10 @@ pub fn retrieve(
     let filename_scoring = request.filename_scoring;
     let identifier_context = request.identifier_context;
     let codes_first = request.codes_first;
+    let modes = lexical::LexicalModes {
+        codes_first,
+        every_word: request.every_word,
+    };
     let both_enabled = lexical_depth > 0
         && lexical_index.is_some()
         && filename_depth > 0
@@ -212,7 +219,7 @@ pub fn retrieve(
                         analysis,
                         lexical_depth,
                         identifier_context,
-                        codes_first,
+                        modes,
                         unit_filter,
                         length,
                     )
@@ -242,7 +249,7 @@ pub fn retrieve(
                     analysis,
                     lexical_depth,
                     identifier_context,
-                    codes_first,
+                    modes,
                     unit_filter,
                     length,
                 )
@@ -681,6 +688,7 @@ mod tests {
             filename_scoring: seeky_core::FilenameScoring::Substring,
             identifier_context: seeky_core::IdentifierContext::Required,
             codes_first: false,
+            every_word: false,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");
@@ -781,6 +789,7 @@ mod tests {
             filename_scoring: seeky_core::FilenameScoring::Substring,
             identifier_context: seeky_core::IdentifierContext::Required,
             codes_first: false,
+            every_word: false,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");
@@ -968,7 +977,7 @@ mod tests {
             &analysis,
             depths.lexical,
             seeky_core::IdentifierContext::Required,
-            false,
+            lexical::LexicalModes::default(),
             UnitFilter::All,
             &length,
         )
@@ -1009,6 +1018,7 @@ mod tests {
             filename_scoring: seeky_core::FilenameScoring::Substring,
             identifier_context: seeky_core::IdentifierContext::Required,
             codes_first: false,
+            every_word: false,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");

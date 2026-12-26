@@ -21,6 +21,8 @@ pub mod ocr;
 pub mod perf;
 pub mod private_index;
 pub mod ranking;
+mod score_fit;
+mod score_inputs;
 pub mod smoke_gate;
 
 use artifact::ArtifactDir;
@@ -143,7 +145,7 @@ impl Parsed {
     }
 }
 
-const BOOL_FLAGS: [&str; 7] = [
+const BOOL_FLAGS: [&str; 8] = [
     "--help",
     "--code-enabled",
     "--fresh",
@@ -151,6 +153,7 @@ const BOOL_FLAGS: [&str; 7] = [
     "--overwrite",
     "--without-pdf",
     "--with-images",
+    "--reranker",
 ];
 
 const REPEATABLE: [&str; 4] = ["--candidate", "--pair", "--gate-id", "--leave-out"];
@@ -224,6 +227,9 @@ pub fn run_with_paths(paths: &BenchPaths, args: Vec<String>) -> Result<()> {
         "idle" => idle::command(rest),
         "desk-check" => desk_check::command(paths, rest),
         "desk-questions" => desk_corpus::command(paths, rest),
+        "score-inputs" => score_inputs::command(paths, rest),
+        "usual-range" => score_inputs::usual_range(paths, rest),
+        "score-fit" => score_fit::command(paths, rest),
         "report" => command_report(rest),
         perf::startup::PROBE_COMMAND => command_startup_probe(rest),
         other => Err(Failure::usage(format!("unknown subcommand {other}"))),
@@ -247,6 +253,9 @@ fn print_usage() {
            seeky-bench idle    --config <path> --data-dir <empty dir> --output <dir> [--seconds <n>] [--samples <n>] [--soak-seconds <n>]\n\
            seeky-bench desk-check --index <dir> --output <dir> [--config <path>] [--per-kind <1..=1000>] [--baseline <desk-check.json>] [--allow-config-change <ADR-NNNN>] [--seed <seed>] [--questions-from <dir>] [--leave-out <folder> ...]\n\
            seeky-bench desk-questions --corpus <id> --per-kind <n> --output <file> [--seed <seed>] [--missing <file.jsonl>] [--changed <n>]\n\
+           seeky-bench score-inputs --corpus <id> --split dev --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--limit <1..=1000>] [--seed <seed>] [--code-enabled] [--reranker]\n\
+           seeky-bench usual-range  --inputs <dir> --output <dir>\n\
+           seeky-bench score-fit    --inputs <dir> --grid <file> --baseline <results.json> --output <dir> [--usual-range <x>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\
          All commands emit exit code 0 only on success."
     );

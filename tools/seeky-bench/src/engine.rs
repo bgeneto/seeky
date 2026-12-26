@@ -8,8 +8,8 @@ use seeky_engine::indexing::{FileClass, class_of_ext};
 use seeky_engine::{
     Backend, ComponentRole, ComponentStatus, DegradeReason, DepthReport, DerivedSet, Engine,
     EngineConfig, EngineEvents, FilterReport, FolderFilter, IndexHealth, IndexProgress,
-    MetadataFilter, RankingConfig, RankingEvent, Root, SearchOptions, SearchOutcome, SearchPoll,
-    SearchRequest, SearchSessionOptions, SearchUpdate, SessionOutcome,
+    MetadataFilter, RankingConfig, RankingEvent, Root, ScoreMeasurement, SearchOptions,
+    SearchOutcome, SearchPoll, SearchRequest, SearchSessionOptions, SearchUpdate, SessionOutcome,
 };
 use seeky_eval::{
     DerivedSetInfo, IndexReaders, ModelInfo, PipelineInfo, RankingOrigin, SystemInfo,
@@ -385,6 +385,29 @@ impl EngineAdapter {
             filter: update.filter,
             telemetry: update.telemetry,
         })
+    }
+
+    /// The blocking pass of the application, which also keeps what the score
+    /// of its list is made of, with and without the limits of the full text.
+    ///
+    /// # Errors
+    ///
+    /// A search that fails, or a list of another ranking than that of the run.
+    pub fn score_inputs(
+        &self,
+        request: &SearchRequest,
+        options: &SearchOptions,
+    ) -> Result<(SearchOutcome, [ScoreMeasurement; 2])> {
+        let (ranked, measured) = self
+            .engine
+            .search_score_inputs(request, options)
+            .map_err(engine_failure)?;
+        if ranked.ranking.config_hash != self.ranking {
+            return Err(Failure::engine(
+                "a list does not have the ranking of the run",
+            ));
+        }
+        Ok((ranked.outcome, measured))
     }
 
     /// Wait until each derived set is the one that this build makes of the
@@ -1010,7 +1033,16 @@ pub fn hit_document(
     hit: &seeky_engine::SearchHit,
     prefixes: &[(String, String)],
 ) -> Result<String> {
-    let relative = relative_path(&hit.path, prefixes).ok_or_else(|| {
+    path_document(dataset, &hit.path, prefixes)
+}
+
+/// Resolve the path of an indexed file to a dataset document ID.
+pub(crate) fn path_document(
+    dataset: &seeky_eval::Dataset,
+    path: &str,
+    prefixes: &[(String, String)],
+) -> Result<String> {
+    let relative = relative_path(path, prefixes).ok_or_else(|| {
         Failure::dataset("DANGLING_REFERENCE: result path is outside the corpus root")
     })?;
     let document = dataset.document_by_path(&relative).ok_or_else(|| {

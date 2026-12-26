@@ -601,6 +601,10 @@ pub struct LexicalQuery {
     /// the passages with more codes of the query first (R88), then by score,
     /// then by ID.
     pub codes_first: bool,
+    /// No limit for common words (ADR-0070, ADR-0104): every word is searched,
+    /// as it is written. For a measurement only; a search of the application
+    /// never sets it.
+    pub every_word: bool,
 }
 
 impl LexicalQuery {
@@ -624,6 +628,7 @@ impl LexicalQuery {
             context: IdentifierContext::default(),
             bm25: Bm25Parameters::FTS5_DEFAULT,
             codes_first: false,
+            every_word: false,
         }
     }
 }
@@ -638,6 +643,7 @@ impl fmt::Debug for LexicalQuery {
             .field("context", &self.context)
             .field("bm25", &self.bm25)
             .field("codes_first", &self.codes_first)
+            .field("every_word", &self.every_word)
             .finish()
     }
 }

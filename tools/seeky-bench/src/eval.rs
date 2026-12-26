@@ -11,8 +11,8 @@ use seeky_engine::{
 };
 use seeky_eval::{
     Artifacts, ChunkHit, Dataset, Decision, DecisionStatus, Document, EvaluationResult,
-    MetricSelection, QualityReport, Report, ReportKind, Run, RunRow, RunTarget, SCHEMA_VERSION,
-    Split, ToolInfo, UnansweredList, WithoutAnswer,
+    MetricSelection, QualityReport, Query, Report, ReportKind, Run, RunRow, RunTarget,
+    SCHEMA_VERSION, Split, ToolInfo, UnansweredList, WithoutAnswer,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -122,17 +122,7 @@ pub(crate) fn execute(
     // The evaluator averages over every question of the data set, so the run
     // asks them all, in the order of their IDs.
     for query in dataset.queries() {
-        let filter = match query
-            .filters
-            .as_ref()
-            .or_else(|| query_filters.get(&query.id))
-        {
-            Some(value) => Some(
-                engine::parse_query_filter(value, &roots.ids)
-                    .map_err(|error| Failure::dataset(error.to_string()))?,
-            ),
-            None => None,
-        };
+        let filter = filter_of(query, &query_filters, &roots.ids)?;
         let declared_filter = filter.is_some();
         let outcome = search(&query.text, filter)?;
         if let Some(report) = &outcome.filter {
@@ -357,6 +347,23 @@ pub(crate) fn execute(
         filter_mode
     );
     Ok(())
+}
+
+/// The structured filter that a question declares (SPEC-0003-R32).
+pub(crate) fn filter_of(
+    query: &Query,
+    declared: &BTreeMap<String, serde_json::Value>,
+    roots: &[(String, String)],
+) -> Result<Option<MetadataFilter>> {
+    query
+        .filters
+        .as_ref()
+        .or_else(|| declared.get(&query.id))
+        .map(|value| {
+            engine::parse_query_filter(value, roots)
+                .map_err(|error| Failure::dataset(error.to_string()))
+        })
+        .transpose()
 }
 
 /// Whether a filter acted on the hits of a list after its candidates had been

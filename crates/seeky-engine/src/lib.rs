@@ -93,6 +93,12 @@ pub use seeky_store::{AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting};
 // Runtime binding.
 pub use seeky_infer::ORT_LABEL;
 pub use seeky_search::PIPELINE_VERSION;
+// SPEC-0003: what `seeky-bench` needs to fit the score, which it computes with
+// the functions of the pipeline.
+pub use seeky_search::score::measure::{
+    CandidateInput, ConceptInput, Replay, ScoreInput, ScoreMeasurement, holds_one_more_word,
+};
+pub use seeky_search::score::{Meaning, Rarity, with_reranker};
 pub use seeky_store::DerivedSet;
 pub use seeky_store::LATEST_SCHEMA_VERSION as STORE_SCHEMA_VERSION;
 pub use session::{

@@ -27,6 +27,7 @@ use crate::rerank;
 use crate::retrieve::{self, FirstStage, IndexState, RetrievalRequest};
 use crate::score;
 use crate::score::evidence::Evidence;
+use crate::score::measure::ScoreMeasurement;
 use crate::score::order;
 use crate::score::pool::{self, PoolRequest, ScoreLog};
 use seeky_core::{
@@ -211,8 +212,37 @@ pub fn search_with_ranking_layered_in(
         environment,
         wiring,
         snippet_wiring,
-        None,
+        (None, None),
     )
+}
+
+/// The blocking pass of [`search_with_ranking_reranked_in`] that also keeps what
+/// the score of its list is made of (SPEC-0003). The result is the same.
+///
+/// The order that `measure` keeps is the one of the score, also when a reranker
+/// changes the list after it.
+///
+/// # Errors
+///
+/// As [`search_with_ranking`].
+pub fn search_with_ranking_measured_in(
+    params: &SearchParameters<'_>,
+    ranking: &RankingConfig,
+    environment: &QueryEnvironment<'_>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+    measure: &mut ScoreMeasurement,
+) -> std::result::Result<RankingOutcome, RankingError> {
+    let outcome = run_layered(
+        params,
+        ranking,
+        None,
+        environment,
+        wiring,
+        &crate::snippet::SnippetWiring::none(),
+        (None, Some(measure)),
+    )?;
+    measure.shown(outcome.hits.iter().map(|hit| &hit.doc_id));
+    Ok(outcome)
 }
 
 /// Run one pass and hand each emission to a progressive observer
@@ -245,13 +275,20 @@ pub fn search_with_ranking_progressive_in(
         environment,
         wiring,
         snippet_wiring,
-        Some(options),
+        (Some(options), None),
     )
 }
 
 /// The candidates of the `Hybrid` pool, best first, with the places of each in
 /// the lists of the retrievers.
 type Pooled = (Vec<(UnitRef, f64)>, HashMap<UnitRef, Vec<RetrieverRank>>);
+
+/// Who follows a pass besides the reader of its outcome: the emissions of the
+/// progressive path, or the measurement of the score.
+type Followers<'a, 'p> = (
+    Option<&'a mut crate::progressive::ProgressiveOptions<'p>>,
+    Option<&'a mut ScoreMeasurement>,
+);
 
 #[allow(clippy::too_many_lines)]
 fn run_layered(
@@ -261,7 +298,7 @@ fn run_layered(
     environment: &QueryEnvironment<'_>,
     wiring: &crate::rerank::RerankWiring<'_>,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
-    mut progress: Option<&mut crate::progressive::ProgressiveOptions<'_>>,
+    (mut progress, mut measure): Followers<'_, '_>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
     ranking.validate()?;
     let progressive = progress.is_some();
@@ -365,6 +402,7 @@ fn run_layered(
             filename_scoring: ranking.filename_scoring,
             identifier_context: ranking.query.identifier_context,
             codes_first: ranking.score.enabled,
+            every_word: measure.as_ref().is_some_and(|measure| !measure.limits),
             unit_filter,
         },
         cancel,
@@ -626,6 +664,10 @@ fn run_layered(
         retrieval.timings.dense_ns.unwrap_or(0),
     );
 
+    if let Some(measure) = measure.as_deref_mut() {
+        measure.input.full_list = retrieval.dense.len() == depths.dense;
+    }
+
     // The files with the same text are one document before the lists are fused
     // (R76). The `Instant` emission is out already and did not join.
     let mut copies = join_copies(
@@ -674,6 +716,7 @@ fn run_layered(
                 },
                 &mut read,
                 &mut retrieval.unanswered,
+                measure.as_deref_mut(),
             )?
         };
         retrieval
@@ -847,6 +890,9 @@ fn run_layered(
                 .flatten(),
         })
         .collect();
+    if let Some(measure) = measure.as_deref_mut() {
+        measure.grouped(&candidates, params.dedupe_hydration, &ranking.dedupe)?;
+    }
     let candidates_in_group = candidates.len();
     retrieve::poll(cancel)?;
     let started = Instant::now();
@@ -1557,7 +1603,7 @@ fn run_layered(
         wiring,
         snippet_wiring,
         Some(params.hydration),
-        progress,
+        (progress, measure),
     )
 }
 
@@ -1680,7 +1726,7 @@ pub fn search_reranked_from_refined(
         wiring,
         snippet_wiring,
         None,
-        Some(options),
+        (Some(options), None),
     )
 }
 
@@ -1693,7 +1739,7 @@ fn run_reranked_stage(
     wiring: &crate::rerank::RerankWiring<'_>,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
     hydration: Option<&dyn Hydration>,
-    mut progress: Option<&mut crate::progressive::ProgressiveOptions<'_>>,
+    (mut progress, measure): Followers<'_, '_>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
     let RefinedState {
         words,
@@ -1835,6 +1881,19 @@ fn run_reranked_stage(
                 scored_pairs,
             );
             let scores = report.scores;
+            if let Some(measure) = measure {
+                let shown = refined_selection(
+                    &survivors,
+                    &diverse,
+                    &protected_units,
+                    &phrases,
+                    ranking,
+                    refine_allowed,
+                    limit,
+                );
+                measure.shown(shown.iter().map(|(context, _)| &context.doc_id));
+                measure.read_by_reranker(&scores);
+            }
             let started;
             let refreshed;
             let reaggregated = if let Some(keys) = &keys {
@@ -2758,6 +2817,7 @@ fn scored_instant_emission(
             },
             evidence,
             &mut retrieval.unanswered,
+            None,
         )?
     };
     record_event(

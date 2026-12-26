@@ -15,8 +15,9 @@ use seeky_core::{
     RerankOutcome, SkipReason, TaggedVector, TextEmbedder,
 };
 use seeky_engine::{
-    Emission, Engine, EngineConfig, RankedOutcome, RankingConfig, SearchMode, SearchOptions,
-    SearchPoll, SearchRequest, SearchSession, SearchSessionOptions, SearchUpdate,
+    Emission, Engine, EngineConfig, RankedOutcome, RankingConfig, Rarity, Replay, ScoreMeasurement,
+    SearchMode, SearchOptions, SearchPoll, SearchRequest, SearchSession, SearchSessionOptions,
+    SearchUpdate,
 };
 use std::error::Error;
 use std::path::Path;
@@ -1036,5 +1037,146 @@ fn the_usual_difference_of_the_model_scales_the_meaning() -> TestResult {
     };
     assert!((without - 0.5).abs() < 1e-9, "{without}");
     assert!((with - 0.5 * spread).abs() < 1e-9, "{with}");
+    Ok(())
+}
+
+/// The names of the results that a replay of `measured` gives under `config`.
+fn replayed(measured: &ScoreMeasurement, config: &RankingConfig) -> Vec<String> {
+    let order = Replay::new(&measured.input)
+        .expect("the parts fit")
+        .order(&config.score, None, None)
+        .expect("finite");
+    let mut names: Vec<String> = order
+        .into_iter()
+        .map(|document| name_of(&measured.paths[document as usize]))
+        .collect();
+    names.truncate(10);
+    names
+}
+
+/// SPEC-0003, step S4.8: the inputs of one search give the order of the engine,
+/// also under other settings, and hold no word of the query and no name.
+#[test]
+fn score_inputs_replay_the_order_of_the_engine() -> TestResult {
+    let test_dir = TestDir::new("score-inputs")?;
+    let long = passages(&["harbor", "harbor crane", "quarry", "harbor harbor harbor"]);
+    let root = write_all(
+        &test_dir,
+        &[
+            ("harbor-crane.txt", "A list of the tools of the yard."),
+            ("yard/notes.txt", &long),
+            ("survey.txt", "The crane of the harbor, and the harbor."),
+            ("invoice 48213.txt", "harbor fee"),
+            (
+                "copy/survey.txt",
+                "The crane of the harbor, and the harbor.",
+            ),
+            (
+                "other.txt",
+                "Nothing of this kind, only a much longer text about a garden.",
+            ),
+        ],
+    )?;
+    let engine = Engine::open_with_embedder_for_test(
+        EngineConfig {
+            data_dir: test_dir.join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+        Arc::new(EqualEmbedder::varied(true)),
+    )?;
+    engine.index_path(&root)?;
+
+    let mut other = switched_on();
+    other.score.name_weight = 0.0;
+    other.score.folder_weight = 40.0;
+    other.score.text_power = 1.0;
+    other.score.share_min = 0.8;
+    other.score.share_max = 0.9;
+
+    let options = SearchOptions {
+        mode: SearchMode::Evaluation,
+        filters: None,
+        telemetry: false,
+    };
+    for query in [
+        "harbor crane",
+        "yard 48213 harbor",
+        "\"of the harbor\" crane",
+    ] {
+        engine.set_ranking_config(switched_on())?;
+        let plain = ranked(&engine, query)?;
+        let (outcome, measured) = engine.search_score_inputs(&request(query), &options)?;
+        assert_eq!(
+            files_of(&outcome),
+            files_of(&plain),
+            "a measurement changes no result: {query}"
+        );
+        for one in &measured {
+            assert_eq!(replayed(one, &switched_on()), files_of(&plain), "{query}");
+            let order: Vec<String> = one
+                .order
+                .iter()
+                .map(|&document| name_of(&one.paths[document as usize]))
+                .collect();
+            assert_eq!(order, files_of(&plain), "{query}");
+            let written = serde_json::to_string(&one.input)?;
+            for text in ["harbor", "crane", "yard", "48213", "survey", "notes"] {
+                assert!(!written.contains(text), "{text} in {written}");
+            }
+        }
+        engine.set_ranking_config(other.clone())?;
+        assert_eq!(
+            replayed(&measured[0], &other),
+            files_of(&ranked(&engine, query)?),
+            "another setting: {query}"
+        );
+    }
+
+    engine.set_ranking_config(RankingConfig::default())?;
+    assert!(
+        engine
+            .search_score_inputs(&request("harbor"), &options)
+            .is_err(),
+        "there is no score to measure with the switch off"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// ADR-0070: one measurement has the limits of the full text, one has none.
+#[test]
+fn score_inputs_without_the_limits_count_every_word() -> TestResult {
+    let test_dir = TestDir::new("score-inputs-limits")?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    for number in 0..1_000 {
+        std::fs::write(
+            root.join(format!("note-{number:04}.txt")),
+            format!("report number {number}"),
+        )?;
+    }
+    std::fs::write(root.join("both.txt"), "atlas report of the coast")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    engine.index_path(&root)?;
+    engine.set_ranking_config(switched_on())?;
+    assert!(engine.wait_for_derived_sets(Duration::from_secs(120))?);
+    let options = SearchOptions {
+        mode: SearchMode::Evaluation,
+        filters: None,
+        telemetry: false,
+    };
+    let (_, [with, without]) = engine.search_score_inputs(&request("atlas report"), &options)?;
+    let left_out = |measured: &ScoreMeasurement| {
+        measured
+            .input
+            .concepts
+            .iter()
+            .filter(|concept| matches!(concept.rarity, Rarity::LeftOut { .. }))
+            .count()
+    };
+    assert!(with.limits && !without.limits);
+    assert_eq!((left_out(&with), left_out(&without)), (1, 0));
+    engine.shutdown()?;
     Ok(())
 }
