@@ -57,6 +57,9 @@ fn changes(format: DocumentFormat, extension: &str, tiff: &'static [Change]) -> 
         // 2: keeps the space between formatted runs (`e552dfec`); `pptx` also
         // drops slide-number and date placeholders (`ba7eb5fb`).
         DocumentFormat::Docx | DocumentFormat::Pptx | DocumentFormat::Odt => &[Change::Every],
+        // 2: a group that is not text hides nothing outside itself, and `\u`
+        // above 32,767 is read (SPEC-0008-R37).
+        DocumentFormat::Rtf => &[Change::Every],
         DocumentFormat::Image if TIFF_EXTENSIONS.contains(&extension) => tiff,
         DocumentFormat::PlainText
         | DocumentFormat::Markdown
@@ -66,7 +69,6 @@ fn changes(format: DocumentFormat, extension: &str, tiff: &'static [Change]) -> 
         | DocumentFormat::Xls
         | DocumentFormat::Ods
         | DocumentFormat::Odp
-        | DocumentFormat::Rtf
         | DocumentFormat::Epub
         | DocumentFormat::Eml
         | DocumentFormat::Mbox
@@ -96,23 +98,18 @@ mod tests {
         }
     }
 
-    // SPEC-0008-R36, ADR-0091 decision 7
+    // SPEC-0008-R36 and R37, ADR-0091 decision 7, ADR-0106 decision 10
     #[test]
-    fn initial_recipe_table_bumps_only_docx_pptx_odt() {
-        let bumped: Vec<DocumentFormat> = DocumentFormat::ALL
-            .into_iter()
-            .filter(|format| recipe_versions(*format, "").with_text != 1)
-            .collect();
-        assert_eq!(
-            bumped,
-            vec![
-                DocumentFormat::Docx,
-                DocumentFormat::Pptx,
-                DocumentFormat::Odt
-            ]
-        );
-        for format in &bumped {
-            assert_eq!(recipe_versions(*format, "").with_text, 2, "{format:?}");
+    fn recipe_changes_are_the_documented_ones() {
+        for format in DocumentFormat::ALL {
+            let expected = match format {
+                DocumentFormat::Docx
+                | DocumentFormat::Pptx
+                | DocumentFormat::Odt
+                | DocumentFormat::Rtf => RecipeVersions::same(2),
+                _ => RecipeVersions::same(1),
+            };
+            assert_eq!(recipe_versions(format, ""), expected, "{format:?}");
         }
     }
 

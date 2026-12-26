@@ -3,7 +3,8 @@
 //! Paragraphs, runs, `\outlinelevel` headings, table cells, `\uN` escapes, and
 //! `\'hh` code-page bytes are understood; every other control word is ignored
 //! and never emitted as text. Embedded objects and pictures are skipped and
-//! counted, not opened.
+//! counted, not opened. The bytes of `\bin` are not skipped: the parser sees
+//! decoded text, where one byte need not be one character.
 
 use crate::blocks::Builder;
 use crate::read::read_text;
@@ -63,37 +64,112 @@ impl Extractor for RtfExtractor {
     }
 }
 
-struct State {
-    skip_depth: usize,
-    outline: Option<u8>,
+/// What a group says. It ends with the group (SPEC-0008-R37 (c)).
+///
+/// Kept small: the stack holds one for every open brace of a file.
+#[derive(Clone, Copy)]
+struct Group {
+    /// The text is not document text.
+    skip: bool,
+    /// The code page of the `\'hh` bytes.
     code_page: u16,
-    unicode_skip: usize,
-    pending_skip: usize,
+    /// How many characters follow a `\u` for readers without Unicode (`\uc`).
+    unicode_skip: u16,
+}
+
+struct State {
+    group: Group,
+    outline: Option<u8>,
+    /// Characters after the last `\u` that are still to be skipped.
+    pending_skip: u16,
+    /// The first half of a surrogate pair, waiting for the second.
+    high_half: Option<u32>,
     paragraph: String,
 }
 
 impl State {
     fn new() -> Self {
         Self {
-            skip_depth: 0,
+            group: Group {
+                skip: false,
+                code_page: 1252,
+                unicode_skip: 1,
+            },
             outline: None,
-            code_page: 1252,
-            unicode_skip: 1,
             pending_skip: 0,
+            high_half: None,
             paragraph: String::new(),
         }
     }
 
-    fn push(&mut self, character: char) {
-        if self.skip_depth > 0 {
-            return;
+    /// Whether the next character of the source is text of the document.
+    ///
+    /// A character of the fallback that follows `\u` is counted here.
+    fn takes_text(&mut self) -> bool {
+        if self.group.skip {
+            return false;
         }
         if self.pending_skip > 0 {
             self.pending_skip -= 1;
+            return false;
+        }
+        true
+    }
+
+    fn push(&mut self, character: char) {
+        if self.takes_text() {
+            self.end_half();
+            self.paragraph.push(character);
+        }
+    }
+
+    /// Push what `\u` names: a character, or one half of a surrogate pair
+    /// (SPEC-0008-R37 (d)).
+    fn push_unicode(&mut self, value: u32) {
+        if !self.takes_text() {
             return;
         }
-        self.paragraph.push(character);
+        let character = match value {
+            0xD800..=0xDBFF => {
+                self.end_half();
+                self.high_half = Some(value);
+                return;
+            }
+            0xDC00..=0xDFFF => self.high_half.take().and_then(|high| {
+                char::from_u32(0x1_0000 + ((high - 0xD800) << 10) + (value - 0xDC00))
+            }),
+            _ => {
+                self.end_half();
+                char::from_u32(value)
+            }
+        };
+        self.paragraph
+            .push(character.unwrap_or(char::REPLACEMENT_CHARACTER));
     }
+
+    /// A first half that no second half followed is not a character.
+    fn end_half(&mut self) {
+        if self.high_half.take().is_some() {
+            self.paragraph.push(char::REPLACEMENT_CHARACTER);
+        }
+    }
+
+    /// The paragraph so far, which starts again empty.
+    fn take_paragraph(&mut self) -> String {
+        self.end_half();
+        let text = self.paragraph.trim().to_string();
+        self.paragraph.clear();
+        text
+    }
+}
+
+/// The number that `\u` names. It is a signed 16-bit number, so a writer puts a
+/// character above 32,767 as a negative one (SPEC-0008-R37 (d)).
+fn unicode_value(parameter: Option<i64>) -> u32 {
+    parameter
+        .map(|value| if value < 0 { value + 65_536 } else { value })
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(u32::from(char::REPLACEMENT_CHARACTER))
 }
 
 /// The first character boundary at or after `index`.
@@ -113,7 +189,7 @@ fn char_boundary(rtf: &str, mut index: usize) -> usize {
 fn build(builder: &mut Builder, rtf: &str, cancel: &CancelToken) -> Result<u32, ExtractError> {
     let bytes = rtf.as_bytes();
     let mut state = State::new();
-    let mut stack: Vec<bool> = Vec::new();
+    let mut stack: Vec<Group> = Vec::new();
     let mut skipped_objects = 0u32;
     let mut index = 0usize;
     while index < bytes.len() {
@@ -131,19 +207,16 @@ fn build(builder: &mut Builder, rtf: &str, cancel: &CancelToken) -> Result<u32, 
         };
         match byte {
             b'{' => {
-                stack.push(state.skip_depth > 0);
+                stack.push(state.group);
+                // The fallback of a `\u` ends at a brace.
+                state.pending_skip = 0;
                 index += 1;
-                // `{\*` marks an ignorable destination.
-                if bytes.get(index) == Some(&b'\\') && bytes.get(index + 1) == Some(&b'*') {
-                    state.skip_depth += 1;
-                    index += 2;
-                }
             }
             b'}' => {
-                let inherits_skip = stack.pop().unwrap_or(false);
-                if !inherits_skip && state.skip_depth > 0 {
-                    state.skip_depth -= 1;
+                if let Some(outer) = stack.pop() {
+                    state.group = outer;
                 }
+                state.pending_skip = 0;
                 index += 1;
             }
             b'\\' => {
@@ -153,6 +226,38 @@ fn build(builder: &mut Builder, rtf: &str, cancel: &CancelToken) -> Result<u32, 
                     index += 1;
                 }
                 let word = &rtf[start..index];
+                if word.is_empty() {
+                    // A control symbol is one character. It has no parameter
+                    // and no delimiting space: `\-` is not a minus sign.
+                    let symbol = bytes.get(index).copied();
+                    index += 1;
+                    match symbol {
+                        Some(b'\\' | b'{' | b'}') => {
+                            state.push(char::from(symbol.unwrap_or(b'\\')));
+                        }
+                        // An ignorable destination, as in `{\*\generator`.
+                        Some(b'*') => state.group.skip = true,
+                        Some(b'~') => state.push('\u{00A0}'),
+                        // The non-breaking hyphen. The optional hyphen (`\-`)
+                        // is not text.
+                        Some(b'_') => state.push('-'),
+                        Some(b'\'') => {
+                            let high = bytes.get(index).copied().unwrap_or(b'0');
+                            let low = bytes.get(index + 1).copied().unwrap_or(b'0');
+                            index += 2;
+                            let byte = (hex_value(high) << 4) | hex_value(low);
+                            let character = decode_code_page(state.group.code_page, byte);
+                            state.push(character);
+                        }
+                        // A backslash before a line break is `\par`. The LF of
+                        // a CRLF is then an ordinary line break.
+                        Some(b'\r' | b'\n') if !state.group.skip => {
+                            flush(builder, &mut state)?;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 let mut parameter: Option<i64> = None;
                 let mut negative = false;
                 if bytes.get(index) == Some(&b'-') {
@@ -172,38 +277,32 @@ fn build(builder: &mut Builder, rtf: &str, cancel: &CancelToken) -> Result<u32, 
                 if bytes.get(index) == Some(&b' ') {
                     index += 1;
                 }
-                if word.is_empty() {
-                    // A control symbol.
-                    let symbol = bytes.get(index).copied();
-                    index += 1;
-                    match symbol {
-                        Some(b'\\' | b'{' | b'}') => {
-                            state.push(char::from(symbol.unwrap_or(b'\\')));
-                        }
-                        Some(b'*') => state.skip_depth += 1,
-                        Some(b'~') => state.push('\u{00A0}'),
-                        Some(b'-') => {}
-                        Some(b'\'') => {
-                            let high = bytes.get(index).copied().unwrap_or(b'0');
-                            let low = bytes.get(index + 1).copied().unwrap_or(b'0');
-                            index += 2;
-                            let byte = (hex_value(high) << 4) | hex_value(low);
-                            let character = decode_code_page(state.code_page, byte);
-                            state.push(character);
-                        }
-                        Some(b'\n' | b'\r') => {}
-                        _ => {}
-                    }
-                    continue;
-                }
                 if IGNORED_DESTINATIONS.contains(&word) {
                     if matches!(word, "pict" | "object" | "objdata") {
                         skipped_objects = skipped_objects.saturating_add(1);
                     }
-                    state.skip_depth += 1;
+                    state.group.skip = true;
                     continue;
                 }
                 match word {
+                    "ansicpg" => {
+                        state.group.code_page = parameter
+                            .and_then(|value| u16::try_from(value).ok())
+                            .unwrap_or(1252);
+                    }
+                    "uc" => {
+                        state.group.unicode_skip = parameter
+                            .and_then(|value| u16::try_from(value).ok())
+                            .unwrap_or(1);
+                    }
+                    "u" => {
+                        state.push_unicode(unicode_value(parameter));
+                        state.pending_skip = state.group.unicode_skip;
+                    }
+                    // The words above say something about their group. Those
+                    // below act on the text, which a group that is not text
+                    // must not do (SPEC-0008-R37 (c)).
+                    _ if state.group.skip => {}
                     "par" | "line" | "sect" | "page" => {
                         flush(builder, &mut state)?;
                     }
@@ -214,27 +313,8 @@ fn build(builder: &mut Builder, rtf: &str, cancel: &CancelToken) -> Result<u32, 
                             .map(|value| value.saturating_add(1).clamp(1, 9));
                     }
                     "tab" => state.push('\t'),
-                    "ansicpg" => {
-                        state.code_page = parameter
-                            .and_then(|value| u16::try_from(value).ok())
-                            .unwrap_or(1252);
-                    }
-                    "uc" => {
-                        state.unicode_skip = parameter
-                            .and_then(|value| usize::try_from(value).ok())
-                            .unwrap_or(1);
-                    }
-                    "u" => {
-                        let code = parameter
-                            .and_then(|value| u32::try_from(value).ok())
-                            .and_then(char::from_u32)
-                            .unwrap_or('\u{FFFD}');
-                        state.push(code);
-                        state.pending_skip = state.unicode_skip;
-                    }
                     "cell" => {
-                        let text = state.paragraph.trim().to_string();
-                        state.paragraph.clear();
+                        let text = state.take_paragraph();
                         if !text.is_empty() {
                             builder.block(BlockKind::TableCell, None, None, &text)?;
                         }
@@ -258,7 +338,7 @@ fn build(builder: &mut Builder, rtf: &str, cancel: &CancelToken) -> Result<u32, 
                 {
                     index += 1;
                 }
-                if state.skip_depth == 0 {
+                if !state.group.skip {
                     let slice = &rtf[start..index];
                     for character in slice.chars() {
                         state.push(character);
@@ -272,8 +352,7 @@ fn build(builder: &mut Builder, rtf: &str, cancel: &CancelToken) -> Result<u32, 
 }
 
 fn flush(builder: &mut Builder, state: &mut State) -> Result<(), ExtractError> {
-    let text = state.paragraph.trim().to_string();
-    state.paragraph.clear();
+    let text = state.take_paragraph();
     let outline = state.outline;
     state.outline = None;
     if text.is_empty() {
@@ -315,6 +394,7 @@ fn decode_code_page(code_page: u16, byte: u8) -> char {
 mod tests {
     use super::*;
     use crate::blocks::Builder;
+    use proptest::prelude::*;
 
     fn build_rtf(rtf: &str) -> crate::blocks::RawDocument {
         let mut builder = Builder::new(DocumentFormat::Rtf, 1_000_000);
@@ -393,5 +473,263 @@ mod tests {
         // boundary guard does not swallow ordinary non-ASCII content.
         let raw = build_rtf("{\\rtf1 Renova\\'e7\\u227?o\\par}");
         assert!(raw.text.contains("Renovação"), "text={:?}", raw.text);
+    }
+
+    // SPEC-0008-R37 (c): the marked destinations that real writers emit end
+    // with their own group.
+    #[test]
+    fn a_marked_rtf_group_hides_only_itself() {
+        for hidden in [
+            "{\\*\\generator Riched20 10.0;}",
+            "{\\*\\listtable{\\list\\listid1 hidden}}",
+            "{\\*\\fonttbl hidden}",
+            "{\\*\\unknown {\\*\\generator hidden}hidden}",
+            "{\\*\\x\\*\\y hidden}",
+        ] {
+            let raw = build_rtf(&format!(
+                "{{\\rtf1 Before {hidden}after\\par Second.\\par}}"
+            ));
+            assert_eq!(raw.text, "Before after\nSecond.", "{hidden}");
+        }
+    }
+
+    // SPEC-0008-R37 (c): a picture inside a marked group, as word processors
+    // write it, with its fallback beside it.
+    #[test]
+    fn an_rtf_picture_hides_only_itself() {
+        let raw = build_rtf(
+            "{\\rtf1 Before {\\*\\shppict{\\pict\\pngblip 89504e47}}\
+             {\\nonshppict{\\pict\\wmetafile8 0100}}after\\par Second.\\par}",
+        );
+        assert_eq!(raw.text, "Before after\nSecond.");
+    }
+
+    // SPEC-0008-R37 (c): `\uc`, the code page, and a fallback that is not yet
+    // skipped end with their group.
+    #[test]
+    fn what_an_rtf_group_says_ends_with_it() {
+        let raw = build_rtf("{\\rtf1{\\uc0 a}\\u233?b\\par}");
+        assert_eq!(raw.text, "aéb", "\\uc");
+        let raw = build_rtf("{\\rtf1\\ansicpg1252{\\ansicpg1250 a}\\'80\\par}");
+        assert_eq!(raw.text, "a€", "code page");
+        let raw = build_rtf("{\\rtf1{\\uc3\\u233?}abc{\\uc3\\u233{d}ef}\\par}");
+        assert_eq!(raw.text, "éabcédef", "fallback at a brace");
+    }
+
+    // SPEC-0008-R37 (d): a negative number is a UTF-16 unit above 32,767, and
+    // two halves of a surrogate pair are one character.
+    #[test]
+    fn rtf_characters_above_32767_are_right() {
+        for (rtf, text) in [
+            ("a\\u-244?b", "a\u{FF0C}b"),
+            ("a\\u-10179?\\u-8704?b", "a\u{1F600}b"),
+            ("\\uc0\\u-10176\\u-9216 b", "\u{20000}b"),
+            ("\\u-10179\\'3f{\\u-8704\\'3f}", "\u{1F600}"),
+            // A half without the other half.
+            ("a\\u-10179?b", "a\u{FFFD}b"),
+            ("a\\u-8704?b", "a\u{FFFD}b"),
+            ("\\u-10179?\\u-10179?\\u-8704?", "\u{FFFD}\u{1F600}"),
+            ("a\\u-10179?\\par b", "a\u{FFFD}\nb"),
+            ("a\\u-10179?\\cell b", "a\u{FFFD}\nb"),
+            ("a\\u-10179?", "a\u{FFFD}"),
+            // A half in a hidden group is not there.
+            ("a{\\*\\x\\u-10179?}\\u-8704?b", "a\u{FFFD}b"),
+            // No character has this number.
+            ("a\\u-70000?b", "a\u{FFFD}b"),
+        ] {
+            let raw = build_rtf(&format!("{{\\rtf1 {rtf}}}"));
+            assert_eq!(raw.text, text, "{rtf}");
+        }
+    }
+
+    // SPEC-0008-R2: a control symbol is one character. It takes no parameter,
+    // so the optional hyphen is not a minus sign.
+    #[test]
+    fn rtf_hyphens_neither_join_words_nor_lose_letters() {
+        for (rtf, text) in [
+            // The optional hyphen shows only at a line end; docx drops it too.
+            ("co\\-operate", "cooperate"),
+            ("a\\-5 b\\- c", "a5 b c"),
+            // The non-breaking hyphen is a hyphen.
+            ("twenty\\_one", "twenty-one"),
+        ] {
+            let raw = build_rtf(&format!("{{\\rtf1 {rtf}}}"));
+            assert_eq!(raw.text, text, "{rtf}");
+        }
+    }
+
+    // SPEC-0008-R37 (c): the control words of a group that is not text do not
+    // act on the text outside it.
+    #[test]
+    fn a_header_or_style_sheet_does_not_split_the_paragraphs_outside() {
+        let raw = build_rtf(
+            "{\\rtf1{\\stylesheet{\\s1\\outlinelevel0 heading 1;}}\
+             Body{\\header\\pard\\plain Title\\par}\
+             {\\*\\annotation\\par\\line\\sect\\page\\cell\\row\\tab\\emdash note} text\\par}",
+        );
+        assert_eq!(raw.text, "Body text");
+        assert_eq!(raw.blocks.len(), 1);
+        assert_eq!(raw.blocks[0].kind, BlockKind::Paragraph);
+
+        let raw = build_rtf("{\\rtf1\\outlinelevel0 Head{\\footer\\pard x\\par}ing\\par}");
+        assert_eq!(raw.text, "Heading");
+        assert_eq!(raw.blocks[0].kind, BlockKind::Heading { level: 1 });
+    }
+
+    // SPEC-0008-R2: a backslash before a line break is `\par`, and in a group
+    // that is not text it does nothing (R37 (c)).
+    #[test]
+    fn a_backslash_before_a_line_break_ends_the_paragraph() {
+        for line_break in ["\r", "\n", "\r\n"] {
+            let raw = build_rtf(&format!(
+                "{{\\rtf1\\outlinelevel0 First\\{line_break}last\
+                 {{\\header x\\{line_break}y}} word\\{line_break}}}"
+            ));
+            assert_eq!(raw.text, "First\nlast word", "{line_break:?}");
+            assert_eq!(raw.blocks.len(), 2);
+            assert_eq!(raw.blocks[0].kind, BlockKind::Heading { level: 1 });
+            assert_eq!(raw.blocks[1].kind, BlockKind::Paragraph);
+        }
+    }
+
+    /// A piece of a generated document.
+    #[derive(Clone, Debug)]
+    enum Node {
+        Word(String),
+        /// An index into `ESCAPES`.
+        Escape(usize),
+        /// `\u233`, followed by as many fallback characters as `\uc` says here.
+        Unicode,
+        Group(Vec<Node>),
+        /// A group that sets `\uc` for itself.
+        Uc(usize, Vec<Node>),
+        /// A group that is not text: its opening, then anything.
+        Hidden(&'static str, Vec<Node>),
+        /// A control word that acts on the text. It is written only inside a
+        /// group that is not text, where it must do nothing.
+        Action(&'static str),
+    }
+
+    const ACTIONS: &[&str] = &[
+        "\\par ",
+        "\\line ",
+        "\\sect ",
+        "\\page ",
+        "\\cell ",
+        "\\row ",
+        "\\pard ",
+        "\\outlinelevel3 ",
+        "\\tab ",
+        "\\emdash ",
+        "\\\r",
+        "\\\n",
+        "\\\r\n",
+    ];
+
+    /// Control sequences and the text each one stands for.
+    const ESCAPES: &[(&str, &str)] = &[
+        ("\\{", "{"),
+        ("\\}", "}"),
+        ("\\\\", "\\"),
+        ("\\'e9", "é"),
+        ("\\emdash ", "—"),
+    ];
+
+    const HIDDEN: &[&str] = &[
+        "{\\fonttbl ",
+        "{\\pict ",
+        "{\\info ",
+        "{\\generator ",
+        "{\\*\\generator ",
+        "{\\*\\listtable ",
+        "{\\*\\shppict ",
+        "{\\*\\unknown ",
+    ];
+
+    fn node() -> impl Strategy<Value = Node> {
+        let leaf = prop_oneof![
+            "[a-z]{1,5} ?".prop_map(Node::Word),
+            (0..ESCAPES.len()).prop_map(Node::Escape),
+            Just(Node::Unicode),
+            prop::sample::select(ACTIONS).prop_map(Node::Action),
+        ];
+        leaf.prop_recursive(4, 48, 5, |inner| {
+            let children = prop::collection::vec(inner, 0..5);
+            prop_oneof![
+                children.clone().prop_map(Node::Group),
+                (0..4usize, children.clone()).prop_map(|(uc, nodes)| Node::Uc(uc, nodes)),
+                (prop::sample::select(HIDDEN), children)
+                    .prop_map(|(open, nodes)| Node::Hidden(open, nodes)),
+            ]
+        })
+    }
+
+    /// Write `nodes` as RTF, and into `text` what a reader has to see of them.
+    fn render(nodes: &[Node], uc: usize, shown: bool, rtf: &mut String, text: &mut String) {
+        for node in nodes {
+            let seen = match node {
+                Node::Word(word) => {
+                    // The space ends a control word that may stand before.
+                    rtf.push_str("{}");
+                    rtf.push_str(word);
+                    word.as_str()
+                }
+                Node::Escape(index) => {
+                    rtf.push_str(ESCAPES[*index].0);
+                    ESCAPES[*index].1
+                }
+                Node::Unicode => {
+                    rtf.push_str("\\u233 ");
+                    rtf.push_str(&"?".repeat(uc));
+                    "é"
+                }
+                Node::Action(word) => {
+                    if !shown {
+                        rtf.push_str(word);
+                    }
+                    ""
+                }
+                Node::Group(children) => {
+                    rtf.push('{');
+                    render(children, uc, shown, rtf, text);
+                    rtf.push('}');
+                    ""
+                }
+                Node::Uc(own, children) => {
+                    rtf.push_str(&format!("{{\\uc{own} "));
+                    render(children, *own, shown, rtf, text);
+                    rtf.push('}');
+                    ""
+                }
+                Node::Hidden(open, children) => {
+                    rtf.push_str(open);
+                    render(children, uc, false, rtf, text);
+                    rtf.push('}');
+                    ""
+                }
+            };
+            if shown {
+                text.push_str(seen);
+            }
+        }
+    }
+
+    proptest! {
+        // SPEC-0008-R37 (c): whatever groups a document nests, all of the text
+        // outside the groups that are not text is read, and nothing inside.
+        #[test]
+        fn rtf_groups_that_are_not_text_hide_exactly_themselves(
+            nodes in prop::collection::vec(node(), 0..8),
+        ) {
+            let mut rtf = String::from("{\\rtf1\\outlinelevel0 ");
+            let mut text = String::new();
+            render(&nodes, 1, true, &mut rtf, &mut text);
+            rtf.push('}');
+            let raw = build_rtf(&rtf);
+            prop_assert_eq!(&raw.text, text.trim(), "{}", rtf);
+            for block in &raw.blocks {
+                prop_assert_eq!(block.kind, BlockKind::Heading { level: 1 }, "{}", rtf);
+            }
+        }
     }
 }

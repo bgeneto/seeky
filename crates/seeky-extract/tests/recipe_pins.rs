@@ -70,7 +70,7 @@ const PINS: &[(DocumentFormat, u32, &str)] = &[
     ),
     (
         DocumentFormat::Rtf,
-        1,
+        2,
         "affa8fc945e8237381374d58af4ed109d4b649a41060458b28a61632b687b5a6",
     ),
     (
