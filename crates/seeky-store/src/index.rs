@@ -69,8 +69,7 @@ pub(crate) fn push_file_predicate(
     true
 }
 
-/// The read snapshot's connection, shared with the adapters it opens and with
-/// the evidence of its search (SPEC-0006-R76).
+/// The read snapshot's connection, shared with the adapters it opens.
 ///
 /// `rusqlite::Connection` is `Send` but not `Sync`, so they reach it through a
 /// mutex; one snapshot serves one search, and the lock is never held across
@@ -84,8 +83,7 @@ struct Lease {
     pool: Option<Arc<ReaderPool>>,
 }
 
-/// The read transaction ends with its last owner: the engine drops a snapshot
-/// when its search returns, and the evidence of that search still reads it.
+/// The read transaction ends with its last owner.
 impl Drop for Lease {
     fn drop(&mut self) {
         let Some(pool) = &self.pool else {
@@ -95,6 +93,7 @@ impl Drop for Lease {
             && let Some(connection) = slot.take()
         {
             let _ = connection.execute_batch("ROLLBACK");
+            pool.open_snapshots.fetch_sub(1, Ordering::Relaxed);
             pool.release(connection);
         }
     }
@@ -109,6 +108,7 @@ impl SharedConnection {
 
     /// The connection of a snapshot, which its pool gets back.
     pub(crate) fn pooled(connection: Connection, pool: Arc<ReaderPool>) -> Self {
+        pool.open_snapshots.fetch_add(1, Ordering::Relaxed);
         Self::with_pool(connection, Some(pool))
     }
 
@@ -272,7 +272,6 @@ impl SqliteLexicalIndex {
         let table = db::lexical_table_name(self.instance_id);
         let kept_for = |found, concept_of: &[u8]| {
             SearchEvidence::new(
-                self.connection.clone(),
                 self.descriptor.backend,
                 self.instance_id,
                 found,

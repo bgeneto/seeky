@@ -169,7 +169,12 @@ impl DenseQuerySource for Embeds {
 struct Counts(Arc<Reads>, bool);
 
 impl TextEvidence for Counts {
-    fn counts(&self, passages: &[PassageId], files: &[FileId]) -> Result<TextCounts, IndexError> {
+    fn counts(
+        &self,
+        passages: &[PassageId],
+        files: &[FileId],
+        _reader: &dyn Hydration,
+    ) -> Result<TextCounts, IndexError> {
         self.0.text.fetch_add(1, Ordering::Relaxed);
         self.0.counted.fetch_add(passages.len(), Ordering::Relaxed);
         if self.1 {

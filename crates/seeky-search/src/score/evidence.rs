@@ -59,8 +59,9 @@ pub(crate) struct Rows {
 }
 
 /// What was read of the candidates of one pass. A candidate is asked for once:
-/// a later list asks only for what it adds. It can hold a read transaction of
-/// the store, so it ends before the pass leaves the search (SPEC-0002-R31).
+/// a later list asks only for what it adds. All of it is memory: what is read
+/// later is read through the reader of the pass, which gives its snapshot back
+/// before each list leaves (SPEC-0002-R31).
 pub(crate) struct Evidence {
     sources: SourceEvidence,
     asked_units: HashSet<UnitRef>,
@@ -107,13 +108,14 @@ impl Evidence {
     pub(crate) fn word_passages(
         &self,
         files: &[FileId],
+        hydration: &dyn Hydration,
         unanswered: &mut Unanswered,
     ) -> Result<Vec<WordPassage>, RankingError> {
         let Some(source) = &self.sources.text else {
             return Ok(Vec::new());
         };
         let passages = answered(
-            source.word_passages(files),
+            source.word_passages(files, hydration),
             RetrieverKind::Lexical,
             unanswered,
         )?;
@@ -148,7 +150,7 @@ impl Evidence {
             .map(|place| place.file)
             .filter(|&file| self.asked_files.insert(file))
             .collect();
-        self.read_text(&passages, &files, unanswered)?;
+        self.read_text(&passages, &files, hydration, unanswered)?;
         self.read_names(&files, unanswered)
     }
 
@@ -156,13 +158,14 @@ impl Evidence {
         &mut self,
         passages: &[PassageId],
         files: &[FileId],
+        hydration: &dyn Hydration,
         unanswered: &mut Unanswered,
     ) -> Result<(), RankingError> {
         let Some(source) = &self.sources.text else {
             return Ok(());
         };
         let Some(counts) = answered(
-            source.counts(passages, files),
+            source.counts(passages, files, hydration),
             RetrieverKind::Lexical,
             unanswered,
         )?

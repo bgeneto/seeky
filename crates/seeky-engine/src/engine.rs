@@ -6586,6 +6586,16 @@ impl Engine {
         self.inner.session_reads.load(Ordering::Relaxed)
     }
 
+    /// Store read snapshots that are open now.
+    ///
+    /// Hidden: a test reads it while a session waits for its reader or for the
+    /// model (SPEC-0002-R31).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn open_snapshots_for_test(&self) -> usize {
+        self.inner.store.open_snapshots()
+    }
+
     /// Replace the engine's clock seam (WP-4.2).
     ///
     /// Hidden: the indexing stages and the query analyzer read the same clock,
@@ -7767,6 +7777,26 @@ impl seeky_core::Hydration for LeasedReader<'_> {
         units: &[seeky_core::UnitRef],
     ) -> std::result::Result<Vec<seeky_core::UnitPlace>, seeky_core::StoreError> {
         self.read_phase(|snapshot| seeky_core::Hydration::places(snapshot, units))
+    }
+
+    fn file_passages(
+        &self,
+        files: &seeky_core::FileSet,
+        instance: i64,
+    ) -> std::result::Result<Vec<(seeky_core::PassageId, seeky_core::FileId)>, seeky_core::StoreError>
+    {
+        self.read_phase(|snapshot| snapshot.file_passages(files, instance))
+    }
+
+    fn numbered_file_passages(
+        &self,
+        files: &seeky_core::FileSet,
+        instance: i64,
+    ) -> std::result::Result<
+        Vec<(seeky_core::PassageId, seeky_core::FileId, u32)>,
+        seeky_core::StoreError,
+    > {
+        self.read_phase(|snapshot| snapshot.numbered_file_passages(files, instance))
     }
 }
 

@@ -1252,6 +1252,14 @@ impl Store {
         ))
     }
 
+    /// Read snapshots that are open now, so that a test can see that a search
+    /// holds none (SPEC-0002-R31; not a public contract).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn open_snapshots(&self) -> usize {
+        self.inner.readers.open_snapshots.load(Ordering::Relaxed)
+    }
+
     /// Monotonic counter bumped whenever job-queue membership or ordering
     /// changes (`EnqueueJobs`, `DeferJob`, `FinishJob`, removals, root pruning).
     #[must_use]

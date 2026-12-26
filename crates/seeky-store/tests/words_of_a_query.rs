@@ -10,7 +10,7 @@ use seeky_core::{
     Concept, ConceptKind, FileId, FileSet, IdentifierContext, LexicalAnswer, LexicalQuery,
     PassageId, TextCounts, UnitFilter, WordStart,
 };
-use seeky_store::{Store, TestHooks};
+use seeky_store::{ReadSnapshot, Store, TestHooks, WriteCommand};
 
 /// One file of one passage for each text.
 fn indexed(texts: &[&str]) -> (TestDir, Store) {
@@ -51,10 +51,17 @@ fn unit_of(store: &Store, dir: &TestDir, number: usize) -> (PassageId, FileId) {
     (passage, file)
 }
 
-/// What the evidence of `answer` says of one passage and one file.
-fn counts_of(answer: &LexicalAnswer, unit: (PassageId, FileId)) -> TextCounts {
+/// What the evidence of `answer` says of one passage and one file, read
+/// through `reader`.
+fn counts_of(
+    reader: &ReadSnapshot,
+    answer: &LexicalAnswer,
+    unit: (PassageId, FileId),
+) -> TextCounts {
     let evidence = answer.evidence.as_ref().expect("evidence");
-    evidence.counts(&[unit.0], &[unit.1]).expect("counts")
+    evidence
+        .counts(&[unit.0], &[unit.1], reader)
+        .expect("counts")
 }
 
 fn concept(forms: &[&str], start: WordStart) -> Concept {
@@ -201,7 +208,8 @@ fn the_counts_follow_how_each_word_was_searched() {
     query.function_words = vec!["sobre".into()];
 
     let answer = search(&store, &query, UnitFilter::All);
-    let first = counts_of(&answer, unit_of(&store, &dir, 0));
+    let snapshot = store.read().expect("snapshot");
+    let first = counts_of(&snapshot, &answer, unit_of(&store, &dir, 0));
     assert_eq!(first.passages, 10);
     assert_eq!(first.with, [None, Some(2), Some(2), Some(0)]);
     // A code counts once for the row of its parts, and once more joined.
@@ -209,25 +217,27 @@ fn the_counts_follow_how_each_word_was_searched() {
     assert_eq!(first.in_files, [0, 1, 2, 0]);
     assert_eq!(first.file_passages, [1]);
     // A function word is no concept and has no count.
-    let second = counts_of(&answer, unit_of(&store, &dir, 1));
+    let second = counts_of(&snapshot, &answer, unit_of(&store, &dir, 1));
     assert_eq!(second.in_passages, [0, 1, 1, 0]);
 
     query.context = IdentifierContext::Dropped;
     let answer = search(&store, &query, UnitFilter::All);
-    let codes_only = counts_of(&answer, unit_of(&store, &dir, 0));
+    let codes_only = counts_of(&snapshot, &answer, unit_of(&store, &dir, 0));
     assert_eq!(codes_only.with, [None, None, Some(2), None]);
     assert_eq!(codes_only.in_passages, [0, 0, 2, 0]);
 }
 
-// SPEC-0006-R76: the engine drops the snapshot of a search when it returns, and
-// a commit after it changes nothing of what the evidence says.
+// SPEC-0006-R76: a commit after the search changes nothing of what the
+// evidence says to the snapshot of the search.
 #[test]
 fn the_evidence_stays_with_the_snapshot_of_its_search() {
     let (dir, store) = indexed(&["contrato de aluguel", "recibo"]);
     let query = asked(vec![concept(&["contrato"], WordStart::Never)]);
-    let answer = search(&store, &query, UnitFilter::All);
+    let snapshot = store.read().expect("snapshot");
+    let index = snapshot.lexical().expect("lexical").expect("backend");
+    let answer = index.search(&query, UnitFilter::All, 10).expect("search");
     let unit = unit_of(&store, &dir, 0);
-    let before = counts_of(&answer, unit);
+    let before = counts_of(&snapshot, &answer, unit);
     assert_eq!(
         (before.passages, before.with.as_slice()),
         (2, &[Some(1)][..])
@@ -237,9 +247,53 @@ fn the_evidence_stays_with_the_snapshot_of_its_search() {
     let root = root_of(&store, &dir);
     common::write_file(&store, &root, &docs.join("2.txt"), "2.txt", "contrato novo").expect("file");
 
-    assert_eq!(counts_of(&answer, unit), before);
-    let added = counts_of(&answer, unit_of(&store, &dir, 2));
+    assert_eq!(counts_of(&snapshot, &answer, unit), before);
+    let added = counts_of(&snapshot, &answer, unit_of(&store, &dir, 2));
     assert_eq!(added.tokens, [None]);
     assert_eq!(added.file_passages, [0]);
     assert_eq!(added.passages, 2);
+}
+
+// SPEC-0002-R31, SPEC-0006-R76: the evidence holds no read of the store. A
+// later read keeps the counts of the search, and takes the files as it finds
+// them: a file that is gone counts nothing.
+#[test]
+fn a_later_read_of_the_evidence_takes_the_files_as_they_are() {
+    let (dir, store) = indexed(&["contrato de aluguel", "recibo"]);
+    let query = asked(vec![concept(&["contrato"], WordStart::Never)]);
+    let answer = search(&store, &query, UnitFilter::All);
+    assert_eq!(store.open_snapshots(), 0);
+    let unit = unit_of(&store, &dir, 0);
+    let before = counts_of(&store.read().expect("snapshot"), &answer, unit);
+    assert_eq!(before.file_passages, [1]);
+    assert_eq!(before.in_files, [1]);
+
+    store
+        .writer()
+        .submit(WriteCommand::DeleteFile(unit.1))
+        .expect("delete")
+        .wait()
+        .expect("delete");
+
+    let snapshot = store.read().expect("snapshot");
+    let after = counts_of(&snapshot, &answer, unit);
+    assert_eq!(
+        (
+            after.passages,
+            &after.with,
+            &after.tokens,
+            &after.in_passages
+        ),
+        (
+            before.passages,
+            &before.with,
+            &before.tokens,
+            &before.in_passages
+        )
+    );
+    assert_eq!(after.file_passages, [0]);
+    assert_eq!(after.in_files, [0]);
+    let evidence = answer.evidence.expect("evidence");
+    let words = evidence.word_passages(&[unit.1], &snapshot).expect("words");
+    assert_eq!(words, []);
 }

@@ -6,7 +6,8 @@ use seeky_core::{FileId, IndexError, NameCounts, NameEvidence};
 use std::sync::Arc;
 
 /// What a search by names keeps. It holds the table of its search, so a later
-/// commit changes nothing of what it says.
+/// commit changes nothing of what it says. It is memory only: it holds no read
+/// of the store (SPEC-0002-R31).
 pub(super) struct Evidence {
     pub(super) table: Arc<NameTable>,
     pub(super) forms: NameForms,

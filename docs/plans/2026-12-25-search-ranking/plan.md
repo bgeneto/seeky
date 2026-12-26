@@ -387,7 +387,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 **Tests:** properties
 `one_more_word_beats_repetition_up_to_four_words`, `more_evidence_never_lowers_a_text_score`,
 `the_score_does_not_depend_on_the_order_of_words`, `the_score_stays_between_zero_and_one`;
-`a_file_without_a_vector_is_worth_its_text`, `a_word_that_no_file_has_does_not_move_the_balance`,
+`a_file_without_a_vector_is_worth_its_text`, `a_word_that_no_file_has_counts_as_missing`,
 `a_stray_word_of_a_long_document_does_not_move_the_balance`,
 `a_short_list_does_not_stretch_meaning`, `without_vectors_the_order_is_the_text_order`,
 `one_more_function_word_changes_nothing`, `files_with_the_code_come_first`,
@@ -1434,3 +1434,6 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — The times of Waves 1 to 3 are measured. S1, S2, S3, R1, R3, R5, and O2 hold. S5
   misses: a search while Seeky indexes   takes 3.1 to 3.5 times as long as an idle one (limit 1.5). Wave 6 works on it.
   D34 and finding A37 are new.
+- 2026-12-26 — llm:claude-opus-5-6 — A search with the new score held a read of the store open while it waited for its
+  reader or for the model (SPEC-0002-R31). What it keeps is memory only now. The switch is still off, so no installed
+  version had this.

@@ -514,6 +514,14 @@ impl SearchSession {
         self.inner.poll(Some(timeout))
     }
 
+    /// Updates that wait to be taken. A test waits for a full hand-off with
+    /// it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn waiting_updates_for_test(&self) -> usize {
+        self.inner.lock().queue.len()
+    }
+
     /// Non-blocking, idempotent; true when it transitioned to cancelled.
     pub fn cancel(&self) -> bool {
         self.inner

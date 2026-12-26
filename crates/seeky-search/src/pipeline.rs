@@ -408,7 +408,7 @@ fn run_layered(
         cancel,
     )?;
     // The counts of the words, for the score (R84). Without the switch they are
-    // dropped here, with the read transaction that they hold.
+    // dropped here.
     let sources = std::mem::take(&mut retrieval.evidence);
     let mut evidence = ranking.score.enabled.then(|| Evidence::new(sources));
     let mut score_log = ScoreLog::default();

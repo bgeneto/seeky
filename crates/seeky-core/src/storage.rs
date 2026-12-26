@@ -649,17 +649,24 @@ impl fmt::Debug for LexicalQuery {
 }
 
 /// What a search by text read of the words of a query, kept for the score
-/// (SPEC-0006-R76). It reads the snapshot of its search, so a later commit
-/// changes nothing of what it says.
+/// (SPEC-0006-R76). It holds no read of the store (SPEC-0002-R31): the counts
+/// of the search are in memory, so a later commit changes nothing of them.
+/// Which passages a file has it asks `reader`, so that is as the reader sees
+/// it.
 pub trait TextEvidence: Send + Sync {
     /// The counts of `passages` and of `files`, each in the order in which
-    /// they are asked. A passage or a file that the snapshot does not have
-    /// gives `None` or zeros.
+    /// they are asked. A passage that the search did not match gives `None`,
+    /// and a file that the reader does not have gives zeros.
     ///
     /// # Errors
     ///
     /// The typed index failures of SPEC-0006 section 4.6.
-    fn counts(&self, passages: &[PassageId], files: &[FileId]) -> Result<TextCounts, IndexError>;
+    fn counts(
+        &self,
+        passages: &[PassageId],
+        files: &[FileId],
+        reader: &dyn Hydration,
+    ) -> Result<TextCounts, IndexError>;
 
     /// Every passage of `files` that the search read a word of the query in,
     /// in no order. One statement for all files, not one for each. A backend
@@ -669,8 +676,12 @@ pub trait TextEvidence: Send + Sync {
     /// # Errors
     ///
     /// The typed index failures of SPEC-0006 section 4.6.
-    fn word_passages(&self, files: &[FileId]) -> Result<Vec<WordPassage>, IndexError> {
-        let _ = files;
+    fn word_passages(
+        &self,
+        files: &[FileId],
+        reader: &dyn Hydration,
+    ) -> Result<Vec<WordPassage>, IndexError> {
+        let _ = (files, reader);
         Ok(Vec::new())
     }
 }
@@ -1179,6 +1190,39 @@ pub trait Hydration {
     /// Typed store failures.
     fn places(&self, units: &[UnitRef]) -> Result<Vec<UnitPlace>, StoreError> {
         let _ = units;
+        Ok(Vec::new())
+    }
+
+    /// The passages of `files` in the chunking that the index instance
+    /// `instance` holds, each with its file, in no order and in one statement
+    /// (SPEC-0006-R76). With very many files the answer can also have passages
+    /// of other files. A store without this keeps the default: the score then
+    /// has no counts of whole files.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures.
+    fn file_passages(
+        &self,
+        files: &FileSet,
+        instance: i64,
+    ) -> Result<Vec<(PassageId, FileId)>, StoreError> {
+        let _ = (files, instance);
+        Ok(Vec::new())
+    }
+
+    /// [`Self::file_passages`], each also with its number in its file. It is a
+    /// read of its own because the numbers are not in the index of the files.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures.
+    fn numbered_file_passages(
+        &self,
+        files: &FileSet,
+        instance: i64,
+    ) -> Result<Vec<(PassageId, FileId, u32)>, StoreError> {
+        let _ = (files, instance);
         Ok(Vec::new())
     }
 

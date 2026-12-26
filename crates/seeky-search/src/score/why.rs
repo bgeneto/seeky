@@ -171,7 +171,7 @@ impl Why {
             return Ok(());
         }
         let files: Vec<_> = by_name.iter().map(|&(_, file)| file).collect();
-        let passages = evidence.word_passages(&files, unanswered)?;
+        let passages = evidence.word_passages(&files, hydration, unanswered)?;
         let weights: Vec<f64> = rows
             .rarity
             .iter()

@@ -11,12 +11,12 @@
 //! as a bound pointer, so there is no global state and none on the connection.
 
 use crate::error::sqlite_to_store_error;
-use crate::index::{MAX_INLINE_FILE_BINDS, SharedConnection, index_error, push_file_predicate};
+use crate::index::{MAX_INLINE_FILE_BINDS, index_error, push_file_predicate};
 use crate::{Result, StoreError};
 use rusqlite::types::{ToSqlOutput, Value};
 use rusqlite::{Connection, OptionalExtension, ffi, params};
 use seeky_core::{
-    Bm25Parameters, FileId, FileSet, IndexError, IndexKind, MAX_CONCEPTS, PassageId,
+    Bm25Parameters, FileId, FileSet, Hydration, IndexError, IndexKind, MAX_CONCEPTS, PassageId,
     StoreComponent, TextCounts, TextEvidence, WordPassage,
 };
 use std::cmp::Ordering;
@@ -498,10 +498,33 @@ fn passages_of<T>(
         .map_err(sqlite_to_store_error)
 }
 
-/// What a search read of the words of a query, kept with the snapshot that it
-/// read it from (SPEC-0006-R76).
+/// The passages of `files` in the chunking that `instance` indexes
+/// (SPEC-0006-R76). See [`Hydration::file_passages`].
+pub(crate) fn file_passages(
+    conn: &Connection,
+    files: &FileSet,
+    instance: i64,
+) -> Result<Vec<(PassageId, FileId)>> {
+    passages_of(conn, "id, file_id", files, Some(instance), |row| {
+        Ok((PassageId(row.get(0)?), FileId(row.get(1)?)))
+    })
+}
+
+/// See [`Hydration::numbered_file_passages`].
+pub(crate) fn numbered_file_passages(
+    conn: &Connection,
+    files: &FileSet,
+    instance: i64,
+) -> Result<Vec<(PassageId, FileId, u32)>> {
+    passages_of(conn, "id, file_id, ordinal", files, Some(instance), |row| {
+        Ok((PassageId(row.get(0)?), FileId(row.get(1)?), row.get(2)?))
+    })
+}
+
+/// What a search read of the words of a query (SPEC-0006-R76). It is memory
+/// only, so it holds no read of the store while the search waits for its
+/// reader or for a model (SPEC-0002-R31).
 pub(crate) struct SearchEvidence {
-    connection: SharedConnection,
     backend: &'static str,
     instance_id: i64,
     evidence: Evidence,
@@ -514,7 +537,6 @@ impl SearchEvidence {
     /// `concepts` is the number of concepts of the query, and `concept_of`
     /// names those that the expression of the search asked for.
     pub(crate) fn new(
-        connection: SharedConnection,
         backend: &'static str,
         instance_id: i64,
         evidence: Evidence,
@@ -528,7 +550,6 @@ impl SearchEvidence {
             })
             .collect();
         Self {
-            connection,
             backend,
             instance_id,
             evidence,
@@ -552,6 +573,7 @@ impl TextEvidence for SearchEvidence {
         &self,
         passages: &[PassageId],
         files: &[FileId],
+        reader: &dyn Hydration,
     ) -> std::result::Result<TextCounts, IndexError> {
         let width = self.with.len();
 
@@ -570,24 +592,15 @@ impl TextEvidence for SearchEvidence {
         let mut sizes = vec![0_u32; set.len()];
         let mut sums = vec![0; set.len() * width];
         if !set.is_empty() {
-            let found: Vec<(i64, i64)> = self
-                .connection
-                .with(|connection| {
-                    passages_of(
-                        connection,
-                        "id, file_id",
-                        &set,
-                        Some(self.instance_id),
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                })
+            let found = reader
+                .file_passages(&set, self.instance_id)
                 .map_err(|error| index_error(self.backend, IndexKind::Lexical, error))?;
             for (id, file) in found {
-                let Ok(at) = set.ids().binary_search(&FileId(file)) else {
+                let Ok(at) = set.ids().binary_search(&file) else {
                     continue;
                 };
                 sizes[at] = sizes[at].saturating_add(1);
-                if let Some((_, counts)) = self.evidence.row(id) {
+                if let Some((_, counts)) = self.evidence.row(id.0) {
                     add_counts(&mut sums[at * width..][..width], counts);
                 }
             }
@@ -612,35 +625,30 @@ impl TextEvidence for SearchEvidence {
         })
     }
 
-    fn word_passages(&self, files: &[FileId]) -> std::result::Result<Vec<WordPassage>, IndexError> {
+    fn word_passages(
+        &self,
+        files: &[FileId],
+        reader: &dyn Hydration,
+    ) -> std::result::Result<Vec<WordPassage>, IndexError> {
         let set = FileSet::new(files.to_vec());
         if set.is_empty() {
             return Ok(Vec::new());
         }
-        let found: Vec<(i64, i64, u32)> = self
-            .connection
-            .with(|connection| {
-                passages_of(
-                    connection,
-                    "id, file_id, ordinal",
-                    &set,
-                    Some(self.instance_id),
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-            })
+        let found = reader
+            .numbered_file_passages(&set, self.instance_id)
             .map_err(|error| index_error(self.backend, IndexKind::Lexical, error))?;
         Ok(found
             .into_iter()
-            .filter(|&(_, file, _)| set.contains(FileId(file)))
-            .filter_map(|(id, file, ordinal)| {
-                let (_, row) = self.evidence.row(id)?;
+            .filter(|&(_, file, _)| set.contains(file))
+            .filter_map(|(passage, file, ordinal)| {
+                let (_, row) = self.evidence.row(passage.0)?;
                 let mut counts = vec![0; self.with.len()];
                 add_counts(&mut counts, row);
                 // A passage with function words only has no count.
                 let has_one = counts.iter().any(|&count| count > 0);
                 has_one.then_some(WordPassage {
-                    passage: PassageId(id),
-                    file: FileId(file),
+                    passage,
+                    file,
                     ordinal,
                     counts,
                 })
@@ -707,7 +715,9 @@ pub(crate) fn best(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::SharedConnection;
     use proptest::prelude::*;
+    use seeky_core::{ChunkContext, ResolvedFilter};
     use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::c_uint;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1312,6 +1322,34 @@ mod tests {
         }
     }
 
+    /// A read of the store that is still open.
+    struct Reader(SharedConnection);
+
+    impl Hydration for Reader {
+        fn file_passages(
+            &self,
+            files: &FileSet,
+            instance: i64,
+        ) -> std::result::Result<Vec<(PassageId, FileId)>, StoreError> {
+            self.0.with(|conn| file_passages(conn, files, instance))
+        }
+
+        fn hydrate(&self, _: &[PassageId]) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn hydrate_files(
+            &self,
+            _: &[FileId],
+        ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn matching_files(&self, _: &ResolvedFilter) -> std::result::Result<FileSet, StoreError> {
+            Ok(FileSet::default())
+        }
+    }
+
     /// A passage that the instance does not index: another chunking has it.
     fn other_chunking(conn: &Connection, id: i64, file: i64) {
         conn.execute(
@@ -1331,7 +1369,7 @@ mod tests {
         let found = shared
             .with(|conn| evidence(conn, expression, concept_of))
             .expect("evidence");
-        SearchEvidence::new(shared.clone(), "fts5", 1, found, concept_of, concepts)
+        SearchEvidence::new("fts5", 1, found, concept_of, concepts)
     }
 
     fn passage_ids(ids: &[i64]) -> Vec<PassageId> {
@@ -1376,6 +1414,7 @@ mod tests {
             .counts(
                 &passage_ids(&[3, 4, 1, 9999]),
                 &file_ids(&[9, 3, 1, 4, 2, 1]),
+                &Reader(shared.clone()),
             )
             .expect("counts");
         assert_eq!(counts.passages, 253);
@@ -1393,7 +1432,9 @@ mod tests {
 
         // More files than SQLite is given by name.
         let many: Vec<i64> = (1..=600).collect();
-        let counts = found.counts(&[], &file_ids(&many)).expect("counts");
+        let counts = found
+            .counts(&[], &file_ids(&many), &Reader(shared.clone()))
+            .expect("counts");
         assert_eq!(counts.file_passages[..5], [3, 250, 0, 0, 0]);
         assert_eq!(counts.file_passages.iter().sum::<u32>(), 253);
         assert_eq!(counts.in_files[..6], [2, 1, 0, 250, 250, 0]);
@@ -1441,7 +1482,11 @@ mod tests {
         trace(ffi::SQLITE_TRACE_STMT as c_uint);
         let ids: Vec<i64> = (1..=30).collect();
         let counts = found
-            .counts(&passage_ids(&ids), &file_ids(&[0, 1, 2, 3, 4, 5]))
+            .counts(
+                &passage_ids(&ids),
+                &file_ids(&[0, 1, 2, 3, 4, 5]),
+                &Reader(shared.clone()),
+            )
             .expect("counts");
         trace(0);
 
@@ -1519,7 +1564,9 @@ mod tests {
             let found = searched(&shared, &expression, &concept_of, 7);
             let ids: Vec<i64> = (0..=texts.len() as i64).collect();
             let files: Vec<i64> = (0..6).collect();
-            let counts = found.counts(&passage_ids(&ids), &file_ids(&files)).expect("counts");
+            let counts = found
+                .counts(&passage_ids(&ids), &file_ids(&files), &Reader(shared.clone()))
+                .expect("counts");
 
             let of_passage = |id: i64| {
                 let words: Vec<&str> = tokens.get(&id).into_iter().flatten().map(String::as_str).collect();
@@ -1576,6 +1623,7 @@ mod tests {
         }
         conn.execute_batch("COMMIT").expect("commit");
         let shared = SharedConnection::new(conn);
+        let reader = Reader(shared.clone());
 
         let mut samples = Vec::with_capacity(100);
         let mut rows = 0;
@@ -1591,7 +1639,7 @@ mod tests {
             files.push(0);
             let (passages, files) = (passage_ids(&passages), file_ids(&files));
             let started = Instant::now();
-            std::hint::black_box(found.counts(&passages, &files).expect("counts"));
+            std::hint::black_box(found.counts(&passages, &files, &reader).expect("counts"));
             // The first one warms the page cache.
             if round > 0 {
                 samples.push(started.elapsed().as_secs_f64() * 1e3);

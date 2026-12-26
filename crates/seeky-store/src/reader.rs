@@ -26,6 +26,8 @@ pub(crate) struct ReaderPool {
     path: std::path::PathBuf,
     idle: std::sync::Mutex<Vec<Connection>>,
     max_idle: usize,
+    /// Read snapshots that are open now (SPEC-0002-R31).
+    pub(crate) open_snapshots: std::sync::atomic::AtomicUsize,
 }
 
 impl ReaderPool {
@@ -34,6 +36,7 @@ impl ReaderPool {
             path,
             idle: std::sync::Mutex::new(Vec::new()),
             max_idle,
+            open_snapshots: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1471,6 +1474,18 @@ impl Hydration for ReadSnapshot {
 
     fn places(&self, units: &[UnitRef]) -> Result<Vec<UnitPlace>> {
         self.with(|connection| db::unit_places(connection, units))
+    }
+
+    fn file_passages(&self, files: &FileSet, instance: i64) -> Result<Vec<(PassageId, FileId)>> {
+        self.with(|connection| crate::evidence::file_passages(connection, files, instance))
+    }
+
+    fn numbered_file_passages(
+        &self,
+        files: &FileSet,
+        instance: i64,
+    ) -> Result<Vec<(PassageId, FileId, u32)>> {
+        self.with(|connection| crate::evidence::numbered_file_passages(connection, files, instance))
     }
 }
 

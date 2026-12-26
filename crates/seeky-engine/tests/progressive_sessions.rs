@@ -725,26 +725,77 @@ fn stage_events_match_spec_0010_order() -> TestResult {
     Ok(())
 }
 
-/// SPEC-0002-R31: a stalled consumer does not block the writer.
+/// The default ranking with the one score on or off (SPEC-0010-R85).
+fn with_score(enabled: bool) -> RankingConfig {
+    let mut config = RankingConfig::default();
+    config.score.enabled = enabled;
+    config
+}
+
+/// SPEC-0002-R31: a stalled consumer does not block the writer, and its search
+/// holds no read of the store.
 #[test]
 fn stalled_consumer_does_not_block_the_writer() -> TestResult {
-    let test_dir = TestDir::new("stalled-writer")?;
-    let (engine, root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
-    let _stalled = engine.start_search(&request("needle", None), &interactive())?;
-    // A second root's index write must complete while the first session is
-    // stalled on its full hand-off queue.
-    let extra = test_dir.join("extra");
-    std::fs::create_dir_all(&extra)?;
-    std::fs::write(extra.join("b.txt"), NEEDLE)?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    let writer = engine.clone();
-    std::thread::spawn(move || {
-        let _ = tx.send(writer.index_path(&extra));
-    });
-    let result = rx.recv_timeout(DEADLINE).expect("writer finished");
-    assert!(result.is_ok(), "{result:?}");
-    let _ = root;
-    engine.shutdown()?;
+    for score in [false, true] {
+        let test_dir = TestDir::new("stalled-writer")?;
+        let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
+        engine.set_ranking_config(with_score(score))?;
+        let stalled = engine.start_search(&request("needle", None), &interactive())?;
+        // No list is taken, so the hand-off fills up and the worker waits.
+        wait_until(|| {
+            stalled.waiting_updates_for_test() == 2 && engine.open_snapshots_for_test() == 0
+        });
+        // A second root's index write must complete while the first session is
+        // stalled on its full hand-off queue.
+        let extra = test_dir.join("extra");
+        std::fs::create_dir_all(&extra)?;
+        std::fs::write(extra.join("b.txt"), NEEDLE)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = engine.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(writer.index_path(&extra));
+        });
+        let result = rx.recv_timeout(DEADLINE).expect("writer finished");
+        assert!(result.is_ok(), "{result:?}");
+        engine.shutdown()?;
+    }
+    Ok(())
+}
+
+/// SPEC-0002-R31: no read of the store is open while the model embeds the
+/// query, before and after the first list is taken.
+#[test]
+fn a_running_embedding_holds_no_read() -> TestResult {
+    for score in [false, true] {
+        let test_dir = TestDir::new("embedding-read")?;
+        let root = test_dir.join("corpus");
+        std::fs::create_dir_all(&root)?;
+        write(&root, "a.txt", NEEDLE)?;
+        let (model, blocked, release) = BlockingEmbedder::new();
+        let engine = Engine::open_with_embedder_for_test(
+            EngineConfig {
+                data_dir: test_dir.join("data"),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+            Arc::new(model),
+        )?;
+        engine.index_path(&root)?;
+        engine.set_ranking_config(with_score(score))?;
+        let session = engine.start_search(&request("needle", None), &interactive())?;
+        assert!(blocked.recv_timeout(DEADLINE).is_ok(), "the model is asked");
+        assert_eq!(session.waiting_updates_for_test(), 1, "score {score}");
+        wait_until(|| engine.open_snapshots_for_test() == 0);
+        let SearchPoll::Update(first) = session.next_timeout(DEADLINE) else {
+            panic!("the first list");
+        };
+        assert_eq!(first.stage, Emission::Instant);
+        wait_until(|| engine.open_snapshots_for_test() == 0);
+        release.send(())?;
+        let (_, outcome) = drain(&session);
+        assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
+        engine.shutdown()?;
+    }
     Ok(())
 }
 
