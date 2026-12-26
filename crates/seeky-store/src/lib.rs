@@ -28,6 +28,7 @@ mod file_texts;
 #[cfg(feature = "filename-challenger")]
 mod filename_challenger;
 mod flat_vector;
+mod fold;
 mod generations;
 mod high_df;
 mod history;
@@ -78,7 +79,7 @@ pub use file_texts::FileText;
 #[must_use]
 pub fn fold_filename_text(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
-    bm25::fold_into(text, &mut folded);
+    fold::fold_into(text, &mut folded);
     folded
 }
 #[cfg(feature = "filename-challenger")]

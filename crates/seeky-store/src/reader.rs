@@ -434,7 +434,7 @@ impl ReadSnapshot {
     pub fn find_folder(&self, names: &[&str]) -> Result<Option<Vec<String>>> {
         let chain: Vec<String> = names
             .iter()
-            .map(|name| crate::bm25::fold_token(name))
+            .map(|name| crate::fold::fold_token(name))
             .collect();
         Ok(self.name_table()?.has_folder(&chain).then_some(chain))
     }

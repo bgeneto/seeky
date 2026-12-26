@@ -69,8 +69,8 @@ pub(crate) fn filename_files(
         let raw_title = text_column(row, 1)?;
         title.clear();
         path.clear();
-        crate::bm25::fold_into(raw_title, &mut title);
-        crate::bm25::fold_into(text_column(row, 2)?, &mut path);
+        crate::fold::fold_into(raw_title, &mut title);
+        crate::fold::fold_into(text_column(row, 2)?, &mut path);
         if !terms
             .iter()
             .any(|term| title.contains(term.as_str()) || path.contains(term.as_str()))
@@ -214,7 +214,7 @@ impl NameWords {
     fn of(query: &str) -> Self {
         let (stem, ext) = split_trailing_extension(query.trim());
         let mut folded = String::with_capacity(stem.len());
-        crate::bm25::fold_into(stem, &mut folded);
+        crate::fold::fold_into(stem, &mut folded);
         let tokens = folded
             .split(|character: char| !character.is_alphanumeric())
             .filter(|token| !token.is_empty());
@@ -291,13 +291,13 @@ fn parse_scored_query(query: &str) -> Option<ParsedScoredQuery> {
     }
     let (stem_raw, mut ext) = split_trailing_extension(trimmed);
     let mut folded_stem = String::with_capacity(stem_raw.len());
-    crate::bm25::fold_into(stem_raw, &mut folded_stem);
+    crate::fold::fold_into(stem_raw, &mut folded_stem);
     let mut terms = collect_scored_terms(&folded_stem);
     if terms.is_empty() && ext.is_some() {
         // Query had only a single-char stem before `.ext` (e.g. "a.pdf"):
         // fall back to folding the full query so the extension token can match.
         folded_stem.clear();
-        crate::bm25::fold_into(trimmed, &mut folded_stem);
+        crate::fold::fold_into(trimmed, &mut folded_stem);
         terms = collect_scored_terms(&folded_stem);
         ext = None;
     }
@@ -578,7 +578,7 @@ impl NameTable {
             let root = root_index.get(text_column(row, 6)?).copied().unwrap_or(0);
 
             let folded_start = folded_titles.len();
-            crate::bm25::fold_into(raw_title, &mut folded_titles);
+            crate::fold::fold_into(raw_title, &mut folded_titles);
             let folded_len = folded_titles.len() - folded_start;
             let token_bloom = title_token_bloom(&folded_titles[folded_start..]);
 
@@ -591,7 +591,7 @@ impl NameTable {
                 0
             } else {
                 dir_buf.clear();
-                crate::bm25::fold_into(dir_part, &mut dir_buf);
+                crate::fold::fold_into(dir_part, &mut dir_buf);
                 if let Some(&existing) = dir_index.get(dir_buf.as_str()) {
                     existing
                 } else if let Ok(next_id) = u32::try_from(dirs.len()) {
@@ -701,22 +701,22 @@ impl NameTable {
         if words.is_empty() {
             return FileSet::default();
         }
-        let fold = |text: &String| crate::bm25::fold_token(text);
+        let fold = |text: &String| crate::fold::fold_token(text);
         let words: Vec<String> = words.iter().map(fold).collect();
         let exts: Vec<String> = self.exts.iter().map(fold).collect();
         // Once per interned folder, not per file.
         let in_folder: Vec<bool> = self
             .dirs
             .iter()
-            .map(|dir| components(dir).any(|name| holds(crate::bm25::tokens(name), &words)))
+            .map(|dir| components(dir).any(|name| holds(crate::fold::tokens(name), &words)))
             .collect();
         FileSet::new(
             self.entries
                 .iter()
                 .filter(|entry| {
                     let ext = exts.get(usize::from(entry.ext_id));
-                    let file_name = crate::bm25::tokens(entry.folded_title(&self.folded_titles))
-                        .chain(crate::bm25::tokens(ext.map_or("", String::as_str)));
+                    let file_name = crate::fold::tokens(entry.folded_title(&self.folded_titles))
+                        .chain(crate::fold::tokens(ext.map_or("", String::as_str)));
                     in_folder.get(entry.dir_id as usize) == Some(&true) || holds(file_name, &words)
                 })
                 .map(|entry| FileId(entry.file_id))
@@ -984,7 +984,7 @@ fn root_names(conn: &Connection) -> Result<(Vec<String>, std::collections::HashM
             break;
         };
         index.insert(text_column(row, 0)?.to_owned(), next);
-        names.push(crate::bm25::fold_token(name));
+        names.push(crate::fold::fold_token(name));
     }
     Ok((names, index))
 }
@@ -1207,7 +1207,7 @@ impl NameTableCache {
 ///
 /// Reads `(id, title, rel_path, ext, modified, first passage)` in one pass with
 /// the existing `FileSet` pushdown and no SQL prefilter, folds with
-/// `bm25::fold_into`, matches at token boundaries, computes IDF from the same
+/// `fold::fold_into`, matches at token boundaries, computes IDF from the same
 /// pass, ranks title above `rel_path` directory segments with stem and
 /// extension bonuses, and breaks score ties by `modified DESC, title, id`.
 #[cfg(test)]
@@ -1261,7 +1261,7 @@ pub(crate) fn filename_files_scored(
         let rel_path = text_column(row, 2)?;
 
         title_buf.clear();
-        crate::bm25::fold_into(raw_title, &mut title_buf);
+        crate::fold::fold_into(raw_title, &mut title_buf);
         let raw_ext = text_column(row, 3)?.trim().trim_start_matches('.');
         let fallback_ext = if raw_ext.is_empty() {
             let basename = rel_path
@@ -1280,7 +1280,7 @@ pub(crate) fn filename_files_scored(
             0
         } else {
             dir_buf.clear();
-            crate::bm25::fold_into(dir_part, &mut dir_buf);
+            crate::fold::fold_into(dir_part, &mut dir_buf);
             match_folded_tokens(&dir_buf, &parsed)
         };
 
@@ -1379,7 +1379,7 @@ pub(crate) fn filename_files_scored(
         .map(|candidate| {
             let file = FileId(candidate.file_id);
             let mut title = String::new();
-            crate::bm25::fold_into(&candidate.title, &mut title);
+            crate::fold::fold_into(&candidate.title, &mut title);
             NameHit {
                 file,
                 unit: name_unit(file, candidate.passage_id),
@@ -1404,7 +1404,7 @@ fn folded_filename_terms(query: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     for term in filename_terms(query) {
         let mut folded = String::with_capacity(term.len());
-        crate::bm25::fold_into(&term, &mut folded);
+        crate::fold::fold_into(&term, &mut folded);
         if folded.chars().count() >= 2 && !terms.contains(&folded) {
             terms.push(folded);
         }
@@ -1766,7 +1766,7 @@ mod tests {
 
     /// The files below the folders that `in:` names with `/`.
     fn files_in(table: &super::NameTable, typed: &str) -> Vec<i64> {
-        let chain: Vec<String> = typed.split('/').map(crate::bm25::fold_token).collect();
+        let chain: Vec<String> = typed.split('/').map(crate::fold::fold_token).collect();
         let files = table.files_below(std::slice::from_ref(&chain));
         assert_eq!(table.has_folder(&chain), !files.is_empty(), "{typed}");
         files.ids().iter().map(|file| file.0).collect()

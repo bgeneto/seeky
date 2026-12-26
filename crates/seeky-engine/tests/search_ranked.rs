@@ -385,7 +385,7 @@ fn ocr_doc_context_boosts_retrieval_and_rerank_without_leaking_into_snippets() -
     Ok(())
 }
 
-/// SPEC-0006-R45 / ADR-0083: the store's shared filename fold (`bm25::fold_into`)
+/// SPEC-0006-R45 / ADR-0083: the store's shared filename fold (`fold::fold_into`)
 /// agrees with the query analyzer's fold (`seeky_search::analyze`) on Latin
 /// fixtures in both NFC and NFD forms.
 #[test]

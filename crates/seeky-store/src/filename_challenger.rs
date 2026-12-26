@@ -107,7 +107,7 @@ fn poc_order(left: (i64, &str, i64), right: (i64, &str, i64)) -> Ordering {
 }
 
 /// Lowercase and fold the diacritics of `text` using the store's shared
-/// SPEC-0006-R45 fold (`bm25::fold_into`: NFC, Unicode lowercase, Latin
+/// SPEC-0006-R45 fold (`fold::fold_into`: NFC, Unicode lowercase, Latin
 /// diacritics stripped, non-Latin scripts unchanged; ADR-0083).
 #[must_use]
 pub fn fold(text: &str) -> String {
