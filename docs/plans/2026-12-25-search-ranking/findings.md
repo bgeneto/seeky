@@ -47,6 +47,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | A33 | A stray word in a long document must not count as "this file has the word" | M | S4.4, S4.5 (divided by the length of the document) |
 | A34 | A bonus for coverage, a penalty for code, less weight for names | M | **No**: patches for symptoms; S4.5 replaces them |
 | A35 | A typed filter such as `ext:pdf` acts before the lists are cut since step S2.10, so more files compete. In 200 public searches of two words the right file is first in 105 (139 before) and found in 198 (192 before). Of 368 rows above the right file, 367 show at most one of the two words: the positions of the lists win against the words | M | S4.6, checked in S4.8 by the kind `typed_filter` |
+| A36 | Questions in another language than the file lost 2.2 points of nDCG@10 with Wave 2 on `sdc-desk-v1` (the limit is 2.0); Wave 3 does not change it. In 7 of 52 questions the right file goes down one or two places behind a file that was already close | M | S4.6, checked in S4.8 by the kind `two_languages` |
 
 ## B. Files that no search shows
 
@@ -145,7 +146,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C48 | The English articles of `sdc-desk` had their whole first paragraph as title, and the text without it | W | S1.18 |
 | C54 | Searched as separate words, the forms of a word lose 4.7 points in the full text, because each form brings its own credit | M | S4.2, now in Wave 3 (D30) |
 | C55 | The optional full-text engine behind the feature `lexical-challenger` fails at random when it commits on Windows. No check of the CI builds it | E | S10.2: repair it, or remove the engine that nothing uses |
-| C56 | Two engine tests fail at times when many run at once: `companions_commit_in_single_transaction_and_emit_job_finished` counts one commit too many, and `no_update_after_shutdown_begins` | M | S10.1 |
+| C56 | Two engine tests fail at times when many run at once: `companions_commit_in_single_transaction_and_emit_job_finished` counts one commit too many, and `no_update_after_shutdown_begins`; `code_files_batch_together_as_semantic_companions_while_skipping_bodies` counts too many calls | M | S10.1 |
 | C57 | Without the rule "a word followed by an extension", a query such as `Contrato de Prestação de Serviços em pdf` was of the type *conceptual*, where a name counts a tenth: files with one word of the name came before the file with all of them. The exact questions lost 5.1 points | M | S3.5 (the rule stays for now), S4.11 (the types go) |
 | C49 | A public file that the checking model calls "a little related" got the grade 0 of the rule, with that model as its checker. Recall and MRR count such a file as relevant | W | S1.16 (D28) |
 | C50 | The lists of the pool name questions that `trim` removes later, and `draft` refuses such lists: the order of the work was not written down whole | W | S1.16 |

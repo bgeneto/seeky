@@ -1362,3 +1362,8 @@ for new indexing; a tie keeps what exists.
   a changed grade and accepted 88; the last 9 files were read by the owner of this plan, who agrees with the third
   model. The application of before the plan has a mean nDCG@10 of 55.8 on `dev`. The reference report has the numbers by
   kind.
+- 2026-12-26 — llm:claude-opus-5-6 — Waves 2 and 3 are measured for quality
+  ([report](../../benchmarks/results/2026-12-26-search-waves-2-3/report.md)). On `sdc-desk-v1` the mean nDCG@10 is 55.8,
+  63.4, and 65.7 (Wave 1, 2, 3); on the copy of a real index the right file is first for 40.8, 47.0, and 48.7 % of the
+  questions. Wave 2 misses Q2 for typed filters (A35) and for questions in another language (A36). The first version of
+  Wave 3 missed it for exact questions; the final one holds it. The times are not measured yet.
