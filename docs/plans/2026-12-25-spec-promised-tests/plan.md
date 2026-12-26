@@ -7,7 +7,7 @@
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
 - **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, R9, R22, R42), SPEC-0012 (§6.1),
   SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34). Only test names: SPEC-0002 (R61, R62),
-  SPEC-0009 (R36), SPEC-0011 (R32)
+  SPEC-0006 (R53), SPEC-0009 (R36), SPEC-0011 (R32)
 
 ## Current state
 
@@ -136,7 +136,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F10 | CI never runs the 91 tests of `tools/seeky-release`. They pass here | run | S4.1 |
 | F11 | No release uses `tools/seeky-release`. It still asks for macOS and for the old signing keys, so it would refuse a release of today. Many requirements of SPEC-0015 are `Implemented` only there | read | question 3 |
 | F12 | The checker takes the "R3" of "gate (R3, §6.2)" for requirement R3 of the spec | run: the correction changes lines 21 and 22 and no other of 2,026 names | S1.2 |
-| F13 | The checker does not see names that are only in the column Verification. Four have another name today (SPEC-0002-R61, SPEC-0009-R36, SPEC-0011-R32, SPEC-0013-R23), and five do not exist (SPEC-0002-R19, SPEC-0004-R20, SPEC-0006-R59, SPEC-0008-R4, SPEC-0015-R30) | run | S1.4; SPEC-0015-R30 in S4.5 |
+| F13 | The checker does not see names that are only in the column Verification. Five are old names of tests that exist (SPEC-0002-R61, SPEC-0006-R53, SPEC-0009-R36, SPEC-0011-R32, SPEC-0013-R23), and five do not exist (SPEC-0002-R19, SPEC-0004-R20, SPEC-0006-R59, SPEC-0008-R4, SPEC-0015-R30) | run | S1.4; SPEC-0015-R30 in S4.5 |
 | F14 | Three tests prove less than their names: one never looks at the pending jobs (SPEC-0007-R12); two only call a third one (SPEC-0007-R45) | read | S2.3, S2.5 |
 | F15 | A walk keeps one small record per file of the folder in memory. SPEC-0007-R20 asks for no buffer without a limit | read | S2.6 |
 | F16 | SPEC-0007 does not list two kinds of error (§4.5), and describes a removal with commands that the code no longer uses (R42) | read | S2.4, S2.7 |
@@ -178,7 +178,7 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
   (lines 21 and 22, F12)
 - [ ] S1.3 Line 23 gets its real reason. One item in `maintainer-queue.md` for the runs that
   need a device: lines 21, 22, and 23
-- [ ] S1.4 The checker also reads the column Verification. The four old names are corrected,
+- [ ] S1.4 The checker also reads the column Verification. The five old names are corrected,
   and the five tests that do not exist enter the list, where they can be seen (F13)
 
 **Acceptance:** the checker changes the state of no name besides those of this wave.
