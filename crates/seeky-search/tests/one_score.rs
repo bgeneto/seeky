@@ -19,7 +19,7 @@ use seeky_search::score::with_reranker;
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FirstStage, IndexState,
     ProgressiveOptions, QueryEnvironment, RankingOutcome, RerankWiring, SearchParameters,
-    SnippetWiring, search_progressive, search_with_ranking, search_with_ranking_measured_in,
+    SnippetWiring, search_progressive, search_until_reranked_in, search_with_ranking,
     search_with_ranking_reranked,
 };
 use std::sync::Arc;
@@ -537,7 +537,7 @@ fn a_measured_list_by_meaning_is_full_by_its_places() {
     fake.equal = &[1, 2, 3];
     let full = |dense| {
         let mut measure = ScoreMeasurement::new(true);
-        search_with_ranking_measured_in(
+        search_until_reranked_in(
             &fake.params(Some(&[1.0, 0.0])),
             &lists(3, dense, 8),
             &QueryEnvironment::default(),
@@ -548,7 +548,7 @@ fn a_measured_list_by_meaning_is_full_by_its_places() {
                 clock: None,
                 cost_sink: None,
             },
-            &mut measure,
+            Some(&mut measure),
         )
         .expect("search");
         measure.input.full_list

@@ -2121,6 +2121,7 @@ impl Hydration for Placed<'_> {
                 file: FileId(unit.id()),
                 ordinal: 0,
                 rel_path: self.below_root.to_string(),
+                text_hash: None,
             })
             .collect())
     }
