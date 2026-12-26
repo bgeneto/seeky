@@ -1416,6 +1416,24 @@ impl Scans {
         Ok(())
     }
 
+    /// Rename a file, as the watcher reports it. A walk knows a renamed file only on
+    /// Unix.
+    fn rename(&self, engine: &Engine, root_id: &str, from: &str, to: &str) -> TestResult {
+        std::fs::rename(self.scan(from), self.scan(to))?;
+        engine.submit_index_change_for_test(FileChangeEvent {
+            root_id: root_id.to_owned(),
+            rel_path: RelPath(to.into()),
+            kind: ChangeKind::Renamed {
+                from: RelPath(from.into()),
+            },
+            observed_at_ms: now_ms(),
+            file_key: None,
+        });
+        assert!(engine.wait_for_changes_for_test(LIMIT));
+        assert!(fast_lane_done(engine));
+        Ok(())
+    }
+
     /// The text of each page of a file, from a closed index.
     fn texts(&self, name: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         let snapshot = open_store(&self.test_dir).read()?;
@@ -1878,25 +1896,40 @@ fn a_changed_scan_that_is_renamed_before_its_pass_loses_its_old_text() -> TestRe
     write_scan(&scans.scan("scan.html"), &["two"])?;
     touch(&scans.scan("scan.html"))?;
     walk_fast(&engine);
-    // As the watcher reports a rename. A walk knows a renamed file only on Unix.
-    std::fs::rename(scans.scan("scan.html"), scans.scan("moved.html"))?;
-    engine.submit_index_change_for_test(FileChangeEvent {
-        root_id: root.id,
-        rel_path: RelPath("moved.html".into()),
-        kind: ChangeKind::Renamed {
-            from: RelPath("scan.html".into()),
-        },
-        observed_at_ms: now_ms(),
-        file_key: None,
-    });
-    assert!(engine.wait_for_changes_for_test(LIMIT));
-    assert!(fast_lane_done(&engine));
+    scans.rename(&engine, &root.id, "scan.html", "moved.html")?;
     go_on.send(())?;
     wait_for_idle(&engine);
     engine.shutdown()?;
 
     assert_eq!(scans.texts("moved.html")?, ["shows two"]);
     assert_eq!(scans.ocr.calls(), ["one", "six", "two"]);
+    Ok(())
+}
+
+// SPEC-0009-R14, R40 (F125): a scan that changes while OCR is off, and gets another name
+// and then its old one again, is read when OCR is back.
+#[test]
+fn a_changed_scan_that_gets_its_old_name_again_is_read() -> TestResult {
+    let scans = Scans::new("ocr-renamed-and-back")?;
+    write_scan(&scans.scan("scan.html"), &["one"])?;
+    let engine = scans.open_reading()?;
+    let root = engine.add_root(&scans.folder)?;
+    engine.set_root_watching(&root.id, false)?;
+    walk(&engine);
+    engine.set_ocr_enabled(false)?;
+    write_scan(&scans.scan("scan.html"), &["one", "two"])?;
+    walk(&engine);
+    for (from, to) in [("scan.html", "moved.html"), ("moved.html", "scan.html")] {
+        scans.rename(&engine, &root.id, from, to)?;
+        wait_for_idle(&engine);
+    }
+    assert_eq!(scans.ocr.calls(), ["one"]);
+
+    engine.set_ocr_enabled(true)?;
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+    assert_eq!(scans.ocr.calls(), ["one", "two"]);
+    assert_eq!(scans.texts("scan.html")?, ["shows one", "shows two"]);
     Ok(())
 }
 

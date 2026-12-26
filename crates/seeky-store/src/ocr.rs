@@ -221,8 +221,9 @@ pub(crate) fn has_record(conn: &Connection, file_id: i64) -> Result<bool> {
 /// from the file as it is now (SPEC-0009-R14, R20, R40, R41).
 ///
 /// Only a file that gets the pass is one of them: its reading found pictures
-/// only, or it has recognized pages and its reading found no content or there
-/// is none. Of those:
+/// only, or it has recognized pages and its reading found no content, there is
+/// none, or, without text of its own, the reading said nothing about the file
+/// (it was renamed). Of those:
 ///
 /// - one without an OCR result;
 /// - one whose outcome is `image_only` or `unavailable`, or has pages left;
@@ -255,7 +256,8 @@ pub(crate) fn reocr_candidates(
              WHERE (j.last_error_kind = 'image_only'
                     OR (o.file_id IS NOT NULL
                         AND (j.id IS NULL OR j.last_error_kind = 'empty'
-                             OR (j.state = 'done' AND j.last_error_kind IS NULL
+                             OR ((j.last_error_kind = 'vanished'
+                                  OR (j.state = 'done' AND j.last_error_kind IS NULL))
                                  AND NOT EXISTS (
                                      SELECT 1 FROM passages t
                                      WHERE t.file_id = f.id AND t.source <> 'ocr')))))

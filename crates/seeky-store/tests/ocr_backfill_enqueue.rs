@@ -558,7 +558,13 @@ fn the_search_for_files_waits_for_schema_16() {
 // which has text of its own, is not.
 #[test]
 fn a_changed_scan_whose_reading_ended_done_is_searched_for() {
-    let names = ["renamed.pdf", "waiting.pdf", "damaged.pdf", "typed.pdf"];
+    let names = [
+        "renamed.pdf",
+        "waiting.pdf",
+        "damaged.pdf",
+        "typed.pdf",
+        "back.pdf",
+    ];
     let test_dir = TestDir::new().unwrap();
     let (store, _) = image_only_store(&test_dir, &names);
     let connection = raw(&test_dir);
@@ -576,9 +582,12 @@ fn a_changed_scan_whose_reading_ended_done_is_searched_for() {
              UPDATE jobs SET last_error_kind = NULL;
              UPDATE jobs SET state = 'pending' WHERE rel_path = 'waiting.pdf';
              UPDATE jobs SET state = 'failed', last_error_kind = 'damaged'
-              WHERE rel_path = 'damaged.pdf';",
+              WHERE rel_path = 'damaged.pdf';
+             UPDATE jobs SET state = 'skipped', last_error_kind = 'vanished'
+              WHERE rel_path = 'back.pdf';",
         )
         .unwrap();
 
-    assert_eq!(found(&store), vec!["renamed.pdf".to_string()]);
+    // The name of the last one was away for a while.
+    assert_eq!(found(&store), ["back.pdf", "renamed.pdf"]);
 }

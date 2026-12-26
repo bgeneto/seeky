@@ -61,8 +61,9 @@ fn budget_semantic_misses(misses: &mut Vec<usize>) -> bool {
 /// fast job settled `ImageOnly` has no text layer at all, so every page is a
 /// candidate. A file that was recognized before gets the step too when its
 /// reading ended `Empty`, when it has no reading job, or, without text of its
-/// own, when its reading is done without an error (a renamed file), so that old
-/// text leaves. A waiting reading does not count: the file can be damaged. A file
+/// own, when its reading is done without an error (a renamed file) or found no
+/// file under this name (one that got its old name again), so that old text
+/// leaves. A waiting reading does not count: the file can be damaged. A file
 /// with any text never gets one, so no page ever
 /// carries both a text-layer passage and an OCR duplicate of itself, and a
 /// damaged or protected file keeps its earlier version (SPEC-0008-R10).
@@ -79,7 +80,7 @@ fn ocr_candidate_in(
     let needs_no_own_text = match fast.map(|row| (row.state, row.last_error)) {
         Some((_, Some(JobErrorKind::ImageOnly))) => return Ok(true),
         Some((_, Some(JobErrorKind::Empty))) | None => false,
-        Some((JobState::Done, None)) => true,
+        Some((JobState::Done, None)) | Some((_, Some(JobErrorKind::Vanished))) => true,
         Some(_) => return Ok(false),
     };
     let Some(file) = snapshot.file_id_by_rel_path(&job.root_id, job.rel_path.as_str())? else {
