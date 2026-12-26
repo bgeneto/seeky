@@ -40,7 +40,7 @@ fn table_exists(test_dir: &TestDir, name: &str) -> bool {
 fn passages_have_no_language_column() -> TestResult {
     let test_dir = TestDir::new()?;
     let store = open(&test_dir)?;
-    drop(store);
+    store.shutdown()?;
     let connection = raw(&test_dir);
     let columns = |table: &str| -> Vec<String> {
         let mut statement = connection
@@ -72,7 +72,7 @@ fn empty_db_gets_latest_schema() -> TestResult {
     // SPEC-0006-R2
     let test_dir = TestDir::new()?;
     let store = open(&test_dir)?;
-    drop(store);
+    store.shutdown()?;
     assert_eq!(user_version(&test_dir), seeky_store::LATEST_SCHEMA_VERSION);
     assert!(table_exists(&test_dir, "files"));
     assert!(table_exists(&test_dir, "passages"));
@@ -97,9 +97,9 @@ fn empty_db_gets_latest_schema() -> TestResult {
 fn current_db_open_runs_no_ddl() -> TestResult {
     // SPEC-0006-R2: a current database is opened with no DDL at all.
     let test_dir = TestDir::new()?;
-    drop(open(&test_dir)?);
+    open(&test_dir)?.shutdown()?;
     let before = schema_version(&test_dir);
-    drop(open(&test_dir)?);
+    open(&test_dir)?.shutdown()?;
     assert_eq!(schema_version(&test_dir), before);
     assert_eq!(user_version(&test_dir), seeky_store::LATEST_SCHEMA_VERSION);
     Ok(())
@@ -109,7 +109,7 @@ fn current_db_open_runs_no_ddl() -> TestResult {
 fn newer_schema_is_refused_without_writes() -> TestResult {
     // SPEC-0006-R6
     let test_dir = TestDir::new()?;
-    drop(open(&test_dir)?);
+    open(&test_dir)?.shutdown()?;
     {
         let connection = raw(&test_dir);
         connection
@@ -180,7 +180,7 @@ fn older_known_schema_is_recreated_cleanly_at_open() -> TestResult {
     // SPEC-0006-R2/R6 (ADR-0066, plan 2026-12-06 D4): a pre-release v10 store
     // is recreated in place, not migrated and not copied aside.
     let test_dir = TestDir::new()?;
-    drop(open(&test_dir)?);
+    open(&test_dir)?.shutdown()?;
     {
         let connection = raw(&test_dir);
         connection
@@ -188,7 +188,7 @@ fn older_known_schema_is_recreated_cleanly_at_open() -> TestResult {
             .unwrap();
     }
     let store = open(&test_dir)?;
-    drop(store);
+    store.shutdown()?;
     assert_eq!(user_version(&test_dir), seeky_store::LATEST_SCHEMA_VERSION);
     let retired = std::fs::read_dir(test_dir.data_dir().join("quarantine"))
         .map(std::iter::Iterator::count)
@@ -209,7 +209,7 @@ fn a_zero_length_file_is_an_empty_database() -> TestResult {
     std::fs::create_dir_all(test_dir.data_dir()).unwrap();
     std::fs::write(test_dir.data_dir().join("seeky.db"), b"").unwrap();
     let store = open(&test_dir)?;
-    drop(store);
+    store.shutdown()?;
     assert_eq!(user_version(&test_dir), seeky_store::LATEST_SCHEMA_VERSION);
     Ok(())
 }

@@ -235,6 +235,8 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F107 | A change of model can end with an error when the indexing takes the complete build into use a moment earlier. Since S2 of this plan the indexing does that on its own | run under load, 11 of 960 runs | the same, S2.6 |
 | F108 | Three tests of the indexing depend on which thread is first: `a_build_goes_on_until_no_file_lacks_a_vector` (of this plan), and the older `remove_root_rearms_idle_vacuum_until_freelist_empty` and `the_power_source_is_watched_only_while_it_matters` | run under load, and on GitHub | the same, S2.6 |
 | F109 | Two builds of the AppImage were equal only when both machines came from the same provider. It has three folders of GTK with the time at which the image of the builder was made, and that differs by minutes between the providers of GitHub. The `.deb` lists its files in the order of the disk | run, on GitHub: the third trial, then twelve builds of one commit | the same, S2.5 |
+| F110 | A test of the engine that opens the same index twice fails when the disk stalls: the exit gives up after 5 s and keeps the index locked. That is right for the program, which ends then, but a test goes on | run, on GitHub (`unchanged_recipes_do_no_upgrade_work`); then run here with a stall of 12 s, the same error | the same, S2.5 |
+| F111 | `older_known_schema_is_recreated_cleanly_at_open` drops its store without closing it, and the writer still has the file open when it must be deleted | the whole suite failed once; then run under load, 279 of 300 runs | the same, S2.5 |
 
 ## Approach and rejected alternatives
 

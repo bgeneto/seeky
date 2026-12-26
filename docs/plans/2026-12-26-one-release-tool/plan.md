@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.5: twelve builds showed why the AppImage differed (F109); check the correction on machines of both providers, then the trial and the whole CI on the last commit
+- **Next:** S2.5: the trial and the whole CI on the last commit; then the plan is done
 - **Work in progress:** none
 - **Verify before continuing:** `python -m unittest discover -s tools/seeky-release/tests`
 - **Notes for the next agent:** stress runs fill the temporary folder; delete it between them
@@ -232,3 +232,9 @@ None that stops the work.
   from one provider: it has the times of three folders of GTK (F109). They get the time of the
   commit now. The `.deb` lists its files in the order of the disk, so the lines are sorted
   before they are compared. CI of the same commit (51983880434) is green
+- 2026-12-26 — llm:claude-opus-5-6 — the correction of F109 is proven: between the machines of
+  the two providers only the times of three folders differed, and all 154 folders of the
+  AppImage have the time of the commit now. The trial of that commit (51991852469) is green, and
+  the AppImage is the same as a whole. Its CI failed in one test on Windows (F110): the engines
+  of tests wait 60 s for the writer now, the program still 5 s. The whole suite showed a test
+  that did not close its store (F111): 279 failures of 300 runs under load before, none after
