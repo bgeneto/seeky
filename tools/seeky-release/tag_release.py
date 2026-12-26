@@ -13,9 +13,15 @@
       reads `gh release view` of the asset release; refuses unless it is public and has every
       file that the program downloads
   python tools/seeky-release/tag_release.py assemble --version 1.2.3 --commit <sha>
+<<<<<<< HEAD
       checks and compares the two builds of each system in `incoming` and fills `dist` with the
       installers, `release.json`, `SHA256SUMS.txt`, and `release-notes.md`, in English and
       Portuguese; with `--trial`, the changes of the version can still stand under Unreleased
+=======
+      checks the builds in `incoming` and fills `dist` with the installers, `SHA256SUMS.txt`, and
+      `release-notes.md`, in English and Portuguese; with `--trial`, the notes have the changes
+      under Unreleased when there are some
+>>>>>>> plan/2026-12-25-spec-promised-tests-release
   python tools/seeky-release/tag_release.py verify
       compares the files in `verify`, which GitHub gave back, with `SHA256SUMS.txt` in `dist`
 
@@ -318,15 +324,17 @@ def write_sums(dist: Path) -> None:
 
 
 def changes(changelog: str, *names: str) -> str:
-    """The first of these sections that the changelog has."""
+    """The first of these sections of the changelog that says something."""
 
     for name in names:
         heading = re.search(r"^##\s+" + re.escape(name) + r"\b.*$", changelog, re.M)
         if heading:
             rest = changelog[heading.end() :]
             following = re.search(r"^##\s+", rest, re.M)
-            return (rest[: following.start()] if following else rest).strip()
-    refuse(f"CHANGELOG.md has no section for {names[0]}")
+            text = (rest[: following.start()] if following else rest).strip()
+            if text:
+                return text
+    refuse(f"CHANGELOG.md says nothing about {names[-1]}")
 
 
 def refuse_claims_without_report(changed: str, root: Path) -> None:
@@ -410,8 +418,14 @@ def main(arguments: Sequence[str] | None = None) -> None:
     if given.command == "verify":
         verify(Path("verify"), dist)
         return
+<<<<<<< HEAD
     builds, artifacts = assemble(Path("incoming"), dist, given.commit)
     sections = (given.version, "Unreleased") if given.trial else (given.version,)
+=======
+    artifacts = assemble(Path("incoming"), dist, given.commit)
+    # After a release, the version stays the same until the next one, and its section is old.
+    sections = ("Unreleased", given.version) if given.trial else (given.version,)
+>>>>>>> plan/2026-12-25-spec-promised-tests-release
     changed = changes(Path("CHANGELOG.md").read_text(encoding="utf-8"), *sections)
     refuse_claims_without_report(changed, Path("."))
     text = notes(given.version, given.commit, artifacts, changed)

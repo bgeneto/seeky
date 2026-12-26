@@ -14,7 +14,8 @@
 
 ## Current state
 
-- **Next:** S4.11: start the release workflow by hand on this branch, without a tag and with `publish=false`. It has to be green. Then look at the notes that the job `assemble` writes, and open the pull request of this wave
+- **Next:** S4.11: the third run of the release workflow on this branch, without a tag and with
+  `publish=false`, has to be green. Then look at the notes that the job `assemble` writes
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -229,6 +230,8 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F101 | The smoke gate can be green without having compared anything. And after 50 runs without a green one it forgets the last commit that passed | run, by the review | S4.10 |
 | F102 | Since S4.2, a file that is damaged on its way to the last job becomes public with a digest that does not fit. Before, it was compared with `SHA256SUMS.txt` | run, by the review | S4.10 |
 | F103 | Some rules of the workflows could be broken without a failing test, such as the one that a problem in an installer stops the release | run, by the review | S4.10 |
+| F104 | A trial of a version that is public already shows the old changes in its notes, and a sentence among them stopped the second trial | run, on GitHub | S4.11 |
+| F105 | `a_full_intake_holds_the_watcher_back`, a test of this plan, looks for the new file among the waiting jobs. On a busy computer the job was done already | run, on GitHub; it fails each time with a delay of three seconds | S4.11 |
 
 ## Approach and rejected alternatives
 
@@ -841,3 +844,6 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   reviewed here. The rules of the new parts were broken one by one, 65 in all; each break is
   noticed, the one about a link only on Linux. The old way to find a folder of the builder
   failed its test on Linux, which CI had not run yet, and is corrected too
+- 2026-12-26 — llm:claude-opus-5-6 — S4.11, second run. Both builds are green and the look into
+  the five real installers found no problem. The job that writes the notes stopped (F104), and
+  one test failed in CI on Linux (F105). Both are corrected; a third run follows

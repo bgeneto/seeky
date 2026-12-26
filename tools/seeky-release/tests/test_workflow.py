@@ -216,13 +216,15 @@ class ReleaseWorkflowTest(unittest.TestCase):
             self.assertNotRegex(job.get("if", ""), r"always|failure|cancelled")
 
     def test_a_trial_gathers_the_files_and_publishes_nothing(self) -> None:
-        """R33: without a tag. The changes of the version can still stand under Unreleased."""
+        """R33: without a tag. What stands under Unreleased comes first: the version can be the one
+        that is public already."""
 
         self.assertEqual(PUBLISH["if"], "needs.preflight.outputs.publish == 'true'")
         no_tag = {"needs.preflight.outputs.tag": ""}
         for changelog, expected in (
             (CHANGELOG, "- A change."),
             ("# Changelog\n\n## Unreleased\n\n- A new one.\n\n## 1.2.2\n\n- Old.\n", "- A new one."),
+            (CHANGELOG.replace("Unreleased\n", "Unreleased\n\n- A new one.\n"), "- A new one."),
         ):
             release = self.release()
             (release.work / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
@@ -235,10 +237,11 @@ class ReleaseWorkflowTest(unittest.TestCase):
             self.assertIn(f"## Changes\n\n{expected}\n\nFull changelog", summary)
             self.assertEqual(release.github.read()["calls"], [])
 
-        # The version of a tag needs a section of its own.
-        release = self.release()
-        (release.work / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
-        self.assertIn("has no section for 1.2.3", release.assemble() or "")
+        # The version of a tag needs a section of its own that says something.
+        for changelog in ("## Unreleased\n\n- A new one.\n", f"## {VERSION}\n\n## 1.2.2\n\n- Old.\n"):
+            release = self.release()
+            (release.work / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+            self.assertIn("says nothing about 1.2.3", release.assemble() or "")
 
     def test_a_bundle_over_the_budget_fails_its_build(self) -> None:
         """R5, R33: the size is looked at where the installer is made, in both builds."""
