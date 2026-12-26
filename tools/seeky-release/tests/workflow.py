@@ -2,11 +2,13 @@
 
 `read` knows only the part of YAML that the workflows use, because Python has no reader of its
 own. `GitHub` is a folder with a made-up release and made-up runs of CI: the `gh` program that the
-scripts call is replaced by `stand_in_gh.py`, which works on that folder.
+scripts call is replaced by `stand_in_gh.py`, which works on that folder. `measured_builds` and
+`Release` have what the jobs that gather and publish start from.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -14,7 +16,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import support
 
@@ -183,3 +185,222 @@ def _bash() -> str:
         if (folder / "bin" / "bash.exe").is_file():
             return str(folder / "bin" / "bash.exe")
     raise FileNotFoundError("the bash of Git for Windows")
+
+
+VERSION = "1.2.3"
+TAG = f"v{VERSION}"
+CHANGELOG = (
+    f"# Changelog\n\n## Unreleased\n\n## {VERSION} - 2027-01-02\n\n- A change.\n\n## 1.2.2\n"
+)
+INSTALLERS = {
+    "msi": f"Seeky_{VERSION}_x64_en-US.msi",
+    "nsis": f"Seeky_{VERSION}_x64-setup.exe",
+    "appimage": f"Seeky_{VERSION}_amd64.AppImage",
+    "deb": f"Seeky_{VERSION}_amd64.deb",
+    "rpm": f"Seeky-{VERSION}-1.x86_64.rpm",
+}
+CONTENTS = {name: f"the contents of {name}".encode() for name in INSTALLERS.values()}
+VALUES = {
+    "needs.preflight.outputs.tag": TAG,
+    "needs.preflight.outputs.version": VERSION,
+    "needs.preflight.outputs.sha": support.COMMIT,
+    "github.token": "made-up",
+}
+# The tools of the machine that runs the tests are not those of a builder.
+TOOLCHAIN = {
+    "rust": "rustc 1.99.0 (made-up)",
+    "node": "v24.0.0",
+    "npm": "11.0.0",
+    "python": "3.12.0",
+}
+# Read from the root of the checkout by the jobs that gather the files.
+COMMITTED = (
+    "crates/seeky-provision/manifests/stable.json",
+    "tools/seeky-pdfium/pins.json",
+)
+
+
+def sha256(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def copy_tools(work: Path) -> None:
+    shutil.copytree(
+        support.TOOL_DIR,
+        work / "tools" / "seeky-release",
+        ignore=shutil.ignore_patterns("tests", "__pycache__"),
+    )
+
+
+def listed(kind: str) -> dict[str, Any]:
+    """What `payload.py` writes about an installer."""
+
+    windows = kind in ("msi", "nsis")
+    files = {
+        name: {"sha256": sha256(f"{kind}/{name}".encode()), "run": not windows and name == "seeky"}
+        for name in ("seeky", "pdfium", "notices.md", "added.so")
+    }
+    if kind == "appimage":
+        files["AppRun"] = {"link": "usr/bin/seeky"}
+    if kind in ("deb", "rpm"):
+        files["(needs)"] = {"sha256": sha256(b"needs"), "run": False}
+    return {"files": files, "ours": ["notices.md", "pdfium", "seeky"]}
+
+
+def build_step(start: str) -> dict[str, Any]:
+    """The step of the job that builds whose name starts like this."""
+
+    [step] = [
+        step
+        for step in read("release.yml")["jobs"]["bundle"]["steps"]
+        if step.get("name", "").startswith(start)
+    ]
+    return step
+
+
+def matrix(github: GitHub, folder: Path) -> list[dict[str, str]]:
+    failure, outputs = github.run_job(read("release.yml")["jobs"]["plan"], folder, {})
+    assert failure is None, failure
+    return json.loads(outputs["matrix"])["include"]
+
+
+def run_build(
+    github: GitHub, build: Mapping[str, str], folder: Path, budget: int | None = None
+) -> str | None:
+    """Measure made-up installers in `folder` with the step of the job that builds. `budget`
+    takes the place of D1, so that no test has to write 200 MB."""
+
+    copy_tools(folder)
+    if budget is not None:
+        lower_budget(folder, budget)
+    temporary = folder / "temporary"
+    (temporary / "contents").mkdir(parents=True)
+    for kind in build["bundles"].split(","):
+        made = folder / "target" / build["target"] / "release" / "bundle" / kind
+        made.mkdir(parents=True)
+        (made / INSTALLERS[kind]).write_bytes(CONTENTS[INSTALLERS[kind]])
+        text = json.dumps(listed(kind))
+        (temporary / "contents" / f"{kind}.json").write_text(text, encoding="utf-8")
+    (folder / "apps" / "desktop").mkdir(parents=True)
+    (folder / "Cargo.lock").write_bytes(b"made-up crates")
+    (folder / "apps" / "desktop" / "package-lock.json").write_bytes(b"made-up packages")
+    values = {**VALUES, **{f"matrix.{key}": value for key, value in build.items()}}
+    job = read("release.yml")["jobs"]["bundle"]
+    job = {**job, "steps": [build_step("Measure the bundles")]}
+    environment = {
+        "RUNNER_TEMP": temporary.as_posix(),
+        "SOURCE_DATE_EPOCH": "1800000000",
+        "ImageOS": "made-up",
+        "ImageVersion": "20270101.1",
+        "GITHUB_RUN_ID": "4711",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_REF": f"refs/tags/{TAG}",
+    }
+    failure, _ = github.run_job(job, folder, values, environment)
+    return failure
+
+
+def lower_budget(work: Path, budget: int) -> None:
+    path = work / "tools" / "seeky-release" / "record.py"
+    text = path.read_text(encoding="utf-8")
+    constant = "INSTALLER_BUDGET_BYTES = 200_000_000"
+    assert constant in text
+    changed = text.replace(constant, f"INSTALLER_BUDGET_BYTES = {budget}")
+    path.write_text(changed, encoding="utf-8", newline="\n")
+
+
+def measured_builds(folder: Path) -> Path:
+    """Both builds of each system, as the job that gathers them downloads them."""
+
+    incoming = folder / "incoming"
+    github = GitHub(folder / "github")
+    for number, build in enumerate(matrix(github, folder)):
+        work = folder / str(number)
+        failure = run_build(github, build, work)
+        assert failure is None, failure
+        out = work / "target" / "release-bundles" / build["id"]
+        path = out / "measure.json"
+        measure = json.loads(path.read_text(encoding="utf-8"))
+        measure["toolchain"] = TOOLCHAIN
+        path.write_text(json.dumps(measure), encoding="utf-8")
+        shutil.copytree(out, incoming / f"{build['upload']}-{build['id']}")
+    return incoming
+
+
+class Release:
+    """The folder of the jobs that gather and publish, after good builds, and a made-up GitHub."""
+
+    def __init__(self, folder: Path, builds: Path) -> None:
+        self.github = GitHub(folder / "github")
+        self.work = folder / "work"
+        self.dist = self.work / "dist"
+        shutil.copytree(builds, self.work / "incoming")
+        copy_tools(self.work)
+        for name in COMMITTED:
+            (self.work / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(support.REPO_ROOT / name, self.work / name)
+        (self.work / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
+        self.github.change(tags={TAG: support.COMMIT})
+
+    def assemble(self, **values: str) -> str | None:
+        job = read("release.yml")["jobs"]["assemble"]
+        failure, _ = self.github.run_job(job, self.work, {**VALUES, **values})
+        return failure
+
+    def publish(self) -> str | None:
+        failure = self.assemble()
+        if failure is None:
+            job = read("release.yml")["jobs"]["publish"]
+            failure, _ = self.github.run_job(job, self.work, VALUES)
+        return failure
+
+    def record(self) -> dict[str, Any]:
+        return json.loads((self.dist / "release.json").read_text(encoding="utf-8"))
+
+    def installer(self, kind: str) -> Path:
+        return next(self.work.glob(f"incoming/*/{INSTALLERS[kind]}"))
+
+    def measurement(self, system: str, build: str = "first") -> Path:
+        upload = "release-bundle" if build == "first" else "release-rebuild"
+        return self.work / "incoming" / f"{upload}-{system}" / "measure.json"
+
+    def change(
+        self, system: str, change: Callable[[dict[str, Any]], object], *builds: str
+    ) -> None:
+        """Change the measurement of these builds of a system, or of the first."""
+
+        for build in builds or ("first",):
+            path = self.measurement(system, build)
+            measure = json.loads(path.read_text(encoding="utf-8"))
+            change(measure)
+            path.write_text(json.dumps(measure), encoding="utf-8")
+
+    def measured(self, kind: str) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+        """The measurement of the first build, and in it the entry of one installer."""
+
+        path = self.installer(kind).with_name("measure.json")
+        measure = json.loads(path.read_text(encoding="utf-8"))
+        return path, measure, next(a for a in measure["artifacts"] if a["format"] == kind)
+
+    def measure(self, kind: str, build: str = "first", **changes: Any) -> None:
+        system = "windows-x86_64" if kind in ("msi", "nsis") else "linux-x86_64"
+
+        def apply(measure: dict[str, Any]) -> None:
+            next(a for a in measure["artifacts"] if a["format"] == kind).update(changes)
+
+        self.change(system, apply, build)
+
+    def on_github(self, *, draft: bool, files: dict[str, bytes]) -> None:
+        assets = self.github.folder / "assets"
+        assets.mkdir()
+        for name, content in files.items():
+            (assets / name).write_bytes(content)
+        self.github.change(releases={TAG: {"draft": draft, "notes": "from before"}})
+
+    def files(self) -> dict[str, bytes]:
+        assets = self.github.folder / "assets"
+        return {path.name: path.read_bytes() for path in assets.glob("*")}
+
+    def is_public(self) -> bool:
+        release = self.github.read()["releases"].get(TAG)
+        return release is not None and not release["draft"]

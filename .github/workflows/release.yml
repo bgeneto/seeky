@@ -129,6 +129,13 @@ jobs:
             gh release list --limit 1000 --json tagName,isDraft |
               python tools/seeky-release/tag_release.py state --tag "$tag"
           fi
+          # The first start of every user downloads them (SPEC-0015-R18).
+          if [ -n "$tag" ]; then
+            manifest="$(python -c 'import json, pathlib; print(json.loads(pathlib.Path(
+              "crates/seeky-provision/manifests/stable.json").read_bytes())["manifest_id"])')"
+            gh release view "assets-$manifest" --json isDraft,assets |
+              python tools/seeky-release/tag_release.py models
+          fi
           {
             echo "tag=$tag"
             echo "version=$version"
@@ -155,7 +162,7 @@ jobs:
           matrix=$(python - <<'PY'
           import json
 
-          include = [
+          systems = [
               {
                   "id": "windows-x86_64",
                   "os_name": "windows",
@@ -175,6 +182,12 @@ jobs:
                   "pdfium": "linux-x86_64",
               },
           ]
+          # Each system is built twice, and the two are compared (SPEC-0015-R35).
+          include = [
+              {**system, "build": build, "upload": upload}
+              for system in systems
+              for build, upload in (("first", "release-bundle"), ("second", "release-rebuild"))
+          ]
           print(json.dumps({"include": include}))
           PY
           )
@@ -182,7 +195,7 @@ jobs:
           echo "$matrix"
 
   bundle:
-    name: Bundle ${{ matrix.id }}
+    name: Bundle ${{ matrix.id }}, ${{ matrix.build }} build
     needs: [preflight, plan]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -294,147 +307,31 @@ jobs:
           FORMATS: ${{ matrix.bundles }}
         run: |
           python tools/seeky-release/payload.py \
-            --bundles "$BUNDLES" --formats "$FORMATS" --pages apps/desktop/dist
+            --bundles "$BUNDLES" --formats "$FORMATS" --pages apps/desktop/dist \
+            --contents "$RUNNER_TEMP/contents"
 
       - name: Measure the bundles and declare them unsigned (D1, R9, R14)
         shell: bash
         env:
+          BUILD: ${{ matrix.build }}
           BUILD_ID: ${{ matrix.id }}
-          BUILD_OS: ${{ matrix.os_name }}
-          BUILD_ARCH: ${{ matrix.arch }}
           BUILD_TARGET: ${{ matrix.target }}
           BUNDLE_FORMATS: ${{ matrix.bundles }}
           RUNNER_LABEL: ${{ matrix.runner }}
-          BUDGET_BYTES: "200000000"
-          SIGNATURE_REASON: "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
         run: |
-          python - <<'PY'
-          import hashlib, json, os, platform, subprocess, sys
-          from pathlib import Path
-
-          build_id = os.environ["BUILD_ID"]
-          target = os.environ["BUILD_TARGET"]
-          formats = [f for f in os.environ["BUNDLE_FORMATS"].split(",") if f]
-          budget = int(os.environ["BUDGET_BYTES"])
-          suffix = {"msi": ".msi", "nsis": ".exe", "dmg": ".dmg",
-                    "appimage": ".AppImage", "deb": ".deb", "rpm": ".rpm"}
-          bundle_root = Path("target") / target / "release" / "bundle"
-          out = Path("target") / "release-bundles" / build_id
-          out.mkdir(parents=True, exist_ok=True)
-
-          def tool(*cmd):
-              try:
-                  done = subprocess.run(cmd, capture_output=True, text=True)
-              except OSError:
-                  done = subprocess.run(
-                      " ".join(cmd), capture_output=True, text=True, shell=True
-                  )
-              if done.returncode != 0:
-                  return "unavailable"
-              lines = done.stdout.strip().splitlines()
-              return lines[0] if lines else "unavailable"
-
-          artifacts = []
-          for fmt in formats:
-              found = sorted(
-                  p for p in (bundle_root / fmt).glob("*" + suffix[fmt]) if p.is_file()
-              )
-              if len(found) != 1:
-                  sys.exit(
-                      "%s/%s: expected exactly one *%s under %s, found %d"
-                      % (build_id, fmt, suffix[fmt], bundle_root / fmt, len(found))
-                  )
-              src = found[0]
-              data = src.read_bytes()
-              digest = hashlib.sha256(data).hexdigest()
-              (out / src.name).write_bytes(data)
-              (out / (src.name + ".sha256")).write_text(
-                  "%s  %s\n" % (digest, src.name), encoding="utf-8", newline="\n"
-              )
-              artifacts.append({
-                  "build": build_id,
-                  "os": os.environ["BUILD_OS"],
-                  "arch": os.environ["BUILD_ARCH"],
-                  "format": fmt,
-                  "file": src.name,
-                  "bytes": len(data),
-                  "sha256": digest,
-                  "d1_budget_bytes": budget,
-                  "d1": "pass" if len(data) <= budget else "fail",
-                  "signature": {
-                      "state": "unsigned",
-                      "reason": os.environ["SIGNATURE_REASON"],
-                  },
-              })
-
-          measure = {
-              "schema": 1,
-              "build": build_id,
-              "target": target,
-              "bundles": formats,
-              "commit": os.environ.get("RELEASE_SHA") or os.environ.get("GITHUB_SHA", ""),
-              "run": {
-                  "id": os.environ.get("GITHUB_RUN_ID", ""),
-                  "attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
-                  "workflow": os.environ.get("GITHUB_WORKFLOW", ""),
-                  "ref": os.environ.get("GITHUB_REF", ""),
-              },
-              "source_date_epoch": os.environ.get("SOURCE_DATE_EPOCH", ""),
-              "builder": {
-                  "runner_label": os.environ.get("RUNNER_LABEL", ""),
-                  "image_os": os.environ.get("ImageOS", ""),
-                  "image_version": os.environ.get("ImageVersion", ""),
-              },
-              "toolchain": {
-                  "rust": tool("rustc", "--version"),
-                  "node": tool("node", "--version"),
-                  "npm": tool("npm", "--version"),
-                  "python": platform.python_version(),
-              },
-              "artifacts": artifacts,
-          }
-          (out / "measure.json").write_text(
-              json.dumps(measure, indent=2) + "\n", encoding="utf-8", newline="\n"
-          )
-          print(json.dumps(measure, indent=2))
-          PY
-
-      - name: Assert D1 for every artifact (SPEC-0015-R5)
-        shell: bash
-        env:
-          BUILD_ID: ${{ matrix.id }}
-        run: |
-          python - <<'PY'
-          import json, os, sys
-          from pathlib import Path
-
-          measure = json.loads(
-              (Path("target") / "release-bundles" / os.environ["BUILD_ID"]
-               / "measure.json").read_text(encoding="utf-8")
-          )
-          missed = [
-              a for a in measure["artifacts"] if a["bytes"] > a["d1_budget_bytes"]
-          ]
-          for a in measure["artifacts"]:
-              print(
-                  "%-34s %-8s %12d bytes / %d  %s"
-                  % (a["file"], a["format"], a["bytes"], a["d1_budget_bytes"], a["d1"])
-              )
-          if missed:
-              for a in missed:
-                  print(
-                      "D1 MISS: %s is %d bytes, %d over the budget of %d bytes"
-                      % (a["file"], a["bytes"], a["bytes"] - a["d1_budget_bytes"],
-                         a["d1_budget_bytes"])
-                  )
-              sys.exit(1)
-          PY
+          second=()
+          if [ "$BUILD" = "second" ]; then
+            second=(--second)
+          fi
+          python tools/seeky-release/record.py measure --build "$BUILD_ID" \
+            --target "$BUILD_TARGET" --formats "$BUNDLE_FORMATS" \
+            --contents "$RUNNER_TEMP/contents" "${second[@]}"
 
       - name: Upload the unsigned bundle with its measurement
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-bundle-${{ matrix.id }}
+          name: ${{ matrix.upload }}-${{ matrix.id }}
           path: target/release-bundles/${{ matrix.id }}/
           if-no-files-found: warn
           retention-days: 14
@@ -454,13 +351,20 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Download every build artifact
+      # Two patterns: `release-*` would also take the `release-files` of an earlier attempt.
+      - name: Download the first build of each system
         uses: actions/download-artifact@v4
         with:
           pattern: release-bundle-*
           path: incoming
 
-      - name: Assemble, measure, and write release notes
+      - name: Download the second build of each system
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-rebuild-*
+          path: incoming
+
+      - name: Compare the builds, and write the record and the notes
         shell: bash
         env:
           TAG: ${{ needs.preflight.outputs.tag }}
@@ -531,7 +435,7 @@ jobs:
           fi
           gh release upload "$TAG" \
             dist/*.msi dist/*.exe dist/*.deb dist/*.rpm dist/*.AppImage \
-            dist/SHA256SUMS.txt --clobber
+            dist/release.json dist/SHA256SUMS.txt --clobber
 
       - name: Re-download and verify every published asset
         shell: bash

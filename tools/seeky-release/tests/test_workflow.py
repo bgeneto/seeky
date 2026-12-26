@@ -23,82 +23,12 @@ JOBS = RELEASE["jobs"]
 ASSEMBLE = JOBS["assemble"]
 PUBLISH = JOBS["publish"]
 
-VERSION = "1.2.3"
-TAG = f"v{VERSION}"
-CHANGELOG = f"# Changelog\n\n## Unreleased\n\n## {VERSION} - 2027-01-02\n\n- A change.\n\n## 1.2.2\n"
-INSTALLERS = {
-    "msi": f"Seeky_{VERSION}_x64_en-US.msi",
-    "nsis": f"Seeky_{VERSION}_x64-setup.exe",
-    "appimage": f"Seeky_{VERSION}_amd64.AppImage",
-    "deb": f"Seeky_{VERSION}_amd64.deb",
-    "rpm": f"Seeky-{VERSION}-1.x86_64.rpm",
-}
-CONTENTS = {name: f"the contents of {name}".encode() for name in INSTALLERS.values()}
-SUMS = "".join(
-    f"{support.release.sha256_bytes(CONTENTS[name])}  {name}\n" for name in sorted(CONTENTS)
-)
-VALUES = {
-    "needs.preflight.outputs.tag": TAG,
-    "needs.preflight.outputs.version": VERSION,
-    "needs.preflight.outputs.sha": support.COMMIT,
-    "github.token": "made-up",
-}
+VALUES = workflow.VALUES
+INSTALLERS, CONTENTS, CHANGELOG = workflow.INSTALLERS, workflow.CONTENTS, workflow.CHANGELOG
+VERSION, TAG, Release = workflow.VERSION, workflow.TAG, workflow.Release
 PUBLIC = {"draft": False, "notes": "from before"}
 # More releases than `gh release list` gives when nobody says how many.
 ASSET_RELEASES = {f"assets-stable-2026.12.11.{number}": PUBLIC for number in range(40)}
-
-
-class Release:
-    """The folder of the jobs that gather and publish, after good builds, and a made-up GitHub."""
-
-    def __init__(self, folder: Path, builds: Path) -> None:
-        self.github = workflow.GitHub(folder / "github")
-        self.work = folder / "work"
-        shutil.copytree(builds, self.work / "incoming")
-        tools = self.work / "tools" / "seeky-release"
-        shutil.copytree(support.TOOL_DIR, tools, ignore=shutil.ignore_patterns("tests", "__pycache__"))
-        (self.work / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
-        self.github.change(tags={TAG: support.COMMIT})
-
-    def assemble(self, **values: str) -> str | None:
-        failure, _ = self.github.run_job(ASSEMBLE, self.work, {**VALUES, **values})
-        return failure
-
-    def publish(self) -> str | None:
-        failure = self.assemble()
-        if failure is None:
-            failure, _ = self.github.run_job(PUBLISH, self.work, VALUES)
-        return failure
-
-    def installer(self, kind: str) -> Path:
-        return next(self.work.glob(f"incoming/*/{INSTALLERS[kind]}"))
-
-    def measured(self, kind: str) -> tuple[Path, dict[str, Any], dict[str, Any]]:
-        """The measurement of a build, and in it the entry of one installer."""
-
-        path = self.installer(kind).with_name("measure.json")
-        measure = json.loads(path.read_text(encoding="utf-8"))
-        return path, measure, next(a for a in measure["artifacts"] if a["format"] == kind)
-
-    def measure(self, kind: str, **changes: Any) -> None:
-        path, measure, artifact = self.measured(kind)
-        artifact.update(changes)
-        path.write_text(json.dumps(measure), encoding="utf-8")
-
-    def on_github(self, *, draft: bool, files: dict[str, bytes]) -> None:
-        assets = self.github.folder / "assets"
-        assets.mkdir()
-        for name, content in files.items():
-            (assets / name).write_bytes(content)
-        self.github.change(releases={TAG: {"draft": draft, "notes": "from before"}})
-
-    def files(self) -> dict[str, bytes]:
-        assets = self.github.folder / "assets"
-        return {path.name: path.read_bytes() for path in assets.glob("*")}
-
-    def is_public(self) -> bool:
-        release = self.github.read()["releases"].get(TAG)
-        return release is not None and not release["draft"]
 
 
 class ReleaseWorkflowTest(unittest.TestCase):
@@ -110,25 +40,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
 
         temporary = tempfile.TemporaryDirectory(prefix="seeky-workflow-")
         cls.addClassCleanup(temporary.cleanup)
-        folder = Path(temporary.name)
-        cls.builds = folder / "builds"
-        github = workflow.GitHub(folder / "github")
-        failure, outputs = github.run_job(JOBS["plan"], folder, {})
-        assert failure is None, failure
-        names = ("Measure the bundles", "Assert D1")
-        steps = [step for step in JOBS["bundle"]["steps"] if step.get("name", "").startswith(names)]
-        assert len(steps) == len(names)
-        for build in json.loads(outputs["matrix"])["include"]:
-            for kind in build["bundles"].split(","):
-                made = folder / "target" / build["target"] / "release" / "bundle" / kind
-                made.mkdir(parents=True)
-                (made / INSTALLERS[kind]).write_bytes(CONTENTS[INSTALLERS[kind]])
-            values = {**VALUES, **{f"matrix.{key}": value for key, value in build.items()}}
-            job = {**JOBS["bundle"], "steps": steps}
-            failure, _ = github.run_job(job, folder, values, {"ImageVersion": "20270101.1"})
-            assert failure is None, failure
-            measured = folder / "target" / "release-bundles" / build["id"]
-            shutil.copytree(measured, cls.builds / measured.name)
+        cls.builds = workflow.measured_builds(Path(temporary.name))
 
     def release(self) -> Release:
         temporary = tempfile.TemporaryDirectory(prefix="seeky-workflow-")
@@ -147,7 +59,12 @@ class ReleaseWorkflowTest(unittest.TestCase):
                     release.on_github(draft=True, files=left)
                 self.assertIsNone(release.publish())
                 self.assertTrue(release.is_public())
-                self.assertEqual(release.files(), {**CONTENTS, "SHA256SUMS.txt": SUMS.encode()})
+                written = (release.dist / "release.json").read_bytes()
+                listed = {**CONTENTS, "release.json": written}
+                sums = "".join(
+                    f"{workflow.sha256(listed[name])}  {name}\n" for name in sorted(listed)
+                )
+                self.assertEqual(release.files(), {**listed, "SHA256SUMS.txt": sums.encode()})
                 calls = release.github.read()["calls"]
                 self.assertEqual(
                     [call[0] for call in calls],
@@ -178,12 +95,13 @@ class ReleaseWorkflowTest(unittest.TestCase):
 
             return apply
 
-        def build(**changes: Any) -> Callable[[Release], None]:
-            def apply(release: Release) -> None:
-                path, measure, _ = release.measured("rpm")
-                path.write_text(json.dumps({**measure, **changes}), encoding="utf-8")
+        def build(of: str = "first", **changes: Any) -> Callable[[Release], None]:
+            return lambda release: release.change(
+                "linux-x86_64", lambda measure: measure.update(changes), of
+            )
 
-            return apply
+        def second(release: Release) -> Path:
+            return release.measurement("windows-x86_64", "second").parent
 
         def twice(release: Release) -> None:
             shutil.copytree(release.installer("msi").parent, release.work / "incoming" / "again")
@@ -194,15 +112,23 @@ class ReleaseWorkflowTest(unittest.TestCase):
         cases: dict[str, Callable[[Release], None]] = {
             "no build": lambda release: shutil.rmtree(release.work / "incoming"),
             "a system without a build": lambda release: shutil.rmtree(release.installer("msi").parent),
+            "a system without its second build": lambda release: shutil.rmtree(second(release)),
             "a build of another commit": build(commit="f" * 40),
+            "a second build of another commit": build("second", commit="f" * 40),
             "a build without its image": build(
                 builder={"runner_label": "ubuntu-24.04", "image_version": ""}
             ),
             "a build twice": twice,
+            "a second build twice": lambda release: shutil.copytree(
+                second(release), release.work / "incoming" / "again"
+            ),
+            "the builds differ": lambda release: release.measure(
+                "appimage", "second", sha256="0" * 64
+            ),
             "an installer is missing": lambda release: release.installer("deb").unlink(),
             "an installer is cut": installer(lambda content: content[:-1]),
             "an installer is changed": installer(lambda content: content[::-1]),
-            "an installer is too large": lambda release: release.measure("deb", d1="fail"),
+            "an installer is too large": lambda release: workflow.lower_budget(release.work, 10),
             "a kind nobody expects": lambda release: release.measure("deb", format="snap"),
             "a version without changes": lambda release: (release.work / "CHANGELOG.md").write_text(
                 "# Changelog\n\n## 1.2.2\n", encoding="utf-8"
@@ -263,7 +189,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         # A file that is damaged on the way from the job that checked it to the one that publishes.
         release = self.release()
         self.assertIsNone(release.assemble())
-        damaged = release.work / "dist" / INSTALLERS["deb"]
+        damaged = release.dist / INSTALLERS["deb"]
         damaged.write_bytes(damaged.read_bytes()[::-1])
         failure, _ = release.github.run_job(PUBLISH, release.work, VALUES)
         self.assertIn("digest mismatch", failure or "")
@@ -301,8 +227,10 @@ class ReleaseWorkflowTest(unittest.TestCase):
             release = self.release()
             (release.work / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
             self.assertIsNone(release.assemble(**no_tag))
-            files = {path.name for path in (release.work / "dist").iterdir()}
-            self.assertEqual(files, {*CONTENTS, "SHA256SUMS.txt", "release-notes.md"})
+            files = {path.name for path in release.dist.iterdir()}
+            written = {"release.json", "SHA256SUMS.txt", "release-notes.md"}
+            self.assertEqual(files, {*CONTENTS, *written})
+            self.assertEqual(release.record()["tag"], "")
             summary = (release.github.folder / "summary.md").read_text(encoding="utf-8")
             self.assertIn(f"## Changes\n\n{expected}\n\nFull changelog", summary)
             self.assertEqual(release.github.read()["calls"], [])
@@ -313,19 +241,28 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("has no section for 1.2.3", release.assemble() or "")
 
     def test_a_bundle_over_the_budget_fails_its_build(self) -> None:
-        """R5, R33: the size is looked at where the installer is made."""
+        """R5, R33: the size is looked at where the installer is made, in both builds."""
 
-        release = self.release()
-        path, measure, artifact = release.measured("msi")
-        artifact["d1_budget_bytes"] = artifact["bytes"] - 1
-        folder = release.work / "target" / "release-bundles" / "windows-x86_64"
-        folder.mkdir(parents=True)
-        (folder / path.name).write_text(json.dumps(measure), encoding="utf-8")
-        steps = [s for s in JOBS["bundle"]["steps"] if s.get("name", "").startswith("Assert D1")]
-        job = {**JOBS["bundle"], "steps": steps}
-        values = {**VALUES, "matrix.id": "windows-x86_64"}
-        failure, _ = release.github.run_job(job, release.work, values)
-        self.assertIn("D1 MISS", failure or "")
+        temporary = tempfile.TemporaryDirectory(prefix="seeky-workflow-")
+        self.addCleanup(temporary.cleanup)
+        folder = Path(temporary.name)
+        github = workflow.GitHub(folder / "github")
+        windows = [b for b in workflow.matrix(github, folder) if b["id"] == "windows-x86_64"]
+        self.assertEqual(len(windows), 2)
+        sizes = {name: len(CONTENTS[name]) for name in (INSTALLERS["msi"], INSTALLERS["nsis"])}
+        largest = max(sizes, key=sizes.__getitem__)
+        limit = sizes[largest] - 1
+        for number, build in enumerate(windows):
+            with self.subTest(build["build"]):
+                work = folder / str(number)
+                failure = workflow.run_build(github, build, work, budget=limit) or ""
+                self.assertIn(
+                    f"D1 MISS: {largest} is {limit + 1} bytes, 1 over the budget of {limit} bytes",
+                    failure,
+                )
+                # The measurement was written all the same.
+                out = work / "target" / "release-bundles" / build["id"] / "measure.json"
+                self.assertTrue(out.is_file())
 
     def test_build_jobs_have_read_only_tokens(self) -> None:
         """R33: only the job that publishes can write, and it builds nothing."""

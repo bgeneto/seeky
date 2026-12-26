@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S1.2, S1.3, and S2.1
+- **Next:** S1.4 and S2.3
 - **Work in progress:** none
 - **Verify before continuing:** `python -m unittest discover -s tools/seeky-release/tests`
-- **Notes for the next agent:** none
+- **Notes for the next agent:** `known-missing.txt` gets no new line. The digests of the packers are in `packers.py` once S2.3 is done
 
 ## Context and goal
 
@@ -44,7 +44,7 @@ was built twice and compared.
 
 **Remove the old tool, and move what is worth keeping into the workflow** ([ADR-0110](../../adr/0110-a-release-is-checked-by-its-workflow.md)).
 
-- `tag_release.py` measures the installers (today a script inside the workflow file) and writes
+- `record.py` measures the installers (today a script inside the workflow file) and writes
   `release.json` next to `SHA256SUMS.txt`: version, commit, builds with their tools and images, files
   with size and digest, what each one needs, that it is not signed, and which models it downloads.
 - A tag is refused when a file that the program will download is not public, with its digest and
@@ -103,9 +103,9 @@ Rejected:
 ### Wave 1 — The workflow writes and checks what the spec promises (F11)
 
 - [x] S1.1 ADR-0110
-- [ ] S1.2 `tag_release.py measure` replaces the two inline scripts of the bundle job; the budget is
+- [x] S1.2 `record.py measure` replaces the two inline scripts of the bundle job; the budget is
   one constant (R5). Same result as today, plus the tools and the digests of the lock files (R10)
-- [ ] S1.3 `assemble` writes `release.json`; it is uploaded and verified with the other files (R1,
+- [x] S1.3 `assemble` writes `release.json`; it is uploaded and verified with the other files (R1,
   R6, R7, R9, R10, R14, R17, R30). The files that the program downloads must be public (R18)
 - [ ] S1.4 The old tool, its settings, examples, and tests leave, and the helper of `seeky-provision`
   that only it would call. SPEC-0015 v0.10 says what is left. No test of a requirement that stays is
@@ -122,8 +122,8 @@ that run the code of the workflow; `spec_tests.py --check` passes with no new li
 
 ### Wave 2 — Every installer is built twice (F5)
 
-- [ ] S2.1 `payload.py` writes the list of what is in each installer, and refuses a script
-- [ ] S2.2 The matrix builds each system twice, and `assemble` compares them (R35). The second build
+- [x] S2.1 `payload.py` writes the list of what is in each installer, and refuses a script
+- [x] S2.2 The matrix builds each system twice, and `assemble` compares them (R35). The second build
   is not published
 - [ ] S2.3 The program that packs the AppImage has a fixed digest (F88), or the reason why not
 - [ ] S2.4 A trial on GitHub. Each difference is removed, or declared with its cause in ADR-0110
@@ -180,3 +180,8 @@ None that stops the work.
 - 2026-12-26 — llm:claude-opus-5-6 — plan written.
 - 2026-12-26 — llm:claude-opus-5-6 — approved after two rounds of review: nine changes, then six
   in the text. S1.1 done: ADR-0110 is accepted by the same reviewer. Next: S1.2, S1.3, and S2.1.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.2, S1.3, S2.1, and S2.2 done, by two other agents, and
+  reviewed here. `record.py` measures each installer, compares the two builds, and writes
+  `release.json`; `payload.py` lists what is in each installer. The rules were broken one by
+  one, 80 in all, and a test noticed each. The files of the models were looked for in the real
+  asset release: all are there and public. No run on GitHub yet.
