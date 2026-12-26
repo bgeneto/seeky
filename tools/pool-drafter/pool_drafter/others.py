@@ -3,7 +3,7 @@
 The questions of the pool are about invented files, and a hosted model reads
 synthetic files only (ADR-0028). So a rule drafts the other pairs: such a file
 does not answer, grade 0 (SPEC-0004 5.6). A model on this computer grades each
-pair without knowing the rule. A grade of 2 or 3 says that the rule is wrong for
+pair without knowing the rule. A grade above 0 says that the rule is wrong for
 the question, and the question leaves the set.
 
 The answers are appended to ``checks.jsonl`` as they arrive. Their key holds no

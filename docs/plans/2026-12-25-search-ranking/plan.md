@@ -1066,4 +1066,5 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — third reading of Wave 1, by the same two readers: the last amendments of SPEC-0003 and
   SPEC-0004, and the code of the last five commits. One rule was too soft (D28), the order of the work around the pool was
   not whole, `trim` could leave too small a set, and a stored judgment did not say which text its question had (C49 to C52).
-  The new test for the last one failed before. Next: the reviews of the questions.
+  The new test for the last one failed before. The readers accept SPEC-0003 0.18 to 0.20 and SPEC-0004 0.22 to 0.26.
+  Next: the reviews of the questions.

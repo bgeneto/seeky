@@ -179,7 +179,7 @@ python -m pool_drafter draft @pool --output <out> --others-checked <checks> `
   and a third reviewer decides it. When answers are missing, the exit code is 3
   and neither file is written.
 - `draft` and `emit` take `--others-checked`. They stop before the first request
-  when such a pair has no answer or a grade of 2 or 3. `--questions` is for a
+  when such a pair has no answer or a grade above 0. `--questions` is for a
   trial only: `draft` needs an answer for every pair.
 - The rows of the rule have `drafted_by: tool:pool-drafter@<version>`, `state:
   verified`, and the checker in `verified_by`. `review` reads drafts only, so a
