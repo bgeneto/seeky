@@ -18,8 +18,8 @@
 
 use seeky_core::{
     BackendDescriptor, ChunkContext, FileId, FilenameIndex, FilenameQuery, Hydration, IndexError,
-    IndexKind, LexicalIndex, LexicalQuery, Metric, Modality, PassageId, QueryVector, RankingConfig,
-    Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    IndexKind, LexicalIndex, LexicalQuery, Metric, Modality, NameHit, PassageId, QueryVector,
+    RankingConfig, Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     DocumentSignal, FirstStage, RankingOutcome, SearchParameters, search_with_ranking_in,
@@ -245,10 +245,11 @@ impl FilenameIndex for FakeFilename<'_> {
         query: &FilenameQuery,
         _filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> Result<Vec<NameHit>, IndexError> {
         let wanted = terms(&query.text);
+        let ordinal = self.corpus.ordinal_zero();
         let mut seen: Vec<FileId> = Vec::new();
-        let mut hits: Vec<Scored<FileId>> = Vec::new();
+        let mut hits: Vec<NameHit> = Vec::new();
         for passage in &self.corpus.passages {
             let file = FileId(passage.chunk);
             if seen.contains(&file) {
@@ -260,10 +261,15 @@ impl FilenameIndex for FakeFilename<'_> {
                 .iter()
                 .filter(|term| haystack.contains(term.as_str()))
                 .count();
-            if score > 0 {
-                hits.push(Scored {
-                    unit: file,
+            let first = ordinal.iter().find(|(id, _)| *id == file);
+            if let Some((_, passage)) = first
+                && score > 0
+            {
+                hits.push(NameHit {
+                    file,
+                    unit: UnitRef::Passage(*passage),
                     score: score as f32,
+                    every_word: false,
                 });
             }
         }
@@ -271,7 +277,7 @@ impl FilenameIndex for FakeFilename<'_> {
             right
                 .score
                 .total_cmp(&left.score)
-                .then_with(|| left.unit.cmp(&right.unit))
+                .then_with(|| left.file.cmp(&right.file))
         });
         hits.truncate(limit);
         Ok(hits)
@@ -370,20 +376,8 @@ impl Hydration for FakeHydration<'_> {
             .collect())
     }
 
-    fn ordinal_zero_passages(
-        &self,
-        files: &[FileId],
-    ) -> Result<Vec<Option<PassageId>>, StoreError> {
-        let ordinal = self.corpus.ordinal_zero();
-        Ok(files
-            .iter()
-            .map(|file| {
-                ordinal
-                    .iter()
-                    .find(|(id, _)| id == file)
-                    .map(|(_, passage)| *passage)
-            })
-            .collect())
+    fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
+        Ok(Vec::new())
     }
 }
 

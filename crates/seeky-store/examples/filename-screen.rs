@@ -298,7 +298,7 @@ variants:
             };
             Ok(hits
                 .into_iter()
-                .map(|hit| (hit.unit.0, hit.score))
+                .map(|hit| (hit.file.0, hit.score))
                 .collect())
         }
 

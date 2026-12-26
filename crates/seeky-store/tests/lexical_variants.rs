@@ -13,7 +13,7 @@
 mod common;
 
 use common::TestDir;
-use seeky_core::{FileSet, Hydration, LexicalQuery, ResolvedFilter, UnitFilter};
+use seeky_core::{FileSet, LexicalQuery, ResolvedFilter, UnitFilter};
 use seeky_store::{LexicalAnalyzer, Store};
 
 /// Four synthetic passages: Portuguese with diacritics, English inflections,
@@ -155,10 +155,14 @@ fn trigram_variant_pushes_the_file_filter_down() {
     let files = all_files(&store);
     let hit = ids(&store, "\"relatorio\"*", 10);
     assert_eq!(hit.len(), 1);
-    let ordinals = Hydration::ordinal_zero_passages(&snapshot, &files).expect("ordinal zero");
-    let owner = ordinals
+    let owner = files
         .iter()
-        .position(|passage| passage.map(|passage| passage.0) == Some(hit[0]))
+        .position(|&file| {
+            common::first_passage(&snapshot, file)
+                .expect("first passage")
+                .map(|passage| passage.0)
+                == Some(hit[0])
+        })
         .expect("owning file");
 
     let index = snapshot.lexical().expect("lexical").expect("backend");

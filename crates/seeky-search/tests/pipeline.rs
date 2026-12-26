@@ -10,10 +10,10 @@ use seeky_core::{
     ChunkContext, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
     DocumentConfig, DocumentDigest, DocumentWeights, Emission, FileId, FileSet, FilenameIndex,
     FilterKind, FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalIndex,
-    LexicalQuery, Metric, Modality, ModelRole, PassageId, Precision, ProviderKind, QueryVector,
-    RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig, RerankOptions,
-    RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason, StageSwitch, StoreError,
-    TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    LexicalQuery, Metric, Modality, ModelRole, NameHit, PassageId, Precision, ProviderKind,
+    QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig,
+    RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason, StageSwitch,
+    StoreError, TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, QueryEnvironment, RankingError, RankingOutcome, RerankCache, RerankWiring,
@@ -196,7 +196,7 @@ impl FilenameIndex for FakeFilename<'_> {
         _query: &seeky_core::FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> std::result::Result<Vec<NameHit>, IndexError> {
         self.store.filename_calls.fetch_add(1, Ordering::SeqCst);
         self.store
             .filename_limits
@@ -215,9 +215,11 @@ impl FilenameIndex for FakeFilename<'_> {
             .filter(|(file, _)| allowed.is_none_or(|allowed| allowed.contains(FileId(*file))))
             .take(limit)
             .enumerate()
-            .map(|(index, (file, _))| Scored {
-                unit: FileId(*file),
+            .map(|(index, (file, passage))| NameHit {
+                file: FileId(*file),
+                unit: UnitRef::Passage(PassageId(*passage)),
                 score: 1.0 / (index as f32 + 1.0),
+                every_word: false,
             })
             .collect())
     }
@@ -297,19 +299,11 @@ impl Hydration for FakeStore {
             .collect())
     }
 
-    fn ordinal_zero_passages(
+    fn hydrate_files(
         &self,
-        files: &[FileId],
-    ) -> std::result::Result<Vec<Option<PassageId>>, StoreError> {
-        Ok(files
-            .iter()
-            .map(|file| {
-                self.filename
-                    .iter()
-                    .find(|(candidate, _)| FileId(*candidate) == *file)
-                    .map(|(_, passage)| PassageId(*passage))
-            })
-            .collect())
+        _files: &[FileId],
+    ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        Ok(Vec::new())
     }
 }
 

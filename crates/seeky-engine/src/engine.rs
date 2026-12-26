@@ -7498,8 +7498,7 @@ impl seeky_core::FilenameIndex for LeasedFilename<'_> {
         query: &seeky_core::FilenameQuery,
         filter: seeky_core::UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::FileId>>, seeky_core::IndexError>
-    {
+    ) -> std::result::Result<Vec<seeky_core::NameHit>, seeky_core::IndexError> {
         let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Filename)?;
         let index = snapshot
             .filename()
@@ -7550,11 +7549,12 @@ impl seeky_core::Hydration for LeasedReader<'_> {
         self.read_phase(|snapshot| snapshot.hydrate(ids))
     }
 
-    fn ordinal_zero_passages(
+    fn hydrate_files(
         &self,
         files: &[seeky_core::FileId],
-    ) -> std::result::Result<Vec<Option<seeky_core::PassageId>>, seeky_core::StoreError> {
-        self.read_phase(|snapshot| snapshot.ordinal_zero_passages(files))
+    ) -> std::result::Result<Vec<seeky_core::ChunkContext>, seeky_core::StoreError> {
+        // The snapshot's own `hydrate_files` returns file rows, not contexts.
+        self.read_phase(|snapshot| seeky_core::Hydration::hydrate_files(snapshot, files))
     }
 }
 

@@ -11,8 +11,8 @@ pub mod lexical;
 
 use crate::RankingError;
 use seeky_core::{
-    CancelToken, ChannelId, LengthConfig, Modality, PassageId, RankingCandidateDepths, RankingTag,
-    RetrieverKind, UnitRef,
+    CancelToken, ChannelId, LengthConfig, Modality, NameHit, PassageId, RankingCandidateDepths,
+    RankingTag, RetrieverKind, UnitRef,
 };
 use std::time::Instant;
 
@@ -55,6 +55,19 @@ impl FusionRanking {
             scores: hits.iter().map(|hit| hit.score).collect(),
         }
     }
+
+    /// The ranking of the filename index.
+    fn names(hits: &[NameHit]) -> Self {
+        Self {
+            tag: RankingTag {
+                retriever: RetrieverKind::Filename,
+                channel: ChannelId::text(),
+                modality: Modality::Text,
+            },
+            units: hits.iter().map(|hit| hit.unit).collect(),
+            scores: hits.iter().map(|hit| hit.score).collect(),
+        }
+    }
 }
 
 /// One stage's wall-clock duration, stamped for the v1.1 telemetry mapping
@@ -78,8 +91,7 @@ pub struct Retrieval {
     pub lexical: Vec<UnitRef>,
     /// Dense units, in backend rank order.
     pub dense: Vec<UnitRef>,
-    /// Filename units (ordinal-0 passage of each file hit), in backend rank
-    /// order.
+    /// Filename units, one for each file hit, in backend rank order.
     pub filename: Vec<UnitRef>,
     /// True when an enabled retriever returned exactly its requested depth.
     pub candidate_cap_reached: bool,
@@ -97,7 +109,7 @@ pub struct RetrievalRequest<'a> {
     pub depths: RankingCandidateDepths,
     /// First-stage backends of the snapshot.
     pub first_stage: FirstStage<'a>,
-    /// Hydration seam the filename retriever needs for ordinal-0 passages.
+    /// Hydration seam of the dense retriever's length calibration.
     pub hydration: &'a dyn seeky_core::Hydration,
     /// Length configuration of the pass (WP-4.6): the dense bucket calibration
     /// and its gate (R35).
@@ -199,13 +211,9 @@ pub fn retrieve(
     let (lexical, lexical_ns) = lexical_run;
     let lexical = lexical?;
     let (filename_hits, filename_ns) = filename_run;
-    let filename_hits = filename_hits?;
-    // Mapping each file hit to its ordinal-0 passage needs the hydration seam,
-    // which is not `Sync`: it runs here, after the join, so the parallel section
-    // performs index reads only.
-    let mapping = Instant::now();
-    let filename = filename::map_ordinal_zero(request.hydration, &filename_hits)?;
-    let filename_ns = filename_ns.saturating_add(elapsed_ns(mapping));
+    let mut filename = filename_hits?;
+    // A file without a passage is not shown yet.
+    filename.retain(|hit| hit.unit.passage().is_some());
 
     poll(cancel)?;
     let started = Instant::now();
@@ -229,7 +237,7 @@ pub fn retrieve(
         filename.len(),
     );
 
-    let filename = FusionRanking::text(RetrieverKind::Filename, &filename);
+    let filename = FusionRanking::names(&filename);
     let lexical = FusionRanking::text(RetrieverKind::Lexical, &lexical);
     let rankings = vec![
         filename,
@@ -307,7 +315,7 @@ mod tests {
     use seeky_core::{
         BackendDescriptor, ChunkContext, FileId, FilenameIndex, FilenameQuery, Hydration,
         IndexError, IndexKind, LengthBucket, LengthConfig, LexicalIndex, LexicalQuery, Modality,
-        Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+        NameHit, Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
     };
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -426,18 +434,22 @@ mod tests {
             _query: &seeky_core::FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<FileId>>, IndexError> {
-            Ok(vec![
-                Scored {
-                    unit: FileId(4),
-                    score: 2.0,
-                },
-                Scored {
-                    unit: FileId(1),
-                    score: 1.0,
-                },
-            ])
+        ) -> Result<Vec<NameHit>, IndexError> {
+            Ok(name_hits(&[(4, 2.0), (1, 1.0)]))
         }
+    }
+
+    /// Hits of files whose first passage has the ID of the file.
+    fn name_hits(files: &[(i64, f32)]) -> Vec<NameHit> {
+        files
+            .iter()
+            .map(|&(file, score)| NameHit {
+                file: FileId(file),
+                unit: UnitRef::Passage(PassageId(file)),
+                score,
+                every_word: false,
+            })
+            .collect()
     }
 
     struct TokenHydration;
@@ -472,11 +484,8 @@ mod tests {
                 .collect())
         }
 
-        fn ordinal_zero_passages(
-            &self,
-            files: &[FileId],
-        ) -> Result<Vec<Option<PassageId>>, StoreError> {
-            Ok(files.iter().map(|file| Some(PassageId(file.0))).collect())
+        fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
+            Ok(Vec::new())
         }
     }
 
@@ -739,18 +748,9 @@ mod tests {
             _query: &FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<FileId>>, IndexError> {
+        ) -> Result<Vec<NameHit>, IndexError> {
             self.rendezvous.meet();
-            Ok(vec![
-                Scored {
-                    unit: FileId(1),
-                    score: 2.0,
-                },
-                Scored {
-                    unit: FileId(2),
-                    score: 2.0,
-                },
-            ])
+            Ok(name_hits(&[(1, 2.0), (2, 2.0)]))
         }
     }
 
@@ -798,17 +798,8 @@ mod tests {
             _query: &FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<FileId>>, IndexError> {
-            Ok(vec![
-                Scored {
-                    unit: FileId(1),
-                    score: 2.0,
-                },
-                Scored {
-                    unit: FileId(2),
-                    score: 2.0,
-                },
-            ])
+        ) -> Result<Vec<NameHit>, IndexError> {
+            Ok(name_hits(&[(1, 2.0), (2, 2.0)]))
         }
     }
 
@@ -842,7 +833,7 @@ mod tests {
             &length,
         )
         .expect("reference lexical");
-        let expected_filename_hits = filename::search(
+        let expected_filename = filename::search(
             Some(&reference_filename),
             &analysis,
             depths.filename,
@@ -850,8 +841,6 @@ mod tests {
             UnitFilter::All,
         )
         .expect("reference filename");
-        let expected_filename =
-            filename::map_ordinal_zero(&hydration, &expected_filename_hits).expect("reference map");
 
         // One pass where each retriever waits for the other.
         let rendezvous = Rendezvous::default();
@@ -897,7 +886,7 @@ mod tests {
             retrieval.filename,
             expected_filename
                 .iter()
-                .map(|hit| UnitRef::Passage(hit.unit))
+                .map(|hit| hit.unit)
                 .collect::<Vec<_>>()
         );
         // Both retrievers surfaced passage 1, and the fused input keeps both.
@@ -906,7 +895,7 @@ mod tests {
         assert_eq!(retrieval.rankings.len(), 3);
         assert_eq!(
             retrieval.rankings[0],
-            FusionRanking::text(RetrieverKind::Filename, &expected_filename)
+            FusionRanking::names(&expected_filename)
         );
         assert_eq!(
             retrieval.rankings[1],

@@ -24,7 +24,7 @@
 use seeky_core::{
     BackendDescriptor, ChunkContext, Emission, FileId, FilenameIndex, FilenameQuery, Hydration,
     IdentifierContext, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality,
-    PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent, RankingStage, Scored,
+    NameHit, PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent, RankingStage, Scored,
     StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
@@ -237,7 +237,7 @@ impl FilenameIndex for FakeFilename {
         query: &FilenameQuery,
         _filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> Result<Vec<NameHit>, IndexError> {
         let wanted = folded_tokens(&query.text);
         let mut docs: Vec<&Doc> = self
             .corpus
@@ -262,9 +262,11 @@ impl FilenameIndex for FakeFilename {
             .iter()
             .take(limit)
             .enumerate()
-            .map(|(position, doc)| Scored {
-                unit: FileId(doc.chunk),
+            .map(|(position, doc)| NameHit {
+                file: FileId(doc.chunk),
+                unit: UnitRef::Passage(PassageId(doc.chunk)),
                 score: 1.0 / (position as f32 + 1.0),
+                every_word: false,
             })
             .collect())
     }
@@ -333,20 +335,8 @@ impl Hydration for FakeHydration {
             .collect())
     }
 
-    fn ordinal_zero_passages(
-        &self,
-        files: &[FileId],
-    ) -> Result<Vec<Option<PassageId>>, StoreError> {
-        Ok(files
-            .iter()
-            .map(|file| {
-                self.corpus
-                    .docs
-                    .iter()
-                    .find(|doc| doc.chunk == file.0)
-                    .map(|doc| PassageId(doc.chunk))
-            })
-            .collect())
+    fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
+        Ok(Vec::new())
     }
 }
 

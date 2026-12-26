@@ -152,7 +152,7 @@ fn ids(
     Ok(index
         .search(&FilenameQuery::substring(query), UnitFilter::All, limit)?
         .into_iter()
-        .map(|hit| hit.unit)
+        .map(|hit| hit.file)
         .collect())
 }
 
@@ -282,7 +282,7 @@ fn assert_contract(index: &dyn FilenameIndex, query: &str, limit: usize) {
         let order = pair[1]
             .score
             .total_cmp(&pair[0].score)
-            .then_with(|| pair[0].unit.cmp(&pair[1].unit));
+            .then_with(|| pair[0].file.cmp(&pair[1].file));
         assert_ne!(
             order,
             std::cmp::Ordering::Greater,
@@ -417,7 +417,7 @@ fn every_filename_challenger_pushes_down_top_k_of_allowed_units() -> TestResult 
         let expected: Vec<_> = unfiltered
             .iter()
             .copied()
-            .filter(|hit| allowed.contains(hit.unit))
+            .filter(|hit| allowed.contains(hit.file))
             .take(2)
             .collect();
         assert_eq!(pushed, expected, "{} is not a push-down", backend.name);

@@ -1423,10 +1423,9 @@ impl Hydration for ReadSnapshot {
         self.with(|connection| db::chunk_contexts(connection, &raw))
     }
 
-    fn ordinal_zero_passages(&self, files: &[FileId]) -> Result<Vec<Option<PassageId>>> {
+    fn hydrate_files(&self, files: &[FileId]) -> Result<Vec<ChunkContext>> {
         let raw: Vec<i64> = files.iter().map(|id| id.0).collect();
-        let passages = self.with(|connection| db::ordinal_zero_passages(connection, &raw))?;
-        Ok(passages.into_iter().map(|id| id.map(PassageId)).collect())
+        self.with(|connection| db::file_unit_contexts(connection, &raw))
     }
 }
 

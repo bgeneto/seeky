@@ -3226,12 +3226,18 @@ fn commit_embeddings(
         // file changed while it was in flight) names units that are gone; a
         // vector for them would be a leak, and a reused id would inherit it.
         // The entry is skipped and the batch is superseded (see above).
-        let owner_sql = match entry.unit {
-            seeky_core::UnitRef::Passage(_) => {
-                "SELECT file_id, chunking_id FROM passages WHERE id = ?1"
-            }
-            seeky_core::UnitRef::Visual(_) => {
-                "SELECT file_id, NULL FROM visual_units WHERE id = ?1"
+        let (kind, owner_sql) = match entry.unit {
+            seeky_core::UnitRef::Passage(_) => (
+                UnitKind::Passage,
+                "SELECT file_id, chunking_id FROM passages WHERE id = ?1",
+            ),
+            seeky_core::UnitRef::Visual(_) => (
+                UnitKind::Visual,
+                "SELECT file_id, NULL FROM visual_units WHERE id = ?1",
+            ),
+            // A file without a passage has nothing to embed.
+            seeky_core::UnitRef::File(_) => {
+                return Err(StoreError::NotFound(EntityKind::Passage));
             }
         };
         let owner: Option<(i64, Option<i64>)> = conn
@@ -3276,10 +3282,7 @@ fn commit_embeddings(
             // (SPEC-0007 §5.5, R24).
             let embed_key = *blake3::hash(entry.input.as_bytes()).as_bytes();
             write_cache(conn, &space_key, &embed_key, &entry.values)?;
-            let unit_kind_str = match entry.unit {
-                seeky_core::UnitRef::Passage(_) => UnitKind::Passage.as_str(),
-                seeky_core::UnitRef::Visual(_) => UnitKind::Visual.as_str(),
-            };
+            let unit_kind_str = kind.as_str();
             let inserted = conn
                 .prepare_cached(
                     "INSERT OR IGNORE INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
@@ -3335,15 +3338,7 @@ fn commit_embeddings(
             }
             touched_vectors.insert(instance.id);
             if instance.location != "sqlite" {
-                outbox.push((
-                    instance.id,
-                    match entry.unit {
-                        seeky_core::UnitRef::Passage(_) => UnitKind::Passage,
-                        seeky_core::UnitRef::Visual(_) => UnitKind::Visual,
-                    },
-                    entry.unit.id(),
-                    "upsert",
-                ));
+                outbox.push((instance.id, kind, entry.unit.id(), "upsert"));
             }
         }
         if matched == 0 {

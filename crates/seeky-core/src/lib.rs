@@ -119,7 +119,7 @@ pub use storage::{
     DedupeHydration, DocumentDigest, EntityKind, FileChange, FileId, FileSet, FilenameIndex,
     FilenameIndexWriter, FilenameQuery, FilenameScoring, GenerationConflict, GenerationId,
     GenerationRecipe, GenerationState, Hydration, IndexError, IndexKind, LexicalIndex,
-    LexicalIndexWriter, LexicalQuery, Locator, PassageChange, PassageDigest, PassageId,
+    LexicalIndexWriter, LexicalQuery, Locator, NameHit, PassageChange, PassageDigest, PassageId,
     QueryVector, RankingTag, RetrieverKind, Scored, StorageEvent, StoreComponent, StoreError,
     TaggedRanking, UnavailableReason, UnitFilter, UnitRef, VectorChange, VectorChoice, VectorIndex,
     VectorIndexWriter, VectorSpace, VisualUnit, VisualUnitId, VisualUnitKind,

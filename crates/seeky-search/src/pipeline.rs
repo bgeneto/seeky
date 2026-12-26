@@ -2947,8 +2947,8 @@ mod tests {
     use seeky_core::{
         BackendDescriptor, ChunkContext, DedupeHydration, DocumentDigest, Emission, FileId,
         FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError, IndexKind,
-        LexicalIndex, LexicalQuery, Modality, PassageDigest, PassageId, RankingConfig, Scored,
-        StoreError, UnitFilter, UnitRef,
+        LexicalIndex, LexicalQuery, Modality, NameHit, PassageDigest, PassageId, RankingConfig,
+        Scored, StoreError, UnitFilter, UnitRef,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -3017,15 +3017,8 @@ mod tests {
             Ok(ids.iter().map(|id| context(id.0)).collect())
         }
 
-        fn ordinal_zero_passages(
-            &self,
-            files: &[FileId],
-        ) -> Result<Vec<Option<PassageId>>, StoreError> {
-            // File 1 owns passage 9, file 2 owns passage 10.
-            Ok(files
-                .iter()
-                .map(|file| Some(PassageId(file.0 + 8)))
-                .collect())
+        fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
+            Ok(Vec::new())
         }
     }
 
@@ -3099,17 +3092,16 @@ mod tests {
             _query: &FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<FileId>>, IndexError> {
-            Ok(vec![
-                Scored {
-                    unit: FileId(2),
-                    score: 2.0,
-                },
-                Scored {
-                    unit: FileId(1),
-                    score: 1.5,
-                },
-            ])
+        ) -> Result<Vec<NameHit>, IndexError> {
+            Ok([(2, 2.0), (1, 1.5)]
+                .into_iter()
+                .map(|(file, score)| NameHit {
+                    file: FileId(file),
+                    unit: UnitRef::Passage(PassageId(file + 8)),
+                    score,
+                    every_word: false,
+                })
+                .collect())
         }
     }
 

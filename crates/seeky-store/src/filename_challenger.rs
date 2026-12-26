@@ -36,7 +36,7 @@ use fst::{IntoStreamer, Streamer};
 use rusqlite::Connection;
 use seeky_core::{
     BackendDescriptor, ChangeSeq, FileChange, FileId, FileSet, FilenameIndex, FilenameIndexWriter,
-    FilenameQuery, IndexError, IndexKind, Scored, UnitFilter,
+    FilenameQuery, IndexError, IndexKind, NameHit, UnitFilter, UnitRef,
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -142,7 +142,7 @@ fn rank(
     documents: &[FilenameDocument],
     filter: Option<&FileSet>,
     limit: usize,
-) -> Vec<Scored<FileId>> {
+) -> Vec<NameHit> {
     let mut candidates: Vec<(usize, f32)> = scored
         .into_iter()
         .filter(|(index, score)| {
@@ -167,12 +167,22 @@ fn rank(
     candidates
         .into_iter()
         .filter_map(|(index, score)| {
-            documents.get(index).map(|document| Scored {
-                unit: document.file,
-                score,
-            })
+            documents
+                .get(index)
+                .map(|document| name_hit(document.file, score))
         })
         .collect()
+}
+
+/// A challenger knows files only, not their passages: every hit is the file as
+/// a unit, and none says that its name holds every word (SPEC-0006-R72).
+fn name_hit(file: FileId, score: f32) -> NameHit {
+    NameHit {
+        file,
+        unit: UnitRef::File(file),
+        score,
+        every_word: false,
+    }
 }
 
 fn files_of(filter: UnitFilter<'_>) -> Option<&FileSet> {
@@ -547,7 +557,7 @@ impl FilenameIndex for Fts5FilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> Result<Vec<NameHit>, IndexError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -625,10 +635,7 @@ impl FilenameIndex for Fts5FilenameIndex {
         hits.truncate(limit);
         Ok(hits
             .into_iter()
-            .map(|(file, _, _, score)| Scored {
-                unit: FileId(file),
-                score,
-            })
+            .map(|(file, _, _, score)| name_hit(FileId(file), score))
             .collect())
     }
 }
@@ -892,7 +899,7 @@ impl FilenameIndex for FstFilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> Result<Vec<NameHit>, IndexError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -1246,7 +1253,7 @@ impl FilenameIndex for TrigramFilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> Result<Vec<NameHit>, IndexError> {
         if limit == 0 {
             return Ok(Vec::new());
         }

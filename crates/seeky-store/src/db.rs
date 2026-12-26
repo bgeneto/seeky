@@ -1609,30 +1609,6 @@ pub(crate) fn file_ids_matching(conn: &Connection, filter: &ResolvedFilter) -> R
         .map_err(sqlite_to_store_error)
 }
 
-/// The ordinal-0 passage of each file, in input order.
-pub(crate) fn ordinal_zero_passages(conn: &Connection, files: &[i64]) -> Result<Vec<Option<i64>>> {
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    let placeholders = files.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!(
-        "SELECT file_id, MIN(id) FROM passages
-         WHERE ordinal = 0 AND file_id IN ({placeholders})
-         GROUP BY file_id"
-    );
-    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let parameters: Vec<&dyn rusqlite::ToSql> =
-        files.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
-    let rows = statement
-        .query_map(parameters.as_slice(), |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-        })
-        .map_err(sqlite_to_store_error)?
-        .collect::<rusqlite::Result<std::collections::HashMap<i64, i64>>>()
-        .map_err(sqlite_to_store_error)?;
-    Ok(files.iter().map(|file| rows.get(file).copied()).collect())
-}
-
 /// First metadata field required by an active predicate but absent from the
 /// index. Fails closed (SPEC-0002-R23).
 pub(crate) fn missing_filter_metadata(
@@ -1743,6 +1719,18 @@ fn hydration_statements() -> &'static [String; HYDRATE_BUCKETS.len()] {
     STATEMENTS.get_or_init(|| HYDRATE_BUCKETS.map(hydration_select))
 }
 
+/// Why the coverage of a file is partial, over the aliases `fc`
+/// (`file_coverage`) and `o` (`ocr_files`).
+macro_rules! partial_reason_sql {
+    () => {
+        "CASE
+                  WHEN o.outcome = 'ocred' THEN NULL
+                  WHEN COALESCE(fc.complete, 1) = 0 THEN COALESCE(fc.reason, 'hard_skip')
+                  WHEN o.outcome = 'partial_ocred' THEN 'ocr_page_budget'
+                END"
+    };
+}
+
 /// The hydration `SELECT` with exactly `bucket` placeholders.
 ///
 /// The OCR state is a `LEFT JOIN` on the `ocr_files` primary key — at most one
@@ -1755,18 +1743,15 @@ fn hydration_select(bucket: usize) -> String {
     format!(
         "SELECT p.id, f.doc_id, f.title, f.path, f.ext, p.text_zstd, p.page,
                 p.start_offset, p.end_offset, f.size, f.modified_ns,
-                CASE
-                  WHEN o.outcome = 'ocred' THEN NULL
-                  WHEN COALESCE(fc.complete, 1) = 0 THEN COALESCE(fc.reason, 'hard_skip')
-                  WHEN o.outcome = 'partial_ocred' THEN 'ocr_page_budget'
-                END,
+                {partial_reason},
                 p.locator,
                 CASE WHEN p.ordinal = 0 THEN f.doc_context ELSE NULL END
          FROM passages p
          JOIN files f ON f.id = p.file_id
          LEFT JOIN file_coverage fc ON fc.file_id = f.id
          LEFT JOIN ocr_files o ON o.file_id = f.id
-         WHERE p.id IN ({placeholders})"
+         WHERE p.id IN ({placeholders})",
+        partial_reason = partial_reason_sql!()
     )
 }
 
@@ -1802,6 +1787,56 @@ fn passage_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PassageRow> {
         locator: row.get(12)?,
         doc_context: row.get(13)?,
     })
+}
+
+/// The context of files as units of their own ([`UnitRef::File`]), in the
+/// order of `ids`: record and coverage, with no text (SPEC-0006-R72).
+pub(crate) fn file_unit_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<ChunkContext>> {
+    let mut result = Vec::with_capacity(ids.len());
+    for window in ids.chunks(MAX_INLINE_FILE_BINDS) {
+        let sql = format!(
+            "SELECT f.id, f.doc_id, f.title, f.path, f.ext, f.size, f.modified_ns,
+                    {partial_reason}
+             FROM files f
+             LEFT JOIN file_coverage fc ON fc.file_id = f.id
+             LEFT JOIN ocr_files o ON o.file_id = f.id
+             WHERE f.id IN ({placeholders})",
+            partial_reason = partial_reason_sql!(),
+            placeholders = vec!["?"; window.len()].join(",")
+        );
+        let mut statement = conn.prepare_cached(&sql).map_err(sqlite_to_store_error)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(window), |row| {
+                let partial_reason = row
+                    .get::<_, Option<String>>(7)?
+                    .as_deref()
+                    .and_then(PartialReason::parse);
+                Ok(ChunkContext {
+                    unit: UnitRef::File(FileId(row.get(0)?)),
+                    doc_id: row.get(1)?,
+                    title: row.get(2)?,
+                    path: row.get(3)?,
+                    ext: row.get(4)?,
+                    text: String::new(),
+                    page: None,
+                    start: 0,
+                    end: 0,
+                    size: row.get(5)?,
+                    modified_ns: row.get(6)?,
+                    modality: Modality::Text,
+                    partial: partial_reason.is_some(),
+                    partial_reason,
+                    locator: None,
+                    doc_context: None,
+                })
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?;
+        result.extend(rows);
+    }
+    order_by_input(&mut result, ids, |context| context.unit.id());
+    Ok(result)
 }
 
 /// Hydrate passages, preserving the caller's order.

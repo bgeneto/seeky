@@ -185,6 +185,17 @@ pub fn write_file_with_vector(
     Ok(seq)
 }
 
+/// The first passage of a file, or `None` when it has no passage.
+pub fn first_passage(
+    snapshot: &seeky_store::ReadSnapshot,
+    file: seeky_core::FileId,
+) -> Result<Option<seeky_core::PassageId>, StoreError> {
+    Ok(snapshot
+        .passages_for_file(file)?
+        .first()
+        .map(|passage| seeky_core::PassageId(passage.id)))
+}
+
 /// Commit the embedding of one file's first passage into the active text
 /// generation (the semantic-lane commit of SPEC-0007 §4.6).
 pub fn write_first_passage_vector(
@@ -205,10 +216,7 @@ pub fn write_first_passage_vector(
             .into_iter()
             .next()
             .ok_or(StoreError::NotFound(seeky_core::EntityKind::File))?;
-        let passage = seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[file])?
-            .into_iter()
-            .flatten()
-            .next();
+        let passage = first_passage(&snapshot, file)?;
         (generation, passage)
     };
     let Some(passage) = passage else {
@@ -705,39 +713,45 @@ pub fn lexical_ids(
         .collect())
 }
 
-/// Filename hits as file IDs through the trait, in the backend's order.
-pub fn filename_file_ids(
+/// Filename hits through the trait, in the backend's order.
+pub fn filename_hits(
     snapshot: &seeky_store::ReadSnapshot,
     query: &str,
     limit: usize,
-) -> Result<Vec<i64>, StoreError> {
+) -> Result<Vec<seeky_core::NameHit>, StoreError> {
     let Some(index) = snapshot.filename()? else {
         return Ok(Vec::new());
     };
-    let hits = index
+    index
         .search(
             &seeky_core::FilenameQuery::substring(query),
             seeky_core::UnitFilter::All,
             limit,
         )
-        .map_err(StoreError::Index)?;
-    Ok(hits.into_iter().map(|hit| hit.unit.0).collect())
+        .map_err(StoreError::Index)
 }
 
-/// Filename hits mapped to ordinal-0 passages, as the search pipeline does.
+/// Filename hits as file IDs.
+pub fn filename_file_ids(
+    snapshot: &seeky_store::ReadSnapshot,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<i64>, StoreError> {
+    Ok(filename_hits(snapshot, query, limit)?
+        .into_iter()
+        .map(|hit| hit.file.0)
+        .collect())
+}
+
+/// The first passages of the filename hits; a file without one is left out.
 pub fn filename_passage_ids(
     snapshot: &seeky_store::ReadSnapshot,
     query: &str,
     limit: usize,
 ) -> Result<Vec<i64>, StoreError> {
-    let files: Vec<seeky_core::FileId> = filename_file_ids(snapshot, query, limit)?
+    Ok(filename_hits(snapshot, query, limit)?
         .into_iter()
-        .map(seeky_core::FileId)
-        .collect();
-    let passages = seeky_core::Hydration::ordinal_zero_passages(snapshot, &files)?;
-    Ok(passages
-        .into_iter()
-        .flatten()
+        .filter_map(|hit| hit.unit.passage())
         .map(|passage| passage.0)
         .collect())
 }
@@ -760,9 +774,6 @@ pub fn vector_hits(
         .map_err(StoreError::Index)?;
     Ok(hits
         .into_iter()
-        .map(|hit| match hit.unit {
-            seeky_core::UnitRef::Passage(id) => (id.0, hit.score),
-            seeky_core::UnitRef::Visual(id) => (id.0, hit.score),
-        })
+        .map(|hit| (hit.unit.id(), hit.score))
         .collect())
 }

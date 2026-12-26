@@ -327,6 +327,9 @@ pub enum UnitRef {
     Passage(PassageId),
     /// A visual unit of an image-modality channel.
     Visual(VisualUnitId),
+    /// A file without a passage, found by its name (SPEC-0006-R72). It is a
+    /// result of the text path: it has a name, but no text and no vector.
+    File(FileId),
 }
 
 impl UnitRef {
@@ -334,7 +337,7 @@ impl UnitRef {
     #[must_use]
     pub fn modality(self) -> Modality {
         match self {
-            Self::Passage(_) => Modality::Text,
+            Self::Passage(_) | Self::File(_) => Modality::Text,
             Self::Visual(_) => Modality::Image,
         }
     }
@@ -347,7 +350,17 @@ impl UnitRef {
     pub fn passage(self) -> Option<PassageId> {
         match self {
             Self::Passage(id) => Some(id),
-            Self::Visual(_) => None,
+            Self::Visual(_) | Self::File(_) => None,
+        }
+    }
+
+    /// The file of a unit without a passage, or `None` for every other kind of
+    /// unit.
+    #[must_use]
+    pub fn file(self) -> Option<FileId> {
+        match self {
+            Self::File(id) => Some(id),
+            Self::Passage(_) | Self::Visual(_) => None,
         }
     }
 
@@ -357,8 +370,23 @@ impl UnitRef {
         match self {
             Self::Passage(id) => id.0,
             Self::Visual(id) => id.0,
+            Self::File(id) => id.0,
         }
     }
+}
+
+/// One file that the filename index returns (SPEC-0006-R72).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NameHit {
+    /// The file of the name.
+    pub file: FileId,
+    /// The first passage of the file, or [`UnitRef::File`] when it has none.
+    pub unit: UnitRef,
+    /// Finite score; higher is better.
+    pub score: f32,
+    /// Whether the name, the extension, and the folders together hold every
+    /// word of the query, and the name at least one of them (SPEC-0010-R71).
+    pub every_word: bool,
 }
 
 /// One scored retrieval unit; `score` is finite and higher is better.
@@ -707,7 +735,7 @@ pub trait FilenameIndex: Send + Sync {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError>;
+    ) -> Result<Vec<NameHit>, IndexError>;
 }
 
 /// Dense retrieval inside exactly one embedding space (SPEC-0006-R20, R27).
@@ -868,14 +896,14 @@ pub trait Hydration {
     /// Typed store failures; malformed rows report `Corrupt`.
     fn hydrate(&self, ids: &[PassageId]) -> Result<Vec<ChunkContext>, StoreError>;
 
-    /// The ordinal-0 passage of each file, in input order; `None` when the
-    /// snapshot cannot resolve one (filename channel, R23).
+    /// The context of each file as a unit of its own ([`UnitRef::File`]), in
+    /// input order: its record and its coverage, with no text, page, offsets,
+    /// or locator. Files absent from the snapshot are dropped.
     ///
     /// # Errors
     ///
     /// Typed store failures; malformed rows report `Corrupt`.
-    fn ordinal_zero_passages(&self, files: &[FileId])
-    -> Result<Vec<Option<PassageId>>, StoreError>;
+    fn hydrate_files(&self, files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError>;
 }
 
 /// One passage's recorded content digest, the near-duplicate key of

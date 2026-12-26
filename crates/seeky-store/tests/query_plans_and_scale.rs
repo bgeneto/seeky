@@ -156,11 +156,7 @@ fn hydration_batches_passage_reads() -> TestResult {
                 .ok()
                 .and_then(|files| files.into_iter().next())
         })
-        .filter_map(|file| {
-            seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[file])
-                .ok()
-                .and_then(|mut passages| passages.pop().flatten())
-        })
+        .filter_map(|file| common::first_passage(&snapshot, file).ok().flatten())
         .collect();
     assert_eq!(ids.len(), 80);
     let hydrated = seeky_core::Hydration::hydrate(&snapshot, &ids)?;

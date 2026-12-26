@@ -19,9 +19,10 @@ use crate::reader::InstanceRef;
 use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
-    BackendDescriptor, Bm25Parameters, BooleanExpr, ChannelId, FileId, FileSet, FilenameIndex,
+    BackendDescriptor, Bm25Parameters, BooleanExpr, ChannelId, FileSet, FilenameIndex,
     FilenameQuery, FilenameScoring, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric,
-    Modality, PassageId, QueryVector, Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    Modality, NameHit, PassageId, QueryVector, Scored, UnitFilter, UnitRef, VectorIndex,
+    VectorSpace,
 };
 use std::cmp::{Ordering as Rank, Reverse};
 use std::collections::BinaryHeap;
@@ -397,7 +398,7 @@ impl FilenameIndex for SqlFilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> std::result::Result<Vec<NameHit>, IndexError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -407,29 +408,25 @@ impl FilenameIndex for SqlFilenameIndex {
         }
         match query.scoring {
             FilenameScoring::Substring => {
-                let ids = self
+                let rows = self
                     .connection
                     .with(|connection| names::filename_files(connection, &query.text, limit, files))
                     .map_err(|error| {
                         index_error(self.descriptor.backend, IndexKind::Filename, error)
                     })?;
-                let mut hits: Vec<Scored<FileId>> = Vec::with_capacity(ids.len());
-                for id in ids {
-                    let file = FileId(id);
-                    if hits.iter().any(|hit| hit.unit == file) {
+                // The first row of a file has its first passage.
+                let mut hits: Vec<NameHit> = Vec::with_capacity(rows.len());
+                for (file, passage) in rows {
+                    if hits.iter().any(|hit| hit.file == file) {
                         continue;
                     }
-                    hits.push(Scored {
-                        unit: file,
+                    hits.push(NameHit {
+                        file,
+                        unit: UnitRef::Passage(passage),
                         score: 1.0 / (hits.len() as f32 + 1.0),
+                        every_word: false,
                     });
                 }
-                hits.sort_by(|left, right| {
-                    right
-                        .score
-                        .total_cmp(&left.score)
-                        .then_with(|| left.unit.cmp(&right.unit))
-                });
                 hits.truncate(limit);
                 Ok(hits)
             }
@@ -446,15 +443,9 @@ impl FilenameIndex for SqlFilenameIndex {
                     .map_err(|error| {
                         index_error(self.descriptor.backend, IndexKind::Filename, error)
                     })?;
-                Ok(table
-                    .search(&query.text, limit, files)
-                    .into_iter()
-                    .take(limit)
-                    .map(|(id, score)| Scored {
-                        unit: FileId(id),
-                        score,
-                    })
-                    .collect())
+                let mut hits = table.search(&query.text, limit, files);
+                hits.truncate(limit);
+                Ok(hits)
             }
         }
     }

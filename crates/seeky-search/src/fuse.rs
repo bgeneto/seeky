@@ -422,7 +422,7 @@ mod tests {
             .iter()
             .filter_map(|unit| match unit.unit {
                 UnitRef::Passage(id) => Some(id.0),
-                UnitRef::Visual(_) => None,
+                UnitRef::Visual(_) | UnitRef::File(_) => None,
             })
             .collect()
     }
