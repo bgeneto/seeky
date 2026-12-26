@@ -60,7 +60,7 @@ function word is, until it is as frequent as a content word of one domain.
 | Option | Why not chosen |
 |---|---|
 | A lower limit without a list | 30 % cost quality in the ADR-0070 sweep, and `de` has 26 % |
-| Drop every listed word from 1 % on | Fails gate Q2 in the full pipeline: conceptual queries lose 4.4 nDCG@10 points, Portuguese up to 2.6. A word such as `sobre` or `como` still helps the ranking |
+| Drop every listed word from 1 % on | On the pipeline that the app runs, a category of 15 conceptual queries loses 3.3 nDCG@10 points, above the 2.0 of gate Q2; on the frozen pipeline 37 conceptual queries lose 4.4. A word such as `sobre` or `como` can still help the ranking, and as a whole word it is cheap |
 | A list without a gate by the corpus | `dos` or `as` is a real word in an index without Portuguese |
 | Stop words removed from the index | Breaks quoted phrases (ADR-0055) and needs a rebuild |
 | ANN for the vectors | The vector scan is 30 ms of 1,000 (ADR-0067) |

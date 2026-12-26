@@ -135,6 +135,18 @@ None.
 
 ## Decisions
 
+### D3 — The quality was measured on the wrong pipeline (2026-12-25)
+
+- By: llm:claude-opus-5-6
+- Problem: the first report ran a configuration without a `ranking` section, and
+  `seeky-bench eval` then uses the frozen v1 pipeline. The numbers in D1 are of that pipeline.
+- Options: keep the numbers with a note; measure again on the pipeline that the app runs
+- Chosen: measured again. 10 % is a tie in the five sets (−0.04 to +0.54 nDCG@10 points,
+  worst category −1.0). 1 % is a tie overall too, but conceptual queries in `sdc-v2` (15) lose
+  3.3, so D1 stays. The report keeps the first tables with their right name. The trap in the
+  evaluator itself is work for the search-ranking plan.
+- Revert: none, documents only
+
 ### D1 — From which frequency does a function word leave the query? (2026-12-25)
 
 - By: llm:claude-opus-5-6
@@ -162,3 +174,6 @@ None.
   [report](../../benchmarks/results/2026-12-25-common-words-in-search/report.md). Full text at
   most 56 ms on the real index (before: 1,337); full pipeline -0.11 to +0.28 nDCG@10 points,
   gate Q2 passes on the default judgment set. Workspace: 2,845 tests passed. Plan done.
+- 2026-12-25 — llm:claude-opus-5-6 — evidence corrected (D3): the quality tables now come from
+  the pipeline that the app runs, and the report has a before and after on the copy of the real
+  index. No code changed.
