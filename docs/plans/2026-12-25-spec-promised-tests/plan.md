@@ -205,6 +205,8 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F77 | A command that finds the disk full in the middle of a transaction tells nobody by itself, against SPEC-0006-R15 | read | not needed: after such an error SQLite refuses the whole transaction, and that refusal pauses the writes and is told |
 | F78 | A kind of files that is switched off, when an exit or a crash interrupts the removal and the disk of a folder is away, stays in the search for that folder until the disk is back | read | not done: rare, and it ends by itself when the disk is back |
 | F79 | Many older tests leave their folders in the temporary folder of the system. On this machine there were about 24,000 of them, with 2 GB | run: counted | not here: [D14](#decisions) |
+| F89 | Since S2.1 (`7a62eb43`) a reindex walks a folder with several threads, and the files entered the index in the order in which the threads ended. Passages that match equally well are ranked in that order, so two indexes of one folder could give two lists. The check of a folder at the start did the same before this plan | run: the smoke gate of pull request 238, which indexes one folder twice | S2.20 |
+| F90 | The smoke gate compares `main` with a branch in two folders named `baseline` and `candidate`. Its old way to match file names looks at the whole path, and `and` is inside `candidate`: 8 of its 40 questions find other files because of the folder. A pull request without any code shows 0.56 points of gain | run, on pull request 235 | not here: the search plan, S1.3, lets the gate measure the app, which reads only the path below the folder. Its session has a note |
 
 ## Approach and rejected alternatives
 
@@ -288,6 +290,7 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 - [x] S2.17 Nothing is lost that a full disk refuses, and Seeky goes on when there is room (F55,
   F57, F69 to F75, [D13](#decisions))
 - [x] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
+- [x] S2.20 A walk gives its files in a fixed order (F89)
 
 **Acceptance:** SPEC-0007 has no line left. A manual reindex of 20,000 files is not slower than
 today, measured before and after S2.1.
@@ -711,3 +714,9 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   test used it for its events, which the watcher never does. Corrected. Repeated here with a
   temporary folder behind a link: 2,945 tests pass and only this one failed, before its
   correction
+- 2026-12-26 — llm:claude-opus-5-6 — S2.20 done (F89). The smoke gate of pull request 238
+  failed: it indexes one folder twice, and the second time one question had another order. The
+  cause is S2.1, which gave the reindex the walk with several threads. A walk now gives its
+  files in the order of their paths. Two new tests failed before the correction, each time, and
+  pass with it; the one with threads passed 20 times in a row. To sort 100,000 files takes about
+  17 ms. The same look at the gate showed F90
