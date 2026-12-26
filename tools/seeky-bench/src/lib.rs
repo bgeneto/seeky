@@ -9,6 +9,7 @@
 pub mod artifact;
 pub mod bakeoff;
 pub mod corpus;
+pub mod desk_questions;
 pub mod engine;
 pub mod environment;
 pub mod gate;

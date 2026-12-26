@@ -14,9 +14,10 @@
 
 - **Next:** S1.15 (the texts and the plan of the corpus) and the rest of S1.7 are being written, at
   the same time, with the tools of S1.6; then S1.8.
-- **Work in progress:** S1.7 has its first part on this branch: a private copy of an index is opened,
-  searched, and deleted (`tools/seeky-bench/src/private_index.rs`). Missing: the maker of questions
-  and the command `desk-check`. Nothing of the other steps is pushed.
+- **Work in progress:** S1.7 has two of its three parts on this branch: a private copy of an index is
+  opened, searched, and deleted (`tools/seeky-bench/src/private_index.rs`), and the questions are made
+  (`tools/seeky-bench/src/desk_questions/`). Missing: the command `desk-check`. Nothing of the other steps
+  is pushed.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** [`findings.md`](findings.md) ties every finding to a step;
@@ -737,9 +738,25 @@ for new indexing; a tie keeps what exists.
   with a public address. A question with one invented sentence showed it, before any text of the corpus
   was sent.
 - Decision: a name proves nothing. Local means that the program that runs the model is on the machine of
-  the maintainer, and answers at its own address (127.0.0.1). Such a model is there: an open one of 35
-  billion parameters, from a file, on the graphics card. Its identity in the records is the revision of
-  that file. The model of the proxy counts as hosted, and reads synthetic files only.
+  the maintainer, and answers at its own address (127.0.0.1). The model of the proxy counts as hosted, and
+  reads synthetic files only.
+- Such a model is there: an open one of 35 billion parameters, for the graphics card. Its files run only in
+  the server that the maintainer set up for them, with a key of its own, and that server is off. Nobody
+  starts it or reads its key without the word of the maintainer. The step that needs it is the check of
+  the questions about public text (S1.6, S1.16).
+
+### D17 — How the questions of a desk are made (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- One maker serves `desk-check` and `sdc-desk-v1`, so both ask the same kinds of questions. It has rules of
+  its own for what a word is, and does not call the engine: a build with other rules for words has to get
+  the same questions, or its answers could not be compared.
+- A `content` question has three to five words. SPEC-0004 said three or four, and then at most 6 % of all
+  questions could have five words or more, where real use has 20 %.
+- A name that more than ten families share (`index`, `README`) gives no question.
+- Measured with an invented desk of 40,000 files and 627,000 passages (571 MB of text): 44 seconds on one
+  thread, and 0.9 GB of memory besides the text (`the_questions_of_a_whole_desk_are_made_within_the_limits`,
+  run by hand).
 
 ## Log
 
@@ -794,3 +811,7 @@ for new indexing; a tie keeps what exists.
   and deletes it, also after an error or a panic; it refuses the data folder of the application and any
   path in a repository (D15). The engine for it leaves the folders of the person alone. Errors put back on
   purpose were found by the tests that name them. Next: the maker of questions and `desk-check`.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.7, second part: the maker of questions, 16 kinds, each with the file
+  that answers it. A second, slow implementation in the tests confirms on 600 small desks that no other file
+  has the words (D17). Errors put back on purpose were found by the tests that name them. D16 is corrected:
+  the local model needs the server of the maintainer. Next: `desk-check`.
