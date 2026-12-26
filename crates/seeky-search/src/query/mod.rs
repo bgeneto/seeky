@@ -8,10 +8,9 @@
 //! [`QueryEnvironment`] (the UTC `now`, the index's extension registry, and the
 //! folders that `in:` can name).
 //!
-//! The full text searches the concepts (ADR-0109). The v1 lexical keys,
-//! alphanumeric runs of at least two characters in query order, are folded for
-//! matching (R13); a query no rule touches produces the same text, keys, and
-//! class the as-built pipeline used.
+//! The full text, the names, the class, the snippet, and the previews read the
+//! concepts (ADR-0109). No code outside this module splits the text of a query
+//! into words.
 
 pub mod boolean;
 pub mod classify;
@@ -148,13 +147,11 @@ fn assemble(
         .filter(|word| !word.is_empty())
         .collect();
 
-    let mut identifiers: Vec<String> = Vec::new();
     let mut identifier_rules: Vec<QueryRule> = Vec::new();
     let mut filename_like = false;
     let mut filename_rules: Vec<QueryRule> = Vec::new();
     for word in &words {
         if let Some(rule) = classify::identifier_rule(word, extensions) {
-            identifiers.push(classify::trim_punctuation(word).to_string());
             identifier_rules.push(rule);
         }
         if let Some(rule) = classify::filename_rule(word, extensions) {
@@ -165,11 +162,7 @@ fn assemble(
     rules.extend(filename_rules);
     rules.extend(identifier_rules.iter().copied());
 
-    let phrase_term_counts: Vec<usize> = phrases
-        .iter()
-        .map(|phrase| lexical_keys(phrase).len())
-        .collect();
-    let lexical_keys = lexical_keys(&semantic_text);
+    let phrase_term_counts: Vec<usize> = phrases.iter().map(|phrase| term_count(phrase)).collect();
     let reading = concepts::read(
         &semantic_text,
         parsed_boolean.expr.as_ref(),
@@ -190,12 +183,10 @@ fn assemble(
     QueryAnalysis {
         normalized: text,
         semantic_text,
-        lexical_keys,
         concepts: reading.concepts,
         function_words: reading.function_words,
         phrases,
         boolean: parsed_boolean.expr,
-        identifiers,
         filename_like,
         filters: parsed.filter,
         filter_syntax: parsed.fragments,
@@ -211,22 +202,13 @@ fn push_once(rules: &mut Vec<QueryRule>, rule: QueryRule) {
     }
 }
 
-/// The v1 lexical term rule, folded for matching (R13).
-///
-/// Alphanumeric runs of at least two characters in query order, after NFC. The
-/// shape is the as-built one so a query no rule touches keeps its keys, scores,
-/// and order.
-#[must_use]
-pub fn lexical_keys(query: &str) -> Vec<String> {
-    let normalized = normalize::nfc(query);
-    let mut terms: Vec<String> = Vec::new();
-    for token in normalized.split(|c: char| !c.is_alphanumeric()) {
-        let token = token.trim();
-        if token.chars().count() >= 2 {
-            terms.push(normalize::fold(&token.replace('"', "")));
-        }
-    }
-    terms
+/// How many terms a quoted phrase has, for the class (R19): its runs of
+/// letters and digits of at least two characters.
+fn term_count(phrase: &str) -> usize {
+    normalize::nfc(phrase)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| term.chars().count() >= 2)
+        .count()
 }
 
 /// Whether a passage text satisfies the quoted-phrase constraints (R14).
@@ -245,21 +227,6 @@ pub fn phrase_matches(text: &str, phrases: &[String]) -> bool {
         .any(|phrase| haystack.contains(&normalize::fold(phrase)))
 }
 
-/// The folded content terms the document layer's `coverage` signal counts.
-///
-/// The lexical keys minus the identifier tokens, in first-occurrence order
-/// (§5.4); the terms are folded for matching against the folded passage text.
-pub(crate) fn content_terms<'a>(keys: &'a [String], identifiers: &[String]) -> Vec<&'a str> {
-    let folded: Vec<String> = identifiers
-        .iter()
-        .flat_map(|identifier| lexical_keys(identifier))
-        .collect();
-    keys.iter()
-        .map(String::as_str)
-        .filter(|key| !folded.iter().any(|term| term == key))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,25 +240,37 @@ mod tests {
         vec!["pdf".into(), "docx".into(), "txt".into()]
     }
 
+    /// The first form of each concept: the folded word.
+    fn words_of(analysis: &QueryAnalysis) -> Vec<&str> {
+        analysis
+            .concepts
+            .iter()
+            .map(|concept| concept.forms[0].as_str())
+            .collect()
+    }
+
+    /// The codes of the query, as typed.
+    fn codes_of(analysis: &QueryAnalysis) -> Vec<&str> {
+        analysis
+            .concepts
+            .iter()
+            .filter(|concept| concept.kind.is_code())
+            .map(|concept| concept.word.as_str())
+            .collect()
+    }
+
     #[test]
     fn analysis_is_a_documented_passthrough_when_no_rule_fires() {
-        // SPEC-0010-R1/R13: an untouched query keeps its text, keys, and class.
+        // SPEC-0010-R1/R13: an untouched query keeps its text, words, and class.
         let analysis = analyze(
             "Annual Report 2024",
             &QueryConfig::default(),
             &empty_environment(),
         );
         assert_eq!(analysis.normalized, "Annual Report 2024");
-        assert_eq!(
-            analysis.lexical_keys,
-            vec![
-                "annual".to_string(),
-                "report".to_string(),
-                "2024".to_string()
-            ]
-        );
+        assert_eq!(words_of(&analysis), ["annual", "report", "2024"]);
         assert!(analysis.phrases.is_empty());
-        assert!(analysis.identifiers.is_empty());
+        assert!(codes_of(&analysis).is_empty());
         assert!(!analysis.filename_like);
         assert!(analysis.filters.is_none());
         assert!(analysis.filter_syntax.is_empty());
@@ -302,26 +281,15 @@ mod tests {
 
     #[test]
     fn lexical_keys_are_folded_and_dense_input_is_original() {
-        // SPEC-0010-R13: keys fold, `normalized` keeps original case and NFC.
+        // SPEC-0010-R13: the forms fold, `normalized` keeps original case and
+        // NFC.
         let analysis = analyze(
             "Renovação anual",
             &QueryConfig::default(),
             &empty_environment(),
         );
         assert_eq!(analysis.normalized, "Renovação anual");
-        assert_eq!(
-            analysis.lexical_keys,
-            vec!["renovacao".to_string(), "anual".to_string()]
-        );
-    }
-
-    #[test]
-    fn lexical_keys_keep_the_v1_term_rule() {
-        // SPEC-0006-R30 / v1 parity: the term rule is unchanged by the router.
-        assert_eq!(lexical_keys("a of beta beta"), vec!["of", "beta", "beta"]);
-        assert_eq!(lexical_keys("!!!"), Vec::<String>::new());
-        // A decomposed diacritic keeps its term (NFC before splitting).
-        assert_eq!(lexical_keys("cafe\u{301}"), vec!["cafe".to_string()]);
+        assert_eq!(words_of(&analysis), ["renovacao", "anual"]);
     }
 
     #[test]
@@ -331,7 +299,7 @@ mod tests {
         // searched by itself.
         for query in ["E-3123", "erro E-3123 relatório"] {
             let analysis = analyze(query, &QueryConfig::default(), &empty_environment());
-            assert_eq!(analysis.identifiers, vec!["E-3123".to_string()]);
+            assert_eq!(codes_of(&analysis), ["E-3123"]);
             let code = analysis
                 .concepts
                 .iter()
@@ -377,8 +345,8 @@ mod tests {
             &empty_environment(),
         );
         assert_eq!(
-            analysis.identifiers,
-            vec!["123e4567-e89b-12d3-a456-426614174000".to_string()]
+            codes_of(&analysis),
+            ["123e4567-e89b-12d3-a456-426614174000"]
         );
         assert_eq!(analysis.class, QueryClass::Identifier);
         assert_eq!(analysis.stage_budget.max_stage, MaxStage::Hybrid);
@@ -419,7 +387,7 @@ mod tests {
             },
         );
         assert_eq!(analysis.normalized, "budget");
-        assert_eq!(analysis.lexical_keys, vec!["budget".to_string()]);
+        assert_eq!(words_of(&analysis), ["budget"]);
         assert_eq!(analysis.filters.expect("filter").extensions, vec!["pdf"]);
         assert_eq!(analysis.filter_syntax.len(), 1);
         assert!(analysis.rules.contains(&QueryRule::FilterExtension));
@@ -462,11 +430,11 @@ mod tests {
             ..QueryEnvironment::default()
         };
         let analysis = analyze("(XT-6578), v2.0.1?", &QueryConfig::default(), &environment);
-        assert_eq!(analysis.identifiers, ["XT-6578", "v2.0.1"]);
+        assert_eq!(codes_of(&analysis), ["XT-6578", "v2.0.1"]);
         assert_eq!(analysis.class, QueryClass::Identifier);
         // A bare name of a file is a search for names, not a code.
         let analysis = analyze("report.pdf", &QueryConfig::default(), &environment);
-        assert!(analysis.identifiers.is_empty());
+        assert!(codes_of(&analysis).is_empty());
         assert_eq!(analysis.class, QueryClass::Navigational);
     }
 
@@ -670,7 +638,7 @@ mod tests {
         assert!(without.filters.is_none());
     }
 
-    /// One query and what the analysis says about its terms and its type.
+    /// One query and what the analysis says about its words and its type.
     type Characterized = (
         &'static str,
         &'static [&'static str],
@@ -681,8 +649,8 @@ mod tests {
 
     #[test]
     fn terms_identifiers_class_and_rules_are_characterized() {
-        // Plan 2026-12-25-search-ranking S3.2: the list of concepts is added
-        // beside these; a line changes only when a rule of the type changes.
+        // Plan 2026-12-25-search-ranking S3.2: the first column is the word of
+        // each concept; a type changes only when a rule of the type changes.
         use QueryClass::{Identifier, Mixed, Navigational};
         use QueryRule::{
             BooleanOperator, ClassIdentifier, ClassMixed, ClassNavigational, FilenameExtension,
@@ -707,40 +675,40 @@ mod tests {
             ),
             (
                 "como fazer a declaração de imposto",
-                &["como", "fazer", "declaracao", "de", "imposto"],
+                &["fazer", "declaracao", "imposto"],
                 &[],
                 Mixed,
                 &[ClassMixed],
             ),
             (
                 "contrato contratos contratado contratante",
-                &["contrato", "contratos", "contratado", "contratante"],
+                &["contrato", "contratado", "contratante"],
                 &[],
                 Mixed,
                 &[ClassMixed],
             ),
             (
                 "to be or not to be",
-                &["to", "be", "or", "not", "to", "be"],
+                &["to", "be", "or", "not"],
                 &[],
                 Mixed,
                 &[ClassMixed],
             ),
-            ("vitamina c", &["vitamina"], &[], Mixed, &[ClassMixed]),
+            ("vitamina c", &["vitamina", "c"], &[], Mixed, &[ClassMixed]),
             ("中国合同", &["中国合同"], &[], Mixed, &[ClassMixed]),
             (
                 "NotaFiscal123",
-                &["notafiscal123"],
+                &["nota", "fiscal", "123"],
                 &[],
                 Mixed,
                 &[ClassMixed],
             ),
-            ("aula10", &["aula10"], &[], Mixed, &[ClassMixed]),
-            ("e/ou", &["ou"], &[], Mixed, &[ClassMixed]),
+            ("aula10", &["aula", "10"], &[], Mixed, &[ClassMixed]),
+            ("e/ou", &["e", "ou"], &[], Mixed, &[ClassMixed]),
             ("covid-19", &["covid", "19"], &[], Mixed, &[ClassMixed]),
             (
                 "relatorio2024",
-                &["relatorio2024"],
+                &["relatorio", "2024"],
                 &[],
                 Mixed,
                 &[ClassMixed],
@@ -755,7 +723,7 @@ mod tests {
                 Mixed,
                 &[FilterExtension, ClassMixed],
             ),
-            ("GitHub", &["github"], &[], Mixed, &[ClassMixed]),
+            ("GitHub", &["git", "hub"], &[], Mixed, &[ClassMixed]),
             (
                 "annual_report",
                 &["annual", "report"],
@@ -773,14 +741,14 @@ mod tests {
             (".pdf", &["pdf"], &[], Mixed, &[ClassMixed]),
             (
                 "Reports/2024/annual.pdf",
-                &["reports", "2024", "annual", "pdf"],
+                &["reports 2024 annual pdf"],
                 &["Reports/2024/annual.pdf"],
                 Identifier,
                 &[FilenamePathSeparator, IdentifierPath, ClassIdentifier],
             ),
             (
                 "ERR-4031A",
-                &["err", "4031a"],
+                &["err 4031a"],
                 &["ERR-4031A"],
                 Identifier,
                 &[IdentifierCode, ClassIdentifier],
@@ -794,28 +762,28 @@ mod tests {
             ),
             (
                 "xt-6578",
-                &["xt", "6578"],
+                &["xt 6578"],
                 &["xt-6578"],
                 Identifier,
                 &[IdentifierCode, ClassIdentifier],
             ),
             (
                 "v2.0.1",
-                &["v2"],
+                &["v2 0 1"],
                 &["v2.0.1"],
                 Identifier,
                 &[IdentifierVersion, ClassIdentifier],
             ),
             (
                 "ana.silva@example.pt",
-                &["ana", "silva", "example", "pt"],
+                &["ana silva example pt"],
                 &["ana.silva@example.pt"],
                 Identifier,
                 &[IdentifierEmail, ClassIdentifier],
             ),
             (
                 "123e4567-e89b-12d3-a456-426614174000",
-                &["123e4567", "e89b", "12d3", "a456", "426614174000"],
+                &["123e4567 e89b 12d3 a456 426614174000"],
                 &["123e4567-e89b-12d3-a456-426614174000"],
                 Identifier,
                 &[IdentifierUuid, ClassIdentifier],
@@ -829,7 +797,7 @@ mod tests {
             ),
             (
                 "1.234",
-                &["234"],
+                &["1 234"],
                 &["1.234"],
                 Identifier,
                 &[IdentifierVersion, ClassIdentifier],
@@ -864,16 +832,16 @@ mod tests {
             ),
             (
                 "nota fiscal FR-2024-1242",
-                &["nota", "fiscal", "fr", "2024", "1242"],
+                &["nota", "fiscal", "fr 2024 1242"],
                 &["FR-2024-1242"],
                 Identifier,
                 &[IdentifierCode, ClassIdentifier],
             ),
         ];
-        for (query, keys, identifiers, class, rules) in table {
+        for (query, words, codes, class, rules) in table {
             let analysis = analyze(query, &QueryConfig::default(), &environment);
-            assert_eq!(analysis.lexical_keys, *keys, "{query}");
-            assert_eq!(analysis.identifiers, *identifiers, "{query}");
+            assert_eq!(words_of(&analysis), *words, "{query}");
+            assert_eq!(codes_of(&analysis), *codes, "{query}");
             assert_eq!(analysis.class, *class, "{query}");
             assert_eq!(analysis.rules, *rules, "{query}");
         }

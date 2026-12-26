@@ -129,7 +129,7 @@ Signals per document:
 |---|---|
 | `p_max` | Best passage score |
 | `p_topk` | Mean of the top-k passage scores (k ∈ {2, 3}) |
-| `coverage` | Fraction of query terms/aspects matched across the document's passages |
+| `coverage` | Fraction of the concepts of the query (SPEC-0010-R78) that the document's passages have |
 | `title` | Filename/path relevance |
 | `consensus` | Number of independent retrievers that surfaced the document |
 | `length_prior` | Correction term for document length (see §5.4) |

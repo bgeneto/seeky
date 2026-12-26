@@ -4,8 +4,8 @@ use crate::formats::pdf::pdfium_library;
 use crate::preview::clamp_preview_dimensions;
 use pdfium_render::prelude::{PdfDocument, PdfPageRenderRotation, PdfRenderConfig};
 use seeky_core::{
-    FileSignature, MAX_HIGHLIGHT_RECTS, Mark, Marker, NormalizedRect, PREVIEW_MAX_PIXELS,
-    PreviewPage, PreviewPageHighlights,
+    FileSignature, MAX_HIGHLIGHT_RECTS, MAX_MARKS, Mark, Marker, NormalizedRect,
+    PREVIEW_MAX_PIXELS, PreviewPage, PreviewPageHighlights,
 };
 use std::path::{Path, PathBuf};
 
@@ -332,6 +332,7 @@ pub fn highlight_rects_for_chars(
     if !has_text_layer {
         return (false, Vec::new());
     }
+    let marks = &marks[..marks.len().min(MAX_MARKS)];
     let ranges = Marker::new(marks).ranges(chars, MAX_HIGHLIGHT_RECTS);
     if ranges.is_empty() {
         return (true, Vec::new());

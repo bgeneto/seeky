@@ -102,6 +102,9 @@ pub struct Retrieval {
     pub rankings: Vec<FusionRanking>,
     /// Lexical units, in backend rank order.
     pub lexical: Vec<UnitRef>,
+    /// For each concept of the query, whether the full text searched its start
+    /// (SPEC-0006-R74). Empty when it was not asked or did not answer.
+    pub by_start: Vec<bool>,
     /// Dense units, in backend rank order.
     pub dense: Vec<UnitRef>,
     /// Filename units, one for each file hit, in backend rank order.
@@ -270,7 +273,11 @@ pub fn retrieve(
         }
     }
     // The lexical failure keeps its v1 precedence over a filename one.
-    let lexical = lexical.map(|answer| answer.passages);
+    let mut by_start = Vec::new();
+    let lexical = lexical.map(|answer| {
+        by_start = answer.by_start;
+        answer.passages
+    });
     let lexical = unanswered.settle(RetrieverKind::Lexical, lexical)?;
     let filename = unanswered.settle(RetrieverKind::Filename, filename)?;
     let dense = unanswered.settle(RetrieverKind::Dense, dense)?;
@@ -313,6 +320,7 @@ pub fn retrieve(
 
     Ok(Retrieval {
         lexical: rankings[1].units.clone(),
+        by_start,
         dense: rankings[2].units.clone(),
         filename: rankings[0].units.clone(),
         rankings,
@@ -406,13 +414,11 @@ mod tests {
         seeky_core::QueryAnalysis {
             normalized: "alpha".into(),
             semantic_text: "alpha".into(),
-            lexical_keys: vec!["alpha".into()],
             concepts: seeky_core::LexicalQuery::of_words("alpha", seeky_core::WordStart::Never)
                 .concepts,
             function_words: Vec::new(),
             phrases: Vec::new(),
             boolean: None,
-            identifiers: Vec::new(),
             filename_like: false,
             filters: None,
             filter_syntax: Vec::new(),

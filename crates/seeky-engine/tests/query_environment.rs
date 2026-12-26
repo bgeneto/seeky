@@ -664,7 +664,7 @@ fn an_update_carries_the_words_to_mark() -> TestResult {
     let test_dir = TestDir::new("query-env-marks")?;
     let engine = rent_corpus(&test_dir)?;
 
-    let updates = session_updates(&engine, "Contratos do aluguel", false)?;
+    let updates = session_updates(&engine, "Contratos do aluguel garagem", false)?;
     assert!(updates.iter().any(|u| !u.response.hits.is_empty()));
     for update in &updates {
         let texts: Vec<&str> = update.marks.iter().map(|m| m.text.as_str()).collect();
@@ -673,6 +673,10 @@ fn an_update_carries_the_words_to_mark() -> TestResult {
         assert_eq!(&texts[..2], ["contratos", "contrato"], "{texts:?}");
         assert_eq!(texts[2], "aluguel", "{texts:?}");
         assert!(!texts.contains(&"do"), "{texts:?}");
+        // The index does not have this word, so its start was searched, also
+        // after Enter.
+        let unknown = update.marks.iter().find(|mark| mark.text == "garagem");
+        assert!(unknown.is_some_and(|mark| mark.start), "{texts:?}");
     }
 
     let updates = session_updates(&engine, "??? !!!", false)?;
@@ -682,34 +686,61 @@ fn an_update_carries_the_words_to_mark() -> TestResult {
     Ok(())
 }
 
-/// SPEC-0002-R75. A session shows it in its marks: the last word is the start
-/// of a word only while it is typed. The blocking calls return no marks and
-/// their full text does not read the flag yet.
+/// SPEC-0002-R75, SPEC-0010-R82: the last word is the start of a word only
+/// while it is typed. The results say so, and the marks of a session.
 #[test]
 fn typing_reaches_the_analyzer_on_every_entry_point() -> TestResult {
     let test_dir = TestDir::new("query-env-typing")?;
-    let engine = rent_corpus(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    for (name, text) in [
+        ("a.txt", "Uma foto da casa."),
+        ("b.txt", "As fotos ficaram na caixa."),
+        ("c.txt", "Curso de fotografia para iniciantes."),
+    ] {
+        write(&corpus, name, text, TODAY_SECS)?;
+    }
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&corpus)?;
 
+    let file_names = |hits: Vec<seeky_core::SearchHit>| -> Vec<String> {
+        let mut names: Vec<String> = hits
+            .into_iter()
+            .filter_map(|hit| {
+                let name = Path::new(&hit.path).file_name()?.to_string_lossy();
+                Some(name.into_owned())
+            })
+            .collect();
+        names.sort();
+        names
+    };
     for typing in [false, true] {
-        let updates = session_updates(&engine, "contrato aluguel", typing)?;
+        let expected: &[&str] = if typing {
+            &["a.txt", "b.txt", "c.txt"]
+        } else {
+            &["a.txt", "b.txt"]
+        };
+        let updates = session_updates(&engine, "foto", typing)?;
         assert!(!updates.is_empty());
         for update in updates {
-            let starts: Vec<&str> = update
+            let marks: Vec<(&str, bool)> = update
                 .marks
                 .iter()
-                .filter(|mark| mark.start)
-                .map(|mark| mark.text.as_str())
+                .map(|mark| (mark.text.as_str(), mark.start))
                 .collect();
-            let expected: &[&str] = if typing { &["aluguel"] } else { &[] };
-            assert_eq!(starts, expected, "typing {typing}");
+            assert_eq!(marks, [("foto", typing), ("fotos", false)]);
+            if update.is_final {
+                assert_eq!(file_names(update.response.hits), expected, "{typing}");
+            }
         }
         let request = SearchRequest {
             typing,
-            ..eval_request("contrato alug", 10)
+            ..eval_request("foto", 10)
         };
-        assert_eq!(engine.search(&request)?.hits.len(), 1);
+        assert_eq!(file_names(engine.search(&request)?.hits), expected);
         let ranked = engine.search_ranked(&request, &eval_options())?;
-        assert_eq!(ranked.outcome.response.hits.len(), 1);
+        assert_eq!(file_names(ranked.outcome.response.hits), expected);
     }
     engine.shutdown()?;
     Ok(())

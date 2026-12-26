@@ -64,7 +64,7 @@ pub use infer::{
     TensorRole, TensorSpec, TextEmbedder, TokenizerErrorKind, TokenizerSpec, VisionEmbedder,
     Workload, indexing_batch_defaults,
 };
-pub use marks::{MAX_MARK_CHARS, MAX_MARKS, Mark, Marker};
+pub use marks::{MAX_MARK_CHARS, MAX_MARKS, Mark, Marker, QueryWords};
 pub use normalize::{MAX_HIGHLIGHT_RECTS, collapse_whitespace, fold, is_combining_mark, nfc};
 pub use notice::{
     DependencyLicense, NoticeEntry, NoticeKind, THIRD_PARTY_NOTICES_FORMAT, ThirdPartyNotices,
@@ -116,7 +116,7 @@ pub use session::{
 };
 pub use snippet::{
     Highlight, HighlightKind, PassageSpan, Snippet, SnippetEngineKind, SnippetError,
-    SnippetOptions, SnippetRequest, SnippetScorer, SnippetScorerId, SnippetStrategy,
+    SnippetOptions, SnippetQuery, SnippetRequest, SnippetScorer, SnippetScorerId, SnippetStrategy,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use storage::{

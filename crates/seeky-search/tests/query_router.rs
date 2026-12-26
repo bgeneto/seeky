@@ -513,7 +513,8 @@ fn inline_filter_is_applied_before_the_first_ranking_stage() {
     let config = RankingConfig::default();
     let outcome = fixture.run("budget ext:pdf", &config, &fixture.environment());
     assert_eq!(outcome.analysis.normalized, "budget");
-    assert!(!outcome.analysis.lexical_keys.contains(&"ext".to_string()));
+    let forms = outcome.analysis.concepts.iter().flat_map(|c| &c.forms);
+    assert!(forms.into_iter().all(|form| form != "ext"));
     let report = outcome.filter.expect("filter report");
     assert_eq!(report.mode, seeky_core::FilterMode::Post);
     assert_eq!(

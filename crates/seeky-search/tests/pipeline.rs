@@ -3556,7 +3556,7 @@ impl seeky_core::SnippetScorer for CountingScorer {
 
     fn score_sentences(
         &self,
-        _query: &str,
+        _query: &seeky_core::SnippetQuery<'_>,
         sentences: &[&str],
         _options: seeky_core::SnippetOptions,
         _cancel: &CancelToken,

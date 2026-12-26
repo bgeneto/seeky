@@ -23,9 +23,9 @@
   steps are done and its records accepted (D26). Open are the gates, which wait for the report of S1.9.
 - **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. Its records are accepted
   (S3.1). S4.2 is done, a query is read into words with their forms (S3.2, S3.3, S3.4, S3.6), the type of a query and
-  what a code is follow the new rules (S3.11), the previews mark these words (S3.10), and the full text searches them
-  (first half of S3.8). Next come the names by concept (the other half of S3.8, with S3.7 and the rest of S3.5), then
-  the snippet (S3.9).
+  what a code is follow the new rules (S3.11), and the previews (S3.10), the full text (first half of S3.8), the
+  snippet, the coverage, and the diversity (S3.9) read these words. Next are the names by concept (the other half of
+  S3.8, with S3.7 and the rest of S3.5).
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -339,7 +339,7 @@ of names grows by a third.
   is still searched for the word being typed (the request says whether the user is typing), for
   a word that the index does not have, and for a word without another form in the index. The
   last two need no guess about the language, and keep the plurals of every other language
-- [ ] S3.9 Snippet and highlight use the concepts
+- [x] S3.9 Snippet and highlight use the concepts
 - [x] S3.10 The previews (PDF, HTML, Markdown, Office) mark whole words and their forms, with no
   limit of eight spellings
 - [x] S3.11 What a code is, in upper or lower case: letters together with at least three digits
@@ -1259,3 +1259,9 @@ for new indexing; a tie keeps what exists.
   BM25 in Rust and the builders of FTS5 expressions are gone. Order 12. Reading, scoring, and choosing the best 200 of
   50,000 synthetic passages took 20 ms at the median and 54 ms at the 95th percentile, against 24 ms and 59 ms for
   `bm25()` in the same run on a busy computer; the gate S1 is measured at the end of the wave.
+- 2026-12-26 — llm:claude-opus-5-6 — S3.9, and the part of S3.5 about snippet and highlight: one matcher finds the words
+  of a query for the marks, the snippet, the coverage of a document, and the choice of further passages, as the full
+  text searched them. The lists and splitters of each of them are gone, with the field for the folded terms. A test over
+  sixteen files and twelve searches checks that the full text, the snippet, and the preview find the same forms. A code
+  now counts in the coverage. Order 13. Fifty snippets of 1,800 characters took 2.8 ms at the median, 4.8 ms before, on
+  a busy computer (release build, seven paired runs).

@@ -1508,8 +1508,6 @@ pub struct QueryAnalysis {
     /// (`AND`, `OR`, parentheses), unary `+`, and `-excluded` terms/phrases
     /// removed (ADR-0055, SPEC-0010-R60). Equals `normalized` for plain queries.
     pub semantic_text: String,
-    /// Folded positive terms for the lexical and filename retrievers.
-    pub lexical_keys: Vec<String>,
     /// The words of the query with their forms, in the order of the query, at
     /// most [`crate::MAX_CONCEPTS`] (SPEC-0010-R78).
     pub concepts: Vec<crate::Concept>,
@@ -1521,8 +1519,6 @@ pub struct QueryAnalysis {
     /// Strict Boolean/phrase predicate when explicit operators or quoted
     /// phrases are present; `None` for unconstrained hybrid queries (ADR-0055).
     pub boolean: Option<crate::BooleanExpr>,
-    /// The codes of the query, as typed (SPEC-0010-R83).
-    pub identifiers: Vec<String>,
     /// Whether a filename-like token was detected.
     pub filename_like: bool,
     /// Metadata filter built from inline filter syntax.

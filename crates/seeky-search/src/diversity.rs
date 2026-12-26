@@ -12,8 +12,11 @@
 //! the final ordering equals the previous stage exactly (R12, R54).
 
 use crate::document::{Candidate, DocumentGroup};
+use crate::query;
 use crate::query::normalize;
-use seeky_core::{DiversityConfig, DocId, PassageId, SimilarityFallback, UnitRef};
+use seeky_core::{
+    DiversityConfig, DocId, MAX_CONCEPTS, PassageId, QueryWords, SimilarityFallback, UnitRef,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Similarity source the stage actually used (R51).
@@ -43,8 +46,10 @@ pub struct DiversityInput<'a> {
     pub vectors: Option<&'a HashMap<PassageId, Vec<f32>>>,
     /// Text by unit, for the shingle fallback.
     pub texts: &'a BTreeMap<UnitRef, &'a str>,
-    /// Folded query content terms and phrases the per-document limit reads (R53).
-    pub aspects: &'a [String],
+    /// The words of the query. Each concept is an aspect of it (R53).
+    pub words: &'a QueryWords,
+    /// The quoted phrases of the query. Each is an aspect of it too (R53).
+    pub phrases: &'a [String],
     /// Documents containing a quoted-phrase match; never removed (R14).
     pub protected_documents: &'a HashSet<DocId>,
     /// Units containing a quoted-phrase match; never removed (R14).
@@ -143,7 +148,6 @@ pub fn diversify(input: &DiversityInput<'_>, config: &DiversityConfig) -> Divers
 
     let mut limited = 0;
     let mut shown = 0;
-    let matcher = AspectMatcher::new(input.aspects);
     let mut documents = Vec::with_capacity(selected.order.len());
     for index in &selected.order {
         let mut document = input.documents[*index].clone();
@@ -151,7 +155,8 @@ pub fn diversify(input: &DiversityInput<'_>, config: &DiversityConfig) -> Divers
         document.candidates = limit_passages(
             &document.candidates,
             config.passages_per_document,
-            &matcher,
+            input.words,
+            input.phrases,
             input.protected_units,
             input.texts,
         );
@@ -460,43 +465,17 @@ fn jaccard(left: &BTreeSet<u64>, right: &BTreeSet<u64>) -> f64 {
     }
 }
 
-/// Query-aspect matcher for the per-document passage limit (R53).
-struct AspectMatcher {
-    aspects: Vec<(usize, String)>,
-}
-
-impl AspectMatcher {
-    fn new(aspects: &[String]) -> Self {
-        Self {
-            aspects: aspects
-                .iter()
-                .filter(|aspect| !aspect.trim().is_empty())
-                .enumerate()
-                .map(|(index, aspect)| (index, normalize::fold(aspect)))
-                .collect(),
-        }
-    }
-
-    /// Aspect indices the passage covers.
-    fn matches(&self, text: &str) -> BTreeSet<usize> {
-        let folded = normalize::fold(text);
-        let tokens: BTreeSet<&str> = folded
-            .split(|character: char| !character.is_alphanumeric())
-            .filter(|token| !token.is_empty())
-            .collect();
-        let mut covered = BTreeSet::new();
-        for (index, aspect) in &self.aspects {
-            let found = if aspect.contains(char::is_whitespace) {
-                folded.contains(aspect.as_str())
-            } else {
-                tokens.contains(aspect.as_str())
-            };
-            if found {
-                covered.insert(*index);
-            }
-        }
-        covered
-    }
+/// The aspects of a query that a passage has: its concepts by their places,
+/// then its phrases (R53).
+fn aspects(words: &QueryWords, phrases: &[String], text: &str) -> BTreeSet<usize> {
+    let concepts = words.concepts_in(text);
+    let quoted = phrases.iter().enumerate().filter_map(|(place, phrase)| {
+        query::phrase_matches(text, std::slice::from_ref(phrase)).then_some(MAX_CONCEPTS + place)
+    });
+    (0..words.concepts())
+        .filter(|place| concepts & (1 << place) != 0)
+        .chain(quoted)
+        .collect()
 }
 
 /// At most `limit` passages per document, further ones only for a new aspect.
@@ -508,7 +487,8 @@ impl AspectMatcher {
 fn limit_passages(
     candidates: &[Candidate],
     limit: usize,
-    matcher: &AspectMatcher,
+    words: &QueryWords,
+    phrases: &[String],
     protected_units: &HashSet<UnitRef>,
     texts: &BTreeMap<UnitRef, &str>,
 ) -> Vec<Candidate> {
@@ -526,7 +506,7 @@ fn limit_passages(
         }
         let cover = texts
             .get(&candidate.unit)
-            .map_or_else(BTreeSet::new, |text| matcher.matches(text));
+            .map_or_else(BTreeSet::new, |text| aspects(words, phrases, text));
         covered.extend(cover);
         shown_units.insert(candidate.unit);
         shown.push(candidate.clone());
@@ -542,7 +522,7 @@ fn limit_passages(
         let Some(text) = texts.get(&candidate.unit) else {
             continue;
         };
-        let cover = matcher.matches(text);
+        let cover = aspects(words, phrases, text);
         let adds_aspect = cover.difference(&covered).next().is_some();
         if !shown.is_empty() && !adds_aspect {
             continue;
@@ -564,7 +544,7 @@ fn limit_passages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seeky_core::DocumentSignals;
+    use seeky_core::{Concept, ConceptKind, DocumentSignals, WordStart};
 
     fn unit(passage: i64) -> UnitRef {
         UnitRef::Passage(PassageId(passage))
@@ -591,6 +571,20 @@ mod tests {
             signals: DocumentSignals::default(),
             dropped: 0,
         }
+    }
+
+    /// A query with one concept for each list of forms.
+    fn concepts(forms: &[&[&str]]) -> QueryWords {
+        let concepts: Vec<Concept> = forms
+            .iter()
+            .map(|forms| Concept {
+                word: forms[0].to_string(),
+                forms: forms.iter().map(|form| (*form).to_string()).collect(),
+                kind: ConceptKind::Word,
+                start: WordStart::Never,
+            })
+            .collect();
+        QueryWords::new(&concepts, &[])
     }
 
     fn no_protection() -> (HashSet<DocId>, HashSet<UnitRef>) {
@@ -621,7 +615,8 @@ mod tests {
                 depth,
                 vectors,
                 texts,
-                aspects: &[],
+                words: &QueryWords::new(&[], &[]),
+                phrases: &[],
                 protected_documents: &protected_documents,
                 protected_units: &protected_units,
             },
@@ -858,13 +853,7 @@ mod tests {
             (unit(4), "delta"),
             (unit(5), "epsilon"),
         ]);
-        let aspects = vec![
-            "alpha".to_string(),
-            "beta".to_string(),
-            "gamma".to_string(),
-            "delta".to_string(),
-            "epsilon".to_string(),
-        ];
+        let words = concepts(&[&["alpha"], &["beta"], &["gamma"], &["delta"], &["epsilon"]]);
         let (protected_documents, protected_units) = no_protection();
         let mut config = config(0.8);
         config.passages_per_document = 3;
@@ -874,7 +863,8 @@ mod tests {
                 depth: 10,
                 vectors: None,
                 texts: &texts,
-                aspects: &aspects,
+                words: &words,
+                phrases: &[],
                 protected_documents: &protected_documents,
                 protected_units: &protected_units,
             },
@@ -895,7 +885,7 @@ mod tests {
             (unit(3), "beta and alpha"), // new aspect -> shown
         ]);
         let (protected_documents, protected_units) = no_protection();
-        let aspects = vec!["alpha".to_string(), "beta".to_string()];
+        let words = concepts(&[&["alpha"], &["beta"]]);
         let mut config = config(0.8);
         config.passages_per_document = 2;
         let outcome = diversify(
@@ -904,7 +894,8 @@ mod tests {
                 depth: 10,
                 vectors: None,
                 texts: &texts,
-                aspects: &aspects,
+                words: &words,
+                phrases: &[],
                 protected_documents: &protected_documents,
                 protected_units: &protected_units,
             },
@@ -919,6 +910,43 @@ mod tests {
             vec![1, 3]
         );
         assert_eq!(outcome.passages_limited, 1);
+    }
+
+    #[test]
+    fn an_aspect_is_a_concept() {
+        // SPEC-0010-R53, R78: the plural of a word that is shown is no new
+        // aspect; another word and a quoted phrase are.
+        let documents = vec![document("a", 1.0, &[1, 2, 3, 4])];
+        let texts = BTreeMap::from([
+            (unit(1), "o contrato"),
+            (unit(2), "os contratos"),
+            (unit(3), "o aluguel"),
+            (unit(4), "contrato de 12 meses"),
+        ]);
+        let words = concepts(&[&["contrato", "contratos"], &["aluguel"]]);
+        let phrases = ["de 12 meses".to_string()];
+        let (protected_documents, protected_units) = no_protection();
+        let mut config = config(0.8);
+        config.passages_per_document = 4;
+        let outcome = diversify(
+            &DiversityInput {
+                documents,
+                depth: 10,
+                vectors: None,
+                texts: &texts,
+                words: &words,
+                phrases: &phrases,
+                protected_documents: &protected_documents,
+                protected_units: &protected_units,
+            },
+            &config,
+        );
+        let shown: Vec<i64> = outcome.documents[0]
+            .candidates
+            .iter()
+            .map(|candidate| candidate.unit.id())
+            .collect();
+        assert_eq!(shown, [1, 3, 4]);
     }
 
     #[test]
@@ -1037,7 +1065,7 @@ mod tests {
         ]);
         let protected_documents = HashSet::from([DocId::from("b")]);
         let protected_units = HashSet::from([unit(4)]);
-        let aspects = vec!["alpha".to_string()];
+        let words = concepts(&[&["alpha"]]);
         let mut config = config(0.8);
         config.passages_per_document = 2;
         config.min_rel_ratio = 0.0;
@@ -1047,7 +1075,8 @@ mod tests {
                 depth: 10,
                 vectors: None,
                 texts: &texts,
-                aspects: &aspects,
+                words: &words,
+                phrases: &[],
                 protected_documents: &protected_documents,
                 protected_units: &protected_units,
             },

@@ -418,12 +418,12 @@ fn filename_fold_agrees_with_query_fold_on_latin_fixtures() {
         let filename_folded = seeky_store::fold_filename_text(fixture);
         let analysis = seeky_search::analyze(fixture, &config, &env);
         assert_eq!(
-            analysis.lexical_keys.len(),
+            analysis.concepts.len(),
             1,
-            "single-token fixture {fixture:?} should produce one analyzed lexical key"
+            "single-token fixture {fixture:?} should produce one analyzed word"
         );
         assert_eq!(
-            filename_folded, analysis.lexical_keys[0],
+            filename_folded, analysis.concepts[0].forms[0],
             "filename fold must match query fold for {fixture:?}"
         );
     }
