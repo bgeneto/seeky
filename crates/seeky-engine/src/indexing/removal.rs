@@ -92,8 +92,8 @@ pub(super) fn remove_files(
                 }
                 leaving.push(rel_path.clone());
             }
-            if gone && !std::fs::metadata(&root.path)?.is_dir() {
-                return Err(IndexerError::Io(ErrorKind::NotADirectory));
+            if gone {
+                check_in_reach(Path::new(&root.path))?;
             }
             if !leaving.is_empty() {
                 store
@@ -127,6 +127,16 @@ pub(super) fn remove_files(
         }
     }
     result.map(|()| removed.len())
+}
+
+/// An error when the added folder is not there. Nothing is known about its files
+/// then, so none of them leaves the index (SPEC-0007-R73).
+pub(super) fn check_in_reach(folder: &Path) -> std::io::Result<()> {
+    if std::fs::metadata(folder)?.is_dir() {
+        Ok(())
+    } else {
+        Err(ErrorKind::NotADirectory.into())
+    }
 }
 
 /// Look at one file as the walk would now (SPEC-0007 §5.6).

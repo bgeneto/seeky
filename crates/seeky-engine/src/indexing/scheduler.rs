@@ -8,7 +8,7 @@
 //! replay is harmless by construction (§5.2 "Idempotency without a transactional
 //! claim").
 
-use super::removal::remove_files;
+use super::removal::{check_in_reach, remove_files};
 use super::{
     ChangeKind, Clock, Control, EventBus, FileChangeEvent, IndexMetrics, IndexerError, JobKey,
     LaneExecutor,
@@ -1054,7 +1054,9 @@ impl Scheduler {
             match walk_root(&self.inner, tracker, root) {
                 Ok(()) => {
                     walked = true;
-                    self.inner.reconcile.mark_walked(&root.id);
+                    if !tracker.is_cancelled() {
+                        self.inner.reconcile.mark_walked(&root.id);
+                    }
                 }
                 Err(error @ IndexerError::Io(_)) => {
                     tracker.folders_failed(1);
@@ -1839,12 +1841,18 @@ fn new_jobs(
     ))
 }
 
-/// R42: drop every index entry of one path, bypassing the ingress gate.
+/// R42: drop every index entry of one path, bypassing the ingress gate. While
+/// the added folder is out of reach its files stay (R73): Linux reports every
+/// folder of an unmounted disk as removed.
 fn remove_path(
     inner: &Arc<Inner>,
     root: &seeky_core::Root,
     rel_path: &RelPath,
 ) -> Result<(), IndexerError> {
+    if check_in_reach(Path::new(&root.path)).is_err() {
+        tracing::debug!("a change of a folder out of reach is not applied");
+        return Ok(());
+    }
     let path = absolute_path(&root.path, rel_path.as_str());
     // Only for the tracker's removed count; the writer re-reads the rows inside
     // the transaction so a lane that commits concurrently cannot resurrect one.

@@ -21,7 +21,7 @@ use seeky_core::{
 use seeky_engine::indexing::{
     ChangeKind, FileChangeEvent, IndexerError, JobHandle, ReconcileScope,
 };
-use seeky_engine::{Engine, EngineConfig, SearchRequest};
+use seeky_engine::{Engine, EngineConfig, SearchRequest, TestWatchEvent};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1025,6 +1025,47 @@ fn a_disk_that_goes_away_during_a_walk_keeps_its_entries() -> common::TestResult
         );
         engine.shutdown()?;
     }
+    Ok(())
+}
+
+// SPEC-0007-R73: with the folder out of reach, neither a change that still waits
+// nor a removal takes a file out of the index. Linux reports every folder of an
+// unmounted disk as removed.
+#[test]
+fn a_watched_change_does_not_empty_a_folder_out_of_reach() -> common::TestResult {
+    let test_dir = TestDir::new("watched-out-of-reach")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 2)?;
+    std::fs::create_dir(corpus.join("folder"))?;
+    write(&corpus.join("folder/inside.txt"), "A note in a folder.")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    engine.set_root_watching(&root.id, false)?;
+    reindex(&engine, &root.id)?;
+    let before = indexed(&engine, &root.id);
+    assert_eq!(before.len(), 3);
+    // The watcher names the paths below the folder as the engine saved it.
+    let watched = Path::new(&root.path);
+    let report = || {
+        let events = vec![
+            TestWatchEvent::Modify(watched.join("document-00.txt")),
+            TestWatchEvent::Remove(watched.join("folder")),
+        ];
+        engine.submit_watch_events_for_test(&root.id, events)?;
+        assert!(engine.wait_for_changes_for_test(RECONCILE_FIXTURE_TIMEOUT));
+        Ok::<_, Box<dyn std::error::Error>>(indexed(&engine, &root.id))
+    };
+
+    let away = test_dir.join("away");
+    std::fs::rename(&corpus, &away)?;
+    assert_eq!(report()?, before);
+
+    // Back in reach, the same reports are about files that are really gone.
+    std::fs::rename(&away, &corpus)?;
+    std::fs::remove_file(corpus.join("document-00.txt"))?;
+    std::fs::remove_dir_all(corpus.join("folder"))?;
+    assert_eq!(report()?, ["document-01.txt"]);
+    engine.shutdown()?;
     Ok(())
 }
 

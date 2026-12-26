@@ -13,7 +13,7 @@
 
 ## Current state
 
-- **Next:** S2.10, then S2.11, then S2.2
+- **Next:** S2.2
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -147,7 +147,10 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F20 | The automatic check removes files in a way of its own: at least one transaction for each file, and a reindex that waits for one of these files never ends | read | S2.9 |
 | F21 | On Linux and macOS, a file that is renamed and then deleted while the check runs makes the check fail | read | S2.10 |
 | F22 | Each reindex leaves the table of its files in memory until Seeky closes: about 17 MB for 100,000 files | read | S2.3 |
-| F23 | On Linux, a disk that the system mounts into a fixed folder leaves an empty folder when it is not there. The check takes it for a folder whose files were all deleted, and empties its index | read | S2.11 |
+| F23 | On Linux, a disk that the system mounts into a fixed folder leaves an empty folder when it is not there. The check takes it for a folder whose files were all deleted, and empties its index | read | a plan of its own: it needs a Linux machine with a second disk |
+| F24 | On Linux, the system reports every folder of an unmounted disk as removed. Seeky then takes its files out of the index | read | S2.10; with a fixed folder (F23), the plan of its own |
+| F25 | On Linux, a file is also recognized by the number of its disk. This number can change at a restart (btrfs, USB); then every file could count as changed at each start | read, not run | the same plan of its own |
+| F26 | A store that ends late takes the search history of the store that was opened after it. The app opens one store, so this only made tests fail at times | run: 1 of 240 runs of `tests/history.rs` under load | a direct fix with its test, in this branch |
 
 ## Approach and rejected alternatives
 
@@ -205,9 +208,8 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
   on (F1)
 - [x] S2.9 What a walk did not find leaves the index only after a second look at the file. The
   automatic check, a reindex, and the exclusions remove files in one way (F17, F20)
-- [ ] S2.10 An error in the middle of a walk, or a folder that goes out of reach, removes nothing
-  (F18, F19, F21)
-- [ ] S2.11 On Linux, the empty folder of a disk that is not mounted counts as out of reach (F23)
+- [x] S2.10 An error in the middle of a walk, or a folder that goes out of reach, removes nothing,
+  and a rename that is no longer true does not stop the check (F18, F19, F21, F24)
 - [ ] S2.2 Jobs and modes: lines 2, 3, 4, and 20
 - [ ] S2.3 Cancel, `index_path`, and `cancel_indexing`: lines 5, 15, and 16, and the existing test
   of R12 looks at the pending jobs (F14). A reindex that ended gives its memory back (F22)
@@ -226,8 +228,11 @@ today, measured before and after S2.1.
 `a_disk_that_goes_away_during_a_walk_keeps_its_entries`,
 `a_file_that_arrives_during_a_walk_stays_in_the_index`,
 `a_file_replaced_during_a_walk_stays_in_the_index`,
-`a_renamed_spelling_leaves_no_second_entry`, and
-`a_scope_does_not_wait_for_a_file_that_a_reconcile_removed`.
+`a_renamed_spelling_leaves_no_second_entry`,
+`a_scope_does_not_wait_for_a_file_that_a_reconcile_removed`,
+`a_watched_change_does_not_empty_a_folder_out_of_reach`,
+`a_listing_that_ends_with_an_error_is_not_complete`, and
+`a_rename_that_is_old_news_does_not_fail_the_run`.
 
 ### Wave 3 — Providers and installation (SPEC-0012, SPEC-0013)
 
@@ -388,3 +393,11 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   s before) and a reindex 0.64 to 0.87 s (0.49 to 0.68 s before, without the second look). A
   reindex without changes takes the same time. The five new tests were seen to fail with their
   rule broken on purpose. F22 and F23 were found by reading the code; F23 gets the step S2.11.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.10: a folder whose listing ends with an error keeps its
+  entries; a change or a removal that the watcher reports about a folder out of reach is not
+  applied; a rename that is no longer true does not stop the check. The three new tests were
+  seen to fail with their rule broken on purpose. There is no S2.11: F23, with F25 and the rest
+  of F24, needs a Linux machine with a second disk, so it goes to a plan of its own. Two smaller
+  notes from the reading: a cancelled reindex no longer counts as a full walk of its folder
+  (corrected here), and the state of the last scan does not show a reindex that is walking (left
+  as it is: the screen has its own message, "Reindexing").
