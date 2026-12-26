@@ -22,6 +22,20 @@ RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
 # Auth and payment refusals: the same answer for every queued request.
 FATAL_STATUS = {401, 402, 403}
 
+# The longest wait that an answer may ask for with Retry-After, in seconds.
+MAX_RETRY_AFTER = 300.0
+
+
+def retry_after(headers) -> float:
+    """The seconds that a refused request is asked to wait; 0 when it names none."""
+    value = headers.get("Retry-After") if headers is not None else None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    # A date, a negative number, or `nan` asks for nothing that can be used.
+    return min(seconds, MAX_RETRY_AFTER) if seconds > 0 else 0.0
+
 
 class ClientError(RuntimeError):
     pass
@@ -108,6 +122,7 @@ class OpenAICompatibleClient:
             send = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
         delay = 2.0
         for attempt in range(self.retries + 1):
+            asked = 0.0
             request = urllib.request.Request(
                 url,
                 data=data,
@@ -133,6 +148,7 @@ class OpenAICompatibleClient:
                     continue
                 if exc.code not in RETRY_STATUS or attempt == self.retries:
                     raise ClientError(f"the model endpoint answered HTTP {exc.code}") from None
+                asked = retry_after(exc.headers)
             except (OSError, http.client.HTTPException) as exc:
                 if attempt == self.retries:
                     raise ClientError(f"the model endpoint is unreachable: {type(exc).__name__}") from None
@@ -142,7 +158,7 @@ class OpenAICompatibleClient:
             except ValueError as exc:
                 # A redirect or a proxy setting that urllib cannot use; its message quotes it.
                 raise ClientError(f"the request could not be sent: {type(exc).__name__}") from None
-            time.sleep(delay)
+            time.sleep(max(delay, asked))
             delay = min(delay * 2, 60.0)
         try:
             choice = payload["choices"][0]

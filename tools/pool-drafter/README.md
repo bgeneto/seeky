@@ -51,6 +51,9 @@ grades 1–3 need positive evidence, grade 0 carries none, exploratory 2/3 need
 snake_case subtopic labels). An invalid reply is retried with the specific
 correction, up to three times; a pair that still fails stays missing and is
 retried on the next run.
+An endpoint that is busy may say how long to wait (`Retry-After`): the next
+attempt waits that long, at most five minutes. When it pauses a model again and
+again, use fewer `--workers`.
 
 `adjudicate` writes the adjudication log (conventionally
 `bench/qrels/sdc/reviews/<set>.adjudication-v1.jsonl`) and its resumable reply

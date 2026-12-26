@@ -60,6 +60,31 @@ class FatalStatusTests(unittest.TestCase):
     def test_a_fatal_error_is_still_a_client_error(self):
         self.assertTrue(issubclass(FatalClientError, ClientError))
 
+    def test_a_busy_endpoint_says_how_long_to_wait(self):
+        # An endpoint that pauses a model answers 429 with Retry-After; asking
+        # again sooner uses up the attempts and lengthens the pause.
+        for value, waits in (
+            ("90", [90.0, 90.0]),
+            ("1", [2.0, 4.0]),
+            ("100000", [300.0, 300.0]),
+            ("Fri, 25 Dec 2026 10:00:00 GMT", [2.0, 4.0]),
+            ("-5", [2.0, 4.0]),
+            ("nan", [2.0, 4.0]),
+            (None, [2.0, 4.0]),
+        ):
+            with self.subTest(value=value):
+                client = OpenAICompatibleClient("https://example.invalid/v1", "m", "k")
+                headers = {} if value is None else {"Retry-After": value}
+                busy = urllib.error.HTTPError(
+                    "https://example.invalid/v1/chat/completions", 429, "busy", headers, None
+                )
+                replies = [busy, busy, _Response(completion_payload())]
+                with mock.patch("urllib.request.urlopen", side_effect=replies), mock.patch(
+                    "time.sleep"
+                ) as slept:
+                    client.complete([{"role": "user", "content": "x"}])
+                self.assertEqual([call.args[0] for call in slept.call_args_list], waits)
+
     def test_a_plain_reply_is_parsed(self):
         client = OpenAICompatibleClient("https://example.invalid/v1", "m", "k")
         with mock.patch(
