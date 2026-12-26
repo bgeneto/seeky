@@ -3000,6 +3000,165 @@ pub(crate) fn passage_digests(conn: &Connection, ids: &[i64]) -> Result<Vec<Pass
     Ok(digests)
 }
 
+/// Domain of an identity that is made from stored passages (SPEC-0006-R71).
+const PASSAGE_IDENTITY_DOMAIN: &str = "seeky.identity.passages.v1";
+
+/// A stored `content_hash` as an identity. Older versions wrote the hash of the
+/// empty text for a file without text, which is no identity (SPEC-0006-R71).
+pub(crate) fn stored_identity(hash: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    hash.filter(|hash| hash.as_slice() != blake3::hash(b"").as_bytes())
+}
+
+/// The identity of a file whose text was not read whole in one pass: the hashes
+/// of its passages in their order, and its size, because such a text only
+/// approximates the file (SPEC-0006-R71). `None` without a passage, or when a
+/// passage has no hash.
+fn passage_identity(conn: &Connection, chunking_id: i64, file_id: i64) -> Result<Option<[u8; 32]>> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT p.text_hash, f.size FROM passages p JOIN files f ON f.id = p.file_id
+             WHERE p.file_id = ?1 AND p.chunking_id = ?2 ORDER BY p.ordinal",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let mut rows = statement
+        .query(params![file_id, chunking_id])
+        .map_err(sqlite_to_store_error)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(PASSAGE_IDENTITY_DOMAIN.as_bytes());
+    let mut size = None;
+    while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+        let text_hash: Option<Vec<u8>> = row.get(0).map_err(sqlite_to_store_error)?;
+        let Some(text_hash) = text_hash else {
+            return Ok(None);
+        };
+        hasher.update(&text_hash);
+        size = Some(row.get::<_, i64>(1).map_err(sqlite_to_store_error)?);
+    }
+    Ok(size.map(|size| {
+        hasher.update(&size.to_le_bytes());
+        *hasher.finalize().as_bytes()
+    }))
+}
+
+/// Replace the identity of a file by the one that its stored passages give, or
+/// by none. Such a text has no SimHash. A row that is right is not written.
+pub(crate) fn write_passage_identity(
+    conn: &Connection,
+    chunking_id: i64,
+    file_id: i64,
+) -> Result<()> {
+    let identity = passage_identity(conn, chunking_id, file_id)?;
+    conn.prepare_cached(
+        "UPDATE files SET content_hash = ?2, simhash = NULL
+         WHERE id = ?1 AND (content_hash IS NOT ?2 OR simhash IS NOT NULL)",
+    )
+    .map_err(sqlite_to_store_error)?
+    .execute(params![
+        file_id,
+        identity.as_ref().map(<[u8; 32]>::as_slice)
+    ])
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// The version of the rules of the set `file_identities` (SPEC-0002-R70).
+pub(crate) fn file_identity_rules() -> String {
+    let rules = format!("file_identities revision=1 domain={PASSAGE_IDENTITY_DOMAIN}");
+    seeky_core::sha256_hex_bytes(rules.as_bytes())
+}
+
+/// `store_meta` key marking that every file of an older index has the identity
+/// of SPEC-0006-R71.
+pub const FILE_IDENTITY_META_KEY: &str = "file_identity_v1";
+
+/// `store_meta` key of the last file that an unfinished repair has done.
+const FILE_IDENTITY_CURSOR_META_KEY: &str = "file_identity_v1_after";
+
+fn meta_value(conn: &Connection, key: &str) -> Result<Option<String>> {
+    conn.prepare_cached("SELECT value FROM store_meta WHERE key = ?1")
+        .map_err(sqlite_to_store_error)?
+        .query_row(params![key], |row| row.get(0))
+        .optional()
+        .map_err(sqlite_to_store_error)
+}
+
+/// Whether the one-time repair of the identities is not yet done.
+pub(crate) fn file_identity_repair_needed(conn: &Connection) -> Result<bool> {
+    Ok(meta_value(conn, FILE_IDENTITY_META_KEY)?.as_deref() != Some("1"))
+}
+
+/// One batch of the one-time repair of an older index (SPEC-0006-R71): the next
+/// `max_files` files whose identity older versions may have written wrongly get
+/// the one of their stored passages. When fewer are left, the mark is set.
+///
+/// A file needs it when it has the hash of the empty text, recognized text, an
+/// incomplete coverage, or more than one reading gives. A document that was read
+/// in parts because time ran out cannot be told from the stored data: it keeps
+/// its old value until it is read again.
+pub(crate) fn repair_file_identities(
+    conn: &Connection,
+    chunking_id: i64,
+    one_reading: crate::OneReading,
+    max_files: usize,
+) -> Result<()> {
+    if !file_identity_repair_needed(conn)? {
+        return Ok(());
+    }
+    let after: i64 = meta_value(conn, FILE_IDENTITY_CURSOR_META_KEY)?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let max_files = max_files.max(1);
+    let files = conn
+        .prepare_cached(
+            "SELECT f.id FROM files f
+             LEFT JOIN file_coverage c ON c.file_id = f.id
+             WHERE f.id > ?1
+               AND (f.content_hash = ?2
+                 OR c.complete = 0
+                 OR c.chars_indexed > ?3
+                 OR MAX(c.pages_indexed, COALESCE(c.pages_total, 0)) > ?4
+                 OR (EXISTS(SELECT 1 FROM ocr_files o WHERE o.file_id = f.id)
+                     AND EXISTS(SELECT 1 FROM passages p
+                                WHERE p.file_id = f.id AND p.source = 'ocr')))
+             ORDER BY f.id LIMIT ?5",
+        )
+        .map_err(sqlite_to_store_error)?
+        .query_map(
+            params![
+                after,
+                blake3::hash(b"").as_bytes().as_slice(),
+                i64::try_from(one_reading.max_chars).unwrap_or(i64::MAX),
+                i64::from(one_reading.max_pages),
+                i64::try_from(max_files).unwrap_or(i64::MAX),
+            ],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    for file_id in &files {
+        write_passage_identity(conn, chunking_id, *file_id)?;
+    }
+    let (key, value) = match files.last() {
+        Some(last) if files.len() == max_files => (FILE_IDENTITY_CURSOR_META_KEY, last.to_string()),
+        _ => {
+            conn.execute(
+                "DELETE FROM store_meta WHERE key = ?1",
+                params![FILE_IDENTITY_CURSOR_META_KEY],
+            )
+            .map_err(sqlite_to_store_error)?;
+            (FILE_IDENTITY_META_KEY, "1".to_string())
+        }
+    };
+    conn.execute(
+        "INSERT INTO store_meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
 /// Recorded document identities for near-duplicate collapse (SPEC-0010
 /// R28–R30), in input order.
 pub(crate) fn document_digests(conn: &Connection, docs: &[String]) -> Result<Vec<DocumentDigest>> {
@@ -3018,8 +3177,7 @@ pub(crate) fn document_digests(conn: &Connection, docs: &[String]) -> Result<Vec
         .query_map(parameters.as_slice(), |row| {
             Ok(DocumentDigest {
                 doc_id: row.get(0)?,
-                content_hash: row
-                    .get::<_, Option<Vec<u8>>>(1)?
+                content_hash: stored_identity(row.get(1)?)
                     .map(|bytes| digest(&bytes))
                     .transpose()?,
                 simhash: row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
@@ -3137,8 +3295,8 @@ pub struct FileView {
     pub size: i64,
     /// Modified time in UTC nanoseconds.
     pub modified_ns: i64,
-    /// Recorded `blake3` content hash (SPEC-0007 R16); `None` for an index
-    /// built before WP-3.2 (SPEC-0010 R30).
+    /// The identity of the stored text (SPEC-0006-R71); `None` for a file
+    /// without one.
     pub content_hash: Option<Vec<u8>>,
     /// Recorded 64-bit SimHash (SPEC-0007 R16); `None` when none is recorded.
     pub simhash: Option<i64>,
@@ -3230,7 +3388,7 @@ pub(crate) fn hydrate_files(conn: &Connection, ids: &[i64]) -> Result<Vec<FileVi
                 ext: row.get(5)?,
                 size: row.get(6)?,
                 modified_ns: row.get(7)?,
-                content_hash: row.get(8)?,
+                content_hash: stored_identity(row.get(8)?),
                 simhash: row.get(9)?,
             })
         })

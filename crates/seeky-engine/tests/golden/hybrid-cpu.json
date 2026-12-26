@@ -3,7 +3,7 @@
   "backend": "CPU",
   "model": "bekko-a8m/c721113d text-published_mixed",
   "seeky_version": "0.7.9",
-  "golden_baseline_version": 4,
+  "golden_baseline_version": 5,
   "queries": [
     {
       "query": "renewal",

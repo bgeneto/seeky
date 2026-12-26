@@ -284,7 +284,33 @@ pub struct StoreConfig {
     /// Open without the checks that read the whole index; the caller runs
     /// [`Store::run_deferred_checks`] afterwards (ADR-0096).
     pub defer_checks: bool,
+    /// What one reading of a document gives at most, which the repair of the
+    /// identities of an older index asks (SPEC-0006-R71).
+    pub one_reading: OneReading,
 }
+
+/// What one reading of a document gives at most; a document beyond it was read
+/// in parts. Whoever extracts passes its limits: the store has none of its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OneReading {
+    /// Characters of text.
+    pub max_chars: u64,
+    /// Pages.
+    pub max_pages: u32,
+}
+
+impl Default for OneReading {
+    fn default() -> Self {
+        Self {
+            max_chars: u64::MAX,
+            max_pages: u32::MAX,
+        }
+    }
+}
+
+/// Files that one transaction of the repair of the identities does at most, so
+/// that a commit of the indexer waits only briefly.
+pub const FILE_IDENTITY_BATCH: usize = 256;
 
 impl Default for StoreConfig {
     fn default() -> Self {
@@ -297,6 +323,7 @@ impl Default for StoreConfig {
             min_free_bytes: 1024 * 1024 * 1024,
             backends: BackendDefaults::default(),
             defer_checks: false,
+            one_reading: OneReading::default(),
         }
     }
 }

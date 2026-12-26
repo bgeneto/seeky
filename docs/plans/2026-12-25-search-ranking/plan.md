@@ -21,7 +21,7 @@
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Wave 2** has begun on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1
   (D25). Its records are accepted after three readings (D26). S2.6, S2.9, the dates of S2.10,
-  S2.15, S2.17, and S2.18 are done. S2.2 is written and tested apart, and comes next. Then these at the same time,
+  S2.15, S2.17, and S2.18 are done, and S2.2 too. Next, at the same time,
   each in its own worktree (D25): S2.3 with S2.4, S2.7, S2.8, S2.16 with S2.20, S2.19, and the screens S2.5 and S2.13;
   after them `in:`, S2.11, S2.12, and S2.14.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
@@ -257,7 +257,7 @@ are equal.
 ### Wave 2 — No file is hidden
 
 - [x] S2.1 The records of this wave, reviewed
-- [ ] S2.2 Recognized text gives a file its own identity, also in existing indexes: computed
+- [x] S2.2 Recognized text gives a file its own identity, also in existing indexes: computed
   from the stored passages, without recognizing again. The identity of an empty text is never
   a reason to join two files. When only the date of a scan changes, the identity stays: today
   that update writes the one of the empty text (`crates/seeky-store/src/writer.rs`, the branch
@@ -1133,3 +1133,6 @@ for new indexing; a tie keeps what exists.
   mistake and are read now; five more fail for the size of their page, and get a step of their own (D27, S2.20). Next: S2.18.
 - 2026-12-26 — llm:claude-opus-5-6 — S2.18: the pipeline ranks units (`UnitRef`), and nothing moves: 1,679 searches of the real
   copy without the reranker and 560 with it give the same list in every stage and field. Next: S2.2.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.2: a scan is identified by its recognized text, and an older index gets these
+  identities in the background, from the stored passages. Pages that are recognized again keep their place, and the first
+  passage carries the current context of its document. The order has version 5. Next: the group of steps named above.

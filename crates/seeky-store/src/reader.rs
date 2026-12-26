@@ -1101,7 +1101,7 @@ impl ReadSnapshot {
                     params![path],
                     |row| {
                         Ok(FileIntegrity {
-                            content_hash: row.get::<_, Option<Vec<u8>>>(0)?.unwrap_or_default(),
+                            content_hash: db::stored_identity(row.get(0)?).unwrap_or_default(),
                             simhash: row.get::<_, Option<i64>>(1)?.unwrap_or(0),
                             language: row.get(2)?,
                         })
@@ -1206,6 +1206,12 @@ impl ReadSnapshot {
         exts: &[&str],
     ) -> Result<Vec<(FileId, String, String)>> {
         self.with(|connection| crate::db::short_document_backfill_candidates(connection, exts))
+    }
+
+    /// Whether an older index still waits for the identities of its files
+    /// (SPEC-0006-R71).
+    pub fn file_identity_repair_needed(&self) -> Result<bool> {
+        self.with(crate::db::file_identity_repair_needed)
     }
 
     /// Whether the one-shot existing-DB OCR `doc_context` backfill is pending (ADR-0081).

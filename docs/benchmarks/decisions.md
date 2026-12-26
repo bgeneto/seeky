@@ -80,6 +80,7 @@ longer say how fast Seeky is. S6.10 of the plan measures S1 to S5 again.
 |---|---|---|
 | 3 | The golden files hold the order of the application, from every entry point | [0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md) |
 | 4 | A day begins at the midnight of the person, not of UTC. A date filters only with a word such as `after:`, `before:`, or `date:`, and a range includes its last day | [0106](../adr/0106-every-file-can-be-found.md), decisions 5 and 6 |
+| 5 | Scans with different text are different documents: until now a list kept only one of them. The recognized pages of a file stand in the order of its pages | [0106](../adr/0106-every-file-can-be-found.md), decision 2 |
 
 ## How to keep this table
 

@@ -325,8 +325,9 @@ fn an_index_with_an_old_derived_set_becomes_current() -> TestResult {
     };
     let is_current = |store: &seeky_store::Store| -> Result<bool, seeky_store::StoreError> {
         let sets = store.derived_sets()?;
-        assert_eq!(sets.len(), 1);
+        assert_eq!(sets.len(), 2);
         assert_eq!(sets[0].name, "common_terms");
+        assert_eq!(sets[1].name, "file_identities");
         assert_eq!(sets[0].version.len(), 64, "a SHA-256");
         Ok(sets[0].current)
     };

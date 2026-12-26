@@ -1176,8 +1176,9 @@ fn derived_sets_name_their_rules_and_state() -> TestResult {
     write(&corpus, "small.txt", "palavracomum palavracomum")?;
     engine.index_path(&corpus)?;
     let sets = engine.derived_sets()?;
-    assert_eq!(sets.len(), 1);
+    assert_eq!(sets.len(), 2);
     assert_eq!(sets[0].name, "common_terms");
+    assert_eq!(sets[1].name, "file_identities");
     assert!(
         sets[0].version.len() == 64 && sets[0].version.bytes().all(|b| b.is_ascii_hexdigit()),
         "the version is the SHA-256 of the rules"

@@ -1163,6 +1163,27 @@ impl Scheduler {
         Ok(enqueued)
     }
 
+    /// One-time repair of an older index (SPEC-0006-R71): each file gets the
+    /// identity of the text that the index holds, from the stored passages. It
+    /// writes one batch at a time, so a commit of the indexer waits only
+    /// briefly, and what an exit leaves undone follows the next open.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn repair_file_identities(&self) -> Result<(), IndexerError> {
+        while !self.is_stopping() && self.inner.store.read()?.file_identity_repair_needed()? {
+            self.inner
+                .store
+                .writer()
+                .submit(WriteCommand::RepairFileIdentities {
+                    max_files: seeky_store::FILE_IDENTITY_BATCH,
+                })?
+                .wait()?;
+        }
+        Ok(())
+    }
+
     /// Let the open scopes go of paths whose jobs were removed, so a caller
     /// that waits for a scope does not wait for them.
     pub(crate) fn on_paths_removed(

@@ -128,6 +128,13 @@ pub enum WriteCommand {
     /// (`short_document_backfill_v1`) as completed in `store_meta`
     /// (ADR-0090, SPEC-0008-R35).
     MarkShortDocumentBackfillDone,
+    /// One batch of the one-time repair of an older index: give at most
+    /// `max_files` files their identity, and set the mark when none is left
+    /// (SPEC-0006-R71). `file_identity_repair_needed` says whether more is left.
+    RepairFileIdentities {
+        /// Files that one transaction repairs at most.
+        max_files: usize,
+    },
     /// Delete one file and every derived unit.
     DeleteFile(FileId),
     /// Finish every job and delete every file row for one root-relative path in
@@ -1390,6 +1397,7 @@ fn apply_one(
             file,
             passages,
             None,
+            TextOf::Document,
             jobs_done,
             touched,
             touched_vectors,
@@ -1409,6 +1417,7 @@ fn apply_one(
                 file,
                 passages,
                 Some(coverage),
+                TextOf::Document,
                 jobs_done,
                 touched,
                 touched_vectors,
@@ -1475,6 +1484,14 @@ fn apply_one(
                 &mut delta.lexical,
             )
         }
+        // Like the memo, it waits for the page check (SPEC-0007-R64).
+        WriteCommand::RepairFileIdentities { .. } if inner.checks.pages_pending() => Ok(()),
+        WriteCommand::RepairFileIdentities { max_files } => db::repair_file_identities(
+            conn,
+            active_text_chunking(conn)?,
+            inner.config.one_reading,
+            *max_files,
+        ),
         WriteCommand::PrepareEncodingBackfill { file_ids, jobs } => {
             db::mark_files_need_encoding_repair(conn, file_ids)?;
             enqueue_jobs(conn, jobs, delta)
@@ -2221,6 +2238,15 @@ fn recipe_version(file: &FileRecord) -> Option<i64> {
     file.extract_recipe.map(|recipe| i64::from(recipe.version))
 }
 
+/// What the text of a commit is of its document (SPEC-0006-R71).
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TextOf {
+    /// The document, as far as the coverage says.
+    Document,
+    /// One range of it: the commit reads in parts.
+    OneRange,
+}
+
 /// Append one extraction range to an existing partial file (ADR-0058).
 ///
 /// The range's passages carry offsets relative to its own text. This function
@@ -2255,6 +2281,7 @@ fn commit_file_segment(
             file,
             passages,
             Some(coverage),
+            TextOf::OneRange,
             jobs_done,
             touched,
             touched_vectors,
@@ -2348,9 +2375,7 @@ fn commit_file_segment(
         merged.push(passage);
     }
     // The full document is no longer stored; the preview is reconstructed from
-    // these passages. The file record keeps this range's content for its hash.
-    let mut merged_file = file.clone();
-    merged_file.content = file.content.clone();
+    // these passages.
     let old_coverage = conn
         .query_row(
             "SELECT chars_indexed, chars_total, pages_indexed, pages_total
@@ -2385,9 +2410,10 @@ fn commit_file_segment(
     }
     commit_file(
         conn,
-        &merged_file,
+        file,
         &merged,
         Some(&merged_coverage),
+        TextOf::OneRange,
         jobs_done,
         touched,
         touched_vectors,
@@ -2402,6 +2428,7 @@ fn commit_file(
     file: &FileRecord,
     passages: &[PassageRecord],
     coverage: Option<&Coverage>,
+    text_of: TextOf,
     jobs_done: &[JobId],
     touched: &mut BTreeSet<i64>,
     touched_vectors: &mut BTreeSet<i64>,
@@ -2445,9 +2472,8 @@ fn commit_file(
             conn.execute(
                 "UPDATE files
                     SET title = ?2, ext = ?3, size = ?4, modified = ?5,
-                        modified_ns = ?6, file_key = ?7, content_hash = ?8,
-                        simhash = ?9, language = ?10, indexed_at = ?11,
-                        extract_format = ?12, extract_version = ?13
+                        modified_ns = ?6, file_key = ?7, language = ?8, indexed_at = ?9,
+                        extract_format = ?10, extract_version = ?11
                   WHERE id = ?1",
                 params![
                     id,
@@ -2457,8 +2483,6 @@ fn commit_file(
                     file.modified,
                     file.modified_ns,
                     file.file_key,
-                    blake3::hash(file.content.as_bytes()).as_bytes().as_slice(),
-                    document_simhash(&file.content) as i64,
                     file.language,
                     db::now_secs(),
                     recipe_format(file),
@@ -2466,6 +2490,8 @@ fn commit_file(
                 ],
             )
             .map_err(sqlite_to_store_error)?;
+            // The text stays, so this changes only when the size does.
+            db::write_passage_identity(conn, active_text_chunking(conn)?, id)?;
             for job_id in jobs_done {
                 jobs::finish(
                     conn,
@@ -2491,6 +2517,11 @@ fn commit_file(
         .map(|instance| instance.id)
         .collect();
 
+    // SPEC-0006-R71: only a text that was read whole has the hash of its text.
+    // It is decided here, so that no caller can forget it.
+    let whole = text_of == TextOf::Document && coverage.is_none_or(|coverage| coverage.complete);
+    let hashed_text = (whole && !passages.is_empty()).then_some(file.content.as_str());
+
     conn.execute(
         "INSERT INTO files(
            doc_id, root_id, rel_path, path, title, ext, file_class, size, modified,
@@ -2509,8 +2540,8 @@ fn commit_file(
             file.modified,
             file.modified_ns,
             file.file_key,
-            blake3::hash(file.content.as_bytes()).as_bytes().as_slice(),
-            document_simhash(&file.content) as i64,
+            hashed_text.map(|text| blake3::hash(text.as_bytes()).as_bytes().to_vec()),
+            hashed_text.map(|text| document_simhash(text) as i64),
             file.language,
             file.doc_context,
             i64::from(file.lossy_replacements),
@@ -2608,6 +2639,9 @@ fn commit_file(
                 .map_err(sqlite_to_store_error)?;
             touched_vectors.insert(*instance);
         }
+    }
+    if !whole && !passages.is_empty() {
+        db::write_passage_identity(conn, chunking_id, file_id)?;
     }
     delta.files += 1;
     delta.passages += i64::try_from(passages.len()).unwrap_or(0);

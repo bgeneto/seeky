@@ -72,6 +72,7 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::PrepareEncodingBackfill { .. }
         | WriteCommand::MarkEncodingBackfillDone
         | WriteCommand::MarkShortDocumentBackfillDone
+        | WriteCommand::RepairFileIdentities { .. }
         | WriteCommand::DeleteFile(_)
         | WriteCommand::RemovePath { .. }
         | WriteCommand::RemovePaths { .. }

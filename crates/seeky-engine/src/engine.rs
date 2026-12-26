@@ -1970,7 +1970,23 @@ fn start_backfills(state: &Inner) {
             // ADR-0090: one-shot re-enqueue of files skipped as `Empty` under
             // the old short-document floor (SPEC-0008-R35).
             let _ = scheduler.reenqueue_short_document_candidates();
+            if let Err(error) = scheduler.repair_file_identities() {
+                tracing::warn!(error = %error, "the file identities were not repaired; the next start tries again");
+            }
         });
+}
+
+/// The least that one reading of a supported format gives (SPEC-0006-R71).
+fn one_reading() -> seeky_store::OneReading {
+    seeky_core::SUPPORTED_EXTENSIONS
+        .iter()
+        .map(|entry| seeky_core::ExtractLimits::for_format(entry.format))
+        .fold(seeky_store::OneReading::default(), |least, limits| {
+            seeky_store::OneReading {
+                max_chars: least.max_chars.min(u64::from(limits.max_chars)),
+                max_pages: least.max_pages.min(limits.max_pages_per_pass),
+            }
+        })
 }
 
 /// Put the saved exclusions in force after a folder was added or removed.
@@ -3233,6 +3249,7 @@ impl Engine {
         let store = Store::open(
             StoreConfig {
                 defer_checks: background == Background::Run,
+                one_reading: one_reading(),
                 ..StoreConfig::new(config.data_dir.clone())
             },
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
@@ -5541,7 +5558,8 @@ impl Engine {
             let snapshot = self.inner.store.read()?;
             Ok(!snapshot.ocr_doc_context_backfill_needed()?
                 && !snapshot.encoding_backfill_needed()?
-                && !snapshot.short_document_backfill_needed()?)
+                && !snapshot.short_document_backfill_needed()?
+                && !snapshot.file_identity_repair_needed()?)
         };
         let deadline = Instant::now() + timeout;
         while !matches!(marked(), Ok(true)) {
