@@ -716,7 +716,7 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   made-up sessions goes through the real loader, the comparison with the CPU, the fallback, the
   index, and both ways to search, with each of the five accelerators. No defect found: what an
   accelerator cannot do is done on the CPU in the same call, and a change of provider keeps the
-  model, the generation, and the vectors. Six rules broken on purpose were noticed, and 60 runs
+  model, the generation, and the vectors. Five rules broken on purpose were noticed, and 60 runs
   in parallel passed
 - 2026-12-26 — llm:claude-opus-5-6 — S3.2 done, and with it Wave 3: lines 27, 28, and 29, in
   `repository_hygiene.rs`. ADR-0007 is marked in both places. No text of the screens in English
