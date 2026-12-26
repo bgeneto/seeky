@@ -43,9 +43,9 @@ again while the file and the engine stay the same.
 
 - Scanned A3 pages, posters, and pages scanned at 600 dots per inch get their text. Small print on a poster can be too small at the
   reduced resolution; the file is found by its name in any case.
-- Decoding a picture of 40 million pixels takes about 120 MB for a moment, one picture at a time. Measured in step S2.20: up to 287 MB for
-  a PNG with transparency and 364 MB for a progressive JPEG with full colour. When recognition would pass O2 (1.0 GB), the new number
-  becomes what fits.
+- Decoding a picture of 40 million pixels takes about 120 MB for a moment, one picture at a time. Two synthetic pictures of that size
+  took more while step S2.20 was written: 287 MB (PNG with transparency) and 364 MB (progressive JPEG with full colour). The gate O2 at
+  the end of Wave 2 of the plan measures it again. When recognition would pass O2 (1.0 GB), the new number becomes what fits.
 - After the update, pictures without text are read again once. This reads their header, not their pixels, and only the 14 refused
   ones and the failed ones are recognized.
 - A document that has text, also recognized text, is not read again for this: a change for files without text does not reach it. When a

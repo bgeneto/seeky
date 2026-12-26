@@ -1011,7 +1011,7 @@ Notes:
 | `Epub` | as `Html`, per spine item | `Line` | atomic | nav/NCX excluded; heading stack per spine item |
 | `Eml` | `MessageHeader`, then body blocks as `Html`/`PlainText` | `Line` | atomic | attachments never opened |
 | `Mbox` | per message: `MessageHeader`, then body blocks | `Line` | per message: a malformed record is counted, the file continues | `From ` record split |
-| `Image` | OCR passages only (page 1) | `Page` | atomic | only when `index.image_ocr` is on (ADR-0078, R33); fast lane skips below `min_bytes`/`min_side_px` as `Empty`, hands eligible images to OCR as `ImageOnly` |
+| `Image` | OCR passages only (page 1; a TIFF can have more, SPEC-0009-R39) | `Page` | atomic | only when `index.image_ocr` is on (ADR-0078, R33); fast lane skips below `min_bytes`/`min_side_px` as `Empty`, hands eligible images to OCR as `ImageOnly` |
 | `CodeText` | `Heading{level}` (declarations), `Paragraph` (comments/docstrings), `Code` (bodies) | `Line` | atomic | only when `index.code_indexing` is on; 5 lexical families (`.m` uses first-line Objective-C vs MATLAB/Octave heuristic); semantic lane distills comments + declarations (ADR-0075, R31) |
 | `Json`, `Jsonl`, `Xml`, `Yaml`, `Toml` | `Code`, `Paragraph` | `Line` | atomic | text view; no schema interpretation |
 

@@ -419,7 +419,7 @@ CREATE TABLE ocr_files (                   -- one row per file with OCR provenan
 
 CREATE TABLE ocr_pages (                   -- unique per (file, page), so a re-OCR replaces
   file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
-  page INTEGER NOT NULL,                   -- 1-based; an image file is page 1
+  page INTEGER NOT NULL,                   -- 1-based; an image file is page 1, a TIFF can have more
   engine_id TEXT NOT NULL,
   engine_revision TEXT NOT NULL,
   preprocessing_version INTEGER NOT NULL,
