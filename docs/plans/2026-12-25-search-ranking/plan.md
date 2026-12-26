@@ -16,7 +16,7 @@
   and 16.6 ms (S2) on `sdc-s`; S5 misses (5.3 instead of 1.5) and is work of Wave 6.
 - **Work in progress:** none on this branch. Every step of Waves 1, 2, 3, and 5 is done, but S5.5: it needs the score
   and comes with Wave 4 (D33), whose branch `-4` starts from this one.
-- **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
+- **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0114, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -1018,7 +1018,7 @@ for new indexing; a tie keeps what exists.
 - By: the maintainer, for the endpoint; llm:claude-opus-5-6, for the limits
 - The model of D16 had worked for more than three hours on the graphics card of the maintainer, who was using the
   computer, and nobody had asked them. It had done 9,203 of 18,332 pairs. They want the remote endpoint for this work.
-- Decision: the public texts of `sdc-desk` may go to a hosted model (ADR-0108). This takes back what D16 and D24 refused.
+- Decision: the public texts of `sdc-desk` may go to a hosted model (ADR-0114). This takes back what D16 and D24 refused.
   The files of a person stay on their computer. No model runs for hours on a computer in use without a question first.
 - What is done stays: the kinds *code* and *conceptual* are checked. Only *two languages* is left, and only as many of its
   questions as the set needs.
@@ -1377,11 +1377,11 @@ for new indexing; a tie keeps what exists.
   not whole, `trim` could leave too small a set, and a stored judgment did not say which text its question had (C49 to C52).
   The new test for the last one failed before. The readers accept SPEC-0003 0.18 to 0.20 and SPEC-0004 0.22 to 0.26.
   Next: the reviews of the questions.
-- 2026-12-26 — llm:claude-opus-5-6 — the remote endpoint checks the rest of the public files (ADR-0108, D29, SPEC-0004
+- 2026-12-26 — llm:claude-opus-5-6 — the remote endpoint checks the rest of the public files (ADR-0114, D29, SPEC-0004
   v0.27, `check-others   --all-sources`): 3,503 pairs in the time in which the maintainer could use the computer again.
   Every kind has 52 or more   usable questions in each split. Next: apply the checks and the reviews, `trim`,
   `freeze-split`, the pool.
-- 2026-12-26 — llm:claude-opus-5-6 — ADR-0108 and SPEC-0004 v0.27 accepted by the delegated reader after corrections:
+- 2026-12-26 — llm:claude-opus-5-6 — ADR-0114 and SPEC-0004 v0.27 accepted by the delegated reader after corrections:
   what the tools do without the flag was   said wrongly, and five texts of `pool_drafter` still had the old rule. S1.6:
   the checks and the reviews are applied, the   set has 52 questions of each kind in each split (1,976, and 104 without
   an answer), its splits are frozen, and the pool   is being graded.
