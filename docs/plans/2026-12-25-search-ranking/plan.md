@@ -20,8 +20,8 @@
   `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Wave 2** has begun on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1
-  (D25). Its records are proposed and wait for their review. S2.2, S2.6 with S2.15, S2.9 with S2.10, and S2.18 come
-  first, because they share no file.
+  (D25). Its records are corrected after a first reading (D26) and wait for the second. S2.2, S2.6 with S2.15, S2.9
+  with the dates of S2.10, S2.17, and S2.18 come first, because they share almost no file.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -262,8 +262,9 @@ are equal.
   that keeps the recognized pages). A page that is recognized again keeps its place in the file
 - [ ] S2.3 The name search returns files, with or without passages (`UnitRef::File`; the table
   of names reads `files` only)
-- [ ] S2.4 A hit that is a file goes through the whole pipeline: order, copies, limits; no
-  snippet; not sent to the reranker
+- [ ] S2.4 A hit that is a file goes through the whole pipeline: order, limits; no snippet; it
+  is not sent to the reranker and keeps its place. When its name holds every word of the
+  query, the name counts like a text (SPEC-0010-R71, D26)
 - [ ] S2.5 The screen shows it with name, folder, and why there is no text; the preview opens
   the file (en, pt)
 - [ ] S2.6 Find out why 148 PDFs larger than 1 KB have no text, record the exact reason, and
@@ -272,8 +273,8 @@ are equal.
 - [ ] S2.7 When one index is not available, the search answers with the others and says so
 - [ ] S2.8 Typed filters act before the cut, in text, names, and meaning
 - [ ] S2.9 "Today" is the day of the user: the shell sends its offset from UTC
-- [ ] S2.10 `in:` takes the name of a folder, without regard to case and accents, with any
-  number of folders. A bare date (`2024-03-15`) is text; `after:`, `before:`, and `date:` make
+- [ ] S2.10 (two commits: the dates with S2.9, and `in:`, which needs S2.8) `in:` takes the
+  name of a folder, without regard to case and accents, with any number of folders. A bare date (`2024-03-15`) is text; `after:`, `before:`, and `date:` make
   it a filter (the screen already waits for the first two, and also for a `size:` that does not
   exist and leaves). `hoje`, `ontem`, `last week`, and the like stay filters, and appear as a
   chip (S5.7)
@@ -283,16 +284,18 @@ are equal.
 - [ ] S2.13 A result says how many copies it has and lists their folders (en, pt)
 - [ ] S2.14 The rule for repeated text counts different documents, not copies
 - [ ] S2.15 RTF: a group that is not text hides nothing outside itself (SPEC-0008-R37)
-- [ ] S2.16 TIFF: every page, and fax compression and palettes (SPEC-0009-R39)
-- [ ] S2.17 A second recipe version for files without text, so that an update reads again
-  only what was refused (SPEC-0008-R38)
+- [ ] S2.16 TIFF: every page, also of the files whose first page is recognized already, and fax
+  compression and palettes (SPEC-0009-R39)
+- [ ] S2.17 The versions of a format follow from one list of its changes, and a change can be
+  for files without text only: so an update reads again only what was refused, and no later
+  change is lost (SPEC-0008-R38)
 - [ ] S2.18 Before S2.3, and without a change of behavior: the pipeline names what it ranks as
   a unit (`UnitRef`), not as a passage
 
 **Acceptance:** in the desk check, files without text and scans are found by name and by
 content like any other; two scans appear in one list.
-**Gates:** Q2, Q3, and Q4 (copies) on the old sets; S1; R1, R2, and R5, because the table of
-names grows by a third.
+**Gates:** Q2, Q3, and Q4 (copies) on the old sets; S1 and S2; R1, R2, and R5, because the table
+of names grows by a third.
 **Tests:** `two_scans_with_different_text_are_two_results`,
 `the_empty_text_is_no_identity`, `an_older_index_gets_the_identity_of_its_scans_once`,
 `a_new_date_keeps_the_identity_of_a_scan`,
@@ -932,6 +935,20 @@ for new indexing; a tie keeps what exists.
 - Three steps are new, because S2.6 found more than the PDF files that it was about: S2.15 (RTF), S2.16 (TIFF), and
   S2.17 (read again only what was refused). S2.18 is the part of S2.3 that changes no behavior.
 
+### D26 — What the review of the records of Wave 2 changed (2026-12-26)
+
+- By: llm:claude-opus-5-6, after the reading of llm:claude-sonnet-5-6 (fourteen findings, five of them blocking)
+- Four rules would have led to wrong code. The later pages of a TIFF whose first page is recognized would never be read. A
+  second version number, chosen freely, could take the number that a later change needs, and that change would be lost.
+  A page that becomes the first one kept a vector without the context of its document. And a file without text would fall
+  behind everything that the reranker read.
+- The fifth: with the weights of today, a name counts 0.1 in a question, where the meaning counts 3.0, and 0.1 beside a
+  code. A file that only its name can find would stand behind all 200 candidates of the meaning. Decision: when its name
+  and folders hold every word of the query, its rank counts a second time, with the highest weight of the other
+  lists. It is a rule for one wave: the score of Wave 4 reads the evidence of each word and takes its place.
+- Refused: the same rule for files with text. It would change the order of all results before the set that measures
+  orders exists, and it is what Wave 4 does with a fit and with guards (B23).
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1072,3 +1089,5 @@ for new indexing; a tie keeps what exists.
   command sends nothing to another computer, neither the files nor the key. Errors put back on purpose were found by the tests.
 - 2026-12-26 — llm:claude-opus-5-6 — S2.1, first part: ADR-0106 and the amendments of seven specs are
   proposed; seven new findings on hidden files (B16 to B22) and four new steps (D25). Next: their review.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.1, second part: an independent reader found fourteen faults in the proposed
+  records, five of them blocking; all are corrected (D26). Next: the second reading.

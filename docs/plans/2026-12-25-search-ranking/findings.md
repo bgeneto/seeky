@@ -72,6 +72,9 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | B19 | The identity of a document that is indexed in parts is the one of its last part | E | S2.2 |
 | B20 | To repair the reading of a few refused files, Seeky would have to read every file of that format again | E | S2.17 |
 | B21 | A picture or PDF that has no text, or whose text was not recognized, gives no reason in the search | S | S2.4, S2.5 |
+| B23 | A file whose name has every word of a question stands behind all 200 candidates of the meaning when its text does not say them too: a name counts 0.1 there, the meaning 3.0 | E | S2.4 for files without text; S4.6 for all |
+| B24 | More faults of the RTF reader: an optional hyphen loses the letter after it, a hyphen that must not break is lost and joins two words, a line break after a backslash is no paragraph, and headers and styles split the text around them. Binary data (`\bin`) is still read as text. None of the 654 RTF files of the real copy has one of these | E M | S2.15, because RTF is read again anyway; `\bin`: refused, no file has it |
+| B25 | The reader of docx loses the hyphen that must not break (`w:noBreakHyphen`) and joins two words. None of the 1,121 DOCX files of the real copy has one | E M | S8.6: by itself it is not worth reading every DOCX of everybody again |
 | B22 | A page that is recognized again goes to the end of the file: the preview shows it after the last page, and the file has no first passage (the cause of B4). No file of the real copy has it yet | E | S2.2 |
 
 ## C. How we measure
