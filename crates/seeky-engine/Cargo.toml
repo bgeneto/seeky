@@ -11,6 +11,7 @@ publish = false
 
 [features]
 bench-ocr = []
+measurement-variables = ["seeky-core/measurement-variables"]
 hw-tests = ["seeky-extract/hw-tests", "seeky-infer/hw-tests"]
 
 [dependencies]

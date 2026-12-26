@@ -188,13 +188,19 @@ pub fn resolve_redirect(current: &str, location: &str) -> Result<String, Transpo
     } else {
         location.to_owned()
     };
-    if !resolved
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
-    {
+    if !has_scheme(&resolved, &["https"]) {
         return Err(TransportError::InsecureRedirect);
     }
     Ok(resolved)
+}
+
+/// Whether `url` has one of these schemes, in any case.
+///
+/// The program must not contain a scheme with `://` alone: together with the next text it looks
+/// like an address (SPEC-0015-R30).
+pub(crate) fn has_scheme(url: &str, schemes: &[&str]) -> bool {
+    url.split_once("://")
+        .is_some_and(|(scheme, _)| schemes.iter().any(|s| scheme.eq_ignore_ascii_case(s)))
 }
 
 /// Everything that touches the network (SPEC-0013 §4.3).

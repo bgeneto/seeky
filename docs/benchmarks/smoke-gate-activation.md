@@ -69,6 +69,19 @@ configuration (backed by an Accepted ADR and benchmark report):
 5. Once the PR merges into `main`, `main` itself becomes the new baseline for
    all subsequent PRs automatically — no hand-edited baseline file exists.
 
+### On `main`
+
+The gate also runs for every commit that arrives on `main`, because a release
+needs a green run of its own commit (SPEC-0015-R34).
+
+- The baseline is the last commit that passed on `main`. A drop that was merged
+  all the same therefore stays red until it is corrected.
+- What the merged PR was allowed to change stays allowed: the workflow reads the
+  label and the line of that PR. For a commit without a PR, run the workflow by
+  hand on `main` with `allow_config_change`.
+- When a run failed for a reason outside its commit, such as the network, run it
+  again first, and then the runs after it.
+
 ## 3. Post-H6 activation checklist
 
 Once H6 merges the verified, frozen `bench/qrels/sdc/sdc-smoke-v1/` onto

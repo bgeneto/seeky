@@ -1,6 +1,6 @@
 # The tests that the specs promise: indexing, providers, installation, release
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-26
 - **Updated:** 2026-12-26
@@ -8,13 +8,13 @@
 - **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, §5.8, §5.9,
   R9, R12, R20, R21, R22, R27, R33, R36, R39, R41, R42, R63, R64, R70, R72, R73, R74, R75),
   SPEC-0008 (§5.9, R3, R4, R36), SPEC-0009 (§5.6, R13), SPEC-0012 (§6.1), SPEC-0013 (R23),
-  SPEC-0015 (R11, R30, R33, R34).
+  SPEC-0015 (R2, R6, R11, R20, R26, R28, R30, R33, R34, R35, §4.1, §5.1, §5.3).
   Only test names: SPEC-0002 (R19, R22, R61, R62), SPEC-0006 (R53, R59), SPEC-0009 (R36),
   SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S4.1
+- **Next:** nothing. The findings F5, F11, F82, and F88 go on in the plan `2026-12-26-one-release-tool`
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -117,7 +117,7 @@ that read the workflow file ([D1](#decisions)).
 | 44 | R33 `build_jobs_have_read_only_tokens` | write | only the job that publishes can write | S4.1 |
 | 45 | R34 `release_requires_green_ci_at_tag` | write, fails | F7 | S4.3 |
 | 46 | R34 `builder_images_are_pinned_and_recorded` | write, fails | F6 | S4.3 |
-| 47 | R34 `tag_workflow_blocks_on_red_ci` | write | without a green run of CI, nothing is built | S4.1 |
+| 47 | R34 `tag_workflow_blocks_on_red_ci` | write | without a green run of CI, nothing is built | S4.3 |
 
 ## What the reading found
 
@@ -130,13 +130,13 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F2 | The released program obeys `SEEKY_STORE_FAIL_POINT`, `SEEKY_HIGH_DF_RATIO`, `SEEKY_HIGH_DF_MIN_PASSAGES` (`seeky-store/src/lib.rs:1688`), `SEEKY_ANALYZER_POLICY`, `SEEKY_CHUNK_PROFILE` (`engine.rs:3079`, `3171`), and `SEEKY_INDEX_BATCH_SIZE` (`seeky-core/src/infer.rs:676`) | read; the names are in release 0.7.9 | S4.4 |
 | F3 | Nothing looks inside the installers before they are published | read | S4.5 |
 | F4 | The program file carries the time of its build, which R11 forbids | run, on release 0.7.9 | S4.5 |
-| F5 | The release builds once. R11 says that it builds twice and compares | read | question 1 |
+| F5 | The release builds once. R11 says that it builds twice and compares | read | question 1: the plan `2026-12-26-one-release-tool` |
 | F6 | The Windows builder is `windows-latest`, which changes without notice (`release.yml:147`) | read | S4.3 |
 | F7 | A tag asks for green CI but not for the smoke gate, and it accepts the run of a pull request, where the tests do not run (`release.yml:106`) | read | S4.3 |
 | F8 | The release notes do not name WebView2, WebKitGTK, and GTK, have no Portuguese part, and nothing checks their claims (`release.yml:511`) | read | S4.2 |
 | F9 | Seven exceptions in `deny.toml` have no expiry date | read | question 2 |
 | F10 | CI never runs the 91 tests of `tools/seeky-release`. They pass here | run | S4.1 |
-| F11 | No release uses `tools/seeky-release`. It still asks for macOS and for the old signing keys, so it would refuse a release of today. Many requirements of SPEC-0015 are `Implemented` only there | read | question 3 |
+| F11 | No release uses `tools/seeky-release`. It still asks for macOS and for the old signing keys, so it would refuse a release of today. Many requirements of SPEC-0015 are `Implemented` only there | read | question 3: the plan `2026-12-26-one-release-tool` |
 | F12 | The checker takes the "R3" of "gate (R3, §6.2)" for requirement R3 of the spec | run: the correction changes lines 21 and 22 and no other of 2,026 names | S1.2 |
 | F13 | The checker does not see 315 names: those that are only in the column Verification, in the tables of the extensions of SPEC-0002, or in a sentence. Of these, 303 exist, nine are old names of tests that exist (SPEC-0002-R19, R22, and R61, SPEC-0006-R53 and R59, SPEC-0009-R36, SPEC-0010-R17, SPEC-0011-R32, SPEC-0013-R23), one is a second name of a test that is in the list (SPEC-0004-R20), and two do not exist (SPEC-0008-R4, SPEC-0015-R30) | run | S1.4; SPEC-0015-R30 in S4.5 |
 | F14 | Four tests prove less than their names: one never looks at the pending jobs (SPEC-0007-R12); two only call a third one, and one only compares two lists of numbers (SPEC-0007-R45) | read | S2.3, S2.5 |
@@ -169,7 +169,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F41 | What a lane finds about a cancelled job is still written down, as failed or as gone. The numbers of removed jobs are given again, so a late answer about a file of a removed folder (a network drive that is down) can end the job of a file of the next folder, which then stays out of the search until the next start | run | S2.13 |
 | F42 | R42 and §5.2 "Latest change wins" describe a comparison with the job row that the code does not make: the lane looks at the file again after it has read it, and a file that changed stays in the queue | read | S2.4 |
 | F43 | A file that a cancel reaches while it is read, and that is asked for again before the reading ends, enters the index with the text that was read so far, as if that were all | run | S2.13 |
-| F44 | On a very busy machine, six older tests fail at times. One looks at a counter before the lane has raised it, one gives a step of the exit one second, one expects that a search never ends before it is cancelled, one counts the transactions while the engine still writes some of its own after it opened, and two failed once and left no message | run: five copies of the unit tests at once | not here: [D14](#decisions). The third and the fourth are corrected already, each in a commit of its own |
+| F44 | On a very busy machine, six older tests fail at times. One looks at a counter before the lane has raised it, one gives a step of the exit one second, one expects that a search never ends before it is cancelled, one counts the transactions while the engine still writes some of its own after it opened, and two failed once and left no message. A test of the window, `search_rerank_switch_persists_without_searching_when_no_query_submitted`, types faster than the search starts by itself, and on a busy machine it does not | run: five copies of the unit tests at once; the last one in one run of the whole suite | not here: [D14](#decisions). The third and the fourth are corrected already, each in a commit of its own |
 | F45 | Some older tests hold a lane until the test lets it go. When such a test fails, nobody lets it go, and the run never ends instead of showing the failure | run: a rule broken on purpose | not here: [D14](#decisions) |
 | F46 | What the folder watchers report waits in a list without a limit: 20 MB for 20,000 new files that arrive at once. The worker that empties it also looks through its whole batch again for each event | run | S2.6 |
 | F47 | Each change that a watcher reports is a transaction of its own: 13 s for 20,000 new files, against 0.4 s for a walk that finds them | run | not done. The limit of F46 keeps this to about 10,000 files (7 s), after which a walk takes over. It runs in the background, no search waits for it, and reading the files takes far longer |
@@ -206,12 +206,31 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F78 | A kind of files that is switched off, when an exit or a crash interrupts the removal and the disk of a folder is away, stays in the search for that folder until the disk is back | read | not done: rare, and it ends by itself when the disk is back |
 | F79 | Many older tests leave their folders in the temporary folder of the system. On this machine there were about 24,000 of them, with 2 GB | run: counted | not here: [D14](#decisions) |
 | F80 | R12 of SPEC-0012 says that a change of provider keeps the variant of the model, while SPEC-0005 §5.5 chooses the variant by provider. The two agree as long as a model has one variant for all, as every shipped one has | read | nothing to do now. Whoever adds a model with two variants has to decide it |
+| F81 | Before a release becomes public, the files that GitHub gives back were compared only with the list of digests that came back with them, not with the build. An older run, whole in itself, would have passed | run | S4.2 |
+| F82 | `tools/seeky-release` has a second, weaker rule for claims: one report anywhere in the text is enough | read | the plan `2026-12-26-one-release-tool` |
 | F83 | The new test of S3.1 for the ranked output compared the names of the first hundred files of two indexes. Files that are equally near have another order in each index (SPEC-0002 §9.5.2), so it failed on Linux in CI. A fault of the test, not of the engine | run: CI | corrected on the branch of wave 3 |
+| F84 | A seventh variable changes the released program too: `OCR_REC_MAX_BATCH`, without the `SEEKY_` of the others. Also in the file are the names of six variables for folders and libraries, which a released program does not obey | run, on release 0.7.9 | S4.4 |
+| F85 | The `.deb` and the `.rpm` carry a library that nobody here knew of, `libgsttauriasset.so`. Tauri's packer adds it. It plays media from the `asset:` addresses of a window, which Seeky does not turn on. Its license is the one of Tauri (MIT or Apache-2.0) | run, on the trial of S4.9 | S4.9: it is now an expected file |
+| F86 | The AppImage carries `libjbig`, which is under the GPL. ADR-0022 forbids that in anything that is shipped. ADR-0062, which decided that the AppImage brings the libraries of Ubuntu along, does not speak of licenses. Nobody has looked at the other 110 packages in it one by one | run, on the trial of S4.9; the license read at its source | the maintainer decides ([maintainer queue](../maintainer-queue.md)) |
+| F87 | SPEC-0015-R6 and the release notes say that every Linux file needs WebKitGTK and GTK. The AppImage contains them | run, on the trial of S4.9 | S4.9 |
+| F88 | Tauri downloads the program that packs the AppImage from a release named `continuous`, which changes without notice | read, in the log of the trial | the plan `2026-12-26-one-release-tool` |
 | F89 | Since S2.1 (`7a62eb43`) a reindex walks a folder with several threads, and the files entered the index in the order in which the threads ended. Passages that match equally well are ranked in that order, so two indexes of one folder could give two lists. The check of a folder at the start did the same before this plan | run: the smoke gate of pull request 238, which indexes one folder twice | S2.20 |
 | F90 | The smoke gate compares `main` with a branch in two folders named `baseline` and `candidate`. Its old way to match file names looks at the whole path, and `and` is inside `candidate`: 8 of its 40 questions find other files because of the folder. A pull request without any code shows 0.56 points of gain | run, on pull request 235 | not here: the search plan, S1.3, lets the gate measure the app, which reads only the path below the folder. Its session has a note |
 | F91 | A reindex by hand can report its end while the second run of a file still waits. That happens when the check of the folder works on the same file at that moment: the end of its run counts for the reindex, too. The first test of S2.1 took the folder away in that gap and failed at times | run: 16 of 1,000 runs, 12 at once | S2.21, the test. The engine, not here: [D14](#decisions). The file is in the index, and the second run finds nothing new |
 | F92 | Tests with a made-up model looked at the real memory of the computer. When other programs leave little of it free, the index of meaning waits, as it should, and a new test took that for a fault | run: 1 of 4,400 runs of the new tests, 12 at once | S2.21 |
 | F93 | On Windows, `seeky-bench` can fail with "cannot publish the artifact directory: Access is denied". It renames a folder that it has just written, and another program can still hold a file in it. The older test `wp18_gate_fails_above_threshold` then fails | run: 1 of 60 runs, 12 at once. Two runs of the whole suite in a row failed in tests of `seeky-bench` that take this step. Who holds the file was not looked at | not here: [D14](#decisions). This plan does not change `seeky-bench`, and the search plan works on it |
+| F94 | The look into the installers passes over an address with a name before the host, the form that Sentry uses, over one in capitals, and over an update check at our own addresses | run, by the review of S4.10 | S4.10 |
+| F95 | When the folder of the pages is not there, the look reads no page and says nothing | run, by the review | S4.10 |
+| F96 | The look can refuse a good program by chance. Nothing in a program separates two texts, and `http://` from `manifest.rs` stood once right before `hardware.vendor` | run, on release 0.7.9 | S4.10: the code of the program has no scheme alone any more |
+| F97 | The look also passes over a private key with `\n` written out, a folder of the builder with doubled backslashes, and every text with two bytes for each character | run, by the review | S4.10 |
+| F98 | One of our own files in an installer can be empty or a link, and nobody looks at scripts that run at the installation | run, by the review, with a `.deb` | S4.10: an empty file and a link are refused. A script can only come from the settings of the bundle, and a test now fixes them. Not done: to compare each file with the one that was packed. The digest of PDFium is checked before that, and no packer was seen to damage a file |
+| F99 | When somebody moves the tag while the builds run, the files of the old commit become public under it | run, by the review | S4.10 |
+| F100 | An error of GitHub counts as "there is no public release". And a release that is started again after a newer one became public is shown as the newest | run and read, by the review | S4.10 |
+| F101 | The smoke gate can be green without having compared anything. And after 50 runs without a green one it forgets the last commit that passed | run, by the review | S4.10 |
+| F102 | Since S4.2, a file that is damaged on its way to the last job becomes public with a digest that does not fit. Before, it was compared with `SHA256SUMS.txt` | run, by the review | S4.10 |
+| F103 | Some rules of the workflows could be broken without a failing test, such as the one that a problem in an installer stops the release | run, by the review | S4.10 |
+| F104 | A trial of a version that is public already shows the old changes in its notes, and a sentence among them stopped the second trial | run, on GitHub | S4.11 |
+| F105 | `a_full_intake_holds_the_watcher_back`, a test of this plan, looks for the new file among the waiting jobs. On a busy computer the job was done already | run, on GitHub; it fails each time with a delay of three seconds | S4.11 |
 
 ## Approach and rejected alternatives
 
@@ -325,23 +344,26 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 
 ### Wave 4 — Release (SPEC-0015)
 
-- [ ] S4.1 CI runs the tests of `tools/seeky-release` (F10). Lines 35, 39, 42, 43, 44, and 47
-- [ ] S4.2 A function with tests writes the release notes, in English and Portuguese. It names
+- [x] S4.1 CI runs the tests of `tools/seeky-release` (F10). Lines 35, 39, 42, 43, and 44
+- [x] S4.2 A function with tests writes the release notes, in English and Portuguese. It names
   the system requirements and refuses a claim without a report (lines 32, 36, and 38, F8)
-- [ ] S4.3 A fixed Windows image. The smoke gate also runs on `main`, and a tag needs both runs
-  of its own commit, never the run of a pull request (lines 45 and 46, F6 and F7)
-- [ ] S4.4 The six variables leave the released program (line 41, F2)
-- [ ] S4.5 Before the upload, the contents of each installer are checked: only expected files,
+- [x] S4.3 A fixed Windows image. The smoke gate also runs on `main`, and a tag needs both runs
+  of its own commit, never the run of a pull request (lines 45, 46, and 47, F6 and F7)
+- [x] S4.4 The six variables leave the released program (line 41, F2)
+- [x] S4.5 Before the upload, the contents of each installer are checked: only expected files,
   and no model, tool, variable of S4.4, address for updates or telemetry, build path, or build
   time (lines 30, 31, 33, and 37, F3 and F4, and the test of R30 from F13)
-- [ ] S4.6 Each exception of `deny.toml` has an expiry date. A release refuses an expired one;
+- [x] S4.6 Each exception of `deny.toml` has an expiry date. A release refuses an expired one;
   the daily CI only asks for a date, so no build turns red by the calendar (line 40)
-- [ ] S4.7 The second build, as question 1 decides (line 34)
-- [ ] S4.8 A run of the release workflow with `publish=false` accepts a commit without a tag, so
-  that a release can be tried before its tag exists. One such run on this branch. Only a tag
-  can publish, as today
+- [x] S4.7 The second build, as question 1 decides (line 34)
+- [x] S4.8 A run of the release workflow with `publish=false` accepts a commit without a tag, so
+  that a release can be tried before its tag exists. Only a tag can publish, as today
+- [x] S4.9 A first such run on this branch. The lists of S4.5 get what the packers of the real
+  installers add (F85, F87)
+- [x] S4.10 What an independent review of this wave found (F94 to F103)
+- [x] S4.11 A second run is green, with every check on real installers
 
-**Acceptance:** SPEC-0015 has no line left. The run of S4.8 is green, with the checks of S4.5 on
+**Acceptance:** SPEC-0015 has no line left. The run of S4.11 is green, with the checks of S4.5 on
 real installers of Windows and Linux. Nothing is published.
 **Tests:** the names of the table, and a made-up bad package for each rule of S4.5.
 
@@ -377,7 +399,7 @@ of that plan.
 
 ## Risks and rollback
 
-- **A release check that is too strict blocks a release.** This is why S4.8 comes before the
+- **A release check that is too strict blocks a release.** This is why S4.9 comes before the
   merge, and why Wave 4 is a pull request of its own.
 - **The variables of S4.4 could come back** if the application and `seeky-bench` were built by
   one command, because Cargo then joins their features. A release builds the application
@@ -731,11 +753,77 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   or Portuguese, no field, and no download asks for an account or a key; three texts say that
   there is none. Nothing in the packages, the settings, or the code replaces the program. No
   defect found. Nine rules broken on purpose were noticed
+- 2026-12-26 — llm:claude-opus-5-6 — S4.1 done: lines 35, 39, 42, 43, and 44. The tests run the
+  scripts of `release.yml` as they are, with made-up installers and a made-up GitHub: 16 faults,
+  from a changed installer to a file that comes back damaged, and none ends in a public release.
+  No defect found there. Sixteen rules broken on purpose: 15 were noticed, and the other, the
+  size of a file, is also covered by its digest. CI now runs the tests of `tools/seeky-release`.
+  Line 47 moves to S4.3, which changes the same script
+- 2026-12-26 — llm:claude-opus-5-6 — S4.2 done: lines 32, 36, and 38. The two programs inside
+  `release.yml` moved to `tools/seeky-release/tag_release.py`, first without a change: old and
+  new wrote the same files. Now the notes are in both languages and name what each file needs,
+  the same as the matrix of the spec, the packages, and the image of the build. A signature that
+  is not known stops the release, and so does a claim without a report. CI looks at the claims
+  of the open section too, so that an entry is refused when it is written and not at the tag. In
+  all of 0.7, four entries would have been refused, one of them without need. F81 was found and
+  corrected. Thirteen rules broken on purpose were all noticed
+- 2026-12-26 — llm:claude-opus-5-6 — S4.3 done: lines 45, 46, and 47. A tag is refused unless CI
+  and the smoke gate each have a green run of its own commit, started by a push or by hand. The
+  run of a pull request, which passes over the tests, no longer counts. The smoke gate runs for
+  each commit of `main` and compares it with the last one that passed there, so a drop that was
+  merged all the same stays red; what the merged pull request was allowed to change stays
+  allowed. Windows is built on `windows-2025`, the image that `windows-latest` means today, and
+  the notes name both images. The tests run both scripts in a made-up repository. Twenty-one
+  rules broken on purpose: all noticed, three of them only after the tests were made more
+  precise
 - 2026-12-26 — llm:claude-opus-5-6 — Correction of S3.1 (F83). CI on Linux gave another order to
   files that are equally near, which the test did not allow. It now compares how near the files
   are, computed from whole numbers, and allows a difference of 0.001: the index keeps 16 bits
   for each number of a vector, and three files that differ by 0.0004 are equal for it. 64 runs
   in parallel passed, and the same five broken rules are noticed
+- 2026-12-26 — llm:claude-opus-5-6 — S4.4 done: line 41 (F2, F84). The variables for tests exist
+  only in debug builds, and those for measurements only with the Cargo feature
+  `measurement-variables`, which `seeky-bench` alone turns on; one module of `seeky-core` reads them all.
+  `OCR_REC_MAX_BATCH` is now `SEEKY_OCR_REC_MAX_BATCH`. Seen in a release build of the app: none
+  of the names is in its file, except the two for everybody, `SEEKY_LOG` and
+  `SEEKY_STARTUP_LOG`. Eight rules broken on purpose were noticed
+- 2026-12-26 — llm:claude-opus-5-6 — S4.5 done: lines 30, 31, 33, and 37, and the test of R30
+  from F13. `tools/seeky-release/payload.py` unpacks each installer before the step that copies
+  it to the upload. It refuses a missing or unexpected file, an address that nobody decided on,
+  a way to update itself, a variable for developers, a secret, a folder of the builder, and the
+  time of the build. The pages of the window are read from their folder, because they are
+  compressed in the program, which has to name each of them. The linker of Windows now writes a
+  number made from the content in place of the time (`/Brepro`): linked twice here, the two
+  programs were the same to the last byte. Tried on that program, the checks found nothing after
+  two rules were made precise. Twenty-nine rules broken on purpose were all noticed. Not seen
+  yet: real installers (S4.9)
+- 2026-12-26 — llm:claude-opus-5-6 — S4.8 done: a run that somebody starts without a tag builds
+  and checks the installers of a branch. It needs no green CI, and its commit need not be on
+  `main`. A new job, `assemble`, gathers the files and writes the notes in every run, so that a
+  trial sees them too; the job that publishes only sends those files. Only a tag can be
+  published. In a trial the changes of the version can still stand under Unreleased. Of thirteen
+  rules broken on purpose, twelve were noticed; for the last one the test became stricter
+- 2026-12-26 — llm:claude-opus-5-6 — S4.6 done: line 40. Each of the seven exceptions of
+  `deny.toml` says who approved it, until when (2027-03-31), and what ends it. The first job of
+  a release, and of a trial, refuses one that is over. The CI of each commit looks only at the
+  form, without the day of today. The step was done by a second agent and reviewed here. It
+  found four entries that ended the first draft with an error of Python in place of a refusal:
+  one without a reason, one for a crate, an impossible day, and a file without exceptions.
+  Thirteen rules broken on purpose were all noticed
+- 2026-12-26 — llm:claude-opus-5-6 — S4.7 done: SPEC-0015 v0.9 says what the release really
+  does. R11 keeps the part that is done; the second build is the new R35, `Open`, as question 1
+  decided (line 34). R20 is `Implemented`, because both its tests exist. R2, R26, R30, R33, and
+  R34 name the checks of this wave. Promised tests that run now are no longer called inspections
+- 2026-12-26 — llm:claude-opus-5-6 — S4.9 done: a first trial on this branch (run 51954530423,
+  commit `f300e4e4`) built the five real installers and looked into them. Nothing was missing.
+  There was no secret, no folder of the builder, and no time of the build in the program. Not on
+  the lists were a picture in the Windows setup, a library of Tauri in the `.deb` and the `.rpm`
+  (F85), two addresses in texts of the D-Bus library, and 402 files of WebKitGTK and GTK in the
+  AppImage. They are expected now, each at its place, and a `*` stands for a part of one name
+  only. What Seeky downloads on request, such as the ONNX Runtime, stays refused among these
+  libraries. The notes and R6 said that the AppImage needs WebKitGTK; it brings it along (F87).
+  F86 waits for the maintainer. The step was done by a second agent and reviewed here; all 46
+  rules broken on purpose were noticed
 - 2026-12-26 — llm:claude-opus-5-6 — S2.20 done (F89). The smoke gate of pull request 238
   failed: it indexes one folder twice, and the second time one question had another order. The
   cause is S2.1, which gave the reindex the walk with several threads. A walk now gives its
@@ -748,3 +836,20 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   and 1,000 runs passed. Then every test that this branch adds ran 40 times in the same way. One
   of 4,400 runs failed, because the computer had little free memory. A test with a made-up model
   does not look at that any more. Then 4,400 runs with 20 at once passed.
+- 2026-12-26 — llm:claude-opus-5-6 — S4.10 done. An agent that wrote none of this wave read it
+  and reported twelve findings; each was checked in the code and most were tried. All are
+  corrected with a test (F94 to F103), but for one part of F98, with its reason. The review is
+  not an approval: that is the pull request. The corrections were made by two other agents and
+  reviewed here. The rules of the new parts were broken one by one, 65 in all; each break is
+  noticed, the one about a link only on Linux. The old way to find a folder of the builder
+  failed its test on Linux, which CI had not run yet, and is corrected too
+- 2026-12-26 — llm:claude-opus-5-6 — S4.11, second run. Both builds are green and the look into
+  the five real installers found no problem. The job that writes the notes stopped (F104), and
+  one test failed in CI on Linux (F105). Both are corrected; a third run follows
+- 2026-12-26 — llm:claude-opus-5-6 — S4.11 done, and with it the plan. The third run of the
+  release workflow is green (run 51968200701): both builds, the look into the five real
+  installers, the notes, and the digests; nothing was published. The whole CI is green on the
+  same commit (run 51968205678). All 47 lines are settled; one of them,
+  `npu_parity_gate_on_real_device`, stays in `known-missing.txt` with its approved reason and
+  waits for a device. The notes link to files of the repository with addresses that do not work
+  on the page of a release; the next plan corrects that.

@@ -1723,25 +1723,25 @@ impl Store {
 }
 
 fn hooks_with_environment(mut hooks: TestHooks) -> TestHooks {
-    if let Ok(value) = std::env::var("SEEKY_HIGH_DF_RATIO")
+    if let Some(value) = seeky_core::measurement_variable("SEEKY_HIGH_DF_RATIO")
         && let Ok(ratio) = value.parse::<f64>()
     {
         hooks.high_df_ratio = Some(ratio);
     }
-    if let Ok(value) = std::env::var("SEEKY_HIGH_DF_MIN_PASSAGES")
+    if let Some(value) = seeky_core::measurement_variable("SEEKY_HIGH_DF_MIN_PASSAGES")
         && let Ok(passages) = value.parse::<u64>()
     {
         hooks.high_df_min_passages = Some(passages);
     }
-    let Ok(value) = std::env::var("SEEKY_STORE_FAIL_POINT") else {
+    let Some(value) = seeky_core::development_variable("SEEKY_STORE_FAIL_POINT") else {
         return hooks;
     };
-    hooks.fail_point = match value.as_str() {
-        "before_commit" => Some(FailPoint::BeforeCommit),
-        "after_sqlite_commit" => Some(FailPoint::AfterSqliteCommit),
-        "sqlite_full" => Some(FailPoint::SqliteFull),
-        "migration_step" => Some(FailPoint::MigrationStep),
-        "during_gc" => Some(FailPoint::DuringGarbageCollection),
+    hooks.fail_point = match value.to_str() {
+        Some("before_commit") => Some(FailPoint::BeforeCommit),
+        Some("after_sqlite_commit") => Some(FailPoint::AfterSqliteCommit),
+        Some("sqlite_full") => Some(FailPoint::SqliteFull),
+        Some("migration_step") => Some(FailPoint::MigrationStep),
+        Some("during_gc") => Some(FailPoint::DuringGarbageCollection),
         _ => hooks.fail_point,
     };
     hooks

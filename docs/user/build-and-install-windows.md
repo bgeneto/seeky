@@ -123,8 +123,8 @@ cargo run --locked -p seeky-publish --bin seeky-notices -- `
     --output apps/desktop/src-tauri/resources/notices.md
 ```
 
-Set the release workflow's commit timestamp and Rust path remapping from the
-repository root, then build with the configuration that bundles the notices:
+Set the commit timestamp and the compiler options of the release workflow from
+the repository root, then build with the configuration that bundles the notices:
 
 ```powershell
 $env:SOURCE_DATE_EPOCH = git log -1 --format=%ct
@@ -135,6 +135,7 @@ $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else {
 $env:CARGO_ENCODED_RUSTFLAGS = @(
     "--remap-path-prefix=$repoRoot=/src"
     "--remap-path-prefix=$cargoHome=/cargo"
+    "-Clink-arg=/Brepro"
 ) -join [char]31
 Set-Location apps/desktop
 npm run tauri -- build --ci --config src-tauri/tauri.release.conf.json
