@@ -1358,6 +1358,27 @@ impl Store {
         Ok(())
     }
 
+    /// Whether a full disk paused the writes, until [`Self::resume_writes`] (R15).
+    #[must_use]
+    pub fn writes_paused(&self) -> bool {
+        self.inner.paused.load(Ordering::SeqCst)
+    }
+
+    /// Free bytes on the volume of the data directory.
+    ///
+    /// # Errors
+    ///
+    /// The I/O failure of the probe.
+    pub fn free_bytes(&self) -> std::io::Result<u64> {
+        self.inner.disk.free_bytes()
+    }
+
+    /// The least free bytes with which a generation is built (R39).
+    #[must_use]
+    pub fn min_free_bytes(&self) -> u64 {
+        self.inner.config.min_free_bytes
+    }
+
     /// Typed store events (full disk, low disk, invalid instance, state change).
     #[must_use]
     pub fn subscribe(&self) -> Receiver<StorageEvent> {

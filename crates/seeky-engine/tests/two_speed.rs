@@ -11,14 +11,15 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config, lexical_engine, write_documents};
+use common::volume::Volume;
+use common::{GatedExtraction, NoopEvents, TestDir, config, lexical_engine, write_documents};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, GovernorMode, InferError, JobState, Lane,
     Modality, ModelRole, Precision, ProviderKind, ReindexScope, RelPath, TaggedVector,
     TextEmbedder, UnitRef,
 };
 use seeky_engine::indexing::{ChangeKind, FileChangeEvent, ReconcileScope};
-use seeky_engine::{Engine, EngineConfig, SearchRequest};
+use seeky_engine::{Engine, EngineConfig, SearchRequest, StandIns};
 use seeky_store::{
     BackendDefaults, EmbedRequest, GenerationRecipe, Store, StoreConfig, TEXT_CHUNKING_KEY,
     TEXT_INPUT_RECIPE_VERSION, VectorChoice, VolumeDiskSpace, WriteCommand,
@@ -2235,193 +2236,87 @@ fn deleted_file_is_absent_from_the_next_snapshot() -> common::TestResult {
 }
 
 // ---------------------------------------------------------------------------
-// R33: disk pressure pauses indexing, keeps search, and resumes on backoff
+// R33: a full disk pauses indexing, search goes on, and so does indexing later
 // ---------------------------------------------------------------------------
 
-const DISK_CHILD_ENV: &str = "SEEKY_DISK_TEST_DIR";
-
-fn commit_file_with_passages(
-    store: &Store,
-    root: &str,
-    path: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let content = std::fs::read_to_string(path)?;
-    let (size, modified, modified_ns) = on_disk_signature(path)?;
-    let passages: Vec<seeky_store::PassageRecord> = seeky_extract::chunk_text(&content)
-        .into_iter()
-        .enumerate()
-        .map(|(ordinal, (text, start, end))| seeky_store::PassageRecord {
-            ordinal: ordinal as i64,
-            token_len: Some(seeky_extract::estimate_tokens(&text)),
-            text,
-            page: None,
-            start: start as i64,
-            end: end as i64,
-            locator: None,
-            heading_path: None,
-        })
-        .collect();
-    store
-        .writer()
-        .submit(WriteCommand::CommitFile {
-            file: seeky_store::FileRecord {
-                root_id: root.to_string(),
-                path: path.to_path_buf(),
-                title: path
-                    .file_stem()
-                    .map(|stem| stem.to_string_lossy().to_string())
-                    .unwrap_or_default(),
-                ext: "txt".into(),
-                size,
-                modified,
-                modified_ns,
-                file_key: None,
-                language: Some("en".into()),
-                doc_context: None,
-                lossy_replacements: 0,
-                extract_recipe: None,
-                content,
-            },
-            passages,
-            jobs_done: Vec::new(),
-        })?
-        .wait()?;
-    Ok(())
-}
-
-/// Seed two committed files, one active fake-space generation, and a pending
-/// semantic job for each. The startup reconcile sees both files unchanged and
-/// the open-time backfill finds every unembedded file already pending (field
-/// bug F2), so the first writer commit after the child opens is the semantic
-/// batch. A file with neither a vector nor a semantic job would be the F2 bug
-/// state itself, which the open now repairs with a write of its own.
-fn seed_disk_pressure(test_dir: &TestDir, corpus: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let probe = FakeEmbedder::new(Arc::new(Recorder::default()));
-    let store = open_store(test_dir)?;
-    let root = add_root_unwatched(&store, corpus)?;
-    for name in ["alpha.txt", "beta.txt"] {
-        commit_file_with_passages(&store, &root, &corpus.join(name))?;
-    }
-    store
-        .writer()
-        .submit(WriteCommand::BeginGeneration(building_generation_recipe(
-            &probe,
-        )))?
-        .wait()?;
-    let generation = store
-        .generation_status()?
-        .into_iter()
-        .find(|status| status.channel == seeky_core::ChannelId::text())
-        .and_then(|status| status.building)
-        .expect("a text generation");
-    store
-        .writer()
-        .submit(WriteCommand::Promote(generation))?
-        .wait()?;
-    let jobs = ["alpha.txt", "beta.txt"]
-        .into_iter()
-        .map(|name| seeky_core::NewJob {
-            root_id: root.clone(),
-            rel_path: RelPath(name.into()),
-            lane: Lane::Semantic,
-            trigger: seeky_core::JobTrigger::Reconcile,
-            priority: seeky_core::BAND_RECONCILE,
-            generation,
-            enqueued_at_ms: seeky_engine::indexing::now_ms(),
-        })
-        .collect();
-    store
-        .writer()
-        .submit(WriteCommand::EnqueueJobs(jobs))?
-        .wait()?;
-    store.shutdown()?;
-    Ok(())
-}
-
-fn disk_full_child() -> ! {
-    let dir = std::env::var(DISK_CHILD_ENV).expect("SEEKY_DISK_TEST_DIR");
-    let recorder = Arc::new(Recorder::default());
-    let engine = Engine::open_with_embedder_for_test(
-        EngineConfig {
-            data_dir: PathBuf::from(dir),
-            resource_dir: None,
-        },
-        Arc::new(NoopEvents),
-        Arc::new(FakeEmbedder::new(recorder)),
-    )
-    .expect("child engine");
-    let paused = wait_until(|| {
-        let status = engine.index_control().status();
-        status.lanes[1].paused == Some(seeky_core::PauseReason::DiskFull)
-    });
-    assert!(
-        paused,
-        "the semantic lane pauses on the full disk: {:?}",
-        engine.index_control().status()
-    );
-    // Search serves the already committed file while indexing is paused.
-    let response = engine
-        .search(&SearchRequest {
-            query: "alpha".into(),
-            limit: Some(5),
-        })
-        .expect("search while paused");
-    assert!(
-        response
-            .hits
-            .iter()
-            .any(|hit| hit.path.ends_with("alpha.txt")),
-        "search never waits for indexing: {response:?}"
-    );
-    let resumed = wait_until(|| {
-        let status = engine.index_control().status();
-        status.lanes[1].paused.is_none() && coverage_complete(&engine, 2)
-    });
-    assert!(
-        resumed,
-        "the backoff resumes and the job completes: {:?}",
-        engine.index_control().status()
-    );
-    assert_eq!(engine.index_control().status().lanes[1].failed, 0);
-    engine.shutdown().expect("child shutdown");
-    std::process::exit(0);
-}
-
-// SPEC-0007-R33: a full disk pauses indexing without losing jobs, search keeps
-// serving, and the pipeline resumes automatically when writes are accepted
-// again. The fail point is one-shot and lives in a child process because the
-// store reads it from the environment at open (the crash-harness pattern).
+// SPEC-0007-R33: the disk gets full while a file is read, or while its vectors are
+// made. No job is lost, search goes on, and so does the pipeline when there is room.
 #[test]
 fn disk_full_pauses_indexing_and_search_continues() -> common::TestResult {
-    if std::env::var(DISK_CHILD_ENV).is_ok() {
-        disk_full_child();
-    }
-    let test_dir = TestDir::new("two-speed-disk-full")?;
-    let corpus = test_dir.join("corpus");
-    write(
-        &corpus.join("alpha.txt"),
-        "The alpha agreement is committed before the disk fills.",
-    )?;
-    write(
-        &corpus.join("beta.txt"),
-        "The beta schedule describes the budget after the pause.",
-    )?;
-    seed_disk_pressure(&test_dir, &corpus)?;
+    for while_it_is_read in [true, false] {
+        let test_dir = TestDir::new("two-speed-disk-full")?;
+        let corpus = test_dir.join("corpus");
+        write(
+            &corpus.join("alpha.txt"),
+            "The alpha agreement is committed before the disk is full.",
+        )?;
+        let (volume, gate) = (Volume::new(), Gate::new());
+        let embedder = FakeEmbedder::new(Arc::default()).park_at(1, gate.clone());
+        let reads = GatedExtraction::new();
+        let stand_ins = StandIns {
+            embedder: Some(Arc::new(embedder)),
+            extraction: Some(reads.clone()),
+            volume: Some((Arc::new(volume.clone()), volume.hooks())),
+            ..StandIns::default()
+        };
+        let engine = Engine::open_with_stand_ins_for_test(
+            config(&test_dir),
+            Arc::new(NoopEvents),
+            stand_ins,
+        )?;
+        let root = engine.add_root(&corpus)?;
+        engine.set_root_watching(&root.id, false)?;
+        engine.index_path(&corpus)?;
+        assert!(wait_until(|| coverage_complete(&engine, 1)));
 
-    let output = std::process::Command::new(std::env::current_exe()?)
-        .arg("--exact")
-        .arg("disk_full_pauses_indexing_and_search_continues")
-        .arg("--nocapture")
-        .env(DISK_CHILD_ENV, data_dir(&test_dir))
-        .env("SEEKY_STORE_FAIL_POINT", "sqlite_full")
-        .env("RUST_BACKTRACE", "1")
-        .output()?;
-    assert!(
-        output.status.success(),
-        "the pipe resumes after the one-shot disk failure: stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+        write(
+            &corpus.join("beta.txt"),
+            "The beta schedule describes the budget after the pause.",
+        )?;
+        let reading = while_it_is_read.then(|| reads.gate.lock().unwrap());
+        submit(&engine, &root.id, "beta.txt", ChangeKind::Created);
+        if while_it_is_read {
+            assert!(wait_until(|| reads.given().len() == 2));
+        } else {
+            assert!(gate.wait_entered(Duration::from_secs(60)));
+        }
+        volume.fill();
+        drop(reading);
+        gate.release();
+        let lanes = || engine.index_control().status().lanes;
+        let full = Some(seeky_core::PauseReason::DiskFull);
+        let paused = || lanes().map(|lane| lane.paused);
+        assert!(
+            wait_until(|| paused() == [full, full, None]),
+            "{:?}",
+            lanes()
+        );
+        let finds = |query: &str| -> Result<bool, Box<dyn std::error::Error>> {
+            let request = SearchRequest {
+                query: query.into(),
+                limit: Some(5),
+            };
+            let hits = engine.search(&request)?.hits;
+            Ok(hits.iter().any(|hit| hit.path.contains(query)))
+        };
+        assert!(finds("alpha")?);
+        assert_eq!(finds("beta")?, !while_it_is_read);
+        let jobs = [u64::from(while_it_is_read), 1, 0];
+        assert_eq!(lanes().map(|lane| lane.pending), jobs, "the jobs wait");
+
+        volume.make_room();
+        // The end of a search wakes the lanes, which look at the disk.
+        assert!(finds("alpha")?);
+        assert!(
+            wait_until(|| coverage_complete(&engine, 2)),
+            "{:?}",
+            lanes()
+        );
+        assert!(finds("beta")?);
+        assert_eq!(paused(), [None; 3]);
+        assert_eq!(lanes().map(|lane| lane.failed), [0; 3]);
+        engine.shutdown()?;
+    }
     Ok(())
 }
 

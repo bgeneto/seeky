@@ -374,10 +374,16 @@ impl ReconcileCoordinator {
     /// (SPEC-0007-R63): a rescan or a degraded-watcher reconcile must not be
     /// dropped because another walk happened to be running.
     ///
-    /// While the store's pages are unchecked nothing starts: a run over every
-    /// root follows the check (SPEC-0007-R64).
+    /// While the store's pages are unchecked or the disk is full nothing starts: a
+    /// run over every root follows (SPEC-0007 R33, R64).
     pub(crate) fn spawn(self: &Arc<Self>, scope: ReconcileScope) {
         self.start(scope, false);
+    }
+
+    /// Whether a full disk holds the runs back. A run over every root follows
+    /// (SPEC-0007-R33).
+    pub(super) fn no_room(&self) -> bool {
+        super::room::no_room(&self.store, &self.governor)
     }
 
     /// Hold every run back until the store's pages are checked. A caller that
@@ -414,9 +420,15 @@ impl ReconcileCoordinator {
                 return;
             }
             let control = self.governor.control();
-            if control.pages() == Pages::Damaged || control.is_stopping() {
+            if control.pages() == Pages::Damaged || control.is_stopping() || self.no_room() {
                 return;
             }
+            // This run takes the place of one that waited for the end of a pause.
+            let scope = if std::mem::take(&mut state.deferred) {
+                ReconcileScope::All
+            } else {
+                scope
+            };
             if state.running {
                 state.queued = Some(merge_scope(state.queued.take(), scope));
                 return;
@@ -428,7 +440,6 @@ impl ReconcileCoordinator {
             let scope = merge_scope(state.queued.take(), scope);
             state.running = true;
             state.thread_active = true;
-            state.deferred = false;
             state.cancel = Some(Arc::new(AtomicBool::new(false)));
             state.failed = None;
             self.scanned.store(0, Ordering::SeqCst);
@@ -487,7 +498,7 @@ impl ReconcileCoordinator {
             }
             return ReconcileReport::default();
         }
-        self.begin();
+        self.begin(scope);
         self.execute(scope)
     }
 
@@ -519,11 +530,7 @@ impl ReconcileCoordinator {
 
     /// Resume a run deferred by a paused governor.
     pub(crate) fn resume_deferred(self: &Arc<Self>) {
-        let deferred = self
-            .state
-            .lock()
-            .map(|state| state.deferred && !state.running)
-            .unwrap_or(false);
+        let deferred = self.state.lock().is_ok_and(|state| state.deferred);
         if deferred && self.governor.status().mode != GovernorMode::Paused {
             self.spawn(ReconcileScope::All);
         }
@@ -572,11 +579,11 @@ impl ReconcileCoordinator {
         self.execute(scope);
     }
 
-    fn begin(&self) {
+    fn begin(&self, scope: &ReconcileScope) {
         self.pause.release();
         if let Ok(mut state) = self.state.lock() {
             state.running = true;
-            state.deferred = false;
+            state.deferred &= *scope != ReconcileScope::All;
             state.cancel = Some(Arc::new(AtomicBool::new(false)));
             state.failed = None;
         }
@@ -666,6 +673,10 @@ impl ReconcileCoordinator {
                     _ => JobErrorKind::Store,
                 });
                 report.degraded = true;
+                if self.no_room() {
+                    // The other roots would not find any either.
+                    break;
+                }
             }
             if cancel.load(Ordering::SeqCst) {
                 report.cancelled = true;
@@ -1001,7 +1012,7 @@ impl ReconcileCoordinator {
         if let Ok(mut state) = self.state.lock() {
             state.failed = report.failed;
             state.last = Some(report);
-            if stopping {
+            if stopping || self.no_room() {
                 state.queued = None;
             }
             // Hand a queued request to the spawn thread without a gap, so
@@ -1349,6 +1360,7 @@ fn walk_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seeky_core::{Lane, PauseReason};
 
     // SPEC-0007-R29: no journal is enabled by default; the walk is the only
     // reconcile path in this build.
@@ -1430,25 +1442,60 @@ mod tests {
         }
     }
 
-    // SPEC-0007-R64: a run that was queued behind the one a shutdown cancels
-    // does not start.
+    /// As if a thread were in the middle of a run.
+    fn pretend_to_run(coordinator: &ReconcileCoordinator, queued: Option<ReconcileScope>) {
+        let mut state = coordinator.state.lock().expect("state");
+        state.running = true;
+        state.thread_active = true;
+        state.queued = queued;
+    }
+
+    // SPEC-0007-R33, R64: a run that was queued behind the one that a shutdown cancels
+    // or that a full disk ends does not start. After the full disk one follows.
     #[test]
     fn a_queued_run_is_dropped_when_the_engine_stops() {
-        for stops in [false, true] {
-            let scratch = Scratch::new(&format!("stop-{stops}"));
+        for (what, dropped) in [("goes on", false), ("stops", true), ("full", true)] {
+            let scratch = Scratch::new(&format!("stop-{what}"));
             let coordinator = &scratch.coordinator;
-            {
-                let mut state = coordinator.state.lock().expect("state");
-                state.running = true;
-                state.thread_active = true;
-                state.queued = Some(ReconcileScope::All);
-            }
-            if stops {
+            pretend_to_run(coordinator, Some(ReconcileScope::All));
+            if what == "stops" {
                 scratch.control.stop();
+            } else if what == "full" {
+                let governor = &coordinator.governor;
+                governor.add_lane_pause_and_emit(Lane::Fast, PauseReason::DiskFull);
             }
             coordinator.finish(ReconcileReport::default());
-            assert_eq!(coordinator.claim_queued().is_none(), stops);
+            assert_eq!(coordinator.claim_queued().is_none(), dropped, "{what}");
         }
+    }
+
+    // SPEC-0007 §5.6: a run that waits for the end of a pause covers every folder. One
+    // that starts first for a single folder does not take that away.
+    #[test]
+    fn a_run_that_waits_for_the_end_of_a_pause_is_not_lost() {
+        let scratch = Scratch::new("deferred");
+        let coordinator = &scratch.coordinator;
+        let mode = |mode| coordinator.governor.set_mode(mode).expect("mode");
+        let deferred = || coordinator.state.lock().expect("state").deferred;
+        let one = ReconcileScope::Root("one".into());
+        mode(GovernorMode::Paused);
+        coordinator.spawn(ReconcileScope::All);
+        assert!(deferred());
+        mode(GovernorMode::Default);
+        let _ = coordinator.run_blocking(&one);
+        assert!(deferred(), "it still waits");
+        let _ = coordinator.run_blocking(&ReconcileScope::All);
+        assert!(!deferred(), "every folder was looked at");
+
+        mode(GovernorMode::Paused);
+        coordinator.spawn(one.clone());
+        assert!(deferred());
+        mode(GovernorMode::Default);
+        pretend_to_run(coordinator, None);
+        coordinator.spawn(one);
+        coordinator.finish(ReconcileReport::default());
+        assert_eq!(coordinator.claim_queued(), Some(ReconcileScope::All));
+        assert!(!deferred(), "this run takes its place");
     }
 
     // SPEC-0007-R73: when the listing of a folder ends with an error, the files

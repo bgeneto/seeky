@@ -9,18 +9,20 @@
 
 mod common;
 
+use common::volume::Volume;
 use common::{RecordingEvents, TestDir, TestResult, config};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GenerationId, GovernorHint, GovernorMode, ImageInput,
     IndexerEvent, InferError, JobErrorKind, JobOutcome, JobState, JobTrigger, Lane, Modality,
     ModelRole, NewJob, OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrLine, OcrPageText,
-    Precision, ProviderKind, ReindexScope, RelPath, TaggedVector, TextEmbedder, band_for_change,
+    PauseReason, Precision, ProviderKind, ReindexScope, RelPath, TaggedVector, TextEmbedder,
+    band_for_change,
 };
-use seeky_engine::Engine;
 use seeky_engine::indexing::{
     FakeClock, OcrLane, OcrMemorySignal, OcrPassHooks, OcrRasterizers, OcrRunConfig,
     ReconcileScope, now_ms,
 };
+use seeky_engine::{Engine, SearchRequest, StandIns};
 use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
 use seeky_store::{Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::{Path, PathBuf};
@@ -446,6 +448,98 @@ fn threshold_change_creates_no_generation_and_no_reembedding() -> TestResult {
         passages_after, passages_before,
         "stored passages must not be rewritten"
     );
+    Ok(())
+}
+
+/// The disk, if there is one, gets full while this engine reads the first page.
+struct FillsTheDisk(CountingOcrEngine, Mutex<Option<Volume>>);
+
+impl OcrEngine for FillsTheDisk {
+    fn identity(&self) -> &OcrCapabilityIdentity {
+        self.0.identity()
+    }
+
+    fn recognize_page_detailed(
+        &self,
+        image: ImageInput<'_>,
+        cancel: &CancelToken,
+    ) -> Result<OcrPageText, InferError> {
+        if let Some(volume) = self.1.lock().unwrap().take() {
+            volume.fill();
+        }
+        self.0.recognize_page_detailed(image, cancel)
+    }
+}
+
+// SPEC-0007-R33, SPEC-0009-R14: the disk is full when the OCR becomes ready, or gets
+// full while a page is read. The scan is read when there is room, and nothing failed.
+#[test]
+fn a_scan_is_read_when_there_is_room() -> TestResult {
+    for ready_too_late in [true, false] {
+        let test_dir = TestDir::new("ocr-no-room")?;
+        let corpus = test_dir.join("corpus");
+        std::fs::create_dir_all(&corpus)?;
+        std::fs::write(
+            corpus.join("scanned.html"),
+            "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+        )?;
+        let volume = Volume::new();
+        let stand_ins = StandIns {
+            embedder: Some(Arc::new(CountingEmbedder::new())),
+            ocr: Some(ocr_lane(OcrRunConfig::default())),
+            volume: Some((Arc::new(volume.clone()), volume.hooks())),
+            ..StandIns::default()
+        };
+        let engine = Engine::open_with_stand_ins_for_test(
+            config(&test_dir),
+            Arc::new(common::NoopEvents),
+            stand_ins,
+        )?;
+        let root = engine.add_root(&corpus)?;
+        engine.set_root_watching(&root.id, false)?;
+        let ocr = CountingOcrEngine::new("transcribed scan text");
+        let fills = (!ready_too_late).then(|| volume.clone());
+        let ocr = Arc::new(FillsTheDisk(ocr, Mutex::new(fills)));
+        let install = || engine.install_ocr_engine(Arc::clone(&ocr) as Arc<dyn OcrEngine>);
+        let index = || {
+            let report = engine.index_control().reconcile(ReconcileScope::All);
+            assert_eq!(report.created, 1, "{report:?}");
+        };
+        if ready_too_late {
+            index();
+            wait_for_idle(&engine);
+            volume.fill();
+            assert_eq!(install()?, 0, "it is ready, and nothing is queued");
+        } else {
+            install()?;
+            index();
+        }
+        let lanes = || engine.index_control().status().lanes;
+        let full = Some(PauseReason::DiskFull);
+        assert!(
+            wait_until(|| lanes().map(|lane| lane.paused) == [full, full, None]),
+            "{:?}",
+            lanes()
+        );
+        let read = if ready_too_late { vec![] } else { vec![1] };
+        assert_eq!(ocr.0.calls(), read);
+
+        volume.make_room();
+        let search = SearchRequest {
+            query: "transcribed".into(),
+            limit: None,
+        };
+        // The end of a search wakes the lanes, which look at the disk.
+        let found = || {
+            let found = engine.search(&search);
+            found.is_ok_and(|found| found.hits.len() == 1)
+        };
+        assert!(wait_until(found), "{:?}", lanes());
+        assert_eq!(ocr.0.calls(), [read, vec![1]].concat());
+        wait_for_idle(&engine);
+        assert_eq!(lanes().map(|lane| lane.failed), [0; 3]);
+        engine.shutdown()?;
+    }
     Ok(())
 }
 

@@ -5,7 +5,7 @@ use super::scopes::{TestResult, add_folder, job, paused};
 use super::*;
 
 /// Hand a change over as the watcher does, and wait until it is applied.
-fn report(harness: &Harness, name: &str, kind: ChangeKind) {
+pub(super) fn report(harness: &Harness, name: &str, kind: ChangeKind) {
     harness.scheduler.submit(FileChangeEvent {
         root_id: harness.root.clone(),
         rel_path: RelPath(name.into()),
@@ -20,6 +20,14 @@ fn report(harness: &Harness, name: &str, kind: ChangeKind) {
 /// Put a file into the index, whatever the index would take in. The index knows it
 /// as it is on the disk, if it is there.
 pub(super) fn commit(harness: &Harness, name: &str) -> TestResult {
+    commit_with(harness, name, Vec::new())
+}
+
+pub(super) fn commit_with(
+    harness: &Harness,
+    name: &str,
+    passages: Vec<seeky_store::PassageRecord>,
+) -> TestResult {
     let path = harness._dir.join("corpus").join(name);
     let ext = path.extension().expect("an extension");
     let not_there = FileSignature {
@@ -46,11 +54,31 @@ pub(super) fn commit(harness: &Harness, name: &str) -> TestResult {
     };
     let commit = WriteCommand::CommitFile {
         file,
-        passages: Vec::new(),
+        passages,
         jobs_done: Vec::new(),
     };
     harness.store.writer().submit(commit)?.wait()?;
     Ok(())
+}
+
+/// Save an exclusion. The lanes hear of it through [`read_exclusions`].
+pub(super) fn exclude(harness: &Harness, pattern: &str) -> TestResult {
+    let patterns = (
+        crate::exclusions::PATTERNS_KEY.to_owned(),
+        serde_json::to_string(&[pattern])?,
+    );
+    let save = WriteCommand::Settings(vec![patterns]);
+    harness.store.writer().submit(save)?.wait()?;
+    Ok(())
+}
+
+/// Lets the lanes hear of the saved exclusions.
+pub(super) fn read_exclusions(harness: &Harness) -> impl Fn() + Send + use<> {
+    let control = harness.scheduler.inner.control.clone();
+    let store = harness.store.clone();
+    move || {
+        control.exclusions.reload(&store).expect("exclusions");
+    }
 }
 
 // SPEC-0007-R42: what the index would not take in leaves it all the same: a code
@@ -59,14 +87,8 @@ pub(super) fn commit(harness: &Harness, name: &str) -> TestResult {
 #[test]
 fn removal_bypasses_the_ingress_gate() -> TestResult {
     let harness = paused("removal-gate", &[])?;
-    let patterns = (
-        crate::exclusions::PATTERNS_KEY.to_owned(),
-        r#"["private/"]"#.to_owned(),
-    );
-    let save = WriteCommand::Settings(vec![patterns]);
-    harness.store.writer().submit(save)?.wait()?;
-    let exclusions = harness.scheduler.live_exclusions();
-    exclusions.reload(&harness.store)?;
+    exclude(&harness, "private/")?;
+    read_exclusions(&harness)();
     let known = || harness.store.read()?.known_rel_paths(&harness.root);
     for name in ["tool.rs", "old.unknown", "private/note.txt"] {
         commit(&harness, name)?;

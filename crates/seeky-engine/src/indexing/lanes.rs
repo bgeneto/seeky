@@ -684,6 +684,9 @@ impl FileLaneExecutor {
                 let reason = crate::extraction::io_error_kind(kind);
                 return Err(not_indexed(reason, job.attempts));
             }
+            super::OcrStep::StoreFailed if super::room::no_room(&self.store, &self.governor) => {
+                return Err(JobExecution::interrupted());
+            }
             super::OcrStep::StoreFailed => {
                 return Err(not_indexed(JobErrorKind::Store, job.attempts));
             }
@@ -1726,8 +1729,12 @@ fn not_indexed(reason: JobErrorKind, attempts: u32) -> JobExecution {
 }
 
 /// End a job for which the store did not give or take something. A stale job is
-/// a removal that won the race, not a data failure.
+/// a removal that won the race, not a data failure, and a job for which the disk has
+/// no room is as it was (SPEC-0007-R33).
 fn store_failure(error: &seeky_store::StoreError, attempts: u32) -> JobExecution {
+    if error.is_out_of_room() {
+        return JobExecution::interrupted();
+    }
     let reason = if matches!(error, seeky_store::StoreError::StaleJob) {
         JobErrorKind::Vanished
     } else {
@@ -2127,6 +2134,14 @@ mod tests {
 
     /// A store with one root over a fresh directory.
     fn recipe_store(name: &str) -> (PathBuf, Store, String) {
+        recipe_store_on(name, &crate::indexing::fake_volume::Volume::new())
+    }
+
+    /// The same on this volume.
+    fn recipe_store_on(
+        name: &str,
+        volume: &crate::indexing::fake_volume::Volume,
+    ) -> (PathBuf, Store, String) {
         let dir = std::env::temp_dir().join(format!(
             "seeky-recipe-{name}-{}-{}",
             std::process::id(),
@@ -2137,9 +2152,10 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let store = Store::open(
+        let store = Store::open_with(
             seeky_store::StoreConfig::new(dir.join("data")),
-            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+            Arc::new(volume.clone()),
+            volume.hooks(),
         )
         .unwrap();
         let corpus = dir.join("corpus");

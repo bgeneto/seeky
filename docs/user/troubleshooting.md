@@ -187,8 +187,10 @@ computer, choose **Auto** or **CPU** as the backend there, and the notice goes a
 Free space before retrying. Provisioning checks required versus available space
 before installing and stops before a partial install
 ([SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)). When a write
-fails for lack of space, indexing pauses and search keeps serving what is already
-indexed; freeing space and retrying resumes instead of losing the index.
+fails for lack of space, indexing pauses, **Local Files** says so, and search keeps
+serving what is already indexed. Free some space and wait: within half a minute
+Seeky goes on by itself, and it looks at your folders again for what changed
+meanwhile.
 
 ## Where Seeky keeps its data, and how to reset
 

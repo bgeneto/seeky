@@ -6,14 +6,15 @@
 - **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
 - **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, §5.8, §5.9,
-  R9, R12, R20, R21, R22, R27, R36, R39, R41, R42, R63, R70, R73, R74, R75), SPEC-0008 (§5.9, R3, R4, R36),
-  SPEC-0009 (§5.6, R13), SPEC-0012 (§6.1), SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34).
+  R9, R12, R20, R21, R22, R27, R33, R36, R39, R41, R42, R63, R64, R70, R72, R73, R74, R75),
+  SPEC-0008 (§5.9, R3, R4, R36), SPEC-0009 (§5.6, R13), SPEC-0012 (§6.1), SPEC-0013 (R23),
+  SPEC-0015 (R11, R30, R33, R34).
   Only test names: SPEC-0002 (R19, R22, R61, R62), SPEC-0006 (R53, R59), SPEC-0009 (R36),
   SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S2.17
+- **Next:** S2.8
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -179,9 +180,9 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F52 | The old functions of `seeky-extract` that read a file (`extract.rs`) are still there. SPEC-0008-R6 says that they are gone. Only one tool still uses them | read | a small plan of its own, after pull request 234, which changes the spec of that tool |
 | F53 | R39 says that only one payload of v1 may hold a path. The health of the index names the folder that has a problem, as ADR-0092 decided | read | S2.7: R39 now says so |
 | F54 | A scanned page that cannot be opened at the instant of the OCR counts as failed for good. With many scans in the queue, the OCR comes hours after the file was read | read | S2.16 |
-| F55 | A change that Seeky sees while the disk is full is lost: it is written nowhere, and nothing looks for that file again when there is room | read | S2.17 |
+| F55 | A change that Seeky sees while the disk is full is lost: it is written nowhere, and nothing looks for that file again when there is room | run | S2.17 |
 | F56 | A passing failure is tried five times, for about 42 seconds. A file that a program holds for longer waits for its next change or for the next start | read | S2.16 |
-| F57 | While the disk is full, each lane reads one file again every second, and cannot write what it found | read | S2.17 |
+| F57 | While the disk is full, each lane reads one file again every second, and cannot write what it found | run | S2.17 |
 | F58 | A spreadsheet with the wrong extension, such as an `.xlsx` that a system saved as `.xls`, is called damaged: the library picks its reader by the extension, which SPEC-0008-R3 forbids | run | S2.15 |
 | F59 | A document of Word, Excel, or PowerPoint that is protected with a password is called damaged, not protected | run | not here: no line of this plan is about it. A small fix of its own, to be offered at the end. Before the next release, the spreadsheets need no further version for it ([D10](#decisions)) |
 | F60 | A job that failed once and waits for its next try is told as ended with an error. A reindex then answers too early, with an error for a file that is in the index half a second later | run: a test of S2.16 | S2.19 |
@@ -193,6 +194,17 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F66 | A scan that changes, and that is too long for one pass, keeps its old text: the first pass compares its pages, and the next one takes every stored page for a new one | run: 3 pages, one in each pass. Only the first was read again | not here: [D12](#decisions) |
 | F67 | A scan that changes while the text recognition is off keeps its old text, also after it is on again | run | not here: [D12](#decisions) |
 | F68 | A scan that loses pages keeps the text of the pages that are gone | run: 3 pages, then 2 | not here: [D12](#decisions) |
+| F69 | More than single files waits for the next start when a full disk refuses it: the check of a folder, a change of the exclusions, a kind of files that is switched, and the scans that a new OCR pack can read | run | S2.17 |
+| F70 | With less than 1 GiB free, the index of a new model is given up file by file, after five tries for each, and all indexing stops for a moment each time. A build that the disk refuses to begin is not tried again before the next start. No released version has a second model | run | S2.17 |
+| F71 | When there is too little room for a changed way to split words, Seeky does not open | run | S2.17 |
+| F72 | A disk that is full at the moment when a model or an OCR pack is ready ends its loading with an error, although it is loaded. The search by meaning then stays off until the next start | run | S2.17 |
+| F73 | A disk that is full while Seeky opens, before the engine listens to the store, leaves all writes refused until the next start | run | S2.17 |
+| F74 | A job whose end does not fit on the full disk is told as ended, and it runs again later | run | S2.17 |
+| F75 | During a pause, a check of one folder can take the place of the check of all folders that waits for the end of the pause | run | S2.17 |
+| F76 | A watched change that the store refuses for another passing reason, such as a failed write, is lost until the next start. R63 asks for a walk of its folder | read | not here: no promised test is about it. A small fix of its own, to be offered at the end |
+| F77 | A command that finds the disk full in the middle of a transaction tells nobody by itself, against SPEC-0006-R15 | read | not needed: after such an error SQLite refuses the whole transaction, and that refusal pauses the writes and is told |
+| F78 | A kind of files that is switched off, when an exit or a crash interrupts the removal and the disk of a folder is away, stays in the search for that folder until the disk is back | read | not done: rare, and it ends by itself when the disk is back |
+| F79 | Many older tests leave their folders in the temporary folder of the system. On this machine there were about 24,000 of them, with 2 GB | run: counted | not here: a small fix of its own, to be offered at the end |
 
 ## Approach and rejected alternatives
 
@@ -273,7 +285,8 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
   OCR, and each end of a job has its own reason: line 12 (F49, F51, F54, F56, F61, F62)
 - [x] S2.18 What ended without an answer, because a disk was away, is taken up again when the disk
   is back (F63)
-- [ ] S2.17 A change that Seeky sees while the disk is full is not lost (F55, F57)
+- [x] S2.17 Nothing is lost that a full disk refuses, and Seeky goes on when there is room (F55,
+  F57, F69 to F75, [D13](#decisions))
 - [ ] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
 - [ ] S2.14 The older tests that fail on a busy machine no longer depend on its speed (F44, F64),
   and a test that fails while it holds a lane ends (F45)
@@ -292,8 +305,8 @@ today, measured before and after S2.1.
 `a_scope_does_not_wait_for_a_file_that_a_reconcile_removed`,
 `a_watched_change_does_not_empty_a_folder_out_of_reach`,
 `a_listing_that_ends_with_an_error_is_not_complete`,
-`a_rename_that_is_old_news_does_not_fail_the_run`, and for S2.12, S2.13, and S2.18 the names
-that SPEC-0007 gained in R21, R12, R41, and R75.
+`a_rename_that_is_old_news_does_not_fail_the_run`, and for S2.12, S2.13, S2.17, and S2.18 the
+names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 
 ### Wave 3 — Providers and installation (SPEC-0012, SPEC-0013)
 
@@ -331,14 +344,15 @@ No wave changes a budget. S2.1 is the only step that can change a speed.
 
 - `crates/seeky-engine` (`src/indexing`, `src/generations.rs`, `src/engine.rs`, `tests`),
   `crates/seeky-store` (`src/{db,exit,generations,history,jobs,lib,reader,writer}.rs`, `tests`),
-  `crates/seeky-core/src/{indexing,infer}.rs`,
+  `crates/seeky-core/src/{indexing,infer,storage}.rs`,
   `crates/seeky-infer` (tests), the `Cargo.toml` of these crates and of `tools/seeky-bench`
 - `crates/seeky-extract/src/{detect,read,recipe,registry,zip_support}.rs`, its
   `ocr/{image,pdfium,raster}.rs` and `formats/{image,office,pdf,sheets}.rs`, and its tests
   (S2.15, S2.16)
 - `tools/spec-tests`, `tools/seeky-release`, `.github/workflows` (`release.yml`, `ci.yml`,
   `smoke-gate.yml`), `deny.toml`
-- the specs of the header, `AGENTS.md` §5 (one more command), `CHANGELOG.md`,
+- the specs of the header, `docs/architecture/indexing.md`, `docs/user` (troubleshooting, in both
+  languages), `AGENTS.md` §5 (one more command), `CHANGELOG.md`,
   `docs/plans/maintainer-queue.md`
 
 Shared with `2026-12-25-search-ranking`: `known-missing.txt`, `engine.rs`, `scheduler.rs`,
@@ -351,6 +365,7 @@ of that plan.
 | Variables for tests and measurements | no effect in the released program | `seeky-bench` and the tests: no change |
 | Release workflow | refuses more: a red smoke gate, an unexpected file, an expired exception | a tag that passes today can be refused, with the reason |
 | Recipe version of spreadsheets and images (ADR-0091) | from 1 to 2 | these files are read once more in the background after the update ([D10](#decisions)) |
+| The pause `disk_full` of a lane | it lasts until there is room, not a second or two. The semantic lane also shows it while only the index of a new model waits for room | the screen shows it as today: "paused: disk full" |
 | Database, settings, manifests | none | none |
 
 ## Risks and rollback
@@ -376,6 +391,26 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 | 3 | What happens to `tools/seeky-release`, which no release uses (F11)? | (a) a plan of its own: connect it or remove it, and correct the status of its requirements; (b) leave it | (a), after this plan. The 18 tests of this plan check the real workflow and do not need the answer | nothing here |
 
 ## Decisions
+
+### D13 — What waits for room on the disk, and what follows (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Options: (1) each place that writes takes note of what the full disk refused, and for which
+  folder; (2) nobody takes note: while the disk is full Seeky does nothing by itself, and when
+  there is room it does what it does at a start; (3) the store keeps what it refused
+- Chosen: (2). A start already finds everything again, so there is one way and not two. With (1)
+  every place needs a note of its own, and the next one forgets it: this is how F69 came to be.
+  (3) is against SPEC-0006-R15, which refuses writes until there is room.
+- The disk is tried again when 16 MiB more are free than at the refusal. A lane looks each time
+  that it wakes, which is at least every 30 seconds, so no timer runs for it. After half an hour
+  it is tried in any case, because a system can report a wrong number, for example with a quota.
+  Until now it was tried every second or two, each time by reading a file for nothing (F57).
+- What the user asks for is always tried: it may need little, or make room.
+- A low disk (less than 1 GiB free) holds back only the index of a new model. To pause the whole
+  semantic lane would leave new files without vectors on a computer that is always that full.
+- Not done: a fixed number of free bytes to go on (a small disk may never have them), and a queue
+  that waits together with its write (the watcher would then hold its folder for hours).
+- Revert: `crates/seeky-engine/src/indexing/room.rs` and what calls it
 
 ### D12 — Scans that change get a plan of their own (2026-12-26)
 
@@ -641,3 +676,12 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   the test got a file with two such jobs. In an index of 200,000 files, the new question to the
   database takes 10 to 90 ms for each walk of a folder. The search for all that a disk can
   interrupt found F66 to F68; they and F65 go to a plan of their own (D12). 66 lines left.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.17: while there is no room, the engine's own work waits,
+  and nobody takes note of what was refused; when there is room again, the engine does what it
+  does at a start (D13). That covers F55, F57, and F69 to F75 with one rule instead of nine
+  corrections. The tests run on a disk that they fill and empty themselves. Of 51 rules broken
+  on purpose, the tests notice 50. The other one is the pause of 50 ms after a refused commit,
+  which only matters until the lanes hear of the full disk. Breaking the rules also showed two
+  tests that proved less than they said, and three pieces of code that nothing needed; both are
+  corrected. Reading the same code found F76 to F79, and none of them is corrected here. 66
+  lines left.

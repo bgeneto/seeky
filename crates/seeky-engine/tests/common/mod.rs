@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
+#[path = "../../src/indexing/fake_volume.rs"]
+pub mod volume;
+
 pub type TestResult = Result<(), Box<dyn Error>>;
 
 const POC_COMMIT: &str = "5943bc61a3354978fe93750af71c1a3a3d16eb44";

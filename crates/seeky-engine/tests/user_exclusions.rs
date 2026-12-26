@@ -5,11 +5,16 @@
 
 mod common;
 
+use common::volume::Volume;
 use common::{GatedExtraction, NoopEvents, TestDir, TestResult, config};
 use seeky_core::{
-    GenerationId, HealthIssueKind, JobErrorKind, JobTrigger, Lane, NewJob, ReindexScope, RelPath,
+    GenerationId, HealthIssueKind, JobErrorKind, JobTrigger, Lane, NewJob, PauseReason,
+    ReindexScope, RelPath,
 };
-use seeky_engine::{Engine, ExclusionChange, ExclusionRefusal, GovernorMode, TestWatchEvent};
+use seeky_engine::{
+    Engine, ExclusionChange, ExclusionRefusal, GovernorMode, SearchRequest, StandIns,
+    TestWatchEvent,
+};
 use seeky_store::{SavedList, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -569,6 +574,96 @@ fn an_interrupted_exclusion_is_finished_at_the_next_start() -> TestResult {
         world.setting("index.exclusions_sweep_pending")?.as_deref(),
         Some("0")
     );
+    Ok(())
+}
+
+// SPEC-0007-R33: the disk is full right after a change was saved. What the change
+// takes out or lets in follows when there is room, also out of a folder that is away.
+#[test]
+fn a_saved_change_is_finished_when_there_is_room() -> TestResult {
+    type Change = fn(&World, &Engine) -> TestResult;
+    let exclude: Change = |world, engine| {
+        let saved = engine.set_exclusions(&world.subfolder(engine, "Archive"))?;
+        assert_eq!(saved.refused, []);
+        Ok(())
+    };
+    let code: Change = |_, engine| {
+        engine.set_code_indexing(!engine.code_indexing())?;
+        Ok(())
+    };
+    let (all, no_code) = (
+        ["Archive/a.txt", "b.txt", "c.rs"],
+        ["Archive/a.txt", "b.txt"],
+    );
+    // How many commits save the change, and what is indexed before and after it.
+    for (what, code_first, change, saves, away, before, after) in [
+        (
+            "exclusion",
+            true,
+            exclude,
+            2,
+            false,
+            &all[..],
+            &["b.txt", "c.rs"][..],
+        ),
+        (
+            "exclusion in a folder that is away",
+            true,
+            exclude,
+            2,
+            true,
+            &all[..],
+            &["b.txt", "c.rs"][..],
+        ),
+        ("code off", true, code, 1, false, &all[..], &no_code[..]),
+        ("code on", false, code, 1, false, &no_code[..], &all[..]),
+    ] {
+        let world = World::new("no-room", &all)?;
+        world.save("[]", &[])?;
+        world.set("index.code_indexing", if code_first { "1" } else { "0" })?;
+        let volume = Volume::new();
+        let stand_ins = StandIns {
+            volume: Some((Arc::new(volume.clone()), volume.hooks())),
+            ..StandIns::default()
+        };
+        let events = Arc::new(NoopEvents);
+        let engine = Engine::open_with_stand_ins_for_test(config(&world.dir), events, stand_ins)?;
+        let _ = engine.index_control().wait_for_reconcile(PATIENCE);
+        settle(&engine);
+        assert_eq!(indexed(&engine), before, "{what}");
+        // No commit of the start is still to come.
+        let _ = engine.store_commit_seq_for_test();
+
+        volume.fill_after(saves);
+        change(&world, &engine).map_err(|error| format!("{what}: {error}"))?;
+        let paused = || {
+            engine
+                .index_control()
+                .status()
+                .lanes
+                .map(|lane| lane.paused)
+        };
+        let full = Some(PauseReason::DiskFull);
+        assert!(wait_until(|| paused() == [full, full, None]), "{what}");
+        assert_eq!(indexed(&engine), before, "{what}: the disk took nothing");
+        if away {
+            std::fs::rename(world.dir.join("corpus"), world.dir.join("unplugged"))?;
+        }
+
+        volume.make_room();
+        // The end of a search wakes the lanes, which look at the disk.
+        engine.search(&SearchRequest {
+            query: "budget".into(),
+            limit: None,
+        })?;
+        assert!(
+            wait_until(|| indexed(&engine) == after),
+            "{what}: {:?}",
+            indexed(&engine)
+        );
+        assert_eq!(paused(), [None; 3], "{what}");
+        engine.shutdown()?;
+    }
     Ok(())
 }
 

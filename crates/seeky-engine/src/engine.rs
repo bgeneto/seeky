@@ -220,6 +220,17 @@ pub struct EngineConfig {
     pub resource_dir: Option<PathBuf>,
 }
 
+/// What a hardware-free test puts in the place of the real thing.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct StandIns {
+    pub embedder: Option<Arc<dyn TextEmbedder>>,
+    pub ocr: Option<Arc<crate::indexing::OcrLane>>,
+    pub extraction: Option<Arc<dyn ExtractionService>>,
+    /// The volume of the index, and the hooks of its store.
+    pub volume: Option<(Arc<dyn seeky_store::DiskSpace>, seeky_store::TestHooks)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ResolvedEngineConfig {
     pub data_dir: PathBuf,
@@ -1809,21 +1820,62 @@ fn prepare_text_generation(
     state: &Inner,
     descriptor: &seeky_core::ActiveModelDescriptor,
 ) -> Result<()> {
-    ensure_semantic_generation(&state.store, descriptor, analyzer_policy(state))?;
-    crate::generations::resume_build(&state.store)?;
+    let begun = ensure_semantic_generation(&state.store, descriptor, analyzer_policy(state));
+    or_wait_for_room(state, begun)?;
+    or_wait_for_room(state, crate::generations::resume_build(&state.store))
+}
+
+/// Too little room for a new generation is no failure: the active one serves until
+/// there is some (SPEC-0006-R39, SPEC-0007-R33).
+fn or_wait_for_room<T>(state: &Inner, step: Result<T>) -> Result<()> {
+    if let Some(refused) = refused_for_room(step)? {
+        state.scheduler.wait_for_room(&refused);
+    }
     Ok(())
 }
 
-/// Do what the open left out while the store's pages were unchecked
-/// (SPEC-0007-R64): apply the analyzer, start the lanes and the reconcile, sweep
-/// the classes that were switched, resume the build, queue what a model or an
-/// OCR engine loaded meanwhile can work on, and run the one-time backfills.
-fn resume_after_page_check(state: &Arc<Inner>) {
-    if let Err(error) = crate::analyzer::apply(&state.store, analyzer_policy(state)) {
-        tracing::warn!(error = %error, "the analyzer was not applied after the page check");
+/// The refusal of a step for which the disk has no room. Somebody has to wait for it.
+fn refused_for_room<T>(step: Result<T>) -> Result<Option<seeky_store::StoreError>> {
+    match step {
+        Ok(_) => Ok(None),
+        Err(EngineError::Storage(refused)) if refused.is_out_of_room() => {
+            tracing::warn!(error = %refused, "a new generation waits for room on the disk");
+            Ok(Some(refused))
+        }
+        Err(error) => Err(error),
     }
+}
+
+/// Do what the open left out while the store's pages were unchecked
+/// (SPEC-0007-R64): start the lanes and the reconcile, sweep the classes that were
+/// switched, and what [`resume_work`] does.
+fn resume_after_page_check(state: &Arc<Inner>) {
+    apply_analyzer(state);
     state.scheduler.page_check_passed();
     state.class_changes.page_check_passed();
+    resume_work(state);
+}
+
+/// Do what an open does, because nobody took note of what a full disk refused
+/// (SPEC-0007-R33). The walk of every folder is the scheduler's.
+fn resume_after_full_disk(state: &Arc<Inner>) {
+    apply_analyzer(state);
+    if let Err(error) = state.class_changes.resume_exclusions() {
+        tracing::warn!(error = %error, "changed exclusions were not applied");
+    }
+    resume_work(state);
+}
+
+fn apply_analyzer(state: &Inner) {
+    let applied = crate::analyzer::apply(&state.store, analyzer_policy(state));
+    if let Err(error) = or_wait_for_room(state, applied) {
+        tracing::warn!(error = %error, "the analyzer was not applied");
+    }
+}
+
+/// Resume the build, queue what a model or an OCR engine loaded meanwhile can work
+/// on, finish the removals of folders, and run the one-time backfills.
+fn resume_work(state: &Arc<Inner>) {
     // A model that is loading prepares its own generation; one of the two does
     // it at a time.
     let loading = state.engine_load.lock();
@@ -1834,11 +1886,11 @@ fn resume_after_page_check(state: &Arc<Inner>) {
     let has_model = loaded.is_some();
     let prepared = match loaded {
         Some(embedder) => prepare_text_generation(state, embedder.descriptor()),
-        None => crate::generations::resume_build(&state.store).map(|_| ()),
+        None => or_wait_for_room(state, crate::generations::resume_build(&state.store)),
     };
     drop(loading);
     if let Err(error) = prepared {
-        tracing::warn!(error = %error, "semantic build resume failed after the page check");
+        tracing::warn!(error = %error, "the build of the vectors was not resumed");
     }
     if has_model {
         let _ = state.scheduler.reenqueue_model_failures();
@@ -1846,7 +1898,7 @@ fn resume_after_page_check(state: &Arc<Inner>) {
     if state.ocr.active_identity().is_some()
         && let Err(error) = reenqueue_ocr_candidates(state)
     {
-        tracing::warn!(error = %error, "OCR candidates were not queued after the page check");
+        tracing::warn!(error = %error, "OCR candidates were not queued");
     }
     finish_root_removals(state);
     start_backfills(state);
@@ -2963,7 +3015,31 @@ impl Engine {
         resolved.ort_lib = None;
         resolved.webgpu_lib = None;
         resolved.pdfium_dll = None;
-        Self::open_resolved_with_ocr(resolved, events, true, None, None, Some(extraction))
+        let stand_ins = StandIns {
+            extraction: Some(extraction),
+            ..StandIns::default()
+        };
+        Self::open_resolved_with(resolved, events, true, stand_ins)
+    }
+
+    /// Open with every stand-in that a hardware-free test brings. Without an embedder
+    /// it is the `open_lexical` engine.
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_with_stand_ins_for_test(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        stand_ins: StandIns,
+    ) -> Result<Engine> {
+        let mut resolved = config.resolve()?;
+        let lexical = stand_ins.embedder.is_none();
+        if lexical {
+            resolved.model_dir = None;
+            resolved.ort_lib = None;
+            resolved.webgpu_lib = None;
+            resolved.pdfium_dll = None;
+        }
+        Self::open_resolved_with(resolved, events, lexical, stand_ins)
     }
 
     /// Inject a deterministic embedder for hardware-free tests.
@@ -2996,14 +3072,12 @@ impl Engine {
         embedder: Arc<dyn TextEmbedder>,
         ocr: Arc<crate::indexing::OcrLane>,
     ) -> Result<Engine> {
-        Self::open_resolved_with_ocr(
-            config.resolve()?,
-            events,
-            false,
-            Some(embedder),
-            Some(ocr),
-            None,
-        )
+        let stand_ins = StandIns {
+            embedder: Some(embedder),
+            ocr: Some(ocr),
+            ..StandIns::default()
+        };
+        Self::open_resolved_with(config.resolve()?, events, false, stand_ins)
     }
 
     /// Install the OCR engine a capability transition made available
@@ -3078,17 +3152,25 @@ impl Engine {
         test_lexical: bool,
         injected_embedder: Option<Arc<dyn TextEmbedder>>,
     ) -> Result<Engine> {
-        Self::open_resolved_with_ocr(config, events, test_lexical, injected_embedder, None, None)
+        let stand_ins = StandIns {
+            embedder: injected_embedder,
+            ..StandIns::default()
+        };
+        Self::open_resolved_with(config, events, test_lexical, stand_ins)
     }
 
-    fn open_resolved_with_ocr(
+    fn open_resolved_with(
         config: ResolvedEngineConfig,
         events: Arc<dyn EngineEvents>,
         test_lexical: bool,
-        injected_embedder: Option<Arc<dyn TextEmbedder>>,
-        injected_ocr: Option<Arc<crate::indexing::OcrLane>>,
-        injected_extraction: Option<Arc<dyn ExtractionService>>,
+        stand_ins: StandIns,
     ) -> Result<Engine> {
+        let StandIns {
+            embedder: injected_embedder,
+            ocr: injected_ocr,
+            extraction: injected_extraction,
+            volume,
+        } = stand_ins;
         let mut phases = OpenPhases::start();
         std::fs::create_dir_all(&config.data_dir).ok();
         // R13: the instance lock is taken before the store is opened, so a
@@ -3097,13 +3179,18 @@ impl Engine {
         let instance_lock =
             InstanceLock::acquire(&config.data_dir).map_err(|error| map_lock_error(&error))?;
         phases.end("engine.instance_lock");
+        let (disk, hooks) = volume.unwrap_or_else(|| {
+            let disk = VolumeDiskSpace::new(config.data_dir.clone());
+            (Arc::new(disk), seeky_store::TestHooks::default())
+        });
         // ADR-0096: the checks that read the whole index run after the open.
-        let store = Store::open(
+        let store = Store::open_with(
             StoreConfig {
                 defer_checks: true,
                 ..StoreConfig::new(config.data_dir.clone())
             },
-            Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
+            disk,
+            hooks,
         )?;
         let unchecked = store.page_check_pending();
         phases.end("engine.store_open");
@@ -3119,8 +3206,9 @@ impl Engine {
                 .ok()
                 .as_deref(),
         )?;
+        let mut refused = None;
         if !unchecked {
-            crate::analyzer::apply(&store, analyzer_policy)?;
+            refused = refused_for_room(crate::analyzer::apply(&store, analyzer_policy))?;
         }
         phases.end("engine.analyzer_apply");
         // A test-injected embedder and its semantic generation are in place
@@ -3475,6 +3563,21 @@ impl Engine {
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
         phases.end("engine.build_pipeline");
+        let weak = Arc::downgrade(&inner);
+        inner.scheduler.on_room_again(move || {
+            let weak = weak.clone();
+            // Off the lane's thread: a model that is loading holds it up.
+            let _ = std::thread::Builder::new()
+                .name("seeky-room-again".into())
+                .spawn(move || {
+                    if let Some(state) = weak.upgrade() {
+                        resume_after_full_disk(&state);
+                    }
+                });
+        });
+        if let Some(refused) = &refused {
+            inner.scheduler.wait_for_room(refused);
+        }
         // Start scheduler lanes only after `engine_state` is bound so the
         // semantic lane can never race ahead of initialization and fail with
         // `ModelUnavailable`.
@@ -3805,9 +3908,7 @@ impl Engine {
         // A model or space change clears the query-embedding cache
         // (SPEC-0002-R44).
         self.clear_query_cache();
-        ensure_semantic_generation(&self.inner.store, &descriptor, analyzer_policy(&self.inner))?;
-        crate::generations::resume_build(&self.inner.store)?;
-        Ok(())
+        prepare_text_generation(&self.inner, &descriptor)
     }
 
     /// Per-channel generation status, for the WP-3.7 lifecycle tests.

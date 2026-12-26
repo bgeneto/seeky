@@ -11,6 +11,8 @@ mod control;
 mod energy;
 #[cfg(test)]
 pub(crate) mod fake_ocr;
+#[cfg(test)]
+pub(crate) mod fake_volume;
 mod governor;
 mod ingress;
 mod lanes;
@@ -24,6 +26,7 @@ mod ocr_store;
 mod rate;
 mod reconcile;
 pub(crate) mod removal;
+mod room;
 pub(crate) mod scheduler;
 
 pub use batching::{Window, plan_window};
@@ -1197,9 +1200,6 @@ pub fn lane_label(lane: Lane) -> &'static str {
 #[must_use]
 pub fn store_error_kind(error: &seeky_store::StoreError) -> JobErrorKind {
     match error {
-        seeky_store::StoreError::DiskFull | seeky_store::StoreError::WritesPaused => {
-            JobErrorKind::Store
-        }
         seeky_store::StoreError::Io(_) => JobErrorKind::Io,
         seeky_store::StoreError::NotFound(_) => JobErrorKind::Vanished,
         _ => JobErrorKind::Store,

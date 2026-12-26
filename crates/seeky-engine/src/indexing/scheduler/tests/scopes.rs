@@ -62,7 +62,7 @@ pub(super) fn job(harness: &Harness, name: &str, lane: Lane, generation: Generat
     }
 }
 
-fn ran(harness: &Harness, name: &str) -> bool {
+pub(super) fn ran(harness: &Harness, name: &str) -> bool {
     let ran = harness.executor.ran.lock().expect("ran");
     ran.iter().any(|job| job.rel_path.as_str() == name)
 }
@@ -79,7 +79,7 @@ fn waits_for(harness: &Harness) -> Vec<String> {
 }
 
 /// The next job parks at the gate and then ends with `reply`.
-fn park_next(harness: &Harness, reply: Reply) -> Arc<Gate> {
+pub(super) fn park_next(harness: &Harness, reply: Reply) -> Arc<Gate> {
     let gate = Gate::new();
     *harness.executor.park_at.lock().expect("park") = Some((2, gate.clone()));
     *harness.executor.replies.lock().expect("replies") = VecDeque::from([reply]);
@@ -125,6 +125,34 @@ fn a_scope_that_ended_is_forgotten() -> TestResult {
         assert_eq!(scopes.expect("scopes").len(), 0);
     }
     harness.finish();
+    Ok(())
+}
+
+// SPEC-0007-R41, R69: a file is excluded while a lane works on it. Its job goes with
+// it, also when the lane has kept a part of the file and means to go on later.
+#[test]
+fn a_scope_does_not_wait_for_a_file_that_is_excluded_meanwhile() -> TestResult {
+    for part in [false, true] {
+        let harness = paused("scope-excluded", &["a.txt"])?;
+        super::changes::exclude(&harness, "a.txt")?;
+        let handle = harness.scheduler.reindex(ReindexScope::All)?;
+        assert_eq!(waits_for(&harness), ["a.txt"]);
+        if part {
+            let setting = ("theme".to_owned(), "dark".to_owned());
+            let commit = WriteCommand::Settings(vec![setting]);
+            let commit = harness.store.writer().submit(commit)?;
+            *harness.executor.part.lock().expect("part") = Some(commit);
+        }
+        let read_exclusions = super::changes::read_exclusions(&harness);
+        *harness.executor.meanwhile.lock().expect("meanwhile") =
+            Some(Box::new(move |_: &IndexJob| read_exclusions()));
+        set_mode(&harness, GovernorMode::Default);
+        answer(handle);
+        assert!(ran(&harness, "a.txt"), "the lane worked on it");
+        let known = harness.store.read()?.known_rel_paths(&harness.root)?;
+        assert_eq!(known, [""; 0], "a part: {part}");
+        harness.finish();
+    }
     Ok(())
 }
 

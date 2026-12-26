@@ -2,6 +2,7 @@
 //! R36).
 
 use super::*;
+use crate::indexing::fake_volume::Volume;
 use crate::indexing::{
     NoMemoryPressure, OcrLane, OcrPassHooks, OcrRasterizers, OcrRunConfig, SystemClock,
 };
@@ -380,7 +381,15 @@ impl OcrEngine for Words {
 
 /// Run `test` with a scan that waits for its OCR, and the lane that does it.
 fn with_a_scan(test: impl FnOnce(&Store, &Disk, &FileLaneExecutor, &IndexJob, &Path)) {
-    let (dir, store, root) = recipe_store("scan");
+    with_a_scan_on(&Volume::new(), test);
+}
+
+/// The same with an index on this volume.
+fn with_a_scan_on(
+    volume: &Volume,
+    test: impl FnOnce(&Store, &Disk, &FileLaneExecutor, &IndexJob, &Path),
+) {
+    let (dir, store, root) = recipe_store_on("scan", volume);
     let path = dir.join("corpus").join("scan.pdf");
     std::fs::write(&path, "pages").unwrap();
     let write = |command| store.writer().submit(command).unwrap().wait().unwrap();
@@ -471,6 +480,32 @@ fn a_scan_waits_for_its_file() {
         assert_eq!(pages(), [1, 2, 3, 4]);
         assert_eq!(disk.0.lock().unwrap().rendered, [1, 2, 3, 4]);
     });
+}
+
+// SPEC-0007-R33: the disk has no room for what a lane wants to keep. The job has not
+// failed: a small write may still fit, such as the one that counts its tries.
+#[test]
+fn a_job_that_finds_no_room_has_not_failed() {
+    let volume = Volume::new();
+    with_a_scan_on(&volume, |_, _, executor, scan, _| {
+        volume.refuse_after(0);
+        assert!(executor.semantic(scan).interrupted, "a page of a scan");
+    });
+
+    let volume = Volume::new();
+    let (dir, store, root) = recipe_store_on("no-room", &volume);
+    std::fs::write(dir.join("corpus").join("new.txt"), "a new note").unwrap();
+    let job = recipe_job(&store, &root, "new.txt");
+    let reader = Arc::new(seeky_extract::InProcessExtraction::new());
+    let executor = recipe_executor(&store, reader);
+    volume.refuse_after(0);
+    // The disk is full, and then the store takes nothing more.
+    for _ in 0..2 {
+        assert!(executor.fast(&job).interrupted, "the words of a file");
+    }
+    drop(executor);
+    let _ = store.shutdown();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 // SPEC-0007-R36: the other ends of the OCR of a scan.

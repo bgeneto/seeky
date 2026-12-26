@@ -12,12 +12,13 @@
 
 mod common;
 
+use common::volume::{GIB, Volume};
 use common::{NoopEvents, TestDir, config};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
-    ProviderKind, TaggedVector, TextEmbedder, UnitRef,
+    ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, PauseReason,
+    Precision, ProviderKind, TaggedVector, TextEmbedder, UnitRef,
 };
-use seeky_engine::{Engine, SearchRequest, TestWatchEvent};
+use seeky_engine::{Engine, SearchRequest, StandIns, TestWatchEvent};
 use seeky_store::{
     BackendDefaults, FileRecord, GenerationId, GenerationRecipe, Store, StoreConfig,
     TEXT_CHUNKING_KEY, TEXT_INPUT_RECIPE_VERSION, VectorChoice, VolumeDiskSpace, WriteCommand,
@@ -405,6 +406,84 @@ fn search_continues_through_model_swap() -> common::TestResult {
             .is_ok_and(|response| response.semantic_used)
     }));
     engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R39, SPEC-0007-R33: the disk has no room for the index of a new model.
+// The model is loaded all the same, the old index answers, the user sees what waits,
+// and the build goes on by itself when there is room.
+#[test]
+fn the_index_of_a_new_model_waits_for_room() -> common::TestResult {
+    type Happens = fn(&Volume);
+    let low: Happens = |volume| volume.free.store(GIB - 1, Ordering::SeqCst);
+    let waits = Some(PauseReason::DiskFull);
+    // Only a full disk stops the other files too.
+    for (what, runs, happens, paused) in [
+        ("low before it begins", false, low, [None, waits, None]),
+        ("low while it runs", true, low, [None, waits, None]),
+        (
+            "full right after it began",
+            false,
+            |volume| volume.refuse_after(1),
+            [waits, waits, None],
+        ),
+    ] {
+        let test_dir = TestDir::new("generations-no-room")?;
+        let corpus = test_dir.join("corpus");
+        write(&corpus.join("one.txt"), "The first note is about renewal.")?;
+        let embedder = |space: &str| {
+            let descriptor = FakeEmbedder::descriptor(space, ProviderKind::Cpu, Precision::Fp32);
+            FakeEmbedder::new(Arc::default(), descriptor)
+        };
+        let volume = Volume::new();
+        let stand_ins = StandIns {
+            embedder: Some(Arc::new(embedder("fake/space-a"))),
+            volume: Some((Arc::new(volume.clone()), volume.hooks())),
+            ..StandIns::default()
+        };
+        let engine = Engine::open_with_stand_ins_for_test(
+            config(&test_dir),
+            Arc::new(NoopEvents),
+            stand_ins,
+        )?;
+        engine.index_path(&corpus)?;
+        let lanes = || engine.index_control().status().lanes;
+        assert!(wait_until(|| lanes().iter().all(|lane| lane.pending == 0)));
+        let before = active_of(&engine);
+        // No commit of the start is still to come.
+        let _ = engine.store_commit_seq_for_test();
+
+        let gate = Gate::new();
+        if !runs {
+            happens(&volume);
+        }
+        let model = Arc::new(embedder("fake/space-b").gated(gate.clone()));
+        engine.install_embedder_for_test(model)?;
+        if runs {
+            assert!(gate.wait_entered(Duration::from_secs(30)), "{what}");
+            happens(&volume);
+        }
+        gate.release();
+        let now = || lanes().map(|lane| lane.paused);
+        assert!(wait_until(|| now() == paused), "{what}: {:?}", lanes());
+        let search = || {
+            engine.search(&SearchRequest {
+                query: "renewal".into(),
+                limit: Some(5),
+            })
+        };
+        assert_eq!(search()?.hits.len(), 1, "{what}");
+        assert_eq!(active_of(&engine), before, "{what}");
+
+        volume.make_room();
+        // The end of a search wakes the lanes, which look at the disk.
+        search()?;
+        assert!(wait_until(|| active_of(&engine) != before), "{what}");
+        assert!(search()?.semantic_used, "{what}");
+        assert_eq!(now(), [None; 3], "{what}");
+        assert_eq!(lanes().map(|lane| lane.failed), [0; 3], "{what}");
+        engine.shutdown()?;
+    }
     Ok(())
 }
 
