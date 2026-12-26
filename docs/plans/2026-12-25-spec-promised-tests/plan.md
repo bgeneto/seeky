@@ -1,6 +1,6 @@
 # The tests that the specs promise: indexing, providers, installation, release
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-26
 - **Updated:** 2026-12-26
@@ -14,8 +14,7 @@
 
 ## Current state
 
-- **Next:** S4.11: the third run of the release workflow on this branch, without a tag and with
-  `publish=false`, has to be green. Then look at the notes that the job `assemble` writes
+- **Next:** nothing. The findings F5, F11, F82, and F88 go on in the plan `2026-12-26-one-release-tool`
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -131,13 +130,13 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F2 | The released program obeys `SEEKY_STORE_FAIL_POINT`, `SEEKY_HIGH_DF_RATIO`, `SEEKY_HIGH_DF_MIN_PASSAGES` (`seeky-store/src/lib.rs:1688`), `SEEKY_ANALYZER_POLICY`, `SEEKY_CHUNK_PROFILE` (`engine.rs:3079`, `3171`), and `SEEKY_INDEX_BATCH_SIZE` (`seeky-core/src/infer.rs:676`) | read; the names are in release 0.7.9 | S4.4 |
 | F3 | Nothing looks inside the installers before they are published | read | S4.5 |
 | F4 | The program file carries the time of its build, which R11 forbids | run, on release 0.7.9 | S4.5 |
-| F5 | The release builds once. R11 says that it builds twice and compares | read | question 1 |
+| F5 | The release builds once. R11 says that it builds twice and compares | read | question 1: the plan `2026-12-26-one-release-tool` |
 | F6 | The Windows builder is `windows-latest`, which changes without notice (`release.yml:147`) | read | S4.3 |
 | F7 | A tag asks for green CI but not for the smoke gate, and it accepts the run of a pull request, where the tests do not run (`release.yml:106`) | read | S4.3 |
 | F8 | The release notes do not name WebView2, WebKitGTK, and GTK, have no Portuguese part, and nothing checks their claims (`release.yml:511`) | read | S4.2 |
 | F9 | Seven exceptions in `deny.toml` have no expiry date | read | question 2 |
 | F10 | CI never runs the 91 tests of `tools/seeky-release`. They pass here | run | S4.1 |
-| F11 | No release uses `tools/seeky-release`. It still asks for macOS and for the old signing keys, so it would refuse a release of today. Many requirements of SPEC-0015 are `Implemented` only there | read | question 3 |
+| F11 | No release uses `tools/seeky-release`. It still asks for macOS and for the old signing keys, so it would refuse a release of today. Many requirements of SPEC-0015 are `Implemented` only there | read | question 3: the plan `2026-12-26-one-release-tool` |
 | F12 | The checker takes the "R3" of "gate (R3, §6.2)" for requirement R3 of the spec | run: the correction changes lines 21 and 22 and no other of 2,026 names | S1.2 |
 | F13 | The checker does not see 315 names: those that are only in the column Verification, in the tables of the extensions of SPEC-0002, or in a sentence. Of these, 303 exist, nine are old names of tests that exist (SPEC-0002-R19, R22, and R61, SPEC-0006-R53 and R59, SPEC-0009-R36, SPEC-0010-R17, SPEC-0011-R32, SPEC-0013-R23), one is a second name of a test that is in the list (SPEC-0004-R20), and two do not exist (SPEC-0008-R4, SPEC-0015-R30) | run | S1.4; SPEC-0015-R30 in S4.5 |
 | F14 | Four tests prove less than their names: one never looks at the pending jobs (SPEC-0007-R12); two only call a third one, and one only compares two lists of numbers (SPEC-0007-R45) | read | S2.3, S2.5 |
@@ -208,13 +207,13 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F79 | Many older tests leave their folders in the temporary folder of the system. On this machine there were about 24,000 of them, with 2 GB | run: counted | not here: [D14](#decisions) |
 | F80 | R12 of SPEC-0012 says that a change of provider keeps the variant of the model, while SPEC-0005 §5.5 chooses the variant by provider. The two agree as long as a model has one variant for all, as every shipped one has | read | nothing to do now. Whoever adds a model with two variants has to decide it |
 | F81 | Before a release becomes public, the files that GitHub gives back were compared only with the list of digests that came back with them, not with the build. An older run, whole in itself, would have passed | run | S4.2 |
-| F82 | `tools/seeky-release` has a second, weaker rule for claims: one report anywhere in the text is enough | read | not here: the plan about that tool (F11) decides |
+| F82 | `tools/seeky-release` has a second, weaker rule for claims: one report anywhere in the text is enough | read | the plan `2026-12-26-one-release-tool` |
 | F83 | The new test of S3.1 for the ranked output compared the names of the first hundred files of two indexes. Files that are equally near have another order in each index (SPEC-0002 §9.5.2), so it failed on Linux in CI. A fault of the test, not of the engine | run: CI | corrected on the branch of wave 3 |
 | F84 | A seventh variable changes the released program too: `OCR_REC_MAX_BATCH`, without the `SEEKY_` of the others. Also in the file are the names of six variables for folders and libraries, which a released program does not obey | run, on release 0.7.9 | S4.4 |
 | F85 | The `.deb` and the `.rpm` carry a library that nobody here knew of, `libgsttauriasset.so`. Tauri's packer adds it. It plays media from the `asset:` addresses of a window, which Seeky does not turn on. Its license is the one of Tauri (MIT or Apache-2.0) | run, on the trial of S4.9 | S4.9: it is now an expected file |
 | F86 | The AppImage carries `libjbig`, which is under the GPL. ADR-0022 forbids that in anything that is shipped. ADR-0062, which decided that the AppImage brings the libraries of Ubuntu along, does not speak of licenses. Nobody has looked at the other 110 packages in it one by one | run, on the trial of S4.9; the license read at its source | the maintainer decides ([maintainer queue](../maintainer-queue.md)) |
 | F87 | SPEC-0015-R6 and the release notes say that every Linux file needs WebKitGTK and GTK. The AppImage contains them | run, on the trial of S4.9 | S4.9 |
-| F88 | Tauri downloads the program that packs the AppImage from a release named `continuous`, which changes without notice | read, in the log of the trial | not here: the plan for the second build (R35), which needs fixed tools |
+| F88 | Tauri downloads the program that packs the AppImage from a release named `continuous`, which changes without notice | read, in the log of the trial | the plan `2026-12-26-one-release-tool` |
 | F89 | Since S2.1 (`7a62eb43`) a reindex walks a folder with several threads, and the files entered the index in the order in which the threads ended. Passages that match equally well are ranked in that order, so two indexes of one folder could give two lists. The check of a folder at the start did the same before this plan | run: the smoke gate of pull request 238, which indexes one folder twice | S2.20 |
 | F90 | The smoke gate compares `main` with a branch in two folders named `baseline` and `candidate`. Its old way to match file names looks at the whole path, and `and` is inside `candidate`: 8 of its 40 questions find other files because of the folder. A pull request without any code shows 0.56 points of gain | run, on pull request 235 | not here: the search plan, S1.3, lets the gate measure the app, which reads only the path below the folder. Its session has a note |
 | F91 | A reindex by hand can report its end while the second run of a file still waits. That happens when the check of the folder works on the same file at that moment: the end of its run counts for the reindex, too. The first test of S2.1 took the folder away in that gap and failed at times | run: 16 of 1,000 runs, 12 at once | S2.21, the test. The engine, not here: [D14](#decisions). The file is in the index, and the second run finds nothing new |
@@ -362,7 +361,7 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 - [x] S4.9 A first such run on this branch. The lists of S4.5 get what the packers of the real
   installers add (F85, F87)
 - [x] S4.10 What an independent review of this wave found (F94 to F103)
-- [ ] S4.11 A second run is green, with every check on real installers
+- [x] S4.11 A second run is green, with every check on real installers
 
 **Acceptance:** SPEC-0015 has no line left. The run of S4.11 is green, with the checks of S4.5 on
 real installers of Windows and Linux. Nothing is published.
@@ -847,3 +846,10 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 - 2026-12-26 — llm:claude-opus-5-6 — S4.11, second run. Both builds are green and the look into
   the five real installers found no problem. The job that writes the notes stopped (F104), and
   one test failed in CI on Linux (F105). Both are corrected; a third run follows
+- 2026-12-26 — llm:claude-opus-5-6 — S4.11 done, and with it the plan. The third run of the
+  release workflow is green (run 51968200701): both builds, the look into the five real
+  installers, the notes, and the digests; nothing was published. The whole CI is green on the
+  same commit (run 51968205678). All 47 lines are settled; one of them,
+  `npu_parity_gate_on_real_device`, stays in `known-missing.txt` with its approved reason and
+  waits for a device. The notes link to files of the repository with addresses that do not work
+  on the page of a release; the next plan corrects that.
