@@ -80,7 +80,7 @@ fn ocr_candidate_in(
     let needs_no_own_text = match fast.map(|row| (row.state, row.last_error)) {
         Some((_, Some(JobErrorKind::ImageOnly))) => return Ok(true),
         Some((_, Some(JobErrorKind::Empty))) | None => false,
-        Some((JobState::Done, None)) | Some((_, Some(JobErrorKind::Vanished))) => true,
+        Some((JobState::Done, None) | (_, Some(JobErrorKind::Vanished))) => true,
         Some(_) => return Ok(false),
     };
     let Some(file) = snapshot.file_id_by_rel_path(&job.root_id, job.rel_path.as_str())? else {
