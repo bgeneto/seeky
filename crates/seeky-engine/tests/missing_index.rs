@@ -309,9 +309,17 @@ fn a_search_answers_without_the_vector_index() -> TestResult {
     assert!(found_by(&healthy.hits).contains("semantic"));
     assert!(healthy.semantic_used);
 
+    // The checks of the start would find the files gone and make them again.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !engine.store_checks_ended_for_test() {
+        assert!(Instant::now() < deadline, "the checks did not end");
+        std::thread::yield_now();
+    }
     remove_vector_files(&test_dir)?;
     assert_answers_without_vectors(&engine)?;
 
+    // With files of its own: the next start makes the lost ones again.
+    let (test_dir, engine) = indexed("vectors-rebuilding")?;
     let engine = reopened(&test_dir, engine, rebuilding("vector"))?;
     assert_answers_without_vectors(&engine)
 }

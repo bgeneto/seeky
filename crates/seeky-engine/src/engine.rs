@@ -7019,9 +7019,11 @@ impl Engine {
         Ok(preview)
     }
 
-    /// Whether the checks that the open deferred have ended.
-    #[cfg(test)]
-    pub(crate) fn store_checks_ended(&self) -> bool {
+    /// Whether the checks that the open deferred have ended, and with them the
+    /// repair of what they found damaged (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn store_checks_ended_for_test(&self) -> bool {
         let checks = self.inner.store_checks.lock().expect("checks");
         checks
             .as_ref()
