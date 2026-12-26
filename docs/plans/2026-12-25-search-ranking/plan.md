@@ -21,11 +21,9 @@
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Wave 2** is on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1 (D25). Its
   steps are done and its records accepted (D26). Open are the gates, which wait for the report of S1.9.
-- **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. Its records are accepted
-  (S3.1). S4.2 is done, a query is read into words with their forms (S3.2, S3.3, S3.4, S3.6), the type of a query and
-  what a code is follow the new rules (S3.11), and the previews (S3.10), the full text (first half of S3.8), the
-  snippet, the coverage, and the diversity (S3.9) read these words. Next are the names by concept (the other half of
-  S3.8, with S3.7 and the rest of S3.5).
+- **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. All its steps are done:
+  the words of a query are read once, with their forms, and the full text, the names, the snippet, the coverage, the
+  marks, and the previews read them. Next are its gates and its pull request.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -326,16 +324,16 @@ of names grows by a third.
   matches only when it is identical, never as the start of a word
 - [x] S3.4 The list of function words moves to `seeky-core`. (That a derived set stores the version
   of the rule that made it, and is made again when that changes, was done in S1.12)
-- [ ] S3.5 Function words and repetitions count for nothing in names, class, snippet, and
+- [x] S3.5 Function words and repetitions count for nothing in names, class, snippet, and
   highlight. The full text keeps the limits of ADR-0070 and ADR-0104 until S4.8 compares them
 - [x] S3.6 Pieces: `NotaFiscal123` is three words, `covid-19` is `covid19`, `1º` and `1°`
   are `1o`; in `vitamina c`, `C#` and `aula 5` the last character counts. A glued word also stays whole,
   because the text index holds `getUserName` as one word
-- [ ] S3.7 A word equal to an extension is a word, and also evidence for files of that type
+- [x] S3.7 A word equal to an extension is a word, and also evidence for files of that type
 - [x] S4.2 Full-text evidence per word in one pass: a function inside FTS5, in one audited
   `unsafe` module; the old path for BM25 parameters is removed. (From Wave 4: without it the forms
   of a word lose, D30)
-- [ ] S3.8 The full text and the names search whole words and their forms. The start of a word
+- [x] S3.8 The full text and the names search whole words and their forms. The start of a word
   is still searched for the word being typed (the request says whether the user is typing), for
   a word that the index does not have, and for a word without another form in the index. The
   last two need no guess about the language, and keep the plurals of every other language
@@ -1265,3 +1263,13 @@ for new indexing; a tie keeps what exists.
   sixteen files and twelve searches checks that the full text, the snippet, and the preview find the same forms. A code
   now counts in the coverage. Order 13. Fifty snippets of 1,800 characters took 2.8 ms at the median, 4.8 ms before, on
   a busy computer (release build, seven paired runs).
+- 2026-12-26 — llm:claude-opus-5-6 — S3.5, S3.7, and S3.8 are done: the names are searched with the words that the
+  analyzer read, with their forms, and no longer with a second reading of the text. The table of names lists the places
+  of its words by their first two bytes. With 100,000 names the median of a search is 4.3 ms for `relatorio anual` (8.1
+  before the step), 7.6 for ten words (8.2), 2.8 for a word being typed (5.9), 11.1 for a path (9.1), 2.8 for `nota
+  fiscal` (2.1), and 1.5 for words that no name has (1.1): the shortest searches and paths cost up to 2 ms more. The
+  table takes 116 ms to build (80) and 15.4 MB (13.7). The step also repairs a fault of the step before it, which was
+  never released: the analyzer writes `ß`, `ø`, `đ`, and `ł` out and the full text keeps them, so a text with such a
+  word was not found; now the word as typed is searched too, and a test asks every letter of Unicode. The searches with
+  quotation marks, AND, OR, and NOT have the same fault since before this plan (finding B37); their repair is a commit
+  of its own.

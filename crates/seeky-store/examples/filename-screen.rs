@@ -282,8 +282,8 @@ variants:
                 kind: IndexKind::Filename,
             };
             let query = FilenameQuery {
-                text: text.to_string(),
                 scoring: self.scoring,
+                ..FilenameQuery::scored(text)
             };
             let hits = if let Some(index) = &self.index {
                 index.search(&query, UnitFilter::All, self.depth)?

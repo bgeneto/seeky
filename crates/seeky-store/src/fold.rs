@@ -1,13 +1,14 @@
-//! The one fold and the one tokenizer of the store: names, typed words, and the
-//! full text are compared in the text that these give (SPEC-0006-R45).
+//! The one fold of the store: names and typed words are compared in the text
+//! that it gives (SPEC-0006-R45).
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
-/// Fold one token the way FTS5's `unicode61 remove_diacritics 2` does for the
-/// Latin scripts Seeky ships for: NFC-normalize, lowercase, then strip the
-/// diacritic that the tokenizer would remove. Unknown scripts keep their code
-/// points.
+/// Fold one token: NFC-normalize, lowercase, strip the diacritics of the Latin
+/// scripts, and write `æ`, `œ`, `ß` out, as `seeky_core::fold` does, so that a
+/// name and a form of a word are the same text. Unknown scripts keep their code
+/// points. This is not what FTS5's `unicode61 remove_diacritics 2` gives for
+/// `ø`, `đ`, `ł`, `ħ`, `ŧ`, `ŀ`, `æ`, `œ`, `ß`: it keeps those.
 pub(crate) fn fold_token(token: &str) -> String {
     let mut folded = String::with_capacity(token.len());
     fold_into(token, &mut folded);
@@ -51,6 +52,16 @@ fn fold_nfc_chars(characters: impl Iterator<Item = char>, folded: &mut String) {
             continue;
         }
         let lower = character.to_lowercase().next().unwrap_or(character);
+        let written_out = match lower {
+            'æ' => Some("ae"),
+            'œ' => Some("oe"),
+            'ß' => Some("ss"),
+            _ => None,
+        };
+        if let Some(letters) = written_out {
+            folded.push_str(letters);
+            continue;
+        }
         let mapped = match lower {
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
             'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
@@ -77,8 +88,21 @@ fn fold_nfc_chars(characters: impl Iterator<Item = char>, folded: &mut String) {
     }
 }
 
-/// The tokens of a text, as the `unicode61` tokenizer parts them.
-pub(crate) fn tokens(text: &str) -> impl Iterator<Item = &str> + Clone {
-    text.split(|character: char| !character.is_alphanumeric() && !is_combining_mark(character))
-        .filter(|token| !token.is_empty())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // SPEC-0006-R45: a name and a form of the analyzer are the same text.
+    #[test]
+    fn a_letter_that_the_analyzer_folded_folds_like_the_letter_itself() {
+        for letter in (char::MIN..=char::MAX).filter(|c| c.is_alphanumeric()) {
+            let letter = letter.to_string();
+            assert_eq!(
+                fold_token(&seeky_core::fold(&letter)),
+                fold_token(&letter),
+                "{letter:?} (U+{:04X})",
+                letter.chars().next().map_or(0, u32::from)
+            );
+        }
+    }
 }

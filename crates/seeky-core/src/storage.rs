@@ -620,10 +620,15 @@ impl FilenameScoring {
 }
 
 /// A filename/path query (SPEC-0006 section 4.4).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FilenameQuery {
-    /// Raw query text; the backend tokenizes it.
+    /// The text of the query. The `substring` mode matches it. The `scored`
+    /// mode reads it only for the bonus of an equal stem and of an equal
+    /// extension.
     pub text: String,
+    /// The words of the query with their forms (SPEC-0010-R78). The `scored`
+    /// mode matches these and splits no text.
+    pub concepts: Vec<crate::Concept>,
     /// Scoring mode for `sql-filename` (SPEC-0006-R23, R57; ADR-0083).
     /// External challengers ignore this field.
     pub scoring: FilenameScoring,
@@ -635,17 +640,52 @@ impl FilenameQuery {
     pub fn substring(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            concepts: Vec::new(),
             scoring: FilenameScoring::Substring,
         }
     }
 
-    /// Build a filename query with [`FilenameScoring::Scored`] (SPEC-0006-R57).
+    /// A [`FilenameScoring::Scored`] query of plain words, for tests and tools:
+    /// each word, which holds no sign, is one concept with no other form. The
+    /// analyzer of `seeky-search` reads the query of a person.
     #[must_use]
-    pub fn scored(text: impl Into<String>) -> Self {
+    pub fn scored(words: impl Into<String>) -> Self {
+        let text = words.into();
+        let concepts = text
+            .split_whitespace()
+            .map(|word| {
+                let form = crate::fold(word);
+                let start =
+                    if form.chars().nth(1).is_some() && form.chars().any(char::is_alphabetic) {
+                        crate::WordStart::WhenAlone
+                    } else {
+                        crate::WordStart::Never
+                    };
+                crate::Concept {
+                    word: word.to_owned(),
+                    forms: vec![form],
+                    kind: crate::ConceptKind::Word,
+                    start,
+                }
+            })
+            .collect();
         Self {
-            text: text.into(),
+            text,
+            concepts,
             scoring: FilenameScoring::Scored,
         }
+    }
+}
+
+/// The text of the query stays out of logs (SPEC-0017).
+impl fmt::Debug for FilenameQuery {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FilenameQuery")
+            .field("text_len", &self.text.len())
+            .field("concepts", &self.concepts)
+            .field("scoring", &self.scoring)
+            .finish()
     }
 }
 
@@ -1429,6 +1469,14 @@ pub enum StorageEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filename_query_shows_no_text() {
+        let query = FilenameQuery::scored("contrato 2024");
+        let shown = format!("{query:?}");
+        assert!(!shown.contains("contrato"), "{shown}");
+        assert!(!shown.contains("2024"), "{shown}");
+    }
 
     #[test]
     fn change_seq_advances_and_saturates() {

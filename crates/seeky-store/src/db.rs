@@ -15,9 +15,9 @@ use crate::root_removal::NOT_REMOVED;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    COPIES_NAMED, CopyGroup, Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError,
-    IndexKind, JobErrorKind, Locator, Modality, PartialReason, PassageDigest, PassageId,
-    ResolvedFilter, Root, StoreComponent, UnitRef, VectorSpace, path_quality_cmp,
+    COPIES_NAMED, CopyGroup, Coverage, DocumentDigest, EntityKind, FileId, FileSet, FilenameQuery,
+    IndexError, IndexKind, JobErrorKind, Locator, Modality, PartialReason, PassageDigest,
+    PassageId, ResolvedFilter, Root, StoreComponent, UnitRef, VectorSpace, path_quality_cmp,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -2166,11 +2166,11 @@ fn order_equal_members(conn: &Connection, members: &mut [CopyMember]) -> Result<
 }
 
 /// The copies among the files of `units` (SPEC-0010-R76). `units` are the best
-/// placed first, and `query` is the text that the names are scored against.
+/// placed first, and `query` is what the names are scored against.
 pub(crate) fn copy_groups(
     conn: &Connection,
     table: &NameTable,
-    query: &str,
+    query: &FilenameQuery,
     units: &[UnitRef],
     allowed: Option<&FileSet>,
 ) -> Result<Vec<CopyGroup>> {

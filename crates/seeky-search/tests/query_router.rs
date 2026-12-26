@@ -446,6 +446,79 @@ fn top_ids(outcome: &RankingOutcome) -> Vec<i64> {
     outcome.hits.iter().map(|hit| hit.chunk_id).collect()
 }
 
+/// Keeps the queries that the names were asked for.
+struct AskedNames<'a> {
+    inner: FakeFilename<'a>,
+    asked: Mutex<Vec<FilenameQuery>>,
+}
+
+impl FilenameIndex for AskedNames<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn search(
+        &self,
+        query: &FilenameQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<NameHit>, IndexError> {
+        self.asked.lock().unwrap().push(query.clone());
+        self.inner.search(query, filter, limit)
+    }
+}
+
+#[test]
+fn an_extension_word_is_evidence_for_files_of_that_type() {
+    // SPEC-0010-R78: a typed extension is a word of the query, not a filter,
+    // and the names get it as a concept. How a name has it is tested with the
+    // table of names in `seeky-store`.
+    let fixture = Fixture::new();
+    let filename = AskedNames {
+        inner: FakeFilename {
+            corpus: &fixture.corpus,
+        },
+        asked: Mutex::new(Vec::new()),
+    };
+    let hydration = FakeHydration {
+        corpus: &fixture.corpus,
+    };
+    let outcome = search_with_ranking_in(
+        &SearchParameters {
+            query: "contrato pdf",
+            typing: false,
+            query_vector: None,
+            limit: 10,
+            filter: None,
+            filter_support: seeky_core::FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Off,
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
+            },
+            hydration: &hydration,
+            dedupe_hydration: None,
+            telemetry: false,
+        },
+        &RankingConfig::default(),
+        None,
+        &fixture.environment(),
+    )
+    .expect("router run");
+
+    assert!(outcome.analysis.filters.is_none());
+    assert!(!outcome.analysis.filename_like);
+    assert_ne!(outcome.analysis.class, QueryClass::Navigational);
+    let asked = filename.asked.lock().unwrap();
+    let words: Vec<&str> = asked[0]
+        .concepts
+        .iter()
+        .map(|concept| concept.word.as_str())
+        .collect();
+    assert_eq!(words, ["contrato", "pdf"]);
+}
+
 #[test]
 fn quoted_phrase_result_is_never_dropped() {
     // SPEC-0010-R14: the phrase match is third by fusion and the request asks

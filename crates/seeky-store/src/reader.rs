@@ -1493,7 +1493,7 @@ impl seeky_core::DedupeHydration for ReadSnapshot {
         files: Option<&FileSet>,
     ) -> Result<Vec<CopyGroup>> {
         let table = self.name_table()?;
-        self.with(|connection| db::copy_groups(connection, &table, &names.text, units, files))
+        self.with(|connection| db::copy_groups(connection, &table, names, units, files))
     }
 
     fn passage_document_frequencies(&self, hashes: &[[u8; 32]]) -> Result<Vec<([u8; 32], u32)>> {

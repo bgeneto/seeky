@@ -32,6 +32,7 @@ use std::cmp::{Ordering as Rank, Reverse};
 use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use unicode_normalization::char::decompose_canonical;
 
 /// Maximum `FileSet` cardinality pushed down inline as `IN (?, ?, ...)`.
 /// Larger sets filter in Rust via `FileSet::contains` so queries never exceed
@@ -297,8 +298,12 @@ struct Expression {
 impl Expression {
     /// Add a phrase for each form of `concept`. With `start`, the word itself
     /// is searched by its start, and no other form is; a code has a start at
-    /// the end of each form (SPEC-0010-R79, R82).
+    /// the end of each form (SPEC-0010-R79, R82). The word as typed is one more
+    /// spelling of the word itself when FTS5 does not fold it like the forms.
     fn concept(&mut self, number: u8, concept: &Concept, start: bool, shortest: usize) {
+        if let Some(typed) = typed_spelling(concept) {
+            self.phrase(number, typed, start, shortest);
+        }
         for (at, form) in concept.forms.iter().enumerate() {
             let start = start && (at == 0 || concept.kind.is_code());
             self.phrase(number, form, start, shortest);
@@ -320,6 +325,29 @@ impl Expression {
         }
         self.concept_of.push(number);
     }
+}
+
+/// The word as typed, when it has a letter that FTS5 keeps and the forms of
+/// the analyzer write otherwise: `ß`, `ø`, `ł`, and capitals that are younger
+/// than the tables of FTS5. The fold changes such a letter, and it is no ASCII
+/// letter with a diacritic, which FTS5 removes itself (SPEC-0006-R45).
+fn typed_spelling(concept: &Concept) -> Option<&str> {
+    let kept = |letter: char| {
+        if letter.is_ascii() || !letter.is_alphanumeric() {
+            return false;
+        }
+        let mut base = None;
+        decompose_canonical(letter, |part| {
+            base.get_or_insert(part);
+        });
+        !base.is_some_and(|base| base.is_ascii())
+            && seeky_core::fold(letter.encode_utf8(&mut [0; 4])) != letter.to_string()
+    };
+    concept
+        .word
+        .chars()
+        .any(kept)
+        .then_some(concept.word.as_str())
 }
 
 /// `text` as one FTS5 phrase. FTS5 reads an expression up to its first NUL.
@@ -349,7 +377,15 @@ fn decide_starts(
             })
     };
     for (start, concept) in by_start.iter_mut().zip(concepts) {
-        *start = searched(concept) && concept.by_its_start(has);
+        // The index has the word itself when it has either spelling.
+        let typed = typed_spelling(concept);
+        let word = concept.forms.first();
+        *start = searched(concept)
+            && concept.by_its_start(|form| {
+                has(form)
+                    || typed
+                        .is_some_and(|typed| word.is_some_and(|word| word == form) && has(typed))
+            });
     }
     failure
         .into_inner()
@@ -527,7 +563,7 @@ impl FilenameIndex for SqlFilenameIndex {
                     .map_err(|error| {
                         index_error(self.descriptor.backend, IndexKind::Filename, error)
                     })?;
-                let mut hits = table.search(&query.text, limit, files);
+                let mut hits = table.search(query, limit, files);
                 hits.truncate(limit);
                 Ok(hits)
             }
@@ -1057,6 +1093,128 @@ mod tests {
             r#""venda" OR "vendas" OR "garant"* OR "garants" OR "xt 65"* OR "xt65"*"#
         );
         assert_eq!(expression.concept_of, [0, 0, 1, 1, 2, 2]);
+    }
+
+    /// A table of the tokenizer of the full text with one row for each text,
+    /// numbered from 1.
+    fn full_text(texts: impl Iterator<Item = String>) -> Connection {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE VIRTUAL TABLE t USING fts5(text, tokenize = 'unicode61 remove_diacritics 2');
+                 BEGIN;",
+            )
+            .unwrap();
+        let mut insert = connection
+            .prepare("INSERT INTO t (rowid, text) VALUES (?1, ?2)")
+            .unwrap();
+        for (row, text) in (1_i64..).zip(texts) {
+            insert.execute(params![row, text]).unwrap();
+        }
+        drop(insert);
+        connection.execute_batch("COMMIT;").unwrap();
+        connection
+    }
+
+    /// The concept of one typed word, with the forms as the analyzer folds them.
+    fn folded(word: &str, others: &[&str], start: WordStart) -> Concept {
+        Concept {
+            word: word.to_owned(),
+            forms: std::iter::once(word)
+                .chain(others.iter().copied())
+                .map(seeky_core::fold)
+                .collect(),
+            kind: ConceptKind::Word,
+            start,
+        }
+    }
+
+    /// The rows that the expression of `concept` finds, whether its start was
+    /// searched, and the expression.
+    fn rows_of(connection: &Connection, concept: &Concept) -> (Vec<i64>, bool, String) {
+        let mut by_start = [false];
+        let asked = std::slice::from_ref(concept);
+        decide_starts(connection, "t", asked, &|_| true, &mut by_start).unwrap();
+        let mut expression = Expression::default();
+        expression.concept(0, concept, by_start[0], 1);
+        let rows = connection
+            .prepare("SELECT rowid FROM t WHERE t MATCH ?1 ORDER BY rowid")
+            .unwrap()
+            .query_map([&expression.text], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<i64>>>()
+            .unwrap();
+        (rows, by_start[0], expression.text)
+    }
+
+    // SPEC-0006-R45, SPEC-0010-R79, R82: FTS5 keeps letters that the analyzer
+    // writes out, so the word as typed is asked too.
+    #[test]
+    fn a_letter_that_the_analyzer_writes_out_is_found_in_the_text() {
+        let texts = [
+            "die lange Stra\u{df}e",
+            "Reise nach \u{141}\u{f3}d\u{17a}",
+            "\u{c6}r\u{f8} liegt im Meer",
+            "eine Stra\u{df}enbahn",
+            "zwei Strassen",
+            "a\u{e7}\u{e3}o e rea\u{e7}\u{e3}o",
+        ];
+        let connection = full_text(texts.iter().map(|text| (*text).to_owned()));
+        let found = |word: &str, others: &[&str], start| {
+            let (rows, by_start, _) = rows_of(&connection, &folded(word, others, start));
+            (rows, by_start)
+        };
+
+        let never = WordStart::Never;
+        assert_eq!(found("stra\u{df}e", &[], never), (vec![1], false));
+        assert_eq!(found("\u{141}\u{f3}d\u{17a}", &[], never), (vec![2], false));
+        assert_eq!(found("\u{c6}r\u{f8}", &[], never), (vec![3], false));
+        // The word as typed is searched by its start like the word itself.
+        assert_eq!(
+            found("\u{141}\u{f3}", &[], WordStart::Typing),
+            (vec![2], true)
+        );
+
+        // The index has the word when either spelling is there: with another
+        // form of it, the start is not searched.
+        assert_eq!(
+            found("Stra\u{df}e", &["Stra\u{df}en"], WordStart::WhenAlone),
+            (vec![1, 5], false)
+        );
+        // In neither spelling: the start is searched, in both.
+        assert_eq!(
+            found("Stra\u{df}", &["Stra\u{df}s"], WordStart::WhenAlone),
+            (vec![1, 4, 5], true)
+        );
+
+        // A diacritic on a plain letter is folded by FTS5 too: one phrase.
+        let (rows, _, expression) = rows_of(&connection, &folded("a\u{e7}\u{e3}o", &[], never));
+        assert_eq!((rows, expression.as_str()), (vec![6], r#""acao""#));
+    }
+
+    // SPEC-0006-R45: every letter that a person types is found in a text that
+    // has it, by the folded forms or by the word as typed.
+    #[test]
+    fn every_letter_of_unicode_is_found_as_it_is_typed() {
+        let letters: Vec<char> = (char::MIN..=char::MAX)
+            .filter(|c| c.is_alphabetic())
+            .filter(|&c| !unicode_normalization::char::is_combining_mark(c))
+            .collect();
+        let word = |letter: char| format!("zz{letter}zz");
+        let connection = full_text(letters.iter().map(|&letter| word(letter)));
+        let mut find = connection
+            .prepare("SELECT 1 FROM t WHERE t MATCH ?1 AND rowid = ?2")
+            .unwrap();
+        let lost: Vec<String> = (1_i64..)
+            .zip(&letters)
+            .filter(|&(row, &letter)| {
+                let mut expression = Expression::default();
+                expression.concept(0, &folded(&word(letter), &[], WordStart::Never), false, 1);
+                !find.exists(params![expression.text, row]).unwrap()
+            })
+            .map(|(_, &letter)| format!("U+{:04X}", u32::from(letter)))
+            .collect();
+        assert!(lost.is_empty(), "{lost:?}");
     }
 
     #[test]
