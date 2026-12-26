@@ -491,7 +491,7 @@ fn eval_records_the_ranking_variant_digest() {
         &config,
         Some(&dev_settings()),
         &derived_sets,
-        readers,
+        &readers,
     )
     .unwrap()
     .sha256();
@@ -579,7 +579,7 @@ fn semantic_changes_change_config_hash() {
     let readers = adapter.readers();
     adapter.shutdown().unwrap();
     let settings = dev_settings();
-    let first = environment::combined_config(&snapshot, &config, Some(&settings), &[], readers)
+    let first = environment::combined_config(&snapshot, &config, Some(&settings), &[], &readers)
         .unwrap()
         .sha256();
     let changed = environment::combined_config(
@@ -593,7 +593,7 @@ fn semantic_changes_change_config_hash() {
         },
         Some(&settings),
         &[],
-        readers,
+        &readers,
     )
     .unwrap()
     .sha256();

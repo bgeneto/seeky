@@ -13,8 +13,8 @@
 ## Current state
 
 - **Next:** repair what the independent review of the wave found (D22, [`findings.md`](findings.md)),
-  one commit for each group. Open: C34 and C35 (pictures and the recognition model in the record),
-  C36 and C38 (questions that a later wave can ask again), C42 and C43 (what may be sent to a model).
+  one commit for each group. Open: C36 and C38 (questions that a later wave can ask again), C42 and
+  C43 (what may be sent to a model).
   Then the report (S1.9), with indexes and records made again by the last commit: those of the days
   before have the faults C33 to C35.
 - **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
@@ -945,3 +945,7 @@ for new indexing; a tie keeps what exists.
   place of the text, are words that a person types, and are not in most files of their language; the language
   of the question comes from them. A second model accepts 103 of 117 such questions about synthetic files; of the
   rule before it accepted 72. Its instruction is version 2: an insult or a swear word rejects a question.
+- 2026-12-26 — llm:claude-opus-5-6 — corrections of the review, second group (C34, C35): `index` says how many
+  pictures it leaves out, `--with-images` indexes them, and a record names the model that recognized its text.
+  Recognition runs in the lane of the text model: without that model the flag stops the run, and no record
+  says that scans were read.

@@ -185,13 +185,24 @@ pub struct DerivedSetInfo {
     pub version: String,
 }
 
-/// What an index could read besides plain documents (SPEC-0003-R43).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+/// What an index has read besides plain documents (SPEC-0003-R43).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct IndexReaders {
     /// The text of PDF files.
     pub pdf: bool,
-    /// The text in images, by recognition.
+    /// The text of scanned pages, by recognition; of pictures only with
+    /// `images`.
     pub ocr: bool,
+    /// The picture files are in the index. A record without it has none: no
+    /// command could index pictures then.
+    #[serde(default)]
+    pub images: bool,
+    /// The model that recognized the text of the index, as
+    /// `<engine id>@<engine revision>/<preprocessing version>`; all of them,
+    /// sorted and joined with `, `, when there is more than one. Absent when no
+    /// file of the index has recognized text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recognizer: Option<String>,
 }
 
 /// The search that a run measured (SPEC-0003-R43).
@@ -1547,12 +1558,18 @@ fn render_pipeline(pipeline: &PipelineInfo) -> String {
         .collect();
     let yes = |read: bool| if read { "yes" } else { "no" };
     format!(
-        "- Pipeline: `{}` version {}; ranking: {}; the index read: text of PDFs {}, text in images {}.\n- Derived sets: {}; configuration without the ranking: `{}`.\n",
+        "- Pipeline: `{}` version {}; ranking: {}; the index read: text of PDFs {}, text of scanned pages {}, pictures {}, recognizer {}.\n- Derived sets: {}; configuration without the ranking: `{}`.\n",
         escape(&pipeline.name),
         pipeline.version,
         escape(&ranking),
         yes(pipeline.readers.pdf),
         yes(pipeline.readers.ocr),
+        yes(pipeline.readers.images),
+        pipeline
+            .readers
+            .recognizer
+            .as_ref()
+            .map_or_else(|| "none".to_owned(), |name| format!("`{}`", escape(name))),
         escape(&sets.join(", ")),
         escape(&pipeline.base_config_hash),
     )
@@ -1724,6 +1741,18 @@ mod tests {
     };
     use crate::metrics::{MetricSelection, evaluate};
     use crate::run::{Run, RunRow, RunTarget};
+
+    /// SPEC-0003-R43
+    #[test]
+    fn a_record_without_pictures_and_recognizer_says_it_has_none() {
+        let old: IndexReaders = serde_json::from_str(r#"{"pdf":true,"ocr":true}"#).unwrap();
+        assert!(!old.images);
+        assert_eq!(old.recognizer, None);
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"pdf":true,"ocr":true,"images":false}"#
+        );
+    }
 
     fn quality_report() -> Report {
         let dataset = DatasetBuilder::new()

@@ -28,6 +28,9 @@ pub struct FileText {
     pub language: Option<String>,
     /// A passage of the file comes from text recognition.
     pub recognized: bool,
+    /// The model that recognized that text, as
+    /// `<engine id>@<engine revision>/<preprocessing version>`.
+    pub recognizer: Option<String>,
     /// The passages of the active chunking, in the order of the file.
     pub passages: Vec<String>,
 }
@@ -36,8 +39,10 @@ pub struct FileText {
 /// that of the two indexes that the join walks, so SQLite sorts nothing and
 /// the rows of one file arrive together.
 const FILE_TEXTS_SQL: &str = "SELECT f.id, f.doc_id, f.root_id, f.rel_path, f.ext, f.size,
-            f.content_hash, f.language, p.text_zstd, p.source
+            f.content_hash, f.language, p.text_zstd, p.source,
+            o.engine_id || '@' || o.engine_revision || '/' || o.preprocessing_version
        FROM files f
+       LEFT JOIN ocr_files o ON o.file_id = f.id
        LEFT JOIN passages p ON p.file_id = f.id AND p.chunking_id = ?1
       ORDER BY f.id, p.ordinal";
 
@@ -84,6 +89,7 @@ fn visit(conn: &Connection, each: &mut dyn FnMut(FileText) -> ControlFlow<()>) -
                     .map(|hash| hash.to_hex().to_string()),
                 language: row.get(7).map_err(sqlite_to_store_error)?,
                 recognized: false,
+                recognizer: None,
                 passages: Vec::new(),
             };
             if let Some(done) = current.replace(next)
@@ -97,7 +103,10 @@ fn visit(conn: &Connection, each: &mut dyn FnMut(FileText) -> ControlFlow<()>) -
             continue;
         };
         let source: String = row.get(9).map_err(sqlite_to_store_error)?;
-        file.recognized |= source == "ocr";
+        if source == "ocr" {
+            file.recognized = true;
+            file.recognizer = row.get(10).map_err(sqlite_to_store_error)?;
+        }
         file.passages.push(codec::decompress_passage(&text)?);
     }
     if let Some(last) = current {

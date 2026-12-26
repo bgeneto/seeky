@@ -184,7 +184,7 @@ pub fn combined_config(
     config: &RunConfig,
     settings: Option<&EvaluationSettings>,
     derived_sets: &[DerivedSetInfo],
-    readers: IndexReaders,
+    readers: &IndexReaders,
 ) -> Result<CombinedConfig> {
     let evaluation = settings.map(|settings| {
         json!({
@@ -606,9 +606,13 @@ mod tests {
                 version: version.into(),
             }]
         };
-        let read = |pdf, ocr| IndexReaders { pdf, ocr };
+        let read = |pdf, ocr| IndexReaders {
+            pdf,
+            ocr,
+            ..IndexReaders::default()
+        };
         let hashes_of = |snapshot: &str, run: &RunConfig, words: &[DerivedSetInfo], readers| {
-            let config = combined_config(snapshot, run, Some(&settings), words, readers)
+            let config = combined_config(snapshot, run, Some(&settings), words, &readers)
                 .expect("a configuration");
             assert!(!config.canonical_json().contains(": "));
             assert!(!config.canonical_json().contains('\n'));
@@ -642,7 +646,20 @@ mod tests {
         }
 
         // So is the same search of an index that has read other files.
-        for readers in [read(false, false), read(true, true)] {
+        let with_pictures = IndexReaders {
+            images: true,
+            ..read(true, false)
+        };
+        let recognized = IndexReaders {
+            recognizer: Some("ocr@r1/1".into()),
+            ..read(true, false)
+        };
+        for readers in [
+            read(false, false),
+            read(true, true),
+            with_pictures,
+            recognized,
+        ] {
             let changed = hashes_of(&shipped, &run("default", false), &words("1"), readers);
             assert_ne!(first.0, changed.0);
             assert_ne!(first.1, changed.1);

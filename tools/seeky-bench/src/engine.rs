@@ -4,6 +4,7 @@
 use crate::corpus::Corpus;
 use crate::environment::{self, EvaluationSettings, RunConfig};
 use crate::{Failure, Result, ranking};
+use seeky_engine::indexing::{FileClass, class_of_ext};
 use seeky_engine::{
     Backend, ComponentRole, ComponentStatus, DepthReport, DerivedSet, Engine, EngineConfig,
     EngineEvents, FilterReport, FolderFilter, IndexHealth, IndexProgress, MetadataFilter,
@@ -14,6 +15,7 @@ use seeky_eval::{
     DerivedSetInfo, IndexReaders, ModelInfo, PipelineInfo, RankingOrigin, SystemInfo,
 };
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -300,11 +302,14 @@ impl EngineAdapter {
         &self.engine
     }
 
-    /// What an index that this run makes could read besides plain documents.
+    /// What an index that this run makes could read besides plain documents,
+    /// without what only the run knows: whether it indexes pictures.
     pub fn readers(&self) -> IndexReaders {
         IndexReaders {
             pdf: self.engine.reads_pdf_text(),
             ocr: recognizes_text(&self.engine),
+            images: false,
+            recognizer: None,
         }
     }
 
@@ -436,8 +441,13 @@ impl EngineAdapter {
             .config_snapshot()
             .map_err(engine_failure)?
             .canonical_json();
-        let combined =
-            environment::combined_config(&snapshot_json, config, settings, &derived_sets, readers)?;
+        let combined = environment::combined_config(
+            &snapshot_json,
+            config,
+            settings,
+            &derived_sets,
+            &readers,
+        )?;
         let config_hash = combined.sha256();
         let ranking_config = ranking::document(&applied);
         let changed = ranking::changed(&ranking_config);
@@ -484,19 +494,26 @@ impl EngineAdapter {
         })
     }
 
-    /// Add every corpus root with watching disabled, then index it.
-    pub fn index_roots(&self, corpus: &Corpus) -> Result<Vec<String>> {
+    /// Add every corpus root with watching disabled, then index it. With
+    /// `images`, the picture files are indexed too; without it the setting of
+    /// the index is left as it is, which in a new index is off.
+    pub fn index_roots(&self, corpus: &Corpus, images: bool) -> Result<Vec<String>> {
         // ADR-0024: source code is opt-in. A `code_enabled` corpus must turn
         // the setting on before the fast lane scans its code root; otherwise
         // the run indexes only documents and silently measures nothing.
         self.engine
             .set_code_indexing(corpus.code_enabled)
             .map_err(|error| Failure::engine(error.to_string()))?;
+        if images {
+            self.engine.set_image_ocr(true).map_err(engine_failure)?;
+        }
         if !self
             .engine
             .wait_for_class_changes(std::time::Duration::from_secs(600))
         {
-            return Err(Failure::engine("the source-code setting did not settle"));
+            return Err(Failure::engine(
+                "the settings for source code and pictures did not settle",
+            ));
         }
         let mut labels = Vec::with_capacity(corpus.roots.len());
         for (root, label) in corpus.roots.iter().zip(&corpus.root_labels) {
@@ -557,16 +574,22 @@ fn engine_config(data_dir: &Path) -> EngineConfig {
     }
 }
 
-/// Whether the engine can read the text in images: the recognition is in use,
-/// or it loads when an image needs it.
+/// Whether the engine can read the text in images: the recognition is in use, or
+/// it loads when an image needs it, and so is the text model, in whose lane the
+/// recognition runs.
 pub(crate) fn recognizes_text(engine: &Engine) -> bool {
-    engine.component_routing().iter().any(|entry| {
-        entry.role == ComponentRole::Ocr
-            && matches!(
-                entry.status,
-                ComponentStatus::Active | ComponentStatus::Ready
-            )
-    })
+    let routing = engine.component_routing();
+    [ComponentRole::Ocr, ComponentRole::IndexingEmbedding]
+        .iter()
+        .all(|role| {
+            routing.iter().any(|entry| {
+                entry.role == *role
+                    && matches!(
+                        entry.status,
+                        ComponentStatus::Active | ComponentStatus::Ready
+                    )
+            })
+        })
 }
 
 /// Whether a run that opens `data_dir` finds a PDF reader, asked before the
@@ -592,7 +615,7 @@ pub(crate) fn require_pdf_reader(
     if reads_pdf || without_pdf {
         return Ok(());
     }
-    let files = count_pdf_files(roots)?;
+    let files = count_files(roots, |extension| extension.eq_ignore_ascii_case("pdf"))?;
     if files == 0 {
         return Ok(());
     }
@@ -602,7 +625,47 @@ pub(crate) fn require_pdf_reader(
     )))
 }
 
-fn count_pdf_files(roots: &[PathBuf]) -> Result<usize> {
+/// Refuse to make an index with pictures that nothing would read, before
+/// anything is created. `given` says that the caller brings a recognizer.
+///
+/// # Errors
+///
+/// `IMAGE_READER_MISSING` when no OCR pack is named or installed, and for a run
+/// without a text model, whose engine skips the lane that recognizes text.
+pub(crate) fn require_recognizer(data_dir: &Path, config: &RunConfig, given: bool) -> Result<()> {
+    let has_pack =
+        dev_path("SEEKY_OCR_DIR").is_some() || engine_config(data_dir).has_installed_recognizer();
+    // The text model of a run is always the one that it names.
+    let found = given || (has_pack && dev_path("SEEKY_MODEL_DIR").is_some());
+    if config.semantic && found {
+        return Ok(());
+    }
+    Err(Failure::engine(
+        "IMAGE_READER_MISSING: --with-images needs a model that reads the text in images and this \
+         run has none; set SEEKY_OCR_DIR to the directory of an OCR pack and SEEKY_MODEL_DIR to \
+         that of the text model, in a run whose configuration has `semantic` true",
+    ))
+}
+
+/// Say on standard error how many pictures of `roots` an index without them
+/// leaves out, when there are any.
+pub(crate) fn note_left_out_pictures(roots: &[PathBuf]) -> Result<()> {
+    let pictures = count_files(roots, |extension| {
+        class_of_ext(&extension.to_ascii_lowercase()) == Some(FileClass::Image)
+    })?;
+    if pictures > 0 {
+        // A note must not stop a run whose standard error is closed.
+        let _ = writeln!(
+            std::io::stderr(),
+            "seeky-bench: {pictures} pictures of the corpus are not in the index; the application \
+             leaves them out by default too. Pass --with-images to index their text."
+        );
+    }
+    Ok(())
+}
+
+/// The number of files below `roots` whose extension `wanted` accepts.
+fn count_files(roots: &[PathBuf], wanted: impl Fn(&str) -> bool) -> Result<usize> {
     let unreadable = |error: std::io::Error| {
         Failure::dataset(format!("cannot list the corpus files: {}", error.kind()))
     };
@@ -616,7 +679,8 @@ fn count_pdf_files(roots: &[PathBuf]) -> Result<usize> {
                 folders.push(path);
             } else if path
                 .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+                .and_then(|extension| extension.to_str())
+                .is_some_and(&wanted)
             {
                 files += 1;
             }
@@ -628,24 +692,40 @@ fn count_pdf_files(roots: &[PathBuf]) -> Result<usize> {
 /// How two readings differ, in words, or `None` when they are equal. `left` and
 /// `right` name the side that alone has read something.
 pub(crate) fn reader_difference(
-    (left, first): (&str, IndexReaders),
-    (right, second): (&str, IndexReaders),
+    (left, first): (&str, &IndexReaders),
+    (right, second): (&str, &IndexReaders),
 ) -> Option<String> {
-    let differences: Vec<_> = [
+    let mut differences: Vec<_> = [
         ("the text of PDFs", first.pdf, second.pdf),
-        ("the text in images", first.ocr, second.ocr),
+        ("the text of scanned pages", first.ocr, second.ocr),
+        ("the pictures", first.images, second.images),
     ]
     .into_iter()
     .filter(|(_, first, second)| first != second)
     .map(|(what, first, _)| format!("{what} only in {}", if first { left } else { right }))
     .collect();
+    if first.recognizer != second.recognizer {
+        let named = |recognizer: &Option<String>| {
+            recognizer
+                .as_ref()
+                .map_or_else(|| "none".to_string(), |name| format!("`{name}`"))
+        };
+        differences.push(format!(
+            "other recognizers ({} in {left}, {} in {right})",
+            named(&first.recognizer),
+            named(&second.recognizer)
+        ));
+    }
     (!differences.is_empty()).then(|| differences.join(", "))
 }
 
 /// Refuse to put files into an index, or to time indexing beside it, when this
-/// run reads other files than the index has read.
-pub(crate) fn require_same_readers(index: IndexReaders, run: IndexReaders) -> Result<()> {
-    match reader_difference(("the index", index), ("this run", run)) {
+/// run reads other files than the index has read. The recognizer is not
+/// compared: a run names it from what it has read, and the engine cannot name
+/// it before that.
+pub(crate) fn require_same_readers(index: &IndexReaders, mut run: IndexReaders) -> Result<()> {
+    run.recognizer.clone_from(&index.recognizer);
+    match reader_difference(("the index", index), ("this run", &run)) {
         None => Ok(()),
         Some(difference) => Err(Failure::engine(format!(
             "INDEX_INCOMPATIBLE: this run reads other files than the index has read: {difference}"

@@ -665,8 +665,8 @@ fn search_difference(baseline: &SystemInfo, candidate: &SystemInfo) -> Option<St
         ));
     }
     if let Some(difference) = engine::reader_difference(
-        ("the baseline", left.readers),
-        ("the candidate", right.readers),
+        ("the baseline", &left.readers),
+        ("the candidate", &right.readers),
     ) {
         return Some(format!(
             "the indexes have read different files: {difference}"

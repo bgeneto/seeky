@@ -18,14 +18,14 @@ use crate::desk_questions::{
 use crate::engine::EngineAdapter;
 use crate::environment::{self, RunConfig};
 use crate::private_index::{
-    self, QuietPanics, SCRATCH_NAME, ScratchIndex, refuse_live_folder, refuse_live_index,
-    refuse_repository, require_vectors, search, unsaid,
+    self, QuietPanics, ReadersSeen, SCRATCH_NAME, ScratchIndex, refuse_live_folder,
+    refuse_live_index, refuse_repository, require_vectors, search, unsaid,
 };
 use crate::{Failure, Result};
 use seeky_engine::Engine;
 use seeky_eval::{
-    CommitInfo, ComparisonReport, EvaluationConfiguration, EvaluationResult, IndexReaders,
-    LanguageSlice, QueryContext, QueryKind, Split, SystemInfo,
+    CommitInfo, ComparisonReport, EvaluationConfiguration, EvaluationResult, LanguageSlice,
+    QueryContext, QueryKind, Split, SystemInfo,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -389,7 +389,11 @@ fn measure(
     let digest = digest(&questions)?;
 
     let system = adapter
-        .measured_system(&options.config, None, seen.readers)
+        .measured_system(
+            &options.config,
+            None,
+            seen.readers.readers(engine.image_ocr()),
+        )
         .map_err(|failure| unsaid("the search of the copy cannot be named", failure))?
         .info;
     // A baseline that cannot be compared stops the run before it searches.
@@ -545,7 +549,7 @@ struct Seen {
     /// The `doc_id` of a search to the number of the file.
     documents: HashMap<String, u32>,
     /// What the index has read, as far as its passages show it.
-    readers: IndexReaders,
+    readers: ReadersSeen,
 }
 
 /// The files of the open copy, one at a time.
@@ -600,7 +604,7 @@ impl DeskSource for IndexSource<'_> {
                     .languages
                     .entry(language_name(file.language.as_deref()))
                     .or_default() += 1;
-                private_index::note_readers(&mut seen.readers, &file);
+                seen.readers.note(&file);
                 seen.documents.insert(file.document_id.clone(), number);
                 ControlFlow::Continue(())
             })

@@ -94,6 +94,17 @@ python -m sdc_generator build `
 python -m sdc_generator verify --output bench/corpora/sdc/sdc-desk
 ```
 
+Then index it. The configuration has `semantic` true, and the run names its
+models (`SEEKY_MODEL_DIR`, `SEEKY_OCR_DIR`):
+
+```powershell
+cargo run -p seeky-bench --release -- index --corpus sdc-desk `
+  --config <config.json> --data-dir <dir> --output <dir> --with-images
+```
+
+`--with-images` is there because a real desk with this setting on has its
+pictures in the index; without it they are left out.
+
 `--datasets <dir>` names another folder of prepared datasets (default:
 `bench/datasets`). The counts of the corpus are the `desk` part of its profile.
 The build stops when a proportion is more than 2 points away from the profile.

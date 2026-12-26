@@ -407,7 +407,7 @@ pub(crate) fn run(
         }
         let run = adapter.readers();
         engine::require_pdf_reader(&roots, run.pdf, options.without_pdf)?;
-        engine::require_same_readers(index.readers, run)?;
+        engine::require_same_readers(&index.readers, run)?;
     }
     let settings = EvaluationSettings {
         split: Split::Dev,

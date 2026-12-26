@@ -9,6 +9,7 @@ use seeky_engine::{
     Engine, IndexedFile, RootCoverage, SearchOptions, SearchOutcome, SearchRequest,
 };
 use seeky_eval::IndexReaders;
+use std::collections::BTreeSet;
 use std::io::{ErrorKind, Write};
 use std::ops::ControlFlow;
 use std::panic::PanicHookInfo;
@@ -221,30 +222,55 @@ pub(crate) fn search(adapter: &EngineAdapter, query: &str) -> Result<SearchOutco
 }
 
 /// What an index has read (SPEC-0003-R43). The application does not record the
-/// readers of its index, so the files have to show them.
+/// readers of its index, so its saved setting and its files have to show them.
 ///
 /// # Errors
 ///
 /// An index whose files cannot be read.
 pub(crate) fn readers(engine: &Engine) -> Result<IndexReaders> {
-    let mut readers = IndexReaders::default();
+    let mut seen = ReadersSeen::default();
     engine
         .visit_indexed_files(&mut |file| {
-            note_readers(&mut readers, &file);
-            if readers.pdf && readers.ocr {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
+            seen.note(&file);
+            ControlFlow::Continue(())
         })
         .map_err(|_| Failure::engine("the files of the index cannot be read"))?;
-    Ok(readers)
+    Ok(seen.readers(engine.image_ocr()))
 }
 
-/// Add what one file of an index shows.
-pub(crate) fn note_readers(readers: &mut IndexReaders, file: &IndexedFile) {
-    readers.pdf |= file.extension == "pdf" && !file.passages.is_empty();
-    readers.ocr |= file.recognized;
+/// What the files of an index show of its readers, one file at a time.
+#[derive(Default)]
+pub(crate) struct ReadersSeen {
+    pdf: bool,
+    ocr: bool,
+    recognizers: BTreeSet<String>,
+}
+
+impl ReadersSeen {
+    /// Add what one file of an index shows.
+    pub(crate) fn note(&mut self, file: &IndexedFile) {
+        self.pdf |= file.extension == "pdf" && !file.passages.is_empty();
+        self.ocr |= file.recognized;
+        if let Some(recognizer) = &file.recognizer
+            && !self.recognizers.contains(recognizer)
+        {
+            self.recognizers.insert(recognizer.clone());
+        }
+    }
+
+    /// The readers of an index of these files, with `images` when its
+    /// pictures are indexed.
+    pub(crate) fn readers(&self, images: bool) -> IndexReaders {
+        IndexReaders {
+            pdf: self.pdf,
+            ocr: self.ocr,
+            images,
+            recognizer: (!self.recognizers.is_empty()).then(|| {
+                let names: Vec<_> = self.recognizers.iter().map(String::as_str).collect();
+                names.join(", ")
+            }),
+        }
+    }
 }
 
 /// A failure of the engine without its words, which can name a file. The
@@ -486,7 +512,7 @@ mod tests {
     /// SPEC-0003-R43
     #[test]
     fn the_files_of_an_index_show_what_it_has_read() {
-        let file = |extension: &str, recognized, passages: &[&str]| IndexedFile {
+        let file = |extension: &str, recognizer: Option<&str>, passages: &[&str]| IndexedFile {
             file_id: 1,
             document_id: "document".to_string(),
             root: "root".to_string(),
@@ -496,23 +522,36 @@ mod tests {
             bytes: 1,
             content_hash: None,
             language: None,
-            recognized,
+            recognized: recognizer.is_some(),
+            recognizer: recognizer.map(ToString::to_string),
             passages: passages.iter().map(ToString::to_string).collect(),
         };
         let shown = |files: &[IndexedFile]| {
-            let mut readers = IndexReaders::default();
+            let mut seen = ReadersSeen::default();
             for file in files {
-                note_readers(&mut readers, file);
+                seen.note(file);
             }
-            (readers.pdf, readers.ocr)
+            let readers = seen.readers(false);
+            (readers.pdf, readers.ocr, readers.recognizer)
         };
+        let named = |names: &str| Some(names.to_string());
 
         // A PDF file without text, and other formats, show nothing.
-        let plain = [file("txt", false, &["text"]), file("pdf", false, &[])];
-        assert_eq!(shown(&plain), (false, false));
-        assert_eq!(shown(&[file("pdf", false, &["text"])]), (true, false));
-        assert_eq!(shown(&[file("png", true, &["text"])]), (false, true));
-        assert_eq!(shown(&[file("pdf", true, &["text"])]), (true, true));
+        let plain = [file("txt", None, &["text"]), file("pdf", None, &[])];
+        assert_eq!(shown(&plain), (false, false, None));
+        assert_eq!(shown(&[file("pdf", None, &["text"])]), (true, false, None));
+        assert_eq!(
+            shown(&[file("png", Some("b@1/1"), &["text"])]),
+            (false, true, named("b@1/1"))
+        );
+        // Each recognizer once, in one order, whatever the order of the files.
+        let two = [
+            file("pdf", Some("b@1/1"), &["text"]),
+            file("png", Some("a@2/1"), &["text"]),
+            file("png", Some("b@1/1"), &["text"]),
+        ];
+        assert_eq!(shown(&two), (true, true, named("a@2/1, b@1/1")));
+        assert!(ReadersSeen::default().readers(true).images);
     }
 
     #[test]

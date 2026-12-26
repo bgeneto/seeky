@@ -1,4 +1,5 @@
-//! A stand-in OCR engine for the engine-side wiring tests (plan S4.4).
+//! A stand-in OCR engine for the tests of the engine and of `seeky-bench`, which
+//! may not depend on `seeky-core` and so cannot write one (plan S4.4).
 //!
 //! It lives under `indexing/` on purpose: the text-path inspection test forbids
 //! the vision-facing names in the crate's top-level modules (SPEC-0005-R22), so
@@ -7,20 +8,54 @@
 //! rasterizer.
 
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, ImageInput, InferError, OcrCapabilityIdentity, OcrEngine,
-    OcrPageText, ProviderKind,
+    ActiveModelDescriptor, CancelToken, ImageInput, InferError, Modality, ModelRole,
+    OcrCapabilityIdentity, OcrEngine, OcrPageText, Precision, ProviderKind,
 };
 use std::sync::Arc;
+
+/// An engine that gives one text for every image. It has a descriptor, so the
+/// routing shows a recognition in use.
+#[must_use]
+pub fn reading(asset_id: &str, revision: &str) -> Arc<dyn OcrEngine> {
+    let descriptor = ActiveModelDescriptor {
+        role: ModelRole::OcrRecognize,
+        id: asset_id.to_string(),
+        revision: revision.to_string(),
+        component: "ocr".into(),
+        modality: Modality::Text,
+        variant_id: "fake".into(),
+        precision: Precision::Fp32,
+        provider: ProviderKind::Cpu,
+        dimension: None,
+        space_id: None,
+        parity_group: None,
+        tokenizer_revision: None,
+        preprocessing: "fake".into(),
+        sha256: "0".repeat(64),
+    };
+    Arc::new(StandInOcr {
+        identity: OcrCapabilityIdentity::Asset {
+            asset_id: asset_id.to_string(),
+            revision: revision.to_string(),
+        },
+        descriptor: Some(descriptor),
+        active: ProviderKind::Cpu,
+        text: Some("Fatura de energia eletrica com vencimento em dezembro"),
+    })
+}
 
 /// An engine whose identity, descriptor, and live provider a test chooses.
 pub(crate) struct StandInOcr {
     identity: OcrCapabilityIdentity,
     descriptor: Option<ActiveModelDescriptor>,
     active: ProviderKind,
+    /// What it reads in every image; `None` when a test must not ask.
+    text: Option<&'static str>,
 }
 
 impl StandInOcr {
     /// The installed engine a capability transition hands the lane (R14).
+    #[cfg(test)]
     pub(crate) fn installed(asset_id: &str) -> Arc<dyn OcrEngine> {
         Arc::new(Self {
             identity: OcrCapabilityIdentity::Asset {
@@ -29,11 +64,13 @@ impl StandInOcr {
             },
             descriptor: None,
             active: ProviderKind::Cpu,
+            text: None,
         })
     }
 
     /// An engine loaded for `descriptor`'s provider whose live sessions have
     /// fallen back to `active` (SPEC-0012-R64).
+    #[cfg(test)]
     pub(crate) fn falling_back(
         descriptor: ActiveModelDescriptor,
         active: ProviderKind,
@@ -45,6 +82,7 @@ impl StandInOcr {
             },
             descriptor: Some(descriptor),
             active,
+            text: None,
         })
     }
 }
@@ -67,8 +105,14 @@ impl OcrEngine for StandInOcr {
         _image: ImageInput<'_>,
         _cancel: &CancelToken,
     ) -> Result<OcrPageText, InferError> {
-        // A wiring test never transcribes a page; a call here would be a bug in
-        // the test, and a typed cancellation is the honest answer.
-        Err(InferError::Cancelled)
+        // A wiring test never transcribes a page; a call there would be a bug
+        // in the test, and a typed cancellation is the honest answer.
+        let text = self.text.ok_or(InferError::Cancelled)?;
+        Ok(OcrPageText {
+            text: text.into(),
+            mean_confidence: Some(0.92),
+            lines: Vec::new(),
+            stage_timings: None,
+        })
     }
 }

@@ -2,7 +2,8 @@
 //! R47). No Tauri command calls it.
 
 use crate::Result;
-use crate::engine::Engine;
+use crate::engine::{Engine, EngineConfig};
+use seeky_provision::InstalledAssets;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -31,8 +32,23 @@ pub struct IndexedFile {
     pub language: Option<String>,
     /// Its text comes from text recognition, wholly or in part.
     pub recognized: bool,
+    /// The model that recognized that text, as
+    /// `<engine id>@<engine revision>/<preprocessing version>`.
+    pub recognizer: Option<String>,
     /// The text of its passages, in the order of the file.
     pub passages: Vec<String>,
+}
+
+impl EngineConfig {
+    /// Whether the data folder has an installed pack that reads the text in
+    /// images. A measurement asks before an open creates anything.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_installed_recognizer(&self) -> bool {
+        InstalledAssets::read(&self.data_dir)
+            .ocr_pack_dir()
+            .is_some()
+    }
 }
 
 impl Engine {
@@ -77,6 +93,7 @@ impl Engine {
                 content_hash: file.content_hash,
                 language: file.language,
                 recognized: file.recognized,
+                recognizer: file.recognizer,
                 passages: file.passages,
             })
         })?;

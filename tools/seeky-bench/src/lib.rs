@@ -143,13 +143,14 @@ impl Parsed {
     }
 }
 
-const BOOL_FLAGS: [&str; 6] = [
+const BOOL_FLAGS: [&str; 7] = [
     "--help",
     "--code-enabled",
     "--fresh",
     "--require-clean",
     "--overwrite",
     "--without-pdf",
+    "--with-images",
 ];
 
 const REPEATABLE: [&str; 3] = ["--candidate", "--pair", "--gate-id"];
@@ -213,7 +214,7 @@ pub fn run_with_paths(paths: &BenchPaths, args: Vec<String>) -> Result<()> {
         return Ok(());
     }
     match command.as_str() {
-        "index" => command_index(paths, rest),
+        "index" => command_index(paths, rest, None),
         "eval" => command_eval(paths, rest),
         "perf" => command_perf(paths, rest),
         "ocr" => command_ocr(paths, rest),
@@ -233,7 +234,7 @@ fn print_usage() {
     println!(
         "seeky-bench (internal, never shipped)\n\n\
          Usage:\n\
-           seeky-bench index   --corpus <id> --data-dir <dir> --config <path> --output <dir> [--code-enabled] [--fresh] [--without-pdf]\n\
+           seeky-bench index   --corpus <id> --data-dir <dir> --config <path> --output <dir> [--code-enabled] [--fresh] [--without-pdf] [--with-images]\n\
            seeky-bench eval    --corpus <id> --split <dev|test> --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen|deploy|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean] [--seed <seed>]\n\
            seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled] [--without-pdf]\n\
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
@@ -333,7 +334,22 @@ fn common_metadata_allowed(allowed: &mut Vec<&str>) {
 // index
 // ---------------------------------------------------------------------------
 
-fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
+/// What gives an open engine stand-ins for the models that it does not load.
+type StandIn<'a> = &'a dyn Fn(&seeky_engine::Engine) -> seeky_engine::Result<()>;
+
+/// `index` with the models that `stand_in` installs, for the tests of the
+/// harness: no test has the files of a model, and recognition needs a text
+/// model and one that reads pictures.
+///
+/// # Errors
+///
+/// As the command.
+#[doc(hidden)]
+pub fn run_index_with(paths: &BenchPaths, args: &[String], stand_in: StandIn<'_>) -> Result<()> {
+    command_index(paths, args, Some(stand_in))
+}
+
+fn command_index(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'_>>) -> Result<()> {
     let mut allowed = vec![
         "--corpus",
         "--data-dir",
@@ -342,6 +358,7 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
         "--fresh",
         "--code-enabled",
         "--without-pdf",
+        "--with-images",
     ];
     common_metadata_allowed(&mut allowed);
     let parsed = parse_flags(args, &allowed)?;
@@ -352,6 +369,7 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
     let code_enabled = parsed.flag("--code-enabled");
     let fresh = parsed.flag("--fresh");
     let without_pdf = parsed.flag("--without-pdf");
+    let with_images = parsed.flag("--with-images");
 
     let config = environment::load_run_config(&config_path)?;
     let corpus = corpus::resolve(paths, &corpus_id, code_enabled)?;
@@ -380,31 +398,55 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
         engine::finds_pdf_reader(&data_dir)?,
         without_pdf,
     )?;
+    if with_images {
+        engine::require_recognizer(&data_dir, &config, stand_in.is_some())?;
+    }
 
     let started = std::time::Instant::now();
     let adapter = engine::EngineAdapter::open_choosing_pdf(&data_dir, &config, without_pdf)?;
-    let readers = adapter.readers();
     let snapshot = adapter
         .engine()
         .config_snapshot()
         .map_err(|error| Failure::engine(error.to_string()))?;
-    if nonempty {
-        let existing = engine::verify_index(
-            adapter.engine(),
-            &sidecar_path,
-            &corpus,
-            &corpus_hash,
-            code_enabled,
-        )?;
-        engine::require_same_readers(existing.readers, readers)?;
+    let existing = nonempty
+        .then(|| {
+            engine::verify_index(
+                adapter.engine(),
+                &sidecar_path,
+                &corpus,
+                &corpus_hash,
+                code_enabled,
+            )
+        })
+        .transpose()?;
+    // After the configuration is read: a later run of the tests has no
+    // stand-in, and the configuration of their index has to be one that it can
+    // match.
+    if let Some(install) = stand_in {
+        install(adapter.engine()).map_err(engine::engine_failure)?;
     }
-    let root_labels = adapter.index_roots(&corpus)?;
+    let run = seeky_eval::IndexReaders {
+        images: with_images,
+        ..adapter.readers()
+    };
+    if let Some(existing) = existing {
+        engine::require_same_readers(&existing.readers, run.clone())?;
+    }
+    if !with_images {
+        engine::note_left_out_pictures(&corpus.roots)?;
+    }
+    let root_labels = adapter.index_roots(&corpus, with_images)?;
     let status = adapter
         .engine()
         .status()
         .map_err(|error| Failure::engine(error.to_string()))?;
     let snapshot_json = snapshot.canonical_json();
     let elapsed_ms = started.elapsed().as_millis() as u64;
+    // Only the index says which model recognized its text.
+    let readers = seeky_eval::IndexReaders {
+        recognizer: private_index::readers(adapter.engine())?.recognizer,
+        ..run
+    };
     adapter
         .shutdown()
         .map_err(|error| Failure::engine(error.to_string()))?;

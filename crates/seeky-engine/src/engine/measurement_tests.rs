@@ -3,19 +3,15 @@
 
 use super::*;
 use crate::SearchPoll;
+use crate::indexing::fake_embedder::ByteEmbedder;
 use crate::indexing::{
     DocumentRasterizers, NoMemoryPressure, OcrLane, OcrPassHooks, OcrRunConfig, SystemClock,
 };
 use crate::{IndexedFile, SearchSessionOptions};
-use seeky_core::{
-    ActiveModelDescriptor, CancelToken, GovernorHint, GovernorMode, ImageInput, InferError,
-    JobErrorKind, JobOutcome, JobTrigger, Lane, Modality, ModelRole, NewJob, OcrCapabilityIdentity,
-    OcrEngine, OcrPageText, Precision, RelPath, TaggedVector,
-};
+use seeky_core::{GovernorMode, JobErrorKind, JobOutcome, JobTrigger, Lane, NewJob, RelPath};
 use std::ops::ControlFlow;
 
 const PATIENCE: Duration = Duration::from_secs(60);
-const DIMENSION: usize = 8;
 
 struct NoopEvents;
 impl EngineEvents for NoopEvents {
@@ -53,92 +49,6 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Vectors that depend on the text, so that the dense channel has an order.
-struct ByteEmbedder(ActiveModelDescriptor);
-
-impl ByteEmbedder {
-    fn new() -> Arc<Self> {
-        Self::of_space("fake/measurement")
-    }
-
-    fn of_space(space: &str) -> Arc<Self> {
-        Arc::new(Self(ActiveModelDescriptor {
-            role: ModelRole::Embedding,
-            id: "fake-measurement".into(),
-            revision: "test".into(),
-            component: "text".into(),
-            modality: Modality::Text,
-            variant_id: "fake".into(),
-            precision: Precision::Fp32,
-            provider: ProviderKind::Cpu,
-            dimension: Some(8),
-            space_id: Some(space.into()),
-            parity_group: Some("pg-fake-measurement".into()),
-            tokenizer_revision: Some("fake-tokenizer".into()),
-            preprocessing: "fake".into(),
-            sha256: "0".repeat(64),
-        }))
-    }
-
-    fn vector(&self, text: &str) -> TaggedVector {
-        let mut values = vec![0.0_f32; DIMENSION];
-        for (index, byte) in text.bytes().enumerate() {
-            values[index % DIMENSION] += f32::from(byte % 32);
-        }
-        let norm = values.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
-        values.iter_mut().for_each(|x| *x /= norm);
-        TaggedVector {
-            space_id: self.0.space_id.clone().unwrap_or_default(),
-            parity_group: self.0.parity_group.clone(),
-            modality: Modality::Text,
-            values,
-        }
-    }
-}
-
-impl TextEmbedder for ByteEmbedder {
-    fn descriptor(&self) -> &ActiveModelDescriptor {
-        &self.0
-    }
-    fn dimension(&self) -> u32 {
-        8
-    }
-    fn embed_query(&self, text: &str) -> std::result::Result<TaggedVector, InferError> {
-        Ok(self.vector(text))
-    }
-    fn embed_passages(
-        &self,
-        passages: &[&str],
-        _cancel: &CancelToken,
-    ) -> std::result::Result<Vec<TaggedVector>, InferError> {
-        Ok(passages.iter().map(|text| self.vector(text)).collect())
-    }
-    fn apply_governor_hint(&self, _hint: GovernorHint) -> std::result::Result<(), InferError> {
-        Ok(())
-    }
-}
-
-/// Text recognition that gives one text for every image.
-struct OneText(OcrCapabilityIdentity);
-
-impl OcrEngine for OneText {
-    fn identity(&self) -> &OcrCapabilityIdentity {
-        &self.0
-    }
-    fn recognize_page_detailed(
-        &self,
-        _image: ImageInput<'_>,
-        _cancel: &CancelToken,
-    ) -> std::result::Result<OcrPageText, InferError> {
-        Ok(OcrPageText {
-            text: "Fatura de energia eletrica com vencimento em dezembro".into(),
-            mean_confidence: Some(0.92),
-            lines: Vec::new(),
-            stage_timings: None,
-        })
     }
 }
 
@@ -318,7 +228,7 @@ fn it_gives_the_same_list_as_the_usual_engine() {
     ] {
         scratch.write(name, text);
     }
-    let embedder = ByteEmbedder::new();
+    let embedder = ByteEmbedder::new_shared();
     let usual = || {
         Engine::open_with_embedder_for_test(
             scratch.config(),
@@ -444,7 +354,7 @@ fn a_model_that_loads_for_a_measurement_queues_no_job_and_starts_no_generation()
     );
     scratch.write("budget.txt", "The annual budget of the house association.");
     scratch.write("notes.txt", "Meeting notes about the roof and the garden.");
-    let embedder = ByteEmbedder::new();
+    let embedder = ByteEmbedder::new_shared();
     let engine = Engine::open_with_embedder_for_test(
         scratch.config(),
         Arc::new(NoopEvents),
@@ -501,15 +411,12 @@ fn every_file_of_the_index_is_visited_once() {
     let engine = Engine::open_with_ocr_for_test(
         scratch.config(),
         Arc::new(NoopEvents),
-        ByteEmbedder::new(),
+        ByteEmbedder::new_shared(),
         lane,
     )
     .expect("open");
     engine
-        .install_ocr_engine(Arc::new(OneText(OcrCapabilityIdentity::Asset {
-            asset_id: "fake-ocr".into(),
-            revision: "r1".into(),
-        })))
+        .install_ocr_engine(crate::indexing::fake_ocr::reading("fake-ocr", "r1"))
         .expect("recognition");
     engine.set_image_ocr(true).expect("images");
     assert!(engine.wait_for_class_changes(PATIENCE));
@@ -537,6 +444,7 @@ fn every_file_of_the_index_is_visited_once() {
     assert_eq!(report.extension, "txt");
     assert_eq!(report.bytes, long.len() as i64);
     assert!(!report.recognized);
+    assert_eq!(report.recognizer, None);
     assert!(report.passages.len() > 1);
     assert!(
         report
@@ -574,6 +482,7 @@ fn every_file_of_the_index_is_visited_once() {
 
     let scan = named("scan.bmp");
     assert!(scan.recognized);
+    assert_eq!(scan.recognizer.as_deref(), Some("fake-ocr@r1/1"));
     assert!(scan.passages.iter().any(|text| text.contains("Fatura")));
 
     // The identifier is the one that a search gives. It shows one of two

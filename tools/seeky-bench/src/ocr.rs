@@ -744,8 +744,8 @@ mod tests {
         assert!(failure.message.contains("INDEX_INCOMPATIBLE"));
         // No run of this test has an OCR pack, but the index says it had one.
         let readers = seeky_eval::IndexReaders {
-            pdf: false,
             ocr: true,
+            ..seeky_eval::IndexReaders::default()
         };
         let index = engine::IndexMetadata {
             schema_version: engine::SIDECAR_SCHEMA,
@@ -760,7 +760,7 @@ mod tests {
             },
             timings: engine::IndexTimings { elapsed_ms: 0 },
             roots: Vec::new(),
-            readers,
+            readers: readers.clone(),
         };
         engine::write_sidecar(&engine::sidecar_path(folder.path()), &index).expect("sidecar");
         let side = SearchSide::open(folder.path(), &config, queries, 3).expect("search side");
