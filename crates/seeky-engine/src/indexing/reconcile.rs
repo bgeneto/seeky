@@ -1288,7 +1288,13 @@ fn walk_root(
             scope.spawn(|| walk_worker(rules, &queue, &ready, &found, cancel, pause));
         }
     });
-    Ok(found.into_inner().unwrap_or_else(PoisonError::into_inner))
+    let mut result = found.into_inner().unwrap_or_else(PoisonError::into_inner);
+    // The threads end in any order, and the same folder has to give the same index
+    // each time.
+    result
+        .files
+        .sort_unstable_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(result)
 }
 
 fn walk_worker(
@@ -1522,6 +1528,36 @@ mod tests {
         let broken = list(Some(std::io::ErrorKind::Other.into()));
         assert!(!broken.complete);
         assert_eq!(broken.files.len(), 2, "what it did show counts");
+    }
+
+    // SPEC-0007 §5.6: the same folder gives its files in the same order, the order of
+    // their paths, however many threads walk it.
+    #[test]
+    fn a_walk_gives_its_files_in_the_order_of_their_paths() {
+        let scratch = Scratch::new("order");
+        let folder = scratch.dir.join("docs");
+        let files = ["a.txt", "b/1.txt", "b/a/2.txt", "c.txt", "d/3.txt", "e.txt"];
+        for name in files {
+            let path = folder.join(name);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            std::fs::write(path, "text").expect("file");
+        }
+        let rules = WalkRules {
+            root: &folder,
+            exclusions: &RootExclusions::default(),
+            code_indexing: false,
+            image_ocr: false,
+        };
+        for threads in [1, 8] {
+            let cancel = AtomicBool::new(false);
+            let walk = walk_root(&rules, threads, &cancel, &PauseGate::default()).expect("walk");
+            let found: Vec<&str> = walk
+                .files
+                .iter()
+                .map(|file| file.rel_path.as_str())
+                .collect();
+            assert_eq!(found, files, "threads: {threads}");
+        }
     }
 
     // SPEC-0007-R28: a walk is old news when its renames are applied. A row

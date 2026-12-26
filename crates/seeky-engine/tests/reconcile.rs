@@ -715,6 +715,9 @@ fn reindex_of_a_folder_out_of_reach_keeps_its_entries() -> common::TestResult {
             .index_control()
             .wait_for_reconcile(RECONCILE_FIXTURE_TIMEOUT);
         reindex(&engine, &root.id)?;
+        // A job that still waits would not find its file, and the last reindex
+        // would ask for that file again (R75).
+        assert!(wait_for_drain(&engine));
         let before = indexed(&engine, &root.id);
         assert_eq!(before.len(), 3, "watched: {watched}");
 
