@@ -25,8 +25,8 @@ use super::Clock;
 // lane keep one path (SPEC-0009-R28).
 pub use seeky_core::OcrJobSummary;
 use seeky_core::{
-    CancelToken, GovernorMode, ImageInput, ImageOcrFilterConfig, InferError, JobErrorKind,
-    LaneActivity, OcrEngine,
+    CancelToken, FileSignature, GovernorMode, ImageInput, ImageOcrFilterConfig, InferError,
+    JobErrorKind, LaneActivity, OcrEngine,
 };
 use seeky_extract::{
     LanguageDecision, OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrRasterConfig,
@@ -275,6 +275,21 @@ impl OcrActiveIdentity {
             preprocessing_version,
         }
     }
+
+    /// The engine that wrote a file row.
+    fn of_row(row: &RawOcrFileRow) -> Self {
+        Self {
+            engine_id: row.engine_id.clone(),
+            engine_revision: row.engine_revision.clone(),
+            preprocessing_version: u32::try_from(row.preprocessing_version).unwrap_or(0),
+        }
+    }
+
+    fn wrote(&self, row: &RawOcrFileRow) -> bool {
+        self.engine_id == row.engine_id
+            && self.engine_revision == row.engine_revision
+            && i64::from(self.preprocessing_version) == row.preprocessing_version
+    }
 }
 
 /// One file's stored provenance, decoded from the store's rows.
@@ -318,29 +333,6 @@ pub struct OcrProvenance {
     pub pages: Vec<OcrPageProvenance>,
 }
 
-impl OcrProvenance {
-    /// Whether `active` must transcribe the file again: a changed engine id,
-    /// engine revision, or preprocessing version (SPEC-0008-R23, SPEC-0009-R20).
-    #[must_use]
-    pub fn requires_reocr(&self, active: &OcrActiveIdentity) -> bool {
-        self.file.engine_id != active.engine_id
-            || self.file.engine_revision != active.engine_revision
-            || self.file.preprocessing_version != active.preprocessing_version
-    }
-
-    /// The recorded page, when the raster is unchanged.
-    #[must_use]
-    pub fn unchanged_page(
-        &self,
-        page: u32,
-        raster_sha256: &[u8; 32],
-    ) -> Option<&OcrPageProvenance> {
-        self.pages
-            .iter()
-            .find(|record| record.page == page && &record.raster_sha256 == raster_sha256)
-    }
-}
-
 /// The file-level row exactly as the store returns it (SPEC-0006 §4.2).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RawOcrFileRow {
@@ -373,6 +365,14 @@ pub struct RawOcrPageRow {
     pub characters: i64,
     /// The stored OCR passage text for this page, joined by the store.
     pub stored_text: Option<String>,
+    /// Engine id column of the page.
+    pub engine_id: String,
+    /// Engine revision column of the page.
+    pub engine_revision: String,
+    /// Preprocessing version column of the page, unvalidated.
+    pub preprocessing_version: i64,
+    /// The version of the file from which the page was read, when it is known.
+    pub source: Option<FileSignature>,
 }
 
 /// A commit of one file's OCR result (SPEC-0009 §4.3, R20, R25).
@@ -388,6 +388,8 @@ pub struct OcrWrite {
     pub passages: Vec<OcrPassage>,
     /// Pages whose previously committed OCR passages this write replaces.
     pub replaced_pages: Vec<u32>,
+    /// Stored pages whose picture is the same in this version of the file.
+    pub confirmed_pages: Vec<u32>,
     /// Deterministic bilingual date context computed from transcribed OCR text
     /// (ADR-0081, SPEC-0007-R60).
     pub doc_context: Option<String>,
@@ -407,6 +409,8 @@ pub struct OcrPassage {
 pub enum OcrWriteError {
     /// The store could not complete the transaction; nothing was written.
     Store,
+    /// The file changed or went while it was read; nothing was written.
+    Stale,
 }
 
 /// The persistence port the pass writes through.
@@ -416,6 +420,8 @@ pub enum OcrWriteError {
 /// build cannot decode, is treated as absent — never as an error and never as a
 /// panic (SPEC-0009-R19).
 pub trait OcrProvenanceStore: Send + Sync {
+    /// The version of the file that this pass reads, taken before the file is opened.
+    fn file_version(&self) -> FileSignature;
     /// The file-level row, or `None` when absent.
     fn read_file_row(&self, file_id: i64) -> Option<RawOcrFileRow>;
     /// The page-level rows, ascending; empty when absent.
@@ -605,9 +611,33 @@ pub struct OcrFinished {
     /// Whether `commit_ocr` failed with a store error (caller must defer/retry
     /// instead of settling as `Skipped { Empty }`).
     pub store_failed: bool,
+    /// The file changed or went while it was read, so nothing was stored.
+    pub stale: bool,
     /// The high-water mark of page images held at once; never above
     /// `ocr.concurrency` (R22).
     pub in_flight_high: u32,
+}
+
+impl OcrFinished {
+    /// A pass that looked at no page and stored nothing.
+    fn untouched(
+        pages: Vec<OcrPageOutcome>,
+        file_outcome: OcrFileOutcome,
+        failure: Option<OcrFailure>,
+    ) -> Self {
+        let total = u32::try_from(pages.len()).unwrap_or(u32::MAX);
+        Self {
+            file_outcome,
+            summary: summary(total, 0, 0, file_outcome),
+            pages,
+            cold_load: false,
+            failure,
+            written: false,
+            store_failed: false,
+            stale: false,
+            in_flight_high: 0,
+        }
+    }
 }
 
 /// The result of one pass.
@@ -778,21 +808,12 @@ impl OcrPass {
 
     /// Run one file's pass. Never panics on a malformed stored record.
     ///
-    /// This is the resuming pass: within one OCR identity and an unchanged
-    /// candidate set it trusts the stored provenance and rasterizes no
-    /// committed page (SPEC-0009-R33, ADR-0060 item 4).
+    /// A stored page of this version of the file and of this engine counts and is
+    /// not rendered. Any other stored page is rendered and keeps its text when its
+    /// picture and its engine are the same (SPEC-0009-R20, R33). Without an engine
+    /// only the stored pages are compared (R14).
     pub fn run(&self, request: OcrPassRequest<'_>) -> OcrOutcome {
-        self.run_trusting(request, true, None)
-    }
-
-    /// Run one file's pass, revalidating the stored provenance first.
-    ///
-    /// A pass whose job came from a change that may have altered the file's
-    /// pixels (a watcher event, a reconcile difference, a user reindex) renders
-    /// each page and reuses its stored text only while the page's raster hash
-    /// still matches, as before the resume cursor (SPEC-0009-R20, R33).
-    pub fn run_revalidating(&self, request: OcrPassRequest<'_>) -> OcrOutcome {
-        self.run_trusting(request, false, None)
+        self.run_with_image_filter(request, None)
     }
 
     /// Run one standalone image file's OCR pass with the ADR-0078 relevance
@@ -800,16 +821,6 @@ impl OcrPass {
     pub fn run_with_image_filter(
         &self,
         request: OcrPassRequest<'_>,
-        trust_stored: bool,
-        image_filter: Option<&ImageOcrFilterConfig>,
-    ) -> OcrOutcome {
-        self.run_trusting(request, trust_stored, image_filter)
-    }
-
-    fn run_trusting(
-        &self,
-        request: OcrPassRequest<'_>,
-        trust_stored: bool,
         image_filter: Option<&ImageOcrFilterConfig>,
     ) -> OcrOutcome {
         // A pause starts no page at all (R22).
@@ -825,25 +836,55 @@ impl OcrPass {
         }
         self.release_on_pressure();
         let candidates = self.candidates(request.pages, request.chars_per_page);
-        if candidates.is_empty() {
+        let stored = Stored::read(request.store, request.file_id);
+        if candidates.is_empty() && stored.pages.is_empty() {
             // Every page carries a text layer: OCR never duplicates it (R11).
-            return OcrOutcome::Finished(OcrFinished {
-                file_outcome: OcrFileOutcome::TextOnly,
-                pages: Vec::new(),
-                summary: OcrJobSummary {
-                    pages_total: 0,
-                    pages_ocrd: 0,
-                    pages_skipped: 0,
-                    pages_deferred: 0,
-                    outcome: OcrFileOutcome::TextOnly,
-                },
-                cold_load: false,
-                failure: None,
-                written: false,
-                store_failed: false,
-                in_flight_high: 0,
-            });
+            return OcrOutcome::Finished(OcrFinished::untouched(
+                Vec::new(),
+                OcrFileOutcome::TextOnly,
+                None,
+            ));
         }
+        let was_loaded = self.engine.is_loaded();
+        let total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+        let reader = self.reader(request.language, total);
+        if let Reader::Nothing {
+            page,
+            file,
+            failure,
+        } = &reader
+            && (stored.pages.is_empty() || stored.file.is_none())
+        {
+            // Nothing is stored that could be old, and nothing can be recognized.
+            let pages = vec![page.clone(); candidates.len()];
+            return OcrOutcome::Finished(OcrFinished::untouched(pages, *file, *failure));
+        }
+        let cold_load = !was_loaded && matches!(reader, Reader::Engine { .. });
+        if cold_load {
+            self.touch_last_used();
+        }
+        let progress = match self.read_pages(&request, &candidates, &stored, &reader, image_filter)
+        {
+            Ok(progress) => progress,
+            Err(interrupt) => return OcrOutcome::Deferred { interrupt },
+        };
+        OcrOutcome::Finished(self.commit(
+            &request,
+            &candidates,
+            stored,
+            &reader,
+            progress,
+            cold_load,
+        ))
+    }
+
+    /// What can be done with a page that has no text of this version.
+    fn reader(&self, language: Option<&str>, total: u32) -> Reader {
+        let nothing = |page, file, failure| Reader::Nothing {
+            page,
+            file,
+            failure,
+        };
         let availability = if self.config.enabled {
             self.availability.current()
         } else {
@@ -851,384 +892,354 @@ impl OcrPass {
         };
         if availability != OcrAvailability::Ready {
             // No engine call at all: absent, disabled, or a recoverable state.
-            let pages = vec![OcrPageOutcome::ImageOnly; candidates.len()];
-            let file_outcome = availability.file_outcome();
-            return OcrOutcome::Finished(OcrFinished {
-                file_outcome,
-                summary: OcrJobSummary {
-                    pages_total: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
-                    pages_ocrd: 0,
-                    pages_skipped: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
-                    pages_deferred: 0,
-                    outcome: file_outcome,
-                },
-                pages,
-                cold_load: false,
-                failure: None,
-                written: false,
-                store_failed: false,
-                in_flight_high: 0,
-            });
+            return nothing(OcrPageOutcome::ImageOnly, availability.file_outcome(), None);
         }
         // The language rule reads what extraction recorded and identifies
         // nothing itself (R15).
         if let LanguageDecision::Unsupported { language } =
-            decide_language(&self.declared_languages, request.language)
+            decide_language(&self.declared_languages, language)
         {
-            let pages = vec![
-                OcrPageOutcome::UnsupportedLanguage {
-                    language: language.to_string()
-                };
-                candidates.len()
-            ];
-            let file_outcome = OcrFileOutcome::PartialOcred {
-                pages: 0,
-                pages_skipped: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
+            let page = OcrPageOutcome::UnsupportedLanguage {
+                language: language.to_string(),
             };
-            return OcrOutcome::Finished(OcrFinished {
-                file_outcome,
-                summary: OcrJobSummary {
-                    pages_total: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
-                    pages_ocrd: 0,
-                    pages_skipped: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
-                    pages_deferred: 0,
-                    outcome: file_outcome,
-                },
-                pages,
-                cold_load: false,
-                failure: None,
-                written: false,
-                store_failed: false,
-                in_flight_high: 0,
-            });
+            let file = OcrFileOutcome::PartialOcred {
+                pages: 0,
+                pages_skipped: total,
+            };
+            return nothing(page, file, None);
         }
-        let was_loaded = self.engine.is_loaded();
-        let engine = match self.engine.engine() {
-            Ok(engine) => engine,
-            Err(failure) => {
-                // Degrade to ImageOnly with one typed report and no retry
-                // loop (R27).
-                let pages = vec![OcrPageOutcome::ImageOnly; candidates.len()];
-                let file_outcome = OcrFileOutcome::Failed { reason: failure };
-                return OcrOutcome::Finished(OcrFinished {
-                    file_outcome,
-                    pages,
-                    summary: OcrJobSummary {
-                        pages_total: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
-                        pages_ocrd: 0,
-                        pages_skipped: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
-                        pages_deferred: 0,
-                        outcome: file_outcome,
-                    },
-                    cold_load: false,
-                    failure: Some(failure),
-                    written: false,
-                    store_failed: false,
-                    in_flight_high: 0,
-                });
-            }
-        };
-        let cold_load = !was_loaded;
-        if cold_load {
-            self.touch_last_used();
+        match self.engine.engine() {
+            Ok(engine) => Reader::Engine {
+                identity: OcrActiveIdentity::of(engine.as_ref(), self.config.preprocessing_version),
+                engine,
+            },
+            // Degrade to ImageOnly with one typed report and no retry loop (R27).
+            Err(failure) => nothing(
+                OcrPageOutcome::ImageOnly,
+                OcrFileOutcome::Failed { reason: failure },
+                Some(failure),
+            ),
         }
-        let active = OcrActiveIdentity::of(engine.as_ref(), self.config.preprocessing_version);
-        let mut rows = request.store.read_page_rows(request.file_id);
-        let stored_texts = take_stored_texts(&mut rows);
-        let recorded = decode_provenance(request.store.read_file_row(request.file_id), rows);
-        let reuse = match &recorded {
-            Some(provenance) if !provenance.requires_reocr(&active) => Some(provenance),
-            // An absent, malformed, or stale record makes every candidate a
-            // re-OCR candidate (R19, R20).
-            _ => None,
+    }
+
+    /// Look at every candidate page. `Err` is a pass that has nothing to store.
+    fn read_pages(
+        &self,
+        request: &OcrPassRequest<'_>,
+        candidates: &[u32],
+        stored: &Stored,
+        reader: &Reader,
+        image_filter: Option<&ImageOcrFilterConfig>,
+    ) -> Result<Progress, OcrInterrupt> {
+        let version = request.store.file_version();
+        let identity = reader.identity();
+        let total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+        let started = self.clock.now_ms();
+        let mut progress = Progress {
+            // Pages that the file no longer has go with the first commit (R40).
+            replaced: stored
+                .pages
+                .keys()
+                .filter(|page| !candidates.contains(page))
+                .copied()
+                .collect(),
+            ..Progress::default()
         };
-        let in_flight_cap = u32::from(self.effective_concurrency());
-        let mut in_flight = 0_u32;
-        let mut in_flight_high = 0_u32;
-        let mut outcomes = Vec::with_capacity(candidates.len());
-        let mut new_pages = Vec::new();
-        let mut passages = Vec::new();
-        let mut replaced_pages = Vec::new();
-        let mut failure: Option<OcrFailure> = None;
-        let max_pages = self.config.max_pages_per_pass.max(1);
-        let pass_started = self.clock.now_ms();
-        let pages_total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
-        // ADR-0060 item 4 (R33): with the identity and the candidate set
-        // unchanged since the last committed pass, a resumed pass starts at the
-        // first page without stored provenance and folds the committed pages
-        // from their rows, so it never rasterizes one of them.
-        let resume = if trust_stored {
-            reuse.filter(|provenance| provenance.file.pages_total == pages_total)
-        } else {
-            None
-        };
-        let mut attempts = 0u32;
         for (index, page) in candidates.iter().enumerate() {
             // Stop before the next page, never inside a committed file (R25).
             if request.cancel.is_cancelled() {
-                (self.hooks.report_activity)(None);
-                return OcrOutcome::Deferred {
-                    interrupt: OcrInterrupt::Cancelled,
-                };
+                return Err(self.interrupted(OcrInterrupt::Cancelled));
             }
-            if (self.mode)() == GovernorMode::Paused {
-                if attempts == 0 {
-                    (self.hooks.report_activity)(None);
-                    return OcrOutcome::Deferred {
-                        interrupt: OcrInterrupt::Paused,
-                    };
-                }
-                // A pause after at least one page keeps the pages done as a
-                // counted partial (R34, ADR-0060 item 3).
-                break;
-            }
-            // The speed-test guard is not the user's pause: an in-flight pass
-            // keeps its finished pages as a counted partial (SPEC-0012-R60).
-            if (self.hooks.benchmark_quiesced)() {
-                if attempts == 0 {
-                    (self.hooks.report_activity)(None);
-                    return OcrOutcome::Deferred {
-                        interrupt: OcrInterrupt::Quiesced,
-                    };
-                }
-                break;
-            }
-            // A page the file already has provenance for is folded, never
-            // rendered (R33).
-            if let Some(provenance) = resume
-                && let Some(stored) = provenance.pages.iter().find(|record| record.page == *page)
-            {
-                outcomes.push(page_outcome_of_record(stored));
+            let record = stored.pages.get(page);
+            let known = record.and_then(Option::as_ref);
+            if let Some(known) = known.filter(|known| known.counts(version, identity)) {
+                progress
+                    .outcomes
+                    .push(page_outcome_of_record(&known.record));
                 continue;
             }
-            // The cap counts attempted pages and stops the pass before the next
-            // page, not after rendering it (R30, R32).
-            if attempts >= max_pages {
-                break;
+            // A stored page whose text stays when its picture is the same.
+            let comparable = known.filter(|known| known.may_keep_text(identity));
+            if let Reader::Nothing { page: outcome, .. } = reader
+                && comparable.is_none()
+            {
+                // Without an engine it can only go, and a page without a stored
+                // one stays as it is (R14).
+                if record.is_some() {
+                    progress.replaced.push(*page);
+                }
+                progress.outcomes.push(outcome.clone());
+                continue;
             }
-            // The wall-clock budget stops before the next page after at least
-            // one attempt (R32, ADR-0060 item 1).
-            let elapsed = self.clock.now_ms().saturating_sub(pass_started);
-            if attempts > 0 && elapsed >= i64::from(self.config.max_pass_ms) {
-                break;
+            if !progress.stopped {
+                progress.stopped = !self.may_render(request, &progress, started, index > 0)?;
             }
-            // Between pages, let an interactive query finish (R23, R32).
-            if index > 0 {
-                (self.hooks.yield_to_queries)();
-                if request.cancel.is_cancelled() {
-                    (self.hooks.report_activity)(None);
-                    return OcrOutcome::Deferred {
-                        interrupt: OcrInterrupt::Cancelled,
-                    };
-                }
-                if (self.mode)() == GovernorMode::Paused {
-                    if attempts == 0 {
-                        (self.hooks.report_activity)(None);
-                        return OcrOutcome::Deferred {
-                            interrupt: OcrInterrupt::Paused,
-                        };
-                    }
-                    break;
-                }
-                if (self.hooks.benchmark_quiesced)() {
-                    if attempts == 0 {
-                        (self.hooks.report_activity)(None);
-                        return OcrOutcome::Deferred {
-                            interrupt: OcrInterrupt::Quiesced,
-                        };
-                    }
-                    break;
-                }
-                let elapsed = self.clock.now_ms().saturating_sub(pass_started);
-                if attempts > 0 && elapsed >= i64::from(self.config.max_pass_ms) {
-                    break;
-                }
+            if progress.stopped {
+                progress.pending = progress.pending.saturating_add(1);
+                continue;
             }
             (self.hooks.report_activity)(Some(LaneActivity::Ocr {
                 page: *page,
-                total_pages: pages_total,
+                total_pages: total,
             }));
-            in_flight = in_flight.saturating_add(1);
-            in_flight_high = in_flight_high.max(in_flight);
-            debug_assert!(in_flight <= in_flight_cap);
-            let rendered = request.source.page(*page);
-            in_flight = in_flight.saturating_sub(1);
-            let image = match rendered {
-                Ok(image) => image,
+            let image = match request.source.page(*page) {
+                Ok(image) => Ok(image),
                 Err(RasterError::Unreadable(kind)) => {
                     // This says nothing about the page, so nothing is recorded
-                    // about it. The pages before it keep their text.
-                    if attempts == 0 {
-                        (self.hooks.report_activity)(None);
-                        return OcrOutcome::Deferred {
-                            interrupt: OcrInterrupt::Unreadable(kind),
-                        };
+                    // about it. The pages before it are stored.
+                    if progress.rendered == 0 {
+                        return Err(self.interrupted(OcrInterrupt::Unreadable(kind)));
                     }
-                    break;
-                }
-                Err(error @ (RasterError::Render | RasterError::TooLarge)) => {
-                    attempts = attempts.saturating_add(1);
-                    let reason = if error == RasterError::TooLarge {
-                        OcrFailure::MemoryLimit
-                    } else {
-                        OcrFailure::Render
-                    };
-                    failure = failure.or(Some(reason));
-                    outcomes.push(OcrPageOutcome::Failed { reason });
-                    new_pages.push(OcrPageProvenance {
-                        page: *page,
-                        mean_confidence: None,
-                        raster_sha256: [0_u8; 32],
-                        text_sha256: FAILED_PAGE_TEXT_SENTINEL,
-                        characters: 0,
-                    });
+                    progress.stopped = true;
+                    progress.pending = progress.pending.saturating_add(1);
                     continue;
                 }
+                Err(RasterError::TooLarge) => Err(OcrFailure::MemoryLimit),
+                Err(RasterError::Render) => Err(OcrFailure::Render),
             };
-            let raster_sha256 = sha256_of(&image.rgb);
-            // An unchanged page reuses its stored text without a call (R20)
-            // and does not consume the per-pass budget.
-            if let Some(provenance) = reuse
-                && let Some(unchanged) = provenance.unchanged_page(*page, &raster_sha256)
+            progress.rendered = progress.rendered.saturating_add(1);
+            let raster_sha256 = image.as_ref().ok().map(|image| sha256_of(&image.rgb));
+            if let Some(known) = comparable
+                && raster_sha256 == Some(known.record.raster_sha256)
             {
-                outcomes.push(page_outcome_of_record(unchanged));
+                progress.confirmed.push(*page);
+                progress
+                    .outcomes
+                    .push(page_outcome_of_record(&known.record));
                 continue;
             }
-            attempts = attempts.saturating_add(1);
-            if recorded
-                .as_ref()
-                .and_then(|provenance| provenance.pages.iter().find(|record| record.page == *page))
-                .is_some()
-            {
-                replaced_pages.push(*page);
+            if record.is_some() {
+                progress.replaced.push(*page);
             }
-            let bits = ImageInput::Rgb8 {
-                width: image.width,
-                height: image.height,
-                bytes: &image.rgb,
-            };
-            match engine.recognize_page_detailed(bits, request.cancel) {
-                Ok(page_text) => {
-                    let text = nfc(&page_text.text);
-                    let trimmed = text.trim();
-                    let accepted = if trimmed.is_empty() {
-                        false
-                    } else if let Some(filter) = image_filter {
-                        is_relevant_image_ocr_text(trimmed, page_text.mean_confidence, filter)
-                    } else {
-                        true
-                    };
-                    let chars = if accepted {
-                        u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
-                    } else {
-                        0
-                    };
-                    if !accepted {
-                        // No recognised or relevant text is never a failure (R13, R38).
-                        outcomes.push(OcrPageOutcome::NoText);
-                    } else {
-                        outcomes.push(OcrPageOutcome::Transcribed { chars });
-                        passages.push(OcrPassage {
-                            page: *page,
-                            text: text.clone(),
-                        });
+            match reader {
+                Reader::Nothing { page: outcome, .. } => progress.outcomes.push(outcome.clone()),
+                Reader::Engine { engine, .. } => {
+                    progress.recognized = progress.recognized.saturating_add(1);
+                    match image {
+                        Err(reason) => progress.failed(*page, reason, [0_u8; 32]),
+                        Ok(image) => self
+                            .recognize(
+                                engine.as_ref(),
+                                *page,
+                                &image,
+                                request.cancel,
+                                image_filter,
+                                &mut progress,
+                            )
+                            .map_err(|interrupt| self.interrupted(interrupt))?,
                     }
-                    let hash_bytes = if accepted { text.as_bytes() } else { b"" };
-                    new_pages.push(OcrPageProvenance {
-                        page: *page,
-                        mean_confidence: page_text.mean_confidence,
-                        raster_sha256,
-                        text_sha256: sha256_of(hash_bytes),
-                        characters: chars,
-                    });
-                }
-                Err(InferError::Cancelled) => {
-                    // Cancelled inside the decoder: commit nothing (R25).
-                    (self.hooks.report_activity)(None);
-                    return OcrOutcome::Deferred {
-                        interrupt: OcrInterrupt::Cancelled,
-                    };
-                }
-                Err(_) => {
-                    // One attempt per page; the file reports one typed failure
-                    // and never retries in a loop (R27).
-                    failure = Some(OcrFailure::EngineRuntime);
-                    outcomes.push(OcrPageOutcome::Failed {
-                        reason: OcrFailure::EngineRuntime,
-                    });
-                    new_pages.push(OcrPageProvenance {
-                        page: *page,
-                        mean_confidence: None,
-                        raster_sha256,
-                        text_sha256: FAILED_PAGE_TEXT_SENTINEL,
-                        characters: 0,
-                    });
                 }
             }
         }
         (self.hooks.report_activity)(None);
-        let mut file_outcome = fold_page_outcomes(&outcomes);
-        // ADR-0058: pages left for a later pass make this a counted partial
-        // outcome, never a permanent skip and never a silent truncation.
-        let pending = candidates.len().saturating_sub(outcomes.len());
-        if pending > 0 {
-            file_outcome = OcrFileOutcome::PartialOcred {
-                pages: file_outcome.transcribed_pages(),
-                pages_skipped: u32::try_from(pending).unwrap_or(u32::MAX),
-            };
-        }
-        let mut written = false;
-        let mut store_failed = false;
-        if !new_pages.is_empty()
-            || (recorded.is_none() && !matches!(file_outcome, OcrFileOutcome::TextOnly))
-        {
-            let file = OcrFileProvenance {
-                engine_id: active.engine_id.clone(),
-                engine_revision: active.engine_revision.clone(),
-                preprocessing_version: active.preprocessing_version,
-                outcome: Some(file_outcome),
-                pages_total: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
-                pages_ocred: file_outcome.transcribed_pages(),
-            };
-            let doc_context = dates_after_commit(stored_texts, &passages, &replaced_pages);
-            let write = OcrWrite {
-                file_id: request.file_id,
-                file,
-                pages: new_pages,
-                passages,
-                replaced_pages,
-                doc_context,
-            };
-            if request.store.commit_ocr(write).is_ok() {
-                written = true;
-                self.last_used_ms
-                    .store(self.clock.now_ms(), Ordering::SeqCst);
+        Ok(progress)
+    }
+
+    /// Clear the reported activity of a pass that ends without a result.
+    fn interrupted(&self, interrupt: OcrInterrupt) -> OcrInterrupt {
+        (self.hooks.report_activity)(None);
+        interrupt
+    }
+
+    /// Whether the pass renders one more page. A pause, the speed test, and the
+    /// time limit count from the first page that was rendered: what was rendered
+    /// is stored (R32, R34).
+    fn may_render(
+        &self,
+        request: &OcrPassRequest<'_>,
+        progress: &Progress,
+        started: i64,
+        may_yield: bool,
+    ) -> Result<bool, OcrInterrupt> {
+        let halted = || {
+            if (self.mode)() == GovernorMode::Paused {
+                Some(OcrInterrupt::Paused)
             } else {
-                store_failed = true;
+                // The speed-test guard is not the user's pause (SPEC-0012-R60).
+                (self.hooks.benchmark_quiesced)().then_some(OcrInterrupt::Quiesced)
+            }
+        };
+        let stop = |interrupt| {
+            if progress.rendered == 0 {
+                Err(self.interrupted(interrupt))
+            } else {
+                Ok(false)
+            }
+        };
+        let spent = || {
+            // The cap counts recognized pages and stops the pass before the next
+            // page, not after rendering it (R30, R32).
+            progress.recognized >= self.config.max_pages_per_pass.max(1)
+                || (progress.rendered > 0
+                    && self.clock.now_ms().saturating_sub(started)
+                        >= i64::from(self.config.max_pass_ms))
+        };
+        if let Some(interrupt) = halted() {
+            return stop(interrupt);
+        }
+        if spent() {
+            return Ok(false);
+        }
+        if may_yield {
+            // Between pages, let an interactive query finish (R23, R32).
+            (self.hooks.yield_to_queries)();
+            if request.cancel.is_cancelled() {
+                return Err(self.interrupted(OcrInterrupt::Cancelled));
+            }
+            if let Some(interrupt) = halted() {
+                return stop(interrupt);
+            }
+            if spent() {
+                return Ok(false);
             }
         }
-        let pages_ocrd = outcomes
-            .iter()
-            .filter(|outcome| matches!(outcome, OcrPageOutcome::Transcribed { .. }))
-            .count();
-        let pages_ocrd = u32::try_from(pages_ocrd).unwrap_or(u32::MAX);
-        let pages_total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
-        OcrOutcome::Finished(OcrFinished {
-            file_outcome,
-            summary: OcrJobSummary {
-                pages_total,
-                pages_ocrd,
-                pages_skipped: pages_total.saturating_sub(pages_ocrd),
-                pages_deferred: u32::try_from(pending).unwrap_or(u32::MAX),
-                outcome: file_outcome,
+        Ok(true)
+    }
+
+    /// Recognize one page and add what the engine said to the pass.
+    fn recognize(
+        &self,
+        engine: &dyn OcrEngine,
+        page: u32,
+        image: &PageImage,
+        cancel: &CancelToken,
+        image_filter: Option<&ImageOcrFilterConfig>,
+        progress: &mut Progress,
+    ) -> Result<(), OcrInterrupt> {
+        let bits = ImageInput::Rgb8 {
+            width: image.width,
+            height: image.height,
+            bytes: &image.rgb,
+        };
+        let raster_sha256 = sha256_of(&image.rgb);
+        let page_text = match engine.recognize_page_detailed(bits, cancel) {
+            Ok(page_text) => page_text,
+            // Cancelled inside the decoder: commit nothing (R25).
+            Err(InferError::Cancelled) => return Err(OcrInterrupt::Cancelled),
+            Err(_) => {
+                // One attempt per page; the file reports one typed failure and
+                // never retries in a loop (R27).
+                progress.failed(page, OcrFailure::EngineRuntime, raster_sha256);
+                return Ok(());
+            }
+        };
+        let text = nfc(&page_text.text);
+        let trimmed = text.trim();
+        // No recognised or relevant text is never a failure (R13, R38).
+        let accepted = !trimmed.is_empty()
+            && image_filter.is_none_or(|filter| {
+                is_relevant_image_ocr_text(trimmed, page_text.mean_confidence, filter)
+            });
+        let characters = if accepted {
+            u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
+        } else {
+            0
+        };
+        progress.outcomes.push(page_outcome_of(characters));
+        progress.pages.push(OcrPageProvenance {
+            page,
+            mean_confidence: page_text.mean_confidence,
+            raster_sha256,
+            text_sha256: sha256_of(if accepted { text.as_bytes() } else { b"" }),
+            characters,
+        });
+        if accepted {
+            progress.passages.push(OcrPassage { page, text });
+        }
+        Ok(())
+    }
+
+    /// Store what the pass found, and say how the file stands.
+    fn commit(
+        &self,
+        request: &OcrPassRequest<'_>,
+        candidates: &[u32],
+        stored: Stored,
+        reader: &Reader,
+        progress: Progress,
+        cold_load: bool,
+    ) -> OcrFinished {
+        let total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+        let transcribed = transcribed(&progress.outcomes);
+        let (left, current) = stored.after(&progress, request.store.file_version());
+        let file_outcome = match reader {
+            // ADR-0058: pages left for a later pass make this a counted partial
+            // outcome, never a permanent skip and never a silent truncation.
+            Reader::Engine { .. } if progress.pending > 0 => OcrFileOutcome::PartialOcred {
+                pages: transcribed,
+                pages_skipped: progress.pending,
             },
-            pages: outcomes,
+            Reader::Engine { .. } => fold_page_outcomes(&progress.outcomes),
+            // Without an engine the outcome stays only while every page of the
+            // file has a stored one.
+            Reader::Nothing { .. } if left == 0 => OcrFileOutcome::ImageOnly,
+            Reader::Nothing { .. } if left == total && progress.pending == 0 => {
+                fold_page_outcomes(&progress.outcomes)
+            }
+            Reader::Nothing { .. } => OcrFileOutcome::PartialOcred {
+                pages: transcribed,
+                pages_skipped: total.saturating_sub(transcribed),
+            },
+        };
+        let changed = !progress.pages.is_empty()
+            || !progress.confirmed.is_empty()
+            || !progress.replaced.is_empty();
+        // A first record, and one of another engine, is written without any page.
+        let new_record = reader.identity().is_some_and(|identity| {
+            !matches!(file_outcome, OcrFileOutcome::TextOnly)
+                && !stored.file.as_ref().is_some_and(|row| identity.wrote(row))
+        });
+        let identity = reader
+            .identity()
+            .cloned()
+            .or_else(|| stored.file.as_ref().map(OcrActiveIdentity::of_row));
+        let mut written = false;
+        let mut write_error = None;
+        if (changed || new_record)
+            && let Some(identity) = identity
+        {
+            let doc_context =
+                dates_after_commit(stored.texts, &progress.passages, &progress.replaced);
+            let write = OcrWrite {
+                file_id: request.file_id,
+                file: OcrFileProvenance {
+                    engine_id: identity.engine_id,
+                    engine_revision: identity.engine_revision,
+                    preprocessing_version: identity.preprocessing_version,
+                    outcome: Some(file_outcome),
+                    pages_total: total,
+                    pages_ocred: current,
+                },
+                pages: progress.pages,
+                passages: progress.passages,
+                replaced_pages: progress.replaced,
+                confirmed_pages: progress.confirmed,
+                doc_context,
+            };
+            match request.store.commit_ocr(write) {
+                Ok(()) => {
+                    written = true;
+                    if matches!(reader, Reader::Engine { .. }) {
+                        self.touch_last_used();
+                    }
+                }
+                Err(error) => write_error = Some(error),
+            }
+        }
+        OcrFinished {
+            file_outcome,
+            summary: summary(total, transcribed, progress.pending, file_outcome),
+            pages: progress.outcomes,
             cold_load,
-            failure,
+            failure: match reader {
+                Reader::Nothing { failure, .. } => *failure,
+                Reader::Engine { .. } => progress.failure,
+            },
             written,
-            store_failed,
-            in_flight_high,
-        })
+            store_failed: write_error == Some(OcrWriteError::Store),
+            stale: write_error == Some(OcrWriteError::Stale),
+            in_flight_high: u32::from(progress.rendered > 0),
+        }
     }
 
     /// The candidate pages of one document: those below the threshold, never
@@ -1297,6 +1308,190 @@ fn sha256_of(bytes: &[u8]) -> [u8; 32] {
     out
 }
 
+/// One stored page, with the engine that read it and the version it was read from.
+struct StoredPage {
+    record: OcrPageProvenance,
+    engine: OcrActiveIdentity,
+    source: Option<FileSignature>,
+}
+
+impl StoredPage {
+    /// Whether the page counts without a look at it: it is read from this version of
+    /// the file, by this engine when there is one (SPEC-0009-R20).
+    fn counts(&self, version: FileSignature, engine: Option<&OcrActiveIdentity>) -> bool {
+        self.source == Some(version) && engine.is_none_or(|engine| *engine == self.engine)
+    }
+
+    /// Whether the same picture lets the page keep its text. A page that failed is
+    /// recognized again (R27).
+    fn may_keep_text(&self, engine: Option<&OcrActiveIdentity>) -> bool {
+        self.record.text_sha256 != FAILED_PAGE_TEXT_SENTINEL
+            && engine.is_none_or(|engine| *engine == self.engine)
+    }
+}
+
+/// A stored page, or `None` for a row that this build cannot read (R19).
+fn decode_page(row: &RawOcrPageRow) -> Option<StoredPage> {
+    Some(StoredPage {
+        record: OcrPageProvenance {
+            page: u32::try_from(row.page).ok().filter(|page| *page >= 1)?,
+            mean_confidence: row.mean_confidence,
+            raster_sha256: <[u8; 32]>::try_from(row.raster_sha256.as_slice()).ok()?,
+            text_sha256: <[u8; 32]>::try_from(row.text_sha256.as_slice()).ok()?,
+            characters: u32::try_from(row.characters).ok()?,
+        },
+        engine: OcrActiveIdentity {
+            engine_id: row.engine_id.clone(),
+            engine_revision: row.engine_revision.clone(),
+            preprocessing_version: u32::try_from(row.preprocessing_version).ok()?,
+        },
+        source: row.source,
+    })
+}
+
+/// What the store holds about one file at the start of a pass.
+struct Stored {
+    file: Option<RawOcrFileRow>,
+    /// By page number; `None` for a row that this build cannot read.
+    pages: BTreeMap<u32, Option<StoredPage>>,
+    texts: BTreeMap<u32, String>,
+}
+
+impl Stored {
+    fn read(store: &dyn OcrProvenanceStore, file_id: i64) -> Self {
+        let mut rows = store.read_page_rows(file_id);
+        let texts = take_stored_texts(&mut rows);
+        let pages = rows
+            .iter()
+            .filter_map(|row| Some((u32::try_from(row.page).ok()?, decode_page(row))))
+            .collect();
+        Self {
+            file: store.read_file_row(file_id),
+            pages,
+            texts,
+        }
+    }
+
+    /// How many pages of the file have a stored one after the commit of `progress`,
+    /// and how many of them are of this version.
+    fn after(&self, progress: &Progress, version: FileSignature) -> (u32, u32) {
+        let mut pages: BTreeMap<u32, bool> = self
+            .pages
+            .iter()
+            .filter(|(page, _)| !progress.replaced.contains(page))
+            .map(|(page, stored)| {
+                let current = stored.as_ref().and_then(|stored| stored.source) == Some(version);
+                (*page, current || progress.confirmed.contains(page))
+            })
+            .collect();
+        pages.extend(progress.pages.iter().map(|page| (page.page, true)));
+        let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+        let current = pages.values().filter(|current| **current).count();
+        (count(pages.len()), count(current))
+    }
+}
+
+/// What a pass can do with a page that has no text of this version.
+enum Reader {
+    Engine {
+        engine: Arc<dyn OcrEngine>,
+        identity: OcrActiveIdentity,
+    },
+    /// Nothing can recognize: stored pages are only compared (SPEC-0009-R14).
+    Nothing {
+        /// How a page without text stands.
+        page: OcrPageOutcome,
+        /// How a file without a stored page stands.
+        file: OcrFileOutcome,
+        failure: Option<OcrFailure>,
+    },
+}
+
+impl Reader {
+    fn identity(&self) -> Option<&OcrActiveIdentity> {
+        match self {
+            Self::Engine { identity, .. } => Some(identity),
+            Self::Nothing { .. } => None,
+        }
+    }
+}
+
+/// What one pass has found so far.
+#[derive(Default)]
+struct Progress {
+    outcomes: Vec<OcrPageOutcome>,
+    pages: Vec<OcrPageProvenance>,
+    passages: Vec<OcrPassage>,
+    confirmed: Vec<u32>,
+    replaced: Vec<u32>,
+    rendered: u32,
+    recognized: u32,
+    /// Pages that a later pass has to look at.
+    pending: u32,
+    stopped: bool,
+    failure: Option<OcrFailure>,
+}
+
+impl Progress {
+    fn failed(&mut self, page: u32, reason: OcrFailure, raster_sha256: [u8; 32]) {
+        self.failure = self.failure.or(Some(reason));
+        self.outcomes.push(OcrPageOutcome::Failed { reason });
+        self.pages.push(OcrPageProvenance {
+            page,
+            mean_confidence: None,
+            raster_sha256,
+            text_sha256: FAILED_PAGE_TEXT_SENTINEL,
+            characters: 0,
+        });
+    }
+}
+
+fn transcribed(outcomes: &[OcrPageOutcome]) -> u32 {
+    let count = outcomes
+        .iter()
+        .filter(|outcome| matches!(outcome, OcrPageOutcome::Transcribed { .. }))
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+fn summary(total: u32, transcribed: u32, deferred: u32, outcome: OcrFileOutcome) -> OcrJobSummary {
+    OcrJobSummary {
+        pages_total: total,
+        pages_ocrd: transcribed,
+        pages_skipped: total.saturating_sub(transcribed),
+        pages_deferred: deferred,
+        outcome,
+    }
+}
+
+/// The summary of a file whose stored pages all count, so that nobody has to open it.
+pub(super) fn settled(
+    store: &dyn OcrProvenanceStore,
+    file_id: i64,
+    engine: Option<&OcrActiveIdentity>,
+) -> Option<OcrJobSummary> {
+    let file = store.read_file_row(file_id)?;
+    if engine.is_some_and(|engine| !engine.wrote(&file)) {
+        return None;
+    }
+    let version = store.file_version();
+    let rows = store.read_page_rows(file_id);
+    if rows.is_empty() || i64::try_from(rows.len()).ok() != Some(file.pages_total) {
+        return None;
+    }
+    let outcomes = (1..)
+        .zip(&rows)
+        .map(|(number, row)| {
+            decode_page(row)
+                .filter(|page| page.record.page == number && page.counts(version, engine))
+                .map(|page| page_outcome_of_record(&page.record))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let total = u32::try_from(outcomes.len()).unwrap_or(u32::MAX);
+    let outcome = fold_page_outcomes(&outcomes);
+    Some(summary(total, transcribed(&outcomes), 0, outcome))
+}
+
 /// Decode the store's rows into provenance, treating anything this build cannot
 /// read as absent (SPEC-0009-R19).
 #[must_use]
@@ -1308,19 +1503,7 @@ pub fn decode_provenance(
     let preprocessing_version = u32::try_from(file.preprocessing_version).ok()?;
     let pages = pages
         .into_iter()
-        .filter_map(|row| {
-            let page = u32::try_from(row.page).ok().filter(|page| *page >= 1)?;
-            let raster_sha256 = <[u8; 32]>::try_from(row.raster_sha256.as_slice()).ok()?;
-            let text_sha256 = <[u8; 32]>::try_from(row.text_sha256.as_slice()).ok()?;
-            let characters = u32::try_from(row.characters).ok()?;
-            Some(OcrPageProvenance {
-                page,
-                mean_confidence: row.mean_confidence,
-                raster_sha256,
-                text_sha256,
-                characters,
-            })
-        })
+        .filter_map(|row| Some(decode_page(&row)?.record))
         .collect();
     Some(OcrProvenance {
         file: OcrFileProvenance {

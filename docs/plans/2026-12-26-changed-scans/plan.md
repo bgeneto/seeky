@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.3, the pass
+- **Next:** S1.4, the one repair of old dates
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test --workspace --test ocr_provenance --test ocr_integration --test ocr_scheduling`
 - **Notes for the next agent:** the plan `2026-12-25-search-ranking` changes `crates/seeky-store/src/ocr.rs`, `ocr_lane.rs`, and SPEC-0009 on its own branches; keep the change small
@@ -36,6 +36,8 @@ asks for this plan); the others were found by reading the code for this one.
 | F116 | A scan that changes while its OCR runs keeps the old text: the new job joins the one that is running, and ends with it |
 | F117 | A scan that becomes a text file while its OCR runs can get the old text beside its own: SQLite gives the number of the deleted file to the new one |
 | F118 | When page 1 of a longer scan is read again, the dates of the document are in no passage any more, so a search for them does not find it. The plan `2026-12-25-search-ranking` has solved this on its branch (page order, SPEC-0006-R72) |
+| F119 | When OCR is turned on again and its engine was still loaded, the scans that changed meanwhile are read only after the next start of Seeky (found in S1.3) |
+| F120 | A scan whose pass runs without an engine while OCR comes back is left out of the search for files, and is read only after the next start (found in S1.3) |
 
 They have one cause. **The index does not know from which version of the file, and by which engine,
 a stored page was read.** It guesses this from the reason of the job (`lanes.rs`, `ocr_step`) and
@@ -174,12 +176,12 @@ Rejected:
 - [x] S1.2 The store: a page is written, confirmed, removed, and read with its version; page order
   and dates; the version of the file at `CommitOcr`; the new number of the job; the search for files
   that need OCR; SPEC-0006-R56 and R72 (page order)
-- [ ] S1.3 The pass: the rule above, also without an engine; which files get it; the guesses go;
+- [x] S1.3 The pass: the rule above, also without an engine; which files get it; the guesses go;
   SPEC-0009 v0.14
 - [ ] S1.4 The one repair of old dates
 - [ ] S1.5 The rows F65 to F68 and D12 of the older plan, `CHANGELOG.md`, the whole suite, and CI
 
-**Acceptance:** F65 to F68 and F112 to F118 each have a test that failed before; no code of the
+**Acceptance:** F65 to F68 and F112 to F120 each have a test that failed before; no code of the
 engine asks for the reason of a job to decide about a stored page; every check of AGENTS.md §5
 passes.
 
@@ -200,6 +202,7 @@ passes.
 | SPEC-0009-R14, R40 | `without_an_engine_only_stored_pages_are_compared_and_the_job_ends` (also with an engine that does not load, and with a page more) | same |
 | SPEC-0009-R14, R40 | `a_scan_that_changes_while_ocr_is_off_loses_its_old_text_and_is_read_later` (F67; a touched scan keeps its text) | `seeky-engine/tests/ocr_integration.rs` |
 | SPEC-0009-R40 | `a_scan_that_loses_pages_loses_their_text` (F68), `a_scan_that_cannot_be_opened_any_more_loses_its_old_text` (F115), `a_scan_without_content_loses_its_old_text` (F114), `a_scan_that_changes_during_its_ocr_is_read_again` (F116) | same |
+| SPEC-0009-R14 | `a_scan_that_changed_while_ocr_was_off_is_read_when_it_is_on_again` (F119), `a_scan_is_read_when_ocr_comes_back_during_its_comparison` (F120) | same |
 | SPEC-0009-R33 | `resumed_ocr_pass_never_rasterizes_committed_pages`, `changed_identity_or_content_falls_back_to_raster_hash_reuse`, `modified_scanned_pdf_reuses_unchanged_ocr_pages` stay | exist |
 
 ## Affected files and modules
@@ -247,6 +250,19 @@ None for the maintainer.
 
 ## Decisions
 
+### D4 — What the pass showed (2026-12-26)
+
+- By: llm:claude-opus-5-6, in the review of S1.3
+- F119 and F120 are solved here, because they leave a changed scan without text until a restart
+- Accepted: between the last look of a pass at OCR and the end of its job there are some milliseconds
+  in which F120 can still happen; the next search for files finds the scan. A scan that an older
+  engine read, and that the page reader can no longer open, is tried once at each start; it costs one
+  failed open, and a newer page reader may open it
+- The page limit of a pass also ends its comparisons. The next pass goes on from there
+- The tests of `ocr_integration` waited 10 s at most, and one that was there before failed once in 20
+  runs on a busy machine. The limit is now 120 s; it only ends a test that hangs
+- Revert: —
+
 ### D3 — What the second review changed (2026-12-26)
 
 - By: llm:claude-opus-5-6, after a delegated review (verdict: accept with changes)
@@ -287,3 +303,7 @@ None for the maintainer.
   the pass confirms no page, so a page of unknown version can be searched for again, and OCR in
   a store below schema 16 fails when it commits. One existing test now expects `StaleJob`,
   because the commit gives the job a new number. Next: S1.3.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.3: a stored page counts only when this engine read it
+  from this version of the file; any other is compared or read again, also without an engine.
+  The guesses from the reason of the job are gone. OCR waits for schema 16. Found and solved:
+  F119 and F120 ([D4](#decisions)). Next: S1.4.

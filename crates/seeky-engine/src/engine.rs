@@ -1084,7 +1084,10 @@ fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>
 /// Queue the files whose OCR text the active OCR engine can improve
 /// (SPEC-0009-R14).
 fn reenqueue_ocr_candidates(state: &Arc<Inner>) -> Result<usize> {
-    let identity = state.ocr.active_identity();
+    let identity = state
+        .ocr
+        .active_identity()
+        .or_else(|| state.ocr.reading_identity());
     let active = identity.as_ref().map(|identity| {
         (
             identity.engine_id.as_str(),
@@ -3620,6 +3623,17 @@ impl Engine {
                     }
                 });
         });
+        // The scheduler listens since it was made, so no upgrade is missed; the
+        // search for files that need OCR finds nothing before it (SPEC-0006-R80).
+        let weak = Arc::downgrade(&inner);
+        inner.scheduler.on_page_versions_ready(move || {
+            if let Some(state) = weak.upgrade()
+                && state.ocr.reading_identity().is_some()
+                && let Err(error) = reenqueue_ocr_candidates(&state)
+            {
+                tracing::warn!(error = %error, "OCR candidates were not queued after the upgrade");
+            }
+        });
         if let Some(refused) = &refused {
             inner.scheduler.wait_for_room(refused);
         }
@@ -5045,7 +5059,16 @@ impl Engine {
         self.inner.ocr_enabled.store(enabled, Ordering::Release);
         self.inner.ocr.set_enabled(enabled);
         if enabled {
+            // Loading an engine searches for the files that wait for OCR; one
+            // that stayed loaded needs the search too (SPEC-0009-R14).
+            let loaded = self.inner.ocr.active_identity().is_some();
             self.activate_installed_ocr();
+            if loaded {
+                if let Err(error) = reenqueue_ocr_candidates(&self.inner) {
+                    tracing::warn!(error = %error, "OCR candidates were not queued");
+                }
+                self.inner.control.wake();
+            }
         }
         Ok(enabled)
     }

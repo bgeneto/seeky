@@ -1280,6 +1280,15 @@ impl ReadSnapshot {
         self.with(|connection| crate::ocr::read(connection, file.0))
     }
 
+    /// Whether the file was recognized before. Also answers below schema 16.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure.
+    pub fn has_ocr_record(&self, file: FileId) -> Result<bool> {
+        self.with(|connection| crate::ocr::has_record(connection, file.0))
+    }
+
     /// Files whose OCR text can differ from what the active engine would
     /// produce, as `(root_id, rel_path)` pairs sorted (SPEC-0009-R14, R20).
     ///

@@ -412,6 +412,8 @@ struct Inner {
     room: Room,
     /// What the engine does when there is room again.
     room_again: std::sync::OnceLock<RoomAgainHook>,
+    /// What the engine does when OCR work can run (SPEC-0006-R80).
+    page_versions_ready: std::sync::OnceLock<RoomAgainHook>,
     /// In-flight jobs and their lanes, so the status reports each lane's own
     /// count (SPEC-0007-R14), and so a lane stops when its job is gone.
     in_flight: Mutex<std::collections::HashMap<JobId, (Lane, JobKey)>>,
@@ -562,6 +564,7 @@ impl Scheduler {
             disk_rx: Mutex::new(Some(disk_rx)),
             room,
             room_again: std::sync::OnceLock::new(),
+            page_versions_ready: std::sync::OnceLock::new(),
             in_flight: Mutex::new(std::collections::HashMap::new()),
             rates: Mutex::new(Default::default()),
             drained: Mutex::new([false; 3]),
@@ -662,6 +665,12 @@ impl Scheduler {
     /// of every folder. It must return at once. The first call wins.
     pub(crate) fn on_room_again(&self, hook: impl Fn() + Send + Sync + 'static) {
         let _ = self.inner.room_again.set(Box::new(hook));
+    }
+
+    /// Set what the engine does when an upgrade that waited gave the store the
+    /// version of each page (SPEC-0006-R80). The first call wins.
+    pub(crate) fn on_page_versions_ready(&self, hook: impl Fn() + Send + Sync + 'static) {
+        let _ = self.inner.page_versions_ready.set(Box::new(hook));
     }
 
     /// The disk had no room for a new generation: do again what a start does when it
@@ -3064,6 +3073,10 @@ fn lane_slot(lane: Lane) -> usize {
 /// folder cannot be read. Saving a readable list ends the wait at once.
 const HOLD_MS: i64 = 60 * 60 * 1000;
 
+/// How long an OCR job waits for a store that cannot yet say from which version
+/// of a file a page was read (SPEC-0006-R80).
+const PAGE_VERSIONS_HOLD_MS: i64 = 30 * 1000;
+
 /// Act on what the store says about the disk (SPEC-0007-R33), and log what it says
 /// about its generations (SPEC-0017-R8). `None` ends the thread.
 fn disk_loop(inner: &Inner, receiver: &Receiver<Option<seeky_core::StorageEvent>>) {
@@ -3073,7 +3086,14 @@ fn disk_loop(inner: &Inner, receiver: &Receiver<Option<seeky_core::StorageEvent>
         match event {
             seeky_core::StorageEvent::DiskFull => inner.room.refused(),
             seeky_core::StorageEvent::LowDisk { available } => inner.room.low(0, available),
-            event => crate::diagnostics::storage_event(&event),
+            event => {
+                crate::diagnostics::storage_event(&event);
+                if event == seeky_core::StorageEvent::PageVersionsReady
+                    && let Some(hook) = inner.page_versions_ready.get()
+                {
+                    hook();
+                }
+            }
         }
     }
 }
@@ -3242,7 +3262,7 @@ fn run_job(
 ) {
     let exclusions = || inner.control.exclusions.root(&job.root_id);
     if exclusions().blocked() {
-        hold_job(inner, lane, job, in_flight_commit);
+        hold_job(inner, lane, job, in_flight_commit, HOLD_MS);
         return;
     }
     // A switch turned off gates its class here, before and after the work: the
@@ -3252,6 +3272,10 @@ fn run_job(
     let excluded = || exclusions().excludes(job.rel_path.as_str(), false);
     let left_out = excluded();
     let gated = left_out || class_off();
+    if !gated && inner.executor.must_wait(job) {
+        hold_job(inner, lane, job, in_flight_commit, PAGE_VERSIONS_HOLD_MS);
+        return;
+    }
     let skip_ids: std::collections::HashSet<seeky_core::JobId> = inner
         .in_flight
         .lock()
@@ -3326,20 +3350,22 @@ fn run_job(
     }
 }
 
-/// Put a job off without counting an attempt, because its folder's exclusions
-/// cannot be read (SPEC-0007-R70). It waits in the store, so it neither ends
-/// nor hides the jobs of other folders.
+/// Put a job off without counting an attempt, because it cannot run now: its
+/// folder's exclusions cannot be read (SPEC-0007-R70), or the store is not
+/// ready for OCR (SPEC-0006-R80). It waits in the store, so it neither ends nor
+/// hides other jobs.
 fn hold_job(
     inner: &Arc<Inner>,
     lane: Lane,
     job: &seeky_core::IndexJob,
     in_flight_commit: &mut Option<InFlightCommit>,
+    wait_ms: i64,
 ) {
     flush_commit(inner, lane, in_flight_commit);
     if let Ok(pending) = inner.store.writer().submit(WriteCommand::DeferJob {
         id: job.id,
         attempts: job.attempts,
-        not_before_ms: inner.clock.now_ms() + HOLD_MS,
+        not_before_ms: inner.clock.now_ms() + wait_ms,
         reason: seeky_core::JobErrorKind::Busy,
     }) {
         let _ = pending.wait();

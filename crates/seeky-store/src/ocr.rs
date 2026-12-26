@@ -201,6 +201,16 @@ pub(crate) fn read(
     Ok((file, pages))
 }
 
+/// Whether the file has a record of an earlier recognition.
+pub(crate) fn has_record(conn: &Connection, file_id: i64) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ocr_files WHERE file_id = ?1)",
+        params![file_id],
+        |row| row.get(0),
+    )
+    .map_err(sqlite_to_store_error)
+}
+
 /// Files whose OCR text can differ from what the active engine would produce
 /// from the file as it is now (SPEC-0009-R14, R20, R40, R41).
 ///

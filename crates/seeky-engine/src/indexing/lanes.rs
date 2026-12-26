@@ -14,8 +14,8 @@ use super::{Control, IndexMetrics, JobExecution, JobKey, LaneExecutor};
 use crate::indexing::governor::Governor;
 use seeky_core::{
     Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature, GenerationId,
-    IndexJob, JobErrorKind, JobOutcome, JobTrigger, Lane, LaneActivity, OcrFileOutcome,
-    PartialReason, TextEmbedder,
+    IndexJob, JobErrorKind, JobOutcome, Lane, LaneActivity, OcrFileOutcome, PartialReason,
+    TextEmbedder,
 };
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, PassageRecord, Store,
@@ -55,29 +55,15 @@ fn budget_semantic_misses(misses: &mut Vec<usize>) -> bool {
     budgeted
 }
 
-/// Whether a job's trigger means the file's pixels may have changed since its
-/// OCR provenance was written (SPEC-0009-R33).
-///
-/// The watcher observed a change, the reconcile found a difference, and a user
-/// reindex re-reads the file, so a pass over such a job revalidates the page
-/// rasters first. A capability transition, an OCR backfill, a bulk re-enqueue,
-/// or a generation build only re-arms work the file already has, so its stored
-/// provenance is trusted and no committed page is rasterized again.
-fn content_may_have_changed(trigger: JobTrigger) -> bool {
-    matches!(
-        trigger,
-        JobTrigger::Watcher | JobTrigger::Reconcile | JobTrigger::UserReindex
-    )
-}
-
-/// Whether this file gets an OCR step (SPEC-0009-R11, R14, R20).
+/// Whether this file gets an OCR step (SPEC-0009-R11, R14, R20, R40).
 ///
 /// The store already answers it, so no second extraction runs: a file whose
 /// fast job settled `ImageOnly` has no text layer at all, so every page is a
-/// candidate; a file that already carries OCR provenance keeps that reason too,
-/// and the pass's own rule re-transcribes only the pages whose raster hash
-/// changed. A file with any text never gets an OCR step here, so no page ever
-/// carries both a text-layer passage and an OCR duplicate of itself.
+/// candidate. A file that was recognized before gets the step too when its
+/// reading ended `Empty`, or when it has no reading job (a renamed file), so
+/// that old text leaves. A file with any text never gets one, so no page ever
+/// carries both a text-layer passage and an OCR duplicate of itself, and a
+/// damaged or protected file keeps its earlier version (SPEC-0008-R10).
 fn ocr_candidate_in(
     snapshot: &seeky_store::ReadSnapshot,
     job: &IndexJob,
@@ -88,7 +74,14 @@ fn ocr_candidate_in(
         Lane::Fast,
         GenerationId(0),
     )?;
-    Ok(fast.and_then(|row| row.last_error) == Some(JobErrorKind::ImageOnly))
+    match fast.map(|row| row.last_error) {
+        Some(Some(JobErrorKind::ImageOnly)) => Ok(true),
+        Some(Some(JobErrorKind::Empty)) | None => {
+            let file = snapshot.file_id_by_rel_path(&job.root_id, job.rel_path.as_str())?;
+            file.map_or(Ok(false), |file| snapshot.has_ocr_record(file))
+        }
+        Some(_) => Ok(false),
+    }
 }
 
 /// Where the file of one job is.
@@ -190,11 +183,6 @@ pub struct FileLaneExecutor {
     release_idle_embedder: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Audited OS memory trim helper invoked in Stages 2 and 3 (overridable in tests).
     trim_memory: Arc<dyn Fn() + Send + Sync>,
-    /// Files whose `Watcher | Reconcile | UserReindex` OCR pass already
-    /// revalidated stored provenance for this `job.enqueued_at_ms` and version.
-    /// Resumed passes on the same unchanged file version trust stored `ocr_pages`
-    /// instead of re-rendering committed pages in O(N^2).
-    ocr_revalidated: std::sync::Mutex<std::collections::HashMap<i64, (i64, FileSignature)>>,
 }
 
 impl FileLaneExecutor {
@@ -230,7 +218,6 @@ impl FileLaneExecutor {
             engine_releases_in_ms: None,
             release_idle_embedder: None,
             trim_memory: Arc::new(crate::extraction::trim_process_memory),
-            ocr_revalidated: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -670,23 +657,14 @@ impl FileLaneExecutor {
         let signature = FileSignature::from_metadata(&metadata);
         let store = super::StoreOcrProvenance::new(self.store.clone(), signature, Some(row));
         let (cancel, _guard) = self.control.cancel_token(job);
-        let version = (job.enqueued_at_ms, signature);
-        let already_revalidated = self
-            .ocr_revalidated
-            .lock()
-            .is_ok_and(|map| map.get(&file_id) == Some(&version));
-        let bulk_reindexing_existing_ocr = job.trigger == JobTrigger::BulkScan
-            && super::ocr::OcrProvenanceStore::read_file_row(&store, file_id)
-                .is_some_and(|row| row.outcome != "partial_ocred");
-        let content_changed = (content_may_have_changed(job.trigger)
-            || bulk_reindexing_existing_ocr)
-            && !already_revalidated;
-        let ocr = match lane.step(file_id, &file.path, &store, &cancel, content_changed) {
+        let could_read = lane.reading_identity().is_some();
+        let ocr = match lane.step(file_id, &file.path, &store, &cancel) {
             super::OcrStep::Deferred => return Err(JobExecution::interrupted()),
             super::OcrStep::Unreadable(kind) => {
                 let reason = crate::extraction::io_error_kind(kind);
                 return Err(not_indexed(reason, job.attempts));
             }
+            super::OcrStep::Stale => return Err(self.outrun(job)),
             super::OcrStep::StoreFailed if super::room::no_room(&self.store, &self.governor) => {
                 return Err(JobExecution::interrupted());
             }
@@ -694,24 +672,33 @@ impl FileLaneExecutor {
                 return Err(not_indexed(JobErrorKind::Store, job.attempts));
             }
             super::OcrStep::NotRun => None,
-            super::OcrStep::Ran(summary) => {
-                if let Ok(mut map) = self.ocr_revalidated.lock() {
-                    if summary.pages_deferred > 0 {
-                        map.insert(file_id, version);
-                    } else {
-                        map.remove(&file_id);
-                    }
-                }
-                Some(summary)
-            }
+            super::OcrStep::Ran(summary) => Some(summary),
         };
         if self.interrupted(job)
             || self.governor.status().mode == seeky_core::GovernorMode::Paused
             || self.control.benchmark_quiesced()
+            // OCR came back during the run. Its search left this file out,
+            // because the job had not ended (SPEC-0009-R14, R31).
+            || (!could_read && lane.reading_identity().is_some())
         {
             return Err(JobExecution::interrupted().with_ocr(ocr));
         }
         Ok(ocr)
+    }
+
+    /// How a run ends whose file changed or went while it was read
+    /// (SPEC-0009-R40): a file that is there is read again, without counting an
+    /// attempt.
+    fn outrun(&self, job: &IndexJob) -> JobExecution {
+        let file = self
+            .store
+            .read()
+            .and_then(|snapshot| snapshot.file_id_by_rel_path(&job.root_id, job.rel_path.as_str()));
+        match file {
+            Ok(Some(_)) => JobExecution::interrupted(),
+            Ok(None) => not_indexed(JobErrorKind::Vanished, job.attempts),
+            Err(error) => store_failure(&error, job.attempts),
+        }
     }
 
     fn semantic_windows_batch(
@@ -1454,6 +1441,19 @@ struct CompanionJob {
 }
 
 impl LaneExecutor for FileLaneExecutor {
+    /// An OCR job waits until the store can say from which version of a file a
+    /// page was read (SPEC-0006-R80).
+    fn must_wait(&self, job: &IndexJob) -> bool {
+        job.lane == Lane::Semantic
+            && self.ocr.is_some()
+            && !self.store.page_versions_known()
+            && self
+                .store
+                .read()
+                .and_then(|snapshot| ocr_candidate_in(&snapshot, job))
+                .unwrap_or(false)
+    }
+
     fn execute(&self, job: &IndexJob) -> JobExecution {
         let _span = tracing::info_span!(
             "index.job",
@@ -1749,6 +1749,7 @@ fn store_failure(error: &seeky_store::StoreError, attempts: u32) -> JobExecution
 mod tests {
     use super::*;
     use seeky_core::CancelToken;
+    use seeky_core::JobTrigger;
     use seeky_core::{
         ActiveModelDescriptor, GovernorCeilings, GovernorHint, GovernorMode, InferError, Modality,
         ModelRole, Precision, ProviderKind, TaggedVector,

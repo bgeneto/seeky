@@ -435,6 +435,11 @@ pub trait LaneExecutor: Send + Sync {
     /// Process one job. Failures are typed and never panic.
     fn execute(&self, job: &seeky_core::IndexJob) -> JobExecution;
 
+    /// Whether the job cannot run yet. It is put off without counting an attempt.
+    fn must_wait(&self, _job: &seeky_core::IndexJob) -> bool {
+        false
+    }
+
     /// Process one head job and optionally bundle whole companion jobs into the
     /// same transaction, skipping any job id in `skip_ids` (already in flight).
     fn execute_batch(

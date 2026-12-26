@@ -10,7 +10,9 @@ use super::ocr::{
 };
 use seeky_core::{FileId, FileSignature};
 use seeky_extract::OcrFileOutcome;
-use seeky_store::{OcrCommit, OcrPageRecord, OcrPassageRecord, Pending, Store, WriteCommand};
+use seeky_store::{
+    OcrCommit, OcrPageRecord, OcrPassageRecord, Pending, Store, StoreError, WriteCommand,
+};
 
 /// One store, adapted to the OCR pass's persistence port.
 #[derive(Clone)]
@@ -36,6 +38,10 @@ impl StoreOcrProvenance {
 }
 
 impl OcrProvenanceStore for StoreOcrProvenance {
+    fn file_version(&self) -> FileSignature {
+        self.version
+    }
+
     fn read_file_row(&self, file_id: i64) -> Option<RawOcrFileRow> {
         let snapshot = self.store.read().ok()?;
         let (file, _) = snapshot.ocr_provenance(FileId(file_id)).ok()?;
@@ -65,6 +71,10 @@ impl OcrProvenanceStore for StoreOcrProvenance {
                 text_sha256: row.text_sha256,
                 characters: row.characters,
                 stored_text: row.stored_text,
+                engine_id: row.engine_id,
+                engine_revision: row.engine_revision,
+                preprocessing_version: row.preprocessing_version,
+                source: row.source,
             })
             .collect()
     }
@@ -101,7 +111,7 @@ impl OcrProvenanceStore for StoreOcrProvenance {
                 })
                 .collect(),
             version: self.version,
-            confirmed_pages: Vec::new(),
+            confirmed_pages: write.confirmed_pages,
             expected_row: self.expected_row,
             replaced_pages: write.replaced_pages,
             doc_context: write.doc_context,
@@ -111,6 +121,9 @@ impl OcrProvenanceStore for StoreOcrProvenance {
             .submit(WriteCommand::CommitOcr(commit))
             .and_then(Pending::wait)
             .map(|_| ())
-            .map_err(|_| OcrWriteError::Store)
+            .map_err(|error| match error {
+                StoreError::StaleJob => OcrWriteError::Stale,
+                _ => OcrWriteError::Store,
+            })
     }
 }
