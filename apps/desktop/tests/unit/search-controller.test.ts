@@ -70,7 +70,7 @@ describe("submit and supersede (SPEC-0014 R22, R23)", () => {
     fake.emit(0, makeUpdate({ sequence: 1, hits: [makeHit("z", 9)] }));
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1", "b:1", "c:1"],
+      ["a", "b", "c"],
     );
   });
 
@@ -111,7 +111,7 @@ describe("submit and supersede (SPEC-0014 R22, R23)", () => {
     // The previous list stays until the new session says otherwise (R22).
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
 
     // A late update of the superseded call's channel is discarded.
@@ -121,7 +121,7 @@ describe("submit and supersede (SPEC-0014 R22, R23)", () => {
     );
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
 
     fake.emit(
@@ -130,7 +130,7 @@ describe("submit and supersede (SPEC-0014 R22, R23)", () => {
     );
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["b:1"],
+      ["b"],
     );
   });
 
@@ -149,7 +149,7 @@ describe("submit and supersede (SPEC-0014 R22, R23)", () => {
     fake.emit(1, makeUpdate({ session_id: 2, sequence: 0, hits: [] }));
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
     assert.equal(isEmptyResult(controller.getState()), false);
 
@@ -164,7 +164,7 @@ describe("submit and supersede (SPEC-0014 R22, R23)", () => {
     );
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["b:1"],
+      ["b"],
     );
   });
 
@@ -197,7 +197,7 @@ describe("submit and supersede (SPEC-0014 R22, R23)", () => {
     });
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["b:1"],
+      ["b"],
     );
   });
 });
@@ -220,7 +220,7 @@ describe("cancel and admission (SPEC-0014 R22)", () => {
     assert.equal(state.status, "settled");
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
     assert.deepEqual(noticeKeys(state), {
       busy: null,
@@ -234,7 +234,7 @@ describe("cancel and admission (SPEC-0014 R22)", () => {
     );
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
   });
 
@@ -260,7 +260,7 @@ describe("cancel and admission (SPEC-0014 R22)", () => {
     );
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
     fake.admit(0, 42);
     await pending;
@@ -310,7 +310,7 @@ describe("busy and failure (SPEC-0014 R26, R27)", () => {
     assert.equal(state.retry, null);
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
   });
 
@@ -342,7 +342,7 @@ describe("busy and failure (SPEC-0014 R26, R27)", () => {
     // The last list is still rendered and search remains usable.
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
   });
 
@@ -398,7 +398,7 @@ describe("busy and failure (SPEC-0014 R26, R27)", () => {
     // The last list is kept and the retry is explicit.
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
     await controller.retry();
     assert.equal(fake.calls.length, 3);
@@ -426,7 +426,7 @@ describe("busy and failure (SPEC-0014 R26, R27)", () => {
     });
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
 
     // A second terminal message is not a second error (R21, R27).
@@ -478,7 +478,7 @@ describe("busy and failure (SPEC-0014 R26, R27)", () => {
     assert.equal(state.failure, null);
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
     fake.admit(0, 42);
     await pending;
@@ -586,7 +586,7 @@ describe("capabilities and the stage line (SPEC-0014 R24, R25)", () => {
     assert.equal(controller.getState().outcome, "completed");
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1", "b:1"],
+      ["a", "b"],
     );
   });
 

@@ -108,9 +108,11 @@ export function PreviewPane({
   const { i18n } = useI18n();
   const { t } = i18n;
 
-  const hitKey = `${hit.doc_id}:${hit.chunk_id}`;
+  // The view, the zoom, and the details belong to the document, so a better
+  // passage keeps them (R136).
+  const docKey = hit.doc_id;
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
-  const detailsExpanded = expandedKey === hitKey;
+  const detailsExpanded = expandedKey === docKey;
 
   // A file without text shows its pages or says why it has no text (R131):
   // there is no passage for any other preview, and no text to switch to.
@@ -128,8 +130,13 @@ export function PreviewPane({
   } | null>(null);
   const [pageChoice, setPageChoice] = useState<{
     key: string;
+    chunkId: number;
     page: number;
   } | null>(null);
+  // A new passage shows its own page, also when an earlier one comes back.
+  if (pageChoice?.key === docKey && pageChoice.chunkId !== hit.chunk_id) {
+    setPageChoice(null);
+  }
   const [zoomChoice, setZoomChoice] = useState<{
     key: string;
     zoom: PreviewZoom;
@@ -152,28 +159,28 @@ export function PreviewPane({
     pageKind !== null &&
     pageCount >= 1 &&
     fetchPreviewPage !== undefined &&
-    visualFailedKey !== hitKey;
+    visualFailedKey !== docKey;
 
   const markdownAvailable =
     !fileOnly &&
     adapterMode === "markdown" &&
     fetchPreviewMarkdown !== undefined &&
     (previewInfo === null || previewInfo.kind === "markdown") &&
-    visualFailedKey !== hitKey;
+    visualFailedKey !== docKey;
 
   const htmlAvailable =
     !fileOnly &&
     adapterMode === "html" &&
     fetchPreviewHtml !== undefined &&
     (previewInfo === null || previewInfo.kind === "html") &&
-    visualFailedKey !== hitKey;
+    visualFailedKey !== docKey;
 
   const officeAvailable =
     !fileOnly &&
     officeMode !== null &&
     fetchPreviewOffice !== undefined &&
     (previewInfo === null || previewInfo.kind === officeMode) &&
-    visualFailedKey !== hitKey;
+    visualFailedKey !== docKey;
 
   const visualAvailable =
     pageAvailable || markdownAvailable || htmlAvailable || officeAvailable;
@@ -181,7 +188,7 @@ export function PreviewPane({
   // Visual-capable hits default to visual mode once supported; explicit user
   // choice overrides between modes without losing hit state.
   const activeMode: "text" | "visual" = visualAvailable
-    ? !fileOnly && modeChoice?.key === hitKey
+    ? !fileOnly && modeChoice?.key === docKey
       ? modeChoice.mode
       : "visual"
     : "text";
@@ -189,16 +196,16 @@ export function PreviewPane({
   const showUnavailableNotice =
     !fileOnly &&
     supportsVisualMode &&
-    (visualFailedKey === hitKey ||
+    (visualFailedKey === docKey ||
       (previewInfo !== null && previewInfo.kind === "text") ||
-      (modeChoice?.key === hitKey &&
+      (modeChoice?.key === docKey &&
         modeChoice.mode === "visual" &&
         !visualAvailable));
 
   const currentZoom: PreviewZoom =
-    zoomChoice?.key === hitKey ? zoomChoice.zoom : "fit";
+    zoomChoice?.key === docKey ? zoomChoice.zoom : "fit";
   const currentPage = clampPage(
-    pageChoice?.key === hitKey
+    pageChoice?.key === docKey
       ? pageChoice.page
       : initialPreviewPage(hit, snippet),
     pageCount > 0 ? pageCount : 1,
@@ -207,12 +214,12 @@ export function PreviewPane({
   const targetWidthPx = widthBucket(previewPaneWidth, dpr, currentZoom);
 
   const handleVisualFailed = useCallback(() => {
-    setVisualFailedKey(hitKey);
-  }, [hitKey]);
+    setVisualFailedKey(docKey);
+  }, [docKey]);
 
   const handleSwitchToText = useCallback(() => {
-    setModeChoice({ key: hitKey, mode: "text" });
-  }, [hitKey]);
+    setModeChoice({ key: docKey, mode: "text" });
+  }, [docKey]);
 
   // ADR-0089: sheet/row/slide hints come from the engine's locator only.
   const officeHints =
@@ -369,7 +376,7 @@ export function PreviewPane({
           aria-label={t(
             detailsExpanded ? "preview.details.hide" : "preview.details.show",
           )}
-          onClick={() => setExpandedKey(detailsExpanded ? null : hitKey)}
+          onClick={() => setExpandedKey(detailsExpanded ? null : docKey)}
         >
           <span className="preview-details-summary">
             <span>{hit.ext.toUpperCase()}</span>
@@ -466,7 +473,7 @@ export function PreviewPane({
             type="button"
             className={`preview-mode-button${activeMode === "visual" ? " active" : ""}`}
             aria-pressed={activeMode === "visual"}
-            onClick={() => setModeChoice({ key: hitKey, mode: "visual" })}
+            onClick={() => setModeChoice({ key: docKey, mode: "visual" })}
           >
             {t(isSourceVisual ? "preview.mode.rendered" : "preview.mode.page")}
           </button>
@@ -474,7 +481,7 @@ export function PreviewPane({
             type="button"
             className={`preview-mode-button${activeMode === "text" ? " active" : ""}`}
             aria-pressed={activeMode === "text"}
-            onClick={() => setModeChoice({ key: hitKey, mode: "text" })}
+            onClick={() => setModeChoice({ key: docKey, mode: "text" })}
           >
             {t("preview.mode.text")}
           </button>
@@ -508,10 +515,14 @@ export function PreviewPane({
           fetchHighlights={fetchPreviewPageHighlights}
           marks={marks}
           onPageChange={(nextPage) =>
-            setPageChoice({ key: hitKey, page: nextPage })
+            setPageChoice({
+              key: docKey,
+              chunkId: hit.chunk_id,
+              page: nextPage,
+            })
           }
           onZoomChange={(nextZoom) =>
-            setZoomChoice({ key: hitKey, zoom: nextZoom })
+            setZoomChoice({ key: docKey, zoom: nextZoom })
           }
           onPageFailed={handleVisualFailed}
         />

@@ -301,7 +301,7 @@ describe("filters on the session path (SPEC-0014-R39)", () => {
     );
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["b:1", "a:1"],
+      ["b", "a"],
     );
   });
 
@@ -323,7 +323,7 @@ describe("filters on the session path (SPEC-0014-R39)", () => {
     const state = controller.getState();
     assert.deepEqual(
       controller.rows().map((row) => row.key),
-      ["a:1"],
+      ["a"],
       "the previous list stays",
     );
     assert.equal(state.filterUnavailable, "extension");

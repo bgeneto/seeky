@@ -24,6 +24,7 @@
 - **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. All its steps are done:
   the words of a query are read once, with their forms, and the full text, the names, the snippet, the coverage, the
   marks, and the previews read them. Next are its gates and its pull request.
+- **Wave 5** is on `plan/2026-12-25-search-ranking-5`, which starts at the branch of Wave 3 (D33). Next in it: S5.3.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -407,7 +408,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 ### Wave 5 — The screen says what happened
 
 - [x] S5.1 The records of this wave, reviewed
-- [ ] S5.2 A row is a document: selection and open preview stay when its best passage changes,
+- [x] S5.2 A row is a document: selection and open preview stay when its best passage changes,
   and the preview fetches the new passage
 - [ ] S5.3 A preview scrolls when it opens and when its passage changes, not by itself, and the
   PDF preview asks for a page once
@@ -1296,3 +1297,4 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — The records of Wave 5 are written and accepted (S5.1, ADR-0111). A reader who did
   not write them found three contradictions between the texts of Waves 4 and 5 and 15 smaller points; all but the two
   that belong to later commits are corrected. Wave 5 goes before Wave 4 (D33).
+- 2026-12-26 — llm:claude-opus-5-6 — S5.2 is done: a row of the list is a document, not a passage.

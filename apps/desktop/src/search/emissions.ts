@@ -1,7 +1,7 @@
 // `SearchUpdate` -> `ResultView` (SPEC-0014 §4.9, R19, R24, R25). Pure: it
 // never sorts, re-scores, merges, deduplicates, reads a clock, formats a
-// number, or throws. Rows keep the engine's order; identity is
-// `(doc_id, chunk_id)` so an emission that repeats a hit keeps one row.
+// number, or throws. Rows keep the engine's order; a row is known by its
+// document, so a better passage does not make another row (R136).
 import type {
   HitSnippet,
   Mark,
@@ -60,9 +60,25 @@ export function unsearchedParts(
   );
 }
 
-/** The row identity: one hit identity per `(doc_id, chunk_id)` (R19, R20). */
-export function rowKey(hit: Pick<SearchHit, "doc_id" | "chunk_id">): string {
-  return `${hit.doc_id}:${hit.chunk_id}`;
+/**
+ * The key of each row of one list, in its order (R19, R136): the document.
+ * Only a ranking without the document layer gives a second hit of a document;
+ * that one is a row of its own, known by document and passage.
+ */
+export function rowKeys(
+  hits: readonly Pick<SearchHit, "doc_id" | "chunk_id">[],
+): string[] {
+  const seen = new Set<string>();
+  return hits.map((hit) => {
+    if (seen.has(hit.doc_id)) return `${hit.doc_id}\0${hit.chunk_id}`;
+    seen.add(hit.doc_id);
+    return hit.doc_id;
+  });
+}
+
+/** The document that a row key names. */
+export function docOfKey(key: string): string {
+  return key.split("\0", 1)[0];
 }
 
 /** Maps the wire stage to one of the four emissions, or `unknown` (R24). */
@@ -138,8 +154,9 @@ export function applyUpdate(
   const response = update?.response;
   const hits = Array.isArray(response?.hits) ? response.hits : [];
   const byIndex = snippetIndex(update, hits);
+  const keys = rowKeys(hits);
   const rows: ResultRow[] = hits.map((hit, index) => ({
-    key: rowKey(hit),
+    key: keys[index],
     hit,
     snippet: byIndex.get(index) ?? null,
   }));

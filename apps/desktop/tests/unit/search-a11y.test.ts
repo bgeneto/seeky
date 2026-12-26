@@ -17,7 +17,7 @@ import { dark, light } from "../../src/theme/tokens.ts";
 import { makeHit, makeUpdate } from "./search-fixtures.ts";
 import { fakeSearch } from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
-import { renderApp, settle } from "../support/app.tsx";
+import { renderApp, settle, submitQuery } from "../support/app.tsx";
 import { openSettingsPage, PAGES } from "../support/settings.ts";
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -240,11 +240,7 @@ describe("focus, motion, and landmarks (SPEC-0014 R58)", () => {
         screen.getByRole("navigation", { name: catalog["nav.label"] }),
       ).getByRole("button", { name: catalog["nav.search"] }),
     );
-    const input = screen.getByPlaceholderText(
-      catalog["search.input.placeholder"],
-    );
-    await user.type(input, "needle{Enter}");
-    await settle();
+    await submitQuery("needle");
     act(() => {
       fake.emitSearch(
         0,
@@ -267,11 +263,7 @@ describe("focus, motion, and landmarks (SPEC-0014 R58)", () => {
     const { fake } = renderApp("en");
     await settle();
     const user = userEvent.setup();
-    const input = screen.getByPlaceholderText(
-      catalog["search.input.placeholder"],
-    );
-    await user.type(input, "needle{Enter}");
-    await settle();
+    await submitQuery("needle");
     act(() => {
       fake.emitSearch(
         0,

@@ -6,6 +6,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   type RenderResult,
 } from "@testing-library/react";
@@ -86,4 +87,18 @@ export async function settle(turns = 24): Promise<void> {
   await act(async () => {
     for (let step = 0; step < turns; step += 1) await Promise.resolve();
   });
+}
+
+/**
+ * Puts a whole text into the search field and presses Enter. Letter by letter,
+ * a slow computer starts live searches, and then session 0 is not the search
+ * of this text.
+ */
+export async function submitQuery(text: string): Promise<void> {
+  const input = document.getElementById("search-query");
+  if (input === null) throw new Error("no search field");
+  act(() => input.focus());
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await settle();
 }

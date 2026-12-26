@@ -5,6 +5,8 @@ import { describe, test } from "node:test";
 
 import {
   applySearchUpdate,
+  contextDue,
+  followPreview,
   currentRow,
   failureErrorKey,
   initialSearchState,
@@ -16,6 +18,7 @@ import {
   sessionFailed,
   sessionFinished,
   setCapabilities,
+  setDraft,
   showSemanticNotice,
   statusLine,
   submitSearch,
@@ -25,6 +28,7 @@ import {
   SEMANTIC_PENDING,
   makeFailure,
   makeHit,
+  makeSnippet,
   makeUpdate,
 } from "./search-fixtures.ts";
 
@@ -49,8 +53,8 @@ function withHits(docIds: string[], session = 1, sequence = 0): SearchState {
 describe("store identity and selection (SPEC-0014 R20)", () => {
   test("selection_follows_the_same_hit_across_emissions", () => {
     const instant = withHits(["a", "b", "c"]);
-    const selected = selectSearchRow(instant, "b:1");
-    assert.equal(currentRow(selected)?.key, "b:1");
+    const selected = selectSearchRow(instant, "b");
+    assert.equal(currentRow(selected)?.key, "b");
 
     // Hybrid inserts a hit above the selection.
     const hybrid = applySearchUpdate(
@@ -62,26 +66,79 @@ describe("store identity and selection (SPEC-0014 R20)", () => {
         hits: ["x", "a", "b", "c"].map((docId) => makeHit(docId, 1)),
       }),
     );
-    assert.equal(currentRow(hybrid)?.key, "b:1");
+    assert.equal(currentRow(hybrid)?.key, "b");
     assert.equal(
-      resultRows(hybrid).findIndex((row) => row.key === "b:1"),
+      resultRows(hybrid).findIndex((row) => row.key === "b"),
       2,
     );
   });
 
-  test("selection_moves_to_a_neighbour_when_the_hit_is_gone", () => {
+  test("no_other_row_is_selected_when_the_hit_is_gone", () => {
     const instant = withHits(["a", "b", "c"]);
-    const selected = selectSearchRow(instant, "b:1");
+    const selected = selectSearchRow(instant, "b");
     const refined = applySearchUpdate(
       selected,
       makeUpdate({
         session_id: 1,
         sequence: 1,
         stage: "refined",
+        is_final: true,
         hits: [makeHit("a", 1), makeHit("c", 1)],
       }),
     );
-    assert.equal(currentRow(refined)?.key, "c:1");
+    assert.equal(currentRow(refined), null);
+    assert.equal(refined.selection.selected, null);
+  });
+
+  test("a_search_that_ends_without_a_final_list_ends_a_lost_selection", () => {
+    const selected = selectSearchRow(withHits(["a", "b"]), "b");
+    const lacking = applySearchUpdate(
+      selected,
+      makeUpdate({
+        session_id: 1,
+        sequence: 1,
+        stage: "hybrid",
+        hits: [makeHit("a", 1)],
+      }),
+    );
+    // The search can still bring the document back.
+    assert.equal(lacking.selection.selected, "b");
+    assert.equal(followPreview(setDraft(lacking, "needle"), "b").kind, "waits");
+
+    for (const ended of [
+      sessionFinished(lacking, "cancelled"),
+      sessionFinished(lacking, "failed"),
+      sessionFailed(lacking, makeFailure("internal", 1)),
+    ]) {
+      assert.equal(ended.selection.selected, null);
+      assert.equal(followPreview(setDraft(ended, "needle"), "b").kind, "ends");
+      // A document that the list still has stays.
+      assert.equal(followPreview(setDraft(ended, "needle"), "a").kind, "row");
+    }
+  });
+
+  test("a_removed_list_ends_the_selection", () => {
+    const selected = selectSearchRow(
+      setDraft(withHits(["a", "b"]), "needle"),
+      "b",
+    );
+    assert.equal(followPreview(selected, "b").kind, "row");
+    const removed = setDraft(selected, "  ");
+    assert.equal(removed.selection.selected, null);
+    assert.equal(removed.selection.place, null, "the arrows start at the top");
+    assert.equal(followPreview(removed, "b").kind, "ends");
+  });
+
+  test("the_context_is_asked_for_once_for_each_passage", () => {
+    const [row] = resultRows(withHits(["a"]));
+    const windowed = { ...row, snippet: makeSnippet(0) };
+    assert.equal(contextDue(null, windowed, true), true);
+    assert.equal(contextDue(7, windowed, true), true);
+    assert.equal(contextDue(1, windowed, false), false);
+    // Without its window the request cannot name the passage: it waits for it
+    // while the search can bring it.
+    assert.equal(contextDue(null, row, true), false);
+    assert.equal(contextDue(null, row, false), true);
   });
 
   test("rows_keep_one_identity_for_a_repeated_hit", () => {
@@ -97,7 +154,7 @@ describe("store identity and selection (SPEC-0014 R20)", () => {
     );
     assert.deepEqual(
       resultRows(hybrid).map((row) => row.key),
-      ["a:1", "b:1"],
+      ["a", "b"],
     );
   });
 });
@@ -177,7 +234,7 @@ describe("empty and busy states (SPEC-0014 R25, R26)", () => {
     // The previous list stays while the new session searches (R22, R25).
     assert.deepEqual(
       resultRows(instant).map((row) => row.key),
-      ["a:1", "b:1"],
+      ["a", "b"],
     );
     assert.equal(instant.stage?.stage, "instant");
     assert.equal(instant.status, "streaming");
@@ -258,7 +315,7 @@ describe("empty and busy states (SPEC-0014 R25, R26)", () => {
     // No session was started and the list is untouched.
     assert.deepEqual(
       resultRows(busy).map((row) => row.key),
-      ["a:1"],
+      ["a"],
     );
     assert.equal(busy.status, "settled");
     assert.equal(busy.slot?.terminal, true);
@@ -295,7 +352,7 @@ describe("terminal outcomes (SPEC-0014 R27)", () => {
       });
       assert.deepEqual(
         resultRows(state).map((row) => row.key),
-        ["a:1"],
+        ["a"],
       );
     }
   });
@@ -311,7 +368,7 @@ describe("terminal outcomes (SPEC-0014 R27)", () => {
     assert.equal(state.slot?.terminal, true);
     assert.deepEqual(
       resultRows(state).map((row) => row.key),
-      ["a:1", "b:1"],
+      ["a", "b"],
     );
     assert.deepEqual(state.retry, { query: "needle", filters: null });
     assert.deepEqual(noticeKeys(state), {
@@ -370,7 +427,7 @@ describe("terminal outcomes (SPEC-0014 R27)", () => {
     assert.equal(state.outcome, "failed");
     assert.deepEqual(
       resultRows(state).map((row) => row.key),
-      ["a:1", "b:1"],
+      ["a", "b"],
     );
     assert.deepEqual(state.retry, { query: "needle", filters: null });
     assert.deepEqual(noticeKeys(state), {

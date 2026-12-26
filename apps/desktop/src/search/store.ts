@@ -32,6 +32,8 @@ import {
   DEFAULT_PAGE_SIZE,
   moveSelection,
   reconcileSelection,
+  rowIndex,
+  selectAt,
   selectedRow,
   type SelectionKey,
   type SelectionState,
@@ -124,6 +126,7 @@ export function initialSearchState(
     selection: {
       selected: null,
       page_size: options.pageSize ?? DEFAULT_PAGE_SIZE,
+      place: null,
     },
     outcome: null,
     failure: null,
@@ -139,7 +142,14 @@ export function initialSearchState(
 
 /** A keystroke: it changes the draft and starts no session (R23). */
 export function setDraft(state: SearchState, draft: string): SearchState {
-  return state.draft === draft ? state : { ...state, draft };
+  if (state.draft === draft) return state;
+  // Without a text no list is on screen, so its selection ends, and the next
+  // list is another one: the arrows start at its top (R136).
+  const selection =
+    draft.trim() === ""
+      ? { ...state.selection, selected: null, place: null }
+      : state.selection;
+  return { ...state, draft, selection };
 }
 
 /**
@@ -286,7 +296,7 @@ export function applySearchUpdate(
     ? reconcileSelection(
         state.selection,
         view?.rows ?? [],
-        state.view?.rows ?? [],
+        update.is_final !== true,
       )
     : state.selection;
   const emitted: StageLine = {
@@ -317,6 +327,11 @@ export function applySearchUpdate(
   };
 }
 
+/** A search that ends without a final list leaves the list as it is (R136). */
+function selectionAtTheEnd(state: SearchState): SelectionState {
+  return reconcileSelection(state.selection, resultRows(state), false);
+}
+
 /**
  * Records how the session ended. `cancelled` and `superseded` are not errors
  * (R27); `failed` keeps the last list and offers one retry; the typed
@@ -328,10 +343,12 @@ export function sessionFinished(
 ): SearchState {
   if (state.outcome !== null) return state;
   const slot = state.slot === null ? null : { ...state.slot, terminal: true };
+  const selection = selectionAtTheEnd(state);
   if (outcome === "failed") {
     const query = state.lastQuery ?? state.draft.trim();
     return {
       ...state,
+      selection,
       status: "settled",
       slot,
       outcome: "failed",
@@ -343,6 +360,7 @@ export function sessionFinished(
   }
   return {
     ...state,
+    selection,
     status: "settled",
     slot,
     outcome,
@@ -380,6 +398,7 @@ export function sessionFailed(
   const query = state.lastQuery ?? state.draft.trim();
   return {
     ...state,
+    selection: selectionAtTheEnd(state),
     status: "settled",
     slot: {
       id,
@@ -473,12 +492,16 @@ export function selectSearchRow(
   if (key === null) {
     return state.selection.selected === null
       ? state
-      : { ...state, selection: { ...state.selection, selected: null } };
+      : {
+          ...state,
+          selection: { ...state.selection, selected: null, place: null },
+        };
   }
   const rows = state.view?.rows ?? [];
-  if (!rows.some((row) => row.key === key)) return state;
-  if (state.selection.selected === key) return state;
-  return { ...state, selection: { ...state.selection, selected: key } };
+  const at = rows.findIndex((row) => row.key === key);
+  if (at < 0) return state;
+  const selection = selectAt(state.selection, rows, at);
+  return selection === state.selection ? state : { ...state, selection };
 }
 
 /** Roving-focus movement over the rendered list (R28). */
@@ -603,6 +626,37 @@ export function currentRow(state: SearchState): ResultRow | null {
 /** Whether a session is in flight (the list may still grow). */
 export function isSearching(state: SearchState): boolean {
   return state.status === "starting" || state.status === "streaming";
+}
+
+/** What the open preview does with the state of the search (R136). */
+export type PreviewFollow =
+  | { kind: "row"; row: ResultRow }
+  /** The list lacks the document, but the search can still bring it. */
+  | { kind: "waits" }
+  | { kind: "ends" };
+
+/** Follows the previewed row, by its key, into the list on screen. */
+export function followPreview(state: SearchState, key: string): PreviewFollow {
+  // The list is on screen only with a text.
+  if (state.view === null || state.draft.trim() === "") return { kind: "ends" };
+  const at = rowIndex(state.view.rows, key);
+  if (at >= 0) return { kind: "row", row: state.view.rows[at] };
+  return isSearching(state) ? { kind: "waits" } : { kind: "ends" };
+}
+
+/**
+ * Whether the preview now asks for the context of the row's passage: once for
+ * each passage (R136). The request names the passage by the window of its
+ * snippet, so it waits for the snippet while the search can still bring it.
+ */
+export function contextDue(
+  askedChunk: number | null,
+  row: ResultRow,
+  searching: boolean,
+): boolean {
+  return (
+    askedChunk !== row.hit.chunk_id && (row.snippet !== null || !searching)
+  );
 }
 
 /** Whether the final emission had no hits (the empty state, R25). */

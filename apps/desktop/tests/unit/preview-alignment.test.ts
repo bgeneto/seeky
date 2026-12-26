@@ -36,7 +36,7 @@ describe("snippet alignment (SPEC-0014 R50)", () => {
     );
     assert.deepEqual(
       view.rows.map((row) => row.key),
-      ["doc-a:1", "doc-b:1"],
+      ["doc-a", "doc-b"],
     );
     assert.equal(locatorPage(view.rows[0]), 2);
     assert.equal(locatorPage(view.rows[1]), 9);
@@ -58,7 +58,7 @@ describe("snippet alignment (SPEC-0014 R50)", () => {
     );
     assert.deepEqual(
       reordered.rows.map((row) => row.key),
-      ["doc-b:1", "doc-a:1"],
+      ["doc-b", "doc-a"],
     );
     assert.equal(locatorPage(reordered.rows[0]), 9);
     assert.equal(locatorPage(reordered.rows[1]), 2);

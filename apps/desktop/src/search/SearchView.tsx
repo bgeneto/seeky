@@ -261,7 +261,15 @@ export function SearchView({
   const notSearched = notSearchedText(i18n, state);
   const textUnavailable = textWasNotSearched(state);
   const hasQuery = state.draft.trim() !== "";
-  const activeContextMenu = hasQuery && rows.length > 0 ? contextMenu : null;
+  const openMenu = hasQuery && rows.length > 0 ? contextMenu : null;
+  // The menu acts on its row as the list now shows it (R136).
+  const activeContextMenu =
+    openMenu === null
+      ? null
+      : {
+          ...openMenu,
+          row: rows.find((row) => row.key === openMenu.row.key) ?? openMenu.row,
+        };
   const menuEntries: readonly ContextMenuEntry<ResultMenuAction>[] =
     activeContextMenu === null
       ? []
@@ -417,7 +425,7 @@ export function SearchView({
                 : null;
             const copies = copiesView(hit.copies);
             return (
-              // The key is the hit identity, so a reorder moves the node
+              // The key is the row's, so a reorder moves the node
               // instead of remounting it (R20, R29).
               <div
                 key={row.key}
