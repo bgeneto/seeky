@@ -14,6 +14,7 @@
 
 pub mod boolean;
 pub mod classify;
+mod concepts;
 pub mod filters;
 pub mod normalize;
 pub mod route;
@@ -54,9 +55,21 @@ pub fn analyze(
     config: &QueryConfig,
     environment: &QueryEnvironment<'_>,
 ) -> QueryAnalysis {
+    analyze_typing(query, config, environment, false)
+}
+
+/// [`analyze`] for a request that knows whether the person is still typing the
+/// last word; only then is that word searched by its start (SPEC-0010-R82).
+#[must_use]
+pub fn analyze_typing(
+    query: &str,
+    config: &QueryConfig,
+    environment: &QueryEnvironment<'_>,
+    typing: bool,
+) -> QueryAnalysis {
     let input = filter_input(config, environment);
     let parsed = parse_lenient(query, &input);
-    assemble(parsed, config, environment.extensions)
+    assemble(parsed, config, environment.extensions, typing)
 }
 
 /// Clean NFC query text for semantic embedding and reranking (ADR-0055,
@@ -85,7 +98,7 @@ pub fn try_analyze(
 ) -> Result<QueryAnalysis, RankingError> {
     let input = filter_input(config, environment);
     let parsed = parse(query, &input)?;
-    Ok(assemble(parsed, config, environment.extensions))
+    Ok(assemble(parsed, config, environment.extensions, false))
 }
 
 fn filter_input<'a>(
@@ -100,7 +113,12 @@ fn filter_input<'a>(
     }
 }
 
-fn assemble(parsed: ParsedFilters, config: &QueryConfig, extensions: &[String]) -> QueryAnalysis {
+fn assemble(
+    parsed: ParsedFilters,
+    config: &QueryConfig,
+    extensions: &[String],
+    typing: bool,
+) -> QueryAnalysis {
     let text = parsed.text;
     let parsed_boolean = boolean::parse(&parsed.raw_text);
     let semantic_text = parsed_boolean.semantic_text.unwrap_or_else(|| text.clone());
@@ -179,10 +197,18 @@ fn assemble(parsed: ParsedFilters, config: &QueryConfig, extensions: &[String]) 
     );
     rules.push(class_rule);
     let routed = route::route(class, &rules);
+    let reading = concepts::read(
+        &semantic_text,
+        parsed_boolean.expr.as_ref(),
+        extensions,
+        typing,
+    );
     QueryAnalysis {
         normalized: text,
         semantic_text,
         lexical_keys,
+        concepts: reading.concepts,
+        function_words: reading.function_words,
         phrases,
         boolean: parsed_boolean.expr,
         identifiers,
@@ -948,5 +974,256 @@ mod tests {
         let without = analyze("budget hoje", &config, &empty_environment());
         assert_eq!(without.normalized, "budget hoje");
         assert!(without.filters.is_none());
+    }
+
+    /// One query and what the analysis says about its terms and its type.
+    type Characterized = (
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        QueryClass,
+        &'static [QueryRule],
+    );
+
+    #[test]
+    fn terms_identifiers_class_and_rules_are_characterized() {
+        // Plan 2026-12-25-search-ranking S3.2: the list of concepts is added
+        // beside these; a line changes only when a rule of the type changes.
+        use QueryClass::{Conceptual, Identifier, Mixed, Navigational};
+        use QueryRule::{
+            BooleanOperator, ClassConceptual, ClassIdentifier, ClassMixed, ClassNavigational,
+            FilenameCamelCase, FilenameExtension, FilenameKnownItemShape, FilenamePathSeparator,
+            FilenameSnakeCase, FilterExtension, IdentifierCode, IdentifierEmail, IdentifierHash,
+            IdentifierPath, IdentifierUuid, IdentifierVersion, QuotedPhrase,
+        };
+        let extensions: Vec<String> = ["pdf", "docx", "txt", "java", "json"]
+            .map(String::from)
+            .to_vec();
+        let environment = QueryEnvironment {
+            extensions: &extensions,
+            ..QueryEnvironment::default()
+        };
+        let table: &[Characterized] = &[
+            (
+                "Annual Report 2024",
+                &["annual", "report", "2024"],
+                &[],
+                Mixed,
+                &[ClassMixed],
+            ),
+            (
+                "como fazer a declaração de imposto",
+                &["como", "fazer", "declaracao", "de", "imposto"],
+                &[],
+                Conceptual,
+                &[ClassConceptual],
+            ),
+            (
+                "contrato contratos contratado contratante",
+                &["contrato", "contratos", "contratado", "contratante"],
+                &[],
+                Conceptual,
+                &[ClassConceptual],
+            ),
+            (
+                "to be or not to be",
+                &["to", "be", "or", "not", "to", "be"],
+                &[],
+                Conceptual,
+                &[ClassConceptual],
+            ),
+            ("vitamina c", &["vitamina"], &[], Mixed, &[ClassMixed]),
+            ("中国合同", &["中国合同"], &[], Mixed, &[ClassMixed]),
+            (
+                "NotaFiscal123",
+                &["notafiscal123"],
+                &["NotaFiscal123"],
+                Identifier,
+                &[IdentifierCode, ClassIdentifier],
+            ),
+            (
+                "aula10",
+                &["aula10"],
+                &["aula10"],
+                Identifier,
+                &[IdentifierCode, ClassIdentifier],
+            ),
+            (
+                "e/ou",
+                &["ou"],
+                &["e/ou"],
+                Identifier,
+                &[FilenamePathSeparator, IdentifierPath, ClassIdentifier],
+            ),
+            (
+                "covid-19",
+                &["covid", "19"],
+                &["covid-19"],
+                Identifier,
+                &[IdentifierCode, ClassIdentifier],
+            ),
+            (
+                "relatorio2024",
+                &["relatorio2024"],
+                &["relatorio2024"],
+                Identifier,
+                &[IdentifierCode, ClassIdentifier],
+            ),
+            (
+                "docs/plans",
+                &["docs", "plans"],
+                &["docs/plans"],
+                Identifier,
+                &[FilenamePathSeparator, IdentifierPath, ClassIdentifier],
+            ),
+            ("java", &["java"], &[], Mixed, &[ClassMixed]),
+            (
+                "report pdf",
+                &["report", "pdf"],
+                &[],
+                Navigational,
+                &[FilenameKnownItemShape, ClassNavigational],
+            ),
+            (
+                "ext:pdf budget",
+                &["budget"],
+                &[],
+                Navigational,
+                &[FilterExtension, ClassNavigational],
+            ),
+            (
+                "GitHub",
+                &["github"],
+                &[],
+                Navigational,
+                &[FilenameCamelCase, ClassNavigational],
+            ),
+            (
+                "annual_report",
+                &["annual", "report"],
+                &[],
+                Navigational,
+                &[FilenameSnakeCase, ClassNavigational],
+            ),
+            (
+                "report.pdf",
+                &["report", "pdf"],
+                &[],
+                Navigational,
+                &[FilenameExtension, ClassNavigational],
+            ),
+            (
+                ".pdf",
+                &["pdf"],
+                &[],
+                Navigational,
+                &[FilenameExtension, ClassNavigational],
+            ),
+            (
+                "Reports/2024/annual.pdf",
+                &["reports", "2024", "annual", "pdf"],
+                &["Reports/2024/annual.pdf"],
+                Identifier,
+                &[FilenamePathSeparator, IdentifierPath, ClassIdentifier],
+            ),
+            (
+                "ERR-4031A",
+                &["err", "4031a"],
+                &["ERR-4031A"],
+                Identifier,
+                &[IdentifierCode, ClassIdentifier],
+            ),
+            (
+                "XT6578",
+                &["xt6578"],
+                &["XT6578"],
+                Identifier,
+                &[IdentifierCode, ClassIdentifier],
+            ),
+            (
+                "xt-6578",
+                &["xt", "6578"],
+                &["xt-6578"],
+                Identifier,
+                &[IdentifierCode, ClassIdentifier],
+            ),
+            (
+                "v2.0.1",
+                &["v2"],
+                &["v2.0.1"],
+                Identifier,
+                &[IdentifierVersion, ClassIdentifier],
+            ),
+            (
+                "ana.silva@example.pt",
+                &["ana", "silva", "example", "pt"],
+                &["ana.silva@example.pt"],
+                Identifier,
+                &[IdentifierEmail, ClassIdentifier],
+            ),
+            (
+                "123e4567-e89b-12d3-a456-426614174000",
+                &["123e4567", "e89b", "12d3", "a456", "426614174000"],
+                &["123e4567-e89b-12d3-a456-426614174000"],
+                Identifier,
+                &[IdentifierUuid, ClassIdentifier],
+            ),
+            (
+                "d41d8cd98f00b204e9800998ecf8427e",
+                &["d41d8cd98f00b204e9800998ecf8427e"],
+                &["d41d8cd98f00b204e9800998ecf8427e"],
+                Identifier,
+                &[IdentifierHash, ClassIdentifier],
+            ),
+            (
+                "1.234",
+                &["234"],
+                &["1.234"],
+                Identifier,
+                &[IdentifierVersion, ClassIdentifier],
+            ),
+            (
+                r#""annual report" budget"#,
+                &["annual", "report", "budget"],
+                &[],
+                Navigational,
+                &[QuotedPhrase, ClassNavigational],
+            ),
+            (
+                "fatura OR boleto -pago",
+                &["fatura", "boleto"],
+                &[],
+                Mixed,
+                &[BooleanOperator, ClassMixed],
+            ),
+            (
+                "budget hoje",
+                &["budget", "hoje"],
+                &[],
+                Mixed,
+                &[ClassMixed],
+            ),
+            (
+                "INV20240017 January",
+                &["inv20240017", "january"],
+                &["INV20240017"],
+                Identifier,
+                &[IdentifierCode, ClassIdentifier],
+            ),
+            (
+                "nota fiscal FR-2024-1242",
+                &["nota", "fiscal", "fr", "2024", "1242"],
+                &["FR-2024-1242"],
+                Identifier,
+                &[IdentifierCode, ClassIdentifier],
+            ),
+        ];
+        for (query, keys, identifiers, class, rules) in table {
+            let analysis = analyze(query, &QueryConfig::default(), &environment);
+            assert_eq!(analysis.lexical_keys, *keys, "{query}");
+            assert_eq!(analysis.identifiers, *identifiers, "{query}");
+            assert_eq!(analysis.class, *class, "{query}");
+            assert_eq!(analysis.rules, *rules, "{query}");
+        }
     }
 }

@@ -5,6 +5,7 @@
 //! the same classification on every machine. The extension registry is the only
 //! external input, because §5.2 forbids a hardcoded extension list (P8).
 
+use super::normalize::is_combining_mark;
 use seeky_core::{QueryClass, QueryClassRules, QueryRule};
 
 /// Whether a token has a path separator and at least one component.
@@ -42,6 +43,93 @@ pub fn identifier_rule(token: &str) -> Option<QueryRule> {
         return Some(QueryRule::IdentifierCode);
     }
     None
+}
+
+/// A token without the punctuation at both ends. A path separator stays, and
+/// so does `°`, which makes `1°` an ordinal.
+#[must_use]
+pub(crate) fn trim_punctuation(token: &str) -> &str {
+    token.trim_matches(|c: char| {
+        !(c.is_alphanumeric() || is_combining_mark(c) || matches!(c, '/' | '\\' | '°'))
+    })
+}
+
+/// The rule that makes a token a code, if one does (SPEC-0010-R83). The
+/// punctuation around it is not part of it: `(XT-6578),` is a code.
+///
+/// `extensions` is the registry of the index: a path is a code when it ends in
+/// the name of a file.
+#[must_use]
+pub(crate) fn code_rule(token: &str, extensions: &[String]) -> Option<QueryRule> {
+    let token = trim_punctuation(token);
+    if token.is_empty() || token.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if is_uuid(token) {
+        return Some(QueryRule::IdentifierUuid);
+    }
+    if is_hash(token) {
+        return Some(QueryRule::IdentifierHash);
+    }
+    if is_version(token) {
+        return Some(QueryRule::IdentifierVersion);
+    }
+    if is_email(token) {
+        return Some(QueryRule::IdentifierEmail);
+    }
+    if has_path_separator(token) {
+        let last = token.rsplit(['/', '\\']).next().unwrap_or_default();
+        return is_file_name(last, extensions).then_some(QueryRule::IdentifierPath);
+    }
+    has_code_shape(token).then_some(QueryRule::IdentifierCode)
+}
+
+/// Whether a name ends in an extension of the registry.
+fn is_file_name(name: &str, extensions: &[String]) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty()
+            && extensions
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+    })
+}
+
+/// Letters together with at least three digits, joined by nothing, `-`, or `_`.
+/// The digits of a year or of a date do not count, and a small letter before a
+/// capital one makes a glued name.
+fn has_code_shape(token: &str) -> bool {
+    (4..=32).contains(&token.len())
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        && token.bytes().any(|byte| byte.is_ascii_alphabetic())
+        && !has_small_before_capital(token)
+        && code_digits(token) >= 3
+}
+
+/// How many digits an ASCII token has outside of its years and dates.
+fn code_digits(token: &str) -> usize {
+    let mut rest = token.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let mut digits = 0;
+    while !rest.is_empty() {
+        let run = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let year = run == 4 && matches!(rest[..4].parse(), Ok(1900..=2099));
+        let date = rest.get(..10).is_some_and(is_iso_date)
+            && !rest[10..].starts_with(|c: char| c.is_ascii_digit());
+        if !year && !date {
+            digits += run;
+        }
+        rest =
+            rest[if date { 10 } else { run }..].trim_start_matches(|c: char| !c.is_ascii_digit());
+    }
+    digits
+}
+
+fn has_small_before_capital(token: &str) -> bool {
+    token
+        .as_bytes()
+        .windows(2)
+        .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
 }
 
 /// The filename-like rule that matches a token, checked in table order.
@@ -193,7 +281,7 @@ fn is_code(token: &str) -> bool {
 }
 
 /// `YYYY-MM-DD` is a date, never a code (§5.2, "not a date").
-fn is_iso_date(token: &str) -> bool {
+pub(crate) fn is_iso_date(token: &str) -> bool {
     let bytes = token.as_bytes();
     bytes.len() == 10
         && bytes[4] == b'-'
@@ -285,13 +373,9 @@ fn is_snake_case(token: &str) -> bool {
 }
 
 fn is_camel_case(token: &str) -> bool {
-    if token.chars().count() < 4 || !token.chars().all(|c| c.is_ascii_alphabetic()) {
-        return false;
-    }
-    let characters: Vec<char> = token.chars().collect();
-    characters
-        .windows(2)
-        .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
+    token.chars().count() >= 4
+        && token.chars().all(|c| c.is_ascii_alphabetic())
+        && has_small_before_capital(token)
 }
 
 #[cfg(test)]
@@ -348,6 +432,109 @@ mod tests {
         ] {
             assert_eq!(identifier_rule(token), None, "{token}");
         }
+    }
+
+    fn is_a_code(token: &str) -> bool {
+        code_rule(token, &extensions()).is_some()
+    }
+
+    #[test]
+    fn a_code_needs_three_digits() {
+        // SPEC-0010-R83.
+        for code in ["ERR-4031A", "abc123", "XT6578", "E_312", "INV20240017"] {
+            assert!(is_a_code(code), "{code}");
+        }
+        for word in [
+            "aula10",
+            "covid-19",
+            "ab12",
+            "A1",
+            "123",
+            "2024-03-15",
+            "123-456",
+        ] {
+            assert!(!is_a_code(word), "{word}");
+        }
+        // The punctuation around a code is not part of it.
+        for code in ["(XT-6578)", "XT-6578,", "v2.0.1?", "“abc123”.", "[E_312]:"] {
+            assert!(is_a_code(code), "{code}");
+        }
+        // A bare name of a file is read as words; only a path is a code.
+        for name in ["report.pdf", "ata_123.pdf", "(report123.pdf)."] {
+            assert!(!is_a_code(name), "{name}");
+        }
+        for path in ["a/ata_123.pdf", "(/report.pdf),"] {
+            assert!(is_a_code(path), "{path}");
+        }
+        // 4 to 32 characters.
+        assert!(!is_a_code(&format!("a{}", "1".repeat(32))));
+        assert!(is_a_code(&format!("a{}", "1".repeat(31))));
+    }
+
+    #[test]
+    fn a_code_in_lower_case_is_a_code() {
+        // SPEC-0010-R83.
+        for code in ["xt-6578", "xt6578", "err-4031a", "notafiscal123"] {
+            assert_eq!(
+                code_rule(code, &[]),
+                Some(QueryRule::IdentifierCode),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_year_glued_to_a_word_is_not_a_code() {
+        // SPEC-0010-R83: only a run of exactly four digits from 1900 to 2099.
+        for word in ["relatorio2024", "ata-1999", "plano2099_v2", "censo1900"] {
+            assert!(!is_a_code(word), "{word}");
+        }
+        for code in ["serie1899", "lote2100", "nota20245", "fr-2024-1242"] {
+            assert!(is_a_code(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_date_joined_to_a_word_is_not_a_code() {
+        // SPEC-0010-R83: the date is one concept of its own (R80).
+        for word in ["ata_2024-03-15", "foto-1850-03-15", "2024-03-15_ata"] {
+            assert!(!is_a_code(word), "{word}");
+        }
+        for code in [
+            "ata_2024-03-15-778",
+            "ata_2024-03-150",
+            "img_20240315",
+            "a12024-03-15",
+        ] {
+            assert!(is_a_code(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_glued_name_is_not_a_code() {
+        // SPEC-0010-R83: a small letter right before a capital one.
+        for name in ["NotaFiscal123", "iPhone1234", "eSocial-2500"] {
+            assert!(!is_a_code(name), "{name}");
+        }
+        for code in ["NOTAFISCAL123", "notafiscal123", "Nota123Fiscal"] {
+            assert!(is_a_code(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_path_is_a_code_when_it_ends_in_the_name_of_a_file() {
+        // SPEC-0010-R83.
+        for path in ["Reports/2024/annual.pdf", r"Reports\annual.PDF"] {
+            assert_eq!(
+                code_rule(path, &extensions()),
+                Some(QueryRule::IdentifierPath),
+                "{path}"
+            );
+        }
+        for text in ["e/ou", "docs/plans", "docs/.pdf", "a.pdf/", "and/or.exe"] {
+            assert_eq!(code_rule(text, &extensions()), None, "{text}");
+        }
+        assert_eq!(code_rule("Reports/annual.pdf", &[]), None);
     }
 
     #[test]

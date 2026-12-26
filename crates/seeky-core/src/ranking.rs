@@ -1508,6 +1508,12 @@ pub struct QueryAnalysis {
     pub semantic_text: String,
     /// Folded positive terms for the lexical and filename retrievers.
     pub lexical_keys: Vec<String>,
+    /// The words of the query with their forms, in the order of the query, at
+    /// most [`crate::MAX_CONCEPTS`] (SPEC-0010-R78).
+    pub concepts: Vec<crate::Concept>,
+    /// The function words that are no concept: folded, each once, in the order
+    /// of the query (SPEC-0010-R81).
+    pub function_words: Vec<String>,
     /// Positive exact-phrase constraints, NFC, original case.
     pub phrases: Vec<String>,
     /// Strict Boolean/phrase predicate when explicit operators or quoted

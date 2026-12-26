@@ -28,7 +28,6 @@ mod file_texts;
 #[cfg(feature = "filename-challenger")]
 mod filename_challenger;
 mod flat_vector;
-mod function_words;
 mod generations;
 mod high_df;
 mod history;
@@ -54,6 +53,7 @@ mod vector_challenger;
 mod writer;
 
 use rusqlite::Connection;
+use seeky_core::function_words;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;

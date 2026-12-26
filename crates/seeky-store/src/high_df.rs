@@ -692,6 +692,16 @@ mod tests {
 
     // SPEC-0006-R44 / SPEC-0010-R63: fts5vocab reports the exact per-term
     // document frequencies without walking the postings lists.
+    // SPEC-0006-R44: the version of a stored set is a hash of the rules and of
+    // the words. A change of the words or of their order rebuilds every set.
+    #[test]
+    fn the_stored_version_of_the_rules_is_pinned() {
+        assert_eq!(
+            rules_version(HIGH_DF_RATIO, MIN_PASSAGES_FOR_PRUNING),
+            "67521cba9669d77aa7ce53aeb7abcf4e14ce35d508910db8ade1efbd6c72c5f5"
+        );
+    }
+
     #[test]
     fn fts5vocab_reports_exact_term_document_frequencies() {
         let connection = vocabulary_database();

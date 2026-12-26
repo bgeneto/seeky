@@ -22,8 +22,9 @@
 - **Wave 2** is on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1 (D25). Its
   steps are done and its records accepted (D26). Open are the gates, which wait for the report of S1.9.
 - **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. Its records are accepted
-  (S3.1). S4.2 is done; next come the analyzer (S3.2 to S3.7, S3.11), then the full text and the names by concept
-  (S3.8), then the marks (S3.9, S3.10).
+  (S3.1). S4.2 is done, and a query is read into words with their forms (S3.2, S3.3, S3.4, S3.6), which nothing uses
+  yet. Next come the type of a query and what a code is (S3.11), then the full text and the names by concept (S3.8),
+  then the marks (S3.9, S3.10).
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -319,14 +320,14 @@ of names grows by a third.
 ### Wave 3 — The query is read once
 
 - [x] S3.1 The records of this wave, reviewed
-- [ ] S3.2 `QueryAnalysis` holds the concepts; nothing changes yet (characterization tests first)
-- [ ] S3.3 Singular and plural in Portuguese and English: rules, exceptions, accents. A form
+- [x] S3.2 `QueryAnalysis` holds the concepts; nothing changes yet (characterization tests first)
+- [x] S3.3 Singular and plural in Portuguese and English: rules, exceptions, accents. A form
   matches only when it is identical, never as the start of a word
-- [ ] S3.4 The list of function words moves to `seeky-core`. (That a derived set stores the version
+- [x] S3.4 The list of function words moves to `seeky-core`. (That a derived set stores the version
   of the rule that made it, and is made again when that changes, was done in S1.12)
 - [ ] S3.5 Function words and repetitions count for nothing in names, class, snippet, and
   highlight. The full text keeps the limits of ADR-0070 and ADR-0104 until S4.8 compares them
-- [ ] S3.6 Pieces: `NotaFiscal123` is three words, `covid-19` is `covid19`, `1º` and `1°`
+- [x] S3.6 Pieces: `NotaFiscal123` is three words, `covid-19` is `covid19`, `1º` and `1°`
   are `1o`; in `vitamina c`, `C#` and `aula 5` the last character counts. A glued word also stays whole,
   because the text index holds `getUserName` as one word
 - [ ] S3.7 A word equal to an extension is a word, and also evidence for files of that type
@@ -1234,3 +1235,11 @@ for new indexing; a tie keeps what exists.
   plain count; ten faults put in by hand are each caught. One release run on a busy computer: 18.5 ms (median) and 51.9
   ms (p95), against 20.3 and 60.0 ms for `bm25()` on the same data. Nothing calls it before S3.8, so SPEC-0006-R73 stays
   open until then. A query has at most 64 words; function words take the numbers that the others leave.
+- 2026-12-26 — llm:claude-opus-5-6 — S3.2, S3.3, S3.4, S3.6: a query is read once, into words with their forms: singular
+  and plural in Portuguese and English, the pieces and the joined spelling of a glued name, numbers, ordinals, dates,
+  single characters. The list of function words is in `seeky-core` now. No search uses the words yet: the class, the
+  terms, and the rules of 32 queries were written down in a test before the change and are the same after it. The
+  plurals equal the prototype of `evidence.md` section 8 on 19,023 words. While reviewing: a date joined to a word
+  (`ata_2024-03-15`) counted as a code, so a file would have needed it exactly; its digits do not count now
+  (SPEC-0010-R83). `vil` and `veis`,
+  or `sol` and `sois`, do not count as one word, as in the prototype.

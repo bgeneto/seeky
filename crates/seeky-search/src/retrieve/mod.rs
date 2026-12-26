@@ -405,6 +405,8 @@ mod tests {
             normalized: "alpha".into(),
             semantic_text: "alpha".into(),
             lexical_keys: vec!["alpha".into()],
+            concepts: Vec::new(),
+            function_words: Vec::new(),
             phrases: Vec::new(),
             boolean: None,
             identifiers: Vec::new(),
