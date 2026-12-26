@@ -12,6 +12,7 @@
 
 ## Current state
 
+
 - **Next:** the gates of Wave 2 on a quiet computer: S1, S2, R1, R2, and R5. O2 holds with large pictures (at most 986
   MB of 1,000).
 - **Work in progress:** none on this branch. Every step of Waves 1 and 2 is done. The later waves are on branches that
