@@ -193,13 +193,13 @@ fn high_df_memo_of_a_retired_instance_is_deleted() -> TestResult {
     let connection = rusqlite::Connection::open(dir.data_dir().join("seeky.db"))?;
     let old_rows: i64 = connection.query_row(
         "SELECT count(*) FROM store_meta WHERE key = ?1",
-        [format!("high_df_v1:{old}")],
+        [format!("high_df_v2:{old}")],
         |row| row.get(0),
     )?;
     assert_eq!(old_rows, 0, "the retired instance's memo is deleted");
     let promoted_rows: i64 = connection.query_row(
         "SELECT count(*) FROM store_meta WHERE key = ?1",
-        [format!("high_df_v1:{promoted}")],
+        [format!("high_df_v2:{promoted}")],
         |row| row.get(0),
     )?;
     assert_eq!(promoted_rows, 1, "the served instance keeps its memo");

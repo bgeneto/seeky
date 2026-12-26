@@ -1,12 +1,12 @@
-//! Corpus-adaptive high-document-frequency term cache (ADR-0070,
+//! The common terms of one lexical instance (ADR-0070, ADR-0104,
 //! SPEC-0006-R44).
 //!
 //! The store keeps every token in FTS5 (ADR-0030), so a natural-language `OR`
-//! query still pays for the full postings walk of its function words. This
-//! module reads the compact FTS5 term dictionary through `fts5vocab(...,
-//! 'row')` and caches the terms whose document frequency crosses a configurable
-//! ratio. The search path only reads the cached `Arc`; it never runs SQL to
-//! discover what to prune.
+//! query pays for the full postings walk of each word, and of each word that
+//! starts with it. This module reads the compact FTS5 term dictionary through
+//! `fts5vocab(..., 'row')` once and caches which terms a plain query drops and
+//! which short prefixes it searches as whole words. The search path only reads
+//! the cached `Arc`; it never runs SQL to decide.
 //!
 //! Readers are `query_only` connections, and SQLite rejects the `temp` schema
 //! write that `fts5vocab` needs there (`attempt to write a readonly database`).
@@ -24,8 +24,12 @@ use std::sync::{Arc, RwLock};
 ///
 /// The row is derived data: it is validated against the instance's current
 /// unit count before use and a missing or invalid row only costs one
-/// asynchronous rebuild.
-const MEMO_PREFIX: &str = "high_df_v1:";
+/// asynchronous rebuild. A change of the rules or of the word list needs a new
+/// prefix, or an existing index keeps the old set until it grows by 20%.
+const MEMO_PREFIX: &str = "high_df_v2:";
+
+/// The memo of the versions before ADR-0104: other rules, so never read.
+const OLD_MEMO_PREFIX: &str = "high_df_v1:";
 
 /// Below this many passages pruning is disabled: a tiny or smoke corpus has no
 /// stable notion of a "high-DF" term, and `S1` is already far inside budget.
@@ -34,13 +38,39 @@ pub(crate) const MIN_PASSAGES_FOR_PRUNING: u64 = 1_000;
 /// Default share of the corpus at or above which a term is low-information.
 pub(crate) const HIGH_DF_RATIO: f64 = 0.50;
 
+/// Share of the passages at or above which a function word of the list leaves
+/// a query (ADR-0104). A rarer one still helps the ranking.
+const FUNCTION_WORD_DROP_RATIO: f64 = 0.10;
+
+/// Share of the passages at or above which a function word of the list is
+/// searched as a whole word (ADR-0104). Nobody means the words that start with
+/// it. A rarer one may be a real word in this index.
+const FUNCTION_WORD_WHOLE_RATIO: f64 = 0.01;
+
+/// Limit of a wide short prefix (ADR-0104): the passages of each word that
+/// starts with it, added up, as a share of the passages of the index. FTS5
+/// reads that many entries for the prefix.
+const WIDE_PREFIX_RATIO: f64 = 0.30;
+
+/// The common terms of one lexical instance, folded.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CommonTerms {
+    /// Terms a plain query drops: a frequent function word, or any term at or
+    /// above the high-DF ratio.
+    pub(crate) dropped: HashSet<String>,
+    /// Terms a plain query searches as whole words and not as prefixes: a
+    /// function word that is not dropped, and two or three Latin letters that
+    /// too many words start with.
+    pub(crate) whole_words: HashSet<String>,
+}
+
 /// One immutable high-DF set of one lexical instance.
 #[derive(Debug)]
 pub(crate) struct HighDfTerms {
-    /// Instance unit count the set was computed from.
+    /// Units the set was built from (the 20% refresh rule).
     pub(crate) units_at_build: u64,
-    /// Folded terms at or above the threshold.
-    pub(crate) terms: HashSet<String>,
+    /// The terms themselves.
+    pub(crate) common: CommonTerms,
 }
 
 /// On-disk shape of one high-DF memo (ADR-0095).
@@ -48,7 +78,9 @@ pub(crate) struct HighDfTerms {
 struct HighDfMemo {
     units_at_build: u64,
     /// Sorted so the row is deterministic and cheap to compare in tests.
-    terms: Vec<String>,
+    dropped: Vec<String>,
+    /// Sorted, like `dropped`.
+    whole_words: Vec<String>,
 }
 
 fn memo_key(instance_id: i64) -> String {
@@ -73,18 +105,25 @@ fn read_memo(connection: &Connection, instance_id: i64) -> Option<HighDfTerms> {
     let memo: HighDfMemo = serde_json::from_str(&text?).ok()?;
     Some(HighDfTerms {
         units_at_build: memo.units_at_build,
-        terms: memo.terms.into_iter().collect(),
+        common: CommonTerms {
+            dropped: memo.dropped.into_iter().collect(),
+            whole_words: memo.whole_words.into_iter().collect(),
+        },
     })
 }
 
 /// Write one memo. The row is derived data: a serialization or write failure
 /// is reported to the caller, which logs and keeps the in-memory set.
 fn write_memo(connection: &Connection, instance_id: i64, terms: &HighDfTerms) -> Result<()> {
-    let mut sorted: Vec<String> = terms.terms.iter().cloned().collect();
-    sorted.sort_unstable();
+    let sorted = |terms: &HashSet<String>| {
+        let mut sorted: Vec<String> = terms.iter().cloned().collect();
+        sorted.sort_unstable();
+        sorted
+    };
     let Ok(text) = serde_json::to_string(&HighDfMemo {
         units_at_build: terms.units_at_build,
-        terms: sorted,
+        dropped: sorted(&terms.common.dropped),
+        whole_words: sorted(&terms.common.whole_words),
     }) else {
         return Ok(());
     };
@@ -95,6 +134,11 @@ fn write_memo(connection: &Connection, instance_id: i64, terms: &HighDfTerms) ->
         )
         .map_err(crate::error::sqlite_to_store_error)?
         .execute(params![memo_key(instance_id), text])
+        .map_err(crate::error::sqlite_to_store_error)?;
+    connection
+        .prepare_cached("DELETE FROM store_meta WHERE key = ?1")
+        .map_err(crate::error::sqlite_to_store_error)?
+        .execute(params![format!("{OLD_MEMO_PREFIX}{instance_id}")])
         .map_err(crate::error::sqlite_to_store_error)?;
     Ok(())
 }
@@ -220,15 +264,14 @@ impl HighDfCache {
                 return Ok(false);
             }
         }
-        let threshold = threshold_for(units, self.df_ratio);
         if let Some(scans) = &self.scans {
             scans.fetch_add(1, Ordering::Relaxed);
         }
-        let terms = high_df_terms(connection, instance_id, threshold)?;
-        let count = terms.len();
+        let common = common_terms(connection, instance_id, units, self.df_ratio)?;
+        let (dropped, whole_words) = (common.dropped.len(), common.whole_words.len());
         let built = HighDfTerms {
             units_at_build: units,
-            terms,
+            common,
         };
         // The memo is derived data: a write failure keeps the in-memory set
         // and only costs the next process one rebuild.
@@ -247,7 +290,8 @@ impl HighDfCache {
             target: "seeky::store",
             instance_id,
             units,
-            terms = count,
+            dropped,
+            whole_words,
             "high-DF term cache refreshed"
         );
         Ok(true)
@@ -368,7 +412,7 @@ fn prune_stale_memos_inner(connection: &Connection, live: &HashSet<i64>) -> Resu
         // GLOB keeps the underscore literal; LIKE would treat it as a
         // wildcard and could match an unrelated key.
         let mut statement = connection
-            .prepare("SELECT key FROM store_meta WHERE key GLOB 'high_df_v1:*'")
+            .prepare("SELECT key FROM store_meta WHERE key GLOB 'high_df_v[12]:*'")
             .map_err(crate::error::sqlite_to_store_error)?;
         statement
             .query_map([], |row| row.get::<_, String>(0))
@@ -377,6 +421,7 @@ fn prune_stale_memos_inner(connection: &Connection, live: &HashSet<i64>) -> Resu
             .map_err(crate::error::sqlite_to_store_error)?
     };
     for key in stale {
+        // An old memo has no id here, so it goes too.
         let instance_id = key
             .strip_prefix(MEMO_PREFIX)
             .and_then(|value| value.parse::<i64>().ok());
@@ -427,17 +472,75 @@ fn threshold_for(units: u64, ratio: f64) -> i64 {
     }
 }
 
-/// Read the terms at or above `threshold` through `fts5vocab` row mode.
+/// The passages of the words that share one short prefix, added up while the
+/// vocabulary is read in term order.
+struct PrefixSum {
+    /// Characters of the prefix.
+    length: usize,
+    prefix: String,
+    /// The sum over all words with the prefix.
+    passages: i64,
+    /// The passages with the prefix itself as a word.
+    whole_word: i64,
+}
+
+impl PrefixSum {
+    fn new(length: usize) -> Self {
+        Self {
+            length,
+            prefix: String::new(),
+            passages: 0,
+            whole_word: 0,
+        }
+    }
+
+    /// Add one term; a term with another prefix first closes the current one.
+    fn add(&mut self, term: &str, passages: i64, wide: i64, found: &mut HashSet<String>) {
+        // Letters of the Latin script only: in Korean or Chinese, two
+        // characters are a word, and its forms begin with them.
+        let Some(prefix) = term.get(..self.length).filter(|prefix| prefix.is_ascii()) else {
+            return;
+        };
+        if prefix != self.prefix {
+            self.close(wide, found);
+            self.prefix.push_str(prefix);
+        }
+        self.passages = self.passages.saturating_add(passages);
+        if term.len() == self.length {
+            self.whole_word = passages;
+        }
+    }
+
+    /// Report the current prefix when it is wide, and when the whole word
+    /// saves at least half of it. A real word such as `lei` keeps its forms.
+    fn close(&mut self, wide: i64, found: &mut HashSet<String>) {
+        if !self.prefix.is_empty() && self.passages >= wide && self.whole_word <= self.passages / 2
+        {
+            found.insert(self.prefix.clone());
+        }
+        self.prefix.clear();
+        self.passages = 0;
+        self.whole_word = 0;
+    }
+}
+
+/// Read the common terms of one instance through `fts5vocab` row mode.
 ///
 /// `fts5vocab(main, <table>, 'row')` is created in the `temp` schema so the
 /// main database is never modified. The syntax is the only cross-schema form
 /// SQLite accepts for a `temp` vocabulary table; it is verified by the unit
-/// test below.
-fn high_df_terms(
+/// test below. The vocabulary is read once, in term order, so the words with
+/// the same prefix are neighbours.
+fn common_terms(
     connection: &Connection,
     instance_id: i64,
-    threshold: i64,
-) -> Result<HashSet<String>> {
+    units: u64,
+    df_ratio: f64,
+) -> Result<CommonTerms> {
+    let high_df = threshold_for(units, df_ratio);
+    let function_word_dropped = threshold_for(units, FUNCTION_WORD_DROP_RATIO);
+    let function_word_whole = threshold_for(units, FUNCTION_WORD_WHOLE_RATIO);
+    let wide = threshold_for(units, WIDE_PREFIX_RATIO);
     let table = crate::db::lexical_table_name(instance_id);
     let vocab = format!("temp.seeky_high_df_{instance_id}");
     connection
@@ -446,18 +549,41 @@ fn high_df_terms(
              CREATE VIRTUAL TABLE {vocab} USING fts5vocab(main, {table}, 'row');"
         ))
         .map_err(crate::error::sqlite_to_store_error)?;
-    let result = (|| -> Result<HashSet<String>> {
+    let result = (|| -> Result<CommonTerms> {
         let mut statement = connection
-            .prepare(&format!("SELECT term FROM {vocab} WHERE doc >= ?1"))
+            .prepare(&format!("SELECT term, doc FROM {vocab} ORDER BY term"))
             .map_err(crate::error::sqlite_to_store_error)?;
-        let rows = statement
-            .query_map(params![threshold], |row| row.get::<_, String>(0))
+        let mut rows = statement
+            .query([])
             .map_err(crate::error::sqlite_to_store_error)?;
-        let mut terms = HashSet::new();
-        for term in rows {
-            terms.insert(term.map_err(crate::error::sqlite_to_store_error)?);
+        let mut common = CommonTerms::default();
+        let mut prefixes = [PrefixSum::new(2), PrefixSum::new(3)];
+        while let Some(row) = rows.next().map_err(crate::error::sqlite_to_store_error)? {
+            let documents: i64 = row.get(1).map_err(crate::error::sqlite_to_store_error)?;
+            // FTS5 cuts a very long token at a byte limit, so a term may not
+            // be valid text. No query contains one.
+            let Ok(term) = row
+                .get_ref(0)
+                .map_err(crate::error::sqlite_to_store_error)?
+                .as_str()
+            else {
+                continue;
+            };
+            for prefix in &mut prefixes {
+                prefix.add(term, documents, wide, &mut common.whole_words);
+            }
+            let function_word =
+                documents >= function_word_whole && crate::function_words::is_function_word(term);
+            if documents >= high_df || (function_word && documents >= function_word_dropped) {
+                common.dropped.insert(term.to_string());
+            } else if function_word {
+                common.whole_words.insert(term.to_string());
+            }
         }
-        Ok(terms)
+        for prefix in &mut prefixes {
+            prefix.close(wide, &mut common.whole_words);
+        }
+        Ok(common)
     })();
     let _ = connection.execute_batch(&format!("DROP TABLE IF EXISTS {vocab};"));
     result
@@ -491,6 +617,14 @@ mod tests {
                 .expect("fts5 row");
         }
         connection
+    }
+
+    /// The words in at least `documents` passages, listed or not: 1% is below
+    /// the limit of a function word.
+    fn dropped_at(connection: &Connection, documents: u64) -> HashSet<String> {
+        common_terms(connection, 1, documents * 100, 0.01)
+            .expect("common terms")
+            .dropped
     }
 
     // SPEC-0006-R44 / SPEC-0010-R63: fts5vocab reports the exact per-term
@@ -530,7 +664,7 @@ mod tests {
             .execute_batch("DROP TABLE temp.vocab_check;")
             .expect("drop vocab check");
 
-        let terms = high_df_terms(&connection, 1, 2).expect("high-df terms");
+        let terms = dropped_at(&connection, 2);
         assert_eq!(
             terms,
             HashSet::from([
@@ -548,14 +682,14 @@ mod tests {
         // the document frequency is the number of matching rows, not the
         // number of postings.
         for (term, expected) in [
-            ("de", 3_i64),
+            ("de", 3_u64),
             ("gato", 3),
             ("o", 2),
             ("cafe", 1),
             ("cao", 2),
         ] {
             let threshold = if expected >= 3 { 3 } else { expected };
-            let filtered = high_df_terms(&connection, 1, threshold).expect("threshold probe");
+            let filtered = dropped_at(&connection, threshold);
             assert_eq!(
                 filtered.contains(term),
                 expected >= threshold,
@@ -568,9 +702,121 @@ mod tests {
         connection
             .execute("DELETE FROM lexical_fts_1 WHERE rowid = 3", [])
             .expect("delete");
-        let after = high_df_terms(&connection, 1, 2).expect("after delete");
+        let after = dropped_at(&connection, 2);
         assert!(after.contains("gato"));
         assert!(!after.contains("cao"));
+    }
+
+    /// 100 passages, all with `documento`; the others as counted.
+    fn mixed_language_database() -> Connection {
+        let connection = Connection::open_in_memory().expect("in-memory sqlite");
+        connection
+            .execute_batch(
+                "CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT);
+                 CREATE VIRTUAL TABLE lexical_fts_1 USING fts5(
+                   text, content='', contentless_delete=1,
+                   tokenize='unicode61 remove_diacritics 2'
+                 );",
+            )
+            .expect("schema");
+        for rowid in 1..=300_i64 {
+            let mut text = String::from("documento");
+            // In 26% of the passages, like `de` in a real mixed index.
+            if rowid % 4 == 0 {
+                text.push_str(" de não");
+            }
+            // A function word in 3% of the passages.
+            if rowid % 30 == 1 {
+                text.push_str(" sobre");
+            }
+            // One function word of the list that this index does not use.
+            if rowid == 7 {
+                text.push_str(" upon");
+            }
+            // Many different words with one short start, none of them common.
+            match rowid % 10 {
+                0..=1 => text.push_str(" contrato"),
+                2..=3 => text.push_str(" confinamento con"),
+                4 => text.push_str(" laser"),
+                _ => {}
+            }
+            connection
+                .execute(
+                    "INSERT INTO lexical_fts_1(rowid, text) VALUES (?1, ?2)",
+                    params![rowid, text],
+                )
+                .expect("row");
+        }
+        connection
+    }
+
+    // SPEC-0010-R63 / ADR-0104: no word of a mixed-language index reaches 50%,
+    // so the list and the corpus decide together.
+    #[test]
+    fn a_function_word_that_is_rare_in_the_corpus_stays() {
+        let connection = mixed_language_database();
+        let common = common_terms(&connection, 1, 300, HIGH_DF_RATIO).expect("common terms");
+        let mut dropped: Vec<&str> = common.dropped.iter().map(String::as_str).collect();
+        dropped.sort_unstable();
+        // `documento` is the 50% rule; `upon` is in 1 of 300 passages.
+        assert_eq!(dropped, ["de", "documento", "nao"]);
+        let mut whole: Vec<&str> = common.whole_words.iter().map(String::as_str).collect();
+        whole.sort_unstable();
+        // `co` and `con`: contrato 20%, confinamento 20%, con 20%. Not `la`.
+        // `sobre` is a function word below the 10% that a dropped one needs.
+        assert_eq!(whole, ["co", "con", "do", "doc", "sobre"]);
+    }
+
+    // SPEC-0010-R63 / ADR-0104: a short word that is common itself keeps the
+    // words formed from it, and so does a word of another script.
+    #[test]
+    fn a_short_word_common_by_itself_stays_a_prefix() {
+        let mut found = HashSet::new();
+        let mut sum = PrefixSum::new(3);
+        for (term, passages) in [
+            ("lei", 60),
+            ("leis", 20),
+            ("leitura", 10),
+            ("pro", 5),
+            ("processo", 40),
+            ("projeto", 40),
+            ("한국", 50),
+            ("한국의", 40),
+        ] {
+            sum.add(term, passages, 30, &mut found);
+        }
+        sum.close(30, &mut found);
+        assert_eq!(found, HashSet::from(["pro".to_string()]));
+    }
+
+    // SPEC-0006-R44: the row of ADR-0070 goes when the new one is written.
+    #[test]
+    fn an_old_memo_is_replaced() {
+        let connection = mixed_language_database();
+        connection
+            .execute(
+                "INSERT INTO store_meta VALUES ('high_df_v1:1', '{\"units_at_build\":300,\"terms\":[]}')",
+                [],
+            )
+            .expect("old memo");
+        assert!(
+            read_memo(&connection, 1).is_none(),
+            "the old row is not read"
+        );
+        let cache = HighDfCache::new(HIGH_DF_RATIO, 1);
+        assert!(cache.maybe_refresh(&connection, 1, 300).expect("refresh"));
+        let keys: Vec<String> = connection
+            .prepare("SELECT key FROM store_meta")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("keys");
+        assert_eq!(keys, ["high_df_v2:1"]);
+        let memo = read_memo(&connection, 1).expect("new memo");
+        assert_eq!(memo.units_at_build, 300);
+        assert!(memo.common.dropped.contains("de"));
+        assert!(memo.common.whole_words.contains("con"));
     }
 
     // SPEC-0006-R44: the writer-side refresh exists because a `query_only`
@@ -672,7 +918,14 @@ mod tests {
         let connection = vocabulary_database();
         let cache = HighDfCache::new(HIGH_DF_RATIO, 1);
         assert!(cache.maybe_refresh(&connection, 1, 4).expect("initial"));
-        assert!(!cache.terms_for(1).expect("cached").terms.is_empty());
+        assert!(
+            !cache
+                .terms_for(1)
+                .expect("cached")
+                .common
+                .dropped
+                .is_empty()
+        );
         connection
             .execute("DELETE FROM lexical_fts_1", [])
             .expect("empty the table");
@@ -681,7 +934,12 @@ mod tests {
             "the same unit count stays inside the growth band"
         );
         assert!(
-            !cache.terms_for(1).expect("still cached").terms.is_empty(),
+            !cache
+                .terms_for(1)
+                .expect("still cached")
+                .common
+                .dropped
+                .is_empty(),
             "the unforced call keeps the stale set"
         );
         assert!(
@@ -690,7 +948,14 @@ mod tests {
                 .expect("forced"),
             "the forced call rebuilds"
         );
-        assert!(cache.terms_for(1).expect("cached").terms.is_empty());
+        assert!(
+            cache
+                .terms_for(1)
+                .expect("cached")
+                .common
+                .dropped
+                .is_empty()
+        );
     }
 
     #[test]

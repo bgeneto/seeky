@@ -21,6 +21,7 @@ mod exit;
 #[cfg(feature = "filename-challenger")]
 mod filename_challenger;
 mod flat_vector;
+mod function_words;
 mod generations;
 mod high_df;
 mod history;

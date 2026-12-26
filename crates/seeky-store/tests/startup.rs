@@ -81,7 +81,7 @@ fn lexical_instance(store: &seeky_store::Store) -> i64 {
 
 fn drop_high_df_memos(dir: &TestDir) -> TestResult {
     let connection = rusqlite::Connection::open(dir.data_dir().join("seeky.db"))?;
-    connection.execute("DELETE FROM store_meta WHERE key LIKE 'high_df_v1:%'", [])?;
+    connection.execute("DELETE FROM store_meta WHERE key LIKE 'high_df_v2:%'", [])?;
     Ok(())
 }
 
@@ -89,7 +89,7 @@ fn overwrite_high_df_memo(dir: &TestDir, value: &str) -> TestResult {
     let connection = rusqlite::Connection::open(dir.data_dir().join("seeky.db"))?;
     connection.execute(
         "INSERT OR REPLACE INTO store_meta(key, value)
-         SELECT 'high_df_v1:' || id, ?1 FROM index_instances WHERE kind = 'lexical'",
+         SELECT 'high_df_v2:' || id, ?1 FROM index_instances WHERE kind = 'lexical'",
         [value],
     )?;
     Ok(())
@@ -332,7 +332,7 @@ fn stale_or_corrupt_memo_starts_empty_and_warms() -> TestResult {
 
     for value in [
         "not json at all",
-        r#"{"units_at_build":1000,"terms":["de"]}"#,
+        r#"{"units_at_build":1000,"dropped":["de"],"whole_words":[]}"#,
     ] {
         overwrite_high_df_memo(&dir, value)?;
         let scans = counter();
