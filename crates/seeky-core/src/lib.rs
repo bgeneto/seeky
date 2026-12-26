@@ -107,12 +107,13 @@ pub use ranking::{
     RERANK_PAIR_FLOOR, RankedHit, RankedOutcome, RankingCandidateDepths, RankingConfig,
     RankingConfigError, RankingDiagnostics, RankingEvent, RankingStage, RerankConfig,
     RerankOutcome, RetrieverEmphasis, RetrieverRank, S6_RERANK_BUDGET_MS, SimilarityFallback,
-    SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch, sha256_hex_bytes,
+    SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch, TypedFilter, sha256_hex_bytes,
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;
 pub use session::{
-    HitSnippet, QueryCacheConfig, SearchSessionOptions, SearchUpdate, SessionId, Supersession,
+    HitSnippet, MissingMeaning, QueryCacheConfig, SearchSessionOptions, SearchUpdate, SessionId,
+    Supersession,
 };
 pub use snippet::{
     Highlight, HighlightKind, PassageSpan, Snippet, SnippetEngineKind, SnippetError,

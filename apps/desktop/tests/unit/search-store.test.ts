@@ -17,31 +17,34 @@ import {
   selectSearchRow,
   sessionFailed,
   sessionFinished,
-  setCapabilities,
   setDraft,
-  showSemanticNotice,
+  meaningNotice,
   statusLine,
   submitSearch,
   type SearchState,
 } from "../../src/search/store.ts";
 import {
-  SEMANTIC_PENDING,
   makeFailure,
   makeHit,
   makeSnippet,
   makeUpdate,
 } from "./search-fixtures.ts";
 
+/** The store after a person typed a text into the field. */
+function typed(text: string): SearchState {
+  return setDraft(initialSearchState(), text);
+}
+
 function start(session = 1, sequence = 0): SearchState {
   return applySearchUpdate(
-    submitSearch(initialSearchState(), "needle"),
+    submitSearch(typed("needle"), "needle"),
     makeUpdate({ session_id: session, sequence }),
   );
 }
 
 function withHits(docIds: string[], session = 1, sequence = 0): SearchState {
   return applySearchUpdate(
-    submitSearch(initialSearchState(), "needle"),
+    submitSearch(typed("needle"), "needle"),
     makeUpdate({
       session_id: session,
       sequence,
@@ -255,42 +258,25 @@ describe("empty and busy states (SPEC-0014 R25, R26)", () => {
   });
 
   test("pending_semantic_capability_is_explained_once", () => {
-    const ready = setCapabilities(initialSearchState(), SEMANTIC_PENDING);
-    assert.equal(ready.semanticReady, false);
+    const ready = typed("needle");
+    const answer = (meaning?: "not_ready") =>
+      applySearchUpdate(
+        submitSearch(ready, "needle"),
+        makeUpdate({
+          session_id: 1,
+          sequence: 0,
+          is_final: true,
+          hits: [],
+          meaning,
+        }),
+      );
 
-    const state = applySearchUpdate(
-      setCapabilities(
-        applySearchUpdate(
-          submitSearch(ready, "needle"),
-          makeUpdate({ session_id: 1, sequence: 0, hits: [] }),
-        ),
-        SEMANTIC_PENDING,
-      ),
-      makeUpdate({ session_id: 1, sequence: 1, is_final: true, hits: [] }),
-    );
+    const state = answer("not_ready");
     assert.equal(isEmptyResult(state), true);
-    // The explanation is a derived boolean: reading it twice explains once.
-    assert.equal(showSemanticNotice(state), true);
-    assert.equal(showSemanticNotice(state), true);
+    assert.equal(meaningNotice(state), "search.status.semanticPending");
 
-    // A non-empty result never carries the explanation.
-    const withHitsState = applySearchUpdate(
-      submitSearch(ready, "needle"),
-      makeUpdate({
-        session_id: 1,
-        sequence: 0,
-        is_final: true,
-        hits: [makeHit("a", 1)],
-      }),
-    );
-    assert.equal(showSemanticNotice(withHitsState), false);
-
-    // A ready semantic channel never carries it either.
-    const readyState = applySearchUpdate(
-      submitSearch(initialSearchState(), "needle"),
-      makeUpdate({ session_id: 1, sequence: 0, is_final: true, hits: [] }),
-    );
-    assert.equal(showSemanticNotice(readyState), false);
+    // It comes from the update: an update without it says nothing.
+    assert.equal(meaningNotice(answer()), null);
   });
 
   test("search_busy_is_a_transient_notice_not_a_modal", () => {
@@ -403,7 +389,7 @@ describe("terminal outcomes (SPEC-0014 R27)", () => {
     // slot still holds query 1's id) must settle the search instead of being
     // silently dropped.
     const settledFirst = applySearchUpdate(
-      submitSearch(initialSearchState(), "first"),
+      submitSearch(typed("first"), "first"),
       makeUpdate({
         session_id: 1,
         sequence: 0,

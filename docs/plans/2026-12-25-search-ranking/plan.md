@@ -24,7 +24,8 @@
 - **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. All its steps are done:
   the words of a query are read once, with their forms, and the full text, the names, the snippet, the coverage, the
   marks, and the previews read them. Next are its gates and its pull request.
-- **Wave 5** is on `plan/2026-12-25-search-ranking-5`, which starts at the branch of Wave 3 (D33). Next in it: S5.3.
+- **Wave 5** is on `plan/2026-12-25-search-ranking-5`, which starts at the branch of Wave 3 (D33). Next in it: S5.3
+  and S5.4.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -419,14 +420,14 @@ them; on the desk copy, p95 not above today's; R1 and R2.
   first. The percentage leaves the screen
 - [ ] S5.6 Words with letters and digits get snippets and highlights like any other, and no row
   has an empty text line, also while the list is still being refined
-- [ ] S5.7 A typed filter appears as a chip that one click removes; the tour says the same
-- [ ] S5.8 The filter bar shows what is applied, applies it at once, explains an invalid value,
+- [x] S5.7 A typed filter appears as a chip that one click removes; the tour says the same
+- [x] S5.8 The filter bar shows what is applied, applies it at once, explains an invalid value,
   and uses the local day
-- [ ] S5.9 Old rows are marked as old until the new ones arrive; "No matches" leaves with the text
-- [ ] S5.10 A partial, missing, or failed search by meaning is announced also above results
-- [ ] S5.11 Enter keeps the finished list
-- [ ] S5.12 "Show more" after the rows that Settings asks for
-- [ ] S5.13 The history keeps finished searches only; an old timer cannot start a search
+- [x] S5.9 Old rows are marked as old until the new ones arrive; "No matches" leaves with the text
+- [x] S5.10 A partial, missing, or failed search by meaning is announced also above results
+- [x] S5.11 Enter keeps the finished list
+- [x] S5.12 "Show more" after the rows that Settings asks for
+- [x] S5.13 The history keeps finished searches only; an old timer cannot start a search
 - [ ] S5.14 A character that a web page writes by its name (`&ccedil;`, `&mdash;`) is read as the character, in the index and in the preview (B38; added on 2026-12-26: both had a short list of their own)
 
 **Acceptance:** the view-model tests; a manual check in both themes and languages (queue).
@@ -1298,3 +1299,6 @@ for new indexing; a tie keeps what exists.
   not write them found three contradictions between the texts of Waves 4 and 5 and 15 smaller points; all but the two
   that belong to later commits are corrected. Wave 5 goes before Wave 4 (D33).
 - 2026-12-26 — llm:claude-opus-5-6 — S5.2 is done: a row of the list is a document, not a passage.
+- 2026-12-26 — llm:claude-opus-5-6 — S5.7 to S5.13 are done. One reading of the filter form serves the chips, the
+  search, and the question whether a list is old. Enter keeps a finished list only once: a list that every Enter kept
+  would never show a file that was indexed in the meantime (R145).

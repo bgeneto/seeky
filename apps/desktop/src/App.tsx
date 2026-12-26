@@ -72,7 +72,13 @@ import { createFileIconStore } from "./search/fileIcons.ts";
 import type { LiveInputKind } from "./search/liveSubmit.ts";
 import { SearchView } from "./search/SearchView.tsx";
 import { parseSearchLimit, SEARCH_LIMIT_KEY } from "./search/resultLimit.ts";
-import { contextDue, followPreview, isSearching } from "./search/store.ts";
+import {
+  contextDue,
+  followPreview,
+  isSearching,
+  searchOfResult,
+  type SearchRun,
+} from "./search/store.ts";
 import { useSearchState } from "./search/useSearchState.ts";
 import { createSettingsController } from "./settings/controller.ts";
 import {
@@ -372,10 +378,6 @@ function App({ api }: { api: DesktopApi }) {
   }, [indexingController]);
 
   useEffect(() => {
-    void searchController.refreshCapabilities();
-  }, [searchController]);
-
-  useEffect(() => {
     if (api.onTrayOpenSettings === undefined) return;
     let active = true;
     let unlisten: (() => void) | null = null;
@@ -496,6 +498,27 @@ function App({ api }: { api: DesktopApi }) {
       setPreview({ key, hit, snippet });
     }
   }, [search, preview]);
+
+  // R147: an action in the preview records the search that made its result,
+  // also while a newer list lacks the document.
+  const previewSearch = useRef<SearchRun | null>(null);
+  useEffect(() => {
+    previewSearch.current =
+      preview === null
+        ? null
+        : searchOfResult(search, preview.key, previewSearch.current);
+  }, [search, preview]);
+  const recordPreviewAction = () =>
+    searchController.recordAction(previewSearch.current);
+
+  /** An action of the preview on the file of its row, or on a copy of it. */
+  function actOnPreview(
+    action: (file: { doc_id: string }) => Promise<void>,
+    file: { doc_id: string },
+  ) {
+    recordPreviewAction();
+    void action(file);
+  }
 
   // §5.6 rule 6: a teardown cancels the active session, drops the capability
   // subscription, and ignores later calls. The cleanup must be replayable:
@@ -743,7 +766,7 @@ function App({ api }: { api: DesktopApi }) {
         currentSearch.lastQuery !== null &&
         currentSearch.draft.trim() !== ""
       ) {
-        void searchController.submit();
+        void searchController.searchAgain("auto");
       }
     } finally {
       setRerankBusy(false);
@@ -1096,6 +1119,7 @@ function App({ api }: { api: DesktopApi }) {
                   closePreview();
                 }
               }}
+              onCopy={recordPreviewAction}
             >
               <div
                 className="preview-resizer"
@@ -1125,10 +1149,14 @@ function App({ api }: { api: DesktopApi }) {
                 fetchPreviewHtml={api.getPreviewHtml}
                 fetchPreviewOffice={api.getPreviewOffice}
                 onClose={closePreview}
-                onOpen={() => void openFile(preview.hit)}
-                onReveal={() => void revealFile(preview.hit)}
-                onOpenCopy={(docId) => void openFile({ doc_id: docId })}
-                onRevealCopy={(docId) => void revealFile({ doc_id: docId })}
+                onOpen={() => actOnPreview(openFile, preview.hit)}
+                onReveal={() => actOnPreview(revealFile, preview.hit)}
+                onOpenCopy={(docId) =>
+                  actOnPreview(openFile, { doc_id: docId })
+                }
+                onRevealCopy={(docId) =>
+                  actOnPreview(revealFile, { doc_id: docId })
+                }
               />
             </aside>
           )}

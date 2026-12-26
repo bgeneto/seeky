@@ -4,7 +4,6 @@ import type { CancelOutcome, SearchApi } from "../../src/api/desktop.ts";
 import type {
   Highlight,
   HitSnippet,
-  ProvisionCapabilities,
   SearchHit,
   SearchUpdate,
   SessionFailure,
@@ -74,6 +73,9 @@ export type UpdateOptions = {
   capabilities?: ProvisionCapabilities;
   filter?: SearchUpdate["filter"];
   marks?: SearchUpdate["marks"];
+  typed_filters?: SearchUpdate["typed_filters"];
+  meaning?: SearchUpdate["meaning"];
+  events?: SearchUpdate["events"];
 };
 
 export function makeUpdate(options: UpdateOptions = {}): SearchUpdate {
@@ -90,7 +92,9 @@ export function makeUpdate(options: UpdateOptions = {}): SearchUpdate {
     },
     snippets: options.snippets ?? [],
     marks: options.marks ?? [],
-    events: [],
+    typed_filters: options.typed_filters ?? [],
+    ...(options.meaning ? { meaning: options.meaning } : {}),
+    events: options.events ?? [],
     depth: {
       requested_hits: 24,
       returned_hits: (options.hits ?? []).length,
@@ -138,16 +142,9 @@ export function fakeSearchApi() {
   const cancelled: number[] = [];
   const opened: string[] = [];
   const revealed: string[] = [];
-  const capabilityHandlers = new Set<() => void>();
   let holdAdmission = false;
   let nextFailure: unknown = null;
   let hasNextFailure = false;
-  let capabilities: ProvisionCapabilities = [
-    ["filename", "ready"],
-    ["lexical", "ready"],
-    ["semantic", "ready"],
-  ];
-  let capabilityListeners = 0;
 
   const api: SearchApi = {
     startSearch(request, onMessage) {
@@ -168,22 +165,11 @@ export function fakeSearchApi() {
       cancelled.push(sessionId);
       return "cancelled";
     },
-    async getCapabilities() {
-      return capabilities;
-    },
     async openDocument(id) {
       opened.push(id);
     },
     async revealDocument(id) {
       revealed.push(id);
-    },
-    async onCapabilitiesChanged(listener) {
-      capabilityListeners += 1;
-      capabilityHandlers.add(listener);
-      return () => {
-        capabilityHandlers.delete(listener);
-        capabilityListeners -= 1;
-      };
     },
   };
 
@@ -193,9 +179,6 @@ export function fakeSearchApi() {
     cancelled,
     opened,
     revealed,
-    get capabilityListeners() {
-      return capabilityListeners;
-    },
     /** When true, admissions stay pending until `admit` is called. */
     holdAdmission(value = true) {
       holdAdmission = value;
@@ -205,9 +188,6 @@ export function fakeSearchApi() {
       nextFailure = error;
       hasNextFailure = true;
     },
-    setCapabilities(next: ProvisionCapabilities) {
-      capabilities = next;
-    },
     /** Pushes one message into call `index`'s channel. */
     emit(index: number, message: SessionMessage) {
       calls[index].onMessage(message);
@@ -216,17 +196,5 @@ export function fakeSearchApi() {
     admit(index: number, id: number) {
       pending[index].resolve(id);
     },
-    /** Simulates the engine's `capabilities-changed` push. */
-    capabilitiesChanged() {
-      for (const handler of [...capabilityHandlers]) handler();
-    },
   };
 }
-
-/** The capability set of an install whose semantic assets are still arriving. */
-export const SEMANTIC_PENDING: ProvisionCapabilities = [
-  ["filename", "ready"],
-  ["lexical", "ready"],
-  ["semantic", "provisioning"],
-  ["rerank", "unavailable"],
-];

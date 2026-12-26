@@ -19,7 +19,6 @@ import {
   filterErrorKey,
   filterModeKey,
   filterReportText,
-  isFilterDraftEmpty,
   metadataUnavailableKind,
   removeChip,
   removeKind,
@@ -76,11 +75,17 @@ describe("filter draft to MetadataFilter (SPEC-0014-R37, R38)", () => {
       maxSize: { value: "10", unit: "MB" },
     });
     const result = toMetadataFilter(source);
-    assert.equal(result.ok, true);
-    if (!result.ok) return;
+    assert.deepEqual(result.errors, []);
+    assert.ok(result.filter);
     assert.deepEqual(result.filter.extensions, ["docx", "pdf"]);
-    assert.equal(result.filter.modified_after_ns, 1704067200000000000);
-    assert.equal(result.filter.modified_before_ns, 1706745600000000000);
+    assert.equal(
+      result.filter.modified_after_ns,
+      new Date(2024, 0, 1).getTime() * 1_000_000,
+    );
+    assert.equal(
+      result.filter.modified_before_ns,
+      new Date(2024, 1, 1).getTime() * 1_000_000,
+    );
     assert.deepEqual(result.filter.folder, {
       root_id: "root-1",
       relative_prefix: "docs/",
@@ -100,15 +105,13 @@ describe("filter draft to MetadataFilter (SPEC-0014-R37, R38)", () => {
     const result = toMetadataFilter(
       draft({ extensions: [".PDF", " Pdf ", "txt", "pdf"] }),
     );
-    assert.equal(result.ok, true);
-    if (!result.ok) return;
-    assert.deepEqual(result.filter.extensions, ["pdf", "txt"]);
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.filter?.extensions, ["pdf", "txt"]);
   });
 
   test("an_extension_outside_the_grammar_is_rejected", () => {
     const result = toMetadataFilter(draft({ extensions: ["tar.gz"] }));
-    assert.equal(result.ok, false);
-    if (result.ok) return;
+    assert.equal(result.filter, null);
     assert.deepEqual(result.errors, ["extensionGrammar"]);
     assert.equal(
       filterErrorKey("extensionGrammar"),
@@ -116,24 +119,11 @@ describe("filter draft to MetadataFilter (SPEC-0014-R37, R38)", () => {
     );
   });
 
-  test("date_bounds_are_utc_nanoseconds", () => {
-    // The after bound is the inclusive start of the chosen day; the before
-    // bound is the exclusive start of the following day (§5.8.3).
-    const result = toMetadataFilter(
-      draft({ modifiedAfter: "2024-01-01", modifiedBefore: "2024-01-02" }),
-    );
-    assert.equal(result.ok, true);
-    if (!result.ok) return;
-    assert.equal(result.filter.modified_after_ns, 1704067200000000000);
-    assert.equal(result.filter.modified_before_ns, 1704240000000000000);
-  });
-
   test("a_reversed_date_range_is_dateOrder", () => {
     const result = toMetadataFilter(
       draft({ modifiedAfter: "2024-02-02", modifiedBefore: "2024-02-01" }),
     );
-    assert.equal(result.ok, false);
-    if (result.ok) return;
+    assert.equal(result.filter, null);
     assert.deepEqual(result.errors, ["dateOrder"]);
   });
 
@@ -144,8 +134,7 @@ describe("filter draft to MetadataFilter (SPEC-0014-R37, R38)", () => {
         maxSize: { value: "1", unit: "MB" },
       }),
     );
-    assert.equal(reversed.ok, false);
-    if (reversed.ok) return;
+    assert.equal(reversed.filter, null);
     assert.deepEqual(reversed.errors, ["sizeOrder"]);
 
     const ordered = toMetadataFilter(
@@ -154,16 +143,14 @@ describe("filter draft to MetadataFilter (SPEC-0014-R37, R38)", () => {
         maxSize: { value: "2", unit: "MB" },
       }),
     );
-    assert.equal(ordered.ok, true);
-    if (!ordered.ok) return;
-    assert.equal(ordered.filter.min_bytes, 1048576);
-    assert.equal(ordered.filter.max_bytes, 2097152);
+    assert.deepEqual(ordered.errors, []);
+    assert.equal(ordered.filter?.min_bytes, 1048576);
+    assert.equal(ordered.filter?.max_bytes, 2097152);
 
     const unreadable = toMetadataFilter(
       draft({ minSize: { value: "abc", unit: "MB" } }),
     );
-    assert.equal(unreadable.ok, false);
-    if (unreadable.ok) return;
+    assert.equal(unreadable.filter, null);
     assert.deepEqual(unreadable.errors, ["sizeOrder"]);
   });
 
@@ -171,9 +158,7 @@ describe("filter draft to MetadataFilter (SPEC-0014-R37, R38)", () => {
     const result = toMetadataFilter(
       draft({ folderRootId: "root-1", folderPrefix: "docs\\2024" }),
     );
-    assert.equal(result.ok, true);
-    if (!result.ok) return;
-    assert.deepEqual(result.filter.folder, {
+    assert.deepEqual(result.filter?.folder, {
       root_id: "root-1",
       relative_prefix: "docs/2024/",
     });
@@ -182,9 +167,7 @@ describe("filter draft to MetadataFilter (SPEC-0014-R37, R38)", () => {
     const root = toMetadataFilter(
       draft({ folderRootId: "root-1", folderPrefix: "" }),
     );
-    assert.equal(root.ok, true);
-    if (!root.ok) return;
-    assert.deepEqual(root.filter.folder, {
+    assert.deepEqual(root.filter?.folder, {
       root_id: "root-1",
       relative_prefix: "",
     });
@@ -193,24 +176,22 @@ describe("filter draft to MetadataFilter (SPEC-0014-R37, R38)", () => {
       const bad = toMetadataFilter(
         draft({ folderRootId: "root-1", folderPrefix: prefix }),
       );
-      assert.equal(bad.ok, false, prefix);
-      if (bad.ok) return;
+      assert.equal(bad.filter, null, prefix);
       assert.deepEqual(bad.errors, ["folderPrefix"], prefix);
     }
   });
 
   test("empty_filter_is_not_sent", async () => {
-    const empty = toMetadataFilter(emptyFilterDraft());
-    assert.equal(empty.ok, false);
-    if (empty.ok) return;
-    assert.deepEqual(empty.errors, ["empty"]);
+    assert.deepEqual(toMetadataFilter(emptyFilterDraft()), {
+      filter: null,
+      errors: [],
+    });
 
     const fake = fakeSearchApi();
     const controller = createSearchController(fake.api);
     controller.setDraft("needle");
-    await controller.applyFilters();
+    await controller.setFilterDraft(emptyFilterDraft());
     assert.equal(fake.calls.length, 0, "no session for an all-empty filter");
-    assert.deepEqual(controller.getState().filterErrors, ["empty"]);
 
     // A plain query is not a filtered search: it goes out unfiltered, never
     // as an empty filter object the engine would reject.
@@ -223,19 +204,17 @@ describe("filter draft to MetadataFilter (SPEC-0014-R37, R38)", () => {
     const fake = fakeSearchApi();
     const controller = createSearchController(fake.api);
     controller.setDraft("needle");
-    controller.setFilterDraft(
+    await controller.setFilterDraft(
       draft({ modifiedAfter: "2024-02-02", modifiedBefore: "2024-02-01" }),
     );
-    await controller.applyFilters();
-    assert.equal(fake.calls.length, 0);
-    assert.ok(controller.getState().filterErrors.includes("dateOrder"));
+    assert.equal(fake.calls.length, 0, "the range applies to nothing");
   });
 
   test("a_draft_with_no_predicate_is_empty", () => {
-    assert.equal(isFilterDraftEmpty(emptyFilterDraft()), true);
-    assert.equal(
-      isFilterDraftEmpty(draft({ folderRootId: "root-1" })),
-      false,
+    assert.equal(toMetadataFilter(emptyFilterDraft()).filter, null);
+    assert.notEqual(
+      toMetadataFilter(draft({ folderRootId: "root-1" })).filter,
+      null,
       "a root scope is a predicate",
     );
   });
@@ -246,14 +225,13 @@ describe("filters on the session path (SPEC-0014-R39)", () => {
     const fake = fakeSearchApi();
     const controller = createSearchController(fake.api);
     controller.setDraft("needle");
-    controller.setFilterDraft(
+    await controller.setFilterDraft(
       draft({
         extensions: ["pdf"],
         folderRootId: "root-1",
         folderPrefix: "docs",
       }),
     );
-    await controller.applyFilters();
     assert.equal(fake.calls.length, 1);
     assert.deepEqual(fake.calls[0].request, {
       query: "needle",
@@ -285,8 +263,7 @@ describe("filters on the session path (SPEC-0014-R39)", () => {
     const fake = fakeSearchApi();
     const controller = createSearchController(fake.api);
     controller.setDraft("needle");
-    controller.setFilterDraft(draft({ extensions: ["pdf"] }));
-    await controller.applyFilters();
+    await controller.setFilterDraft(draft({ extensions: ["pdf"] }));
     // The engine returns what it returns; a hit the client might "expect" to
     // be excluded is rendered as is, in the engine's order (R19, R37).
     fake.emit(
@@ -316,9 +293,8 @@ describe("filters on the session path (SPEC-0014-R39)", () => {
     );
 
     controller.setDraft("second");
-    controller.setFilterDraft(draft({ extensions: ["pdf"] }));
     fake.failNext(new Error("metadata unavailable: extension"));
-    await controller.applyFilters();
+    await controller.setFilterDraft(draft({ extensions: ["pdf"] }));
 
     const state = controller.getState();
     assert.deepEqual(
@@ -459,14 +435,13 @@ describe("filter chips and the FilterReport (SPEC-0014-R40)", () => {
     const fake = fakeSearchApi();
     const controller = createSearchController(fake.api);
     controller.setDraft("needle");
-    controller.setFilterDraft(
+    await controller.setFilterDraft(
       draft({
         extensions: ["pdf"],
         modifiedAfter: "2024-01-01",
         modifiedBefore: "2024-01-31",
       }),
     );
-    await controller.applyFilters();
     fake.emit(
       0,
       makeUpdate({ sequence: 0, is_final: true, hits: [makeHit("a", 1)] }),
@@ -483,7 +458,7 @@ describe("filter chips and the FilterReport (SPEC-0014-R40)", () => {
     assert.deepEqual(fake.calls[1].request.filters?.extensions, []);
     assert.equal(
       fake.calls[1].request.filters?.modified_after_ns,
-      1704067200000000000,
+      new Date(2024, 0, 1).getTime() * 1_000_000,
     );
     assert.deepEqual(controller.getState().filterDraft.extensions, []);
   });
@@ -492,8 +467,7 @@ describe("filter chips and the FilterReport (SPEC-0014-R40)", () => {
     const fake = fakeSearchApi();
     const controller = createSearchController(fake.api);
     controller.setDraft("needle");
-    controller.setFilterDraft(draft({ extensions: ["pdf"] }));
-    await controller.applyFilters();
+    await controller.setFilterDraft(draft({ extensions: ["pdf"] }));
     fake.emit(
       0,
       makeUpdate({
@@ -540,8 +514,7 @@ describe("filter drafts are in memory only (SPEC-0014-R41)", () => {
     const fake = fakeSearchApi();
     const controller = createSearchController(fake.api);
     controller.setDraft("needle");
-    controller.setFilterDraft(draft({ extensions: ["pdf"] }));
-    await controller.applyFilters();
+    await controller.setFilterDraft(draft({ extensions: ["pdf"] }));
     controller.leave();
     const state = controller.getState();
     assert.deepEqual(state.filterDraft, emptyFilterDraft());
@@ -564,8 +537,7 @@ describe("filter drafts are in memory only (SPEC-0014-R41)", () => {
     const fake = fakeSearchApi();
     const controller = createSearchController(fake.api);
     controller.setDraft("needle");
-    controller.setFilterDraft(draft({ extensions: ["pdf"] }));
-    await controller.applyFilters();
+    await controller.setFilterDraft(draft({ extensions: ["pdf"] }));
     fake.emit(0, makeUpdate({ sequence: 0, hits: [makeHit("a", 1)] }));
     assert.equal(controller.rows().length, 1);
 

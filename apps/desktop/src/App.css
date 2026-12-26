@@ -617,6 +617,12 @@ button {
   scrollbar-gutter: stable;
 }
 
+.show-more {
+  flex: none;
+  align-self: center;
+  margin: 8px 0;
+}
+
 /* SPEC-0014-R29: keep a reordered row stationary under the pointer. */
 .result {
   display: flex;
@@ -771,6 +777,19 @@ button {
 
 .result-copies {
   flex: none;
+}
+
+/* SPEC-0014-R143: the rows of an old list are dimmed, a little late so that a
+   quick answer does not make the list flicker. */
+.result-list.old .result-title,
+.result-list.old .result-snippet {
+  color: var(--color-subtle);
+  transition: color 0s linear 200ms;
+}
+
+.result-list.old .result-icon {
+  opacity: 0.55;
+  transition: opacity 0s linear 200ms;
 }
 
 .result-snippet mark,
@@ -2439,8 +2458,13 @@ body.resizing {
   color: var(--color-muted);
 }
 
-.filter-chip:hover {
+.filter-chip:hover:not(:disabled) {
   border-color: var(--color-borderStrong);
+}
+
+.filter-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .filter-clear {
@@ -2554,24 +2578,10 @@ body.resizing {
   width: 68px;
 }
 
-.filter-errors {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.filter-errors p {
+.filter-error {
   margin: 0;
   color: var(--color-danger);
   font-size: 12px;
-}
-
-.filter-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--color-border);
 }
 
 /* A text action beside a status line (Stop), with a 24 px pointer target. */

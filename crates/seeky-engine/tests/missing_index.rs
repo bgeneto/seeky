@@ -11,8 +11,8 @@ mod common;
 use common::{NoopEvents, TestDir, TestResult, config, lexical_engine};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, CrossEncoderReranker, DegradeReason, Emission,
-    GovernorHint, InferError, Modality, ModelRole, Precision, ProviderKind, RankingConfig,
-    RankingEvent, RerankOptions, TaggedVector, TextEmbedder,
+    GovernorHint, GovernorMode, InferError, MissingMeaning, Modality, ModelRole, Precision,
+    ProviderKind, RankingConfig, RankingEvent, RerankOptions, TaggedVector, TextEmbedder,
 };
 use seeky_engine::{
     Engine, SearchHit, SearchPoll, SearchRequest, SearchSessionOptions, SearchUpdate,
@@ -27,11 +27,18 @@ use std::time::{Duration, Instant};
 /// Gives the same vector to the same text, without a model.
 struct FakeEmbedder {
     descriptor: ActiveModelDescriptor,
+    fails_queries: bool,
 }
 
 impl FakeEmbedder {
     fn new() -> Arc<Self> {
+        Self::with("fake-space", false)
+    }
+
+    /// Of the vector space `space`; `fails_queries` makes no query vector.
+    fn with(space: &str, fails_queries: bool) -> Arc<Self> {
         Arc::new(Self {
+            fails_queries,
             descriptor: ActiveModelDescriptor {
                 role: ModelRole::Embedding,
                 id: "fake-missing-index".into(),
@@ -42,7 +49,7 @@ impl FakeEmbedder {
                 precision: Precision::Fp32,
                 provider: ProviderKind::Cpu,
                 dimension: Some(4),
-                space_id: Some("fake-space".into()),
+                space_id: Some(space.into()),
                 parity_group: Some("pg-fake".into()),
                 tokenizer_revision: Some("fake-tokenizer".into()),
                 preprocessing: "fake".into(),
@@ -75,6 +82,9 @@ impl TextEmbedder for FakeEmbedder {
     }
 
     fn embed_query(&self, text: &str) -> Result<TaggedVector, InferError> {
+        if self.fails_queries {
+            return Err(InferError::Cancelled);
+        }
         Ok(self.vector(text))
     }
 
@@ -109,21 +119,35 @@ const CORPUS: [(&str, &str); 3] = [
 ];
 
 fn with_model(test_dir: &TestDir) -> Result<Engine, Box<dyn Error>> {
+    with_embedder(test_dir, FakeEmbedder::new())
+}
+
+fn with_embedder(
+    test_dir: &TestDir,
+    embedder: Arc<FakeEmbedder>,
+) -> Result<Engine, Box<dyn Error>> {
     Ok(Engine::open_with_embedder_for_test(
         config(test_dir),
         Arc::new(NoopEvents),
-        FakeEmbedder::new(),
+        embedder,
     )?)
 }
 
 fn indexed(name: &str) -> Result<(TestDir, Engine), Box<dyn Error>> {
+    indexed_with(name, FakeEmbedder::new())
+}
+
+fn indexed_with(
+    name: &str,
+    embedder: Arc<FakeEmbedder>,
+) -> Result<(TestDir, Engine), Box<dyn Error>> {
     let test_dir = TestDir::new(name)?;
     let root = test_dir.join("corpus");
     std::fs::create_dir_all(&root)?;
     for (file, text) in CORPUS {
         std::fs::write(root.join(file), text)?;
     }
-    let engine = with_model(&test_dir)?;
+    let engine = with_embedder(&test_dir, embedder)?;
     engine.index_path(&root)?;
     Ok((test_dir, engine))
 }
@@ -268,6 +292,27 @@ fn missing(update: &SearchUpdate) -> Vec<DegradeReason> {
         .collect()
 }
 
+/// What the final update says of the search by meaning; no other update says
+/// it (SPEC-0002-R78).
+fn meaning(updates: &[SearchUpdate]) -> Option<MissingMeaning> {
+    let (last, before) = updates.split_last().unwrap();
+    assert!(before.iter().all(|update| update.meaning.is_none()));
+    last.meaning
+}
+
+fn wire_meaning(updates: &[SearchUpdate]) -> Option<String> {
+    let wire = serde_json::to_value(updates.last().unwrap()).unwrap();
+    wire.get("meaning")
+        .map(|value| value.as_str().unwrap().to_string())
+}
+
+fn stopping_after(stage: Emission) -> SearchSessionOptions {
+    SearchSessionOptions {
+        stop_after: Some(stage),
+        ..SearchSessionOptions::default()
+    }
+}
+
 fn titles(hits: &[SearchHit]) -> BTreeSet<&str> {
     hits.iter().map(|hit| hit.title.as_str()).collect()
 }
@@ -303,6 +348,7 @@ fn assert_answers_without_vectors(engine: &Engine) -> TestResult {
         assert!(!update.response.semantic_used);
     }
     assert!(updates.len() > 1);
+    assert_eq!(meaning(&updates), Some(MissingMeaning::Failed));
     let last = &updates.last().unwrap().response.hits;
     assert_eq!(titles(last), titles(&response.hits));
     Ok(())
@@ -602,6 +648,94 @@ fn a_reranked_upgrade_says_which_index_did_not_answer() -> TestResult {
     assert_eq!(missing(updates.last().unwrap()), [DegradeReason::NoVectors]);
     upgrade(&[DegradeReason::NoVectors])?;
     upgrade(&[DegradeReason::NoVectors])
+}
+
+// SPEC-0002-R78
+#[test]
+fn an_update_says_when_meaning_covers_only_part() -> TestResult {
+    let (test_dir, engine) = indexed("meaning-partial")?;
+    let updates = session(&engine, "notice")?;
+    assert_eq!(meaning(&updates), None);
+    assert_eq!(wire_meaning(&updates), None, "an absent value has no key");
+
+    let engine = reopened(&test_dir, engine, |_| {
+        "UPDATE root_semantic SET embedded = passages - 1".to_string()
+    })?;
+    // Also with a filter.
+    for query in ["notice", "ext:txt notice"] {
+        let updates = session(&engine, query)?;
+        assert_eq!(meaning(&updates), Some(MissingMeaning::Partial), "{query}");
+        assert_eq!(wire_meaning(&updates).as_deref(), Some("partial"));
+    }
+    let to_hybrid = session_with(&engine, "notice", &stopping_after(Emission::Hybrid))?;
+    assert_eq!(meaning(&to_hybrid), Some(MissingMeaning::Partial));
+
+    // A pass that is not meant to ask by meaning says nothing of it.
+    let instant = session_with(&engine, "notice", &stopping_after(Emission::Instant))?;
+    assert_eq!(meaning(&instant), None);
+    let mut config = RankingConfig::default();
+    config.candidate.dense = 0;
+    engine.set_ranking_config(config)?;
+    assert_eq!(meaning(&session(&engine, "notice")?), None);
+    Ok(())
+}
+
+// SPEC-0002-R78
+#[test]
+fn an_update_says_when_meaning_is_not_ready() -> TestResult {
+    // No model is loaded or installed.
+    let test_dir = TestDir::new("meaning-no-model")?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join(CORPUS[0].0), CORPUS[0].1)?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    engine.index_path(&root)?;
+    let updates = session(&engine, "notice")?;
+    assert_eq!(meaning(&updates), Some(MissingMeaning::NotReady));
+    assert_eq!(wire_meaning(&updates).as_deref(), Some("not_ready"));
+    let instant = session_with(&engine, "notice", &stopping_after(Emission::Instant))?;
+    assert_eq!(meaning(&instant), None);
+
+    // The vectors of the index are of another model. A paused engine makes
+    // none of its own for the new one.
+    let (test_dir, engine) = indexed("meaning-other-model")?;
+    engine.index_control().set_mode(GovernorMode::Paused)?;
+    engine.shutdown()?;
+    let engine = with_embedder(&test_dir, FakeEmbedder::with("other-space", false))?;
+    let updates = session(&engine, "notice")?;
+    assert_eq!(meaning(&updates), Some(MissingMeaning::NotReady));
+    Ok(())
+}
+
+// SPEC-0002-R78
+#[test]
+fn a_failed_query_vector_is_said() -> TestResult {
+    let failing = FakeEmbedder::with("fake-space", true);
+    let (_test_dir, engine) = indexed_with("meaning-failed", failing)?;
+    let updates = session(&engine, "notice")?;
+    assert_eq!(meaning(&updates), Some(MissingMeaning::Failed));
+    assert_eq!(wire_meaning(&updates).as_deref(), Some("failed"));
+    assert!(
+        !updates.last().unwrap().response.hits.is_empty(),
+        "it fails no search"
+    );
+
+    // The upgrade makes no vector of its own, and says the same.
+    let mut config = RankingConfig::default();
+    config.rerank.enabled = true;
+    engine.set_ranking_config(config)?;
+    engine.set_reranker_for_test(Some(EqualReranker::new()));
+    session_with(
+        &engine,
+        "written notice period",
+        &stopping_after(Emission::Refined),
+    )?;
+    let reads = engine.session_store_reads_for_test();
+    let upgrade = session(&engine, "written notice period")?;
+    assert_eq!(engine.session_store_reads_for_test(), reads);
+    assert_eq!(upgrade.last().unwrap().stage, Emission::Reranked);
+    assert_eq!(meaning(&upgrade), Some(MissingMeaning::Failed));
+    Ok(())
 }
 
 // SPEC-0010-R77

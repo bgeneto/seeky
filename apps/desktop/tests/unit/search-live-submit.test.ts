@@ -1,5 +1,5 @@
 // Adaptive intent-aware live search and two-tier rerank gating
-// (SPEC-0014-R23 v0.20, SPEC-0014-R75). Every timer test uses an injected
+// (SPEC-0014-R23 v0.20, SPEC-0014-R147). Every timer test uses an injected
 // deterministic clock and scheduler — zero wall-clock sleeps.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -7,7 +7,6 @@ import { describe, test } from "node:test";
 import { createDesktopApi, utcOffsetMinutes } from "../../src/api/desktop.ts";
 import type { SearchUpdate } from "../../src/api/types.ts";
 import { createSearchController } from "../../src/search/controller.ts";
-import { SEARCH_HISTORY_DWELL_MS } from "../../src/search/historyCommit.ts";
 import {
   LIVE_SUBMIT_CONFIG,
   initialLiveSubmitState,
@@ -370,11 +369,10 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
       filters: {},
       recorded_at_ms: 0,
     });
-    controller.setFilterDraft({
+    await controller.setFilterDraft({
       ...controller.getState().filterDraft,
       extensions: ["pdf"],
     });
-    await controller.applyFilters();
     fake.emitSearch(sent().length - 1, {
       session_id: 99,
       cause: "internal",
@@ -638,7 +636,7 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
     controller.stop();
   });
 
-  test("auto_submit_records_history_only_after_dwell_or_reveal", async () => {
+  test("auto_submit_records_history_only_after_an_action", async () => {
     const fake = fakeDesktopTransport({ searchHistoryEnabled: true });
     const api = createDesktopApi(fake.transport);
     const clock = createFakeClock(5000);
@@ -671,8 +669,14 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
       "auto submit never records on admission",
     );
 
-    // Waiting past dwell records once.
-    clock.advance(SEARCH_HISTORY_DWELL_MS + 10);
+    // No time records it; an action on a result does.
+    clock.advance(60_000);
+    await Promise.resolve();
+    assert.equal(
+      fake.invocations.filter((c) => c.command === "record_search").length,
+      0,
+    );
+    controller.recordAction(controller.getState().shown);
     await Promise.resolve();
     const recorded = fake.invocations.filter(
       (c) => c.command === "record_search",
@@ -698,7 +702,7 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
       fake.invocations.filter((c) => c.command === "record_search").length,
       1,
     );
-    controller.recordReveal();
+    controller.recordAction(controller.getState().shown);
     await Promise.resolve();
     assert.equal(
       fake.invocations.filter((c) => c.command === "record_search").length,

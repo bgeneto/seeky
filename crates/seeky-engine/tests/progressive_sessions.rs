@@ -3250,6 +3250,31 @@ fn an_upgrade_of_a_session_names_the_copies_of_a_result_that_it_brings_up() -> T
     Ok(())
 }
 
+// SPEC-0002-R77: the upgrade reads no query of its own, and names the filters
+// that the pass it upgrades read.
+#[test]
+fn a_reranked_upgrade_names_the_typed_filters() -> TestResult {
+    let test_dir = TestDir::new("two-tier-typed")?;
+    let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
+    let mut config = passage_rows();
+    config.rerank.enabled = true;
+    engine.set_ranking_config(config)?;
+    engine.set_reranker_for_test(Some(Arc::new(RecordingReranker::new())));
+    let tier1 = SearchSessionOptions {
+        stop_after: Some(Emission::Refined),
+        ..SearchSessionOptions::default()
+    };
+    let query = request("needle ext:txt", None);
+    let (first, _) = drain(&engine.start_search(&query, &tier1)?);
+    let (upgrade, _) = drain(&engine.start_search(&query, &interactive())?);
+    assert!(is_single_reranked(&upgrade), "{:?}", stages(&upgrade));
+    let named = &first.last().expect("final update").typed_filters;
+    assert_eq!(named.len(), 1);
+    assert_eq!((named[0].start_utf8, named[0].end_utf8), (7, 14));
+    assert_eq!(&upgrade[0].typed_filters, named);
+    Ok(())
+}
+
 /// Whether one session's update sequence is the single reranked emission of a
 /// handoff hit (SPEC-0002-R28).
 fn is_single_reranked(updates: &[SearchUpdate]) -> bool {

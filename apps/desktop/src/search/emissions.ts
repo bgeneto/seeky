@@ -5,9 +5,11 @@
 import type {
   HitSnippet,
   Mark,
+  MissingMeaning,
   RankingEvent,
   SearchHit,
   SearchUpdate,
+  TypedFilter,
   StageName,
 } from "../api/types.ts";
 import type { MessageKey } from "../i18n/messages.ts";
@@ -28,8 +30,14 @@ export type ResultView = {
   took_ms: number;
   is_final: boolean;
   filter: SearchUpdate["filter"];
+  /** How many rows the search asked for, and how many it gave. */
+  depth: { requested: number; returned: number };
   /** The words to mark in the previews of these rows (R118, R120). */
   marks: Mark[];
+  /** The filters read in that text (R141). */
+  typedFilters: TypedFilter[];
+  /** What the search by meaning did not cover (R144). */
+  meaning: MissingMeaning | null;
   /** The parts that did not answer in this emission (R134). */
   notSearched: SearchPart[];
 };
@@ -167,7 +175,15 @@ export function applyUpdate(
     took_ms: Number(response?.took_ms) || 0,
     is_final: update?.is_final === true,
     filter: update?.filter ?? null,
+    depth: {
+      requested: Number(update?.depth?.requested_hits) || 0,
+      returned: Number(update?.depth?.returned_hits) || 0,
+    },
     marks: Array.isArray(update?.marks) ? update.marks : [],
+    typedFilters: Array.isArray(update?.typed_filters)
+      ? update.typed_filters
+      : [],
+    meaning: update?.meaning ?? null,
     notSearched: unsearchedParts(update?.events),
   };
 }

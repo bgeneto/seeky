@@ -212,9 +212,6 @@ export interface SearchApi {
    * `UnknownSession`, which the view treats as already terminal (R27).
    */
   cancelSearch(sessionId: SessionId): Promise<CancelOutcome>;
-  getCapabilities(): Promise<ProvisionCapabilities>;
-  /** Re-read the capability state after the engine announces a change. */
-  onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
   /** Tray context menu "Settings" item opens the Settings view. */
   onTrayOpenSettings?(listener: () => void): Promise<Unsubscribe>;
   /** Global shortcut pressed: switch to Search and focus the query input. */

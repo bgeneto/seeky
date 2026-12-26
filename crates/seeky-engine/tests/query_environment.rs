@@ -258,6 +258,64 @@ fn in_takes_the_name_of_a_folder_in_every_emission() -> TestResult {
     Ok(())
 }
 
+// SPEC-0002-R77
+#[test]
+fn an_update_names_the_typed_filters() -> TestResult {
+    let test_dir = TestDir::new("query-env-typed")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus, "old notes/a.txt", NEEDLE, YESTERDAY_SECS)?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+    let updates = |query: &str| -> Result<Vec<SearchUpdate>, Box<dyn Error>> {
+        let request = SearchRequest {
+            utc_offset_minutes: Some(-180),
+            ..eval_request(query, 10)
+        };
+        let session = engine.start_search(&request, &SearchSessionOptions::default())?;
+        Ok(drain(&session).0)
+    };
+
+    // Every update says it, with offsets into the query as it was sent.
+    let query = "ext:txt  agulha\u{301} needle in:\"Old Notes\" yesterday";
+    let named = updates(query)?;
+    assert!(named.len() > 1);
+    for update in &named {
+        let wire = serde_json::to_value(update)?;
+        let at = |piece: &str| {
+            let start = query.find(piece).unwrap_or_default();
+            (start, start + piece.len())
+        };
+        let entry = |kind: &str, value: &str, (start, end): (usize, usize)| {
+            serde_json::json!({
+                "kind": kind, "value": value, "start_utf8": start, "end_utf8": end,
+            })
+        };
+        let mut date = entry("modified", "yesterday", at("yesterday"));
+        // 13 May 2026, three hours west of UTC.
+        date["after_ns"] = 1_778_641_200_000_000_000_i64.into();
+        date["before_ns"] = 1_778_727_600_000_000_000_i64.into();
+        assert_eq!(
+            wire["typed_filters"],
+            serde_json::json!([
+                entry("extension", "txt", at("ext:txt")),
+                entry("folder", "Old Notes", at("in:\"Old Notes\"")),
+                date,
+            ]),
+            "{:?}",
+            update.stage
+        );
+    }
+
+    for update in updates("needle")? {
+        assert_eq!(
+            serde_json::to_value(&update)?["typed_filters"],
+            serde_json::json!([])
+        );
+    }
+    Ok(())
+}
+
 /// SPEC-0010-R18: a relative date resolves against the instant the engine
 /// supplies, on both sides of one file's timestamp: `yesterday` matches the
 /// file the day before the clock reads, and the day after it does not.

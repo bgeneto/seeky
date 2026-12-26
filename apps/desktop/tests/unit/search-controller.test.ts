@@ -10,11 +10,9 @@ import {
   isEmptyResult,
   noticeKeys,
   resultRows,
-  showSemanticNotice,
   statusLine,
 } from "../../src/search/store.ts";
 import {
-  SEMANTIC_PENDING,
   fakeSearchApi,
   makeFailure,
   makeHit,
@@ -486,36 +484,7 @@ describe("busy and failure (SPEC-0014 R26, R27)", () => {
   });
 });
 
-describe("capabilities and the stage line (SPEC-0014 R24, R25)", () => {
-  test("capability_state_comes_from_the_command", async () => {
-    const fake = fakeSearchApi();
-    fake.setCapabilities(SEMANTIC_PENDING);
-    const controller = createSearchController(fake.api);
-    await controller.refreshCapabilities();
-    assert.equal(controller.getState().semanticReady, false);
-
-    controller.setDraft("needle");
-    await controller.submit();
-    fake.emit(0, makeUpdate({ session_id: 1, sequence: 0, hits: [] }));
-    fake.emit(
-      0,
-      makeUpdate({ session_id: 1, sequence: 1, is_final: true, hits: [] }),
-    );
-    assert.equal(isEmptyResult(controller.getState()), true);
-    assert.equal(showSemanticNotice(controller.getState()), true);
-  });
-
-  test("capability_change_re_reads_the_command", async () => {
-    const fake = fakeSearchApi();
-    const controller = createSearchController(fake.api);
-    await controller.refreshCapabilities();
-    assert.equal(controller.getState().semanticReady, true);
-    fake.setCapabilities(SEMANTIC_PENDING);
-    fake.capabilitiesChanged();
-    await tick();
-    assert.equal(controller.getState().semanticReady, false);
-  });
-
+describe("the stage line (SPEC-0014 R24)", () => {
   test("the_stage_line_tracks_each_emission", async () => {
     const fake = fakeSearchApi();
     const controller = createSearchController(fake.api);
