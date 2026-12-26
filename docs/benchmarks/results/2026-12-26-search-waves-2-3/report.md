@@ -4,8 +4,8 @@
 |---|---|
 | Work package / spec | Plan [2026-12-25-search-ranking](../../../plans/2026-12-25-search-ranking/plan.md), Waves 2 and 3 |
 | Hypothesis | Wave 2: a file without text, a certain copy, and a filtered search are found. Wave 3: word forms, function words, and codes are found in every spelling, and no other group loses |
-| Gate(s) | Q2, S1, S2, R1, R2, R5, O2 |
-| Decision | Adopt both. Wave 2 misses Q2 in two groups of `sdc-desk-v1`; Wave 3 holds it. Wave 4 has to win the loss back |
+| Gate(s) | Q2, Q3, Q4, S1, S2, R1, R2, R5, O2 |
+| Decision | Adopt both. Wave 2 misses Q2 in two groups of `sdc-desk-v1`; Wave 3 holds it. Q3 still misses one group of the older sets, as before. Wave 4 has to win the loss back |
 | Commit | Wave 1 `40d7a586`, Wave 2 `5b0e190d`, Wave 3 `b5f512e0` |
 | Config hash | the ranking that ships with each commit, no reranker |
 | Hardware tier | Quality: T2 workstation, Windows, CPU only. Times: see section 2 |
@@ -123,9 +123,49 @@ Mean nDCG@10 × 100.
   questions, where a name counts little. The rule "a name with a format is a search for a name" came back until Wave 4, which
   needs no types of queries (ADR-0109, decision 9).
 
+- **Two languages lose on the older sets too**, with fewer questions than Q2 asks for (34, 21, and 13): nDCG@10
+  9.9 → 9.2 → 7.7 on `sdc-v1`, 31.9 → 30.3 → 29.3 on `sdc-v2`, and 31.2 → 29.2 → 27.6 on `sdc-v3`. Every one of the six steps goes down. A
+  likely reason: words weigh more after each wave, and such a question has few words in the right file. Not proven.
+- **A language without rules** (Spanish, French, German; no list of forms): 78.2 → 78.5 → 78.5 on the 55 questions of
+  `sdc-desk-v1`, 86.7 → 86.6 → 88.1 (38), 87.1 → 87.1 → 88.8 (32), and 93.9 → 93.9 → 93.7 (24) on the older sets. The plan named
+  `miracl-es` for this. It has 10.4 million documents and no files, so the search of the application cannot index it (decision D34).
+
+### Q3: recall@100 of files searched by name, by code, and by one detail
+
+| Set | By name | By code | One detail |
+|---|---|---|---|
+| `sdc-desk-v1` | 90.4 → 98.9 → 98.9 | 96.2 → 100 → 100 | 96.8 → 98.7 → 98.7 |
+| `sdc-v1` | 100 → 100 → 100 | 100 → 100 → 100 | 83.7 → 83.7 → 83.7 |
+| `sdc-v2` | 99.4 → 99.6 → 99.6 | 100 → 100 → 100 | 84.8 → 85.4 → 85.4 |
+| `sdc-v3` | 97.7 → 98.3 → 98.3 | 100 → 100 → 100 | 78.9 → 81.3 → 81.3 |
+
+The limit is 95. It holds on `sdc-desk-v1`. On the older sets the questions for one detail miss it, as they did before the plan; no
+wave made one worse. Copies in the first ten (Q4) stay between 0 and 3.3 %, below the limit of 5 %.
+
 ### Times and memory
 
-Not measured yet. S1, S2, R1, R2, R5, and O2 need a quiet computer and are measured for both waves together.
+Tier T1-emulated (`sdc-s`, processors 0 to 7), CPU only. The computer also built other programs on its other processors, so every
+time is an upper bound. Each value of S1 to S3 is the median of three rounds, p50 / p95 in ms. The budgets are formally those of `sdc-m`
+on real T1 hardware.
+
+| Budget | Limit | Wave 1 | Wave 2 | Wave 3 |
+|---|---|---|---|---|
+| S1 Instant | 30 ms | 2.9 / 4.2 | 2.9 / 3.8 | 2.5 / 3.5 |
+| S2 Hybrid | 120 ms | 14.6 / 18.0 | 16.0 / 34.0 | 12.4 / 15.7 |
+| S3 Refined without a reranker | 400 ms | 16.4 / 20.3 | 13.6 / 16.0 | 13.4 / 15.8 |
+| S5 search while indexing, ratio | 1.5 | the search failed (B34) | **3.51** [3.07, 3.85] | **3.10** [2.74, 3.49] |
+| R1 idle memory, engine without the window | 300 MB | not measured | 68.5 MB | 67.8 MB |
+| R3 highest memory while indexing | 1.75 GB | not measured | 1.66 GB | 1.66 GB |
+| R5 start until names and text can be searched | 1.5 s | 0.51 s | 0.56 s | 0.49 s |
+
+- **S5 is missed.** While Seeky indexes, p95 of the hybrid stage goes from about 50 to about 170 ms. That is more than the 120 ms of S2
+  and still below the 400 ms of S3. Earlier reports missed it too (1.52 and 1.82). How much of the difference is the other
+  work on this computer is not known; Wave 6 measures it again. Wave 1 gives no comparison: its program answered with an error when a search met the
+  replaced vector files (finding B34, fixed in S2.7).
+- S1, S2, S3, R1, R3, and R5 hold. The first round after the start of a program is slower (S2 up to 45 ms).
+- **O2 holds:** at most 986 MB of 1,000 for one page, for every kind of picture that is accepted (ADR-0113). Two kinds of very
+  large progressive JPEG are refused, because they do not fit.
+- **R2 was not measured**: it needs an index of `sdc-m`.
 
 ## 3. Analysis
 

@@ -1059,6 +1059,14 @@ for new indexing; a tie keeps what exists.
 - What it costs: the note tells the model to answer the checks of the question itself with "yes", so these fields say nothing here.
   The questions had their own check by a second model (S1.16).
 
+### D34 — Four public sets take the place of `miracl-es` (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The plan names `miracl-es` for the languages of text without stemming. It has 10.4 million documents and no files. An
+  index of it takes days on this computer, and it says nothing about files.
+- Decision: the 149 questions in Spanish, French, and German of four sets of this repository take its place in the
+  comparison of the waves. They are few, so a loss is only seen when it is large.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1423,3 +1431,6 @@ for new indexing; a tie keeps what exists.
   or text, or that   meaning found it. It is a projection of the counts of the score, so it appears with
   `score.enabled`. A result that   only its name found shows a passage with a word of the search. The percentage of
   relevance left the screen.
+- 2026-12-26 — llm:claude-opus-5-6 — The times of Waves 1 to 3 are measured. S1, S2, S3, R1, R3, R5, and O2 hold. S5
+  misses: a search while Seeky indexes   takes 3.1 to 3.5 times as long as an idle one (limit 1.5). Wave 6 works on it.
+  D34 and finding A37 are new.
