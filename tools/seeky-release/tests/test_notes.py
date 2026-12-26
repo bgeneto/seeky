@@ -17,9 +17,19 @@ UNSIGNED = {"state": "unsigned", "reason": "no certificate"}
 
 def artifacts(signature: object = UNSIGNED) -> list[dict]:
     return [
-        {"build": build, "format": kind, "file": f"Seeky-{VERSION}.{kind}", "signature": signature}
+        {
+            "build": build,
+            "format": kind,
+            "file": f"Seeky-{VERSION}.{kind}",
+            "signature": signature,
+            "builder": {"runner_label": build, "image_version": "20270101.1"},
+        }
         for build, kind in tag_release.INSTALLERS
     ]
+
+
+def notes(signature: object = UNSIGNED) -> str:
+    return tag_release.notes(VERSION, support.COMMIT, artifacts(signature), "- A change.")
 
 
 def languages(text: str) -> tuple[str, str]:
@@ -33,7 +43,7 @@ class NotesTest(unittest.TestCase):
     def test_release_notes_state_system_requirements(self) -> None:
         """R6: each file has its system, with the minimum version and what must be there already."""
 
-        text = tag_release.notes(VERSION, artifacts(), "- A change.")
+        text = notes()
         words = {
             "10.0.17763": "1809",
             "ubuntu-24.04": "Ubuntu 24.04",
@@ -71,7 +81,7 @@ class NotesTest(unittest.TestCase):
     def test_release_notes_state_signature_status(self) -> None:
         """R14, R27: every file has its state, and a state that is not known stops the release."""
 
-        text = tag_release.notes(VERSION, artifacts(), "- A change.")
+        text = notes()
         for part, state in zip(languages(text), ("not signed", "sem assinatura")):
             rows = [line for line in part.splitlines() if line.startswith("| `")]
             self.assertEqual(len(rows), len(tag_release.INSTALLERS))
@@ -86,7 +96,7 @@ class NotesTest(unittest.TestCase):
             {"state": "signed", "reason": "no certificate"},
         ):
             with self.subTest(signature=signature), self.assertRaises(SystemExit) as refused:
-                tag_release.notes(VERSION, artifacts(signature), "- A change.")
+                notes(signature)
             self.assertIn("signature", str(refused.exception))
 
     def test_release_notes_claims_match_reports(self) -> None:
@@ -125,7 +135,7 @@ class NotesTest(unittest.TestCase):
     def test_both_languages_name_the_version_and_promise_privacy(self) -> None:
         """R27: the version, and that nothing about the user leaves the computer."""
 
-        text = tag_release.notes(VERSION, artifacts(), "- A change.")
+        text = notes()
         self.assertTrue(text.startswith(f"Seeky {VERSION} "))
         english, portuguese = languages(text)
         self.assertIn("No account, key, telemetry, or upload", english)

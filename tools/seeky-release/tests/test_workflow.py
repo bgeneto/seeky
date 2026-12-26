@@ -113,7 +113,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 made.mkdir(parents=True)
                 (made / INSTALLERS[kind]).write_bytes(CONTENTS[INSTALLERS[kind]])
             values = {**VALUES, **{f"matrix.{key}": value for key, value in build.items()}}
-            failure, _ = github.run_job({**JOBS["bundle"], "steps": steps}, folder, values)
+            job = {**JOBS["bundle"], "steps": steps}
+            failure, _ = github.run_job(job, folder, values, {"ImageVersion": "20270101.1"})
             assert failure is None, failure
             measured = folder / "target" / "release-bundles" / build["id"]
             shutil.copytree(measured, cls.builds / measured.name)
@@ -163,9 +164,12 @@ class ReleaseWorkflowTest(unittest.TestCase):
 
             return apply
 
-        def another_commit(release: Release) -> None:
-            path, measure, _ = release.measured("rpm")
-            path.write_text(json.dumps({**measure, "commit": "f" * 40}), encoding="utf-8")
+        def build(**changes: Any) -> Callable[[Release], None]:
+            def apply(release: Release) -> None:
+                path, measure, _ = release.measured("rpm")
+                path.write_text(json.dumps({**measure, **changes}), encoding="utf-8")
+
+            return apply
 
         def twice(release: Release) -> None:
             shutil.copytree(release.installer("msi").parent, release.work / "incoming" / "again")
@@ -176,7 +180,10 @@ class ReleaseWorkflowTest(unittest.TestCase):
         cases: dict[str, Callable[[Release], None]] = {
             "no build": lambda release: shutil.rmtree(release.work / "incoming"),
             "a system without a build": lambda release: shutil.rmtree(release.installer("msi").parent),
-            "a build of another commit": another_commit,
+            "a build of another commit": build(commit="f" * 40),
+            "a build without its image": build(
+                builder={"runner_label": "ubuntu-24.04", "image_version": ""}
+            ),
             "a build twice": twice,
             "an installer is missing": lambda release: release.installer("deb").unlink(),
             "an installer is cut": installer(lambda content: content[:-1]),

@@ -95,7 +95,8 @@ def _long_text(lines: list[str], at: int, parent: int, style: str) -> tuple[str,
 
 
 class GitHub:
-    """A made-up GitHub in a folder: runs of CI, at most one release, and what was asked."""
+    """A made-up GitHub in a folder: runs of workflows, pull requests, at most one release, and
+    what was asked."""
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
@@ -104,7 +105,7 @@ class GitHub:
         script = Path(__file__).with_name("stand_in_gh.py").read_text(encoding="utf-8")
         program.write_text("#!/usr/bin/env python\n" + script, encoding="utf-8", newline="\n")
         program.chmod(0o755)
-        self.write({"runs": [], "release": None, "calls": [], "fault": None})
+        self.write({"runs": [], "pulls": {}, "release": None, "calls": [], "fault": None})
 
     @property
     def _state(self) -> Path:
@@ -144,6 +145,7 @@ class GitHub:
                 **{key: _resolve(value, values) for key, value in given.items()},
                 **(environment or {}),
                 "GITHUB_OUTPUT": str(outputs),
+                "GITHUB_REPOSITORY": "made-up/seeky",
                 "STAND_IN_GITHUB": str(self.folder),
                 "PYTHONIOENCODING": "utf-8",
             }
@@ -151,7 +153,7 @@ class GitHub:
             env["PATH"] = os.pathsep.join(programs)
             done = subprocess.run(
                 [_bash(), "--noprofile", "--norc", "-eo", "pipefail", "-c", _resolve(step["run"], values)],
-                cwd=folder,
+                cwd=folder / step.get("working-directory", "."),
                 env=env,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,

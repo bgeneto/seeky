@@ -23,6 +23,7 @@ lines, the oldest released versions move to
 - Searches with common words take less time on large indexes: very common Portuguese and English function words (`de`, `do`, `the`, `of`...) leave a plain query, and two or three letters that very many words start with match whole words only. Quoted phrases still use every word ([ADR-0104](docs/adr/0104-function-words-leave-the-full-text-query.md), [report](docs/benchmarks/results/2026-12-25-common-words-in-search/report.md)).
 - The notes of a release are in English and Portuguese. They say which system each file needs and that no file is signed.
 - Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
+- For contributors: the smoke gate also runs for each commit of `main`, compared with the last one that passed there. A release needs a green run of CI and of the smoke gate for its own commit; the run of a pull request does not count.
 - For contributors: an entry of this file that claims speed or quality needs a link to a committed report. CI and the release refuse it without one.
 - For contributors: the check of the tests that the specs promise (`tools/spec-tests`) also reads the Verification column of each requirement and the test tables of an extension. A test name that stands only there must exist too.
 

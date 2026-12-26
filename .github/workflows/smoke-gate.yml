@@ -25,6 +25,12 @@
 #   config equality, and the <= 1.0 nDCG@10 drop ceiling enforced against main.
 #   See docs/benchmarks/smoke-gate-activation.md.
 #
+# On main (SPEC-0015-R34):
+# - Every commit that arrives is compared with the last one that passed there,
+#   so a drop that was merged all the same stays red until it is corrected.
+#   What the merged pull request was allowed to change stays allowed.
+# - A release needs a green run of its own commit.
+#
 # Dormant until bench/qrels/sdc/sdc-smoke-v1 is published on main (H6,
 # SPEC-0004 R26): until then the job prints a notice and succeeds without
 # running the gate. It is a separate workflow so that no existing CI job
@@ -33,6 +39,8 @@
 name: Smoke gate (WP-1.8)
 
 on:
+  push:
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   workflow_dispatch:
@@ -44,10 +52,13 @@ on:
         type: string
 
 permissions:
+  actions: read
   contents: read
+  pull-requests: read
 
 concurrency:
-  group: smoke-gate-${{ github.ref }}
+  # A new push to a pull request replaces its run. On main each commit keeps its own.
+  group: smoke-gate-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -82,16 +93,29 @@ jobs:
           DISPATCH_ADR: ${{ inputs.allow_config_change }}
           HAS_REBASELINE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'smoke-rebaseline') }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin main
           main_sha="$(git rev-parse FETCH_HEAD)"
+          candidate="$(git rev-parse HEAD)"
+          if [ "$EVENT_NAME" != "pull_request" ] &&
+              git merge-base --is-ancestor "$candidate" "$main_sha"; then
+            # main already has this commit.
+            passed="$(gh run list --workflow smoke-gate.yml --branch main --limit 50 \
+              --json headSha,event,conclusion |
+              python tools/seeky-release/tag_release.py last-green)"
+            main_sha="${passed:-$(git rev-parse "$candidate^")}"
+            pulls="repos/$GITHUB_REPOSITORY/commits/$candidate/pulls"
+            HAS_REBASELINE_LABEL="$(gh api "$pulls" --jq 'any(.[].labels[]; .name == "smoke-rebaseline")')"
+            PR_BODY="$(gh api "$pulls" --jq '.[].body')"
+          fi
           echo "main_sha=${main_sha}" >> "$GITHUB_OUTPUT"
 
           allow_adr=""
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$DISPATCH_ADR" ]; then
             allow_adr="$DISPATCH_ADR"
-          elif [ "$EVENT_NAME" = "pull_request" ] && [ "$HAS_REBASELINE_LABEL" = "true" ]; then
+          elif [ "$HAS_REBASELINE_LABEL" = "true" ]; then
             allow_adr="$(printf '%s\n' "$PR_BODY" | sed -nE 's/^[[:space:]]*smoke-rebaseline:[[:space:]]*(ADR-[0-9]{4})[[:space:]]*$/\1/p' | head -n 1)"
             if [ -z "$allow_adr" ]; then
               echo "::error title=WP-1.8 smoke gate::PR has label 'smoke-rebaseline' but no 'smoke-rebaseline: ADR-NNNN' line in the PR description."

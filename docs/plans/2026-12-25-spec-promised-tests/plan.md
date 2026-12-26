@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S4.3
+- **Next:** S4.4
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -322,7 +322,7 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 - [x] S4.1 CI runs the tests of `tools/seeky-release` (F10). Lines 35, 39, 42, 43, and 44
 - [x] S4.2 A function with tests writes the release notes, in English and Portuguese. It names
   the system requirements and refuses a claim without a report (lines 32, 36, and 38, F8)
-- [ ] S4.3 A fixed Windows image. The smoke gate also runs on `main`, and a tag needs both runs
+- [x] S4.3 A fixed Windows image. The smoke gate also runs on `main`, and a tag needs both runs
   of its own commit, never the run of a pull request (lines 45, 46, and 47, F6 and F7)
 - [ ] S4.4 The six variables leave the released program (line 41, F2)
 - [ ] S4.5 Before the upload, the contents of each installer are checked: only expected files,
@@ -739,3 +739,12 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   of the open section too, so that an entry is refused when it is written and not at the tag. In
   all of 0.7, four entries would have been refused, one of them without need. F81 was found and
   corrected. Thirteen rules broken on purpose were all noticed
+- 2026-12-26 — llm:claude-opus-5-6 — S4.3 done: lines 45, 46, and 47. A tag is refused unless CI
+  and the smoke gate each have a green run of its own commit, started by a push or by hand. The
+  run of a pull request, which passes over the tests, no longer counts. The smoke gate runs for
+  each commit of `main` and compares it with the last one that passed there, so a drop that was
+  merged all the same stays red; what the merged pull request was allowed to change stays
+  allowed. Windows is built on `windows-2025`, the image that `windows-latest` means today, and
+  the notes name both images. The tests run both scripts in a made-up repository. Twenty-one
+  rules broken on purpose: all noticed, three of them only after the tests were made more
+  precise

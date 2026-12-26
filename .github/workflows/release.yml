@@ -4,8 +4,9 @@ name: Release
 # release. Its completion triggers the site workflow on the default branch
 # (workflow_run), which updates and deploys the page. Publication is a
 # deliberate maintainer action: push the tag (ADR-0072). The workflow fails
-# closed on a bad tag, a version mismatch, red CI, a missing artifact, a D1
-# miss, or a digest mismatch. workflow_dispatch is a dry run unless publish=true
+# closed on a bad tag, a version mismatch, red CI, a red smoke gate, a missing
+# artifact, a D1 miss, or a digest mismatch. Its tests are in
+# tools/seeky-release/tests. workflow_dispatch is a dry run unless publish=true
 # and an existing tag is supplied.
 
 on:
@@ -103,13 +104,16 @@ jobs:
             echo "release: $tag does not point at a commit on main" >&2
             exit 1
           fi
-          if ! gh run list --commit "$sha" --workflow ci.yml --limit 50 \
-              --json headSha,conclusion \
-              --jq '.[] | select(.headSha == "'"$sha"'" and .conclusion == "success")' \
-              | grep -q .; then
-            echo "release: CI has no successful run for $sha" >&2
-            exit 1
-          fi
+          for workflow in ci.yml smoke-gate.yml; do
+            passed="$(gh run list --commit "$sha" --workflow "$workflow" --limit 50 \
+              --json headSha,event,conclusion |
+              python tools/seeky-release/tag_release.py last-green)"
+            if [ "$passed" != "$sha" ]; then
+              echo "release: $workflow has no green run for $sha. If none failed," \
+                "start one: gh workflow run $workflow --ref $tag" >&2
+              exit 1
+            fi
+          done
           if [ "$publish" = "true" ]; then
             state="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)"
             if [ "$state" = "false" ]; then
@@ -144,7 +148,7 @@ jobs:
                   "id": "windows-x86_64",
                   "os_name": "windows",
                   "arch": "x86_64",
-                  "runner": "windows-latest",
+                  "runner": "windows-2025",
                   "target": "x86_64-pc-windows-msvc",
                   "bundles": "msi,nsis",
                   "pdfium": "windows-x86_64",

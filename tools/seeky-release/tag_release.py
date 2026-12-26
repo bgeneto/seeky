@@ -2,6 +2,8 @@
 
 `.github/workflows/release.yml` calls it from the root of the checkout:
 
+  python tools/seeky-release/tag_release.py last-green < runs.json
+      prints the commit of the newest green run, read from `gh run list`
   python tools/seeky-release/tag_release.py assemble --version 1.2.3 --commit <sha>
       checks the builds in `incoming` and fills `dist` with the installers, `SHA256SUMS.txt`, and
       `release-notes.md`, in English and Portuguese
@@ -87,6 +89,8 @@ ficam no seu computador.
 {changes}
 
 Full changelog: https://github.com/bgeneto/seeky/blob/main/CHANGELOG.md
+
+Built from {commit} on {images}.
 """
 CLAIM = re.compile(
     r"\b(?:faster|fastest|quicker|speeds? up|sped up|less time|less memory|better|best"
@@ -105,6 +109,19 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def last_green(runs: Sequence[Mapping[str, str]]) -> str:
+    """The commit of the newest green run, or nothing.
+
+    The run of a pull request does not count: it passes over the tests, and it can come from a
+    copy of the repository.
+    """
+
+    for run in runs:
+        if run["conclusion"] == "success" and run["event"] in ("push", "workflow_dispatch"):
+            return run["headSha"]
+    return ""
+
+
 def assemble(incoming: Path, dist: Path, commit: str) -> list[dict[str, Any]]:
     """Copy each expected installer once, exactly as its build measured it."""
 
@@ -117,11 +134,14 @@ def assemble(incoming: Path, dist: Path, commit: str) -> list[dict[str, Any]]:
         measure = json.loads(path.read_text(encoding="utf-8"))
         if measure.get("commit") != commit:
             refuse("a build measures a different commit")
+        builder = measure.get("builder", {})
+        if not builder.get("runner_label") or not builder.get("image_version"):
+            refuse(f"the image of the build {measure.get('build')} is not recorded")
         for artifact in measure.get("artifacts", []):
             key = (artifact["build"], artifact["format"])
             if key in found:
                 refuse(f"duplicate artifact {key}")
-            found[key] = artifact
+            found[key] = {**artifact, "builder": builder}
             source = path.parent / artifact["file"]
             if not source.is_file():
                 refuse(f"missing artifact {artifact['file']}")
@@ -164,7 +184,7 @@ def refuse_claims_without_report(changed: str, root: Path) -> None:
             refuse(f"a claim without a committed report: {' '.join(entry.split())[:200]}")
 
 
-def notes(version: str, artifacts: Sequence[Mapping[str, Any]], changed: str) -> str:
+def notes(version: str, commit: str, artifacts: Sequence[Mapping[str, Any]], changed: str) -> str:
     """The text of the release, first in English and then in Portuguese."""
 
     rows: tuple[list[str], list[str]] = ([], [])
@@ -176,8 +196,15 @@ def notes(version: str, artifacts: Sequence[Mapping[str, Any]], changed: str) ->
         purposes = INSTALLERS[artifact["build"], artifact["format"]]
         for language, purpose, state in zip(rows, purposes, ("not signed", "sem assinatura")):
             language.append(f"| `{artifact['file']}` | {purpose.format(**artifact)} | {state} |")
+    builders = [artifact["builder"] for artifact in artifacts]
+    images = {f"`{builder['runner_label']}` ({builder['image_version']})" for builder in builders}
     return NOTES.format(
-        version=version, english="\n".join(rows[0]), portuguese="\n".join(rows[1]), changes=changed
+        version=version,
+        english="\n".join(rows[0]),
+        portuguese="\n".join(rows[1]),
+        changes=changed,
+        commit=commit,
+        images=" and ".join(sorted(images)),
     )
 
 
@@ -202,7 +229,11 @@ def main(arguments: Sequence[str] | None = None) -> None:
     assembling.add_argument("--version", required=True)
     assembling.add_argument("--commit", required=True)
     commands.add_parser("verify")
+    commands.add_parser("last-green")
     given = parser.parse_args(arguments)
+    if given.command == "last-green":
+        print(last_green(json.load(sys.stdin)))
+        return
     dist = Path("dist")
     if given.command == "verify":
         verify(Path("verify"), dist)
@@ -210,7 +241,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
     artifacts = assemble(Path("incoming"), dist, given.commit)
     changed = changes(Path("CHANGELOG.md").read_text(encoding="utf-8"), given.version)
     refuse_claims_without_report(changed, Path("."))
-    text = notes(given.version, artifacts, changed)
+    text = notes(given.version, given.commit, artifacts, changed)
     (dist / "release-notes.md").write_text(text, encoding="utf-8", newline="\n")
 
 
