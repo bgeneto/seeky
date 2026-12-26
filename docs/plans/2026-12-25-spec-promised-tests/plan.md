@@ -169,8 +169,8 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F41 | What a lane finds about a cancelled job is still written down, as failed or as gone. The numbers of removed jobs are given again, so a late answer about a file of a removed folder (a network drive that is down) can end the job of a file of the next folder, which then stays out of the search until the next start | run | S2.13 |
 | F42 | R42 and §5.2 "Latest change wins" describe a comparison with the job row that the code does not make: the lane looks at the file again after it has read it, and a file that changed stays in the queue | read | S2.4 |
 | F43 | A file that a cancel reaches while it is read, and that is asked for again before the reading ends, enters the index with the text that was read so far, as if that were all | run | S2.13 |
-| F44 | On a very busy machine, six older tests fail at times. One looks at a counter before the lane has raised it, one gives a step of the exit one second, one expects that a search never ends before it is cancelled, one counts the transactions while the engine still writes some of its own after it opened, and two failed once and left no message | run: five copies of the unit tests at once | S2.14; the third and the fourth are corrected already, each in a commit of its own |
-| F45 | Some older tests hold a lane until the test lets it go. When such a test fails, nobody lets it go, and the run never ends instead of showing the failure | run: a rule broken on purpose | S2.14 |
+| F44 | On a very busy machine, six older tests fail at times. One looks at a counter before the lane has raised it, one gives a step of the exit one second, one expects that a search never ends before it is cancelled, one counts the transactions while the engine still writes some of its own after it opened, and two failed once and left no message | run: five copies of the unit tests at once | not here: [D14](#decisions). The third and the fourth are corrected already, each in a commit of its own |
+| F45 | Some older tests hold a lane until the test lets it go. When such a test fails, nobody lets it go, and the run never ends instead of showing the failure | run: a rule broken on purpose | not here: [D14](#decisions) |
 | F46 | What the folder watchers report waits in a list without a limit: 20 MB for 20,000 new files that arrive at once. The worker that empties it also looks through its whole batch again for each event | run | S2.6 |
 | F47 | Each change that a watcher reports is a transaction of its own: 13 s for 20,000 new files, against 0.4 s for a walk that finds them | run | not done. The limit of F46 keeps this to about 10,000 files (7 s), after which a walk takes over. It runs in the background, no search waits for it, and reading the files takes far longer |
 | F48 | The error type of the pipeline can hold a message with a path in it, against R36. Nothing in the program makes such an error today | read; the test does not compile with that type | S2.7 |
@@ -189,7 +189,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F61 | PDFium reads the pages of a PDF one by one and does not say when it could not read the file. A PDF whose disk goes away in the middle is called damaged, or loses its last pages, and each page of a scan counts as failed for good | run: with the real library and a PDF that is held | S2.16 |
 | F62 | A watched change, a rename, or a reindex drops a file without a word when nothing can be read about it at that moment | read | S2.16 |
 | F63 | When the disk of a folder goes away, the waiting jobs of its files end as "gone". For a scan that waits for its OCR, and for a file that has to be read once more after an update, nothing changes on the disk, so no check takes them up when the disk is back. The scans wait for the next start; the others are never taken up. A long text whose disk goes away between two passes keeps only its first part | run: a folder that is renamed away | S2.18 |
-| F64 | Two older tests read a job right after the engine ends. The watcher can have reported the file once more by then, so the job waits again and the test fails. One of them is switched off since 2026-12-09 for this reason | run: on a busy machine | S2.14 |
+| F64 | Two older tests read a job right after the engine ends. The watcher can have reported the file once more by then, so the job waits again and the test fails. One of them is switched off since 2026-12-09 for this reason | run: on a busy machine | not here: [D14](#decisions) |
 | F65 | The pages of a scan that older versions recorded as failed while the file could not be read stay without text, also after S2.16 | read | not here: [D12](#decisions) |
 | F66 | A scan that changes, and that is too long for one pass, keeps its old text: the first pass compares its pages, and the next one takes every stored page for a new one | run: 3 pages, one in each pass. Only the first was read again | not here: [D12](#decisions) |
 | F67 | A scan that changes while the text recognition is off keeps its old text, also after it is on again | run | not here: [D12](#decisions) |
@@ -201,10 +201,10 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F73 | A disk that is full while Seeky opens, before the engine listens to the store, leaves all writes refused until the next start | run | S2.17 |
 | F74 | A job whose end does not fit on the full disk is told as ended, and it runs again later | run | S2.17 |
 | F75 | During a pause, a check of one folder can take the place of the check of all folders that waits for the end of the pause | run | S2.17 |
-| F76 | A watched change that the store refuses for another passing reason, such as a failed write, is lost until the next start. R63 asks for a walk of its folder | read | not here: no promised test is about it. A small fix of its own, to be offered at the end |
+| F76 | A watched change that the store refuses for another passing reason, such as a failed write, is lost until the next start. R63 asks for a walk of its folder | read | not here: [D14](#decisions) |
 | F77 | A command that finds the disk full in the middle of a transaction tells nobody by itself, against SPEC-0006-R15 | read | not needed: after such an error SQLite refuses the whole transaction, and that refusal pauses the writes and is told |
 | F78 | A kind of files that is switched off, when an exit or a crash interrupts the removal and the disk of a folder is away, stays in the search for that folder until the disk is back | read | not done: rare, and it ends by itself when the disk is back |
-| F79 | Many older tests leave their folders in the temporary folder of the system. On this machine there were about 24,000 of them, with 2 GB | run: counted | not here: a small fix of its own, to be offered at the end |
+| F79 | Many older tests leave their folders in the temporary folder of the system. On this machine there were about 24,000 of them, with 2 GB | run: counted | not here: [D14](#decisions) |
 
 ## Approach and rejected alternatives
 
@@ -288,8 +288,6 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 - [x] S2.17 Nothing is lost that a full disk refuses, and Seeky goes on when there is room (F55,
   F57, F69 to F75, [D13](#decisions))
 - [ ] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
-- [ ] S2.14 The older tests that fail on a busy machine no longer depend on its speed (F44, F64),
-  and a test that fails while it holds a lane ends (F45)
 
 **Acceptance:** SPEC-0007 has no line left. A manual reindex of 20,000 files is not slower than
 today, measured before and after S2.1.
@@ -391,6 +389,17 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 | 3 | What happens to `tools/seeky-release`, which no release uses (F11)? | (a) a plan of its own: connect it or remove it, and correct the status of its requirements; (b) leave it | (a), after this plan. The 18 tests of this plan check the real workflow and do not need the answer | nothing here |
 
 ## Decisions
+
+### D14 — This plan keeps to the promised tests (2026-12-26)
+
+- By: llm:claude-opus-5-6, after the maintainer asked where the time goes
+- Most of the time of wave 2 went into defects around the promised tests, and S2.14 would add
+  more of it. From here on, this plan corrects a defect only when a promised test shows it.
+  Every other one is written into the table of findings and offered at the end.
+- So S2.14 leaves the plan. Two small pieces of work are offered instead: the older tests that
+  depend on the speed of the machine, that never end when they fail, or that leave folders
+  behind (F44, F45, F64, F79); and the watched change that the store refuses (F76).
+- Revert: put S2.14 back
 
 ### D13 — What waits for room on the disk, and what follows (2026-12-26)
 
