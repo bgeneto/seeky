@@ -1,19 +1,21 @@
 # Seeky Desktop Corpus (SDC)
 
 Data layout and regeneration for SPEC-0004. Only `sdc-smoke` and the focused
-`code-semantic-distill` set are committed; `sdc-s` and `sdc-m` are generated
-locally and must stay untracked.
+`code-semantic-distill` set are committed; `sdc-s`, `sdc-m`, and `sdc-desk` are
+generated locally and must stay untracked.
 
 ```text
 bench/corpora/sdc/
   renderers.lock.json     pinned renderer implementation, assets, and scan recipes
+  renderers.desk.lock.json  the renderers that only sdc-desk adds
   sources/                pinned source manifests, synthetic templates, notices
-  profiles/               sdc-smoke.json, sdc-s.json, sdc-m.json
+  profiles/               sdc-smoke.json, sdc-s.json, sdc-m.json, sdc-desk.json
   sdc-smoke/              committed generated corpus (200 files, < 64 MiB)
   code-semantic-distill/  committed focused code corpus (35 files) for ADR-0075
   logs/                   generation evidence for scale profiles
   sdc-s/                  generated on demand, gitignored
   sdc-m/                  generated on demand, gitignored
+  sdc-desk/               generated on demand, gitignored
 ```
 
 ## Regenerating the committed smoke corpus
@@ -62,6 +64,42 @@ python -m sdc_generator verify --output bench/corpora/sdc/sdc-s
 
 `sdc-m` extends `sdc-s` with distractors; only its reduced recipe is validated
 until the profile is materialized for a benchmark gate.
+
+## The desk corpus
+
+`sdc-desk` has the proportions of a real desk (SPEC-0004-R28): 6,000 files of
+documents, source code, data files, and pictures, with exact copies, long files,
+and files without text. It is the deciding corpus of the ranking (ADR-0105).
+Its sources are public datasets, files of this repository at a pinned commit,
+and committed templates. Nothing is downloaded by the build.
+
+Prepare the four datasets once, and keep the pinned commit in the clone:
+
+```powershell
+$env:PYTHONPATH = "tools/dataset-fetch"
+foreach ($id in "mldr-pt", "beir-scifact", "beir-nfcorpus", "beir-fiqa") {
+  python -m dataset_fetch prepare --dataset $id
+}
+```
+
+Then build and verify it:
+
+```powershell
+$env:PYTHONPATH = "tools/sdc-generator"
+python -m sdc_generator build `
+  --profile bench/corpora/sdc/profiles/sdc-desk.json `
+  --sources bench/corpora/sdc/sources `
+  --cache <source-cache> `
+  --output bench/corpora/sdc/sdc-desk
+python -m sdc_generator verify --output bench/corpora/sdc/sdc-desk
+```
+
+`--datasets <dir>` names another folder of prepared datasets (default:
+`bench/datasets`). The counts of the corpus are the `desk` part of its profile.
+The build stops when a proportion is more than 2 points away from the profile.
+
+The public texts are CC BY-SA 4.0 (`sources/notices/desk-public-v1.txt`). A copy
+of the corpus that leaves the machine must keep that notice and its terms.
 
 ## Sources and licensing
 

@@ -20,7 +20,7 @@ import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from xml.sax.saxutils import escape, quoteattr
+from html import escape as _html_escape
 
 from . import derive
 from .errors import PROFILE_COUNT_MISMATCH, SCHEMA_INVALID, UNSUPPORTED, SdcError
@@ -120,6 +120,13 @@ def picture_bytes(seed: str, key: str) -> bytes:
             (bits >> (x * 8 // width)) & 1 for x in range(width)
         )
     return encode_png(bitmap)
+
+
+# `xml.sax.saxutils` would load `ssl`, and the build runs with sockets closed.
+def escape(text: str) -> str:
+    """The text of an XML element."""
+
+    return _html_escape(text, quote=False)
 
 
 def _clean(text: str) -> str:
@@ -294,7 +301,7 @@ class _Maker:
 
     def element(self, name: str, text: object | None = None, /, **attributes: object) -> str:
         opening = self.t(name) + "".join(
-            f" {self.t(key)}={quoteattr(str(value))}" for key, value in attributes.items()
+            f' {self.t(key)}="{escape(str(value)).replace(chr(34), "&quot;")}"' for key, value in attributes.items()
         )
         if text is None:
             return f"<{opening}/>"

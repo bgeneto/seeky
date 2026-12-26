@@ -12,12 +12,13 @@
 
 ## Current state
 
-- **Next:** S1.15 (the texts and the plan of the corpus) and the rest of S1.7 are being written, at
-  the same time, with the tools of S1.6; then S1.8.
+- **Next:** the tools of S1.6 (sets split by family, questions without an answer), the command
+  `desk-check` (S1.7), and `blind` (S1.8) are written and wait for their review; then the questions.
 - **Work in progress:** S1.7 has two of its three parts on this branch: a private copy of an index is
   opened, searched, and deleted (`tools/seeky-bench/src/private_index.rs`), and the questions are made
   (`tools/seeky-bench/src/desk_questions/`). Missing: the command `desk-check`. Nothing of the other steps
-  is pushed.
+  is pushed. `sdc-desk` is built with the commands of [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md)
+  (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** [`findings.md`](findings.md) ties every finding to a step;
@@ -204,7 +205,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
 - [x] S1.5 Corpus, first half: the parts of `sdc-desk` that need no source from outside. The
   generator makes the names, folders, data files, pictures, and files without text of a real
   desk, and every reader of a corpus accepts a file without text
-- [~] S1.15 Corpus, second half: the profile `sdc-desk`, built on demand and not committed. It
+- [x] S1.15 Corpus, second half: the profile `sdc-desk`, built on demand and not committed. It
   puts these parts together with long files, copies, source code, scans, and texts of public
   datasets, with their pins and notices; a test checks the proportions of a real desk
 - [ ] S1.6 Queries of `sdc-desk` that are made from their target, at least 50 distinct ones of
@@ -758,6 +759,20 @@ for new indexing; a tie keeps what exists.
   thread, and 0.9 GB of memory besides the text (`the_questions_of_a_whole_desk_are_made_within_the_limits`,
   run by hand).
 
+### D18 — What `sdc-desk` does not copy from the real desk (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The corpus has the proportions of §4.4 of SPEC-0004, each within 1.2 points. Three things
+  of the real desk are not in it, and a measurement that depends on them needs `desk-check`:
+  - **Short source files.** On the real desk 34 % of the source files have one passage, here 14 %: this
+    repository and the committed files have only 75 different ones that are that short.
+  - **The very longest files.** The spec allows 100,000 passages, so the longest file here has 6,700.
+  - **Size.** 6,000 files in place of 40,000. A search has fewer wrong files to choose from, so every number
+    is better here than on a real desk. Only differences between two builds count (ADR-0105).
+- Its public texts are encyclopedia articles in Portuguese, and abstracts and posts about science,
+  health, and money in English. No report, contract, or e-mail of a real person is in it: those of the
+  corpus are written for it.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -815,3 +830,7 @@ for new indexing; a tie keeps what exists.
   that answers it. A second, slow implementation in the tests confirms on 600 small desks that no other file
   has the words (D17). Errors put back on purpose were found by the tests that name them. D16 is corrected:
   the local model needs the server of the maintainer. Next: `desk-check`.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.15: `sdc-desk` is built from committed texts, four public datasets,
+  and files of this repository, all pinned: 6,000 files, 97,366 passages, the same hash in two builds
+  (`a6b65a76…`), each proportion within 1.2 points of the real desk (D18). Eight errors put back on
+  purpose: seven were found, and the eighth (the number of passages) has a test now. Next: S1.6 and S1.7.

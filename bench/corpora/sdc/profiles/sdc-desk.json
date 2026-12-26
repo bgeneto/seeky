@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "corpus_id": "sdc-desk",
+  "source_set_ids": ["desk-synthetic-v1", "desk-public-v1", "desk-repository-v1"],
+  "default_seed": "sdc-desk-v1",
+  "extends": null,
+  "target_documents": 6000,
+  "target_passages": 97000,
+  "max_committed_bytes": null,
+  "renderers": ["pdf", "scanned-pdf", "scanned-image", "docx", "xlsx", "pptx", "odt", "rtf", "html", "epub", "eml", "md", "txt", "code", "json", "xml", "csv", "yaml", "toml", "log", "picture", "empty-pdf"],
+  "injection": {
+    "exact_byte_copies": 1404,
+    "exact_text_copies": 0,
+    "scanned_variants": 0,
+    "near_duplicate_documents": 0,
+    "version_groups": 0,
+    "boilerplate_documents": 0
+  },
+  "scan_recipes": ["clean-150dpi-bilevel-png", "noise-skew-150dpi-bilevel-png"],
+  "clock_start": "2009-01-01T00:00:00Z",
+  "clock_end": "2025-12-31T23:59:59Z",
+  "desk": {
+    "measured_on": "2026-12-25",
+    "proportions": {"documents": 0.28, "code": 0.09, "data": 0.34, "images": 0.29, "with_an_exact_copy": 0.34, "with_the_text_of_another_file": 0.26, "without_text": 0.26, "passages_in_long_files": 0.79, "document_names_glued": 0.1, "document_names_letters_and_digits": 0.18},
+    "folders": 950,
+    "formats": {
+      "documents": {"pdf": 645, "scanned-pdf": 45, "empty-pdf": 160, "txt": 333, "html": 185, "md": 138, "docx": 52, "odt": 35, "rtf": 20, "xlsx": 15, "pptx": 20, "epub": 12, "eml": 20},
+      "code": {"code": 540},
+      "data": {"xml": 1590, "json": 360, "csv": 50, "log": 22, "yaml": 14, "toml": 4},
+      "images": {"picture": 1400, "scanned-image": 340}
+    },
+    "lengths": {
+      "documents": [[521, 1, 1], [579, 2, 7], [252, 9, 23], [67, 29, 45], [58, 60, 84], [24, 150, 230], [12, 440, 600], [5, 1100, 1500], [2, 4000, 4600]],
+      "code": [[76, 1, 1], [329, 2, 7], [81, 8, 21], [34, 22, 50], [20, 51, 200]],
+      "data": [[1570, 1, 1], [265, 2, 3], [110, 4, 14], [58, 18, 40], [12, 60, 120], [8, 250, 450], [10, 700, 1100], [5, 1700, 2300], [2, 5000, 6000]],
+      "images": [[340, 1, 1]]
+    },
+    "copies": {
+      "documents": {"2": 125, "3": 7, "5": 3},
+      "code": {"2": 20, "3": 12, "5": 2},
+      "data": {"2": 174, "3": 40, "4": 26, "5": 12, "6": 6, "7": 5, "8": 5, "12": 35, "20": 1},
+      "images": {"2": 108, "3": 29, "4": 9, "5": 5, "6": 3, "7": 1, "12": 8}
+    },
+    "copies_that_keep_the_name": 0.67,
+    "copies_in_the_same_folder": 0.15
+  }
+}

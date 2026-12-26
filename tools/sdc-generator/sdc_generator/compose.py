@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
 from . import derive
 from .canonical import Block
 from .errors import SCHEMA_INVALID, SdcError
-from .jsonio import nfc
+from .jsonio import assert_relative_posix, nfc
 from .sources import TemplateSource
 
 _PLACEHOLDER = re.compile(r"\{([a-z_]+)(?::([0-9]*d))?\}")
@@ -42,7 +43,11 @@ _TEMPLATE_KEYS = {
 }
 _IDENTIFIER_KEYS = {"kind", "pattern"}
 
-KINDS = ("text", "long", "code", "boilerplate")
+# Kinds that hold material of the desk corpus. Their schema is their own: they
+# have no language, title forms, or entities.
+DESK_KINDS = ("words", "texts", "source_files")
+KINDS = ("text", "long", "code", "boilerplate", *DESK_KINDS)
+_DESK_HEAD_KEYS = ("schema_version", "template_id", "kind", "domain")
 
 
 @dataclass(frozen=True)
@@ -85,6 +90,9 @@ def validate_template(template: TemplateSource) -> None:
     )
     kind = data.get("kind")
     _require(kind in KINDS, f"template kind must be one of {KINDS}", file=display, field="kind")
+    if kind in DESK_KINDS:
+        _validate_desk_template(data, display)
+        return
     for key, expected in (
         ("language", str),
         ("domain", str),
@@ -194,6 +202,106 @@ def validate_template(template: TemplateSource) -> None:
                 file=display,
                 field="families",
             )
+
+
+def _require_keys(value: Any, keys: tuple[str, ...], *, file: str, field: str) -> None:
+    _require(isinstance(value, dict), f"{field or 'template'} must be an object", file=file, field=field)
+    prefix = f"{field}." if field else ""
+    for key in keys:
+        _require(key in value, f"{prefix}{key} is missing", file=file, field=prefix + key)
+    for key in sorted(set(value) - set(keys)):
+        _require(False, f"{prefix}{key} is not a field of this kind", file=file, field=prefix + key)
+
+
+def _is_word_list(value: Any) -> bool:
+    return isinstance(value, list) and bool(value) and all(isinstance(word, str) and word for word in value)
+
+
+def _require_string(value: Any, *, file: str, field: str) -> None:
+    _require(isinstance(value, str) and bool(value), f"{field} must be a nonempty string", file=file, field=field)
+
+
+def _require_text(value: Any, *, file: str, field: str) -> None:
+    _require_string(value, file=file, field=field)
+    _require(value == nfc(value) and "\r" not in value, f"{field} must be NFC without CR", file=file, field=field)
+
+
+def _require_entries(data: dict[str, Any], name: str, keys: tuple[str, ...], *, file: str) -> None:
+    """A nonempty array of objects with exactly these fields and unique IDs."""
+
+    entries = data[name]
+    _require(isinstance(entries, list) and bool(entries), f"{name} must be a nonempty array", file=file, field=name)
+    seen: set[str] = set()
+    for index, entry in enumerate(entries):
+        field = f"{name}[{index}]"
+        _require_keys(entry, keys, file=file, field=field)
+        _require_string(entry["id"], file=file, field=f"{field}.id")
+        _require(entry["id"] not in seen, f"{field}.id is not unique", file=file, field=f"{field}.id")
+        seen.add(entry["id"])
+
+
+def _validate_desk_template(data: dict[str, Any], display: str) -> None:
+    content = {"words": "pools", "texts": "texts", "source_files": "files"}[data["kind"]]
+    _require_keys(data, (*_DESK_HEAD_KEYS, content), file=display, field="")
+    _require_string(data["domain"], file=display, field="domain")
+    if content == "pools":
+        _validate_pools(data["pools"], display)
+    elif content == "texts":
+        _validate_texts(data, display)
+    else:
+        _validate_source_files(data, display)
+
+
+def _validate_pools(pools: Any, display: str) -> None:
+    _require(isinstance(pools, dict) and bool(pools), "pools must be a nonempty object", file=display, field="pools")
+    for name, pool in pools.items():
+        field = f"pools.{name}"
+        if isinstance(pool, dict) and pool:
+            lists = [(f"{field}.{language}", words) for language, words in pool.items()]
+        else:
+            lists = [(field, pool)]
+        for list_field, words in lists:
+            _require(
+                _is_word_list(words),
+                f"{list_field} must be a nonempty string array",
+                file=display,
+                field=list_field,
+            )
+
+
+def _validate_texts(data: dict[str, Any], display: str) -> None:
+    _require_entries(data, "texts", ("id", "language", "title", "topic", "paragraphs"), file=display)
+    for index, entry in enumerate(data["texts"]):
+        field = f"texts[{index}]"
+        for key in ("language", "topic"):
+            _require_string(entry[key], file=display, field=f"{field}.{key}")
+        _require_text(entry["title"], file=display, field=f"{field}.title")
+        paragraphs = entry["paragraphs"]
+        _require(
+            isinstance(paragraphs, list) and bool(paragraphs),
+            f"{field}.paragraphs must be a nonempty array",
+            file=display,
+            field=f"{field}.paragraphs",
+        )
+        for paragraph in paragraphs:
+            _require_text(paragraph, file=display, field=f"{field}.paragraphs")
+
+
+def _validate_source_files(data: dict[str, Any], display: str) -> None:
+    _require_entries(data, "files", ("id", "name", "folder", "language_name", "text"), file=display)
+    for index, entry in enumerate(data["files"]):
+        field = f"files[{index}]"
+        name = entry["name"]
+        _require(
+            isinstance(name, str) and not set("/\\") & set(name) and bool(PurePosixPath(name).suffix),
+            f"{field}.name must be a file name with an extension",
+            file=display,
+            field=f"{field}.name",
+        )
+        _require_string(entry["folder"], file=display, field=f"{field}.folder")
+        assert_relative_posix(entry["folder"], field=f"{field}.folder", file=display)
+        _require_string(entry["language_name"], file=display, field=f"{field}.language_name")
+        _require_text(entry["text"], file=display, field=f"{field}.text")
 
 
 def validate_templates(templates: dict[str, TemplateSource]) -> None:

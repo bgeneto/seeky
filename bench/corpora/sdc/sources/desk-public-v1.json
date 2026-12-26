@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "source_set_id": "desk-public-v1",
+  "redistribution_class": "sharealike-extension",
+  "items": [
+    {
+      "source_item_id": "mldr-pt-v1",
+      "origin": "dataset",
+      "dataset_id": "mldr-pt",
+      "language": "pt",
+      "fingerprint": "471e4f47af3cca3559de978c77736ee5ffdbf4ac5618893fb340b97eb96bb7c9",
+      "corpus_sha256": "4ebb4f421afa897a35b95b6c0390fea20a4d42b2d0fd114684f41ee9b25f87f3",
+      "license": {
+        "id": "CC-BY-SA-4.0",
+        "text_url": "https://huggingface.co/datasets/Shitao/MLDR/raw/d67138e705d963e346253a80e59676ddb418810a/README.md",
+        "text_sha256": "6e86f341c878310299c0bea404e7941fba4d499da07476c0fc3780210b90a97c",
+        "attribution": "Text of the Portuguese Wikipedia by its contributors, CC BY-SA 4.0, as prepared in the MLDR dataset.",
+        "notice_path": "notices/desk-public-v1.txt"
+      }
+    },
+    {
+      "source_item_id": "beir-scifact-v1",
+      "origin": "dataset",
+      "dataset_id": "beir-scifact",
+      "language": "en",
+      "fingerprint": "07305042eaf2792854974f90bf553d6529a0126d130a93922aed896ec7e3387f",
+      "corpus_sha256": "52fd2923f7f6942f38dfc583645ac50ee558c9ce488ad9792971abd18ad1d17f",
+      "license": {
+        "id": "CC-BY-SA-4.0",
+        "text_url": "https://huggingface.co/datasets/BeIR/scifact/raw/b3b5335604bf5ee3c4447671af975ea25143d4f5/README.md",
+        "text_sha256": "b5f57be1839fdb75867073986a019a78afe0a149950f79d1165509efc5e5cf2f",
+        "attribution": "SciFact abstracts from the BEIR benchmark, CC BY-SA 4.0.",
+        "notice_path": "notices/desk-public-v1.txt"
+      }
+    },
+    {
+      "source_item_id": "beir-nfcorpus-v1",
+      "origin": "dataset",
+      "dataset_id": "beir-nfcorpus",
+      "language": "en",
+      "fingerprint": "449dc9db91733255261db3766e20a963f395dde928a86a7afe08f127946db866",
+      "corpus_sha256": "5c9e5a61c7fb0b1b972f0f2a2d29ad941991546b1b331187928418c3b693d510",
+      "license": {
+        "id": "CC-BY-SA-4.0",
+        "text_url": "https://huggingface.co/datasets/BeIR/nfcorpus/raw/b5026a0e96e8a7ac4f95f482a596389289d46269/README.md",
+        "text_sha256": "f989282ab56b5a7b9cf2328e2e96bc6a74207fe16b9bd517fe9a2d289b692eb6",
+        "attribution": "NFCorpus documents from the BEIR benchmark, CC BY-SA 4.0.",
+        "notice_path": "notices/desk-public-v1.txt"
+      }
+    },
+    {
+      "source_item_id": "beir-fiqa-v1",
+      "origin": "dataset",
+      "dataset_id": "beir-fiqa",
+      "language": "en",
+      "fingerprint": "5eb927312d7f75885f3da3cab6840c1b98b3b1777781eed5d6e6bc42e1555d06",
+      "corpus_sha256": "5cbb5c1aff058e08209660f4bb56f94f193aec4d7502ac70e99d5f0c9ef48544",
+      "license": {
+        "id": "CC-BY-SA-4.0",
+        "text_url": "https://huggingface.co/datasets/BeIR/fiqa/raw/979c07a7cb5ccc6ca009792241fa1250b98055dd/README.md",
+        "text_sha256": "aa8389d527feaffdf7ac73b708914155df2781ad9d2a8d146287f1abc7fc762f",
+        "attribution": "FiQA posts from the BEIR benchmark, CC BY-SA 4.0.",
+        "notice_path": "notices/desk-public-v1.txt"
+      }
+    }
+  ]
+}

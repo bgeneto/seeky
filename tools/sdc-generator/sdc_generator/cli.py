@@ -49,6 +49,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         cache=Path(args.cache),
         output=Path(args.output),
         repo_root=_repo_root(args.repo_root),
+        datasets_dir=None if args.datasets is None else Path(args.datasets),
     )
     print(manifest["corpus_hash"])
     return 0
@@ -124,6 +125,11 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--cache", required=True)
     build.add_argument("--output", required=True)
     build.add_argument("--repo-root", default=None)
+    build.add_argument(
+        "--datasets",
+        default=None,
+        help="prepared datasets of a desk profile (default: <repo>/bench/datasets)",
+    )
     build.set_defaults(handler=_cmd_build)
 
     verify = subparsers.add_parser("verify", help="verify a generated corpus")

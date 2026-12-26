@@ -1,0 +1,944 @@
+{
+ "schema_version": 1,
+ "template_id": "syn-desk-articles-en-v1",
+ "kind": "texts",
+ "domain": "desk-articles-en",
+ "texts": [
+  {
+   "id": "art-en-001",
+   "language": "en-US",
+   "title": "Why the pH meter drifted every morning in the protein room",
+   "topic": "laboratory",
+   "paragraphs": [
+    "For about three weeks the bench meter next to the cold cabinet would not hold a reading. You put the electrode in the 7.00 buffer, the number climbed to 7.11, sat there, then slid back to 6.94. Calibration passed some days and failed on others, with a slope as low as 88 percent. Two people had already replaced the buffers, which was reasonable and changed nothing.",
+    "The clue was that the drift was worst first thing on Mondays. The electrode spends the weekend in storage solution, so it should have been at its happiest. When I looked at it against a lamp, the small porous junction on the side of the body, where the reference solution is supposed to seep out, was tan instead of white. Most of the week's samples are protein digests. Protein had been settling in that pinhole and partly sealing it, and a reference half that cannot make good liquid contact gives exactly this slow, wandering potential.",
+    "I soaked the tip for one hour in a pepsin solution in dilute hydrochloric acid, rinsed it, drained the old fill solution, refilled with fresh 3 molar potassium chloride to just under the fill hole, and left the hole open during use. The slope came back to 97 percent and the 7.00 buffer settled in under twenty seconds.",
+    "From now on whoever runs digests rinses the electrode in water straight after the last sample, not after lunch, and the pepsin soak goes on the Friday checklist every second week. The fill cap must be open while measuring and closed for storage. If the junction looks discolored again, clean it before you touch the calibration, because calibrating a blocked electrode only teaches the meter a wrong answer."
+   ]
+  },
+  {
+   "id": "art-en-002",
+   "language": "en-US",
+   "title": "Static charge and the wandering weighing boats in January",
+   "topic": "laboratory",
+   "paragraphs": [
+    "Note for everyone who uses the analytical balance in room 12.",
+    "Last week Priyanka reported that a polystyrene boat weighing about 1.8 grams gave three different results in three minutes, differing by as much as 2 milligrams, with the draft shield closed and the bubble level centered. The balance passed its internal adjustment and behaved perfectly with the steel check weight. The fault only appeared with plastic on the pan.",
+    "The building's heating has been on full since the cold spell, and the hygrometer in that room read 19 percent relative humidity. In air that dry, a plastic boat pulled off a stack keeps its charge for a long time. The charged boat is attracted to the metal and glass around the pan, and the balance cannot tell that pull apart from weight. It can read high or low depending on which surface is closest, and it changes as the charge slowly leaks away, which is why it looks like drift.",
+    "Until spring, please do the following. Weigh into aluminum pans or glass where the method allows it. If you must use plastic, set the boat inside the grounded metal ring that is now in the drawer under the balance, or pass it a few times in front of the ionizing bar before taring. Do not rub the boat with a tissue, which makes it far worse. If the last digit keeps creeping in one direction for more than thirty seconds, suspect charge before you suspect the instrument, and do not call for service.",
+    "I have put a second bowl of water in the room as well, although I doubt it will do much in a space that size."
+   ]
+  },
+  {
+   "id": "art-en-003",
+   "language": "en-US",
+   "title": "Balancing a swing-bucket centrifuge when you have five tubes",
+   "topic": "laboratory",
+   "paragraphs": [
+    "New students often believe that an odd number of tubes always needs a water-filled dummy. It does not, and knowing why saves time and avoids one more unlabeled tube floating around the bench.",
+    "A rotor is balanced when the center of mass of everything in it sits on the axis. In a rotor with twelve positions, numbered like a clock, three tubes of equal mass at 12, 4, and 8 form an equilateral triangle and cancel each other exactly. Two tubes opposite each other, say at 1 and 7, also cancel. Put both groups in together and you have five tubes, perfectly balanced: positions 12, 4, 8, 1, and 7.",
+    "The same trick works for seven, which is a triangle plus two opposite pairs. It does not work for one tube, and it does not work for eleven, since eleven would leave a single empty hole, which is the same imbalance as a single tube.",
+    "Two cautions. The geometry only holds if the tubes really have equal mass, so check them on the top-loading balance and match them to within a tenth of a gram. Tubes filled to the same line with liquids of different density are not equal; a tube of heavy sucrose solution across from a tube of water will shake the machine. Second, in a swing-bucket rotor all buckets must be hung on their pins even when empty, because the bucket itself is part of the balance.",
+    "If the machine starts to hum in a way you do not recognize, press stop and stay with it until it has slowed. Do not open the lid and do not try to steady anything by hand."
+   ]
+  },
+  {
+   "id": "art-en-004",
+   "language": "en-US",
+   "title": "Freezer labels that survive ethanol, frost, and five years",
+   "topic": "laboratory",
+   "paragraphs": [
+    "Summary of the inventory we did on the minus eighty freezer between 3 and 7 March, and the rule that follows from it.",
+    "We opened 41 boxes and counted 2,906 tubes. In 214 of them the writing was partly or completely unreadable. Almost all of these had been written with an ordinary permanent marker directly on the tube wall. The ink is called permanent because water does not move it, but ethanol dissolves it at once, and our benches are wiped with 70 percent ethanol many times a day. A gloved finger still damp from the spray bottle is enough to remove a sample's identity. A further 63 tubes had paper stickers that had curled off and were lying loose in the bottom of their boxes. We could reassign only nine of those with certainty.",
+    "Every unreadable tube that could not be traced to a notebook entry was set aside in box U for the principal investigators to look at before anything is discarded.",
+    "The rule from today is as follows. Tubes going to minus eighty carry a printed thermal-transfer label rated for that temperature, applied to a dry tube at room temperature and wrapped so that it overlaps itself. The label shows the box code, a running number, and the date. Everything else about the sample lives in the shared inventory sheet, not on the tube, so that nobody is tempted to squeeze a concentration in two-point handwriting onto a lid. Lids may be color dotted, but a color is never the only identifier.",
+    "Anyone leaving the group hands over their boxes with the sheet complete. Boxes without a sheet will not be given a shelf."
+   ]
+  },
+  {
+   "id": "art-en-005",
+   "language": "en-US",
+   "title": "The two cuvettes that were never really a matched pair",
+   "topic": "laboratory",
+   "paragraphs": [
+    "Dear Tobiah,",
+    "You asked why your protein standards came out with a small negative intercept on the double-beam instrument and not on the single-beam one. I spent an hour on it this afternoon and I think I have it.",
+    "I filled both of your quartz cuvettes with the same water and put one in the reference holder and one in the sample holder. A matched pair should read zero, or very nearly. At 280 nanometers yours read minus 0.014. When I swapped them it read plus 0.015. So the difference travels with the cells, not with the holders. One of them has a faint cloudy patch low on one optical face, exactly where the beam passes, and it absorbs a little more than its partner. It was sitting in your reference position, so its extra absorbance was subtracted from every sample.",
+    "The single-beam instrument did not show it because there you blank and measure in the same cell. Whatever that cell absorbs cancels itself.",
+    "I tried an overnight soak in a mild detergent, then a short rinse with dilute nitric acid, and the patch is still there, so I believe the surface is etched. Probably somebody left a strong base standing in it. I would not throw it away. Mark it with a scratch on the frosted side, use it only for single-beam work, and always insert it facing the same way.",
+    "For the double-beam instrument, run the water-against-water check before each session and write the number in the log. If it is more than 0.005 in either direction, clean the cells; if it stays, borrow the pair from the second floor. And please stop holding them by the clear sides. I could see your thumbprint from across the room.",
+    "Best, Ilse"
+   ]
+  },
+  {
+   "id": "art-en-006",
+   "language": "en-US",
+   "title": "The tape turned dark but the load was not sterile",
+   "topic": "laboratory",
+   "paragraphs": [
+    "Incident record, media preparation room.",
+    "On Tuesday the plates poured from the morning batch of agar were fine, but the glassware sterilized in the same run grew colonies when used for a control. The indicator tape on the outside of every bundle had developed its dark stripes, and the cycle printout showed 121 degrees Celsius held for twenty minutes. Nothing looked wrong on paper.",
+    "The glassware had been packed by a new colleague who was, understandably, being careful. Each empty flask had its cap screwed down tight and was then sealed inside a closed autoclave bag, so that it would stay clean on the way upstairs. Steam sterilizes because it condenses on surfaces and gives up a great deal of heat as it does so. Inside a closed, dry flask there is no steam at all, only trapped air being heated, and dry air at 121 degrees for twenty minutes kills very little. The tape was outside the bag, where steam reached it without any difficulty. It told us the bundle had been through the autoclave, which is all it can tell.",
+    "We repeated the run with a spore strip placed inside a capped flask and another inside a loosely capped one. After incubation the capped strip grew and the loose one did not.",
+    "Corrective steps. Caps are backed off a quarter turn and covered with foil. Bags stay open at the top until the cycle has finished. Loads are packed with space between items so air can drain out downward. A spore test goes in the hardest position of a typical load on the first Monday of each month, and the result is filed with the printouts. No one is at fault here; the packing instruction taped to the wall said \"seal all items\" and has been removed."
+   ]
+  },
+  {
+   "id": "art-en-007",
+   "language": "en-US",
+   "title": "Chasing a zinc blank back to the black rubber stoppers",
+   "topic": "laboratory",
+   "paragraphs": [
+    "Our procedural blanks for trace zinc in stream water had been reading between 8 and 30 micrograms per liter, which is higher than several of the real samples and very uneven from bottle to bottle. An uneven blank cannot be subtracted, so the whole April series had to be held back.",
+    "We worked through the chain one link at a time, preparing five blanks at each stage. Water straight from the purifier into an acid-washed tube read below the detection limit of 0.5. The nitric acid added to water read below 1. Water passed through the filtration setup into the same kind of tube read 2. Water stored for two days in the sample bottles with their own screw caps read below 1. Then we tested the flasks we use to collect filtrate, which are closed with black rubber stoppers while they wait for the instrument, and the values jumped to 19, 7, 26, 11, and 14.",
+    "Zinc oxide is a common ingredient in the manufacture of rubber, where it helps the curing reaction. Acidified water touching the underside of a stopper, or even a drop condensing there and falling back, picks some of it up. How much depends on whether the flask was tipped or bumped on the way down the corridor, which explains the scatter.",
+    "We have switched to PTFE-lined caps for every vessel that will hold an acidified solution. All rubber has been removed from the metals bench and placed in a drawer labeled for organic work only. We also stopped using the powdered gloves left over in the stock cupboard, since glove powder can carry zinc too, although we did not test them.",
+    "After the change ten blanks averaged 0.7 with none above 1.2. The April samples were still in their original bottles and have been refiltered and analyzed again."
+   ]
+  },
+  {
+   "id": "art-en-008",
+   "language": "en-US",
+   "title": "Asking only the members who stayed about the swimming club",
+   "topic": "statistics",
+   "paragraphs": [
+    "Comment on the draft annual report, section four.",
+    "The draft states that 91 percent of members are satisfied or very satisfied with the new lane booking system and concludes that the change has been well received. I do not think the data can carry that sentence, and I would rather we fix it now than have somebody point it out at the general meeting.",
+    "The questionnaire went out in November to everyone on the current membership list. The booking system was introduced in February. Between February and November the list shrank from 388 to 301. Some of those 87 people moved away or stopped swimming for reasons of health, but the secretary's inbox holds at least a dozen messages from people who said they could no longer get a morning lane and were not renewing. They are exactly the people most likely to dislike the system, and by construction none of them received the form. We surveyed those who were able to live with it.",
+    "There is a second, smaller filter on top of the first. Of the 301 who were asked, 122 replied. We know nothing about whether the other 179 are content, indifferent, or about to leave.",
+    "I propose three changes. First, report the figure as 91 percent of the 122 current members who responded, with both numbers visible. Second, send a short form of three questions to the 87 leavers, asking why they left without suggesting the booking system as the answer. Even twenty replies would tell us whether it was a common reason. Third, put the membership totals for February and November next to the satisfaction figure, so that a reader sees both at once.",
+    "If the committee prefers not to contact former members, then the report should simply say that their views are not known."
+   ]
+  },
+  {
+   "id": "art-en-009",
+   "language": "en-US",
+   "title": "Patients who enroll on their worst week tend to improve",
+   "topic": "statistics",
+   "paragraphs": [
+    "I was asked to look at the pilot of the breathing exercise program for chronic back pain before the clinic applies for funding. The headline is that average pain fell from 7.4 to 5.6 on a ten-point scale over six weeks. The patients are pleased and the physiotherapists are too. My concern is how people got into the pilot.",
+    "To be eligible, a patient had to report a score of 7 or higher at the screening visit. Back pain of this kind rises and falls from week to week. Someone whose usual level is 6 will qualify if screening happens to fall in a bad week, and will not qualify in an ordinary one. So the group admitted is loaded with people who were above their own average on the day they were measured. Measure them again at almost any later time and the average will be lower, whether they did the exercises, took up knitting, or did nothing.",
+    "We can see a hint of this in the records. Forty-four patients had a score from a routine visit two or three months before screening. Their average then was 6.1. That is not far from the 5.6 at the end.",
+    "This does not show that the exercises are useless. It shows that a before-and-after comparison in this design cannot separate their effect from the natural return toward each person's usual level.",
+    "For the next round I recommend that eligibility be decided from two scores a fortnight apart, and that the baseline used in the analysis be a third score taken after that. More important, half of the eligible patients should be assigned by lot to start six weeks later. The waiting group has had the same selection, so whatever it improves by on its own can be subtracted. Twenty-five per group would be a modest but honest start."
+   ]
+  },
+  {
+   "id": "art-en-010",
+   "language": "en-US",
+   "title": "The hospital that wins every category yet loses overall",
+   "topic": "statistics",
+   "paragraphs": [
+    "This is a short worked example I use when somebody wants to rank two units by a single percentage.",
+    "Take two hospitals performing the same kind of emergency repair. Over a year, Northgate has 1,000 patients and 850 recover without complications, a rate of 85 percent. Riverside has 1,000 patients and 780 recover well, a rate of 78 percent. A newspaper table would put Northgate first, and many people would choose where to be taken accordingly.",
+    "Now divide the patients by how ill they were on arrival. At Northgate, 900 arrived in a stable condition, and 801 of them did well, which is 89 percent. The other 100 arrived critical and 49 did well, or 49 percent. At Riverside, only 400 arrived stable, and 368 recovered well, which is 92 percent. The remaining 600 were critical, and 412 did well, close to 69 percent.",
+    "Riverside is better for stable patients and much better for critical ones. There is no third kind of patient. It still comes out behind in the total because three fifths of its caseload is the difficult kind, while at Northgate the difficult kind is one tenth. The overall figure is mostly a description of who walked in, or was carried in, through the door.",
+    "The lesson is not that totals are always wrong and subgroups always right. Severity is a sensible thing to split by here because it is fixed before treatment begins and strongly affects the outcome. Splitting by something the treatment itself changes, such as the number of days spent in intensive care, can manufacture a reversal that means nothing. Before choosing which table to show, say what decision the reader is trying to make and which differences between the groups existed before anyone lifted a scalpel."
+   ]
+  },
+  {
+   "id": "art-en-011",
+   "language": "en-US",
+   "title": "Thirty fish in three tanks are not thirty samples",
+   "topic": "statistics",
+   "paragraphs": [
+    "Review of a student proposal on the effect of blue lighting on growth in small freshwater fish.",
+    "The question is interesting and the handling plan is gentle and well described. The problem is in the analysis. The design has one tank under blue light, one under white light, and one in dim conditions, with ten fish in each. The proposal then compares the three lighting treatments with ten replicates apiece.",
+    "The fish in one tank are not ten independent tests of the light. They share the same water, the same filter, the same position on the rack, the same temperature, and whatever bacteria happen to bloom there. If the blue tank grows faster, the cause could be the light, or it could be that the tank stands nearest the window or that its pump moves more water. No number of extra fish in that tank can tell those apart. The thing that received a treatment is the tank, so there is one replicate per treatment, and with one replicate there is no estimate of how much tanks differ from each other when treated alike.",
+    "I suggest at least four tanks per lighting condition. Six fish in each of twelve tanks uses 72 fish instead of 30, which needs approval, but it answers the question. Assign the conditions to rack positions by drawing lots, and rotate positions weekly if the rack is unevenly warm. Analyze the mean length per tank, or fit a model that includes tank as a random effect. Do not simply pool the fish and run the test as before.",
+    "If twelve tanks cannot be had, the study can still be done as a description of growth in three setups, written up without any claim about light. That is a legitimate first-year project and I would be happy to supervise it."
+   ]
+  },
+  {
+   "id": "art-en-012",
+   "language": "en-US",
+   "title": "Stopping the button color test the day it looked good",
+   "topic": "statistics",
+   "paragraphs": [
+    "Hi Dagny,",
+    "You wrote that the green sign-up button reached significance on Thursday, day nine, with a p value of 0.041, and that you switched the test off that afternoon. I am sorry to be the person who says this, but I would not act on that number.",
+    "The plan in the ticket was to run for four weeks. What happened instead is that the dashboard was opened every morning, and the test ended on the first morning that it showed what we hoped for. A threshold of 0.05 promises a one in twenty chance of a false alarm when you look once, at a moment chosen in advance. When you look every day and stop at the first crossing, you have given chance many opportunities. With daily looks over a few weeks, two identical buttons will cross that line at some point far more often than one time in twenty, commonly one in four or worse. The curve wanders, and you photographed it at a flattering moment.",
+    "There is also the calendar. Nine days contain two Tuesdays and Wednesdays but only one weekend, and our weekend visitors behave quite differently.",
+    "What I would do is restart with a fresh count, decide the sample size before the first visitor arrives, and run whole weeks. With the current sign-up rate of about 3 percent, detecting an improvement to 3.6 percent needs on the order of fourteen thousand visitors per button, which is roughly the four weeks in the ticket. If you want the freedom to stop early, we can use a sequential design with stricter thresholds at each planned look, and I will set up the boundaries. What we cannot do is keep the ordinary threshold and peek.",
+    "Happy to go through a simulation with you on Monday. It is more convincing than my saying so."
+   ]
+  },
+  {
+   "id": "art-en-013",
+   "language": "en-US",
+   "title": "Question order changed the answer about park closing hours",
+   "topic": "statistics",
+   "paragraphs": [
+    "Notes from the pretest of the neighborhood questionnaire, shared before we print anything.",
+    "We tried two versions on 160 passers-by, alternating which sheet was handed out. Both contain the question \"Should Linden Park stay open until midnight in summer?\" with the answers yes, no, and no opinion. The only difference is what comes before it.",
+    "In version A the question is preceded by three items about broken lamps, litter after weekends, and noise heard from nearby flats. In version B it is preceded by items about evening exercise, places for young people to meet, and the heat inside buildings in July. Support for later opening was 34 percent in version A and 58 percent in version B. With eighty people per version, a gap of 24 points is far larger than we would expect from the luck of who got which sheet.",
+    "Neither version tells a lie. Each simply reminds the reader of a particular set of considerations a few seconds before asking for a judgment, and many people have no settled view on closing hours, so they answer from whatever is fresh in mind.",
+    "My recommendation is to ask the closing hour question first, before any item that leans either way, and to put the specific problems and benefits afterward. For those later items we should rotate the order between print runs. We should also reword the main question so it names both choices, for example \"Should the park close at ten, as now, or stay open until midnight?\" A bare yes-or-no question tends to collect extra yes answers from people who would like to be agreeable.",
+    "Whatever we decide, the final report should print the questions in the order they were asked. A percentage without its questionnaire is not worth much."
+   ]
+  },
+  {
+   "id": "art-en-014",
+   "language": "en-US",
+   "title": "A positive screening result is usually a false alarm",
+   "topic": "statistics",
+   "paragraphs": [
+    "Background sheet for the volunteers who answer the telephone during the screening campaign.",
+    "Callers who receive a positive first test often assume they almost certainly have the condition. You should understand why that is wrong, so that you can reassure them honestly without telling them to ignore the letter.",
+    "Suppose we test 100,000 people from the general population and that 1 in 1,000 of them has the condition. That is 100 people who have it and 99,900 who do not. The test is good: it detects 95 of every 100 affected people. It is also correctly negative for 98 of every 100 unaffected people. So among the affected it flags 95. Among the unaffected it wrongly flags 2 percent of 99,900, which is 1,998.",
+    "Altogether 2,093 people receive a positive letter. Only 95 of them have the condition, about 4.5 percent, or roughly one in twenty-two. The test has not failed. The condition is simply so rare that a small error rate applied to a very large healthy group produces far more positives than the true cases do.",
+    "The figure is different for people in the high-risk clinic, where perhaps 1 in 20 is affected. There the same test is right about a positive roughly seven times in ten. Please do not quote the campaign figure to someone who has been referred by that clinic.",
+    "A suitable thing to say is: \"A positive result means you need the second test. Most people who are called back turn out not to have the condition, but the only way to know is to attend.\" Then offer to book the appointment while they are still on the line. Do not estimate an individual caller's risk, and pass any question about symptoms to the duty nurse."
+   ]
+  },
+  {
+   "id": "art-en-015",
+   "language": "en-US",
+   "title": "The backups that all succeeded and could not be opened",
+   "topic": "operations",
+   "paragraphs": [
+    "Post-incident review, records server.",
+    "On 14 May the disk holding the records database failed. The nightly backup job had reported success for 212 consecutive nights, the copies were present on the storage box in the other building, and their sizes grew steadily as one would expect. Restoring took four days instead of two hours, and for most of that time we did not know whether it would be possible at all.",
+    "The backups are encrypted before they leave the server, which is right. The passphrase was held in a configuration file on that same server, readable only by the backup account, which also seemed right. There was no other copy. The person who set it up had meant to add it to the sealed envelope in the safe and the ticket for doing so was closed when the job first ran green.",
+    "We recovered because a technician had cloned the system disk in February before a firmware update and had not yet wiped the clone. The configuration file was on it and the passphrase had not been changed since. That was luck and nothing else.",
+    "Three things follow. The passphrase now exists on paper in the safe and in the password store used by the two senior administrators, and the runbook says where. A restore rehearsal runs on the first Wednesday of each month on a spare machine that has never talked to the records server, and the person doing it may use only what the runbook lists. The rehearsal counts as passed when a named table can be queried, not when the decryption command exits without error. Finally, the green mark on the dashboard has been renamed from \"backup OK\" to \"backup written\", because that is all it ever measured.",
+    "No data older than the last nightly copy was lost. Entries made on the morning of the 14th were typed in again from the paper forms."
+   ]
+  },
+  {
+   "id": "art-en-016",
+   "language": "en-US",
+   "title": "Three in the morning, one expired certificate, no door access",
+   "topic": "operations",
+   "paragraphs": [
+    "Timeline and notes, written while it is still fresh.",
+    "At 03:00 on Sunday the certificate on the internal sign-in service reached the end of its validity. At 06:40 the weekend porter found that the staff entrance would not accept any badge. The door controller checks each badge against the directory over an encrypted connection, and it correctly refused to talk to a server presenting an expired certificate. It has no offline list. He let people in through the loading bay and telephoned me at 06:55.",
+    "At 07:30 I was at the console and could not sign in either, for the same reason. The local emergency account on the sign-in server still worked from the physical keyboard. I issued a new certificate from our internal authority, restarted the service at 08:05, and doors and logins recovered within two minutes.",
+    "Why did nobody see it coming? We do send warnings at thirty, fourteen, and three days. They go to a mailbox that belonged to Anselm, who moved to another department in the autumn. The mailbox still exists and still receives, so nothing bounced. The monitoring system checks that the public website certificate is healthy and had never been told about any internal one.",
+    "What has been done since: an inventory of every certificate we issue, nineteen in all, with the expiry date of each; a check in monitoring that turns amber at thirty days and pages the person on call at seven; warnings redirected to the team address. Still open is the door controller. Facilities and I want it to keep a cached list of valid badges for twelve hours so that a failure of our servers does not become a failure of the front door. The vendor says the setting exists and we have not yet tested it."
+   ]
+  },
+  {
+   "id": "art-en-017",
+   "language": "en-US",
+   "title": "A full disk with nothing on it to delete",
+   "topic": "operations",
+   "paragraphs": [
+    "Keeping this note because it fooled two of us for an hour and will fool somebody again.",
+    "The symptom was an application server refusing uploads with \"no space left on device\". The volume is 80 gigabytes. The space report said 100 percent used. Adding up every file we could find, including hidden ones, gave 23 gigabytes. Where were the other 57?",
+    "They were in a file that no longer had a name. The log rotation job had been changed the week before: it moved the old log aside, compressed it, and deleted the original, but the line that told the service to reopen its log had been dropped in the edit. The service kept its file handle and carried on writing into the deleted file. The system does not free the blocks of a deleted file while any process holds it open, and a tool that walks the directory tree cannot see something that is in no directory.",
+    "To find it, list open files and filter for those with a link count of zero. Ours showed the logging process holding 57 gigabytes. Restarting that one service released the space immediately. If a restart is not possible at that moment, the handle can be truncated through the process's entry in the proc file system, which keeps the service up but loses whatever is in the file.",
+    "The rotation job has its reopen signal back. I also added an alert for a volume where the space report and the directory total disagree by more than ten gigabytes, which would have told us the answer at the start. A second alert at 85 percent full already existed, but the growth was fast enough that it fired on Saturday night and nobody was looking at that channel."
+   ]
+  },
+  {
+   "id": "art-en-018",
+   "language": "en-US",
+   "title": "Virtual machine clock drift that looked like wrong passwords",
+   "topic": "operations",
+   "paragraphs": [
+    "From Monday afternoon until Tuesday noon, users of the reporting system were told their passwords were wrong. They were not. Several reset them, which made no difference and added thirty entries to the help queue.",
+    "The sign-in exchange we use puts a timestamp inside every request, and the server rejects any request whose time differs from its own by more than five minutes. This stops an intercepted request from being replayed later. The reporting machine is virtual. On Monday it had been paused for a host maintenance and resumed, and its clock carried on from where it stopped, seven minutes and some seconds behind. Every request it forwarded looked stale.",
+    "It should have corrected itself. The time service on that guest was configured to adjust only by small steps, a setting chosen long ago to avoid sudden jumps that upset a scheduler. With that setting, closing a gap of seven minutes would have taken days.",
+    "I stepped the clock once by hand and logins worked at once. The configuration now allows a large step when the service starts or when the machine resumes, and small corrections otherwise. All guests take time from our two internal time servers and no longer from the host's clock, so that we do not have two sources correcting each other.",
+    "The lasting change is in monitoring. Offset from the reference is now collected from every server each five minutes, with a warning at two seconds. The error message shown to users cannot be changed, unfortunately, so the help desk script has a new first question: does the same password work on the mail system? If yes, call us about the clock before resetting anything."
+   ]
+  },
+  {
+   "id": "art-en-019",
+   "language": "en-US",
+   "title": "One patch cable in two sockets took down the floor",
+   "topic": "operations",
+   "paragraphs": [
+    "Short report for the department heads, without jargon as far as I can manage it.",
+    "At about 10:15 yesterday the whole second floor lost its network. Phones showed \"registering\", screens froze, and the printers vanished. Service returned at 11:02.",
+    "The cause was a single cable. In the small meeting room there is a little five-port box under the table so that visitors can plug in. Somebody tidying up found a loose cable end and pushed it into a free socket. The other end of that cable was already in the same box. This made a circle.",
+    "Network equipment of this kind passes certain announcements out of every socket except the one they arrived on. Given a circle, an announcement goes out of one end, comes back in the other, and is sent out again, forever, doubling as it goes. Within seconds the box was producing so much traffic that the main switch in the cupboard, and everything attached to it, had no time for anything else.",
+    "It took us most of the hour to find it because the management page of the main switch was itself unreachable under the load. We ended up unplugging its cables one at a time and watching the activity lights.",
+    "The person who plugged in the cable did nothing unreasonable. The fault is that our equipment allowed one mistake under one table to stop a floor. We have now turned on loop protection on the main switches, which shuts a socket down if it hears its own messages coming back. The little box has been removed and replaced with two sockets wired directly to the cupboard. If you know of other small boxes like it under desks, please tell us. We would much rather collect them than discover them this way."
+   ]
+  },
+  {
+   "id": "art-en-020",
+   "language": "en-US",
+   "title": "The missing blanking panel and the hot front of rack two",
+   "topic": "operations",
+   "paragraphs": [
+    "Ticket notes, server room temperature warnings.",
+    "The warnings started on the 2nd: inlet temperature above 30 degrees on the top three machines in rack two, mostly in the afternoons. The cooling unit reported normal operation and a supply temperature of 19 degrees, and the other racks were between 20 and 22. The first suggestion was that the cooling unit needed servicing, and a visit was booked.",
+    "Before the engineer came I taped thermometers at five heights on the front of rack two. From the bottom up they read 20, 21, 23, 29 and 33. The cold air was plainly arriving, and something was warming it on the way up. Behind a tangle of cables at mid height I found an empty space two units tall with no cover on it. An old appliance had been taken out in late January and the gap left open. Servers pull air in at the front and push it out at the back, so the back of the rack is at a slightly higher pressure than the front at that level. Hot exhaust was coming straight through the hole and being drawn into the machines above.",
+    "I fitted a blanking panel, which cost almost nothing and took four minutes. Within a quarter of an hour the five readings were 20, 20, 21, 21 and 22. The visit from the engineer has been cancelled.",
+    "For the future, anyone removing equipment fits a panel before closing the ticket, and there is now a small box of spare panels on the shelf by the door so that nobody has an excuse. The temperature alarm threshold stays at 30. It did its job; we just took three weeks to believe it, because the warnings cleared each evening as the load dropped."
+   ]
+  },
+  {
+   "id": "art-en-021",
+   "language": "en-US",
+   "title": "Runbook for lowering the address record lifetime before moving",
+   "topic": "operations",
+   "paragraphs": [
+    "This covers moving the ticketing system to its new address without a morning of people reaching the old one. The same steps apply to any internal service known by a name.",
+    "Machines that look up a name keep the answer for as long as the record says they may. Our record currently says 86,400 seconds, a full day. If we simply change the address on the morning of the move, some computers will go on using yesterday's answer until tomorrow.",
+    "1. At least two days before the move, lower the lifetime on the record to 300 seconds. Change nothing else. The wait matters: copies handed out just before this change are still valid for a day. 2. On the day before, check from three different machines that the lifetime returned is 300 or less. 3. At the move, stop writes on the old server, copy the data, start the new server, and only then change the address in the record. 4. Leave the old server running a plain page that says the system has moved and to restart the browser. Watch its access log. Anything still arriving after fifteen minutes has its own cache or an entry typed in by hand, and needs a visit. 5. Three days later, if all is quiet, raise the lifetime back to 3,600 seconds and switch the old server off.",
+    "Going back is the reason for keeping the lifetime short. If the new server misbehaves in the first hour, point the record at the old address again and within five minutes everyone follows. Remember that anything entered on the new system in that hour will not be on the old one, so decide beforehand who has the authority to call it, and at what time the decision closes. For this move it is Rosalind, and the cut-off is 10:00."
+   ]
+  },
+  {
+   "id": "art-en-022",
+   "language": "en-US",
+   "title": "Design note on idempotency keys for seat reservations",
+   "topic": "software",
+   "paragraphs": [
+    "Problem. A customer on a weak connection presses Reserve, the request reaches the server, the seat is booked, and the reply is lost. The application shows an error and offers to retry. The retry books a second seat. We saw 37 such pairs during the last festival weekend.",
+    "We cannot fix the network, so the server must be able to recognize that two requests express one intention. Disabling the button does not help, since the duplicate usually comes after a timeout, sometimes after the page has been reloaded.",
+    "Proposal. The client generates a random identifier when the reservation form is opened, not when the button is pressed, and sends it with every attempt. The server has a table keyed by that identifier holding the request fingerprint, a status, and the stored response. Handling a request begins by inserting the key. If the insert succeeds, this is the first time: carry out the booking and save the response, in the same transaction as the seat itself. If the insert collides with a finished entry, return the saved response unchanged. If it collides with an entry still in progress, answer that the request is being processed and ask the client to try again shortly.",
+    "The fingerprint guards against a client bug that reuses a key for a different seat. In that case we reject the request outright rather than silently returning the old booking.",
+    "Why not a unique rule on customer plus performance? Because people legitimately buy twice, for a friend who decides late, and the rule would refuse them.",
+    "Keys expire after 48 hours. That is far longer than any retry we have observed, and it keeps the table small. Open question: the box office terminal submits from a different code path and will need the same change, or it will remain the one place where duplicates can happen."
+   ]
+  },
+  {
+   "id": "art-en-023",
+   "language": "en-US",
+   "title": "Renaming a database column while the application stays up",
+   "topic": "software",
+   "paragraphs": [
+    "The column called \"surname\" in the members table has to become \"family_name\". A single rename statement runs in milliseconds and would break every running copy of the application that still asks for the old name, including the two we cannot restart until the night shift ends. So we do it in five steps, each of which can be rolled back on its own.",
+    "First, add family_name as a new, empty, nullable column. Old code ignores it.",
+    "Second, deploy code that writes both columns on every insert and update but still reads surname. From this point new changes stay in step. During a rolling deploy some servers will write only the old column, which is why this release has to be everywhere before the next step begins.",
+    "Third, copy the existing values across in batches of a few thousand rows, with a short pause between batches, updating only rows where the two columns differ. Running one giant update would hold locks long enough for sign-ins to time out. When the job finishes, count mismatches. The count must be zero, and we check it again the next morning.",
+    "Fourth, deploy code that reads family_name and still writes both. If something is wrong we can go back to reading the old column and lose nothing.",
+    "Fifth, after a week of quiet, stop writing surname, and in a later release drop it.",
+    "The step people want to skip is the fourth. It feels redundant to keep writing a column nobody reads, but it is the only thing that makes the switch reversible. Two other consumers read this table directly, the newsletter export and a yearly report, and both must be changed before the column is dropped. I have put them in the checklist by name."
+   ]
+  },
+  {
+   "id": "art-en-024",
+   "language": "en-US",
+   "title": "Review comments on caching user permissions in memory",
+   "topic": "software",
+   "paragraphs": [
+    "I like the direction. Looking up roles on every request was costing us three queries per page, and your measurements show the cache removes nearly all of them. I cannot approve it yet, for one reason that matters and two that are small.",
+    "The important one. Each application server now keeps its own copy of a user's permissions for fifteen minutes. When an administrator removes someone's access, only the server that handled the removal clears its entry. The other three will go on allowing that person in for up to a quarter of an hour. For a change of display preferences that would be fine. For revoking access to the payroll export it is not, and the administrator screen says \"access removed\", which will be believed.",
+    "There are a few ways out. We could publish a message on every permission change so that all servers drop the entry. We could store a version number per user that is bumped on change and checked on each request, which costs one cheap lookup in place of three. Or we could shorten the lifetime to thirty seconds and write on the screen that changes take up to half a minute. I prefer the version number because it has no missed-message failure.",
+    "Smaller points. The cache key is the user's login name, and logins can be reassigned after an account is deleted, so please key on the numeric identifier. And the cache has no size limit; with the nightly import touching every account it will grow to hold all of them.",
+    "Please also add a test with two cache instances: change a permission through one and assert that the other refuses on the next call. It would fail against the current patch, which is exactly why I want it."
+   ]
+  },
+  {
+   "id": "art-en-025",
+   "language": "en-US",
+   "title": "Birthdays that moved back one day for western users",
+   "topic": "software",
+   "paragraphs": [
+    "Bug report and fix.",
+    "Three members wrote that their profile showed a birthday one day earlier than the one they had entered. All three connect from places several hours behind our server, which is set to universal time. Nobody east of us had noticed anything.",
+    "The form sends a plain date such as 1987-04-12. The server turned it into a moment in time by assuming midnight universal time and stored that in a column of type timestamp with time zone. When the profile page was drawn, the browser converted the moment to the viewer's local time. Midnight on the 12th at zero offset is 19:00 on the 11th five hours to the west, and the page then printed only the date part. For users to the east the same conversion lands later on the 12th, so the date survived and the defect stayed hidden.",
+    "A birthday is not an instant. It is a label on a calendar, the same wherever it is read. The column is now of type date, the interface passes it around as a string of year, month, and day, and no time zone conversion touches it anywhere.",
+    "Migrating the old rows needed care. All of them had been written by the same path, so taking the date in universal time gives back what was typed. I checked this against the 300 records that also have a scanned paper form; all matched. Eleven rows had a time other than midnight, left over from the import of the old system, and I have listed those for manual checking instead of guessing.",
+    "The same pattern appears in the membership expiry date. It has not caused a complaint because the reminder goes out a week early, but it is wrong in the same way and I have opened a second ticket."
+   ]
+  },
+  {
+   "id": "art-en-026",
+   "language": "en-US",
+   "title": "Two files with identical names and an importer that disagreed",
+   "topic": "software",
+   "paragraphs": [
+    "The importer rejected a folder of 1,200 documents with the message \"duplicate name\" and then, when asked to skip duplicates, reported that it could not find one of the files it had just listed. Looking at the folder, there were indeed two entries that both read \"Résumé of hearing.txt\".",
+    "They are not the same name. In one, the letter é is a single code point. In the other, it is a plain e followed by a combining acute accent that the display draws on top of it. They look alike in every font we have, sort next to each other, and compare as different strings because they are different sequences of bytes. The second file came from a laptop whose file system hands names back in the decomposed form; the first was typed on one of the office machines.",
+    "Our importer made things worse by being inconsistent. The duplicate check normalized names to the composed form before comparing, so it saw a clash. The code that then opened the files used the normalized string as the path, and on the server there is no file with that exact byte sequence for the second entry.",
+    "The rule I have applied is to keep the name exactly as the file system gives it for every operation that touches the disk, and to normalize only a separate copy used for comparison and for search. When two names collide after normalization, both files are imported and the second gets a visible suffix, with a line in the import log that shows the code points of each. Silently choosing one would have lost a document.",
+    "The new test creates both forms explicitly from escape sequences, because an editor may helpfully rewrite a literal accented character when the test file is saved."
+   ]
+  },
+  {
+   "id": "art-en-027",
+   "language": "en-US",
+   "title": "Why page two of the audit list skipped some entries",
+   "topic": "software",
+   "paragraphs": [
+    "An auditor noticed that when she reviewed the queue of pending items page by page, approving as she went, some items never appeared. She was right, and the reason is in how we asked for the pages.",
+    "Page one asked for the first 50 pending items in order of creation. Page two asked for the next 50 after skipping 50. Between the two requests she had approved 20 items from page one, so they were no longer pending. The list had shifted up by 20 places. Skipping 50 now jumped over 20 items she had never seen. They were not lost, only passed over, and they would surface if she started again from the beginning, which is why it looked random.",
+    "The reverse happens in lists where new rows arrive at the top: rows slide down and the reader sees some twice.",
+    "The fix is to ask for items after the last one shown instead of after a count. The client sends back the creation time and identifier of the final row, and the query returns the next 50 that sort after that pair. The identifier is needed because the bulk loader creates hundreds of rows with the same timestamp, and ordering by time alone would leave ties that the database may break differently from one query to the next.",
+    "We give up something: there is no longer a way to jump to page 17. I asked the three auditors whether they ever do, and they search by reference number instead. The counter at the top now says how many remain rather than which page you are on.",
+    "One consequence to remember when adding other sort orders: each needs its own matching index and its own pair of values in the cursor, or the database will go back to reading the whole table for every page."
+   ]
+  },
+  {
+   "id": "art-en-028",
+   "language": "en-US",
+   "title": "The tabletop radio that only hummed after warming up",
+   "topic": "electronics",
+   "paragraphs": [
+    "Repair log, community workbench, job 214.",
+    "Owner's complaint: the radio plays well for a few minutes, then a low hum rises until speech is hard to follow. Switching off and waiting an hour restores it. The set is a mains-powered transistor receiver, I would guess from the 1970s, with a linear power supply.",
+    "A hum at twice the mains frequency that grows with warmth pointed me to the supply before the radio stages. With the back off, the large filter capacitor beside the transformer showed a domed top and a brown crust around one lead. On the oscilloscope the supply rail carried about 0.3 volts of ripple when cold and 1.9 volts after twelve minutes. Electrolytic capacitors lose electrolyte as they age; what remains behaves worse as temperature changes, and this one had clearly been venting.",
+    "Replaced the 2200 microfarad, 25 volt part with a new one of the same capacitance rated at 35 volts and 105 degrees. The new can is much smaller than the old, so I secured it with a dab of neutral-cure silicone and did not rely on the leads. Ripple is now 90 millivolts and stays there after an hour.",
+    "While in there: the dial lamp holder was loose and the fuse in the holder was rated 2 amps where the label on the chassis asks for 315 milliamps. Somebody had put in what they had. I fitted the correct slow type and told the owner why it matters, since a fuse that large would let the transformer cook before it gave way.",
+    "Parts cost was trivial. Time, about an hour and a half, most of it spent getting the knobs off without cracking them. Returned to owner on Saturday."
+   ]
+  },
+  {
+   "id": "art-en-029",
+   "language": "en-US",
+   "title": "A temperature sensor that was mostly measuring its neighbor",
+   "topic": "electronics",
+   "paragraphs": [
+    "Our first batch of room monitors read between three and four degrees high, every one of them, and the sensor supplier's data sheet promises half a degree. My first guess was a calibration offset in software, and I nearly wrote one. I am glad I did not.",
+    "The offset was not constant. Just after power on, a board agreed with the reference thermometer within 0.2 degrees. The error then climbed for about twenty minutes and leveled off. On boards powered from 12 volts it settled higher than on boards powered from 5 volts. A sensor with a fixed calibration error does none of that.",
+    "The sensor sits eight millimeters from a linear voltage regulator, over the same unbroken copper ground plane. The regulator drops the supply to 3.3 volts and turns the difference into heat. At 12 volts in and the 60 milliamps our radio module averages, that is a little over half a watt, a small figure that is plenty on a board in a closed plastic box. The copper carried the warmth across to the sensor's ground pad, which is its main thermal path.",
+    "A software correction would have been right only at one supply voltage, one radio duty cycle, and one amount of draft.",
+    "In the second revision the sensor moves to the far end of the board, on a narrow finger with a slot cut around it and no ground plane under the finger, just two thin traces for power and two for data. The case gets vent slots at that end, placed at the bottom. The regulator is changed to a switching type. Three prototypes of the new board stayed within 0.4 degrees of the reference over a full day at either supply voltage."
+   ]
+  },
+  {
+   "id": "art-en-030",
+   "language": "en-US",
+   "title": "Why spare lithium cells should not be stored full",
+   "topic": "electronics",
+   "paragraphs": [
+    "This is the guidance for the equipment cupboard, with the reasons, because a rule without reasons gets ignored by the second week.",
+    "Lithium-ion cells age even when nobody uses them. The chemical side reactions that eat capacity run faster when the cell is at a high state of charge and faster when it is warm. A cell kept fully charged at 4.2 volts on a sunny shelf can lose a fifth of its capacity in a year. The same cell kept near 3.8 volts, roughly 40 to 60 percent, in a cool cupboard loses a few percent.",
+    "Empty is not safe either. A cell left flat keeps discharging slowly through itself and any protection circuit. If its voltage falls far enough, copper inside can dissolve and later redeposit where it should not be. A cell that reads under 2.5 volts is not to be revived with patience and a bench supply. It goes in the recycling tin.",
+    "So: when you return a battery pack after a field day, charge or discharge it to the storage setting on the charger, which stops at about 3.8 volts per cell. Do this the same day. Check the shelf every six months and top up anything under 3.6. Label each pack with the date it was bought.",
+    "Packs that have swelled, been dented, or got wet do not go back into the cupboard at all. Put them in the metal box with sand by the back door and tell the technician. Do not puncture a swollen pouch to flatten it, however tempting the tidy result.",
+    "Charging is done on the tiled bench, never overnight, and never on top of the pile of cables."
+   ]
+  },
+  {
+   "id": "art-en-031",
+   "language": "en-US",
+   "title": "Hunting down the buzz that buried the shortwave bands",
+   "topic": "electronics",
+   "paragraphs": [
+    "For two months the club receiver had a rasping buzz across most of the bands below 10 megahertz. On the signal meter the noise floor sat five units higher than we remembered, which meant that the weak stations we like to chase were simply gone. Some members blamed the sun. The sun does not switch off at night when the building does, and our noise did.",
+    "That was the useful observation. Aurelio noticed that the buzz stopped at about 22:15 every Wednesday, shortly after the last evening group left. We borrowed a small battery-powered portable receiver, ran the main set from a battery too, and then switched off the circuit breakers one at a time with someone listening at the loudspeaker. The breaker for the ground floor corridor took the noise with it.",
+    "Walking the corridor with the portable held close to things, we found the peak at a new run of light fittings put in during the summer. Each has a small switching power supply. These chop the current tens of thousands of times a second, and a cheap one without proper filtering sends harmonics of that chopping back along the mains wiring, which then acts as a long antenna running past our own.",
+    "We showed the caretaker the difference with a recording. He took one fitting down and found no filter components in the supply at all, only empty places on its board where they belonged. The supplier has agreed to replace all fourteen. In the meantime we have moved the feed point of our wire antenna to the far end of the garden side and added ferrite chokes on the coaxial cable, which gained us about two units."
+   ]
+  },
+  {
+   "id": "art-en-032",
+   "language": "en-US",
+   "title": "One press of the button counted as four coffees",
+   "topic": "electronics",
+   "paragraphs": [
+    "The counter on the honor-system coffee machine was reporting about three times more cups than the beans could possibly have made. Before anyone accuses the night shift, here is what I found.",
+    "The device is a small microcontroller board with a push button wired between an input pin and ground, with the internal pull-up enabled. The program looked for the pin going low and added one. On the oscilloscope a single firm press does not produce a single clean fall. The metal contacts hit, spring apart, and hit again several times in the first few milliseconds, and often once more on release. The processor runs through its loop in microseconds and dutifully counted every bounce. A slow, soft press was worse than a sharp one.",
+    "There are two usual cures. In hardware, a resistor and capacitor on the input smooth the edges, ideally feeding a pin with hysteresis. In software, you accept a new state only after the pin has held it for some time. I chose software, since nothing needs soldering. The pin is now sampled every millisecond and a change counts only after twenty identical readings in a row. Twenty milliseconds is well beyond the longest bounce I captured, which was about 7, and too short for a person to notice.",
+    "I also count on the press and then ignore further presses for two seconds, because people who are unsure that it registered press again.",
+    "After a week the count is 61 and the bean consumption says somewhere around 60. The old totals cannot be corrected by dividing by three, since the number of bounces varied from press to press. I suggest we wipe them and start again without rancor."
+   ]
+  },
+  {
+   "id": "art-en-033",
+   "language": "en-US",
+   "title": "Ghost voltage on the spare wire in the conduit",
+   "topic": "electronics",
+   "paragraphs": [
+    "You asked whether the unused brown conductor in the conduit to the workshop annex is live, since your meter showed 74 volts on it with nothing connected at either end. It is almost certainly not fed by anything, but please understand why before you believe me.",
+    "Two insulated wires lying side by side for 25 meters form a small capacitor, with the insulation as the gap. The live conductor beside your spare one changes polarity a hundred times a second, and through that tiny capacitance it pushes a very small current into its neighbor. Your digital multimeter has an input resistance of about ten million ohms. A few microamps flowing through ten million ohms makes tens of volts, and the meter reports them honestly. The voltage is there, but there is next to nothing behind it.",
+    "To tell this apart from a real connection, the thing to do is load the wire. Some meters have a low impedance setting for exactly this purpose, which puts a few thousand ohms across the probes. A coupled voltage collapses to nearly zero the moment you select it. A conductor that is actually connected to the supply does not move.",
+    "If your meter has no such setting, do not improvise with a resistor held in your fingers. Borrow the two-pole voltage tester from the store, the one with two probes and a row of lamps. Test it on a known live socket first, then the wire, then the known socket again, so that a dead tester cannot reassure you.",
+    "And once you have shown it to be dead, connect both ends to earth or to terminals marked spare. A floating conductor will frighten the next person just as it frightened you."
+   ]
+  },
+  {
+   "id": "art-en-034",
+   "language": "en-US",
+   "title": "A door sensor that ate its coin cell in three weeks",
+   "topic": "electronics",
+   "paragraphs": [
+    "Design review of the shed door sensor, version one, and what goes into version two.",
+    "The estimate was eighteen months on a small coin cell of about 220 milliamp hours. The first five units died in between 19 and 24 days. That works out to an average drain of roughly 450 microamps, where the budget was 15.",
+    "I put a unit in series with a current meter that records over time. The radio transmissions were as expected, short spikes, a few per day. The trouble was the flat line between them. In sleep the board drew 4 microamps with the door open and 440 with the door shut.",
+    "The door contact is a reed switch that closes when the magnet on the frame is near. It was wired from the input pin to ground, with the microcontroller's internal pull-up holding the pin high. When the door is shut, which is to say almost always, the switch is closed and current flows from the supply through the pull-up to ground continuously. The internal resistor is around 7 kilohms effective at this pin, far lower than I had assumed without reading the table.",
+    "Version two drives the pull-up from a second pin. The processor wakes on a timer every half second, switches the pull-up on for some tens of microseconds, reads the contact, switches it off and sleeps. Door events are detected within half a second, which nobody will mind for a shed. An external resistor of one megohm was the other option, but a long wire and a high resistance pick up interference, and we had enough false alarms in the first trial without that.",
+    "Measured average on the reworked unit: 9 microamps. I will not promise eighteen months again until one has run for three."
+   ]
+  },
+  {
+   "id": "art-en-035",
+   "language": "en-US",
+   "title": "Why the snow in your pictures comes out dull gray",
+   "topic": "photography",
+   "paragraphs": [
+    "Several people showed me winter pictures at the last meeting with the same complaint: the field was brilliant white to the eye and looks like wet cement on the screen. The camera is not broken.",
+    "A light meter built into a camera does not know what it is pointed at. It assumes that, averaged over the frame, the world reflects a middling amount of light, and it sets the exposure to render what it sees as a middle tone. Point it at a street or a garden and the assumption is fair enough. Fill the frame with fresh snow, which reflects most of what falls on it, and the meter concludes that the day is extraordinarily bright and turns everything down until the snow becomes middle gray. Dark coats then turn black and lose all their folds. The same thing happens in reverse with a black dog on a black rug, which comes out washed and grainy.",
+    "The cure is to add exposure, against instinct. Start with plus one and a half stops of compensation in open snow and look at the histogram. You want the large hump near the right side without piling against the edge. If it touches the edge, the texture of the drifts is gone and no editing brings it back.",
+    "An alternative is to meter from something of known brightness. Fill the frame with your own open palm in the same light, open one stop more than the camera suggests, lock that, and recompose.",
+    "Shadows on snow are lit by the blue sky rather than the sun, so they photograph bluer than you remember seeing them. Leave some of that in. Snow with every shadow corrected to neutral looks like plaster."
+   ]
+  },
+  {
+   "id": "art-en-036",
+   "language": "en-US",
+   "title": "The box of negatives that smelled of salad dressing",
+   "topic": "photography",
+   "paragraphs": [
+    "Condition report on box 7 of the rambling society's photographic collection.",
+    "On opening the box there was a sharp smell of vinegar. It contains 46 glassine envelopes of strip negatives, dated by their captions from 1948 to 1955. In the envelopes at the bottom the strips are curled across their width, slightly brittle at the ends, and in nine cases the image layer has wrinkled into fine channels where the base beneath it has shrunk. The upper envelopes are flat and have little smell.",
+    "This is the breakdown of cellulose acetate film base. Moisture splits acetic acid from the plastic, and the acid then speeds up the same reaction, so once it has started it feeds itself, especially in a closed container. It cannot be reversed. It can be slowed very greatly by cold.",
+    "Recommendations in order. Take the affected envelopes out today and keep them apart from the rest, because the vapor will start the process in healthy film stored beside it. Do not put them in sealed plastic at room temperature, which holds the acid against them. Scan the worst strips first, emulsion side handled with care, while they can still be laid flat under glass. Rehouse everything in unbuffered paper enclosures. For the long term, the affected film should go into sealed freezer-grade bags with a humidity indicator, inside a second bag, in a freezer, and be allowed to reach room temperature fully before the bags are ever opened.",
+    "The society should also decide who pays attention to this after the present committee has changed. I suggest a line in the annual inventory: smell each box and note the result. It takes ten minutes and needs no equipment."
+   ]
+  },
+  {
+   "id": "art-en-037",
+   "language": "en-US",
+   "title": "Naming scanned slides when nobody knows the year",
+   "topic": "photography",
+   "paragraphs": [
+    "We have about 3,400 slides from the walking club to scan this year and four volunteers, each of whom would name files differently. Here is the scheme we will all use.",
+    "The filename records only things that cannot turn out to be wrong: the carousel or box it came from and the position within it. So the eleventh slide of the third box is b03_s011. It says nothing about the place or date. A name that says \"Glen Morrach 1971\" has to be changed when somebody at the reunion points out that the hut in the background was not built until 1974, and by then copies of it are in three places.",
+    "Everything we believe about the picture goes into the description fields of the file and into the shared list. Date is written as precisely as we honestly know it and no more. A full date if the mount is stamped, a year and month if the processing stamp gives that, and otherwise a range such as 1968 to 1972 with a note of the reason: \"red anorak appears in dated slides of this period\". Do not type the first of January as a stand-in. In two years nobody will remember that it meant nothing.",
+    "People are named only when a member has identified them, with the identifier's initials after the name.",
+    "Scan at 3,200 dots per inch, save the untouched scan in a lossless format, and do any spot removal on a copy. Note on the list if the slide was mounted backwards, which quite a few are; flip the copy, not the master.",
+    "The boxes go back on the shelf in their original order with their original labels, however odd. The order is itself a record of how somebody once thought about these trips."
+   ]
+  },
+  {
+   "id": "art-en-038",
+   "language": "en-US",
+   "title": "Green and magenta stripes in the sports hall pictures",
+   "topic": "photography",
+   "paragraphs": [
+    "Nuno, I looked through the 600 frames from the badminton tournament, and the problem you describe, where one shot is warm and the next is greenish with identical settings, is the hall lighting and not your camera.",
+    "Discharge lamps and many cheaper electronic ones do not glow steadily. Their output rises and falls with the mains, a hundred times each second here, and the color shifts during that cycle as well as the brightness. At your shutter speed of 1/1000 the camera catches a thin slice of the cycle. One frame lands on the peak and the next in the trough. With an electronic shutter the sensor is read line by line, so different rows see different moments, and that gives the horizontal bands across the far wall.",
+    "Things that help, roughly in order. Turn on the anti-flicker option, which delays each release by a few milliseconds so that the exposure falls near the peak. It costs you a little speed in a burst. Use the mechanical shutter for this hall. If the action allows it, 1/100 covers a whole cycle and gives even color, but that will not freeze a smash, so reserve it for the serve and the handshakes. Do not rely on automatic white balance; photograph a gray card under the lamps at 1/100 and use that as a custom value.",
+    "For the pictures you already have, correct color frame by frame, not with one setting across the batch. The banded ones can be improved with a soft gradient mask but seldom perfectly. I would deliver the 40 best and say nothing about the other 560, which is the usual ratio anyway."
+   ]
+  },
+  {
+   "id": "art-en-039",
+   "language": "en-US",
+   "title": "Pale stripes spreading from the sprocket holes",
+   "topic": "photography",
+   "paragraphs": [
+    "My third roll of black and white came out with streaks, and since I spent the evening working out why, I am writing it down.",
+    "The negatives have bands of extra density that begin at each perforation and reach a few millimeters into the picture, very plain in the skies. They appear along both edges at perfectly regular spacing. Fogging from a leaking tank would not be that regular.",
+    "The perforations are the clue. When developer is pushed hard through the holes it rushes across the film just beside them, so those patches get fresh solution more often than the rest of the frame and develop further. More development means more silver, which prints as a pale streak. My notes say I agitated by shaking the tank up and down, continuously for the first minute, because I was worried about the opposite problem of too little movement. That is precisely how to make this pattern.",
+    "The method I will use now is slow inversions: turn the tank over and back once, taking about two seconds each way, and twist it a little so the flow is not identical every time. Continuous for the first thirty seconds, then four inversions at the start of each minute. Then a firm tap on the bench to dislodge bubbles and leave it alone.",
+    "Two other things I changed at the same time, which was bad practice since I will not know which mattered if the next roll differs. I brought the developer to exactly 20 degrees in a water bath, where before it was about 23, and I put enough liquid in the tank to cover the reel with some to spare. The affected roll has the pictures from the regatta, so I will print them with the skies cropped."
+   ]
+  },
+  {
+   "id": "art-en-040",
+   "language": "en-US",
+   "title": "Red and blue specks in long night exposures",
+   "topic": "photography",
+   "paragraphs": [
+    "Answering the question from the newsletter about the \"stars\" that appear in front of the mountain.",
+    "The bright points scattered over the dark foreground of your four-minute exposure are not stars and not dust. Some pixels on any sensor leak charge into themselves even when no light reaches them. In a short exposure the amount is too small to see. Over minutes it builds up until the pixel reads bright, and because each pixel sits under a red, green, or blue filter, the speck takes that color. Warmth makes it much worse, which is why you saw few in February and hundreds in July.",
+    "A good test is to compare two pictures taken on different nights from different directions. Real stars move and lens dust changes with aperture, but hot pixels sit in exactly the same place in the frame.",
+    "The classic remedy is a dark frame: straight after the picture, make another with the same duration, sensitivity, and temperature, with the lens cap on, and subtract it. Many cameras offer this as long-exposure noise reduction and do it automatically, at the price of doubling the wait. For a single four-minute picture that is worth it.",
+    "For star trails it is not, because the gap leaves a break in every trail. Instead take many exposures of thirty seconds or so and stack them, then shoot a dozen dark frames at the end of the session, average them, and subtract that average from each. Averaging keeps the random grain of one dark frame from being added to your picture.",
+    "Keep the battery warm in a pocket and the camera itself out in the air. It will run cooler for it."
+   ]
+  },
+  {
+   "id": "art-en-041",
+   "language": "en-US",
+   "title": "Why the top octave of a piano is tuned slightly sharp",
+   "topic": "music",
+   "paragraphs": [
+    "A customer checked her freshly tuned upright with a phone tuner, found the highest C reading about 25 cents sharp, and asked for it to be done again properly. I wrote her the following, which may be useful to others starting in the trade.",
+    "An ideal string vibrates in a series of frequencies that are exact whole multiples of the lowest one. A real piano string is made of stiff steel, and stiffness adds its own restoring force, especially to the shorter wavelengths. The result is that the upper partials of each string are a little higher than whole multiples. The second partial of a given C is not quite twice its fundamental.",
+    "Now consider how you hear an octave. When the two notes sound together, your ear compares the second partial of the lower string with the first of the upper one. If the upper note is set to exactly double the frequency, it sits slightly below that sharpened partial, and the two beat against each other. The octave sounds sour and narrow. To make it clean, the tuner raises the upper note until it agrees with the partial that is really there.",
+    "Each octave adds its own small stretch, and they accumulate. By the top of the keyboard the total is considerable, and toward the bottom the notes come out correspondingly flat. Short, thick strings are stiffer relative to their length, so a small upright needs more stretch than a concert grand.",
+    "An electronic tuner set to the mathematical values assumes strings that nobody manufactures. The instrument is in tune with itself, which is the only thing a listener can hear. She has kept the tuning and, I am told, deleted the application."
+   ]
+  },
+  {
+   "id": "art-en-042",
+   "language": "en-US",
+   "title": "Recording the chamber choir with two microphones in the chapel",
+   "topic": "music",
+   "paragraphs": [
+    "Session notes for whoever does the spring concert.",
+    "We used a pair of small cardioid condensers on a single stand. In the afternoon rehearsal I tried them spaced 1.5 meters apart, pointing straight ahead. It sounded enormous on headphones and hollow on a single small speaker, with the altos almost gone. A voice off to one side reaches the two microphones at different times; add the channels together and certain frequencies arrive opposed and cancel. Since half our audience will listen on one little speaker, that matters.",
+    "For the evening I moved to a near-coincident pair: capsules 17 centimeters apart, angled 110 degrees between them. The width was still convincing and the mono fold-down kept its body. I would start there next time and not experiment during the interval.",
+    "Height and distance made more difference than the angle. At head height the front row of sopranos dominated. At 2.8 meters, about 3 meters in front of the first row, the sections balanced themselves. Any farther back and the chapel's long reverberation swallowed the consonants, especially in the fast second half.",
+    "Levels were set on the loudest passage, which is the final chord of the third piece and not anything sung at the warm-up, where people hold back by habit. I left peaks at minus 12 decibels relative to full scale and still saw minus 4 on the night.",
+    "The boiler came on at 20:40 and can be heard as a rumble under the quiet motet. A high-pass filter at 80 hertz removes most of it without touching the basses, whose lowest note that evening was a low F at about 87. Ask the warden to switch the boiler off for an hour."
+   ]
+  },
+  {
+   "id": "art-en-043",
+   "language": "en-US",
+   "title": "Living with the wolf note on a borrowed cello",
+   "topic": "music",
+   "paragraphs": [
+    "Dear Hanne,",
+    "You say the instrument I lent you stutters and howls on one note, the F sharp high on the G string, and you are afraid you have damaged it. You have not. It did that for me too, and for its previous owner, who called it the dog.",
+    "Every cello body has resonances, frequencies at which the top and back move very readily. One of the strongest on this instrument falls almost exactly on that F sharp. When you bow the note, the string feeds energy into the body, the body responds so eagerly that it moves the bridge a great deal, and the bridge then pulls energy back out of the string faster than your bow can steady it. The two trade it back and forth several times a second, and you hear a pulsing croak.",
+    "Things to try, from free to less free. Squeeze the body between your knees a little more firmly while you play that note; it damps the resonance enough for a passing phrase. Bow closer to the bridge with more weight. Play the pitch on the C string where the fingering allows it.",
+    "The other remedy is a small weight clipped onto a string between the bridge and the tailpiece, usually the G. It is sold as a wolf eliminator, a brass tube with a rubber liner and a screw. Slide it up and down that short length while bowing the bad note until the howl is tamed, then tighten gently. It takes a little brilliance from other notes, so I never left mine on for solo work.",
+    "What you should not do is let anyone move the soundpost to cure it. That changes the whole voice of the instrument and the wolf usually just moves to another note.",
+    "With love to the family, Jorund"
+   ]
+  },
+  {
+   "id": "art-en-044",
+   "language": "en-US",
+   "title": "Writing the clarinet part a tone higher than it sounds",
+   "topic": "music",
+   "paragraphs": [
+    "Marek, your arrangement is good and the voicing in the slow section is lovely. There is one systematic mistake, and once you see it you will not make it again.",
+    "The clarinet in B flat is a transposing instrument. When the player reads a written C and fingers it, what comes out is the B flat a whole step below. You have copied the melody into the clarinet staff at concert pitch, so at the rehearsal every note would sound a tone lower than the flute doubling it.",
+    "To get a given sound you must write it a major second higher. If you want to hear concert C, write D. The key signature moves too: it gains two sharps, or loses two flats. Your piece is in E flat major with three flats, so the clarinet part is written in F major with one flat. In the middle section you modulate to G major, one sharp, and the clarinet sits in A with three sharps, which is playable but awkward in your running sixteenths at bar 52. Consider giving those bars to the flute.",
+    "Check the bottom of the range after transposing. The lowest written note is the E below the staff, sounding as D. Your sustained concert C an octave below middle C, in the last line, becomes a written D, which does not exist on the instrument. Move it up an octave or hand it to the bassoon.",
+    "Most notation programs will do the transposition if you set the staff's instrument correctly before entering notes, or convert it afterwards with the concert pitch view switched on. Please do that and do not shift notes by hand, which is how accidentals go astray. Then print the parts and leave the score in concert pitch for me."
+   ]
+  },
+  {
+   "id": "art-en-045",
+   "language": "en-US",
+   "title": "Why overdubbed handclaps kept landing late",
+   "topic": "music",
+   "paragraphs": [
+    "We spent an evening convinced that Ruben cannot clap in time. He can. The computer was lying to him.",
+    "The setup was the usual one for adding parts: play the existing tracks into headphones, record the new part on top. The odd thing was that the claps sat behind the beat by the same amount on every take, about a thirtieth of a second, which is not how human error looks. People rush and drag. They are not consistently late by identical slivers.",
+    "The delay comes from buffering. Audio is passed to and from the hardware in blocks. We had the block size at 1,024 samples at 48 kilohertz, which is 21 milliseconds in each direction before counting what the converters add. Worse, Ruben was monitoring through the software, so he heard his own claps come back late as well and instinctively adjusted to a sound that was already delayed.",
+    "Three changes fixed it. We lowered the block to 128 samples while recording, under 3 milliseconds, and switched off the two heavy reverb plugins that caused crackles at that size. We turned on direct monitoring on the interface, so the performer hears the microphone without the trip through the computer. And we ran a loopback test: a cable from an output to an input, record a click onto a new track, measure how far it lands from the original. The leftover offset was 74 samples, which we entered in the recording settings as compensation.",
+    "For mixing, set the block back to 1,024. A large buffer is harmless when nobody is playing along, and the reverbs can come back."
+   ]
+  },
+  {
+   "id": "art-en-046",
+   "language": "en-US",
+   "title": "Hearing the hemiola that trips our dancers at cadences",
+   "topic": "music",
+   "paragraphs": [
+    "Programme committee asked for a few lines on why the minuets and courantes in the autumn set keep falling apart two bars before the end of each strain. The answer is a device that baroque composers loved.",
+    "The music is written in three beats to a bar, counted ONE two three, ONE two three. Approaching a cadence, the stresses are regrouped so that across the same two bars you hear three groups of two: ONE two, THREE one, TWO three. Six beats are six beats, so nothing is added or lost and the next bar arrives on time. But for a moment the music feels as though it has broadened into a slower pulse, as a kind of brake before landing.",
+    "On the page nothing changes. The bar lines stay where they were and the time signature does not move, which is why sight readers lean on the printed first beat of the second bar and flatten the effect, or else become confused and arrive early.",
+    "In rehearsal I suggest marking two bracket signs over each such place in every part. Have the whole band clap the pattern while one person counts steady threes aloud. Then play it with the continuo alone emphasizing the new grouping, and add the upper lines. Bows should be planned so that each two-beat group starts on a down stroke where that is comfortable.",
+    "For the dancers, our caller has two views and prefers the second: they should keep stepping in three, and let the music pull against their feet. The tension is the pleasure of it. If everyone, players and dancers, switches to twos together, it merely sounds like a change of dance."
+   ]
+  },
+  {
+   "id": "art-en-047",
+   "language": "en-US",
+   "title": "We forgot to correct for declination on the plateau",
+   "topic": "outdoors",
+   "paragraphs": [
+    "Writing this up for the club so that others can laugh and then check their own compasses.",
+    "Saturday, cloud down to about 700 meters. Four of us left the summit cairn meaning to follow a bearing of 205 degrees, measured from the map, for 1.8 kilometers to the head of the descent path. The plateau is wide, featureless and ends on the west side in crags.",
+    "We took the bearing with the map grid and set it straight on the compass for walking. In the area where this trip was, magnetic north lies about 14 degrees east of grid north. To walk a grid bearing there you must subtract that amount, so the needle should have been set to 191. We did nothing of the kind, left it at 205, and so walked on a grid course of roughly 219.",
+    "Over 1.8 kilometers an error of 14 degrees puts you about 450 meters to one side. We came out above a boulder field none of us recognized. Ylva, to her credit, refused to go down it. We stopped, ate something, and worked it out on the back of the map. Because we knew the direction of our error we knew which way to search: we walked a leg to the southeast until the ground began to drop toward the stream, then followed that to the path. It cost ninety minutes.",
+    "What we do now. The local value and the year are written on the map case in marker. The person taking a bearing says aloud \"grid\" or \"magnetic\". A second person sets their own compass independently and we compare before moving. In cloud we count paces on each leg, so that we know when we ought to have arrived and do not simply walk on hopefully."
+   ]
+  },
+  {
+   "id": "art-en-048",
+   "language": "en-US",
+   "title": "Waking in a wet tent on a night without rain",
+   "topic": "outdoors",
+   "paragraphs": [
+    "A reply to a member who is thinking of returning her new tent because it \"leaks\".",
+    "From your description it rained not at all, the ground sheet was dry underneath, and in the morning the inside of the outer skin was running with drops that fell on your sleeping bag whenever the wind shook the poles. That is condensation, and another tent will do the same if it is pitched the same way.",
+    "A sleeping person breathes and sweats out something like half a liter of water overnight, two people a liter. Damp boots, a wet jacket in the porch, and grass under the porch floor add more. That vapor meets fabric that has been cooling under a clear sky, often to below the temperature of the surrounding air, and turns to water on it. Still, clear, cold nights beside a lake are the worst, which matches your weekend exactly.",
+    "What helps is moving air. Open the vents at the top and keep them propped. Leave a gap at the upper end of the outer door even if it feels wrong. Pitch with the ends facing whatever breeze there is, on slightly raised ground and not in the hollow by the water where the damp air collects. Stretch the outer taut so that it does not sag onto the inner; where the two touch, water passes straight through. Do not cook in the porch with the doors shut, which is dangerous for other reasons besides.",
+    "In the morning wipe the inside of the outer with a cloth before you strike, and dry the tent properly once you are back, since a folded damp tent grows mildew within days.",
+    "If you find water coming through along a seam during actual rain, that is a different matter and the shop should hear about it."
+   ]
+  },
+  {
+   "id": "art-en-049",
+   "language": "en-US",
+   "title": "Log of the day we reefed before we needed to",
+   "topic": "outdoors",
+   "paragraphs": [
+    "Saturday 21 September, seven meter sloop, two aboard, from the north harbor round the outer island.",
+    "0800. Wind southwest, light, force 2 to 3. Forecast gives 4, occasionally 6 later. Sea flat in the lee.",
+    "0945. Passing the point. Skipper proposes putting the first reef in the mainsail now, while it is still gentle. Crew points out that the boat is barely making four knots and that the whole purpose of the day was to enjoy some speed. Skipper prevails. Takes six minutes, both standing comfortably, one of us eating a pastry.",
+    "1030. A dark line on the water to the west. Within ten minutes it is a steady 5 with gusts that lay the water white in patches. The boat heels to a sensible angle and stays there. Speed now 5.8 knots with the small headsail. We watch a similar boat half a mile off carrying full sail; she rounds up twice and then there is a long period of flogging canvas and one person on the foredeck on hands and knees.",
+    "1140. Gusting 6 off the outer island, with wind against tide making short steep waves. Second reef was rigged ready before leaving harbor and goes in with less fuss than feared, hove to with the jib backed.",
+    "1405. Alongside. Nothing broken, nobody wet above the knees.",
+    "Note for the next time the crew objects: the question to ask is not whether we need the reef now but whether we would rather tie it now or in half an hour. If it turns out to be unnecessary, shaking it out takes two minutes and costs only a little pride."
+   ]
+  },
+  {
+   "id": "art-en-050",
+   "language": "en-US",
+   "title": "Reading the sky the afternoon before the storm arrived",
+   "topic": "outdoors",
+   "paragraphs": [
+    "On the second day of the ridge walk we turned back a day early, and two people were cross about it until about four in the morning. For the trip report, here is what we saw and when.",
+    "At ten the sky held thin, hooked streaks of high cloud coming in from the west. On their own these mean little. By one o'clock they had thickened into a milky sheet and there was a ring around the sun, which is light bent by ice crystals very high up. The altimeter watch, left in the same spot over lunch, claimed we had climbed 20 meters while sitting down. Since a pressure altimeter reads higher when the air pressure drops, that meant the pressure had fallen a couple of hectopascals in under an hour.",
+    "By three the ring was gone because the sun itself was only a pale patch behind gray layers, and the wind had backed from west to south and was picking up. Wisps were forming and reforming just below the far summit.",
+    "This is the ordinary sequence ahead of a warm front: high cloud, then lower and thicker, a falling glass, a backing wind in our hemisphere. None of it gives the hour precisely. It does say that within roughly half a day there will likely be rain and a strong wind, and our planned camp was an exposed col with nothing higher than a boot for shelter.",
+    "We descended to the forest hut by six. The rain began at 22:30 and by the small hours the gusts were making the shutters bang. The warden's station recorded 95 kilometers an hour, and it is normally more on the col than down there."
+   ]
+  },
+  {
+   "id": "art-en-051",
+   "language": "en-US",
+   "title": "Cold water and the tablets that need much longer",
+   "topic": "outdoors",
+   "paragraphs": [
+    "This is an addition to the group kit list following Ebba's question about purification on the winter trip.",
+    "The times printed on chlorine dioxide tablets usually assume water at around 20 degrees. Meltwater and winter streams are close to zero, and the chemistry slows considerably. Ours say 30 minutes against bacteria and viruses, and four hours for the hardy cysts of one particular parasite in cold water. That parasite is the reason not to shorten the wait. It is carried by grazing animals, and there are sheep above most of our usual streams.",
+    "Murky water is the second trap. Particles use up some of the disinfectant and shelter organisms inside them. Let silty water stand in the folding bucket for half an hour, pour off the top, and strain it through a cloth before treating.",
+    "A practical arrangement for camp: fill the night bottle and dose it on arrival, and by breakfast it has had far more than it needs. For the day, carry one bottle that is ready and one that is still waiting, and mark the waiting one with the elastic band. After the tablet has dissolved, loosen the cap, tip the bottle and let a little treated water run over the thread and mouthpiece, which otherwise remain untreated.",
+    "Filters are quicker, but a wet filter that freezes overnight can crack inside without any sign, and then it passes everything while appearing to work. If you bring one in winter, it sleeps in your sleeping bag.",
+    "Boiling remains the surest method. A rolling boil for one minute is enough at our heights. It costs fuel, so plan for it in the gas calculation and do not decide on the spot."
+   ]
+  },
+  {
+   "id": "art-en-052",
+   "language": "en-US",
+   "title": "How much chain to let out when the tide will rise",
+   "topic": "outdoors",
+   "paragraphs": [
+    "A worked example for the newer crew, using last week's anchorage at the sandy bay.",
+    "An anchor holds best when the pull on it is close to horizontal. The more line you let out compared with the height from the seabed to your bow, the flatter the pull. With all chain, four times that height is a reasonable minimum in settled weather; more if it is going to blow, and more again with rope.",
+    "We arrived near low water. The echo sounder read 3.0 meters below the transducer, which sits 0.5 meters under the surface, so the depth was 3.5 meters. Our bow roller is 1 meter above the water. The mistake that beginners make is to multiply 4.5 by four, let out 18 meters, and go to bed.",
+    "The table gave a rise of 3.8 meters between then and the night's high water. At the top of the tide the height from bed to bow would be 8.3 meters, and four times that is about 33 meters. With 18 out, the ratio would have fallen to barely two to one at about one in the morning, which is exactly when nobody is on deck to notice the anchor beginning to skip.",
+    "We put out 35 meters. Before doing so we checked the other side of the sum: the circle the boat would sweep at low water, when all that length lets her wander farthest, and whether it reached the rocks or the moored launch. It cleared both, but not by so much that 45 meters would have.",
+    "Then we set the anchor by going astern gently until the chain stretched and the bearings on the shore stopped changing, and took two of those bearings again before turning in."
+   ]
+  },
+  {
+   "id": "art-en-053",
+   "language": "en-US",
+   "title": "Freezing the wet books after the radiator pipe burst",
+   "topic": "libraries",
+   "paragraphs": [
+    "Account of the weekend of 8 February, for the insurers and for our own disaster plan.",
+    "A pipe above the local history room split some time on Saturday evening. It was found at 07:50 on Sunday. About 420 volumes on three bays were wet, some soaked through and others only along the top edge. Mold can begin to grow on damp paper within two or three days in a warm building, and the heating could not be turned down without shutting off the rest of the house, so the clock was the thing that mattered.",
+    "We sorted on trolleys into three groups. Books that were merely damp at the edges, roughly 150, were stood upright on their tail edges in the reading room with their covers slightly open, fans moving air across the room and not directly at the pages. Books wet through, 240, were wrapped one by one in waxed paper around the covers so they would not stick together, packed spine down in open crates in a single layer, and driven to the cold store at the fish market, which holds minus 25. Thirty volumes on glossy coated paper went first of all, because once such pages dry in contact they fuse into a solid block that can never be opened.",
+    "Freezing does not dry anything. It stops mold and the running of inks and gives time. The frozen books can be sent for vacuum freeze drying in batches as money allows.",
+    "What the plan lacked: a list of who has a van, a stock of crates, and any mention of which shelves to rescue first. The manuscript boxes, which are irreplaceable, happened to be on the other wall. That should not be left to chance, and they are now marked with a red dot on the shelf end."
+   ]
+  },
+  {
+   "id": "art-en-054",
+   "language": "en-US",
+   "title": "Two local authors who share one name in the catalog",
+   "topic": "libraries",
+   "paragraphs": [
+    "A query from the desk: searching for the author Margit Ellison brings up a book on lichens, two volumes of verse, and a manual on lock repair, and a reader asked whether one remarkable woman wrote them all. She did not.",
+    "As far as I can establish there are two. The lichen survey and the lock manual both give a birth year of 1931 on the back of the title page, and the preface to the manual mentions the survey. The two books of poems, published in 1998 and 2004, come from a writer who describes herself on the cover as a district nurse born in 1962.",
+    "Until now both were entered simply as \"Ellison, Margit\", so the system treated them as one. I have made two authority records. The older one is headed with the name and the birth year, and the younger likewise. Each record carries a note saying what distinguishes her and which source told us, so that the next cataloger does not have to repeat the detective work. All four bibliographic records are now linked to the correct heading.",
+    "Please do not add a guessed date to a heading. If all we had known was that one of them was a nurse, a term of occupation in brackets would have done, and it can be revised when something better turns up. A wrong year, once copied into other catalogs, is very hard to call back.",
+    "For new acquisitions, when the name autocompletes to an existing heading, open the authority record and read the note before accepting it. It takes half a minute. Where you cannot tell, leave the name unlinked and put the book on my shelf with a slip."
+   ]
+  },
+  {
+   "id": "art-en-055",
+   "language": "en-US",
+   "title": "Removing rusty staples from the chess club minute books",
+   "topic": "libraries",
+   "paragraphs": [
+    "Instructions for the volunteers working on the chess club deposit, boxes 1 to 9.",
+    "The loose minutes from the 1950s are held together with steel staples and pins that have rusted. Rust stains the paper, makes it brittle around the holes, and eventually eats through. We are taking the metal out, but a careless pull does more damage in a second than the rust has done in seventy years.",
+    "1. Wash and dry your hands. No gloves for this job, since you need to feel the paper. 2. Turn the bundle face down on a clean blotter. Slide a thin strip of polyester film under each leg of the staple. 3. Lift the two legs upright with a small flat spatula, working against the film so that the tool never touches the sheet. 4. Turn the bundle over, slip film under the crown, and raise the staple straight out. Never drag it sideways, and never use an office staple remover. 5. If it will not come, or the paper is breaking, stop and put a paper flag on it for me.",
+    "Where the sheets must stay together, fold a small slip of acid-free paper over the corner and fasten a plastic clip on top of that, or simply keep the group inside a folded sheet used as a folder. Do not renumber or reorder anything. If the pages seem out of sequence, that is how the secretary left them, and the finding list will say so.",
+    "Pencil only at the table. No drinks in the room, not even with lids. Count the groups in each box before you start and again when you finish, and write both numbers on the slip inside the lid. The discarded metal goes in the jam jar, not the floor."
+   ]
+  },
+  {
+   "id": "art-en-056",
+   "language": "en-US",
+   "title": "Keeping the order the beekeepers' secretary used",
+   "topic": "libraries",
+   "paragraphs": [
+    "Reply to a trustee who asked why the papers of the county beekeeping association have not been sorted by subject, which would surely help readers.",
+    "The deposit arrived in 31 boxes. Much of it is in bundles tied by one secretary who served from 1962 to 1989, and at first sight they are a muddle: a letter about foul brood disease, a receipt for a marquee, a complaint from a member and a program of lectures, all in the same tape. It is tempting to make piles called Disease, Shows, Money and Membership.",
+    "If we did that we would destroy something we cannot rebuild. The bundles turn out to follow the committee meetings. Each holds what lay on the table that month. Read together, they show that the disease outbreak, the cancelled show and the resignation of the treasurer were one story. Separated into subjects, each paper is still there and the connection is gone. Archivists therefore keep the arrangement of whoever made the records, and keep the records of one body apart from those of any other, even when a neighboring collection deals with the same topics.",
+    "Readers who want everything on disease are served by description, not by moving paper. The finding list records, bundle by bundle, what each contains, with subject terms. A search for foul brood will bring up eleven bundles across three decades and leave every one of them where it is.",
+    "Where an order really is accidental, for instance the two boxes that were evidently dropped and repacked, we may restore it from dates and minute numbers, and we state in the list that we have done so. Nothing is rearranged silently.",
+    "I would be glad to show you the three bundles from the spring of 1974. They make the case better than I can."
+   ]
+  },
+  {
+   "id": "art-en-057",
+   "language": "en-US",
+   "title": "The books that hid behind their own call numbers",
+   "topic": "libraries",
+   "paragraphs": [
+    "Summary of the stock check in the science sequence.",
+    "The system listed 58 books as available that readers and staff had failed to find, some for over a year. Before writing them off we read the shelves from class 500 to class 599 end to end, one person calling each number and a second following on the list. We recovered 44 of them.",
+    "Thirty-one were misshelved in the same way. In our scheme the figures after the point are read as a decimal, one digit at a time, so 551.46 comes before 551.5, because 4 is less than 5. A number of new helpers had been reading the figures after the point as whole numbers, deciding that 46 is larger than 5 and putting the book after it. The oceanography titles were therefore sitting beyond the meteorology ones, only a shelf away from their places but invisible to anybody who looked where they should have been and stopped there.",
+    "Seven had slipped behind the row on the deep bottom shelves. Six were in the returns room with a label peeling off. The remaining 14 are now marked missing, with the date, and will be searched for once more in the summer before we decide about replacements.",
+    "Two changes. The shelving guide now has a picture of five spines in the right order, chosen to include exactly this trap, and new volunteers put a trial trolley in order under supervision before shelving alone. And each month one bay is shelf read, rotating through the building, so that errors are caught while they are still small. It takes about twenty minutes and should not be skipped on busy days in favor of more shelving, which only adds to them."
+   ]
+  },
+  {
+   "id": "art-en-058",
+   "language": "en-US",
+   "title": "Ink that is slowly cutting its own letters out",
+   "topic": "libraries",
+   "paragraphs": [
+    "Conservator's note on the parish surveyor's notebook, 1807 to 1813.",
+    "The volume has a sound binding and, at first glance, clean leaves. Held to the light, many pages show small windows where the heaviest strokes have dropped out. The downstrokes of capitals are worst, and on leaves 40 to 52 whole words of a heading have become slits. Brown halos surround the writing and show through to the other side.",
+    "The ink is iron gall, made from oak galls and an iron salt with gum, and it was the ordinary writing ink for centuries. Recipes varied. Where there is an excess of free iron, and acid left from the making, the two work together on the cellulose: the acid breaks the fiber chains and the iron speeds their oxidation. Both act faster in damp air. That is why the damage follows the pen exactly, and why the thickest strokes fail first.",
+    "Recommendations. Keep the relative humidity in the store below 50 percent and, above all, steady, because swelling and shrinking cracks inked areas that are already weak. Do not let anyone turn these leaves without support underneath. Do not attempt to wash or deacidify with water-based methods in house; moving the soluble iron about can spread the harm. Treatment with a calcium phytate bath can arrest the process but belongs in a studio with a paper conservator who has done it many times.",
+    "The most useful thing we can do now costs little. Photograph every page at high resolution on a padded cradle, once, carefully, and serve readers the images. The original then stays in its box, and each year it is not handled is a year of letters kept."
+   ]
+  },
+  {
+   "id": "art-en-059",
+   "language": "en-US",
+   "title": "The German word that does not mean eventually",
+   "topic": "languages",
+   "paragraphs": [
+    "Comments on your draft translation of the pump manual, section six.",
+    "Most of it reads well. There is one error that would mislead a technician, and it is a classic. The source says that the seal \"eventuell\" needs replacing. You have written that the seal eventually needs replacing. The German word means possibly, perhaps, if it should turn out so. It carries no promise about time. An English reader takes your sentence to say that replacement is certain and only the date is open, and may order a part for a seal that is perfectly sound. Write \"the seal may need replacing\".",
+    "The same trap waits in three other places I marked. \"Aktuell\" means current, not actual. \"Sensibel\" describes something sensitive, so the \"sensible sensor\" on page four should be a sensitive one, though I did enjoy it. \"Kontrollieren\" in a maintenance list usually means to check, not to control, and \"control the oil level\" suggests there is a knob for it.",
+    "These words are hard to catch on rereading because your sentence is grammatical and sounds natural. Nothing snags. My habit is to keep a private list of the pairs that have caught me, and before delivering I search the source for each one and look again at what I did with it. My list is at 63 entries and I am attaching it. Add your own; you will have some I have never met.",
+    "One smaller point of style. The source addresses the reader formally throughout. English instructions do not need \"you are requested to\". A plain imperative, \"Close the valve\", is polite enough and half as long, which matters in the printed table."
+   ]
+  },
+  {
+   "id": "art-en-060",
+   "language": "en-US",
+   "title": "Learning to hear ship and sheep as different words",
+   "topic": "languages",
+   "paragraphs": [
+    "Three months ago I could not tell you whether my landlady had said ship or sheep. My first language has one vowel where English has two, and my ear simply filed both under it. I am recording what worked, mostly for myself.",
+    "What did not work was being told that one vowel is short and one is long. I obliged by saying ship quickly and sheep slowly, and people still misheard, because length is only part of it. The vowel in sheep is made with the tongue high and forward and the lips spread; the one in ship is a little lower and nearer the middle, with everything relaxed. A long, lazy \"ship\" is still ship.",
+    "The breakthrough was listening before speaking. I used recordings of pairs, bin and bean, fill and feel, live and leave, spoken by several different voices, and had to press a key for which I had heard. At first I scored 55 out of 100, barely better than tossing a coin. After ten minutes a day for five weeks it was 89. Several voices mattered. When I practiced with one speaker I learned her, not the vowel, and fell back to guessing with a man's voice.",
+    "Only then did speaking improve, and almost by itself. I hold a finger under my chin: it drops slightly and the muscle goes soft for ship, and stays firm and tense for sheep. I record myself saying ten pairs, wait a day so that I have forgotten the order, and play them back. If I cannot tell which I meant, neither can anyone else.",
+    "Still unreliable in fast sentences. \"I need to leave\" sometimes comes out as a declaration that I need to live, which my classmates agree is also true."
+   ]
+  },
+  {
+   "id": "art-en-061",
+   "language": "en-US",
+   "title": "Fitting a museum label into half the space",
+   "topic": "languages",
+   "paragraphs": [
+    "To the exhibitions team, about the bilingual labels for the clock gallery.",
+    "The designer has given each language the same box, measured to fit the English text with two lines to spare. The French versions I have drafted run over in 19 of 24 cases. This is not wordiness on my part that a firmer hand could cure. French commonly takes 15 to 25 percent more characters than English to say the same thing, and short labels expand the most, because a compact English compound such as \"weight-driven wall clock\" turns into a phrase with two prepositions.",
+    "There are three ways forward. We can reduce the type size for French, which I oppose: it announces to half our visitors that they are the afterthought, and older eyes will not manage it. We can enlarge all the boxes, which the designer can do at the cost of one object per case in two cases. Or we can write the labels in both languages from the same list of facts, each to a limit of 45 words, instead of completing the English first and translating it.",
+    "I recommend the third, with the second for the four objects that truly need explanation. It means that the two texts will not correspond sentence for sentence. The English might open with the maker's workshop and the French with what the hand shows, if each language finds its way in more naturally there. The facts, dates, and names will be identical and I will check them against a single table.",
+    "I have rewritten six labels in this manner as a trial, attached, all within the box. Please tell me by the 15th, since the printer needs three weeks and the gallery opens in April."
+   ]
+  },
+  {
+   "id": "art-en-062",
+   "language": "en-US",
+   "title": "Single word cards against whole sentences, my experiment",
+   "topic": "languages",
+   "paragraphs": [
+    "I have been learning Swedish for a year and wanted to settle an argument with myself about flashcards, so I ran a small test from September to November. One person, so make of it what you will.",
+    "I took 200 new words, matched them roughly by length and by whether they were nouns or verbs, and dealt them into two piles by lot. Pile one got cards with the Swedish word on the front and the English on the back. Pile two got a short sentence with the new word underlined, and the translation of the whole sentence behind. Both piles used the same spacing schedule: see it again after one day, then three, then eight, then three weeks, with a failure sending the card back to the start.",
+    "At eight weeks I tested all 200 in two ways. Given the Swedish word alone, I knew 81 of the hundred in pile one and 72 of those in pile two. Asked to use the word correctly in a sentence of my own, checked by my conversation partner, I managed 38 from pile one and 57 from pile two.",
+    "So the answer to which is better is that it depends on what I meant by knowing. Bare cards were quicker, about 40 percent less time per review, and good for recognizing words when reading. Sentences taught me which preposition goes with what and whether a verb takes an object. Some sentence cards failed me in their own way: I learned to recognize the sentence from its first two words and recited the meaning without ever looking at the target.",
+    "My plan now is bare cards for concrete nouns and sentences for verbs and anything abstract, with three different sentences for the slippery ones."
+   ]
+  },
+  {
+   "id": "art-en-063",
+   "language": "en-US",
+   "title": "When two third tones meet in Mandarin",
+   "topic": "languages",
+   "paragraphs": [
+    "A note from study group, for Petra, who missed Thursday and wondered why everyone pronounces the common greeting differently from the way it is printed.",
+    "Mandarin uses the pitch of a syllable to tell words apart. There are four main tones: high and level, rising, low (often taught as dipping and then rising), and falling. The greeting is written ni hao with the third, low mark over both syllables. If you produce two full dipping tones in a row you sound like someone reading a list, and it is quite tiring to do.",
+    "What speakers actually do is change the first one into a rising tone. It sounds like the second tone followed by the third. The spelling does not change, because the dictionary tone of each word is still what it was, and the change is predictable from the neighbor. The same happens in \"very good\", \"I can\", and hundreds of other pairs.",
+    "With three third tones in a row the result depends on how the words group. If the first two belong together, they both tend to rise before the last. If the last two belong together, the first often stays low, the second rises, and the third stays low. Speaking faster shifts this. Do not try to calculate it mid-conversation; learn frequent phrases as whole tunes.",
+    "The other thing our tutor stressed is that the third tone before any different tone is usually just low, with no upward tail at all. Textbook diagrams draw a valley, and we all dutifully climb out of it, which makes our speech bumpy. The tail belongs mainly to a word said alone or at the end of a phrase. Practice \"good book\" and \"good tea\" with a flat low start and notice how much more relaxed it feels."
+   ]
+  },
+  {
+   "id": "art-en-064",
+   "language": "en-US",
+   "title": "Formal or familiar you for the talking lighthouse",
+   "topic": "languages",
+   "paragraphs": [
+    "Minutes of the localization meeting on the puzzle game, Spanish, French, and German versions. Present: Oksana (chair), Benedek, Lucia, Friedel.",
+    "The English script uses \"you\" everywhere and so never had to decide how the characters regard one another. All three target languages have to. The first translation pass, done in separate batches by different people, has the lighthouse addressing the player formally in chapter one, familiarly in chapter three, and formally again in the hint menu.",
+    "Lucia argued for the familiar form throughout in Spanish, since the player is a child in the story. Friedel pointed out that in German the lighthouse, an old and rather pompous character, would naturally say the familiar form to a child, while the child would answer it formally, and that this asymmetry is useful: in chapter five the lighthouse invites the child to drop the formality, which would give the German players a moment the English only hints at in its tone.",
+    "Agreed. The lighthouse says tu, tú, and du to the player from the start. The player's replies use the formal form until the invitation in chapter five and the familiar one after. Menus and system messages, which are not spoken by any character, are phrased impersonally where this does not sound stiff, and otherwise familiar.",
+    "Benedek raised that the player can reach chapter five's side room before the invitation. The developers confirmed that there is a flag for whether the scene has been seen, and we can have two variants of the eleven affected lines.",
+    "Actions. Friedel writes a one-page table of who addresses whom at which point. Oksana asks the developers for a column showing speaker and listener next to every string, without which this will happen again."
+   ]
+  },
+  {
+   "id": "art-en-065",
+   "language": "en-US",
+   "title": "Corners lifting on long prints by the workshop door",
+   "topic": "manufacturing",
+   "paragraphs": [
+    "Six of the last ten prints of the drawer divider, a flat bar 240 millimeters long, have curled up at one or both ends. Short parts from the same spool and settings are fine. Here is what I tested and where we ended up.",
+    "The plastic is ABS. Each new layer is laid down hot and shrinks as it cools, pulling on the layer below. Over a short part the total pull is small. Over 240 millimeters it is enough to peel the corners off the bed, and any cold draft makes it worse because one side cools faster. The printer stands three meters from the outside door, and the failures all printed between nine and eleven, which is when deliveries come.",
+    "Trials, one change at a time. Raising the bed from 90 to 105 degrees helped a little. A brim 8 millimeters wide held the corners in two prints out of three. Cleaning the plate with isopropyl alcohol removed the finger grease and made a noticeable difference by itself. A cardboard box placed over the whole machine, leaving the electronics side open to the room, stopped the warping completely on five consecutive prints.",
+    "So the standing method is: clean plate, bed at 105, brim on anything over 150 millimeters, enclosure down, part cooling fan off for the first five layers and low after that. The cardboard is a temporary enclosure and a fire officer would not love it, so I have asked for a proper panel kit.",
+    "If the part allows it, the designer can also help by rounding the corners to a generous radius. A sharp corner is where the peeling starts. And for items like this divider that see no heat, printing in PLA avoids most of the problem at source."
+   ]
+  },
+  {
+   "id": "art-en-066",
+   "language": "en-US",
+   "title": "The oak tabletop that split along its length",
+   "topic": "manufacturing",
+   "paragraphs": [
+    "What went wrong with the refectory table delivered in June, and how the replacement is built.",
+    "In January the customer sent photographs of a crack running 60 centimeters from one end of the top. The boards had been properly dried and the glue joints were intact. The split was in solid wood, between two of the screws.",
+    "Wood takes up and gives off moisture with the air around it, and moves as it does so: a lot across the grain, very little along it. We built the top in June, a humid month, at about 13 percent moisture content. By midwinter, in a heated hall, it would have dried to around 7. Across a top 90 centimeters wide, flat-sawn oak shrinks by something like 15 millimeters over that change.",
+    "The top could not shrink, because we had screwed it firmly through round holes into two steel flats that run across its width. The steel stayed the same size. The oak was held at five points and pulled itself apart between two of them.",
+    "The new top is attached so that it can move. The center screw on each flat sits in a round hole and fixes the middle. The others sit in slots elongated across the grain, with washers, and are snug but not tight. The top will now grow and shrink by about the same amount toward each long edge, and nobody will notice. We also finished both faces alike, since a sealed top over a bare underside takes up moisture unevenly and cups.",
+    "Please note on future order forms where a piece will live. For centrally heated rooms we will let stock acclimatize indoors for three weeks before milling instead of taking it straight from the shed."
+   ]
+  },
+  {
+   "id": "art-en-067",
+   "language": "en-US",
+   "title": "Seven points above the mean and nothing out of limits",
+   "topic": "manufacturing",
+   "paragraphs": [
+    "Exchange worth recording from the morning quality meeting, about the turned spacer whose outer diameter is specified as 25.00 plus or minus 0.05 millimeters.",
+    "Dario said the chart was fine: every one of the last thirty samples was inside the control limits, and every part measured was inside tolerance, so there was nothing to discuss. Wren said that the last seven sample averages were all above the center line, each a little higher than or close to the one before, and that she would not leave it.",
+    "Wren is right. Control limits are drawn from the natural scatter of the process when it is behaving, and a single point outside them is one kind of signal. It is not the only one. If the process is centered and only chance is at work, each average is about as likely to fall below the line as above it. Seven in a row on one side has odds of roughly one in sixty-four, counting both sides. Something has probably shifted, even though nothing is bad yet. That is the whole value of the chart: it speaks before the parts are scrap.",
+    "We looked at the lathe after the meeting. The insert had done about 1,400 pieces and showed wear on the flank. A worn edge cuts a slightly larger diameter on an outside turn, which matches the direction of the drift. The setter indexed the insert, adjusted the offset, and the next five averages sat on both sides of the line.",
+    "The procedure now states that a run of seven on one side triggers the same check as a point outside the limits. It also states what is not to be done, which is to nudge the offset after every sample that is a touch high. Chasing noise widens the scatter."
+   ]
+  },
+  {
+   "id": "art-en-068",
+   "language": "en-US",
+   "title": "Two inspectors, one caliper, two different answers",
+   "topic": "manufacturing",
+   "paragraphs": [
+    "Report on the measurement study for the molded bush, wall thickness 2.00 plus or minus 0.10 millimeters.",
+    "The dispute was that the day shift passed a lot and the night shift rejected part of it. Before blaming the molding, we asked whether our way of measuring could tell a good part from a bad one at all. Ten bushes spanning the range were numbered underneath. Two inspectors each measured every bush three times, in shuffled order, without seeing earlier readings.",
+    "Repeating on the same part, each inspector scattered by about 0.02 millimeters, which would be tolerable. Between inspectors there was a steady difference of 0.07, with the night inspector always lower. Against a tolerance band only 0.20 wide, that difference alone is enough to turn a pass into a fail.",
+    "Watching them explained it. The wall is soft, a flexible polymer. One closes the jaws until they touch and reads. The other closes them until the thumb wheel feels firm, squeezing the wall. Neither was taught otherwise, because the instruction says only \"measure wall thickness with caliper\".",
+    "A caliper is the wrong tool for this. We now use a dial thickness gauge with a flat foot and a fixed spring force, read three seconds after contact so that the material has stopped creeping. The point of measurement is marked on a sketch, opposite the gate. We repeated the study: the difference between inspectors fell to 0.008 and the total measurement scatter used up about a tenth of the tolerance.",
+    "The disputed lot was measured again with the gauge. It passes. The molding settings had not changed and should not be touched on account of this episode."
+   ]
+  },
+  {
+   "id": "art-en-069",
+   "language": "en-US",
+   "title": "Fine hairs across every print from the old spool",
+   "topic": "manufacturing",
+   "paragraphs": [
+    "Quick note for the others sharing the printer.",
+    "If your part comes off covered in thin strings between the posts, with a rough, slightly foamy surface, and you can hear little pops and hisses from the nozzle while it runs, do not start turning the retraction settings. The filament is wet.",
+    "The nylon spool had been sitting on the open rack since before the summer. Nylon pulls water from the air very eagerly and can take up several percent of its weight. In the hot end at around 250 degrees that water boils. The steam pushes molten plastic out of the nozzle when it should be still, which makes the strings, and leaves tiny bubbles in the line, which make the part weaker as well as ugly. I snapped a test hook from the wet spool with my fingers.",
+    "I dried the spool in the small convection oven at 70 degrees for eight hours, on a tray, with the door thermometer to make sure the dial was telling the truth, since the oven overshoots when it first comes on. Weighing before and after showed it had lost 14 grams of water from a spool of one kilogram. The next print was clean, with no noise, and the hook held my full weight on the end of a strap.",
+    "From now on nylon and the clear flexible stuff live in the sealed tubs with silica gel and are printed straight out of the tub through the tube in the lid. The orange beads mean the gel is still good; green ones go in the oven to be recharged. Write the date on the spool when you open it. PLA can stay on the rack; it minds much less."
+   ]
+  },
+  {
+   "id": "art-en-070",
+   "language": "en-US",
+   "title": "Shelf holes drifting because I measured from the last one",
+   "topic": "manufacturing",
+   "paragraphs": [
+    "For the newer members of the woodshop, a mistake of mine that is still standing in the corner as a bookcase with a slight tilt to every shelf.",
+    "I needed two rows of peg holes in each side panel, 32 millimeters apart, sixteen holes to a row. I set a stop block so that each new hole was located by a pin dropped into the hole just drilled. It is fast and it feels accurate, since every spacing matches the one before. My pin was a little loose in the hole, and the block had been set by eye at about 32.3.",
+    "An error of 0.3 is invisible between two neighbors. But each hole inherits the error of all those before it and adds its own. By the sixteenth hole there are fifteen steps, so the last one is some 4.5 millimeters out. Worse, I drilled the left panel from the bottom up and the right panel from the top down, so the errors run in opposite directions. A shelf resting on the upper pegs sits visibly higher on one side.",
+    "The better method measures every hole from the same place. Clamp a strip of hardboard with all the holes laid out once from one end using a long rule, drill that with care, and use it as a template for both panels with the same end always at the bottom, marked in big letters. Any error in one hole stays in that hole. If the template is wrong, both panels are wrong alike and the shelf is still level.",
+    "The same reasoning applies to cutting a row of identical pieces: set the stop once and register each cut against it. Never use the previous piece as the pattern for the next."
+   ]
+  }
+ ]
+}

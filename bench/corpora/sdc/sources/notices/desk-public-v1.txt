@@ -1,0 +1,76 @@
+Desk corpus, public datasets - source notice
+=============================================
+
+Source set: desk-public-v1
+Redistribution class: sharealike-extension
+License: CC-BY-SA-4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
+
+The desk corpus takes texts from the datasets below. It is generated on demand
+and never committed. This repository redistributes none of these texts. Each
+dataset is read from the local copy that `tools/dataset-fetch` prepared. The
+texts are changed: they are split, renamed, and written into other file
+formats. A copy of the corpus that leaves the machine must keep this notice and
+the share-alike terms.
+
+Each dataset is downloaded for internal evaluation only. Redistribution in its
+manifest: download-only.
+
+mldr-pt-v1 (CC-BY-SA-4.0)
+-------------------------
+Attribution: Text of the Portuguese Wikipedia by its contributors, CC BY-SA 4.0, as prepared in the MLDR dataset.
+Source revision: d67138e705d963e346253a80e59676ddb418810a
+Source files:
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/mldr-v1.0-pt/corpus.jsonl.gz
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/mldr-v1.0-pt/dev.jsonl.gz
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/mldr-v1.0-pt/test.jsonl.gz
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/qrels/qrels.mldr-v1.0-pt-dev.tsv
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/qrels/qrels.mldr-v1.0-pt-test.tsv
+Terms: https://huggingface.co/datasets/Shitao/MLDR/raw/d67138e705d963e346253a80e59676ddb418810a/README.md
+Terms SHA-256: 6e86f341c878310299c0bea404e7941fba4d499da07476c0fc3780210b90a97c
+Dataset fingerprint: 471e4f47af3cca3559de978c77736ee5ffdbf4ac5618893fb340b97eb96bb7c9
+Corpus SHA-256: 4ebb4f421afa897a35b95b6c0390fea20a4d42b2d0fd114684f41ee9b25f87f3
+License of the dataset card: MIT (https://spdx.org/licenses/MIT.html).
+License of the text: CC-BY-SA-4.0. The text is long articles of the Portuguese
+Wikipedia, so the license of the text applies here.
+
+beir-scifact-v1 (CC-BY-SA-4.0)
+------------------------------
+Attribution: SciFact abstracts from the BEIR benchmark, CC BY-SA 4.0.
+Source revision: cf10ab6856b15b0e670ef8ae5dae4e266c12d035
+Source files:
+- https://huggingface.co/datasets/mteb/scifact/resolve/cf10ab6856b15b0e670ef8ae5dae4e266c12d035/corpus.jsonl
+- https://huggingface.co/datasets/mteb/scifact/resolve/cf10ab6856b15b0e670ef8ae5dae4e266c12d035/queries.jsonl
+- https://huggingface.co/datasets/mteb/scifact/resolve/cf10ab6856b15b0e670ef8ae5dae4e266c12d035/qrels/train.tsv
+- https://huggingface.co/datasets/mteb/scifact/resolve/cf10ab6856b15b0e670ef8ae5dae4e266c12d035/qrels/test.tsv
+Terms: https://huggingface.co/datasets/BeIR/scifact/raw/b3b5335604bf5ee3c4447671af975ea25143d4f5/README.md
+Terms SHA-256: b5f57be1839fdb75867073986a019a78afe0a149950f79d1165509efc5e5cf2f
+Dataset fingerprint: 07305042eaf2792854974f90bf553d6529a0126d130a93922aed896ec7e3387f
+Corpus SHA-256: 52fd2923f7f6942f38dfc583645ac50ee558c9ce488ad9792971abd18ad1d17f
+
+beir-nfcorpus-v1 (CC-BY-SA-4.0)
+-------------------------------
+Attribution: NFCorpus documents from the BEIR benchmark, CC BY-SA 4.0.
+Source revision: 52ac3f19d3449632d9f00aab0ad34a110fc03816
+Source files:
+- https://huggingface.co/datasets/mteb/nfcorpus/resolve/52ac3f19d3449632d9f00aab0ad34a110fc03816/corpus.jsonl
+- https://huggingface.co/datasets/mteb/nfcorpus/resolve/52ac3f19d3449632d9f00aab0ad34a110fc03816/queries.jsonl
+- https://huggingface.co/datasets/mteb/nfcorpus/resolve/52ac3f19d3449632d9f00aab0ad34a110fc03816/qrels/dev.tsv
+- https://huggingface.co/datasets/mteb/nfcorpus/resolve/52ac3f19d3449632d9f00aab0ad34a110fc03816/qrels/test.tsv
+Terms: https://huggingface.co/datasets/BeIR/nfcorpus/raw/b5026a0e96e8a7ac4f95f482a596389289d46269/README.md
+Terms SHA-256: f989282ab56b5a7b9cf2328e2e96bc6a74207fe16b9bd517fe9a2d289b692eb6
+Dataset fingerprint: 449dc9db91733255261db3766e20a963f395dde928a86a7afe08f127946db866
+Corpus SHA-256: 5c9e5a61c7fb0b1b972f0f2a2d29ad941991546b1b331187928418c3b693d510
+
+beir-fiqa-v1 (CC-BY-SA-4.0)
+---------------------------
+Attribution: FiQA posts from the BEIR benchmark, CC BY-SA 4.0.
+Source revision: 5e59eeb3a7df6b85882112b747008547c21587ea
+Source files:
+- https://huggingface.co/datasets/mteb/fiqa/resolve/5e59eeb3a7df6b85882112b747008547c21587ea/corpus.jsonl
+- https://huggingface.co/datasets/mteb/fiqa/resolve/5e59eeb3a7df6b85882112b747008547c21587ea/queries.jsonl
+- https://huggingface.co/datasets/mteb/fiqa/resolve/5e59eeb3a7df6b85882112b747008547c21587ea/qrels/dev.tsv
+- https://huggingface.co/datasets/mteb/fiqa/resolve/5e59eeb3a7df6b85882112b747008547c21587ea/qrels/test.tsv
+Terms: https://huggingface.co/datasets/BeIR/fiqa/raw/979c07a7cb5ccc6ca009792241fa1250b98055dd/README.md
+Terms SHA-256: aa8389d527feaffdf7ac73b708914155df2781ad9d2a8d146287f1abc7fc762f
+Dataset fingerprint: 5eb927312d7f75885f3da3cab6840c1b98b3b1777781eed5d6e6bc42e1555d06
+Corpus SHA-256: 5cbb5c1aff058e08209660f4bb56f94f193aec4d7502ac70e99d5f0c9ef48544

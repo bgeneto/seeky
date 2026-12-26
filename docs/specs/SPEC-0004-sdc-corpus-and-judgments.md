@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.12 (the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.13 (the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -85,8 +85,8 @@ All requirements are open. The WP column is the implementation owner.
 | SPEC-0004-R25 | WP-1.4 | The judgment schema shall distinguish an explicit grade 0 from an absent judgment and shall bind each judged target to its document or passage text SHA-256 so that stale judgments fail validation instead of silently attaching to changed content. | `explicit_zero_is_distinct_from_unjudged`; `changed_target_text_invalidates_qrel` | Implemented (WP-1.4) |
 | SPEC-0004-R26 | WP-1.4 | The committed `sdc-smoke-v1` set shall provide at least five verified `dev` queries per category with document and passage judgments and no benchmark-eligible `test` split; its eight non-code categories shall support the default WP-1.8 run and its code category shall require a separate code-enabled run. | `smoke_queries_cover_every_category_five_times`; `smoke_has_no_test_split`; `smoke_default_and_code_runs_use_disjoint_configurations` | Implemented (WP-1.4, H6: `sdc-smoke-v1` published 2026-11-28) |
 | SPEC-0004-R27 | WP-1.4 | Where `sdc-m` reuses the `sdc-s` query and judgment lineage, it shall preserve every judged target byte-for-byte and shall complete a new depth-20 pool top-up for candidates introduced at that scale before a new `test` gate is frozen. | `medium_profile_preserves_small_judged_targets`; `medium_test_freeze_requires_scale_specific_pool_topup` | Open |
-| SPEC-0004-R28 | S1.5, S1.15 | The generator shall provide the profile `sdc-desk`, a corpus with the proportions of a real desk that §4.4 gives, within 2 points for each: kinds of files, exact copies, files without text, passages in long files, names of documents with glued words, and names of documents with a word of letters and digits. It shall be generated on demand, never committed, and byte-identical for the same seed and sources (R3). A picture without words and a PDF with one empty page (`format` `picture` and `empty-pdf`) are files without text: only their rows may have an empty `text`, they have no passage, and a judgment of them cites none, since their name is the evidence. | `the_desk_profile_is_deterministic`; `the_desk_profile_has_the_proportions_of_a_desk`; `only_a_file_without_text_may_have_an_empty_text`; `a_file_without_text_is_judged_by_its_name` | Open (v0.10, ADR-0105) |
-| SPEC-0004-R29 | S1.15 | Where the corpus of a profile is never committed (§4.4), a source item may be a prepared public dataset of SPEC-0003 §4.2 (`origin = "dataset"`: dataset ID, fingerprint, license) or a set of files of this repository (`origin = "repository"`: commit, paths, hash). Its class shall be `permissive-core` or `sharealike-extension` (§4.2), and, since the corpus is not committed, this repository redistributes nothing of it (ADR-0022). The notice of the source shall go to the notices of the corpus. The generator shall read them from the local copy, and shall refuse a copy whose hash is not the pinned one, and such a source in the profile of a committed corpus. | `a_dataset_source_is_refused_when_its_hash_differs`; `a_committed_corpus_refuses_a_dataset_source` | Open (v0.10, ADR-0105) |
+| SPEC-0004-R28 | S1.5, S1.15 | The generator shall provide the profile `sdc-desk`, a corpus with the proportions of a real desk that §4.4 gives, within 2 points for each: kinds of files, exact copies, files without text, passages in long files, names of documents with glued words, and names of documents with a word of letters and digits. It shall be generated on demand, never committed, and byte-identical for the same seed and sources (R3). A picture without words and a PDF with one empty page (`format` `picture` and `empty-pdf`) are files without text: only their rows may have an empty `text`, they have no passage, and a judgment of them cites none, since their name is the evidence. | `the_desk_profile_is_deterministic`; `the_desk_profile_has_the_proportions_of_a_desk`; `only_a_file_without_text_may_have_an_empty_text`; `a_file_without_text_is_judged_by_its_name` | Implemented (S1.5, S1.15) |
+| SPEC-0004-R29 | S1.15 | Where the corpus of a profile is never committed (§4.4), a source item may be a prepared public dataset of SPEC-0003 §4.2 (`origin = "dataset"`: dataset ID, language, fingerprint, hash of its texts, license) or a set of files of this repository (`origin = "repository"`: commit, paths, hash). Its class shall be `permissive-core` or `sharealike-extension` (§4.2), and, since the corpus is not committed, this repository redistributes nothing of it (ADR-0022). The notice of the source shall stand beside its manifest, in `bench/corpora/sdc/sources/notices/`, as that of every other source. The generator shall read them from the local copy, and shall refuse a copy whose hash is not the pinned one, and such a source in the profile of a committed corpus. | `a_dataset_source_is_refused_when_its_hash_differs`; `a_committed_corpus_refuses_a_dataset_source` | Implemented (S1.15) |
 | SPEC-0004-R30 | S1.14 | A query may carry a `kind`, from the closed list of §4.5, that says how a person asked. Each kind of a question that has an answer belongs to one category. It may carry `answer`: `file` (only the judged files count, the default) or `family` (an exact copy counts as the file that it copies, SPEC-0003-R49). Sets without these fields stay valid, with the same query-set hash. | `every_kind_has_one_category`; `a_kind_goes_with_its_category_and_its_answer`; `a_set_without_kinds_keeps_its_hash` | Implemented (S1.14) |
 | SPEC-0004-R31 | S1.6, S1.16 | The set `sdc-desk-v1` shall have the same number of distinct questions, at least 50, of each kind that has an answer in `dev` and in `test` (R32 has the rule for the others). No file, and no copy of it, shall be the target of questions in both splits. The number of words shall follow the lengths of real use (§5.4). Each question has a known target. For the kinds built from words of the target, the generator shall check that no other file outside its family has all of these words in the same place (its name, its title, or one passage), so the target and its copies are the only relevant files (for `name` and `no_text`, with the other files of the same name, §4.5). Questions of the kinds `conceptual`, `two_languages`, and `code` shall be drafted by a model or a person, not by a rule, and shall have the pool of R24 in both splits, made before any variant of the ranking runs on the set; a hosted model drafts them about synthetic files only (R21). Every question shall be verified as R20 to R22 say. | `the_desk_set_has_fifty_questions_of_each_kind_in_each_split`; `no_family_is_a_target_in_both_splits`; `the_target_is_the_only_family_with_the_words` | Open (v0.10, ADR-0105) |
 | SPEC-0004-R32 | S1.6 | Questions without an answer shall be in a file of their own, `negative_queries.<split>.jsonl`, with the reason why nothing answers them, at least 50 in each split; the split is drawn from the ID of the question, since it has no target. They have no judgments, enter no average, and are reported by the number of results shown and how many of them have none of the words. | `questions_without_an_answer_never_enter_an_average` | Open (v0.10, ADR-0105) |
@@ -118,7 +118,8 @@ python -m sdc_generator build \
   --seed sdc-smoke-v1 \
   --sources bench/corpora/sdc/sources \
   --cache <source-cache> \
-  --output bench/corpora/sdc/sdc-smoke
+  --output bench/corpora/sdc/sdc-smoke \
+  [--datasets <prepared-datasets>]
 
 python -m sdc_generator verify \
   --output bench/corpora/sdc/sdc-smoke
@@ -144,7 +145,8 @@ python -m sdc_generator judgments publish \
 ```
 
 `fetch` downloads only public source and license URLs into a content-addressed
-cache. `build` never downloads; a cache miss is an error. `verify` recalculates
+cache. `build` never downloads; a cache miss is an error. `--datasets` is the folder of the
+prepared datasets that `sdc-desk` reads (default: `bench/datasets`). `verify` recalculates
 all output hashes and validates cross-references. `stamp-mtimes` restores each
 file's declared `metadata.modified_at` as its mtime on an existing tree (a
 checkout or copy loses it; decision D-0095), validating every `corpus.jsonl`
@@ -206,13 +208,18 @@ another declared permissive license. The generator records the resulting
 canonical source bytes in each corpus row's `source_sha256`. Every other item
 uses `origin = "external"` and the complete external pin shown above.
 
-**Local origins (v0.10, R29).** A profile whose corpus is never committed may also name
-`origin = "dataset"` (a public dataset that `seeky-bench` has prepared: `dataset_id`,
-`fingerprint`, and the license of its manifest) and `origin = "repository"` (files of
-this repository: `commit`, a sorted list of `paths`, and the SHA-256 of their joined
-bytes, read with `git show`, never from the working tree). Neither uses the network. Such an
-item carries the class of its license, `permissive-core` or `sharealike-extension`, as any
-other item does; `local-only` stays refused.
+**Local origins (R29).** A profile whose corpus is never committed (`max_committed_bytes` is
+null) may also name two origins that use no network. Such an item carries the class of its
+license, `permissive-core` or `sharealike-extension`, as any other item does; `local-only`
+stays refused.
+
+| `origin` | What it is | Fields besides `source_item_id` and `license` |
+|---|---|---|
+| `dataset` | The texts of a public dataset that `dataset_fetch prepare` made (SPEC-0003 §4.2), read below `--datasets` | `dataset_id`, `language` (`pt` or `en`), `fingerprint`, `corpus_sha256` |
+| `repository` | Files of this repository at one commit, read from Git and never from the working tree. A file of more than 400,000 bytes stays out | `commit`, `include` and `exclude` (patterns of paths), `files_sha256` (over each file in the order of its path: path, NUL, length, NUL, bytes) |
+
+Three kinds of committed template belong to `sdc-desk`: `words` (pools of words for names and
+data), `texts` (whole articles and notes), and `source_files` (small files of source code).
 
 `redistribution_class` is one of:
 
@@ -270,9 +277,13 @@ every long report holds its own needle passage and a `needle_in_haystack` query
 can name one report family. `sdc-s` and `sdc-m` use `"per_document"`;
 `sdc-smoke` keeps `"shared"`.
 
-`sdc-desk` (v0.10) adds the renderer IDs `json`, `xml`, `csv`, `yaml`, `toml`, `log`,
-`picture`, and `empty-pdf`, and a `desk` object with the counts of its parts: kinds of
-files, copies, names, folders, and lengths. No other profile accepts these keys.
+`sdc-desk` adds the renderer IDs `json`, `xml`, `csv`, `yaml`, `toml`, `log`, `picture`, and
+`empty-pdf`, and a `desk` object with the counts of its parts, which count files, copies
+included: `formats`, `lengths` (rows of files, fewest passages, most passages), and `copies`
+(size of the family to number of families) for each kind of file, the number of `folders`, how
+many copies keep the name or stay in the folder, and the `proportions` of §4.4. No other profile
+accepts these keys. The build stops when a proportion is more than 2 points away, or the number of
+passages more than 5 percent.
 
 ### 4.3 Corpus output and JSONL records
 
@@ -843,6 +854,11 @@ silently relicensed. A benchmark that includes it must name the extension and
 its corpus hash separately. Any separate publication of that extension must
 preserve its sharealike terms and requires maintainer license review.
 
+`sdc-desk` (R29) is the one corpus that mixes such text with the rest, because it is never
+committed and never leaves the machine that builds it. Each of its files names its source in
+`corpus.jsonl`, and a copy that does leave the machine must keep the notices of
+`bench/corpora/sdc/sources/notices/` and the terms of CC BY-SA 4.0.
+
 ### 5.3 Adversarial injection
 
 - **Exact byte copies** share `content_sha256` but have distinct paths and
@@ -1150,6 +1166,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.13 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.15: `sdc-desk` can be built (R28, R29). §4.2 has the fields of the two local origins as they are: a dataset also pins the hash of its texts, and the files of the repository are named by patterns, not one by one. The notices of the sources stand beside their manifests, as those of the other corpora. §5.2 says what holds for ShareAlike text in a corpus that is never committed |
 | 0.12 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.7: the maker of the questions exists. `content` has three to five words, not three or four: with four, only 6 % of the questions could have five words or more, and real use has 20 % (§5.4). `name` may have one word, and every file with that name is a target |
 | 0.11 | 2026-12-26 | Three proportions of `sdc-desk` (R28, §4.4) were measured wrongly and are corrected: 34 % of the files have an exact copy, not 60 %, because files without text had counted as copies of each other; the share of names with letters and digits is 18 %; and both shares of names count documents only. `toml` takes the place of `ini`, which the application does not index. Plan `2026-12-25-search-ranking` S1.5. Names of tests: The 22 tests of R12, R15–R22, and R24–R26 that this spec promised and nobody had written exist now. Three carry the name that ADR-0026 made true (`provenance_is_complete_for_human_llm_and_tool_drafts`, `adjudication_requires_two_distinct_reviewers_and_an_adjudicator`, `llm_draft_cannot_be_promoted_without_verification`), two were there under another name, and `medium_test_freeze_requires_scale_specific_pool_topup` belongs to R27 alone, which is open. Plan `2026-12-25-search-ranking` S1.17 |
 | 0.10 | 2026-12-25 | **The desk ([ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, step S1.1).** Adds the profile `sdc-desk` with the proportions of a real desk (R28), sources from a prepared dataset or from this repository for corpora that are never committed (R29), the kinds of questions and the rule for copies (R30), the set `sdc-desk-v1` with the same number of distinct questions, at least 50, of each kind in each split (R31), and questions without an answer (R32). Amends R24 (a question for one known file has no pool) and §5.5 (who reads which text of `sdc-desk`). Step S1.14 implements R30, which `compare` needs to read questions by kind (SPEC-0003-R44, R45, R49). |

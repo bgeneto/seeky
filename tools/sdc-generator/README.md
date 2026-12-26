@@ -30,7 +30,8 @@ python -m sdc_generator build --help
 ```text
 python -m sdc_generator fetch --sources <sources> --cache <cache>
 python -m sdc_generator build --profile <profile.json> --seed <seed> \
-  --sources <sources> --cache <cache> --output <corpus-dir>
+  --sources <sources> --cache <cache> --output <corpus-dir> \
+  [--datasets <prepared-datasets>]
 python -m sdc_generator verify --output <corpus-dir>
 python -m sdc_generator stamp-mtimes --output <corpus-dir>
 python -m sdc_generator judgments validate --set <set-dir> \
@@ -61,8 +62,10 @@ Paths in diagnostics are repository- or cache-relative.
 ## Corpus data
 
 `bench/corpora/sdc/` owns the manifests, profiles, renderer lock, notices, and
-the committed `sdc-smoke` tree. `sdc-s` and `sdc-m` are generated on demand and
-are not committed. See [its README](../../bench/corpora/sdc/README.md).
+the committed `sdc-smoke` tree. `sdc-s`, `sdc-m`, and `sdc-desk` are generated
+on demand and are not committed. A profile with a `desk` part is planned by
+`sdc_generator/desk.py`; it reads prepared datasets (`--datasets`, default
+`bench/datasets`) and files of a pinned commit of this repository. See [its README](../../bench/corpora/sdc/README.md).
 
 Rendered files carry their declared date: after writing each file the builder
 stamps the file's mtime with the row's `metadata.modified_at` (`os.utime`,
