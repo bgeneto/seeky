@@ -1,6 +1,7 @@
 # ADR-0107 — A page that is too large is made smaller, not refused
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation;
+  plan `2026-12-25-search-ranking`)
 - **Date:** 2026-12-26
 - **Amends:** [ADR-0078](0078-opt-in-standalone-image-ocr.md) decision 4 (the largest picture that is recognized), and
   [ADR-0106](0106-every-file-can-be-found.md) decision 10 (after the update, pictures without text are read again once, too)

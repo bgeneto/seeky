@@ -1138,4 +1138,5 @@ for new indexing; a tie keeps what exists.
   passage carries the current context of its document. The order has version 5. Next: the group of steps named above.
 - 2026-12-26 — llm:claude-opus-5-6 — the reader of ADR-0107 did not accept it yet: nothing brought the refused pictures back, a
   file that was touched at the update kept its failure, a recognition that failed as a whole was never tried again, and the
-  preview kept the old limit. The text is corrected (SPEC-0008 0.27, SPEC-0009 0.11) and goes back to the reader.
+  preview kept the old limit. The text is corrected (SPEC-0008 0.27, SPEC-0009 0.11), and the reader accepts it. The failed
+  PDFs come back with the version that S2.6 gave to their reader, so S2.6 and S2.20 have to be in the same release.
