@@ -5,24 +5,13 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config, lexical_engine};
+use common::{NoopEvents, TestDir, config, lexical_engine, wait_until};
 use seeky_core::ReconcileReport;
 use seeky_engine::{Engine, SearchRequest, TestWatchEvent};
 use seeky_store::{FileRecord, PassageRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
+use std::time::Duration;
 
 fn wait_for_reconcile(engine: &Engine) -> ReconcileReport {
     engine

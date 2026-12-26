@@ -1413,3 +1413,6 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — The times of Waves 1 to 3 are measured. S1, S2, S3, R1, R3, R5, and O2 hold. S5
   misses: a search while Seeky indexes   takes 3.1 to 3.5 times as long as an idle one (limit 1.5). Wave 6 works on it.
   D34 and finding A37 are new.
+- 2026-12-26 — llm:claude-opus-5-6 — Two tests of the engine that failed once under load. One showed a defect of the
+  program: a scan removed files that were indexed while it ran (B40), corrected with a test. The waits of the tests have
+  one helper with a limit of 120 s.
