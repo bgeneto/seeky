@@ -64,7 +64,8 @@ Seeky {version} for Windows and Linux. *Em português: veja **Instalação**, ab
 - **Windows** 10 version 1809 or newer, 64-bit (x64). Seeky needs the Microsoft Edge WebView2 \
 Runtime. Windows 11 has it; Windows 10 may need it from Microsoft.
 - **Linux**: Ubuntu 24.04 or newer, or another system with glibc 2.39 or newer, 64-bit \
-(x86_64). Seeky needs WebKitGTK 4.1 and GTK 3; the `.deb` and the `.rpm` ask for them.
+(x86_64). Seeky needs WebKitGTK 4.1 and GTK 3: the `.deb` and the `.rpm` ask for them, the \
+AppImage brings them along.
 - These minimum versions are declared, not tested on a clean machine.
 - No file is signed. Windows may say "Windows protected your PC": choose **More info**, then \
 **Run anyway**. Compare your download with `SHA256SUMS.txt`.
@@ -80,7 +81,8 @@ your computer.
 - **Windows** 10 versão 1809 ou mais recente, de 64 bits (x64). O Seeky precisa do Microsoft \
 Edge WebView2 Runtime. O Windows 11 já o tem; no Windows 10 pode ser preciso instalá-lo.
 - **Linux**: Ubuntu 24.04 ou mais recente, ou outro sistema com glibc 2.39 ou mais recente, de \
-64 bits (x86_64). O Seeky precisa do WebKitGTK 4.1 e do GTK 3; o `.deb` e o `.rpm` os pedem.
+64 bits (x86_64). O Seeky precisa do WebKitGTK 4.1 e do GTK 3: o `.deb` e o `.rpm` os pedem, o \
+AppImage já os traz.
 - Essas versões mínimas são declaradas, não testadas em um computador limpo.
 - Nenhum arquivo é assinado. O Windows pode dizer "O Windows protegeu o computador": escolha \
 **Mais informações** e depois **Executar assim mesmo**. Compare o arquivo baixado com o \

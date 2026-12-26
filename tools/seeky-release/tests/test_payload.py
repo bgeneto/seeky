@@ -56,12 +56,50 @@ def windows_program(stamp: int, texts: bytes) -> bytes:
     return b"MZ" + bytes(58) + struct.pack("<I", 64) + header + texts
 
 
+BUILDER_FILES = (
+    ".DirIcon",
+    "AppRun",
+    "AppRun.wrapped",
+    "Seeky.desktop",
+    "Seeky.png",
+    "seeky.png",
+    "apprun-hooks/linuxdeploy-plugin-gtk.sh",
+    "usr/lib/im-am-et.so",
+    "usr/lib/libjbig.so.0",
+    "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache",
+    "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-png.so",
+    "usr/lib/gio/modules/giomodule.cache",
+    "usr/lib/gio/modules/libdconfsettings.so",
+    "usr/lib/girepository-1.0/Gtk-3.0.typelib",
+    "usr/lib/gtk-3.0/3.0.0/immodules.cache",
+    "usr/lib/gtk-3.0/3.0.0/immodules/im-xim.so",
+    "usr/lib/gtk-3.0/3.0.0/printbackends/libprintbackend-file.so",
+    "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitNetworkProcess",
+    "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess",
+    "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so",
+    "usr/share/doc/libgtk-3-0t64/copyright",
+    "usr/share/glib-2.0/schemas/gschemas.compiled",
+)
+TAURI_FILES = ("usr/lib/Seeky/gstreamer-1.0/libgsttauriasset.so",)
+# What the program that packs each kind adds, as named in the unpacked installer.
+ADDED = {
+    "msi": ("Seeky_1.2.3_x64_en-US.msi",),
+    "nsis": ("$PLUGINSDIR/System.dll", "$PLUGINSDIR/modern-wizard.bmp", "uninstall.exe"),
+    "appimage": tuple(f"squashfs-root/{name}" for name in BUILDER_FILES),
+    "deb": TAURI_FILES,
+    "rpm": TAURI_FILES,
+}
+
+
 class Installer:
     """An installer that is unpacked in a folder, with nothing wrong."""
 
     pages = {"index.html": b"<html>", "assets/index.js": b'"https://react.dev/errors/1"'}
     # Nothing separates the texts of a program.
     texts = b"/index.html/assets/index.jsSEEKY_STARTUP_LOGSEEKY_LOGGetUpdateRectno telemetry"
+    # The library for D-Bus, which the program for Linux has in it, names these.
+    texts += b'http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">'
+    texts += b"https://dbus.freedesktop.org/doc/dbus-specification.html#addresses"
 
     def __init__(self, case: "PayloadTest", kind: str) -> None:
         self.folder = case.folder()
@@ -71,6 +109,8 @@ class Installer:
             self.write(f"pages/{name}", content)
         for name in self.package.files:
             self.put(name)
+        for name in ADDED[kind]:
+            self.write(f"unpacked/{name}", b"made up")
         self.add_to_program(b"")
 
     def write(self, name: str, content: bytes) -> None:
@@ -116,7 +156,15 @@ class PayloadTest(unittest.TestCase):
 
         names = ["model.onnx", "model.json", "model.safetensors", "openvino.xml", "openvino.bin"]
         self.assert_unexpected([f"resources/models/{name}" for name in names])
-        for kind, name in (("nsis", "$PLUGINSDIR/model.onnx"), ("appimage", "usr/lib/model.onnx")):
+        # A pattern of what a packer adds says these, too.
+        for kind, name in (
+            ("nsis", "$PLUGINSDIR/model.onnx"),
+            ("nsis", "$PLUGINSDIR/onnxruntime.dll"),
+            ("nsis", "$PLUGINSDIR/DXCompiler.dll"),
+            ("appimage", "usr/lib/model.onnx"),
+            ("appimage", "usr/lib/libonnxruntime.so.1"),
+            ("appimage", "usr/lib/libpdfium.so"),
+        ):
             installer = Installer(self, kind)
             installer.put(name)
             self.assert_refused(installer, f"{name} is not expected")
@@ -126,6 +174,19 @@ class PayloadTest(unittest.TestCase):
 
         self.assert_unexpected(
             ["tools/seeky-bench/run.ps1", "seeky-bench.exe", "bench/qrels.tsv", "seeky.pdb", ".env"]
+        )
+        # Close to what a packer adds, but not the same.
+        self.assert_unexpected(
+            [
+                "more.msi",
+                "uninstall.exe.bak",
+                "$PLUGINSDIR/more/more.dll",
+                "usr/lib/more/libmore.so",
+                "usr/lib/Seeky/libonnxruntime.so",
+                "usr/lib/Seeky/libgsttauriasset.so",
+                "usr/lib/gstreamer-1.0/libgsttauriasset.so",
+                "usr/share/doc/more/tool.py",
+            ]
         )
         for kind, package in payload.PACKAGES.items():
             for name in package.files:

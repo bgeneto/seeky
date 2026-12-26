@@ -8,13 +8,13 @@
 - **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, §5.8, §5.9,
   R9, R12, R20, R21, R22, R27, R33, R36, R39, R41, R42, R63, R64, R70, R72, R73, R74, R75),
   SPEC-0008 (§5.9, R3, R4, R36), SPEC-0009 (§5.6, R13), SPEC-0012 (§6.1), SPEC-0013 (R23),
-  SPEC-0015 (R2, R11, R20, R26, R28, R30, R33, R34, R35, §5.1, §5.3).
+  SPEC-0015 (R2, R6, R11, R20, R26, R28, R30, R33, R34, R35, §4.1, §5.1, §5.3).
   Only test names: SPEC-0002 (R19, R22, R61, R62), SPEC-0006 (R53, R59), SPEC-0009 (R36),
   SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S4.9: read what the checks of S4.5 say about the installers of the trial, decide on each name and address, and correct the lists in `payload.py`; then the bullet about the packers in SPEC-0015 §5.3, and the pull request of this wave
+- **Next:** S4.10: an agent that wrote none of this wave read it and reported twelve findings. Check each one in the code, write it into the table of findings, and correct it with a test or give the reason why not. Then S4.11
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -210,6 +210,10 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F82 | `tools/seeky-release` has a second, weaker rule for claims: one report anywhere in the text is enough | read | not here: the plan about that tool (F11) decides |
 | F83 | The new test of S3.1 for the ranked output compared the names of the first hundred files of two indexes. Files that are equally near have another order in each index (SPEC-0002 §9.5.2), so it failed on Linux in CI. A fault of the test, not of the engine | run: CI | corrected on the branch of wave 3 |
 | F84 | A seventh variable changes the released program too: `OCR_REC_MAX_BATCH`, without the `SEEKY_` of the others. Also in the file are the names of six variables for folders and libraries, which a released program does not obey | run, on release 0.7.9 | S4.4 |
+| F85 | The `.deb` and the `.rpm` carry a library that nobody here knew of, `libgsttauriasset.so`. Tauri's packer adds it. It plays media from the `asset:` addresses of a window, which Seeky does not turn on. Its license is the one of Tauri (MIT or Apache-2.0) | run, on the trial of S4.9 | S4.9: it is now an expected file |
+| F86 | The AppImage carries `libjbig`, which is under the GPL. ADR-0022 forbids that in anything that is shipped. ADR-0062, which decided that the AppImage brings the libraries of Ubuntu along, does not speak of licenses. Nobody has looked at the other 110 packages in it one by one | run, on the trial of S4.9; the license read at its source | the maintainer decides ([maintainer queue](../maintainer-queue.md)) |
+| F87 | SPEC-0015-R6 and the release notes say that every Linux file needs WebKitGTK and GTK. The AppImage contains them | run, on the trial of S4.9 | S4.9 |
+| F88 | Tauri downloads the program that packs the AppImage from a release named `continuous`, which changes without notice | read, in the log of the trial | not here: the plan for the second build (R35), which needs fixed tools |
 
 ## Approach and rejected alternatives
 
@@ -335,10 +339,12 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 - [x] S4.7 The second build, as question 1 decides (line 34)
 - [x] S4.8 A run of the release workflow with `publish=false` accepts a commit without a tag, so
   that a release can be tried before its tag exists. Only a tag can publish, as today
-- [ ] S4.9 One such run on this branch. The lists of S4.5 get what the packers of the real
-  installers add
+- [x] S4.9 A first such run on this branch. The lists of S4.5 get what the packers of the real
+  installers add (F85, F87)
+- [ ] S4.10 What an independent review of this wave found
+- [ ] S4.11 A second run is green, with every check on real installers
 
-**Acceptance:** SPEC-0015 has no line left. The run of S4.9 is green, with the checks of S4.5 on
+**Acceptance:** SPEC-0015 has no line left. The run of S4.11 is green, with the checks of S4.5 on
 real installers of Windows and Linux. Nothing is published.
 **Tests:** the names of the table, and a made-up bad package for each rule of S4.5.
 
@@ -789,3 +795,13 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   does. R11 keeps the part that is done; the second build is the new R35, `Open`, as question 1
   decided (line 34). R20 is `Implemented`, because both its tests exist. R2, R26, R30, R33, and
   R34 name the checks of this wave. Promised tests that run now are no longer called inspections
+- 2026-12-26 — llm:claude-opus-5-6 — S4.9 done: a first trial on this branch (run 51954530423,
+  commit `f300e4e4`) built the five real installers and looked into them. Nothing was missing.
+  There was no secret, no folder of the builder, and no time of the build in the program. Not on
+  the lists were a picture in the Windows setup, a library of Tauri in the `.deb` and the `.rpm`
+  (F85), two addresses in texts of the D-Bus library, and 402 files of WebKitGTK and GTK in the
+  AppImage. They are expected now, each at its place, and a `*` stands for a part of one name
+  only. What Seeky downloads on request, such as the ONNX Runtime, stays refused among these
+  libraries. The notes and R6 said that the AppImage needs WebKitGTK; it brings it along (F87).
+  F86 waits for the maintainer. The step was done by a second agent and reviewed here; all 46
+  rules broken on purpose were noticed

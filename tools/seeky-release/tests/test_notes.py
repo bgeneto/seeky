@@ -58,11 +58,15 @@ class NotesTest(unittest.TestCase):
         config = support.REPO_ROOT / "apps" / "desktop" / "src-tauri" / "tauri.linux.conf.json"
         linux = json.loads(config.read_text(encoding="utf-8"))["bundle"]["linux"]
         needed.update(linux["deb"]["depends"], linux["rpm"]["depends"])
-        for part, declared in zip(languages(text), ("declared, not tested", "declaradas, não testadas")):
+        declared = ("declared, not tested", "declaradas, não testadas")
+        # The AppImage asks the system for neither WebKitGTK nor GTK.
+        brought = ("the AppImage brings them along", "o AppImage já os traz")
+        for part, declared, brought in zip(languages(text), declared, brought):
             for need in needed:
                 self.assertIn(words[need], part)
             self.assertIn("glibc 2.39", part)
             self.assertIn(declared, part)
+            self.assertIn(brought, part)
             for artifact in artifacts():
                 row = next(line for line in part.splitlines() if f"`{artifact['file']}`" in line)
                 system = "Windows" if artifact["build"].startswith("windows") else "Linux|Ubuntu|Fedora"

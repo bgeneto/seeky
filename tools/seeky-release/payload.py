@@ -18,7 +18,6 @@ import time
 import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 PDFIUM = ("libpdfium.so", "pdfium.dll")
@@ -38,6 +37,37 @@ LINUX = (
     "usr/share/icons/hicolor/256x256@2/apps/seeky.png",
     "usr/share/icons/hicolor/32x32/apps/seeky.png",
 )
+# The AppImage brings WebKitGTK and GTK of the builder along, with all that they need (ADR-0062).
+# One of these libraries, `libjbig`, waits for a decision about its license
+# (`docs/plans/maintainer-queue.md`).
+FROM_THE_BUILDER = (
+    ".DirIcon",
+    "AppRun",
+    "AppRun.wrapped",
+    "Seeky.desktop",
+    "Seeky.png",
+    "seeky.png",
+    "apprun-hooks/linuxdeploy-plugin-gtk.sh",
+    "usr/lib/*.so",
+    "usr/lib/*.so.*",
+    "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache",
+    "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so",
+    "usr/lib/gio/modules/giomodule.cache",
+    "usr/lib/gio/modules/*.so",
+    "usr/lib/girepository-1.0/*.typelib",
+    "usr/lib/gtk-3.0/3.0.0/immodules.cache",
+    "usr/lib/gtk-3.0/3.0.0/immodules/*.so",
+    "usr/lib/gtk-3.0/3.0.0/printbackends/*.so",
+    "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitNetworkProcess",
+    "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess",
+    "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so",
+    "usr/share/doc/*/copyright",
+    "usr/share/glib-2.0/schemas/*",
+)
+# Tauri's packer adds it. It plays media, which Seeky does not turn on.
+FROM_TAURI = ("usr/lib/Seeky/gstreamer-1.0/libgsttauriasset.so",)
+# Seeky downloads these when the user asks for them, or has them at another place (R2).
+DOWNLOADED = re.compile(r"onnxruntime|openvino|webgpu|dxcompiler|d3d12|pdfium", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -49,7 +79,7 @@ class Package:
     # The files of Seeky, and the folder where they are.
     files: tuple[str, ...]
     folder: str = ""
-    # What the program that packs it adds. A `*` also stands for a `/`.
+    # What the program that packs it adds. A `*` stands for a part of one name, not for a `/`.
     added: tuple[str, ...] = ()
 
 
@@ -65,19 +95,26 @@ PACKAGES = {
         name="*.exe",
         unpack=("7z", "x", "-y", "-o{folder}", "{file}"),
         files=WINDOWS,
-        added=("$PLUGINSDIR/*.dll", "uninstall.exe"),
+        added=("$PLUGINSDIR/*.dll", "$PLUGINSDIR/modern-wizard.bmp", "uninstall.exe"),
     ),
     "appimage": Package(
         name="*.AppImage",
         unpack=("{file}", "--appimage-extract"),
         files=LINUX,
         folder="squashfs-root/",
+        added=tuple(f"squashfs-root/{name}" for name in FROM_THE_BUILDER),
     ),
     "deb": Package(
-        name="*.deb", unpack=("dpkg-deb", "--extract", "{file}", "{folder}"), files=LINUX
+        name="*.deb",
+        unpack=("dpkg-deb", "--extract", "{file}", "{folder}"),
+        files=LINUX,
+        added=FROM_TAURI,
     ),
     "rpm": Package(
-        name="*.rpm", unpack=("bash", "-c", 'rpm2cpio "$0" | cpio -idm', "{file}"), files=LINUX
+        name="*.rpm",
+        unpack=("bash", "-c", 'rpm2cpio "$0" | cpio -idm', "{file}"),
+        files=LINUX,
+        added=FROM_TAURI,
     ),
 }
 
@@ -97,6 +134,8 @@ ADDRESSES = (
     b"http://ipc.localhost",
     # Names in the form of an address, and texts in the code of others.
     b"http://dummy.test",
+    b"http://www.freedesktop.org/standards/dbus/",
+    b"https://dbus.freedesktop.org/doc/dbus-specification.html",
     b"http://ns.adobe.",
     b"http://www.w3.org/",
     b"https://github.com/ajrcarey/pdfium-render/",
@@ -139,7 +178,8 @@ def look_inside(package: Package, folder: Path, pages: Path, builder: Iterable[P
         elif path.name not in PDFIUM:
             ours[name] = path.read_bytes()
     for name in sorted(names):
-        if not any(fnmatchcase(name, pattern) for pattern in package.added):
+        added = any(matches(name, pattern) for pattern in package.added)
+        if not added or DOWNLOADED.search(name.rsplit("/", 1)[-1]):
             problems.append(f"{name} is not expected")
 
     program = without_words_of_brotli(ours.get(package.files[0], b""))
@@ -156,6 +196,10 @@ def look_inside(package: Package, folder: Path, pages: Path, builder: Iterable[P
     for name, content in ours.items():
         problems.extend(f"{name} has {text}" for text in traces_of_the_builder(content, builder))
     return problems
+
+
+def matches(name: str, pattern: str) -> bool:
+    return re.fullmatch("[^/]*".join(map(re.escape, pattern.split("*"))), name) is not None
 
 
 def foreign_texts(content: bytes) -> Iterator[str]:
