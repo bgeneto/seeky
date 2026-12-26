@@ -1192,3 +1192,8 @@ for new indexing; a tie keeps what exists.
   an index ended only when the last copy of its handle closed, and on Linux a child process that is being started holds
   a copy for a moment (the test program starts `git` beside it). The owner now releases the lock itself; a test holds
   such a copy.
+- 2026-12-26 — llm:claude-opus-5-6 — A measurement on an index that the new program was still bringing up to date
+  stopped each time (6 of 6): the vector index did not answer a search. The search had read the list of the vector files
+  just before a commit deleted the files that it replaced. It reads the list again now; when the list has not changed,
+  the file is really gone. The same measurement then ended 3 of 3 times. Before S2.7 such a
+  search failed as a whole.

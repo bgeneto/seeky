@@ -82,6 +82,8 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | B30 | A page whose recognition failed once is never tried again, also not after an update that can read it | E | S2.20 |
 | B31 | When the system tells the rename of a folder twice, the second message deletes the rows that the first one moved, and all files of the folder are read again | E | S2.19 |
 | B32 | A gray TIFF with 4 bits for each pixel is refused as unsupported: 26 pages in 6 files of the real base | E | S2.16 |
+| B33 | The lock of an index lasts as long as the last copy of its file handle. On Linux and macOS a child process that is being started holds a copy for a moment, so an index that was just closed can be refused as busy | E | S2.7 |
+| B34 | While Seeky indexes, a search can fail (since S2.7: lose its part by meaning): it reads the list of the vector files, a commit replaces them and deletes the old ones, and the search misses a file. In a measurement that searched while files were read again, 6 of 6 runs met it | E | S2.7 |
 | B22 | A page that is recognized again goes to the end of the file: the preview shows it after the last page, and the file has no first passage (the cause of B4). No file of the real copy has it yet | E | S2.2 |
 
 ## C. How we measure

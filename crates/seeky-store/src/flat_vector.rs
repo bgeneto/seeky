@@ -664,6 +664,103 @@ pub struct FlatInt8MmapIndex {
     snapshot: Arc<FlatSnapshot>,
 }
 
+/// How often one search reads the manifest while commits replace its files.
+const MANIFEST_READS: usize = 8;
+
+/// The files that the manifest of `directory` names, mapped.
+///
+/// A commit writes a new manifest first and then deletes the files that only
+/// the old one named. A search that read the old manifest just before misses
+/// one of them, so it reads the manifest again. When that one has not changed,
+/// the file is really gone.
+fn current_snapshot(
+    directory: &Path,
+    space: &VectorSpace,
+    mut read: impl FnMut() -> Result<(Manifest, [u8; 32])>,
+) -> std::result::Result<(Arc<FlatSnapshot>, ProbeConfig), IndexError> {
+    let mut failed = None;
+    for _ in 0..MANIFEST_READS {
+        let observed_epoch = snapshot_cache_epoch(directory);
+        let (manifest, fingerprint) = read().map_err(|_| corrupt_vectors())?;
+        if failed == Some(fingerprint) {
+            break;
+        }
+        manifest.validate(space).map_err(|_| corrupt_vectors())?;
+        if let Ok(cache) = snapshot_cache().lock()
+            && let Some(cached) = cache.entries.get(directory)
+            && cached.fingerprint == fingerprint
+        {
+            return Ok((Arc::clone(&cached.snapshot), manifest.probe()));
+        }
+        let Ok(snapshot) = map_segments(directory, space, &manifest) else {
+            failed = Some(fingerprint);
+            continue;
+        };
+        let snapshot = Arc::new(snapshot);
+        if let Some(observed_epoch) = observed_epoch {
+            insert_cached_snapshot(directory, fingerprint, &snapshot, observed_epoch);
+        }
+        return Ok((snapshot, manifest.probe()));
+    }
+    Err(corrupt_vectors())
+}
+
+/// Map every segment that `manifest` names and check it against `space`.
+fn map_segments(
+    directory: &Path,
+    space: &VectorSpace,
+    manifest: &Manifest,
+) -> std::result::Result<FlatSnapshot, IndexError> {
+    let mut tombstones = manifest.tombstones.clone();
+    tombstones.sort_unstable();
+    let mut segments = Vec::with_capacity(manifest.segments.len());
+    let mut expected_base = 0_u64;
+    let dimension = usize::try_from(space.dimension).unwrap_or(0);
+    for segment in &manifest.segments {
+        if segment.base_row != expected_base {
+            return Err(corrupt_vectors());
+        }
+        expected_base = expected_base.saturating_add(segment.row_count);
+        let count = usize::try_from(segment.row_count).unwrap_or(0);
+        let rows = ReadOnlyMap::open(
+            &directory.join(&segment.rows),
+            count.checked_mul(ROW_BYTES).ok_or_else(corrupt_vectors)?,
+        )
+        .map_err(|_| corrupt_vectors())?;
+        let codes = ReadOnlyMap::open(
+            &directory.join(&segment.codes),
+            count.checked_mul(dimension).ok_or_else(corrupt_vectors)?,
+        )
+        .map_err(|_| corrupt_vectors())?;
+        let header =
+            read_header(&directory.join(&segment.header)).map_err(|_| corrupt_vectors())?;
+        if header.dimension != space.dimension
+            || header.metric != space.metric
+            || header.modality != space.modality
+            || header.row_count != segment.row_count
+            || header.space_key_hash != header_hash(&space.space_key)
+        {
+            return Err(corrupt_vectors());
+        }
+        segments.push(MappedSegment {
+            rows,
+            codes,
+            row_count: count,
+            base: usize::try_from(segment.base_row).unwrap_or(0),
+        });
+    }
+    Ok(FlatSnapshot {
+        segments,
+        tombstones,
+    })
+}
+
+fn corrupt_vectors() -> IndexError {
+    IndexError::Corrupt {
+        kind: IndexKind::Vector,
+    }
+}
+
 impl FlatInt8MmapIndex {
     /// Open and validate one component directory.
     ///
@@ -678,87 +775,9 @@ impl FlatInt8MmapIndex {
         descriptor: BackendDescriptor,
         connection: SharedConnection,
     ) -> std::result::Result<Self, IndexError> {
-        let observed_epoch = snapshot_cache_epoch(directory);
-        let (manifest, fingerprint) =
-            read_manifest_with_fingerprint(directory).map_err(|_| IndexError::Corrupt {
-                kind: IndexKind::Vector,
-            })?;
-        manifest.validate(&space).map_err(|_| IndexError::Corrupt {
-            kind: IndexKind::Vector,
+        let (snapshot, probe_config) = current_snapshot(directory, &space, || {
+            read_manifest_with_fingerprint(directory)
         })?;
-        let probe_config = manifest.probe();
-        if let Ok(cache) = snapshot_cache().lock()
-            && let Some(cached) = cache.entries.get(directory)
-            && cached.fingerprint == fingerprint
-        {
-            return Ok(Self {
-                space,
-                descriptor,
-                connection,
-                instance_id,
-                probe_config,
-                snapshot: Arc::clone(&cached.snapshot),
-            });
-        }
-        let mut tombstones = manifest.tombstones.clone();
-        tombstones.sort_unstable();
-        let mut segments = Vec::with_capacity(manifest.segments.len());
-        let mut expected_base = 0_u64;
-        let dimension = usize::try_from(space.dimension).unwrap_or(0);
-        for segment in &manifest.segments {
-            if segment.base_row != expected_base {
-                return Err(IndexError::Corrupt {
-                    kind: IndexKind::Vector,
-                });
-            }
-            expected_base = expected_base.saturating_add(segment.row_count);
-            let count = usize::try_from(segment.row_count).unwrap_or(0);
-            let rows = ReadOnlyMap::open(
-                &directory.join(&segment.rows),
-                count.checked_mul(ROW_BYTES).ok_or(IndexError::Corrupt {
-                    kind: IndexKind::Vector,
-                })?,
-            )
-            .map_err(|_| IndexError::Corrupt {
-                kind: IndexKind::Vector,
-            })?;
-            let codes = ReadOnlyMap::open(
-                &directory.join(&segment.codes),
-                count.checked_mul(dimension).ok_or(IndexError::Corrupt {
-                    kind: IndexKind::Vector,
-                })?,
-            )
-            .map_err(|_| IndexError::Corrupt {
-                kind: IndexKind::Vector,
-            })?;
-            let header =
-                read_header(&directory.join(&segment.header)).map_err(|_| IndexError::Corrupt {
-                    kind: IndexKind::Vector,
-                })?;
-            if header.dimension != space.dimension
-                || header.metric != space.metric
-                || header.modality != space.modality
-                || header.row_count != segment.row_count
-                || header.space_key_hash != header_hash(&space.space_key)
-            {
-                return Err(IndexError::Corrupt {
-                    kind: IndexKind::Vector,
-                });
-            }
-            segments.push(MappedSegment {
-                rows,
-                codes,
-                row_count: count,
-                base: usize::try_from(segment.base_row).unwrap_or(0),
-            });
-        }
-        let snapshot = Arc::new(FlatSnapshot {
-            segments,
-            tombstones,
-        });
-        if let Some(observed_epoch) = observed_epoch {
-            insert_cached_snapshot(directory, fingerprint, &snapshot, observed_epoch);
-        }
         Ok(Self {
             space,
             descriptor,
@@ -2905,6 +2924,66 @@ mod tests {
             14,
             "the shipped 4x/64 defaults no longer override the manifest"
         );
+        Ok(())
+    }
+
+    /// One component with `commits` commits of one row each.
+    fn component(directory: &Path, space: &VectorSpace, commits: i64) -> Result<()> {
+        let mut writer = FlatInt8MmapWriter::open(directory, space)?;
+        for unit in 1..=commits {
+            writer.upsert(
+                UnitRef::Passage(PassageId(unit)),
+                FileId(unit),
+                &[0.5_f32; 8],
+                &space.space_key,
+            )?;
+            writer.commit(ChangeSeq(u64::try_from(unit).unwrap()))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_search_reads_the_manifest_again_when_a_commit_took_its_files() -> Result<()> {
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        component(directory.path(), &space, 1)?;
+        let old = read_manifest_with_fingerprint(directory.path())?;
+        // Enough commits to merge the first segment into another file.
+        let commits = i64::try_from(MAX_SEGMENTS).unwrap() + 2;
+        component(directory.path(), &space, commits)?;
+        assert!(!directory.path().join(&old.0.segments[0].rows).exists());
+
+        let mut reads = 0;
+        let mut old = Some(old);
+        let (snapshot, _) = current_snapshot(directory.path(), &space, || {
+            reads += 1;
+            old.take()
+                .map_or_else(|| read_manifest_with_fingerprint(directory.path()), Ok)
+        })?;
+
+        assert_eq!(reads, 2);
+        let rows: usize = snapshot.segments.iter().map(|part| part.row_count).sum();
+        let live = rows - snapshot.tombstones.len();
+        assert_eq!(live, usize::try_from(commits).unwrap());
+        Ok(())
+    }
+
+    #[test]
+    fn a_vector_file_that_is_really_gone_is_an_error_and_not_a_loop() -> Result<()> {
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        component(directory.path(), &space, 1)?;
+        let (manifest, _) = read_manifest_with_fingerprint(directory.path())?;
+        std::fs::remove_file(directory.path().join(&manifest.segments[0].codes)).unwrap();
+
+        let mut reads = 0;
+        let opened = current_snapshot(directory.path(), &space, || {
+            reads += 1;
+            read_manifest_with_fingerprint(directory.path())
+        });
+
+        assert!(matches!(opened, Err(IndexError::Corrupt { .. })));
+        assert_eq!(reads, 2);
         Ok(())
     }
 
