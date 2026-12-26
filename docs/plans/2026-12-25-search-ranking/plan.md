@@ -269,7 +269,7 @@ are equal.
   and name and folders together hold every word, the name counts like a text (SPEC-0010-R71,
   D26). The scores as computed decide the
   order, not the rounded ones (SPEC-0010-R8)
-- [ ] S2.5 The screen shows it with name, folder, and why there is no text; the preview opens
+- [x] S2.5 The screen shows it with name, folder, and why there is no text; the preview opens
   the file (en, pt)
 - [x] S2.6 Find out why 148 PDFs larger than 1 KB have no text, record the exact reason, and
   repair what is ours: a signature that does not stand first, and pages whose text has no
@@ -1172,3 +1172,6 @@ for new indexing; a tie keeps what exists.
   size and the same sum of all samples, and one CMYK page is close. The mark `unfinished` is written by the recognition
   step, so without a model for the meaning it comes with that model's first pass. SPEC-0014-R117 opened every image on
   page 1; it follows the hit now.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.5, with the screens of S2.7 and S2.13: the reasons, the copies, and the notice
+  for an index that did not answer, in en and pt. The list of copies stays empty until S2.12 fills it. The manual check
+  is in the queue of the maintainer.

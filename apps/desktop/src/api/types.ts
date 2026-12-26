@@ -70,16 +70,13 @@ export type StageEvent = {
   switch: string | null;
 };
 
-/** A stage that failed open (SPEC-0002-R35, §10.4.1). */
+/**
+ * An executed stage, or one that failed open (SPEC-0002-R35, §10.4.1). The
+ * engine tags the variant with `kind`.
+ */
 export type RankingEvent =
-  | { stage: StageEvent }
-  | {
-      degraded: {
-        emission: string;
-        stage: string;
-        reason: string;
-      };
-    };
+  | ({ kind: "stage" } & StageEvent)
+  | { kind: "degraded"; emission: string; stage: string; reason: string };
 
 /** Depth diagnostics of one emission (§9.4.1, carried unchanged). */
 export type DepthReport = {
