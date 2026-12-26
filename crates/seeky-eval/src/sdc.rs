@@ -6,9 +6,10 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::dataset::{
-    Dataset, Document, DocumentId, DocumentJudgment, DuplicateClusterKind, DuplicateClusterLabel,
-    EvaluationConfiguration, LanguageSlice, Passage, PassageId, PassageJudgment, Query,
-    QueryCategory, QueryId, Split, duplicate_families_from_clusters,
+    AnswerUnit, Dataset, Document, DocumentId, DocumentJudgment, DuplicateClusterKind,
+    DuplicateClusterLabel, EvaluationConfiguration, LanguageSlice, Passage, PassageId,
+    PassageJudgment, Query, QueryCategory, QueryId, QueryKind, Split,
+    duplicate_families_from_clusters,
 };
 use crate::error::{EvalError, Result, display_path};
 use crate::qrels::{DocumentQrel, EvidenceSpan, PassageQrel, Provenance, validate_grade};
@@ -162,6 +163,8 @@ struct QueryRecord {
     configuration: String,
     split: String,
     filters: Option<serde_json::Value>,
+    kind: Option<String>,
+    answer: Option<String>,
     provenance: Provenance,
 }
 
@@ -265,6 +268,7 @@ pub fn load_sdc(
     let judgment_manifest: JudgmentSetManifest = read_json(&judgment_manifest_path)?;
     validate_judgment_manifest(&judgment_manifest, &manifest, split)?;
     let judgment_set_hash = sha256_file(&judgment_manifest_path)?;
+    let supersedes = replaced_judgment_sets(judgment_set_dir)?;
 
     let split_name = match split {
         Split::Dev => "dev",
@@ -402,6 +406,7 @@ pub fn load_sdc(
         fingerprint,
         judgment_manifest.judgment_set_id,
         judgment_set_hash,
+        supersedes,
         split,
         configuration,
         selected_documents.into_values(),
@@ -413,6 +418,45 @@ pub fn load_sdc(
         &duplicate_clusters,
         true,
     )
+}
+
+/// The judgment sets that the one in `judgment_set_dir` replaces, the newest
+/// first (SPEC-0003-R44). A set names only the one before it, so each one of
+/// the line has to be in a folder with its name beside this one: a question of
+/// a line with a hole would count twice.
+pub fn replaced_judgment_sets(judgment_set_dir: &Path) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Link {
+        judgment_set_id: String,
+        supersedes: Option<String>,
+    }
+    let link = |dir: &Path| read_json::<Link>(&dir.join("judgment-set.json"));
+    let newest = link(judgment_set_dir)?;
+    let mut replaced: Vec<String> = Vec::new();
+    let mut next = newest.supersedes;
+    while let Some(id) = next {
+        if id == newest.judgment_set_id || replaced.contains(&id) {
+            return Err(EvalError::data(
+                "SCHEMA",
+                "judgment-set.json:supersedes",
+                format!("the judgment sets replace each other in a ring at {id}"),
+            ));
+        }
+        let dir = judgment_set_dir.join("..").join(&id);
+        let older = link(&dir)
+            .ok()
+            .filter(|older| older.judgment_set_id == id)
+            .ok_or_else(|| {
+                EvalError::data(
+                    "DANGLING_REFERENCE",
+                    "judgment-set.json:supersedes",
+                    format!("the replaced judgment set {id} is not beside this one"),
+                )
+            })?;
+        replaced.push(id);
+        next = older.supersedes;
+    }
+    Ok(replaced)
 }
 
 fn validate_manifest_shape(manifest: &SdcManifest) -> Result<()> {
@@ -1035,6 +1079,7 @@ fn validate_query(record: &QueryRecord, location: &str, split: Split) -> Result<
     if let Some(filters) = &record.filters {
         validate_filters(filters, location)?;
     }
+    let (kind, answer) = validate_kind(record, category, location)?;
     record.provenance.validate_gate_eligible(location)?;
     Ok(Query {
         id: record.id.clone(),
@@ -1046,7 +1091,45 @@ fn validate_query(record: &QueryRecord, location: &str, split: Split) -> Result<
         configuration: query_configuration,
         split: query_split,
         filters: record.filters.clone(),
+        kind,
+        answer,
     })
+}
+
+/// Read the kind and the answer of a question (SPEC-0004-R30). A kind has one
+/// category and one answer, so a row that says otherwise is a mistake of the
+/// set, which would move the question to another group or to another rule.
+fn validate_kind(
+    record: &QueryRecord,
+    category: QueryCategory,
+    location: &str,
+) -> Result<(Option<QueryKind>, Option<AnswerUnit>)> {
+    let wrong = |message: String| EvalError::data("SCHEMA", location, message);
+    let kind = (record.kind.as_deref())
+        .map(QueryKind::parse)
+        .transpose()
+        .map_err(|error| wrong(error.to_string()))?;
+    let answer = (record.answer.as_deref())
+        .map(AnswerUnit::parse)
+        .transpose()
+        .map_err(|error| wrong(error.to_string()))?;
+    if let Some(kind) = kind {
+        if kind.category() != category {
+            return Err(wrong(format!(
+                "a question of the kind {} belongs to the category {}",
+                kind.as_str(),
+                kind.category().as_str()
+            )));
+        }
+        if kind.answer() != answer.unwrap_or_default() {
+            return Err(wrong(format!(
+                "a question of the kind {} has `answer` = \"{}\"",
+                kind.as_str(),
+                kind.answer().as_str()
+            )));
+        }
+    }
+    Ok((kind, answer))
 }
 
 fn validate_filters(filters: &serde_json::Value, location: &str) -> Result<()> {

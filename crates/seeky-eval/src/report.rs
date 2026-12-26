@@ -7,8 +7,11 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::dataset::{Dataset, EvaluationConfiguration, LanguageSlice, QueryCategory, Split};
+use crate::dataset::{
+    Dataset, EvaluationConfiguration, LanguageSlice, QueryCategory, QueryKind, Split,
+};
 use crate::error::{EvalError, Result};
+use crate::groups::{GroupReading, Q2_MAX_LOSS_POINTS, Q2_MIN_QUESTIONS};
 use crate::metrics::EvaluationResult;
 use crate::stats::Comparison;
 
@@ -83,12 +86,52 @@ pub struct DatasetInfo {
     pub judgment_set_id: String,
     /// Judgment-set hash.
     pub judgment_set_hash: String,
+    /// The judgment sets that this one replaces, the newest first
+    /// (SPEC-0003-R44).
+    #[serde(default)]
+    pub supersedes: Vec<String>,
     /// Selected query count.
     pub query_count: u64,
+    /// Number of distinct questions. A record from before SPEC-0003 v0.9 does
+    /// not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distinct_questions: Option<u64>,
+    /// Number of distinct questions of each kind; empty where the set has no
+    /// kinds.
+    #[serde(default)]
+    pub kinds: BTreeMap<QueryKind, u64>,
     /// Query set hash.
     pub query_set_sha256: String,
     /// Public/private visibility.
     pub visibility: String,
+}
+
+impl DatasetInfo {
+    /// What a record says about the questions of a run.
+    #[must_use]
+    pub fn of(dataset: &Dataset, visibility: &str) -> Self {
+        let questions = dataset.queries();
+        let mut kinds = BTreeMap::new();
+        for kind in questions.iter().filter_map(|query| query.kind) {
+            *kinds.entry(kind).or_default() += 1;
+        }
+        Self {
+            id: dataset.id.clone(),
+            split: dataset.split,
+            configuration: dataset.configuration,
+            corpus_hash: dataset.corpus_hash.clone(),
+            fingerprint: dataset.fingerprint.clone(),
+            judgment_set_id: dataset.judgment_set_id.clone(),
+            judgment_set_hash: dataset.judgment_set_hash.clone(),
+            supersedes: dataset.supersedes.clone(),
+            query_count: questions.len() as u64,
+            // The loaders refuse a set that holds a query ID twice.
+            distinct_questions: Some(questions.len() as u64),
+            kinds,
+            query_set_sha256: dataset.query_set_sha256().to_owned(),
+            visibility: visibility.to_owned(),
+        }
+    }
 }
 
 /// Model variant identity.
@@ -174,6 +217,9 @@ pub struct QueryMetrics {
     pub query_id: String,
     /// Category.
     pub category: QueryCategory,
+    /// How the person asked; null where the set has no kinds.
+    #[serde(default)]
+    pub kind: Option<QueryKind>,
     /// Language slice.
     pub language_slice: LanguageSlice,
     /// Metric ratios.
@@ -287,6 +333,27 @@ impl QualityReport {
                 groups: language_groups,
             },
         );
+        if !result.kind_metrics.is_empty() {
+            let groups = result
+                .kind_metrics
+                .iter()
+                .map(|(name, values)| {
+                    let questions = result
+                        .query_contexts
+                        .values()
+                        .filter(|context| context.kind.is_some_and(|kind| kind.as_str() == name));
+                    let slice = SliceMetrics {
+                        query_count: questions.count() as u64,
+                        metrics: values
+                            .iter()
+                            .map(|(id, value)| (id.clone(), Some(*value)))
+                            .collect(),
+                    };
+                    (name.clone(), slice)
+                })
+                .collect();
+            slices.insert("kind".to_owned(), SliceGroups { groups });
+        }
         let mut categories = BTreeMap::new();
         for (name, values) in &result.category_metrics {
             let query_count = dataset
@@ -321,6 +388,7 @@ impl QualityReport {
                     .map(|context| QueryMetrics {
                         query_id: query_id.clone(),
                         category: context.category,
+                        kind: context.kind,
                         language_slice: context.language_slice,
                         metrics: metrics.clone(),
                     })
@@ -572,13 +640,58 @@ pub struct ComparisonReport {
     pub seed: String,
     /// Metrics.
     pub metrics: BTreeMap<String, ComparisonMetric>,
-    /// The commits of the two records.
+    /// The paired nDCG@10 of each group of questions, as gate Q2 reads it
+    /// (SPEC-0003-R45).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupReport>,
+    /// The judgment sets that were read as one (SPEC-0003-R44); empty for a
+    /// comparison over one set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<JoinedSet>,
+    /// The commits of the two records; those of joined sets are in `sets`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commits: Option<ComparedCommits>,
     /// Each knob of the ranking that differs, by its path. `None` when a record
     /// does not name its ranking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ranking_knobs: Option<BTreeMap<String, KnobValues>>,
+}
+
+/// The paired nDCG@10 of one group of questions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GroupReport {
+    /// `all`, or the sort of group and its name: `category known_item`.
+    pub group: String,
+    /// Number of distinct questions.
+    pub questions: u64,
+    /// Candidate minus baseline, in points.
+    pub delta_points: f64,
+    /// CI low.
+    pub ci95_low: f64,
+    /// CI high.
+    pub ci95_high: f64,
+    /// Randomization p.
+    pub p_value: f64,
+    /// What gate Q2 reads here.
+    pub reading: GroupReading,
+    /// The larger group that decides for a small one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_with: Option<String>,
+}
+
+/// One of several judgment sets that a comparison reads as one.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JoinedSet {
+    /// Judgment set.
+    pub judgment_set_id: String,
+    /// Fingerprint of its dataset.
+    pub fingerprint: String,
+    /// Its number of questions.
+    pub questions: u64,
+    /// How many of them count here; the others count in a newer set.
+    pub counted: u64,
+    /// The commits of its two records.
+    pub commits: ComparedCommits,
 }
 
 /// The commits of two compared records.
@@ -628,8 +741,74 @@ impl ComparisonReport {
             paired_queries: u64::try_from(comparison.paired_queries).unwrap_or(u64::MAX),
             seed: comparison.seed.clone(),
             metrics,
+            groups: comparison
+                .groups
+                .iter()
+                .map(|group| GroupReport {
+                    group: group.group.to_string(),
+                    questions: group.questions as u64,
+                    delta_points: group.statistic.delta_points,
+                    ci95_low: group.statistic.ci95_low,
+                    ci95_high: group.statistic.ci95_high,
+                    p_value: group.statistic.p_value,
+                    reading: group.reading(),
+                    joined_with: group.joined_with.map(|parent| parent.to_string()),
+                })
+                .collect(),
+            sets: Vec::new(),
             commits: None,
             ranking_knobs: None,
+        }
+    }
+
+    /// Read gate Q2 (SPEC-0003-R45): no group with enough distinct questions
+    /// loses more than 2.0 points of nDCG@10. The row names the small groups
+    /// with a clear loss, which do not decide.
+    #[must_use]
+    pub fn gate_q2(&self) -> GateResult {
+        let named = |reading: GroupReading| -> Vec<&str> {
+            self.groups
+                .iter()
+                .filter(|group| group.reading == reading)
+                .map(|group| group.group.as_str())
+                .collect()
+        };
+        let read: Vec<&GroupReport> = self
+            .groups
+            .iter()
+            .filter(|group| matches!(group.reading, GroupReading::Holds | GroupReading::Fails))
+            .collect();
+        let worst = read
+            .iter()
+            .min_by(|left, right| left.delta_points.total_cmp(&right.delta_points));
+        let fails = named(GroupReading::Fails);
+        let status = match (read.is_empty(), fails.is_empty()) {
+            (true, _) => GateStatus::NotApplicable,
+            (false, true) => GateStatus::Pass,
+            (false, false) => GateStatus::Fail,
+        };
+        GateResult {
+            id: "Q2".to_owned(),
+            status,
+            threshold: format!(
+                "no group of at least {Q2_MIN_QUESTIONS} distinct questions loses more than \
+                 {Q2_MAX_LOSS_POINTS:.1} points of nDCG@10"
+            ),
+            observed: serde_json::json!({
+                "candidate": self.candidate_system_ids.join(", "),
+                "worst": worst.map(|group| serde_json::json!({
+                    "group": group.group,
+                    "questions": group.questions,
+                    "delta_points": group.delta_points,
+                })),
+                "fails": fails,
+                "small_with_clear_loss": named(GroupReading::SmallWithClearLoss),
+            }),
+            details: format!(
+                "{} groups decide; {} smaller ones are read with a larger group",
+                read.len(),
+                self.groups.len() - read.len()
+            ),
         }
     }
 }
@@ -943,7 +1122,7 @@ pub fn render_markdown(report: &Report) -> String {
     );
     let _ = writeln!(
         out,
-        "## 1. Setup\n\n- Dataset: `{}`; split `{}`; configuration `{}`.\n- Corpus hash: `{}`; judgment set: `{}`; fingerprint: `{}`.\n- System: `{}`; provider: `{}`.\n{}- Command: `{}`.\n",
+        "## 1. Setup\n\n- Dataset: `{}`; split `{}`; configuration `{}`.\n- Corpus hash: `{}`; judgment set: `{}`; fingerprint: `{}`.\n{}- System: `{}`; provider: `{}`.\n{}- Command: `{}`.\n",
         escape(&report.dataset.id),
         match report.dataset.split {
             Split::Dev => "dev",
@@ -953,6 +1132,7 @@ pub fn render_markdown(report: &Report) -> String {
         escape(&report.dataset.corpus_hash),
         escape(&report.dataset.judgment_set_id),
         escape(&report.dataset.fingerprint),
+        render_questions(&report.dataset),
         escape(&report.system.system_id),
         escape(&report.system.provider),
         report
@@ -985,6 +1165,24 @@ pub fn render_markdown(report: &Report) -> String {
                 escape(category),
                 format_metric(values.metrics.get("ndcg_10").copied().flatten())
             );
+        }
+        if let Some(kinds) = quality.slices.get("kind") {
+            let _ = writeln!(
+                out,
+                "\n| Kind | Questions | nDCG@10 | MRR@10 | Success@1 |\n|---|---:|---:|---:|---:|"
+            );
+            for (kind, values) in &kinds.groups {
+                let metric = |id| format_metric(values.metrics.get(id).copied().flatten());
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {} | {} |",
+                    escape(kind),
+                    values.query_count,
+                    metric("ndcg_10"),
+                    metric("mrr_10"),
+                    metric("success_1"),
+                );
+            }
         }
         render_comparisons(&mut out, &report.comparisons);
         let _ = writeln!(out);
@@ -1179,6 +1377,32 @@ fn artifact_list(artifacts: &Artifacts) -> String {
     }
 }
 
+/// The questions of a run, as an item of the setup list.
+fn render_questions(dataset: &DatasetInfo) -> String {
+    let Some(questions) = dataset.distinct_questions else {
+        return String::new();
+    };
+    let mut line = format!("- Distinct questions: {questions}");
+    if !dataset.kinds.is_empty() {
+        let kinds: Vec<_> = dataset
+            .kinds
+            .iter()
+            .map(|(kind, count)| format!("`{}` {count}", kind.as_str()))
+            .collect();
+        let _ = write!(line, "; by kind: {}", kinds.join(", "));
+    }
+    if !dataset.supersedes.is_empty() {
+        let sets: Vec<_> = dataset
+            .supersedes
+            .iter()
+            .map(|set| format!("`{}`", escape(set)))
+            .collect();
+        let _ = write!(line, "; the set replaces {}", sets.join(", "));
+    }
+    line.push_str(".\n");
+    line
+}
+
 /// The search that a run measured, as two items of the setup list.
 fn render_pipeline(pipeline: &PipelineInfo) -> String {
     let ranking = if pipeline.changed.is_empty() {
@@ -1232,10 +1456,40 @@ fn render_comparisons(out: &mut String, comparisons: &[ComparisonReport]) {
             );
         }
     }
+    for comparison in comparisons {
+        render_groups(out, comparison);
+    }
     let mut gap = "\n";
     for comparison in comparisons {
-        let Some(commits) = &comparison.commits else {
-            continue;
+        let commits = match (&comparison.commits, comparison.sets.is_empty()) {
+            (Some(commits), _) => format!(
+                "`{}` at `{}` → `{}` at `{}`",
+                escape(&comparison.baseline_system_id),
+                escape(&commits.baseline.sha),
+                escape(&comparison.candidate_system_ids.join(", ")),
+                escape(&commits.candidate.sha),
+            ),
+            (None, false) => format!(
+                "`{}` → `{}`, {} distinct questions of {} sets: {}",
+                escape(&comparison.baseline_system_id),
+                escape(&comparison.candidate_system_ids.join(", ")),
+                comparison.paired_queries,
+                comparison.sets.len(),
+                comparison
+                    .sets
+                    .iter()
+                    .map(|set| format!(
+                        "`{}` {} of {} (`{}` → `{}`)",
+                        escape(&set.judgment_set_id),
+                        set.counted,
+                        set.questions,
+                        escape(&set.commits.baseline.sha),
+                        escape(&set.commits.candidate.sha),
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            (None, true) => continue,
         };
         let changes = match &comparison.ranking_knobs {
             None => "not known, because a record does not name its ranking".to_owned(),
@@ -1250,14 +1504,44 @@ fn render_comparisons(out: &mut String, comparisons: &[ComparisonReport]) {
         };
         let _ = writeln!(
             out,
-            "{gap}- `{}` at `{}` → `{}` at `{}`. Changes of the ranking: {}.",
-            escape(&comparison.baseline_system_id),
-            escape(&commits.baseline.sha),
-            escape(&comparison.candidate_system_ids.join(", ")),
-            escape(&commits.candidate.sha),
+            "{gap}- {commits}. Changes of the ranking: {}.",
             escape(&changes),
         );
         gap = "";
+    }
+}
+
+/// What gate Q2 reads in each group of questions of one comparison.
+fn render_groups(out: &mut String, comparison: &ComparisonReport) {
+    if comparison.groups.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\nGate Q2, `{}`, nDCG@10 by group of questions:\n\n| Group | Questions | Delta (points) | 95% CI | Reading |\n|---|---:|---:|---:|---|",
+        escape(&comparison.candidate_system_ids.join(", ")),
+    );
+    for group in &comparison.groups {
+        let decides = group.joined_with.as_ref().map_or_else(
+            || "too few questions, and no larger group".to_owned(),
+            |parent| format!("too few questions, read with {parent}"),
+        );
+        let reading = match group.reading {
+            GroupReading::Holds => "holds".to_owned(),
+            GroupReading::Fails => "fails".to_owned(),
+            GroupReading::Small => decides,
+            GroupReading::SmallWithClearLoss => format!("clear loss; {decides}"),
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {} | {:.3} | [{:.3}, {:.3}] | {} |",
+            escape(&group.group),
+            group.questions,
+            group.delta_points,
+            group.ci95_low * 100.0,
+            group.ci95_high * 100.0,
+            escape(&reading),
+        );
     }
 }
 
@@ -1349,18 +1633,7 @@ mod tests {
                 dirty: false,
             },
             environment: serde_json::json!({"tier": "T2"}),
-            dataset: DatasetInfo {
-                id: dataset.id.clone(),
-                split: Split::Dev,
-                configuration: EvaluationConfiguration::Default,
-                corpus_hash: dataset.corpus_hash.clone(),
-                fingerprint: dataset.fingerprint.clone(),
-                judgment_set_id: dataset.judgment_set_id.clone(),
-                judgment_set_hash: dataset.judgment_set_hash.clone(),
-                query_count: 2,
-                query_set_sha256: dataset.query_set_sha256().to_owned(),
-                visibility: "public".to_owned(),
-            },
+            dataset: DatasetInfo::of(&dataset, "public"),
             system: SystemInfo {
                 system_id: "system".to_owned(),
                 config_hash: "a".repeat(64),
@@ -1422,6 +1695,136 @@ mod tests {
         let markdown = render_markdown(&report);
         let expected = include_str!("../tests/fixtures/report-v1/expected.md");
         assert_eq!(markdown, expected);
+    }
+
+    /// SPEC-0003-R44: the record counts its questions, by kind as well, and
+    /// names the sets that its own replaces.
+    #[test]
+    fn the_record_counts_the_questions_of_each_kind() {
+        let mut builder = DatasetBuilder::new().document("d1", "d1", false);
+        for (id, kind) in [
+            ("q1", QueryKind::Title),
+            ("q2", QueryKind::Title),
+            ("q3", QueryKind::Content),
+        ] {
+            builder = builder
+                .query(
+                    id,
+                    "q",
+                    QueryCategory::KnownItem,
+                    LanguageSlice::Pt,
+                    Split::Dev,
+                    EvaluationConfiguration::Default,
+                )
+                .kind(kind)
+                .document_judgment(id, "d1", 3, &[], &[]);
+        }
+        let mut dataset = builder.build();
+        dataset.supersedes = vec!["desk-v2".to_owned(), "desk-v1".to_owned()];
+        let run = Run {
+            run_id: "r".to_owned(),
+            system_id: "s".to_owned(),
+            rows: Vec::new(),
+        };
+        let evaluation = evaluate(&dataset, &run, &MetricSelection::default()).unwrap();
+        let mut report = quality_report();
+        report.dataset = DatasetInfo::of(&dataset, "public");
+        report.quality = Some(QualityReport::from_evaluation(
+            &dataset,
+            &evaluation,
+            "none",
+            0,
+        ));
+        let record = serde_json::to_value(&report).unwrap();
+        assert_eq!(record["dataset"]["distinct_questions"], 3);
+        assert_eq!(
+            record["dataset"]["kinds"],
+            serde_json::json!({"content": 1, "title": 2})
+        );
+        assert_eq!(
+            record["dataset"]["supersedes"],
+            serde_json::json!(["desk-v2", "desk-v1"])
+        );
+        assert_eq!(record["quality"]["per_query"][2]["kind"], "content");
+        let kinds = &record["quality"]["slices"]["kind"]["groups"];
+        assert_eq!(kinds["title"]["query_count"], 2);
+        assert_eq!(kinds["title"]["metrics"]["mrr_10"], 0.0);
+        let text = render_markdown(&report);
+        assert!(text.contains(
+            "- Distinct questions: 3; by kind: `title` 2, `content` 1; the set replaces \
+             `desk-v2`, `desk-v1`."
+        ));
+        assert!(text.contains("| title | 2 | 0.000000 | 0.000000 | 0.000000 |"));
+
+        // A set without kinds says so, and an older record can still be read.
+        let mut record = serde_json::to_value(quality_report()).unwrap();
+        assert_eq!(record["dataset"]["kinds"], serde_json::json!({}));
+        assert!(record["quality"]["per_query"][0]["kind"].is_null());
+        assert!(record["quality"]["slices"].get("kind").is_none());
+        for field in ["supersedes", "distinct_questions", "kinds"] {
+            record["dataset"].as_object_mut().unwrap().remove(field);
+        }
+        let older: Report = serde_json::from_value(record).unwrap();
+        assert_eq!(older.dataset.distinct_questions, None);
+        assert!(!render_markdown(&older).contains("Distinct questions"));
+    }
+
+    /// SPEC-0003-R45: the gate reads the groups with enough questions, and names
+    /// the small ones with a clear loss.
+    #[test]
+    fn gate_q2_reads_the_large_groups_and_names_the_small_ones() {
+        let group =
+            |name: &str, questions, delta_points, reading, joined: Option<&str>| GroupReport {
+                group: name.to_owned(),
+                questions,
+                delta_points,
+                ci95_low: delta_points / 100.0 - 0.01,
+                ci95_high: delta_points / 100.0 + 0.01,
+                p_value: 0.01,
+                reading,
+                joined_with: joined.map(str::to_owned),
+            };
+        let mut comparison = ComparisonReport {
+            baseline_system_id: "old".to_owned(),
+            candidate_system_ids: vec!["new".to_owned()],
+            paired_queries: 80,
+            seed: "seed".to_owned(),
+            metrics: BTreeMap::new(),
+            groups: vec![
+                group("all", 80, 0.5, GroupReading::Holds, None),
+                group("language pt", 60, -1.5, GroupReading::Holds, None),
+                group(
+                    "category conceptual",
+                    20,
+                    -9.0,
+                    GroupReading::SmallWithClearLoss,
+                    Some("all"),
+                ),
+                group("kind title", 10, -1.0, GroupReading::Small, Some("all")),
+            ],
+            sets: Vec::new(),
+            commits: None,
+            ranking_knobs: None,
+        };
+        let gate = comparison.gate_q2();
+        assert_eq!((gate.id.as_str(), gate.status), ("Q2", GateStatus::Pass));
+        assert_eq!(gate.observed["worst"]["group"], "language pt");
+        assert_eq!(
+            gate.observed["small_with_clear_loss"],
+            serde_json::json!(["category conceptual"])
+        );
+        let mut text = String::new();
+        render_comparisons(&mut text, std::slice::from_ref(&comparison));
+        assert!(text.contains("| language pt | 60 | -1.500 | [-2.500, -0.500] | holds |"));
+        assert!(text.contains("| clear loss; too few questions, read with all |"));
+
+        comparison.groups[1].reading = GroupReading::Fails;
+        let gate = comparison.gate_q2();
+        assert_eq!(gate.status, GateStatus::Fail);
+        assert_eq!(gate.observed["fails"], serde_json::json!(["language pt"]));
+
+        comparison.groups.drain(..2);
+        assert_eq!(comparison.gate_q2().status, GateStatus::NotApplicable);
     }
 
     #[test]
@@ -1602,6 +2005,7 @@ mod tests {
             .push(QueryMetrics {
                 query_id: "private-query".to_owned(),
                 category: QueryCategory::Conceptual,
+                kind: None,
                 language_slice: LanguageSlice::En,
                 metrics: BTreeMap::new(),
             });

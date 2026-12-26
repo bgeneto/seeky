@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use seeky_eval::{EvaluationConfiguration, Split, load_sdc};
+use seeky_eval::{
+    AnswerUnit, EvaluationConfiguration, QueryKind, Split, load_sdc, replaced_judgment_sets,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -518,4 +520,163 @@ fn committed_sdc_smoke_v1_loads_as_published() {
     .unwrap();
     assert_eq!(dataset.id, "sdc-smoke");
     assert!(!dataset.queries().is_empty());
+}
+
+/// SPEC-0004-R30: a published set has no kinds. The fields that it does not
+/// have must not change the hash that its records carry.
+#[test]
+fn a_set_without_kinds_keeps_its_hash() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let load = |configuration| {
+        load_sdc(
+            &root.join("bench/corpora/sdc/sdc-smoke"),
+            &root.join("bench/qrels/sdc/sdc-smoke-v1"),
+            Split::Dev,
+            configuration,
+        )
+        .unwrap()
+        .query_set_sha256()
+        .to_owned()
+    };
+    assert_eq!(
+        load(EvaluationConfiguration::Default),
+        "7fdbaa702fb1da39b65d17f52f46047d6f17785d3816c88af100d3005543eba3"
+    );
+    assert_eq!(
+        load(EvaluationConfiguration::CodeEnabled),
+        "9a4d3ff94eeb2fa7c874a9618f2f44b0225901f5e902ff889692586fe4aa3e9b"
+    );
+}
+
+/// Change one query of the fixture and publish the set again.
+fn edit_query(fixture: &SdcFixture, id: &str, edit: impl Fn(&mut Value)) {
+    let path = fixture.qrels.join("queries.dev.jsonl");
+    let rows: Vec<Value> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            if row["_id"] == id {
+                edit(&mut row);
+            }
+            row
+        })
+        .collect();
+    write_jsonl(&path, &rows);
+    write_judgment_manifest(&fixture.qrels);
+}
+
+fn load_dev(fixture: &SdcFixture) -> seeky_eval::Result<seeky_eval::Dataset> {
+    load_sdc(
+        &fixture.corpus,
+        &fixture.qrels,
+        Split::Dev,
+        EvaluationConfiguration::Default,
+    )
+}
+
+/// SPEC-0004-R30: the loader reads the kind and the answer of a question, and
+/// refuses what the closed list of §4.5 does not have.
+#[test]
+fn a_kind_goes_with_its_category_and_its_answer() {
+    let with = |category: &str, kind: &str, answer: Option<&str>| {
+        let fixture = make_fixture();
+        edit_query(&fixture, "q1", |row| {
+            row["category"] = json!(category);
+            row["kind"] = json!(kind);
+            row["answer"] = json!(answer);
+        });
+        load_dev(&fixture)
+    };
+    let query = |dataset: &seeky_eval::Dataset| {
+        let query = &dataset.queries()[0];
+        assert_eq!(query.id, "q1");
+        (query.kind, query.answer)
+    };
+
+    let dataset = with("known_item", "title", Some("family")).unwrap();
+    assert_eq!(
+        query(&dataset),
+        (Some(QueryKind::Title), Some(AnswerUnit::Family))
+    );
+    let dataset = with("known_item", "folder", None).unwrap();
+    assert_eq!(query(&dataset), (Some(QueryKind::Folder), None));
+    let dataset = load_dev(&make_fixture()).unwrap();
+    assert_eq!(query(&dataset), (None, None));
+
+    for (category, kind, answer, word) in [
+        ("conceptual", "title", Some("family"), "known_item"),
+        ("known_item", "poem", Some("family"), "poem"),
+        ("known_item", "title", Some("any"), "any"),
+        ("known_item", "title", None, "family"),
+        ("known_item", "folder", Some("family"), "file"),
+        ("known_item", "no_answer", None, "negative_queries"),
+    ] {
+        let error = with(category, kind, answer).unwrap_err();
+        assert_eq!(error.code(), "SCHEMA", "{category} {kind} {answer:?}");
+        assert!(error.to_string().contains(word), "{error}");
+    }
+}
+
+/// SPEC-0003-R44: a line of judgment sets, the newest first.
+#[test]
+fn a_set_names_every_set_that_it_replaces() {
+    let fixture = make_fixture();
+    let sets = fixture.qrels.parent().unwrap().join("sets");
+    let publish = |name: &str, replaces: Option<&str>| {
+        let target = sets.join(name);
+        fs::create_dir_all(&target).unwrap();
+        for entry in fs::read_dir(&fixture.qrels).unwrap() {
+            let entry = entry.unwrap();
+            let text = fs::read_to_string(entry.path())
+                .unwrap()
+                .replace("sdc-smoke-v1", name);
+            fs::write(target.join(entry.file_name()), text).unwrap();
+        }
+        let manifest = target.join("judgment-set.json");
+        let mut value: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        value["supersedes"] = json!(replaces);
+        for (file, hash) in value["file_sha256"].as_object_mut().unwrap() {
+            *hash = json!(sha256(&fs::read(target.join(file)).unwrap()));
+        }
+        value["query_file_sha256"]["dev"] = value["file_sha256"]["queries.dev.jsonl"].clone();
+        fs::write(&manifest, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    };
+    let load = |name: &str| {
+        load_sdc(
+            &fixture.corpus,
+            &sets.join(name),
+            Split::Dev,
+            EvaluationConfiguration::Default,
+        )
+    };
+    publish("desk-v1", None);
+    publish("desk-v2", Some("desk-v1"));
+    publish("desk-v3", Some("desk-v2"));
+    assert!(load("desk-v1").unwrap().supersedes.is_empty());
+    assert_eq!(load("desk-v2").unwrap().supersedes, ["desk-v1"]);
+    assert_eq!(load("desk-v3").unwrap().supersedes, ["desk-v2", "desk-v1"]);
+
+    // A line with a hole would count one question twice.
+    publish("lost-v2", Some("lost-v1"));
+    let error = load("lost-v2").unwrap_err();
+    assert_eq!(error.code(), "DANGLING_REFERENCE");
+    assert!(error.to_string().contains("lost-v1"), "{error}");
+
+    publish("ring-v1", Some("ring-v2"));
+    publish("ring-v2", Some("ring-v1"));
+    assert_eq!(load("ring-v2").unwrap_err().code(), "SCHEMA");
+}
+
+/// SPEC-0003-R44: the three published sets of the first corpus are one line.
+#[test]
+fn the_published_line_of_judgment_sets_is_known() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/qrels/sdc");
+    for (set, replaced) in [
+        ("sdc-v1", &[][..]),
+        ("sdc-v2", &["sdc-v1"][..]),
+        ("sdc-v3", &["sdc-v2", "sdc-v1"][..]),
+    ] {
+        assert_eq!(replaced_judgment_sets(&root.join(set)).unwrap(), replaced);
+    }
 }

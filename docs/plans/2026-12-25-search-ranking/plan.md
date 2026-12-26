@@ -3,7 +3,7 @@
 - **Status:** in progress
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer, 2026-12-25
-- **Updated:** 2026-12-25
+- **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-25-search-ranking (each wave lands by its own pull request)
 - **Records:** see the table [Records](#records). New ADRs: measurements expire (Wave 1); every
   file can be found (Wave 2); one reading of the query (Wave 3); one relevance score (Wave 4,
@@ -12,8 +12,8 @@
 
 ## Current state
 
-- **Next:** S1.14, `compare` joins several sets, counts a question once, and joins small groups
-  with their parent; an exact copy counts as the file it copies.
+- **Next:** S1.3, the nine configurations that measured the frozen pipeline by accident, and the
+  quality gate of the CI.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
@@ -190,7 +190,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   variants of the ranking share one index. The record names the pipeline and the version of each
   derived set. `compare` refuses two different ones, unless an ADR is named, and says which
   knobs of the ranking differ, and which commits
-- [ ] S1.14 `compare` joins several sets and counts a question once, with the judgments of the
+- [x] S1.14 `compare` joins several sets and counts a question once, with the judgments of the
   newest set; small groups are joined with their parent; an exact copy counts as the file it
   copies where the set says so. The record gives the kind of each question
 - [ ] S1.3 The nine configurations that measure the frozen pipeline by accident are repaired or
@@ -626,6 +626,21 @@ for new indexing; a tie keeps what exists.
   its own quality section had. Now it does.
 - `idle` and `ocr` have no split and no metrics, so their base hash is not that of an `eval`.
 
+### D9 — Which questions decide, and with which group (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The fields `kind` and `answer` of a question (SPEC-0004-R30) came with S1.14 and not with S1.6:
+  the groups and the rule for copies read them. S1.6 only uses them. The hash of every published
+  set of questions is the same as before.
+- Two sets that hold the same question, while neither replaces the other, are refused. Taking one
+  of them would hide which judgments were used.
+- All first records of `--pair` are of one system, and all second records as well: the mean of
+  two systems is the measurement of neither.
+- A family of categories is a row only where a category is too small to decide. Otherwise it says
+  again what its categories say.
+- Found on the way: a run with source code in it lost its weighted number in every `compare`,
+  because the reader gave all its questions the configuration of the run. Fixed, with a test.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -650,3 +665,9 @@ for new indexing; a tie keeps what exists.
   search, with the session of the application; a `ranking` section names only what it changes; the
   record names the pipeline, and `compare` refuses two different ones (D8). The tests were written
   first. Five errors put back on purpose were found by the tests that name them. Next: S1.14.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.14: a question counts once, with the newest judgments of its
+  line, and an exact copy counts as the file that it copies when the question says so; gate Q2 reads
+  each group of questions, and a small group is read with its parent (D9). Records of two or more
+  sets are compared together with `--pair`. The 95 % intervals now share one set of random draws: the
+  comparison of 950 questions went from 40.7 s to 3.7 s with equal numbers and gates. The tests were
+  written first. Twelve errors put back on purpose were found by the tests that name them. Next: S1.3.

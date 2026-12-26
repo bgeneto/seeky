@@ -20,7 +20,7 @@ pub mod smoke_gate;
 
 use artifact::ArtifactDir;
 use corpus::BenchPaths;
-use seeky_eval::{Dataset, MetricSelection, Split, StatsOptions};
+use seeky_eval::{MetricSelection, Split, StatsOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -146,7 +146,7 @@ const BOOL_FLAGS: [&str; 5] = [
     "--overwrite",
 ];
 
-const REPEATABLE: [&str; 2] = ["--candidate", "--gate-id"];
+const REPEATABLE: [&str; 3] = ["--candidate", "--pair", "--gate-id"];
 
 pub(crate) fn parse_flags(args: &[String], allowed: &[&str]) -> Result<Parsed> {
     let mut parsed = Parsed::default();
@@ -228,6 +228,7 @@ fn print_usage() {
            seeky-bench eval    --corpus <id> --split <dev|test> --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen|deploy|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean] [--seed <seed>]\n\
            seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]\n\
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
+           seeky-bench compare --pair <baseline.json>,<candidate.json> [--pair ...] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--judgment-set <id>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
            seeky-bench ocr     --pages <dir> --output <dir> [--repetitions <n>] [--no-text <n>] [--backend <cpu|webgpu|auto>] [--corpus <id> --config <path> --data-dir <dir>]\n\
            seeky-bench idle    --config <path> --data-dir <empty dir> --output <dir> [--seconds <n>] [--samples <n>] [--soak-seconds <n>]\n\
@@ -771,6 +772,7 @@ fn command_compare(paths: &BenchPaths, args: &[String]) -> Result<()> {
     let mut allowed = vec![
         "--baseline",
         "--candidate",
+        "--pair",
         "--repeat-candidate",
         "--gate",
         "--baseline-commit",
@@ -779,18 +781,7 @@ fn command_compare(paths: &BenchPaths, args: &[String]) -> Result<()> {
     ];
     common_metadata_allowed(&mut allowed);
     let parsed = parse_flags(args, &allowed)?;
-    let baseline_path = PathBuf::from(parsed.required("--baseline")?);
-    let candidates: Vec<PathBuf> = parsed
-        .values("--candidate")
-        .iter()
-        .map(PathBuf::from)
-        .collect();
-    if candidates.is_empty() {
-        return Err(Failure::usage("compare requires at least one --candidate"));
-    }
-    let repeat = parsed.value("--repeat-candidate").map(PathBuf::from);
-    let gate = parsed.value("--gate").map(str::to_string);
-    let baseline_commit = parsed.value("--baseline-commit").map(str::to_string);
+    let mut pairs = compared_pairs(&parsed)?;
     let allow_config_change = parsed.value("--allow-config-change").map(str::to_string);
     if let Some(adr) = allow_config_change.as_deref()
         && !smoke_gate::is_valid_adr_id(adr)
@@ -799,27 +790,81 @@ fn command_compare(paths: &BenchPaths, args: &[String]) -> Result<()> {
             "--allow-config-change must name an ADR identifier (for example ADR-0027)",
         ));
     }
-    let output = PathBuf::from(parsed.required("--output")?);
     let seed = seed_of(&parsed);
+    let metadata = report_metadata(
+        &parsed,
+        "comparison",
+        "paired comparison",
+        "WP-1.2",
+        "SPEC-0003",
+    );
+    if pairs.len() > 1 {
+        return gate::compare_pairs(
+            paths,
+            &pairs,
+            allow_config_change.as_deref(),
+            Path::new(parsed.required("--output")?),
+            &seed,
+            metadata,
+            args,
+        );
+    }
+    // One pair is an ordinary comparison.
+    let (baseline_path, candidates) = match pairs.pop() {
+        Some((baseline, candidate)) => (baseline, vec![candidate]),
+        None => {
+            let candidates = parsed.values("--candidate").iter().map(PathBuf::from);
+            (
+                PathBuf::from(parsed.required("--baseline")?),
+                candidates.collect(),
+            )
+        }
+    };
+    if candidates.is_empty() {
+        return Err(Failure::usage("compare requires at least one --candidate"));
+    }
+    let repeat = parsed.value("--repeat-candidate").map(PathBuf::from);
     gate::compare(
         paths,
         &baseline_path,
         &candidates,
         repeat.as_deref(),
-        gate.as_deref(),
-        baseline_commit.as_deref(),
+        parsed.value("--gate"),
+        parsed.value("--baseline-commit"),
         allow_config_change.as_deref(),
-        &output,
+        Path::new(parsed.required("--output")?),
         &seed,
-        report_metadata(
-            &parsed,
-            "comparison",
-            "paired comparison",
-            "WP-1.2",
-            "SPEC-0003",
-        ),
+        metadata,
         args,
     )
+}
+
+/// The records of each `--pair <baseline>,<candidate>` (SPEC-0003-R44).
+fn compared_pairs(parsed: &Parsed) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let pairs = parsed.values("--pair");
+    let other_flag = [
+        "--baseline",
+        "--candidate",
+        "--repeat-candidate",
+        "--gate",
+        "--baseline-commit",
+    ]
+    .into_iter()
+    .find(|flag| parsed.value(flag).is_some());
+    if let (false, Some(flag)) = (pairs.is_empty(), other_flag) {
+        return Err(Failure::usage(format!("--pair does not go with {flag}")));
+    }
+    pairs
+        .iter()
+        .map(|pair| match pair.split(',').collect::<Vec<_>>()[..] {
+            [baseline, candidate] if !baseline.is_empty() && !candidate.is_empty() => {
+                Ok((PathBuf::from(baseline), PathBuf::from(candidate)))
+            }
+            _ => Err(Failure::usage(
+                "--pair takes <baseline results.json>,<candidate results.json>",
+            )),
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -901,21 +946,6 @@ pub(crate) fn command_display(
         }
     }
     command
-}
-
-pub(crate) fn dataset_info(dataset: &Dataset, visibility: &str) -> seeky_eval::DatasetInfo {
-    seeky_eval::DatasetInfo {
-        id: dataset.id.clone(),
-        split: dataset.split,
-        configuration: dataset.configuration,
-        corpus_hash: dataset.corpus_hash.clone(),
-        fingerprint: dataset.fingerprint.clone(),
-        judgment_set_id: dataset.judgment_set_id.clone(),
-        judgment_set_hash: dataset.judgment_set_hash.clone(),
-        query_count: dataset.queries().len() as u64,
-        query_set_sha256: dataset.query_set_sha256().to_string(),
-        visibility: visibility.to_string(),
-    }
 }
 
 pub(crate) fn stats_options(seed: &str) -> StatsOptions {

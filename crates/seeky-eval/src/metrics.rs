@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::dataset::{
-    Dataset, EvaluationConfiguration, LanguageSlice, QueryCategory, QueryId, Split,
+    AnswerUnit, Dataset, EvaluationConfiguration, LanguageSlice, Query, QueryCategory, QueryId,
+    QueryKind, Split,
 };
 use crate::error::{EvalError, Result};
 use crate::run::{Run, RunRow, RunTarget};
@@ -273,6 +274,8 @@ pub struct QueryContext {
     pub language_slice: LanguageSlice,
     /// Evaluation configuration.
     pub configuration: EvaluationConfiguration,
+    /// How the person asked, where the set has kinds.
+    pub kind: Option<QueryKind>,
 }
 
 /// Per-query and aggregate metrics for one dataset/run.
@@ -296,6 +299,8 @@ pub struct EvaluationResult {
     pub category_metrics: BTreeMap<String, BTreeMap<String, f64>>,
     /// Language slice → metric values.
     pub language_metrics: BTreeMap<String, BTreeMap<String, f64>>,
+    /// Kind of question → metric values; empty where the set has no kinds.
+    pub kind_metrics: BTreeMap<String, BTreeMap<String, f64>>,
     /// Weighted primary nDCG@10 when all four slices exist.
     pub weighted_primary: Option<f64>,
     /// Queries with no positive target-level judgment.
@@ -328,6 +333,7 @@ pub fn evaluate(
                 category: query.category,
                 language_slice: query.language_slice,
                 configuration: query.configuration,
+                kind: query.kind,
             },
         );
         if query.category == QueryCategory::Exploratory {
@@ -374,19 +380,20 @@ pub fn evaluate(
             .get(query.id.as_str())
             .map_or(&[][..], Vec::as_slice);
         let concepts = if is_passage {
-            TargetConcepts::from_passages(dataset, &query.id)
+            TargetConcepts::from_passages(dataset, query)
         } else {
-            TargetConcepts::from_documents(dataset, &query.id)
+            TargetConcepts::from_documents(dataset, query)
         };
-        if concepts.positive_count == 0 {
+        if concepts.positive.is_empty() {
             queries_without_positive += 1;
         }
+        let returned = returned_targets(dataset, query, rows);
         let mut metrics = BTreeMap::new();
         for spec in &selection.metrics {
             if spec.is_passage() != is_passage {
                 continue;
             }
-            if let Some(value) = compute_metric(spec, &concepts, rows, dataset, &query.id)? {
+            if let Some(value) = compute_metric(spec, &concepts, &returned, dataset, &query.id) {
                 metrics.insert(spec.id(), value);
             }
         }
@@ -397,8 +404,7 @@ pub fn evaluate(
                     MetricKind::DistinctRelevant
                         | MetricKind::SubtopicRecall
                         | MetricKind::AlphaNdcg
-                ) && let Some(value) =
-                    compute_diversity_metric(spec, dataset, &query.id, rows, &concepts)?
+                ) && let Some(value) = compute_diversity_metric(spec, &returned, &concepts)
                 {
                     metrics.insert(spec.id(), value);
                 }
@@ -415,7 +421,7 @@ pub fn evaluate(
         }
     }
     let mut category_metrics = BTreeMap::new();
-    for category in all_categories() {
+    for category in QueryCategory::ALL {
         let values = aggregate_queries(
             &per_query,
             dataset
@@ -429,7 +435,7 @@ pub fn evaluate(
         }
     }
     let mut language_metrics = BTreeMap::new();
-    for slice in all_language_slices() {
+    for slice in LanguageSlice::ALL {
         let values = aggregate_queries(
             &per_query,
             dataset
@@ -440,6 +446,20 @@ pub fn evaluate(
         );
         if !values.is_empty() {
             language_metrics.insert(slice.as_str().to_owned(), values);
+        }
+    }
+    let mut kind_metrics = BTreeMap::new();
+    for kind in QueryKind::ALL {
+        let values = aggregate_queries(
+            &per_query,
+            dataset
+                .queries()
+                .iter()
+                .filter(|query| query.kind == Some(kind)),
+            None,
+        );
+        if !values.is_empty() {
+            kind_metrics.insert(kind.as_str().to_owned(), values);
         }
     }
     if !is_passage
@@ -461,7 +481,7 @@ pub fn evaluate(
             .filter(|query| query.configuration == EvaluationConfiguration::Default)
             .collect();
         let mut slice_values = BTreeMap::new();
-        for slice in all_language_slices() {
+        for slice in LanguageSlice::ALL {
             let values: Vec<f64> = default_queries
                 .iter()
                 .filter(|query| query.language_slice == slice)
@@ -489,6 +509,7 @@ pub fn evaluate(
         macro_metrics,
         category_metrics,
         language_metrics,
+        kind_metrics,
         weighted_primary,
         queries_without_positive,
         unavailable_metrics,
@@ -540,104 +561,166 @@ fn aggregate_queries<'a>(
         .collect()
 }
 
+/// What one place of a list is an answer of.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Target<'a> {
+    /// The document or the passage with this ID.
+    One(&'a str),
+    /// A file, whatever place of it is returned.
+    File(&'a str),
+    /// The passage of this kind at these offsets of a file, in whatever place.
+    PassageOfFile(&'a str, u64, u64, &'a str),
+}
+
+/// One place of a list.
+#[derive(Clone, Copy, Debug)]
+struct Returned<'a> {
+    id: &'a str,
+    target: Target<'a>,
+    /// Whether an earlier place already gave this target.
+    repeated: bool,
+}
+
+impl Returned<'_> {
+    /// The grade that this place adds to the list.
+    fn grade(&self, grades: &BTreeMap<Target<'_>, u8>) -> u8 {
+        if self.repeated {
+            return 0;
+        }
+        grades.get(&self.target).copied().unwrap_or(0)
+    }
+}
+
+/// What a returned or judged ID stands for in this query (SPEC-0003-R49).
+fn target_of<'a>(dataset: &'a Dataset, query: &Query, id: &'a str, is_passage: bool) -> Target<'a> {
+    if query.answer.unwrap_or_default() == AnswerUnit::File {
+        return Target::One(id);
+    }
+    if !is_passage {
+        return dataset
+            .exact_family(id)
+            .map_or(Target::One(id), Target::File);
+    }
+    dataset
+        .passage(id)
+        .and_then(|passage| {
+            let family = dataset.exact_family(&passage.document_id)?;
+            Some(Target::PassageOfFile(
+                family,
+                passage.start_utf8,
+                passage.end_utf8,
+                &passage.kind,
+            ))
+        })
+        .unwrap_or(Target::One(id))
+}
+
+fn returned_targets<'a>(
+    dataset: &'a Dataset,
+    query: &Query,
+    rows: &[&'a RunRow],
+) -> Vec<Returned<'a>> {
+    let mut seen = BTreeSet::new();
+    rows.iter()
+        .map(|row| {
+            let id = row.target.id();
+            let target = target_of(dataset, query, id, row.target.is_passage());
+            Returned {
+                id,
+                target,
+                repeated: !seen.insert(target),
+            }
+        })
+        .collect()
+}
+
 fn compute_metric(
     spec: &MetricSpec,
     concepts: &TargetConcepts,
-    rows: &[&RunRow],
+    list: &[Returned<'_>],
     dataset: &Dataset,
     query_id: &str,
-) -> Result<Option<f64>> {
+) -> Option<f64> {
     let cutoff = usize::try_from(spec.cutoff).unwrap_or(usize::MAX);
-    let returned: Vec<&str> = rows
-        .iter()
-        .take(cutoff)
-        .map(|row| row.target.id())
-        .collect();
-    let value = match spec.kind {
+    let returned = &list[..cutoff.min(list.len())];
+    let ids = || returned.iter().map(|place| place.id).collect::<Vec<_>>();
+    match spec.kind {
         MetricKind::Ndcg | MetricKind::PassageNdcg => {
-            Some(ndcg(&returned, &concepts.grades, cutoff))
+            Some(ndcg(returned, &concepts.grades, cutoff))
         }
         MetricKind::CondensedNdcg => {
-            let judged: Vec<&str> = rows
+            let judged: Vec<Returned<'_>> = list
                 .iter()
-                .map(|row| row.target.id())
-                .filter(|id| concepts.grades.contains_key(id))
+                .filter(|place| concepts.grades.contains_key(&place.target))
                 .take(cutoff)
+                .copied()
                 .collect();
             Some(ndcg(&judged, &concepts.grades, cutoff))
         }
-        MetricKind::UnjudgedRate => Some(unjudged_rate(&returned, &concepts.grades)),
-        MetricKind::Mrr | MetricKind::PassageMrr => Some(mrr(&returned, &concepts.grades, cutoff)),
+        MetricKind::UnjudgedRate => Some(unjudged_rate(returned, &concepts.grades)),
+        MetricKind::Mrr | MetricKind::PassageMrr => Some(mrr(returned, &concepts.grades)),
         MetricKind::Recall | MetricKind::PassageRecall => {
-            Some(recall(&returned, &concepts.positive, cutoff))
+            Some(recall(returned, &concepts.positive))
         }
         MetricKind::Success | MetricKind::PassageSuccess => {
-            Some(success(&returned, &concepts.grades, cutoff))
+            Some(success(returned, &concepts.grades))
         }
         MetricKind::DuplicateRate => {
             if spec.is_passage() || !dataset.duplicate_metrics_available() {
                 None
             } else {
-                Some(duplicate_rate(dataset, &returned))
+                Some(duplicate_rate(dataset, &ids()))
             }
         }
         MetricKind::CollapsibleDuplicateRate => {
             if spec.is_passage() || !dataset.duplicate_metrics_available() {
                 None
             } else {
-                Some(collapsible_duplicate_rate(dataset, &returned))
+                Some(collapsible_duplicate_rate(dataset, &ids()))
             }
         }
         MetricKind::FamilyRecall => {
             if spec.is_passage() || !dataset.duplicate_metrics_available() {
                 None
             } else {
-                Some(family_recall(dataset, query_id, &returned))
+                Some(family_recall(dataset, query_id, &ids()))
             }
         }
         MetricKind::DistinctRelevant | MetricKind::SubtopicRecall | MetricKind::AlphaNdcg => None,
-    };
-    Ok(value)
+    }
 }
 
 fn compute_diversity_metric(
     spec: &MetricSpec,
-    dataset: &Dataset,
-    query_id: &str,
-    rows: &[&RunRow],
+    list: &[Returned<'_>],
     concepts: &TargetConcepts,
-) -> Result<Option<f64>> {
+) -> Option<f64> {
     let cutoff = usize::try_from(spec.cutoff).unwrap_or(usize::MAX);
-    let returned: Vec<&str> = rows
-        .iter()
-        .take(cutoff)
-        .map(|row| row.target.id())
-        .collect();
-    let total_labels = concepts.all_labels.len();
+    let returned = &list[..cutoff.min(list.len())];
+    let total_labels = concepts
+        .labels
+        .values()
+        .flatten()
+        .collect::<BTreeSet<_>>()
+        .len();
     if total_labels == 0 {
-        return Ok(None);
+        return None;
     }
-    let value = match spec.kind {
-        MetricKind::DistinctRelevant => {
-            let covered = covered_labels(dataset, query_id, &returned);
-            Some(covered.len() as f64)
-        }
+    match spec.kind {
+        MetricKind::DistinctRelevant => Some(covered_labels(returned, concepts) as f64),
         MetricKind::SubtopicRecall => {
-            let covered = covered_labels(dataset, query_id, &returned);
-            Some(covered.len() as f64 / total_labels as f64)
+            Some(covered_labels(returned, concepts) as f64 / total_labels as f64)
         }
-        MetricKind::AlphaNdcg => Some(alpha_ndcg(dataset, query_id, &returned, cutoff)),
+        MetricKind::AlphaNdcg => Some(alpha_ndcg(returned, concepts, cutoff)),
         _ => None,
-    };
-    Ok(value)
+    }
 }
 
-fn ndcg(returned: &[&str], grades: &BTreeMap<&str, u8>, cutoff: usize) -> f64 {
+fn ndcg(returned: &[Returned<'_>], grades: &BTreeMap<Target<'_>, u8>, cutoff: usize) -> f64 {
     let actual: f64 = returned
         .iter()
-        .take(cutoff)
         .enumerate()
-        .map(|(index, id)| f64::from(grades.get(id).copied().unwrap_or(0)) / discount(index + 1))
+        .map(|(index, place)| f64::from(place.grade(grades)) / discount(index + 1))
         .sum();
     let mut ideal_grades: Vec<u8> = grades
         .values()
@@ -654,48 +737,39 @@ fn ndcg(returned: &[&str], grades: &BTreeMap<&str, u8>, cutoff: usize) -> f64 {
     if ideal == 0.0 { 0.0 } else { actual / ideal }
 }
 
-fn unjudged_rate(returned: &[&str], grades: &BTreeMap<&str, u8>) -> f64 {
+fn unjudged_rate(returned: &[Returned<'_>], grades: &BTreeMap<Target<'_>, u8>) -> f64 {
     if returned.is_empty() {
         return 0.0;
     }
     let unjudged = returned
         .iter()
-        .filter(|id| !grades.contains_key(**id))
+        .filter(|place| !grades.contains_key(&place.target))
         .count();
     unjudged as f64 / returned.len() as f64
 }
 
-fn mrr(returned: &[&str], grades: &BTreeMap<&str, u8>, cutoff: usize) -> f64 {
+fn mrr(returned: &[Returned<'_>], grades: &BTreeMap<Target<'_>, u8>) -> f64 {
     returned
         .iter()
-        .take(cutoff)
-        .enumerate()
-        .find(|(_, id)| grades.get(*id).copied().unwrap_or(0) > 0)
-        .map_or(0.0, |(index, _)| 1.0 / (index + 1) as f64)
+        .position(|place| place.grade(grades) > 0)
+        .map_or(0.0, |index| 1.0 / (index + 1) as f64)
 }
 
-fn recall(returned: &[&str], positive: &BTreeSet<&str>, cutoff: usize) -> f64 {
+fn recall(returned: &[Returned<'_>], positive: &BTreeSet<Target<'_>>) -> f64 {
     if positive.is_empty() {
         return 0.0;
     }
     let retrieved = returned
         .iter()
-        .take(cutoff)
-        .filter(|id| positive.contains(**id))
+        .filter(|place| !place.repeated && positive.contains(&place.target))
         .count();
     retrieved as f64 / positive.len() as f64
 }
 
-fn success(returned: &[&str], grades: &BTreeMap<&str, u8>, cutoff: usize) -> f64 {
-    if returned
-        .iter()
-        .take(cutoff)
-        .any(|id| grades.get(*id).copied().unwrap_or(0) > 0)
-    {
-        1.0
-    } else {
-        0.0
-    }
+fn success(returned: &[Returned<'_>], grades: &BTreeMap<Target<'_>, u8>) -> f64 {
+    f64::from(u8::from(
+        returned.iter().any(|place| place.grade(grades) > 0),
+    ))
 }
 
 fn duplicate_rate(dataset: &Dataset, returned: &[&str]) -> f64 {
@@ -763,62 +837,39 @@ fn family_recall(dataset: &Dataset, query_id: &str, returned: &[&str]) -> f64 {
     found.len() as f64 / positive.len() as f64
 }
 
-fn covered_labels(dataset: &Dataset, query_id: &str, returned: &[&str]) -> BTreeSet<String> {
-    dataset
-        .document_judgments(query_id)
+fn covered_labels(returned: &[Returned<'_>], concepts: &TargetConcepts<'_>) -> usize {
+    returned
         .iter()
-        .filter(|judgment| judgment.grade > 0 && returned.contains(&judgment.document_id.as_str()))
-        .flat_map(|judgment| judgment.subtopic_labels.iter().cloned())
-        .collect()
+        .filter_map(|place| concepts.labels.get(&place.target))
+        .flatten()
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
-fn alpha_ndcg(dataset: &Dataset, query_id: &str, returned: &[&str], cutoff: usize) -> f64 {
-    let labels: BTreeMap<&str, &[String]> = dataset
-        .document_judgments(query_id)
-        .iter()
-        .filter(|judgment| judgment.grade > 0)
-        .map(|judgment| {
-            (
-                judgment.document_id.as_str(),
-                judgment.subtopic_labels.as_slice(),
-            )
-        })
-        .collect();
+fn alpha_ndcg(returned: &[Returned<'_>], concepts: &TargetConcepts<'_>, cutoff: usize) -> f64 {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let actual: f64 = returned
         .iter()
-        .take(cutoff)
         .enumerate()
-        .map(|(index, document_id)| {
-            let gain = labels.get(document_id).map_or(0.0, |topics| {
-                topics
-                    .iter()
-                    .map(|topic| {
-                        let count = counts.get(topic.as_str()).copied().unwrap_or(0);
-                        novelty(count)
-                    })
-                    .sum()
-            });
-            if let Some(topics) = labels.get(document_id) {
-                for topic in *topics {
-                    *counts.entry(topic.as_str()).or_default() += 1;
-                }
+        .map(|(index, place)| {
+            let topics = (concepts.labels.get(&place.target))
+                .filter(|_| !place.repeated)
+                .map_or(&[][..], Vec::as_slice);
+            let gain: f64 = topics
+                .iter()
+                .map(|topic| novelty(counts.get(topic).copied().unwrap_or(0)))
+                .sum();
+            for topic in topics {
+                *counts.entry(topic).or_default() += 1;
             }
             gain / discount(index + 1)
         })
         .sum();
 
-    let mut remaining: Vec<(&str, u8, &[String])> = dataset
-        .document_judgments(query_id)
+    let mut remaining: Vec<(Target<'_>, u8, &[&str])> = concepts
+        .labels
         .iter()
-        .filter(|judgment| judgment.grade > 0)
-        .map(|judgment| {
-            (
-                judgment.document_id.as_str(),
-                judgment.grade,
-                judgment.subtopic_labels.as_slice(),
-            )
-        })
+        .map(|(target, topics)| (*target, concepts.grades[target], topics.as_slice()))
         .collect();
     let mut ideal_counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut ideal = 0.0;
@@ -826,19 +877,16 @@ fn alpha_ndcg(dataset: &Dataset, query_id: &str, returned: &[&str], cutoff: usiz
         let mut best_position = 0;
         let mut best_gain = -1.0;
         let mut best_grade = 0;
-        for (position, (document_id, grade, topics)) in remaining.iter().enumerate() {
+        for (position, (target, grade, topics)) in remaining.iter().enumerate() {
             let gain: f64 = topics
                 .iter()
-                .map(|topic| {
-                    let count = ideal_counts.get(topic.as_str()).copied().unwrap_or(0);
-                    novelty(count)
-                })
+                .map(|topic| novelty(ideal_counts.get(topic).copied().unwrap_or(0)))
                 .sum();
             let better = gain > best_gain
                 || (gain == best_gain && *grade > best_grade)
                 || (gain == best_gain
                     && *grade == best_grade
-                    && *document_id < remaining[best_position].0);
+                    && *target < remaining[best_position].0);
             if position == 0 || better {
                 best_position = position;
                 best_gain = gain;
@@ -848,7 +896,7 @@ fn alpha_ndcg(dataset: &Dataset, query_id: &str, returned: &[&str], cutoff: usiz
         ideal += best_gain / discount(index + 1);
         let (_, _, topics) = remaining.remove(best_position);
         for topic in topics {
-            *ideal_counts.entry(topic.as_str()).or_default() += 1;
+            *ideal_counts.entry(topic).or_default() += 1;
         }
     }
     if ideal == 0.0 { 0.0 } else { actual / ideal }
@@ -862,60 +910,46 @@ fn novelty(count: usize) -> f64 {
     (1.0 - 0.5_f64).powi(i32::try_from(count).unwrap_or(i32::MAX))
 }
 
+/// The judged targets of one query.
+#[derive(Default)]
 struct TargetConcepts<'a> {
-    grades: BTreeMap<&'a str, u8>,
-    positive: BTreeSet<&'a str>,
-    all_labels: BTreeSet<String>,
-    positive_count: usize,
+    /// The best grade that the set gives to a member of each target.
+    grades: BTreeMap<Target<'a>, u8>,
+    positive: BTreeSet<Target<'a>>,
+    /// The topics of each positive target, sorted, each one once.
+    labels: BTreeMap<Target<'a>, Vec<&'a str>>,
 }
 
 impl<'a> TargetConcepts<'a> {
-    fn from_documents(dataset: &'a Dataset, query_id: &str) -> Self {
-        let judgments = dataset.document_judgments(query_id);
-        let grades = judgments
-            .iter()
-            .map(|judgment| (judgment.document_id.as_str(), judgment.grade))
-            .collect();
-        let positive = judgments
-            .iter()
-            .filter(|judgment| judgment.grade > 0)
-            .map(|judgment| judgment.document_id.as_str())
-            .collect();
-        let all_labels = judgments
-            .iter()
-            .filter(|judgment| judgment.grade > 0)
-            .flat_map(|judgment| judgment.subtopic_labels.iter().cloned())
-            .collect();
-        Self {
-            grades,
-            positive,
-            all_labels,
-            positive_count: judgments
-                .iter()
-                .filter(|judgment| judgment.grade > 0)
-                .count(),
+    fn from_documents(dataset: &'a Dataset, query: &Query) -> Self {
+        let mut concepts = Self::default();
+        for judgment in dataset.document_judgments(&query.id) {
+            let target = target_of(dataset, query, &judgment.document_id, false);
+            concepts.add(target, judgment.grade);
+            if judgment.grade > 0 {
+                let labels = concepts.labels.entry(target).or_default();
+                labels.extend(judgment.subtopic_labels.iter().map(String::as_str));
+                labels.sort_unstable();
+                labels.dedup();
+            }
         }
+        concepts
     }
 
-    fn from_passages(dataset: &'a Dataset, query_id: &str) -> Self {
-        let judgments = dataset.passage_judgments(query_id);
-        let grades = judgments
-            .iter()
-            .map(|judgment| (judgment.passage_id.as_str(), judgment.grade))
-            .collect();
-        let positive = judgments
-            .iter()
-            .filter(|judgment| judgment.grade > 0)
-            .map(|judgment| judgment.passage_id.as_str())
-            .collect();
-        Self {
-            grades,
-            positive,
-            all_labels: BTreeSet::new(),
-            positive_count: judgments
-                .iter()
-                .filter(|judgment| judgment.grade > 0)
-                .count(),
+    fn from_passages(dataset: &'a Dataset, query: &Query) -> Self {
+        let mut concepts = Self::default();
+        for judgment in dataset.passage_judgments(&query.id) {
+            let target = target_of(dataset, query, &judgment.passage_id, true);
+            concepts.add(target, judgment.grade);
+        }
+        concepts
+    }
+
+    fn add(&mut self, target: Target<'a>, grade: u8) {
+        let best = self.grades.entry(target).or_insert(0);
+        *best = (*best).max(grade);
+        if grade > 0 {
+            self.positive.insert(target);
         }
     }
 }
@@ -982,36 +1016,12 @@ fn validate_run_for_dataset(dataset: &Dataset, run: &Run) -> Result<()> {
     Ok(())
 }
 
-fn all_categories() -> [QueryCategory; 9] {
-    [
-        QueryCategory::KnownItem,
-        QueryCategory::Conceptual,
-        QueryCategory::ExactIdentifier,
-        QueryCategory::CrossLanguage,
-        QueryCategory::NeedleInHaystack,
-        QueryCategory::Exploratory,
-        QueryCategory::MixedSemanticMetadata,
-        QueryCategory::CodeSearch,
-        QueryCategory::FilenamePartial,
-    ]
-}
-
-fn all_language_slices() -> [LanguageSlice; 5] {
-    [
-        LanguageSlice::Pt,
-        LanguageSlice::En,
-        LanguageSlice::CrossLingual,
-        LanguageSlice::Other,
-        LanguageSlice::NonLatinNonRegression,
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dataset::{
-        DatasetBuilder, EvaluationConfiguration as Config, LanguageSlice as Slice,
-        QueryCategory as Cat, Split,
+        AnswerUnit, DatasetBuilder, EvaluationConfiguration as Config, LanguageSlice as Slice,
+        QueryCategory as Cat, QueryKind, Split,
     };
 
     fn fixture() -> Dataset {
@@ -1084,6 +1094,281 @@ mod tests {
             rank,
             score: 10.0 - f64::from(rank),
         }
+    }
+
+    /// One file in three places, a file that is almost the same, and another
+    /// one. Two passages in each place.
+    fn copies(answer: Option<AnswerUnit>) -> DatasetBuilder {
+        let mut builder = DatasetBuilder::new();
+        for id in ["a", "a-second", "a-third"] {
+            builder = builder
+                .document(id, "alpha beta. gamma delta.", false)
+                .passage(&format!("{id}:p1"), id, "alpha beta.", "paragraph")
+                .passage(&format!("{id}:p2"), id, "gamma delta.", "paragraph");
+        }
+        builder = builder
+            .document("almost", "alpha beta. gamma.", false)
+            .document("other", "epsilon", false)
+            .passage("other:p1", "other", "epsilon", "paragraph")
+            .cluster("exact_byte", "bytes", &["a", "a-second", "a-third"])
+            .cluster("near_duplicate", "near", &["a", "almost"])
+            .query(
+                "q",
+                "alpha",
+                Cat::Exploratory,
+                Slice::En,
+                Split::Dev,
+                Config::Default,
+            );
+        match answer {
+            Some(answer) => builder.answer(answer),
+            None => builder,
+        }
+    }
+
+    fn documents(ids: &[&str]) -> Run {
+        targets(ids, RunTarget::Document)
+    }
+
+    fn passages(ids: &[&str]) -> Run {
+        targets(ids, RunTarget::Passage)
+    }
+
+    fn targets(ids: &[&str], target: fn(String) -> RunTarget) -> Run {
+        Run {
+            run_id: "r".to_owned(),
+            system_id: "s".to_owned(),
+            rows: (1..)
+                .zip(ids)
+                .map(|(rank, id)| RunRow {
+                    query_id: "q".to_owned(),
+                    target: target((*id).to_owned()),
+                    rank,
+                    score: -f64::from(rank),
+                })
+                .collect(),
+        }
+    }
+
+    fn measure(dataset: &Dataset, run: &Run, ids: &[&str]) -> Vec<f64> {
+        let selection = MetricSelection::from_ids(ids).unwrap();
+        let result = evaluate(dataset, run, &selection).unwrap();
+        ids.iter().map(|id| result.per_query["q"][*id]).collect()
+    }
+
+    fn assert_near(got: &[f64], want: &[f64]) {
+        assert_eq!(got.len(), want.len());
+        for (index, (got, want)) in got.iter().zip(want).enumerate() {
+            assert!((got - want).abs() < 1e-12, "{index}: {got} is not {want}");
+        }
+    }
+
+    const DOCUMENT_METRICS: [&str; 6] = [
+        "ndcg_10",
+        "condensed_ndcg_10",
+        "mrr_10",
+        "success_1",
+        "recall_10",
+        "unjudged_rate_10",
+    ];
+
+    /// SPEC-0003-R49
+    #[test]
+    fn a_copy_counts_as_the_file_it_copies() {
+        let dataset = copies(Some(AnswerUnit::Family))
+            .document_judgment("q", "a", 1, &[], &["x"])
+            .document_judgment("q", "a-second", 3, &[], &["y"])
+            .document_judgment("q", "other", 1, &[], &["z"])
+            .passage_judgment("q", "a", "a:p2", 3)
+            .build();
+        // Any place of the file is the whole answer, with the best grade of
+        // the family, and with the topics of each judged member.
+        for place in ["a", "a-second", "a-third"] {
+            let run = documents(&[place, "other"]);
+            assert_near(
+                &measure(&dataset, &run, &DOCUMENT_METRICS),
+                &[1.0, 1.0, 1.0, 1.0, 1.0, 0.0],
+            );
+            assert_near(
+                &measure(
+                    &dataset,
+                    &run,
+                    &[
+                        "distinct_relevant_10",
+                        "subtopic_recall_10",
+                        "alpha_ndcg_10",
+                    ],
+                ),
+                &[3.0, 1.0, 1.0],
+            );
+        }
+        // A file that is almost the same is another file.
+        let second = 1.0 / 3.0_f64.log2();
+        assert_near(
+            &measure(
+                &dataset,
+                &documents(&["almost", "other"]),
+                &DOCUMENT_METRICS,
+            ),
+            &[
+                second / (3.0 + second),
+                1.0 / (3.0 + second),
+                0.5,
+                0.0,
+                0.5,
+                0.5,
+            ],
+        );
+        // A passage of a copy is the one at the same offsets of the judged file.
+        let ids = ["passage_ndcg_10", "passage_recall_10", "passage_success_1"];
+        for (passage, value) in [("a:p2", 1.0), ("a-third:p2", 1.0), ("a-third:p1", 0.0)] {
+            assert_near(&measure(&dataset, &passages(&[passage]), &ids), &[value; 3]);
+        }
+    }
+
+    /// SPEC-0003-R49
+    #[test]
+    fn a_second_copy_takes_a_place_and_gives_nothing() {
+        let dataset = copies(Some(AnswerUnit::Family))
+            .document_judgment("q", "a", 3, &[], &["x"])
+            .document_judgment("q", "other", 1, &[], &["z"])
+            .passage_judgment("q", "a", "a:p2", 3)
+            .passage_judgment("q", "other", "other:p1", 1)
+            .build();
+        let run = documents(&["a-third", "a", "other"]);
+        // `other` is third, where it would be second without the copy.
+        let value = (3.0 + 1.0 / 2.0) / (3.0 + 1.0 / 3.0_f64.log2());
+        assert_near(
+            &measure(&dataset, &run, &DOCUMENT_METRICS),
+            &[value, value, 1.0, 1.0, 1.0, 0.0],
+        );
+        assert_near(
+            &measure(&dataset, &run, &["recall_2", "duplicate_rate_10"]),
+            &[0.5, 1.0 / 3.0],
+        );
+        let diversity = 1.0 + 1.0 / 2.0;
+        assert_near(
+            &measure(&dataset, &run, &["alpha_ndcg_10"]),
+            &[diversity / (1.0 + 1.0 / 3.0_f64.log2())],
+        );
+        assert_near(
+            &measure(
+                &dataset,
+                &passages(&["a-second:p2", "a:p2", "other:p1"]),
+                &["passage_ndcg_10", "passage_recall_2"],
+            ),
+            &[value, 0.5],
+        );
+    }
+
+    /// SPEC-0003-R49: which place of a file is returned never matters.
+    #[test]
+    fn property_the_places_of_a_file_are_equal() {
+        let dataset = copies(Some(AnswerUnit::Family))
+            .document_judgment("q", "a-second", 2, &[], &["x"])
+            .document_judgment("q", "other", 1, &[], &["z"])
+            .build();
+        let ids = ["a", "a-second", "a-third", "almost", "other"];
+        let next = |id: &str| match id {
+            "a" => "a-second",
+            "a-second" => "a-third",
+            "a-third" => "a",
+            other => ids[ids.iter().position(|id| *id == other).unwrap()],
+        };
+        let mut metrics = DOCUMENT_METRICS.to_vec();
+        metrics.extend(["recall_1", "recall_2", "alpha_ndcg_10", "duplicate_rate_10"]);
+        for number in 0..5_usize.pow(3) {
+            let mut run: Vec<&str> = Vec::new();
+            for digit in [number % 5, number / 5 % 5, number / 25] {
+                if !run.contains(&ids[digit]) {
+                    run.push(ids[digit]);
+                }
+            }
+            let moved: Vec<&str> = run.iter().map(|id| next(id)).collect();
+            let values = measure(&dataset, &documents(&run), &metrics);
+            assert_eq!(
+                values,
+                measure(&dataset, &documents(&moved), &metrics),
+                "{run:?} {moved:?}"
+            );
+            assert!(
+                values
+                    .iter()
+                    .all(|value| (0.0..=1.0 + 1e-12).contains(value))
+            );
+        }
+    }
+
+    /// SPEC-0003-R49: the numbers of the published sets stay as they are.
+    #[test]
+    fn metrics_without_an_answer_field_do_not_change() {
+        for answer in [None, Some(AnswerUnit::File)] {
+            let dataset = copies(answer)
+                .document_judgment("q", "a", 3, &[], &["x"])
+                .document_judgment("q", "a-second", 3, &[], &["x"])
+                .document_judgment("q", "a-third", 3, &[], &["x"])
+                .passage_judgment("q", "a", "a:p2", 3)
+                .build();
+            // A perfect answer with one of three copies.
+            let ideal = 1.0 + 1.0 / 3.0_f64.log2() + 1.0 / 2.0;
+            assert_near(
+                &measure(&dataset, &documents(&["a", "other"]), &DOCUMENT_METRICS),
+                &[1.0 / ideal, 1.0 / ideal, 1.0, 1.0, 1.0 / 3.0, 0.5],
+            );
+            // Three copies in the first three places are the ideal list.
+            assert_near(
+                &measure(
+                    &dataset,
+                    &documents(&["a-third", "a", "a-second"]),
+                    &DOCUMENT_METRICS,
+                ),
+                &[1.0, 1.0, 1.0, 1.0, 1.0, 0.0],
+            );
+            assert_near(
+                &measure(&dataset, &passages(&["a-third:p2"]), &["passage_ndcg_10"]),
+                &[0.0],
+            );
+        }
+    }
+
+    /// SPEC-0003-R44: the kind of a question is part of its result, and the
+    /// kinds have their own averages.
+    #[test]
+    fn every_kind_has_its_own_average() {
+        let mut builder = DatasetBuilder::new()
+            .document("d1", "d1", false)
+            .document("d2", "d2", false);
+        for (id, kind) in [
+            ("q1", QueryKind::Title),
+            ("q2", QueryKind::Title),
+            ("q3", QueryKind::Content),
+        ] {
+            builder = builder
+                .query(
+                    id,
+                    "a",
+                    Cat::KnownItem,
+                    Slice::En,
+                    Split::Dev,
+                    Config::Default,
+                )
+                .kind(kind)
+                .document_judgment(id, "d1", 3, &[], &[]);
+        }
+        let answers = Run {
+            run_id: "r".to_owned(),
+            system_id: "s".to_owned(),
+            rows: vec![row("q1", "d1", 1), row("q3", "d2", 1), row("q3", "d1", 2)],
+        };
+        let selection = MetricSelection::from_ids(&["mrr_10"]).unwrap();
+        let result = evaluate(&builder.build(), &answers, &selection).unwrap();
+        assert_eq!(result.query_contexts["q3"].kind, Some(QueryKind::Content));
+        assert_eq!(result.kind_metrics["title"]["mrr_10"], 0.5);
+        assert_eq!(result.kind_metrics["content"]["mrr_10"], 0.5);
+        assert_eq!(result.kind_metrics.len(), 2);
+        let result = evaluate(&fixture(), &run(), &selection).unwrap();
+        assert!(result.kind_metrics.is_empty());
+        assert_eq!(result.query_contexts["q1"].kind, None);
     }
 
     #[test]

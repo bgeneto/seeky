@@ -62,6 +62,19 @@ impl EvaluationConfiguration {
 }
 
 impl QueryCategory {
+    /// Every category, in the order of SPEC-0004 §4.5.
+    pub(crate) const ALL: [Self; 9] = [
+        Self::KnownItem,
+        Self::Conceptual,
+        Self::ExactIdentifier,
+        Self::CrossLanguage,
+        Self::NeedleInHaystack,
+        Self::Exploratory,
+        Self::MixedSemanticMetadata,
+        Self::CodeSearch,
+        Self::FilenamePartial,
+    ];
+
     /// Stable wire/report ID.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -99,6 +112,189 @@ impl QueryCategory {
     }
 }
 
+/// How a person asked (SPEC-0004-R30). A category says what the answer is; a
+/// kind says which words the person had.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryKind {
+    /// Two or three words of the file name.
+    Name,
+    /// Words of the name of a file without text.
+    NoText,
+    /// The name, and a word of the text.
+    NameAndDetail,
+    /// Words of the title.
+    Title,
+    /// The title, and a word of the text.
+    TitleAndDetail,
+    /// The name of a folder, and words of a file in it.
+    Folder,
+    /// Words that only the name or the folder of one copy has.
+    Copies,
+    /// Words of a scanned page.
+    Scan,
+    /// Words and values of a data file.
+    Data,
+    /// A phrase in quotes, or a word with a minus.
+    QuotesAndMinus,
+    /// Words of a file in Spanish, French, or German.
+    OtherLanguages,
+    /// Three or four words of one passage.
+    Content,
+    /// The same, with singular and plural swapped.
+    NumberSwapped,
+    /// The same, with prepositions and articles.
+    FunctionWords,
+    /// The number of an invoice, a process, or a part.
+    CodeNumber,
+    /// Words with a filter that the person typed.
+    TypedFilter,
+    /// An idea, in words that the file does not use.
+    Conceptual,
+    /// A question in one language, the file in another.
+    TwoLanguages,
+    /// What a piece of source code does.
+    Code,
+}
+
+impl QueryKind {
+    /// Every kind of a question that has an answer.
+    pub const ALL: [Self; 19] = [
+        Self::Name,
+        Self::NoText,
+        Self::NameAndDetail,
+        Self::Title,
+        Self::TitleAndDetail,
+        Self::Folder,
+        Self::Copies,
+        Self::Scan,
+        Self::Data,
+        Self::QuotesAndMinus,
+        Self::OtherLanguages,
+        Self::Content,
+        Self::NumberSwapped,
+        Self::FunctionWords,
+        Self::CodeNumber,
+        Self::TypedFilter,
+        Self::Conceptual,
+        Self::TwoLanguages,
+        Self::Code,
+    ];
+
+    /// Stable wire/report ID.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::NoText => "no_text",
+            Self::NameAndDetail => "name_and_detail",
+            Self::Title => "title",
+            Self::TitleAndDetail => "title_and_detail",
+            Self::Folder => "folder",
+            Self::Copies => "copies",
+            Self::Scan => "scan",
+            Self::Data => "data",
+            Self::QuotesAndMinus => "quotes_and_minus",
+            Self::OtherLanguages => "other_languages",
+            Self::Content => "content",
+            Self::NumberSwapped => "number_swapped",
+            Self::FunctionWords => "function_words",
+            Self::CodeNumber => "code_number",
+            Self::TypedFilter => "typed_filter",
+            Self::Conceptual => "conceptual",
+            Self::TwoLanguages => "two_languages",
+            Self::Code => "code",
+        }
+    }
+
+    /// The category of every question of this kind.
+    #[must_use]
+    pub const fn category(self) -> QueryCategory {
+        match self {
+            Self::Name | Self::NoText => QueryCategory::FilenamePartial,
+            Self::NameAndDetail
+            | Self::Title
+            | Self::TitleAndDetail
+            | Self::Folder
+            | Self::Copies
+            | Self::Scan
+            | Self::Data
+            | Self::QuotesAndMinus
+            | Self::OtherLanguages => QueryCategory::KnownItem,
+            Self::Content | Self::NumberSwapped | Self::FunctionWords => {
+                QueryCategory::NeedleInHaystack
+            }
+            Self::CodeNumber => QueryCategory::ExactIdentifier,
+            Self::TypedFilter => QueryCategory::MixedSemanticMetadata,
+            Self::Conceptual => QueryCategory::Conceptual,
+            Self::TwoLanguages => QueryCategory::CrossLanguage,
+            Self::Code => QueryCategory::CodeSearch,
+        }
+    }
+
+    /// What a question of this kind asks for. Only these two ask for one of the
+    /// places of a file.
+    #[must_use]
+    pub const fn answer(self) -> AnswerUnit {
+        match self {
+            Self::Folder | Self::Copies => AnswerUnit::File,
+            _ => AnswerUnit::Family,
+        }
+    }
+
+    /// Parse a stable wire/report ID.
+    pub(crate) fn parse(value: &str) -> Result<Self> {
+        if value == "no_answer" {
+            return Err(EvalError::data(
+                "SCHEMA",
+                "kind",
+                "a question without an answer belongs in negative_queries.<split>.jsonl",
+            ));
+        }
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == value)
+            .ok_or_else(|| {
+                EvalError::data("SCHEMA", "kind", format!("unknown query kind: {value}"))
+            })
+    }
+}
+
+/// What counts as the answer of a question (SPEC-0004-R30, SPEC-0003-R49).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerUnit {
+    /// The judged files only.
+    #[default]
+    File,
+    /// The judged files, each in any place that holds an exact copy of it.
+    Family,
+}
+
+impl AnswerUnit {
+    /// Stable wire/report ID.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Family => "family",
+        }
+    }
+
+    /// Parse a stable wire/report ID.
+    pub(crate) fn parse(value: &str) -> Result<Self> {
+        match value {
+            "file" => Ok(Self::File),
+            "family" => Ok(Self::Family),
+            _ => Err(EvalError::data(
+                "SCHEMA",
+                "answer",
+                format!("unknown answer unit: {value}"),
+            )),
+        }
+    }
+}
+
 /// Reported language slice.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +307,15 @@ pub enum LanguageSlice {
 }
 
 impl LanguageSlice {
+    /// Every slice.
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Pt,
+        Self::En,
+        Self::CrossLingual,
+        Self::Other,
+        Self::NonLatinNonRegression,
+    ];
+
     /// Stable wire/report ID.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -269,6 +474,13 @@ pub struct Query {
     pub split: Split,
     /// Structured metadata filters, if any.
     pub filters: Option<serde_json::Value>,
+    /// How the person asked, where the set says so. Left out of the hash of a
+    /// set that has no kinds, like `answer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<QueryKind>,
+    /// What counts as the answer; absent means [`AnswerUnit::File`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AnswerUnit>,
 }
 
 /// A graded document judgment.
@@ -312,6 +524,8 @@ pub struct Dataset {
     pub judgment_set_id: String,
     /// Judgment-set manifest hash.
     pub judgment_set_hash: String,
+    /// The judgment sets that this one replaces, the newest first.
+    pub supersedes: Vec<String>,
     /// Selected split.
     pub split: Split,
     /// Selected configuration.
@@ -326,6 +540,7 @@ pub struct Dataset {
     document_judgments: BTreeMap<QueryId, Vec<DocumentJudgment>>,
     passage_judgments: BTreeMap<QueryId, Vec<PassageJudgment>>,
     duplicate_families: BTreeMap<DocumentId, String>,
+    exact_families: BTreeMap<DocumentId, String>,
     collapsible_clusters: BTreeMap<DocumentId, BTreeSet<String>>,
     version_clusters: BTreeMap<DocumentId, BTreeSet<String>>,
     document_extensions: BTreeMap<DocumentId, String>,
@@ -343,6 +558,7 @@ impl Dataset {
         fingerprint: String,
         judgment_set_id: String,
         judgment_set_hash: String,
+        supersedes: Vec<String>,
         split: Split,
         configuration: EvaluationConfiguration,
         documents: impl IntoIterator<Item = Document>,
@@ -388,6 +604,10 @@ impl Dataset {
         let query_set_sha256 = compute_query_set_sha256(&queries)?;
         let duplicate_heavy_query_ids =
             duplicate_heavy_queries(&query_ids, &document_judgments, &duplicate_families);
+        let exact_families = duplicate_families_from_clusters(
+            (duplicate_clusters.iter())
+                .filter(|cluster| cluster.kind == DuplicateClusterKind::ExactByte),
+        );
         // Cluster membership is kept per selected document so the collapsible
         // pair rule can be judged directly, without union-find transitivity
         // (SPEC-0003-R33).
@@ -420,6 +640,7 @@ impl Dataset {
             fingerprint,
             judgment_set_id,
             judgment_set_hash,
+            supersedes,
             split,
             configuration,
             documents,
@@ -431,6 +652,7 @@ impl Dataset {
             document_judgments,
             passage_judgments,
             duplicate_families,
+            exact_families,
             collapsible_clusters,
             version_clusters,
             document_extensions,
@@ -492,6 +714,13 @@ impl Dataset {
     #[must_use]
     pub fn duplicate_family(&self, document_id: &str) -> Option<&str> {
         self.duplicate_families.get(document_id).map(String::as_str)
+    }
+
+    /// The file that a document is one place of, where the corpus holds exact
+    /// copies of it (SPEC-0003-R49).
+    #[must_use]
+    pub fn exact_family(&self, document_id: &str) -> Option<&str> {
+        self.exact_families.get(document_id).map(String::as_str)
     }
 
     /// Queries with at least one positive judgment in a nontrivial family.
@@ -639,10 +868,10 @@ fn compute_query_set_sha256(queries: &[Query]) -> Result<String> {
     Ok(sha256_hex(canonical_json(queries)?.as_bytes()))
 }
 
-/// Union-find families over every SPEC-0004 cluster kind, keyed by the
+/// Union-find families over the given SPEC-0004 clusters, keyed by the
 /// component's smallest document ID (SPEC-0003-R8, R33).
-pub(crate) fn duplicate_families_from_clusters(
-    clusters: &[DuplicateClusterLabel],
+pub(crate) fn duplicate_families_from_clusters<'a>(
+    clusters: impl IntoIterator<Item = &'a DuplicateClusterLabel>,
 ) -> BTreeMap<DocumentId, String> {
     let mut adjacency: BTreeMap<DocumentId, BTreeSet<DocumentId>> = BTreeMap::new();
     for cluster in clusters {
@@ -852,7 +1081,24 @@ impl DatasetBuilder {
             configuration,
             split,
             filters: None,
+            kind: None,
+            answer: None,
         });
+        self
+    }
+
+    /// Say what counts as the answer of the query added last.
+    pub(crate) fn answer(mut self, answer: AnswerUnit) -> Self {
+        self.queries.last_mut().unwrap().answer = Some(answer);
+        self
+    }
+
+    /// Say how the query added last was asked.
+    pub(crate) fn kind(mut self, kind: QueryKind) -> Self {
+        let query = self.queries.last_mut().unwrap();
+        query.kind = Some(kind);
+        query.category = kind.category();
+        query.answer = Some(kind.answer());
         self
     }
 
@@ -928,6 +1174,7 @@ impl DatasetBuilder {
             "fingerprint".to_owned(),
             "judgment-set".to_owned(),
             "judgment-set-hash".to_owned(),
+            Vec::new(),
             self.split,
             self.configuration,
             self.documents,
@@ -946,6 +1193,49 @@ impl DatasetBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SPEC-0004-R30: the closed list of §4.5, with the category and the answer
+    /// of each kind.
+    #[test]
+    fn every_kind_has_one_category() {
+        let spec = include_str!("../../../docs/specs/SPEC-0004-sdc-corpus-and-judgments.md");
+        let table = (spec
+            .split("| Kind | A question of this kind | Category | `answer` |")
+            .nth(1))
+        .expect("the table of kinds");
+        let rows: Vec<Vec<String>> = (table.lines().skip(2))
+            .take_while(|line| line.starts_with('|'))
+            .map(|line| {
+                line.split('|')
+                    .map(|cell| cell.trim().trim_matches('`').to_owned())
+                    .collect()
+            })
+            .collect();
+        let written: Vec<[&str; 3]> = rows
+            .iter()
+            .filter(|row| row[1] != "no_answer")
+            .map(|row| [row[1].as_str(), row[3].as_str(), row[4].as_str()])
+            .collect();
+        let built: Vec<[&str; 3]> = QueryKind::ALL
+            .into_iter()
+            .map(|kind| {
+                [
+                    kind.as_str(),
+                    kind.category().as_str(),
+                    kind.answer().as_str(),
+                ]
+            })
+            .collect();
+        assert_eq!(written, built);
+        for kind in QueryKind::ALL {
+            assert_eq!(QueryKind::parse(kind.as_str()).unwrap(), kind);
+            assert_eq!(
+                serde_json::to_value(kind).unwrap(),
+                serde_json::json!(kind.as_str())
+            );
+        }
+        assert!(QueryKind::parse("no_answer").is_err());
+    }
 
     #[test]
     fn chunk_overlap_maps_to_one_gold_passage() {

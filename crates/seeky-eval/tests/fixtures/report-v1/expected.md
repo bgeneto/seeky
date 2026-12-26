@@ -14,6 +14,7 @@
 
 - Dataset: `fixture`; split `dev`; configuration `default`.
 - Corpus hash: `corpus-hash`; judgment set: `judgment-set`; fingerprint: `fingerprint`.
+- Distinct questions: 2.
 - System: `system`; provider: `cpu`.
 - Command: `seeky-eval`.
 

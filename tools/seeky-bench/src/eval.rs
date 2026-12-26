@@ -44,7 +44,7 @@ pub(crate) fn execute(
         snapshot_json,
         info: mut system,
     } = adapter.measured_system(config, Some(&settings))?;
-    let dataset_info = crate::dataset_info(dataset, &corpus.visibility);
+    let dataset_info = seeky_eval::DatasetInfo::of(dataset, &corpus.visibility);
     // A baseline that cannot be compared stops the run before it measures, and
     // before the one exposure of a test split.
     let baseline = input

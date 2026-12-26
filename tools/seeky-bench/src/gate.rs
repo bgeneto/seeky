@@ -6,8 +6,9 @@ use crate::environment::{EvaluationSettings, RERANKER_TASK, sha256_hex};
 use crate::{Failure, Result};
 use seeky_eval::{
     Artifacts, CommitInfo, ComparedCommits, ComparisonReport, Dataset, DatasetInfo, Decision,
-    DecisionStatus, EvaluationResult, GateResult, GateStatus, PipelineInfo, Report, ReportKind,
-    ReportMetadata, SCHEMA_VERSION, StatsOptions, SystemInfo, ToolInfo,
+    DecisionStatus, EvaluationConfiguration, EvaluationResult, GateResult, GateStatus,
+    JoinedComparison, JoinedSet, KnobValues, PipelineInfo, QueryCategory, Report, ReportKind,
+    ReportMetadata, SCHEMA_VERSION, SetPair, SystemInfo, ToolInfo,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -537,7 +538,9 @@ pub fn read_report(path: &Path) -> Result<Report> {
     Ok(report)
 }
 
-/// Reconstruct the evaluator result carried by a quality report.
+/// Reconstruct the evaluator result carried by a quality report. A row does not
+/// say the configuration of its question, but only a `code_search` question is
+/// `code_enabled` (SPEC-0004 §4.5).
 pub fn result_from_report(report: &Report) -> Result<EvaluationResult> {
     let quality = report
         .quality
@@ -557,7 +560,12 @@ pub fn result_from_report(report: &Report) -> Result<EvaluationResult> {
                 seeky_eval::QueryContext {
                     category: row.category,
                     language_slice: row.language_slice,
-                    configuration: report.dataset.configuration,
+                    configuration: if row.category == QueryCategory::CodeSearch {
+                        EvaluationConfiguration::CodeEnabled
+                    } else {
+                        EvaluationConfiguration::Default
+                    },
+                    kind: row.kind,
                 },
             )
         })
@@ -583,6 +591,7 @@ pub fn result_from_report(report: &Report) -> Result<EvaluationResult> {
         macro_metrics,
         category_metrics: BTreeMap::new(),
         language_metrics: BTreeMap::new(),
+        kind_metrics: BTreeMap::new(),
         weighted_primary: quality.weighted_primary,
         queries_without_positive: quality.queries_without_positive as usize,
         unavailable_metrics,
@@ -699,11 +708,18 @@ pub fn name_the_change(
         baseline: baseline.0.clone(),
         candidate: candidate.0.clone(),
     });
-    comparison.ranking_knobs = (baseline.1.pipeline.as_ref())
-        .zip(candidate.1.pipeline.as_ref())
-        .map(|(left, right)| {
-            crate::ranking::differences(&left.ranking_config, &right.ranking_config)
-        });
+    comparison.ranking_knobs = ranking_knobs(baseline.1, candidate.1);
+}
+
+fn ranking_knobs(
+    baseline: &SystemInfo,
+    candidate: &SystemInfo,
+) -> Option<BTreeMap<String, KnobValues>> {
+    let (left, right) = (baseline.pipeline.as_ref()?, candidate.pipeline.as_ref()?);
+    Some(crate::ranking::differences(
+        &left.ranking_config,
+        &right.ranking_config,
+    ))
 }
 
 fn compatible(
@@ -803,12 +819,168 @@ pub fn compare(
             (&candidate.commit, &candidate.system),
         );
     }
+    write_comparison(paths, &baseline, comparisons, metadata, output, command)?;
+    println!(
+        "compared {} candidate(s) against {}",
+        candidates.len(),
+        baseline.system.system_id
+    );
+    Ok(())
+}
+
+/// One comparison of two systems over several judgment sets, where a question
+/// counts once, with its values in the newest set that holds it
+/// (SPEC-0003-R44).
+pub fn compare_pairs(
+    paths: &BenchPaths,
+    pairs: &[(PathBuf, PathBuf)],
+    allow_config_change: Option<&str>,
+    output: &Path,
+    seed: &str,
+    metadata: ReportMetadata,
+    command: &[String],
+) -> Result<()> {
+    let mut records = Vec::with_capacity(pairs.len());
+    for (baseline, candidate) in pairs {
+        let (baseline, candidate) = (read_report(baseline)?, read_report(candidate)?);
+        compatible(&baseline, &candidate, allow_config_change)?;
+        records.push((baseline, candidate));
+    }
+    let Some((baseline, candidate)) = records.first() else {
+        return Err(Failure::usage("compare requires at least one --pair"));
+    };
+    for (left, right) in &records {
+        one_system("baselines", baseline, left)?;
+        one_system("candidates", candidate, right)?;
+    }
+    let results = records
+        .iter()
+        .map(|(left, right)| Ok((result_from_report(left)?, result_from_report(right)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let sets: Vec<_> = records
+        .iter()
+        .zip(&results)
+        .map(|((record, _), (baseline, candidate))| SetPair {
+            judgment_set_id: &record.dataset.judgment_set_id,
+            supersedes: &record.dataset.supersedes,
+            baseline,
+            candidate,
+        })
+        .collect();
+    let joined = seeky_eval::compare_sets(
+        &sets,
+        &crate::stats_options(seed),
+        &baseline.system.system_id,
+        &candidate.system.system_id,
+    )
+    .map_err(|error| Failure::report(error.to_string()))?;
+    let mut comparison = ComparisonReport::from_comparison(&joined.comparison);
+    comparison.ranking_knobs = ranking_knobs(&baseline.system, &candidate.system);
+    comparison.sets = records
+        .iter()
+        .zip(&joined.counted)
+        .map(|((left, right), counted)| JoinedSet {
+            judgment_set_id: left.dataset.judgment_set_id.clone(),
+            fingerprint: left.dataset.fingerprint.clone(),
+            questions: left.dataset.query_count,
+            counted: *counted as u64,
+            commits: ComparedCommits {
+                baseline: left.commit.clone(),
+                candidate: right.commit.clone(),
+            },
+        })
+        .collect();
+    let questions = joined.counted.iter().sum::<usize>();
+    let source = Report {
+        dataset: joined_dataset(&records, &joined),
+        ..baseline.clone()
+    };
+    write_comparison(paths, &source, vec![comparison], metadata, output, command)?;
+    println!(
+        "compared {} against {} over {questions} distinct questions of {} sets",
+        candidate.system.system_id,
+        baseline.system.system_id,
+        records.len()
+    );
+    Ok(())
+}
+
+/// Refuse records of one side that are not of one system: their questions could
+/// not be read as one set. The hash also holds the split, the configuration of
+/// the evaluation, and its metrics.
+fn one_system(side: &str, first: &Report, other: &Report) -> Result<()> {
+    if first.system.config_hash == other.system.config_hash {
+        return Ok(());
+    }
+    Err(Failure::report(format!(
+        "STATS_INPUT_MISMATCH: the {side} of the pairs are two systems: configuration {} for {}, \
+         and {} for {}",
+        first.system.config_hash,
+        first.dataset.judgment_set_id,
+        other.system.config_hash,
+        other.dataset.judgment_set_id
+    )))
+}
+
+/// The questions of several sets as one dataset. The names are joined with a
+/// plus sign; a hash that differs is the hash of all of them, in order.
+fn joined_dataset(records: &[(Report, Report)], joined: &JoinedComparison) -> DatasetInfo {
+    let sets = || records.iter().map(|(baseline, _)| &baseline.dataset);
+    let names = |name: fn(&DatasetInfo) -> &str| {
+        let mut names: Vec<&str> = Vec::new();
+        for name in sets().map(name) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    };
+    let hash = |hash: fn(&DatasetInfo) -> &str| match names(hash)[..] {
+        [only] => only.to_owned(),
+        _ => sha256_hex(sets().map(hash).collect::<Vec<_>>().join("\n").as_bytes()),
+    };
+    let first = &records[0].0.dataset;
+    DatasetInfo {
+        id: names(|set| &set.id).join("+"),
+        split: first.split,
+        configuration: first.configuration,
+        corpus_hash: hash(|set| &set.corpus_hash),
+        fingerprint: hash(|set| &set.fingerprint),
+        judgment_set_id: names(|set| &set.judgment_set_id).join("+"),
+        judgment_set_hash: hash(|set| &set.judgment_set_hash),
+        supersedes: Vec::new(),
+        query_count: sets().map(|set| set.query_count).sum(),
+        distinct_questions: Some(joined.counted.iter().sum::<usize>() as u64),
+        kinds: (joined.kinds.iter())
+            .map(|(kind, count)| (*kind, *count as u64))
+            .collect(),
+        query_set_sha256: hash(|set| &set.query_set_sha256),
+        visibility: if sets().all(|set| set.visibility == "public") {
+            "public".to_owned()
+        } else {
+            "private".to_owned()
+        },
+    }
+}
+
+/// Write a comparison, with the reading of gate Q2 for each candidate
+/// (SPEC-0003-R45). The gate is evidence for a decision: it does not change the
+/// exit code.
+fn write_comparison(
+    paths: &BenchPaths,
+    source: &Report,
+    comparisons: Vec<ComparisonReport>,
+    metadata: ReportMetadata,
+    output: &Path,
+    command: &[String],
+) -> Result<()> {
+    let gates = comparisons.iter().map(ComparisonReport::gate_q2).collect();
     let report = comparison_report(
         paths,
         ReportKind::Comparison,
-        &baseline,
+        source,
         comparisons,
-        Vec::new(),
+        gates,
         None,
         metadata,
         output,
@@ -822,14 +994,7 @@ pub fn compare(
     artifacts.write_report("results.json", &report)?;
     artifacts.write_text("summary.md", &seeky_eval::render_markdown(&report))?;
     artifacts.write_json("environment.json", &report.environment)?;
-    artifacts.commit()?;
-
-    println!(
-        "compared {} candidate(s) against {}",
-        candidates.len(),
-        baseline.system.system_id
-    );
-    Ok(())
+    artifacts.commit()
 }
 
 fn paired_comparisons(
@@ -846,14 +1011,10 @@ fn paired_comparisons(
         .iter()
         .map(|(id, result)| (id.as_str(), result))
         .collect();
-    let options = StatsOptions {
-        seed: seed.to_string(),
-        ..StatsOptions::default()
-    };
     let comparisons = seeky_eval::compare_many(
         &baseline_result,
         &pair,
-        &options,
+        &crate::stats_options(seed),
         &baseline.system.system_id,
     )
     .map_err(|error| Failure::report(error.to_string()))?;

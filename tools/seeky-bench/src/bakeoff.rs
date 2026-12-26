@@ -12,10 +12,11 @@ use crate::corpus::{self, BenchPaths};
 use crate::engine::{self, EngineAdapter};
 use crate::environment::EvaluationSettings;
 use crate::perf::budget::Tier;
-use crate::{DEFAULT_METRICS, DEFAULT_SEED, Failure, Result, command_display, dataset_info};
+use crate::{DEFAULT_METRICS, DEFAULT_SEED, Failure, Result, command_display};
 use seeky_engine::{SearchMode, SearchOptions, SearchRequest};
 use seeky_eval::{
-    Dataset, EvaluationResult, MetricSelection, Run, RunRow, RunTarget, Split, SystemInfo,
+    Dataset, DatasetInfo, EvaluationResult, MetricSelection, Run, RunRow, RunTarget, Split,
+    SystemInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -880,7 +881,7 @@ fn finish_report(
         confirmation: confirmation_summary,
         generated_at: crate::environment::rfc3339_now(),
         command: command_display(paths, &[], args),
-        dataset: dataset_info(dataset, &corpus.visibility),
+        dataset: DatasetInfo::of(dataset, &corpus.visibility),
         candidates: results,
         pareto,
         new_engine_margins: margins,

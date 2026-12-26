@@ -6,7 +6,7 @@ mod support;
 
 use seeky_bench::corpus::BenchPaths;
 use seeky_bench::{Failure, run_with_paths};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 fn args(values: &[&str]) -> Vec<String> {
@@ -225,6 +225,237 @@ fn compare_refuses_runs_with_different_config_hashes() {
         ],
     )
     .expect("explicitly allowed config change");
+}
+
+/// The records of two systems over one made-up judgment set. `rows` gives each
+/// question with its category, its kind, and the nDCG@10 of both systems.
+fn pair_of_records(
+    fixture: &support::Fixture,
+    baseline: &Path,
+    set: &str,
+    supersedes: &[&str],
+    rows: &[(String, &str, Option<&str>, f64, f64)],
+) -> String {
+    let write = |system: &str, pick: fn(f64, f64) -> f64| {
+        let path = fixture.work.join(format!("{set}-{system}.json"));
+        mutate(&baseline.join("results.json"), &path, |value| {
+            let dataset = &mut value["dataset"];
+            dataset["judgment_set_id"] = json!(set);
+            dataset["fingerprint"] = json!(format!("fingerprint of {set}"));
+            dataset["supersedes"] = json!(supersedes);
+            dataset["query_count"] = json!(rows.len());
+            dataset["distinct_questions"] = json!(rows.len());
+            value["system"]["system_id"] = json!(system);
+            value["system"]["config_hash"] = json!(format!("config of {system}"));
+            value["commit"]["sha"] = json!(format!("commit-{system}-{set}"));
+            value["quality"]["per_query"] = rows
+                .iter()
+                .map(|(id, category, kind, left, right)| {
+                    json!({
+                        "query_id": id,
+                        "category": category,
+                        "kind": kind,
+                        "language_slice": "pt",
+                        "metrics": {"ndcg_10": pick(*left, *right)},
+                    })
+                })
+                .collect();
+        });
+        path
+    };
+    let (left, right) = (write("old", |left, _| left), write("new", |_, right| right));
+    format!("{},{}", left.display(), right.display())
+}
+
+fn questions(
+    ids: std::ops::Range<usize>,
+    category: &'static str,
+    kind: Option<&'static str>,
+    left: f64,
+    right: f64,
+) -> Vec<(String, &'static str, Option<&'static str>, f64, f64)> {
+    ids.map(|id| (format!("q{id:03}"), category, kind, left, right))
+        .collect()
+}
+
+fn compare_pairs(
+    paths: &BenchPaths,
+    pairs: &[&str],
+    output: &Path,
+    more: &[&str],
+) -> Result<(), Failure> {
+    let mut values = vec!["compare", "--output", output.to_str().unwrap()];
+    for pair in pairs {
+        values.extend(["--pair", pair]);
+    }
+    values.extend(more);
+    run(paths, &values)
+}
+
+/// SPEC-0003-R44, SPEC-0003-R45: the whole way through the command.
+#[test]
+fn compare_joins_sets_and_reads_gate_q2() {
+    let fixture = support::build();
+    let (paths, _data, baseline) = prepare(&fixture);
+    // The second set corrects ten questions of the first: they lose nothing.
+    let mut rows = questions(0..60, "known_item", Some("title"), 0.5, 0.4);
+    rows.extend(questions(60..80, "conceptual", None, 0.5, 0.2));
+    let first = pair_of_records(&fixture, &baseline, "desk-v1", &[], &rows);
+    let rows = questions(0..10, "known_item", Some("title"), 0.5, 0.5);
+    let second = pair_of_records(&fixture, &baseline, "desk-v2", &["desk-v1"], &rows);
+    let output = fixture.work.join("joined");
+    compare_pairs(&paths, &[&first, &second], &output, &[]).expect("joined comparison");
+
+    let report = read_json(&output.join("results.json"));
+    let dataset = &report["dataset"];
+    assert_eq!(dataset["judgment_set_id"], "desk-v1+desk-v2");
+    assert_eq!(dataset["query_count"], 90);
+    assert_eq!(dataset["distinct_questions"], 80);
+    assert_eq!(dataset["kinds"], json!({"title": 60}));
+    let comparison = &report["comparisons"][0];
+    assert_eq!(comparison["paired_queries"], 80);
+    let sets: Vec<_> = (comparison["sets"].as_array().unwrap().iter())
+        .map(|set| {
+            [
+                &set["judgment_set_id"],
+                &set["questions"],
+                &set["counted"],
+                &set["commits"]["candidate"]["sha"],
+            ]
+        })
+        .collect();
+    assert_eq!(
+        json!(sets),
+        json!([
+            ["desk-v1", 80, 70, "commit-new-desk-v1"],
+            ["desk-v2", 10, 10, "commit-new-desk-v2"]
+        ])
+    );
+    let delta = comparison["metrics"]["ndcg_10"]["delta_points"]
+        .as_f64()
+        .unwrap();
+    assert!((delta + (50.0 * 10.0 + 20.0 * 30.0) / 80.0).abs() < 1e-9);
+
+    // The titles are enough to decide, and lose too much. The conceptual
+    // questions are too few: their loss is named, and their family, which has
+    // the titles as well, decides for them.
+    let gate = &report["gates"][0];
+    assert_eq!(gate["id"], "Q2");
+    assert_eq!(gate["status"], "fail");
+    assert_eq!(
+        gate["observed"]["fails"],
+        json!([
+            "all",
+            "language pt",
+            "family content",
+            "category known_item",
+            "kind title"
+        ])
+    );
+    assert_eq!(
+        gate["observed"]["small_with_clear_loss"],
+        json!(["category conceptual"])
+    );
+    let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();
+    assert!(
+        summary.contains("80 distinct questions of 2 sets"),
+        "{summary}"
+    );
+    assert!(summary.contains("| category conceptual | 20 | -30.000 |"));
+    assert!(summary.contains("| clear loss; too few questions, read with family content |"));
+}
+
+/// SPEC-0003-R44: joined records are of two systems, whatever the number of sets.
+#[test]
+fn compare_refuses_pairs_that_are_not_two_systems() {
+    let fixture = support::build();
+    let (paths, _data, baseline) = prepare(&fixture);
+    let rows = questions(0..3, "known_item", None, 0.5, 0.4);
+    let first = pair_of_records(&fixture, &baseline, "desk-v1", &[], &rows);
+    let other = pair_of_records(&fixture, &baseline, "public-dev", &[], &rows);
+    let changed = fixture.work.join("public-dev-new.json");
+    mutate(&changed.clone(), &changed, |value| {
+        value["system"]["config_hash"] = json!("another configuration");
+    });
+    let output = fixture.work.join("refused");
+    let failure = compare_pairs(&paths, &[&first, &other], &output, &[])
+        .expect_err("two candidates in one comparison");
+    assert_eq!(failure.code, 5, "{}", failure.message);
+    assert!(
+        failure.message.contains("another configuration"),
+        "{}",
+        failure.message
+    );
+
+    // `--pair` takes the place of the two other flags, and no gate reads it.
+    let record = baseline.join("results.json");
+    let record = record.to_str().unwrap();
+    for (pairs, more) in [
+        (vec![first.as_str()], vec!["--baseline", record]),
+        (vec![first.as_str()], vec!["--candidate", record]),
+        (vec![first.as_str()], vec!["--gate", "wp1.8"]),
+        (vec![record], vec![]),
+        (vec!["a,b,c"], vec![]),
+    ] {
+        let failure = compare_pairs(&paths, &pairs, &output, &more).expect_err("usage");
+        assert_eq!(failure.code, 2, "{pairs:?} {more:?} {}", failure.message);
+    }
+    assert!(!output.exists());
+
+    // One pair is the comparison that the two other flags make.
+    let mut answers = [
+        fixture.work.join("one-pair"),
+        fixture.work.join("two-flags"),
+    ]
+    .map(|output| output.join("results.json"));
+    compare_pairs(&paths, &[&first], answers[0].parent().unwrap(), &[]).expect("one pair");
+    let (left, right) = first.split_once(',').unwrap();
+    let flags = ["--baseline", left, "--candidate", right];
+    compare_pairs(&paths, &[], answers[1].parent().unwrap(), &flags).expect("two flags");
+    let [one, two] = answers.each_mut().map(|path| read_json(path));
+    assert_eq!(one["comparisons"], two["comparisons"]);
+    assert_eq!(one["dataset"], two["dataset"]);
+}
+
+/// SPEC-0003 §4.4: with source code in the set, the weighted primary is still
+/// the one of the other categories. `compare` used to leave it out.
+#[test]
+fn the_weighted_primary_of_a_code_enabled_run_is_compared() {
+    let fixture = support::build();
+    let (paths, _data, baseline) = prepare(&fixture);
+    let slices = ["pt", "en", "cross_lingual", "other"];
+    let write = |name: &str, gain: f64| {
+        let path = fixture.work.join(format!("{name}.json"));
+        mutate(&baseline.join("results.json"), &path, |value| {
+            value["dataset"]["configuration"] = json!("code_enabled");
+            value["system"]["system_id"] = json!(name);
+            value["quality"]["weighted_primary"] = json!(0.5 + gain);
+            let row = |id: String, category: &str, slice: &str, value: f64| {
+                json!({
+                    "query_id": id,
+                    "category": category,
+                    "language_slice": slice,
+                    "metrics": {"ndcg_10": value},
+                })
+            };
+            let mut rows: Vec<_> = (slices.iter())
+                .map(|slice| row(format!("q-{slice}"), "known_item", slice, 0.5 + gain))
+                .collect();
+            rows.push(row("z-code".to_owned(), "code_search", "en", 0.0));
+            value["quality"]["per_query"] = json!(rows);
+        });
+        path.to_str().unwrap().to_owned()
+    };
+    let (left, right) = (write("old", 0.0), write("new", 0.1));
+    let output = fixture.work.join("weighted");
+    let flags = ["--baseline", left.as_str(), "--candidate", right.as_str()];
+    compare_pairs(&paths, &[], &output, &flags).expect("compare");
+    let report = read_json(&output.join("results.json"));
+    let weighted = &report["comparisons"][0]["metrics"]["weighted_primary"];
+    let delta = weighted["delta"].as_f64().expect("a weighted difference");
+    assert!((delta - 0.1).abs() < 1e-12);
+    // The interval as well is of the four other questions.
+    assert!((weighted["ci95_low"].as_f64().unwrap() - 0.1).abs() < 1e-12);
 }
 
 /// SPEC-0003-R19

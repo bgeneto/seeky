@@ -547,7 +547,7 @@ impl PerfDataset {
             return Err(Failure::dataset("perf only measures the dev split"));
         }
         Ok(Self {
-            info: crate::dataset_info(dataset, visibility),
+            info: seeky_eval::DatasetInfo::of(dataset, visibility),
             queries: dataset
                 .queries()
                 .iter()
@@ -713,7 +713,10 @@ pub fn load_perf_queries_file(
             fingerprint,
             judgment_set_id,
             judgment_set_hash: queries_file_sha256,
+            supersedes: Vec::new(),
             query_count: canonical_rows.len() as u64,
+            distinct_questions: Some(canonical_rows.len() as u64),
+            kinds: BTreeMap::new(),
             query_set_sha256,
             visibility: corpus.visibility.clone(),
         },
