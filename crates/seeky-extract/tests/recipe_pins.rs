@@ -17,7 +17,7 @@ use seeky_core::{
     CancelToken, DocumentFormat, ExtractInput, ExtractLimits, ExtractionService,
     SUPPORTED_EXTENSIONS,
 };
-use seeky_extract::{InProcessExtraction, recipe_version};
+use seeky_extract::{InProcessExtraction, recipe_versions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -369,7 +369,8 @@ fn check_pin(
     if *pinned_hash != actual {
         return Err(format!(
             "{}: extracted output changed (hash {actual}) at recipe version {version}; \
-             bump the format in crates/seeky-extract/src/recipe.rs and update the pin, \
+             bump the format (add a change to its list) in \
+             crates/seeky-extract/src/recipe.rs and update the pin, \
              or justify the unchanged version beside the pin (ADR-0091)",
             format.label()
         ));
@@ -389,7 +390,10 @@ fn extract_recipe_pins_match_fixture_output() {
         let path = fixture(&scratch, format)
             .unwrap_or_else(|| panic!("{format:?} has neither a fixture nor an UNPINNED reason"));
         let actual = output_hash(&path, format);
-        if let Err(problem) = check_pin(PINS, format, recipe_version(format), &actual) {
+        // The pin holds the output of a file that can be read: its version is
+        // the first one.
+        let version = recipe_versions(format, "").with_text;
+        if let Err(problem) = check_pin(PINS, format, version, &actual) {
             problems.push(problem);
         }
     }

@@ -96,5 +96,5 @@ pub use ocr::{
     scan_candidates,
 };
 pub use preview::read_office_preview;
-pub use recipe::recipe_version;
+pub use recipe::recipe_versions;
 pub use registry::{InProcessExtraction, no_text_reason};

@@ -1156,6 +1156,12 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::root_extract_recipes(connection, root_id))
     }
 
+    /// Whether `file` has a passage, that is text in the index
+    /// (SPEC-0008-R38). `false` for a file that is not there.
+    pub fn file_has_passage(&self, file: FileId) -> Result<bool> {
+        self.with(|connection| crate::db::file_has_passage(connection, file.0))
+    }
+
     /// The stored extraction recipe stamp of `file` (ADR-0091,
     /// SPEC-0006-R59); `None` for a legacy row, read as recipe version 1.
     pub fn file_extract_recipe(&self, file: FileId) -> Result<Option<seeky_core::ExtractRecipe>> {

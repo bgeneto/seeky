@@ -3315,24 +3315,46 @@ pub(crate) fn file_doc_context(conn: &Connection, file_id: i64) -> Result<Option
 /// enqueued its candidates (ADR-0087, SPEC-0006-R58).
 pub const ENCODING_BACKFILL_META_KEY: &str = "encoding_backfill_v1";
 
-/// One format's current extraction recipe, as the engine asks the store for
-/// stale rows (ADR-0091, SPEC-0006-R59). The store never interprets versions
-/// beyond the `<` comparison.
+/// The current extraction recipe of one format, or of the extensions of a
+/// format that have versions of their own, as the engine asks the store for
+/// stale rows (ADR-0091, SPEC-0006-R59).
 #[derive(Clone, Copy, Debug)]
 pub struct StaleSelector<'a> {
     /// `DocumentFormat::label()` of the format.
     pub label: &'a str,
-    /// The format's Appendix A extensions, for legacy rows with no stamp.
+    /// The Appendix A extensions that `current` holds for; legacy rows with no
+    /// stamp are found by them.
     pub extensions: &'a [&'a str],
-    /// The build's current recipe version of the format.
-    pub current: u32,
+    /// The format's other extensions, which have other versions: stamped rows
+    /// with one of them belong to another selector.
+    pub other_extensions: &'a [&'a str],
+    /// The build's current recipe versions.
+    pub current: seeky_core::RecipeVersions,
+}
+
+/// Whether the row of `files` in the outer query has a passage, the meaning of
+/// "a file with text" (SPEC-0008-R38). It asks whether one exists and counts
+/// nothing.
+const HAS_PASSAGE: &str = "EXISTS (SELECT 1 FROM passages WHERE passages.file_id = files.id)";
+
+/// [`HAS_PASSAGE`] for one file; `false` for a file that is not there.
+pub(crate) fn file_has_passage(conn: &Connection, file_id: i64) -> Result<bool> {
+    conn.prepare_cached(&format!("SELECT {HAS_PASSAGE} FROM files WHERE id = ?1"))
+        .and_then(|mut statement| {
+            statement
+                .query_row(params![file_id], |row| row.get(0))
+                .optional()
+        })
+        .map(|found| found.unwrap_or(false))
+        .map_err(sqlite_to_store_error)
 }
 
 /// `(root_id, rel_path)` of up to `limit` files of `root_id` whose stamp is
-/// older than the current recipe of their format: a stamped row whose version
-/// is lower, or a legacy NULL row (version 1) of one of the format's
-/// extensions when the current version is above 1. A row stamped by a newer
-/// build is never stale (ADR-0091 decision 4).
+/// older than the current recipe that holds for them: the first version for a
+/// file with a passage, the second for a file without
+/// ([`seeky_core::RecipeVersions::is_stale`]). A legacy NULL row is version 1
+/// and belongs to the format of its extension. A row stamped by a newer build
+/// is never stale (ADR-0091 decision 4).
 pub(crate) fn stale_extractions(
     conn: &Connection,
     root_id: &str,
@@ -3345,52 +3367,82 @@ pub(crate) fn stale_extractions(
             break;
         }
         let remaining = i64::try_from(limit - rows.len()).unwrap_or(i64::MAX);
-        let current = i64::from(selector.current);
-        let mut stamped = conn
-            .prepare_cached(
-                "SELECT root_id, rel_path FROM files
-                  WHERE root_id = ?1 AND extract_format = ?2 AND extract_version < ?3
-                  ORDER BY id LIMIT ?4",
+        let with_text = i64::from(selector.current.with_text);
+        let without_text = i64::from(selector.current.without_text);
+        // The upper bound of the version keeps the index range; the passage is
+        // only looked up between the two versions.
+        let others = if selector.other_extensions.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " AND ext NOT IN ({})",
+                placeholders(6, selector.other_extensions.len())
             )
-            .map_err(sqlite_to_store_error)?;
-        let found = stamped
-            .query_map(
-                params![root_id, selector.label, current, remaining],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<(String, String)>>>()
-            .map_err(sqlite_to_store_error)?;
-        rows.extend(found);
-        if selector.current <= 1 || selector.extensions.is_empty() || rows.len() >= limit {
+        };
+        let sql = format!(
+            "SELECT root_id, rel_path FROM files
+              WHERE root_id = ?1 AND extract_format = ?2 AND extract_version < ?3
+                AND (extract_version < ?4 OR NOT {HAS_PASSAGE}){others}
+              ORDER BY id LIMIT ?5"
+        );
+        let mut values: Vec<&dyn rusqlite::ToSql> = vec![
+            &root_id,
+            &selector.label,
+            &without_text,
+            &with_text,
+            &remaining,
+        ];
+        values.extend(
+            selector
+                .other_extensions
+                .iter()
+                .map(|ext| ext as &dyn rusqlite::ToSql),
+        );
+        rows.extend(rel_paths(conn, &sql, &values)?);
+        if without_text <= 1 || selector.extensions.is_empty() || rows.len() >= limit {
             continue;
         }
         let remaining = i64::try_from(limit - rows.len()).unwrap_or(i64::MAX);
-        let placeholders: String = (0..selector.extensions.len())
-            .map(|i| format!("?{}", i + 3))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let listed = placeholders(4, selector.extensions.len());
         let sql = format!(
             "SELECT root_id, rel_path FROM files
-              WHERE root_id = ?1 AND extract_format IS NULL AND ext IN ({placeholders})
+              WHERE root_id = ?1 AND extract_format IS NULL AND ext IN ({listed})
+                AND (?3 > 1 OR NOT {HAS_PASSAGE})
               ORDER BY id LIMIT ?2"
         );
-        let mut legacy = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&root_id, &remaining];
+        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&root_id, &remaining, &with_text];
         values.extend(
             selector
                 .extensions
                 .iter()
                 .map(|ext| ext as &dyn rusqlite::ToSql),
         );
-        let found = legacy
-            .query_map(values.as_slice(), |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<(String, String)>>>()
-            .map_err(sqlite_to_store_error)?;
-        rows.extend(found);
+        rows.extend(rel_paths(conn, &sql, &values)?);
     }
     Ok(rows)
+}
+
+/// `count` numbered SQL parameters, the first one `?first`.
+fn placeholders(first: usize, count: usize) -> String {
+    (first..first + count)
+        .map(|number| format!("?{number}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The `(root_id, rel_path)` rows of one stale query.
+fn rel_paths(
+    conn: &Connection,
+    sql: &str,
+    values: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<(String, String)>> {
+    conn.prepare_cached(sql)
+        .and_then(|mut statement| {
+            statement
+                .query_map(values, |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .map_err(sqlite_to_store_error)
 }
 
 /// The excluded subfolders of every root (ADR-0101, SPEC-0006-R70).

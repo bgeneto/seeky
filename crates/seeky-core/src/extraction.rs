@@ -1798,10 +1798,52 @@ pub trait ExtractionService: Send + Sync {
         cancel: &crate::CancelToken,
     ) -> Result<ExtractedDocument, ExtractError>;
 
-    /// The extraction recipe version this service applies to `format`, or
-    /// `None` when it cannot extract that format in this build, such as PDF
-    /// without PDFium (SPEC-0008-R36, ADR-0091).
-    fn recipe_version(&self, format: DocumentFormat) -> Option<u32>;
+    /// The extraction recipe versions this service applies to a file of
+    /// `format` with `extension`, or `None` when it cannot extract that format
+    /// in this build, such as PDF without PDFium (SPEC-0008-R36, R38,
+    /// ADR-0091).
+    ///
+    /// `extension` is in lowercase and without a dot, and empty for the format
+    /// as a whole. Only [`TIFF_EXTENSIONS`] have versions of their own.
+    fn recipe_versions(&self, format: DocumentFormat, extension: &str) -> Option<RecipeVersions>;
+}
+
+/// The extensions of TIFF. A TIFF is an [`DocumentFormat::Image`] with recipe
+/// versions of its own, because it has pages (SPEC-0008-R38, ADR-0106).
+pub const TIFF_EXTENSIONS: &[&str] = &["tif", "tiff"];
+
+/// The two recipe versions of one format (SPEC-0008-R36, R38). A change that
+/// only makes readable what was refused or without text raises the second one,
+/// so that the files that have their text are not read again (ADR-0106).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecipeVersions {
+    /// A file with a passage is stale below this version.
+    pub with_text: u32,
+    /// A file without a passage is stale below this version, and every file is
+    /// stamped with it. Never below `with_text`.
+    pub without_text: u32,
+}
+
+impl RecipeVersions {
+    /// One version for all files.
+    #[must_use]
+    pub const fn same(version: u32) -> Self {
+        Self {
+            with_text: version,
+            without_text: version,
+        }
+    }
+
+    /// Whether a file stamped `stored` must be read again. The store's stale
+    /// query is the same rule in SQL (SPEC-0007-R62).
+    #[must_use]
+    pub const fn is_stale(self, stored: u32, has_passage: bool) -> bool {
+        if has_passage {
+            stored < self.with_text
+        } else {
+            stored < self.without_text
+        }
+    }
 }
 
 /// Which extraction recipe produced a file's stored text (SPEC-0008-R36,
@@ -1810,7 +1852,8 @@ pub trait ExtractionService: Send + Sync {
 pub struct ExtractRecipe {
     /// The content-detected format that produced the text.
     pub format: DocumentFormat,
-    /// That format's recipe version.
+    /// The stamp: that format's [`RecipeVersions::without_text`] when the row
+    /// was written, whatever the result of the reading was.
     pub version: u32,
 }
 

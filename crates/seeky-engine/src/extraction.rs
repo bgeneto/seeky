@@ -338,8 +338,12 @@ fn wait_for_parser(
 }
 
 impl ExtractionService for GuardedExtraction {
-    fn recipe_version(&self, format: seeky_core::DocumentFormat) -> Option<u32> {
-        self.inner.recipe_version(format)
+    fn recipe_versions(
+        &self,
+        format: seeky_core::DocumentFormat,
+        extension: &str,
+    ) -> Option<seeky_core::RecipeVersions> {
+        self.inner.recipe_versions(format, extension)
     }
 
     fn extract(
@@ -650,8 +654,17 @@ mod tests {
     struct RecipeOnly;
 
     impl ExtractionService for RecipeOnly {
-        fn recipe_version(&self, format: seeky_core::DocumentFormat) -> Option<u32> {
-            (format == seeky_core::DocumentFormat::Odt).then_some(7)
+        fn recipe_versions(
+            &self,
+            format: seeky_core::DocumentFormat,
+            extension: &str,
+        ) -> Option<seeky_core::RecipeVersions> {
+            (format == seeky_core::DocumentFormat::Odt && extension == "odt").then_some(
+                seeky_core::RecipeVersions {
+                    with_text: 7,
+                    without_text: 8,
+                },
+            )
         }
 
         fn extract(
@@ -673,11 +686,14 @@ mod tests {
             Arc::new(FakeGauge::default()),
         );
         assert_eq!(
-            service.recipe_version(seeky_core::DocumentFormat::Odt),
-            Some(7)
+            service.recipe_versions(seeky_core::DocumentFormat::Odt, "odt"),
+            Some(seeky_core::RecipeVersions {
+                with_text: 7,
+                without_text: 8,
+            })
         );
         assert_eq!(
-            service.recipe_version(seeky_core::DocumentFormat::Pdf),
+            service.recipe_versions(seeky_core::DocumentFormat::Pdf, "pdf"),
             None
         );
     }
@@ -725,8 +741,12 @@ mod tests {
     }
 
     impl ExtractionService for Scripted {
-        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
-            Some(1)
+        fn recipe_versions(
+            &self,
+            _format: seeky_core::DocumentFormat,
+            _extension: &str,
+        ) -> Option<seeky_core::RecipeVersions> {
+            Some(seeky_core::RecipeVersions::same(1))
         }
 
         fn extract(
@@ -1046,8 +1066,12 @@ mod tests {
     }
 
     impl ExtractionService for UntilCancelled {
-        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
-            Some(1)
+        fn recipe_versions(
+            &self,
+            _format: seeky_core::DocumentFormat,
+            _extension: &str,
+        ) -> Option<seeky_core::RecipeVersions> {
+            Some(seeky_core::RecipeVersions::same(1))
         }
 
         fn extract(

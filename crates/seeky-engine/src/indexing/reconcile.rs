@@ -695,22 +695,16 @@ impl ReconcileCoordinator {
         let Some(source) = self.recipes.get() else {
             return Ok(());
         };
-        let formats: Vec<(seeky_core::DocumentFormat, u32, Vec<&'static str>)> =
-            seeky_core::DocumentFormat::ALL
-                .iter()
-                .filter_map(|&format| {
-                    let version = source.recipe_version(format)?;
-                    let extensions = seeky_core::SUPPORTED_EXTENSIONS
-                        .iter()
-                        .filter(|entry| entry.format == format)
-                        .map(|entry| entry.extension)
-                        .collect();
-                    Some((format, version, extensions))
-                })
-                .collect();
-        let table: std::collections::BTreeMap<&str, u32> = formats
+        let families = recipe_families(source.as_ref());
+        // Canonical JSON `{name: [with_text, without_text]}`. It is only
+        // compared as text, so an older or newer build sees another table,
+        // sweeps once, and finds what is stale for it.
+        let table: std::collections::BTreeMap<&str, [u32; 2]> = families
             .iter()
-            .map(|(format, version, _)| (format.label(), *version))
+            .map(|family| {
+                let versions = family.current;
+                (family.name, [versions.with_text, versions.without_text])
+            })
             .collect();
         let table = serde_json::to_string(&table).unwrap_or_default();
         let stale = {
@@ -718,12 +712,13 @@ impl ReconcileCoordinator {
             if snapshot.root_extract_recipes(&root.id)?.as_deref() == Some(table.as_str()) {
                 return Ok(());
             }
-            let selectors: Vec<seeky_store::StaleSelector<'_>> = formats
+            let selectors: Vec<seeky_store::StaleSelector<'_>> = families
                 .iter()
-                .map(|(format, version, extensions)| seeky_store::StaleSelector {
-                    label: format.label(),
-                    extensions,
-                    current: *version,
+                .map(|family| seeky_store::StaleSelector {
+                    label: family.format.label(),
+                    extensions: &family.extensions,
+                    other_extensions: &family.other_extensions,
+                    current: family.current,
                 })
                 .collect();
             snapshot.stale_extractions(&root.id, &selectors, usize::MAX)?
@@ -1064,6 +1059,55 @@ pub(super) fn semantic_job_for(
         generation,
         enqueued_at_ms: now_ms,
     }
+}
+
+/// The files that share their recipe versions: a format, or the extensions of a
+/// format that have versions of their own.
+struct RecipeFamily {
+    /// The name in the root's stored table.
+    name: &'static str,
+    format: seeky_core::DocumentFormat,
+    extensions: Vec<&'static str>,
+    /// The format's extensions that are in another family.
+    other_extensions: Vec<&'static str>,
+    current: seeky_core::RecipeVersions,
+}
+
+/// The families of the formats that `source` can extract. TIFF is a family of
+/// its own among the images, also while the numbers are equal (SPEC-0008-R38).
+fn recipe_families(source: &dyn seeky_core::ExtractionService) -> Vec<RecipeFamily> {
+    let image = seeky_core::DocumentFormat::Image;
+    let mut families = Vec::new();
+    for format in seeky_core::DocumentFormat::ALL {
+        let (tiff, rest): (Vec<&str>, Vec<&str>) = seeky_core::SUPPORTED_EXTENSIONS
+            .iter()
+            .filter(|entry| entry.format == format)
+            .map(|entry| entry.extension)
+            .partition(|extension| {
+                format == image && seeky_core::TIFF_EXTENSIONS.contains(extension)
+            });
+        if let Some(current) = source.recipe_versions(format, "") {
+            families.push(RecipeFamily {
+                name: format.label(),
+                format,
+                extensions: rest.clone(),
+                other_extensions: tiff.clone(),
+                current,
+            });
+        }
+        if let Some(&extension) = tiff.first()
+            && let Some(current) = source.recipe_versions(format, extension)
+        {
+            families.push(RecipeFamily {
+                name: "tiff",
+                format,
+                extensions: tiff,
+                other_extensions: rest,
+                current,
+            });
+        }
+    }
+    families
 }
 
 /// The reconcile skip rule: size and whole-second mtime, plus identity when

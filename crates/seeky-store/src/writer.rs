@@ -236,7 +236,8 @@ pub enum WriteCommand {
     RecordRootExtractRecipes {
         /// Root identifier.
         root_id: String,
-        /// Canonical JSON `{label: version}` table.
+        /// Canonical JSON `{name: [with_text, without_text]}` table
+        /// (SPEC-0008-R38).
         recipes: String,
     },
     /// Unregister a root.

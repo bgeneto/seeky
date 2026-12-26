@@ -20,8 +20,8 @@
   `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Wave 2** has begun on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1
-  (D25). Its records are accepted after three readings (D26). S2.9 and the dates of S2.10 are
-  done. S2.2, S2.6, S2.15, S2.17, and S2.18 are written and tested apart, and come next, each in its own commit; then
+  (D25). Its records are accepted after three readings (D26). S2.9, the dates of S2.10, and S2.17
+  are done. S2.2, S2.6, S2.15, and S2.18 are written and tested apart, and come next, each in its own commit; then
   S2.8 with `in:`.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -289,7 +289,7 @@ are equal.
 - [ ] S2.15 RTF: a group that is not text hides nothing outside itself (SPEC-0008-R37)
 - [ ] S2.16 TIFF: every page, also of the files whose first page is recognized already (their
   recognition counts as unfinished until then), and fax compression and palettes (SPEC-0009-R39)
-- [ ] S2.17 The versions of a format follow from one list of its changes, and a change can be
+- [x] S2.17 The versions of a format follow from one list of its changes, and a change can be
   for files without text only: so an update reads again only what was refused, and no later
   change is lost (SPEC-0008-R38)
 - [ ] S2.18 Before S2.3, and without a change of behavior: the pipeline names what it ranks as
@@ -1109,3 +1109,5 @@ for new indexing; a tie keeps what exists.
   has version 4, and both golden files keep their lists. The tests were written first. Next: S2.17.
 - 2026-12-26 — llm:claude-opus-5-6 — S2.1: ADR-0106 and the amendments of seven specs are accepted after the third reading, with
   four corrections of words (which score a file without text carries, and what is not done yet).
+- 2026-12-26 — llm:claude-opus-5-6 — S2.17: each format has one list of its changes, and both versions follow from it. No list has
+  changed yet, so an update reads nothing again. Next: S2.15.

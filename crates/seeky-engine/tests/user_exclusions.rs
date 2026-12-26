@@ -41,8 +41,12 @@ impl ExtractionService for Counting {
         self.inner.extract(input, limits, cancel)
     }
 
-    fn recipe_version(&self, format: DocumentFormat) -> Option<u32> {
-        self.inner.recipe_version(format)
+    fn recipe_versions(
+        &self,
+        format: DocumentFormat,
+        extension: &str,
+    ) -> Option<seeky_core::RecipeVersions> {
+        self.inner.recipe_versions(format, extension)
     }
 }
 
