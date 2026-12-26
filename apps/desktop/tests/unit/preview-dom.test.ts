@@ -209,7 +209,8 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
       "the panel opens inside the same flat disclosure as its summary row",
     );
     assert.match(panel.textContent ?? "", /report\.pdf/);
-    assert.match(panel.textContent ?? "", /Relevance/);
+    // SPEC-0014-R139: no score of the result.
+    assert.doesNotMatch(panel.textContent ?? "", /Relevance|100/);
 
     fireEvent.click(toggle);
     assert.equal(toggle.getAttribute("aria-expanded"), "false");

@@ -4,6 +4,7 @@
 // document, so a better passage does not make another row (R136).
 import type {
   HitSnippet,
+  HitWhy,
   Mark,
   MissingMeaning,
   RankingEvent,
@@ -14,12 +15,18 @@ import type {
 } from "../api/types.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 import type { BadgeTone } from "./formatBadge.ts";
+import { isFileOnly } from "./noText.ts";
+import { rowReasons, type RowReasons } from "./rowReasons.ts";
 
-/** One rendered row: a stable key, the engine hit, and its structured snippet. */
+/**
+ * One rendered row: a stable key, the engine hit, its structured snippet, and
+ * why it is there (`null` when the update does not say).
+ */
 export type ResultRow = {
   key: string;
   hit: SearchHit;
   snippet: HitSnippet | null;
+  reasons: RowReasons | null;
 };
 
 /** The last applied emission, rendered as is (SPEC-0014 §4.9). */
@@ -38,6 +45,8 @@ export type ResultView = {
   typedFilters: TypedFilter[];
   /** What the search by meaning did not cover (R144). */
   meaning: MissingMeaning | null;
+  /** No file that the search may return has any word of it (R139). */
+  noWord: boolean;
   /** The parts that did not answer in this emission (R134). */
   notSearched: SearchPart[];
 };
@@ -151,6 +160,23 @@ function snippetIndex(update: SearchUpdate, hits: readonly SearchHit[]) {
   return byIndex;
 }
 
+/** The line of each row, aligned by `hit_index` like the snippets. */
+function reasonsIndex(update: SearchUpdate, hits: readonly SearchHit[]) {
+  const byIndex = new Map<number, RowReasons>();
+  const words = update?.words;
+  const why: HitWhy[] = Array.isArray(update?.why) ? update.why : [];
+  if (!Array.isArray(words)) return byIndex;
+  for (const entry of why) {
+    const hit = hits[entry?.hit_index];
+    if (hit === undefined || !Array.isArray(entry.words)) continue;
+    byIndex.set(
+      entry.hit_index,
+      rowReasons(words, entry, hit.matched, isFileOnly(hit)),
+    );
+  }
+  return byIndex;
+}
+
 /**
  * Converts one emission into render data. Total: a malformed payload yields an
  * empty list rather than an exception, and the rows are never reordered.
@@ -162,11 +188,13 @@ export function applyUpdate(
   const response = update?.response;
   const hits = Array.isArray(response?.hits) ? response.hits : [];
   const byIndex = snippetIndex(update, hits);
+  const reasons = reasonsIndex(update, hits);
   const keys = rowKeys(hits);
   const rows: ResultRow[] = hits.map((hit, index) => ({
     key: keys[index],
     hit,
     snippet: byIndex.get(index) ?? null,
+    reasons: reasons.get(index) ?? null,
   }));
   return {
     rows,
@@ -184,6 +212,7 @@ export function applyUpdate(
       ? update.typed_filters
       : [],
     meaning: update?.meaning ?? null,
+    noWord: update?.no_word === true,
     notSearched: unsearchedParts(update?.events),
   };
 }

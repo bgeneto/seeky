@@ -218,6 +218,28 @@ export type TypedFilter = {
   before_ns?: number;
 };
 
+/** One word of the query, as the rows name it (SPEC-0002-R79). */
+export type QueryWord = {
+  /** The word as typed. */
+  word: string;
+  /** Whether its search covered the whole text of the files. */
+  whole_text: boolean;
+};
+
+/** Where the file of one result has one word; `word` is its place in `words`. */
+export type HitWord = {
+  word: number;
+  in_name: boolean;
+  in_folder: boolean;
+  in_text: boolean;
+};
+
+/** Why one result is there: the words that its file has. */
+export type HitWhy = {
+  hit_index: number;
+  words: HitWord[];
+};
+
 /** Why the search by meaning did not cover what a person expects (R78). */
 export type MissingMeaning = "failed" | "not_ready" | "partial";
 
@@ -236,6 +258,14 @@ export type SearchUpdate = {
   typed_filters: TypedFilter[];
   /** Only in a final update, and only when something is missing (R78). */
   meaning?: MissingMeaning;
+  /**
+   * The words of the query and why each hit is there (R79). Absent when the
+   * list is not ordered by the one score.
+   */
+  words?: QueryWord[];
+  why?: HitWhy[];
+  /** Only in a final update: no file that may be returned has any word. */
+  no_word?: boolean;
   events: RankingEvent[];
   depth: DepthReport;
   filter: FilterReport | null;

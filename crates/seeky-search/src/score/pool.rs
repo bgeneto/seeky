@@ -4,14 +4,15 @@
 
 use super::evidence::{Evidence, answered};
 use super::order::{Key, Keys};
+use super::why::{Candidates, Why};
 use super::{Meaning, MeaningList, ScoreConcept, TextInput, score};
 use crate::RankingError;
 use crate::document::copies::by_place;
 use crate::retrieve::{FusionRanking, Unanswered};
 use seeky_core::{
-    ChunkContext, Concept, CosineRange, DocId, Emission, Hydration, MAX_CONCEPTS, Modality,
-    QueryWords, RankingConfig, ResultScore, RetrieverKind, RetrieverRank, ScoreDiagnostics,
-    SearchHit, UnitRef, VectorIndex,
+    ChunkContext, Concept, CosineRange, DocId, Emission, FilterReport, Hydration, MAX_CONCEPTS,
+    Modality, QueryAnalysis, QueryWords, RankingConfig, Reasons, ResultScore, RetrieverKind,
+    RetrieverRank, ScoreDiagnostics, SearchHit, UnitRef, VectorIndex,
 };
 use std::collections::HashMap;
 
@@ -161,8 +162,22 @@ pub(crate) fn scored(
         }
     }
 
+    let why = Why::read(
+        &Candidates {
+            contexts: &kept,
+            rows: &rows,
+            rankings: request.rankings,
+            concepts: concepts.len(),
+            words: request.words,
+        },
+        evidence,
+        request.hydration,
+        unanswered,
+    )?;
+
     let mut keys = Keys::default();
     let mut parts = ScoreParts {
+        why,
         cover: scores.cover,
         meaning_share: scores.meaning_share,
         meaning_list: range,
@@ -239,10 +254,11 @@ fn meanings(
         .collect())
 }
 
-/// The values of the score of one list, kept for the diagnostics (R92).
-/// Numbers only.
+/// What is kept of the score of one list for what is said of its results: the
+/// values for the diagnostics (R92), and why each is there.
 #[derive(Clone, Debug)]
 pub(crate) struct ScoreParts {
+    why: Why,
     cover: f64,
     meaning_share: f64,
     meaning_list: Option<CosineRange>,
@@ -297,6 +313,23 @@ impl ScoreLog {
         self.parts = Some(parts);
     }
 
+    /// The words of the query and why each of `units` is there
+    /// (SPEC-0002-R79); `None` when the score ordered no list.
+    pub(crate) fn reasons(
+        &self,
+        analysis: &QueryAnalysis,
+        filter: Option<&FilterReport>,
+        units: &[UnitRef],
+    ) -> Option<Reasons> {
+        let parts = self.parts.as_ref()?;
+        Some(parts.why.reasons(analysis, filter, units))
+    }
+
+    /// The passages that results show in place of their own.
+    pub(crate) fn shown(&self) -> Option<&HashMap<UnitRef, ChunkContext>> {
+        Some(&self.parts.as_ref()?.why.shown)
+    }
+
     /// Note a list that the score ordered. A list of an emission that was
     /// noted before takes its place.
     pub(crate) fn note(&mut self, emission: Emission, hits: &[SearchHit], units: &[UnitRef]) {
@@ -308,7 +341,10 @@ impl ScoreLog {
 
     /// Bytes that it holds, roughly.
     pub(crate) fn estimated_bytes(&self) -> usize {
-        let parts = self.parts.as_ref().map_or(0, |parts| parts.of.len() * 48);
+        let parts = self
+            .parts
+            .as_ref()
+            .map_or(0, |parts| parts.of.len() * 48 + parts.why.estimated_bytes());
         let lists: usize = self.lists.iter().map(|list| list.results.len() * 96).sum();
         parts + lists
     }

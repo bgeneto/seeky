@@ -34,6 +34,7 @@ import { HistoryDisclosure } from "./HistoryDisclosure.tsx";
 import { rowSentenceKey } from "./noText.ts";
 import { partialReasonKey } from "./partial.ts";
 import { ResultIcon } from "./ResultIcon.tsx";
+import { reasonLine } from "./rowReasons.ts";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
 import {
   isEmptyResult,
@@ -43,6 +44,7 @@ import {
   meaningNotice,
   noticeKeys,
   notSearchedParts,
+  noWordNotice,
   offersMore,
   resultRows,
   searchOfResult,
@@ -136,6 +138,11 @@ function meaningText(i18n: I18n, state: SearchState): string | null {
   return key === null ? null : i18n.t(key);
 }
 
+function noWordText(i18n: I18n, state: SearchState): string | null {
+  const key = noWordNotice(state);
+  return key === null ? null : i18n.t(key);
+}
+
 function notSearchedText(i18n: I18n, state: SearchState): string | null {
   const parts = notSearchedParts(state);
   if (parts.length === 0) return null;
@@ -208,6 +215,7 @@ export function SearchView({
         statusText(i18n, state),
         notSearchedText(i18n, state),
         meaningText(i18n, state),
+        noWordText(i18n, state),
       ]
         .filter((text) => text !== null)
         .join(". "),
@@ -281,6 +289,7 @@ export function SearchView({
   const line = statusText(i18n, state);
   const notSearched = notSearchedText(i18n, state);
   const meaning = meaningText(i18n, state);
+  const noWord = noWordText(i18n, state);
   const textUnavailable = textWasNotSearched(state);
   const hasQuery = state.draft.trim() !== "";
   const openMenu = hasQuery && rows.length > 0 ? contextMenu : null;
@@ -378,6 +387,10 @@ export function SearchView({
         </div>
       )}
 
+      {hasQuery && noWord !== null && (
+        <p className="result-no-word">{noWord}</p>
+      )}
+
       {searching && rows.length === 0 && (
         <div className="empty-state" aria-busy="true">
           <span className="spinner" />
@@ -448,7 +461,9 @@ export function SearchView({
                   })
                 : null;
             const copies = copiesView(hit.copies);
-            const sentence = rowSentenceKey(hit);
+            const why = reasonLine(i18n, row.reasons);
+            const whyId = why === null ? undefined : `search-row-${index}-why`;
+            const sentence = rowSentenceKey(hit, row.reasons?.noneInText);
             return (
               // The key is the row's, so a reorder moves the node
               // instead of remounting it (R20, R29).
@@ -457,6 +472,7 @@ export function SearchView({
                 id={`search-row-${index}`}
                 role="option"
                 aria-selected={selected}
+                aria-describedby={whyId}
                 className={selected ? "result selected" : "result"}
                 onClick={() => open(row.key, row)}
                 onContextMenu={(event) => openContextMenu(event, row)}
@@ -502,6 +518,11 @@ export function SearchView({
                   <p className="result-snippet">
                     {sentence === null ? hit.snippet : t(sentence)}
                   </p>
+                  {why !== null && (
+                    <p id={whyId} className="result-why">
+                      {why}
+                    </p>
+                  )}
                 </div>
               </div>
             );

@@ -608,6 +608,14 @@ button {
   color: var(--color-warning);
 }
 
+/* R139: why a row is there, and that no file has any word. */
+.result-why,
+.result-no-word {
+  margin: 4px 0 0;
+  color: var(--color-subtle);
+  font-size: 12px;
+}
+
 .result-list {
   flex: 1;
   min-height: 136px;
@@ -946,20 +954,6 @@ body.resizing {
   font-size: 12px;
 }
 
-.preview-meta:not(:has(+ .preview-modes)) {
-  border-bottom: 1px solid var(--color-border);
-  padding-bottom: 12px;
-}
-
-.preview-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  padding: 0 20px 6px;
-  color: var(--color-subtle);
-  font-size: 12px;
-}
-
 .preview-partial {
   color: var(--color-warning);
   font-weight: 600;
@@ -1067,11 +1061,6 @@ body.resizing {
     opacity: 1;
     transform: none;
   }
-}
-
-.preview-details-panel .preview-meta {
-  padding: 0;
-  border-bottom: 0;
 }
 
 .preview-details-panel .preview-modes {

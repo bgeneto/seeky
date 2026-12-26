@@ -12,10 +12,9 @@
 
 ## Current state
 
-- **Next:** S4.8 (the weights, on the `dev` half) and S5.5 (why a row is there) run at the same time in separate
-  worktrees; then S4.11 and S4.12. S4.1, S4.3 to S4.7, S4.9, and S4.10 are done.
-- **Work in progress:** none on this branch. Every step of Waves 1, 2, 3, and 5 is done, but S5.5: it needs the score
-  and comes with Wave 4 (D33), whose branch `-4` starts from this one.
+- **Next:** S4.8 (the weights, on the `dev` half), then S4.11 and S4.12. S4.1, S4.3 to S4.7, S4.9, S4.10, and S5.5 are
+  done.
+- **Work in progress:** none on this branch. Every step of Waves 1, 2, 3, and 5 is done.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -405,7 +404,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 - [x] S5.3 A preview scrolls when it opens and when its passage changes, not by itself, and the
   PDF preview asks for a page once
 - [x] S5.4 Markdown, HTML, and Office open at the passage that matched
-- [ ] S5.5 Each row says why it is there: which words it has, in the text, name, or folder, or
+- [x] S5.5 Each row says why it is there: which words it has, in the text, name, or folder, or
   "by meaning" (needs S4.2 to S4.5). A row found by its name shows its best passage for the query,
   or says that its text has none of the words. When no file has any of the words, the list says so
   first. The percentage leaves the screen
@@ -1420,3 +1419,7 @@ for new indexing; a tie keeps what exists.
   to the score of the   documents that it read, and nothing else moves. The usual difference of the cosines goes from
   the manifest of the   model to the score. The test `every_ranking_knob_is_threaded_from_config` compared stage times
   and so could not   fail; it compares results now, and every knob that it probes acts.
+- 2026-12-26 — llm:claude-opus-5-6 — S5.5: each result says which words of the search its file has in its name, folder,
+  or text, or that   meaning found it. It is a projection of the counts of the score, so it appears with
+  `score.enabled`. A result that   only its name found shows a passage with a word of the search. The percentage of
+  relevance left the screen.

@@ -54,7 +54,6 @@ import {
   type FetchPreviewPage,
   type FetchPreviewPageHighlights,
 } from "./PreviewPage.tsx";
-import { relevancePercent } from "./relevance.ts";
 import {
   highlightLabel,
   segmentClass,
@@ -251,7 +250,6 @@ export function PreviewPane({
   // R51: the locator the engine supplied always wins; the v1 page field is
   // only a fallback, and neither is derived from an offset.
   const place = placeLabel(passage.snippet?.locator ?? null, passage.page);
-  const relevance = relevancePercent(hit.score);
   // The persisted projection is authoritative when the shell offered it;
   // otherwise the hit's additive flag carries the reason (ADR-0058 decision 9).
   const partialReason =
@@ -433,13 +431,6 @@ export function PreviewPane({
             <div className="preview-path" title={cleanPath(hit.path)}>
               <span className="preview-file">{basename(hit.path)}</span>
               <span className="preview-dir">{parentPath(hit.path)}</span>
-            </div>
-            <div className="preview-meta">
-              {relevance !== null && (
-                <span>
-                  {t("preview.meta.relevance", { percent: relevance })}
-                </span>
-              )}
             </div>
             {matchTags(hit).length > 0 && (
               <div className="preview-modes">

@@ -7,7 +7,7 @@ use crate::retrieve::{SourceEvidence, Unanswered};
 use seeky_core::function_words::is_function_word;
 use seeky_core::{
     ChunkContext, Concept, FileId, Hydration, IndexError, PassageId, QueryWords, RetrieverKind,
-    UnitPlace, UnitRef,
+    UnitPlace, UnitRef, WordPassage,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -93,6 +93,33 @@ impl Evidence {
         self.places.get(&unit)
     }
 
+    /// Whether the search by text gave its counts.
+    pub(crate) fn text_answered(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// Whether the search by names gave its counts.
+    pub(crate) fn names_answered(&self) -> bool {
+        self.names.is_some()
+    }
+
+    /// The passages of `files` that have a word, read once for all of them.
+    pub(crate) fn word_passages(
+        &self,
+        files: &[FileId],
+        unanswered: &mut Unanswered,
+    ) -> Result<Vec<WordPassage>, RankingError> {
+        let Some(source) = &self.sources.text else {
+            return Ok(Vec::new());
+        };
+        let passages = answered(
+            source.word_passages(files),
+            RetrieverKind::Lexical,
+            unanswered,
+        )?;
+        Ok(passages.unwrap_or_default())
+    }
+
     /// Read what is not read yet of `units`. An index that does not answer
     /// here takes its counts away and is noted (R77).
     pub(crate) fn read(
@@ -106,7 +133,9 @@ impl Evidence {
             .copied()
             .filter(|&unit| self.asked_units.insert(unit))
             .collect();
-        if new.is_empty() {
+        // Without a candidate the totals are still read once: they say how rare
+        // each word is, and so whether any file has it (SPEC-0002-R79).
+        if new.is_empty() && (self.text.is_some() || self.names.is_some()) {
             return Ok(());
         }
         for place in hydration.places(&new).map_err(RankingError::Store)? {

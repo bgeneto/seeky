@@ -811,6 +811,15 @@ export function meaningNotice(state: SearchState): MessageKey | null {
   return MEANING_KEYS[meaning];
 }
 
+/** The line that no file has any word of the search (R139). */
+export function noWordNotice(state: SearchState): MessageKey | null {
+  const view = finalView(state);
+  if (view?.noWord !== true) return null;
+  return view.filter === null
+    ? "search.why.noWord"
+    : "search.why.noWordFiltered";
+}
+
 /**
  * The parts to name beside the number of results (R134): those of the last
  * update, so nothing is said while a search still runs.

@@ -506,7 +506,7 @@ fn run_layered(
             built.hits.len(),
             instant.snippets_ns,
         );
-        snippet_reuse = reusable_snippets(&built, &hydrated);
+        snippet_reuse = reusable_snippets(&built, &hydrated, score_log.shown());
         let is_final = budget.max_stage < MaxStage::Hybrid;
         emit_payload(
             options,
@@ -518,6 +518,7 @@ fn run_layered(
                 hits: built.hits.clone(),
                 snippets: built.snippets,
                 marks: words.marks().to_vec(),
+                reasons: score_log.reasons(&analysis, instant.filter.as_ref(), &built.units),
                 depth: instant.depth,
                 filter: instant.filter.clone(),
                 events: Vec::new(),
@@ -1134,6 +1135,7 @@ fn run_layered(
             ranking,
             keys.is_some(),
             snippet_reuse.as_ref(),
+            score_log.shown(),
             cancel,
         )?;
         record_first_list_snippets(
@@ -1144,7 +1146,7 @@ fn run_layered(
             built.hits.len(),
             snippets_ns,
         );
-        snippet_reuse = reusable_snippets(&built, &hydrated);
+        snippet_reuse = reusable_snippets(&built, &hydrated, score_log.shown());
         score_log.note(Emission::Hybrid, &built.hits, &built.units);
         copies
             .mark(&mut built.hits, &built.units, Some(params.hydration))
@@ -1183,6 +1185,7 @@ fn run_layered(
                 hits: built.hits.clone(),
                 snippets: built.snippets,
                 marks: words.marks().to_vec(),
+                reasons: score_log.reasons(&analysis, filter_report.as_ref(), &built.units),
                 depth,
                 filter: filter_report.clone(),
                 events: Vec::new(),
@@ -1329,13 +1332,14 @@ fn run_layered(
             snippet_wiring,
             ranking.score.enabled,
             earlier,
+            score_log.shown(),
             cancel,
         )?;
         let snippets_ns = retrieve::elapsed_ns(started_snippets);
         copies
             .mark(&mut refined.hits, &refined.units, Some(params.hydration))
             .map_err(RankingError::Store)?;
-        snippet_reuse = reusable_snippets(&refined, &hydrated);
+        snippet_reuse = reusable_snippets(&refined, &hydrated, score_log.shown());
         score_log.note(Emission::Refined, &refined.hits, &refined.units);
         for reason in &refined.degraded {
             events.push(RankingEvent::Degraded {
@@ -1461,6 +1465,7 @@ fn run_layered(
                     hits: refined.hits.clone(),
                     snippets: refined.snippets,
                     marks: words.marks().to_vec(),
+                    reasons: score_log.reasons(&analysis, refined_filter.as_ref(), &refined.units),
                     depth,
                     filter: refined_filter.clone(),
                     events: Vec::new(),
@@ -1493,6 +1498,7 @@ fn run_layered(
                 hits: refined.hits.clone(),
                 snippets: refined.snippets.clone(),
                 marks: words.marks().to_vec(),
+                reasons: score_log.reasons(&analysis, refined_filter.as_ref(), &refined.units),
                 depth,
                 filter: refined_filter,
                 events: Vec::new(),
@@ -2118,6 +2124,7 @@ fn run_reranked_stage(
             cancel,
             headroom_ms: snippet_wiring.headroom_ms,
             reuse: snippet_reuse.as_ref(),
+            shown: score_log.shown(),
         };
         let built = if in_order {
             outcome::build_hits_in_order(survivors, &analysis.semantic_text, &hit_sources, &pass)?
@@ -2265,6 +2272,7 @@ fn run_reranked_stage(
                 hits: hits.clone(),
                 snippets: built_snippets,
                 marks: words.marks().to_vec(),
+                reasons: score_log.reasons(&analysis, filter_report.as_ref(), &units),
                 depth,
                 filter: filter_report.clone(),
                 events: Vec::new(),
@@ -2817,6 +2825,7 @@ fn scored_instant_emission(
         ranking,
         true,
         None,
+        score_log.shown(),
         cancel,
     )?;
     score_log.note(Emission::Instant, &built.hits, &built.units);
@@ -2861,6 +2870,7 @@ fn build_first_list(
     ranking: &RankingConfig,
     in_order: bool,
     reuse: Option<&HashMap<UnitRef, outcome::ReusedSnippet>>,
+    shown: Option<&HashMap<UnitRef, ChunkContext>>,
     cancel: Option<&CancelToken>,
 ) -> std::result::Result<(outcome::BuiltHits, u64), RankingError> {
     let started = Instant::now();
@@ -2875,6 +2885,7 @@ fn build_first_list(
         &crate::snippet::SnippetWiring::none(),
         in_order,
         reuse,
+        shown,
         cancel,
     )?;
     Ok((built, retrieve::elapsed_ns(started)))
@@ -2923,6 +2934,7 @@ fn build_hit_list(
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
     in_order: bool,
     reuse: Option<&HashMap<UnitRef, outcome::ReusedSnippet>>,
+    shown: Option<&HashMap<UnitRef, ChunkContext>>,
     cancel: Option<&CancelToken>,
 ) -> std::result::Result<outcome::BuiltHits, RankingError> {
     let owned_clock = crate::snippet::SnippetPassClock::default();
@@ -2950,6 +2962,7 @@ fn build_hit_list(
         cancel,
         headroom_ms: snippet_wiring.headroom_ms,
         reuse,
+        shown,
     };
     if in_order {
         outcome::build_hits_in_order(top, &analysis.semantic_text, &hit_sources, &pass)
@@ -2968,6 +2981,7 @@ fn build_hit_list(
 fn reusable_snippets(
     built: &outcome::BuiltHits,
     hydrated: &HashMap<UnitRef, ChunkContext>,
+    shown: Option<&HashMap<UnitRef, ChunkContext>>,
 ) -> Option<HashMap<UnitRef, outcome::ReusedSnippet>> {
     if built
         .report
@@ -2981,7 +2995,9 @@ fn reusable_snippets(
         let Some(snippet) = snippet else {
             continue;
         };
-        let Some(context) = hydrated.get(unit) else {
+        // The text that the snippet was made from.
+        let shown = shown.and_then(|shown| shown.get(unit));
+        let Some(context) = shown.or_else(|| hydrated.get(unit)) else {
             continue;
         };
         reusable.insert(
@@ -3144,6 +3160,7 @@ fn instant_emission(
         doc_sources.as_ref(),
         ranking,
         false,
+        None,
         None,
         cancel,
     )?;

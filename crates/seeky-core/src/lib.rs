@@ -115,8 +115,8 @@ pub use ranking::{
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;
 pub use session::{
-    HitSnippet, MissingMeaning, QueryCacheConfig, SearchSessionOptions, SearchUpdate, SessionId,
-    Supersession,
+    HitSnippet, HitWhy, HitWord, MissingMeaning, QueryCacheConfig, QueryWord, Reasons,
+    SearchSessionOptions, SearchUpdate, SessionId, Supersession,
 };
 pub use snippet::{
     Highlight, HighlightKind, PassageSpan, Snippet, SnippetEngineKind, SnippetError,
@@ -133,7 +133,7 @@ pub use storage::{
     RankingTag, RetrieverKind, Scored, StorageEvent, StoreComponent, StoreError, TaggedRanking,
     TextCounts, TextEvidence, UnavailableReason, UnitFilter, UnitPlace, UnitRef, VectorChange,
     VectorChoice, VectorIndex, VectorIndexWriter, VectorSpace, VisualUnit, VisualUnitId,
-    VisualUnitKind, path_quality_cmp,
+    VisualUnitKind, WordPassage, path_quality_cmp,
 };
 
 pub type RootId = String;

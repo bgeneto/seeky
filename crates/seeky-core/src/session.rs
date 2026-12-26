@@ -8,8 +8,8 @@
 //!
 //! Privacy (SPEC-0002-R36): nothing here carries the query, a query digest,
 //! document or passage text, a title, file name, path, or user identity. The
-//! words to mark and the typed filters hold pieces of the query; they go to the
-//! caller only and are never logged. A hit
+//! words to mark, the typed filters, and the words of the query hold pieces of
+//! the query; they go to the caller only and are never logged. A hit
 //! is the unchanged v1 `SearchHit`, and `HitSnippet` only projects offsets and
 //! flags into that hit's snippet.
 
@@ -18,6 +18,7 @@ use crate::{
     SearchOptions, SearchResponse, SearchTelemetry, SnippetStrategy, TypedFilter,
 };
 use serde::Serialize;
+use std::fmt;
 
 /// Process-local, opaque, monotonic session identifier.
 ///
@@ -64,6 +65,57 @@ pub enum MissingMeaning {
     Partial,
 }
 
+/// One word of the query, as the rows name it (SPEC-0002-R79).
+#[derive(Clone, Eq, PartialEq, Serialize)]
+pub struct QueryWord {
+    /// The word as typed. Text of the query: never logged.
+    pub word: String,
+    /// Whether its search covered the whole text of the files. Without that a
+    /// file is not known to lack it.
+    pub whole_text: bool,
+}
+
+/// The text of the query stays out of logs (SPEC-0017).
+impl fmt::Debug for QueryWord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("QueryWord")
+            .field("word_len", &self.word.len())
+            .field("whole_text", &self.whole_text)
+            .finish()
+    }
+}
+
+/// Where the file of one result has one word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct HitWord {
+    /// The place of the word in `SearchUpdate.words`.
+    pub word: usize,
+    pub in_name: bool,
+    pub in_folder: bool,
+    /// In any passage of the file; for a word without `whole_text`, in the
+    /// passage of the hit.
+    pub in_text: bool,
+}
+
+/// Why one result is there: the words that its file has.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct HitWhy {
+    /// Index into `SearchUpdate.response.hits`.
+    pub hit_index: usize,
+    pub words: Vec<HitWord>,
+}
+
+/// The words of a query and why each result of one list is there.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Reasons {
+    pub words: Vec<QueryWord>,
+    /// One for each result, in the order of the list.
+    pub why: Vec<HitWhy>,
+    /// No file that the search may return has any of the words.
+    pub no_word: bool,
+}
+
 /// One emission: the complete ordered list, its diagnostics, and its flags.
 #[derive(Clone, Debug, Serialize)]
 pub struct SearchUpdate {
@@ -89,6 +141,16 @@ pub struct SearchUpdate {
     /// a person expects (SPEC-0002-R78).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meaning: Option<MissingMeaning>,
+    /// The words of the query (SPEC-0002-R79). Absent, like `why`, when the
+    /// list is not ordered by the score of SPEC-0010-R85.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<QueryWord>>,
+    /// One entry for each hit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<Vec<HitWhy>>,
+    /// Only in the final update.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_word: Option<bool>,
     /// The stages of this emission plus any degraded signal.
     pub events: Vec<RankingEvent>,
     /// Depth diagnostics of this emission.

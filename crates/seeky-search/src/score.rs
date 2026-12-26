@@ -2,7 +2,8 @@
 //!
 //! No I/O, no clock, no state: counts and cosines come in, the parts and the
 //! score go out. `evidence` reads the counts, `pool` scores the candidates of
-//! a list, and `order` is the one order of §5.9.
+//! a list, `order` is the one order of §5.9, and `why` says of each result
+//! which words it has.
 //!
 //! For each candidate, with the values of `score.*` at their initial values
 //! and `b` = `length.bm25_b`:
@@ -28,6 +29,7 @@
 pub(crate) mod evidence;
 pub(crate) mod order;
 pub(crate) mod pool;
+pub(crate) mod why;
 
 use crate::RankingError;
 use seeky_core::ScoreConfig;

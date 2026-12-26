@@ -654,6 +654,30 @@ pub trait TextEvidence: Send + Sync {
     ///
     /// The typed index failures of SPEC-0006 section 4.6.
     fn counts(&self, passages: &[PassageId], files: &[FileId]) -> Result<TextCounts, IndexError>;
+
+    /// Every passage of `files` that the search read a word of the query in,
+    /// in no order. One statement for all files, not one for each. A backend
+    /// without this keeps the default: a result then shows the passage that it
+    /// has.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn word_passages(&self, files: &[FileId]) -> Result<Vec<WordPassage>, IndexError> {
+        let _ = files;
+        Ok(Vec::new())
+    }
+}
+
+/// One passage that has a word of a query.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WordPassage {
+    pub passage: PassageId,
+    pub file: FileId,
+    /// Its number in its file.
+    pub ordinal: u32,
+    /// The places of each concept of the query, in its order.
+    pub counts: Vec<u32>,
 }
 
 /// The counts of the words of a query in passages and files.

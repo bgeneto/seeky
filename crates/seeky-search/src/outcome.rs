@@ -172,6 +172,20 @@ pub struct SnippetPass<'a> {
     /// that snippet instead of being extracted again; the report describes the
     /// extraction this call performed, so a fully reused list reports none.
     pub reuse: Option<&'a HashMap<UnitRef, ReusedSnippet>>,
+    /// The passages that results show in place of their own (SPEC-0002-R79).
+    /// Only what a result shows changes: its place in the list and its matched
+    /// channels stay those of its unit.
+    pub shown: Option<&'a HashMap<UnitRef, ChunkContext>>,
+}
+
+/// The passage that the result of `context` shows.
+fn shown_passage<'a>(
+    shown: Option<&'a HashMap<UnitRef, ChunkContext>>,
+    context: &'a ChunkContext,
+) -> &'a ChunkContext {
+    shown
+        .and_then(|shown| shown.get(&context.unit))
+        .unwrap_or(context)
 }
 
 /// Hits plus what the snippet pass did (WP-4.10).
@@ -180,7 +194,8 @@ pub struct BuiltHits {
     /// v1 hits in their frozen order; `snippet` is the bare slice (R5, R31).
     pub hits: Vec<SearchHit>,
     /// The unit of each hit, aligned 1:1. A hit carries only its number, which
-    /// does not say what kind of unit it is.
+    /// does not say what kind of unit it is, and which is that of another
+    /// passage of the file where [`SnippetPass::shown`] has one.
     pub units: Vec<UnitRef>,
     /// The score of each hit as computed, before it is rounded, aligned 1:1.
     pub scores: Vec<f64>,
@@ -339,18 +354,19 @@ fn built(
                 continue;
             }
             dressed += 1;
+            let passage = shown_passage(snippets.shown, context);
             let earlier = snippets
                 .reuse
                 .and_then(|map| map.get(&context.unit))
-                .filter(|earlier| earlier.text == context.text);
+                .filter(|earlier| earlier.text == passage.text);
             if earlier.is_none() {
                 fresh.push(rank);
                 items.push(PassageInput {
-                    document_text: context.text.as_str(),
+                    document_text: passage.text.as_str(),
                     passage: PassageSpan {
                         start_char: 0,
-                        end_char: char_count(&context.text),
-                        locator: passage_locator(context),
+                        end_char: char_count(&passage.text),
+                        locator: passage_locator(passage),
                     },
                     passage_rank: rank,
                 });
@@ -455,6 +471,7 @@ fn built(
         }
     }
 
+    let shown = snippets.shown;
     let mut hits: Vec<SearchHit> = Vec::with_capacity(rows.len());
     let mut units = Vec::with_capacity(rows.len());
     let mut snippets = Vec::with_capacity(rows.len());
@@ -474,17 +491,25 @@ fn built(
             return Err(RankingError::NonFiniteScore { retriever: "fuse" });
         }
         let file = context.unit.file().is_some();
+        let unit = context.unit;
+        let passage = shown_passage(shown, &context);
+        let (chunk_id, page, start, end) = (
+            if file { 0 } else { passage.unit.id() },
+            passage.page,
+            passage.start,
+            passage.end,
+        );
         hits.push(SearchHit {
-            chunk_id: if file { 0 } else { context.unit.id() },
+            chunk_id,
             doc_id: context.doc_id,
             title: context.title,
             path: context.path,
             ext: context.ext,
             snippet: text,
             score,
-            page: context.page,
-            start: context.start,
-            end: context.end,
+            page,
+            start,
+            end,
             partial: context.partial,
             partial_reason: context.partial_reason,
             matched,
@@ -493,7 +518,7 @@ fn built(
             copies: None,
         });
         snippets.push(detail);
-        units.push(context.unit);
+        units.push(unit);
     }
     Ok(BuiltHits {
         hits,
@@ -604,6 +629,7 @@ mod tests {
                 cancel: None,
                 headroom_ms: None,
                 reuse: None,
+                shown: None,
             }
         }
     }

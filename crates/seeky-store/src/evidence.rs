@@ -17,7 +17,7 @@ use rusqlite::types::{ToSqlOutput, Value};
 use rusqlite::{Connection, OptionalExtension, ffi, params};
 use seeky_core::{
     Bm25Parameters, FileId, FileSet, IndexError, IndexKind, MAX_CONCEPTS, PassageId,
-    StoreComponent, TextCounts, TextEvidence,
+    StoreComponent, TextCounts, TextEvidence, WordPassage,
 };
 use std::cmp::Ordering;
 use std::ffi::{CStr, c_int, c_void};
@@ -463,16 +463,18 @@ fn best_first(left: &(i64, f64), right: &(i64, f64)) -> Ordering {
         .then_with(|| left.0.cmp(&right.0))
 }
 
-/// The passages of `files`, each as its ID and its file, in no order. With
+/// `columns` of the passages of `files`, read by `read`, in no order. With
 /// `instance`, only those of the chunking that it indexes. More than
 /// [`MAX_INLINE_FILE_BINDS`] files are not named to SQLite: the caller drops
 /// the passages of the other files.
-fn passages_of(
+fn passages_of<T>(
     conn: &Connection,
+    columns: &str,
     files: &FileSet,
     instance: Option<i64>,
-) -> Result<Vec<(i64, i64)>> {
-    let mut sql = String::from("SELECT id, file_id FROM passages WHERE 1");
+    read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    let mut sql = format!("SELECT {columns} FROM passages WHERE 1");
     let mut values = Vec::new();
     if let Some(instance) = instance {
         sql.push_str(
@@ -490,9 +492,7 @@ fn passages_of(
     }
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
     let rows = statement
-        .query_map(rusqlite::params_from_iter(values), |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+        .query_map(rusqlite::params_from_iter(values), read)
         .map_err(sqlite_to_store_error)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)
@@ -570,9 +570,17 @@ impl TextEvidence for SearchEvidence {
         let mut sizes = vec![0_u32; set.len()];
         let mut sums = vec![0; set.len() * width];
         if !set.is_empty() {
-            let found = self
+            let found: Vec<(i64, i64)> = self
                 .connection
-                .with(|connection| passages_of(connection, &set, Some(self.instance_id)))
+                .with(|connection| {
+                    passages_of(
+                        connection,
+                        "id, file_id",
+                        &set,
+                        Some(self.instance_id),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                })
                 .map_err(|error| index_error(self.backend, IndexKind::Lexical, error))?;
             for (id, file) in found {
                 let Ok(at) = set.ids().binary_search(&FileId(file)) else {
@@ -603,6 +611,42 @@ impl TextEvidence for SearchEvidence {
             in_files,
         })
     }
+
+    fn word_passages(&self, files: &[FileId]) -> std::result::Result<Vec<WordPassage>, IndexError> {
+        let set = FileSet::new(files.to_vec());
+        if set.is_empty() {
+            return Ok(Vec::new());
+        }
+        let found: Vec<(i64, i64, u32)> = self
+            .connection
+            .with(|connection| {
+                passages_of(
+                    connection,
+                    "id, file_id, ordinal",
+                    &set,
+                    Some(self.instance_id),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+            })
+            .map_err(|error| index_error(self.backend, IndexKind::Lexical, error))?;
+        Ok(found
+            .into_iter()
+            .filter(|&(_, file, _)| set.contains(FileId(file)))
+            .filter_map(|(id, file, ordinal)| {
+                let (_, row) = self.evidence.row(id)?;
+                let mut counts = vec![0; self.with.len()];
+                add_counts(&mut counts, row);
+                // A passage with function words only has no count.
+                let has_one = counts.iter().any(|&count| count > 0);
+                has_one.then_some(WordPassage {
+                    passage: PassageId(id),
+                    file: FileId(file),
+                    ordinal,
+                    counts,
+                })
+            })
+            .collect())
+    }
 }
 
 /// The best `limit` of the scores that belong to `files` (when given) and exist
@@ -620,10 +664,7 @@ pub(crate) fn best(
     }
     // A few files have few passages: read them once and drop the rest.
     if let Some(few) = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS) {
-        let mut allowed: Vec<i64> = passages_of(conn, few, None)?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
+        let mut allowed: Vec<i64> = passages_of(conn, "id, file_id", few, None, |row| row.get(0))?;
         allowed.sort_unstable();
         scores.retain(|(id, _)| allowed.binary_search(id).is_ok());
     }
