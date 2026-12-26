@@ -184,8 +184,10 @@ def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
             if not names:
                 continue
             refs: list[str] = []
-            for index in requirement_columns:
-                for number in _REQ_REF.findall(cells[index] if index < len(cells) else ""):
+            # A row too short to have those columns is read in full.
+            named = [cells[index] for index in requirement_columns if index < len(cells)]
+            for cell in named or cells[1:]:
+                for number in _REQ_REF.findall(cell):
                     ref = f"{spec}-R{number}"
                     if ref not in refs:
                         refs.append(ref)

@@ -321,3 +321,7 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 - 2026-12-26 — llm:claude-opus-5-6 — S1.3: line 23 stays in the list with its real reason, and
   `maintainer-queue.md` has one item for the three runs that need a device. For WebGPU, two
   older items already ask for lines 21 and 22.
+- 2026-12-26 — llm:claude-opus-5-6 — The commit of S1.2 left one older test of the checker red:
+  a row with fewer cells than its header lost its requirements. Fixed: such a row is read in
+  full. The output of the tests had been cut, so from here on every check is judged by its exit
+  code.
