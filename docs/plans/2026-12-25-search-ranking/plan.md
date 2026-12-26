@@ -12,8 +12,7 @@
 
 ## Current state
 
-- **Next:** the maintainer merges Waves 1, 2, and 3 in this order. Every gate is measured; what misses is in the
-  [report](../../benchmarks/results/2026-12-26-search-waves-2-3/report.md).
+- **Next:** the time gates of Waves 2 and 3 on a quiet computer: S1, S2, R1, R2, and R5. O2 holds (at most 986 MB of 1,000).
 - **Work in progress:** none on this branch. Every step of Waves 1, 2, and 3 is done, and the quality gate of Wave 3
   holds. The later waves are on branches that start from this one: `-5` (the screen), then `-4` (one score).
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0114, D29). The model on the computer of the
