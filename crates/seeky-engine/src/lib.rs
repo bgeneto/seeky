@@ -88,6 +88,7 @@ pub use seeky_store::{AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting};
 // Runtime binding.
 pub use seeky_infer::ORT_LABEL;
 pub use seeky_search::PIPELINE_VERSION;
+pub use seeky_store::DerivedSet;
 pub use seeky_store::LATEST_SCHEMA_VERSION as STORE_SCHEMA_VERSION;
 pub use session::{
     SearchPoll, SearchSession, SessionError, SessionFailure, SessionFailureCause, SessionMessage,

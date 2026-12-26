@@ -89,6 +89,11 @@ pub(crate) fn is_function_word(folded: &str) -> bool {
     PORTUGUESE.binary_search(&folded).is_ok() || ENGLISH.binary_search(&folded).is_ok()
 }
 
+/// Every word of the list, in a fixed order, for the version of the rules.
+pub(crate) fn all() -> impl Iterator<Item = &'static str> {
+    PORTUGUESE.into_iter().chain(ENGLISH)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** S1.12, a derived set stores the version of its rules, and a caller can wait for it.
+- **Next:** S1.13, `seeky-bench` always runs the search of the application, and its records name it.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
@@ -182,7 +182,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   files are made again, once. Every entry point gives the same list as a session. The pipeline
   gets a version number, which the golden files carry and which rises whenever the order
   changes. "Today" is a build of the last commit before Wave 2
-- [ ] S1.12 A derived set stores the version of its rules, and a caller can wait until it is
+- [x] S1.12 A derived set stores the version of its rules, and a caller can wait until it is
   current (brings this part of S3.4 forward: without it a record cannot name the set)
 - [ ] S1.13 `seeky-bench` runs the search of the application, always, and asks every question
   that a run selects. The `ranking` section of a configuration names only what it changes, and
@@ -611,3 +611,7 @@ for new indexing; a tie keeps what exists.
   and both golden files were captured again (D6). Three new tests failed before the change. An
   independent review found that a blocking search did not keep the reranker loaded, and let a panic
   of a stage reach its caller; both entries now share this code. Next: S1.12.
+- 2026-12-25 — llm:claude-opus-5-6 — S1.12: the set of common words stores the SHA-256 of its rules, so
+  a set of another build is made again in the background and no change of the rules can be forgotten
+  in an old index. A measurement can wait until the set is made at the present size of the index:
+  the application allows 20%, and two indexes of one corpus could have different sets. Next: S1.13.

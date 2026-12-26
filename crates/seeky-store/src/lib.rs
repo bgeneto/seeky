@@ -16,6 +16,7 @@ mod cache_orphans;
 mod checks;
 mod codec;
 mod db;
+mod derived_sets;
 mod error;
 mod exit;
 #[cfg(feature = "filename-challenger")]
@@ -60,6 +61,7 @@ pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
     PassageRecord, PassageView, StaleSelector, UnitKind,
 };
+pub use derived_sets::DerivedSet;
 pub use exit::StoreShutdown;
 
 /// Fold a filename or filename query term with the store's shared R45 fold
@@ -1104,7 +1106,9 @@ impl Store {
     /// Does nothing while the page check is owed; the check asks again when it
     /// passes (SPEC-0006-R61).
     pub fn warm_high_df(&self) {
-        let _ = self.writer.submit(WriteCommand::WarmHighDf);
+        let _ = self
+            .writer
+            .submit(WriteCommand::WarmHighDf { exact: false });
     }
 
     /// Checkpoint the database and refresh the clean-shutdown stamp (ADR-0095).

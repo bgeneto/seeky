@@ -6040,6 +6040,33 @@ impl Engine {
         )
     }
 
+    /// The sets that the store derives from the index and that can change the
+    /// order of the results, with the version of their rules (SPEC-0002-R70).
+    ///
+    /// Never a Tauri command, and never a term of the index.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure.
+    pub fn derived_sets(&self) -> Result<Vec<seeky_store::DerivedSet>> {
+        Ok(self.inner.store.derived_sets()?)
+    }
+
+    /// Wait until the rules of this build have made each derived set at the
+    /// present size of the index, so that two indexes of one corpus have equal
+    /// sets (SPEC-0002-R70). `false` when `timeout` ends first.
+    ///
+    /// A measurement calls it before its first query, when indexing has ended.
+    /// The application does not: it refreshes a set when the index has changed
+    /// by 20% (SPEC-0006-R44). Never a Tauri command.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure, or that of the writer.
+    pub fn wait_for_derived_sets(&self, timeout: Duration) -> Result<bool> {
+        Ok(self.inner.store.wait_for_derived_sets(timeout)?)
+    }
+
     /// The ranking configuration that every search runs with, and the value
     /// that the snapshot renders (SPEC-0002-R42, R43, R69).
     #[must_use]

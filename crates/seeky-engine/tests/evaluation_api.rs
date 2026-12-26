@@ -1160,6 +1160,56 @@ fn new_outputs_contain_no_content_or_paths() -> TestResult {
     Ok(())
 }
 
+/// SPEC-0002-R70
+#[test]
+fn derived_sets_name_their_rules_and_state() -> TestResult {
+    let test_dir = TestDir::new("derived-sets")?;
+    let corpus = test_dir.join("corpus");
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    // `wait` gives up at the timeout, so a slow machine only waits longer.
+    let wait = || engine.wait_for_derived_sets(Duration::from_secs(60));
+
+    write(&corpus, "small.txt", "palavracomum palavracomum")?;
+    engine.index_path(&corpus)?;
+    let sets = engine.derived_sets()?;
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].name, "common_terms");
+    assert!(
+        sets[0].version.len() == 64 && sets[0].version.bytes().all(|b| b.is_ascii_hexdigit()),
+        "the version is the SHA-256 of the rules"
+    );
+    assert!(sets[0].current, "a small index needs no set");
+
+    // More than 1,000 passages, and one word in all of them.
+    let body: String = (0..16_000)
+        .map(|line| {
+            format!("Linha {line} palavracomum do registro de manutenção da rede elétrica.\n\n")
+        })
+        .collect();
+    write(&corpus, "large.txt", &body)?;
+    engine.index_path(&corpus)?;
+    let passages = engine.status()?.counts.chunks;
+    assert!(passages > 1_000, "{passages}");
+    assert!(wait()?);
+
+    // One more file is inside the band of 20%, so its set is not of this size.
+    write(&corpus, "other.txt", "mais um arquivo palavracomum")?;
+    engine.index_path(&corpus)?;
+    let stale = engine.derived_sets()?;
+    assert_eq!(stale[0].version, sets[0].version);
+    assert!(!stale[0].current);
+    assert!(!engine.wait_for_derived_sets(Duration::ZERO)?);
+    assert!(wait()?);
+    let sets = engine.derived_sets()?;
+    assert!(sets[0].current);
+    assert!(
+        !format!("{sets:?}{stale:?}").contains("palavracomum"),
+        "no term of the index"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// SPEC-0002-R25 (inspection)
 #[test]
 fn v1_1_methods_are_not_shell_commands() -> TestResult {
@@ -1177,7 +1227,12 @@ fn v1_1_methods_are_not_shell_commands() -> TestResult {
     // SPEC-0014 v2 section 4.8.1 declares `config_snapshot` as a v2 shell
     // command (R42 reads the snapshot through it), so it is no longer in the
     // v1.1 forbidden set; `search_with` and the probe remain engine-only.
-    for forbidden in ["search_with", "probe_query_embedding"] {
+    for forbidden in [
+        "search_with",
+        "probe_query_embedding",
+        "derived_sets",
+        "wait_for_derived_sets",
+    ] {
         assert!(
             !sources.contains(forbidden),
             "{forbidden} leaked into the shell"

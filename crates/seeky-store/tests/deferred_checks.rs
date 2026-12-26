@@ -191,6 +191,8 @@ fn high_df_memo_waits_for_the_page_check() -> TestResult {
     };
     store.warm_high_df();
     settle()?;
+    // SPEC-0002-R70: a caller that waits is told that the set is not ready.
+    assert!(!store.wait_for_derived_sets(std::time::Duration::from_millis(50))?);
     assert_eq!(scans.load(Ordering::Relaxed), 0);
     assert!(store.run_deferred_checks(|| {})?.finished);
     settle()?;

@@ -98,7 +98,7 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::MergeLexical { .. }
         | WriteCommand::IncrementalVacuum { .. }
         | WriteCommand::ShrinkMemory
-        | WriteCommand::WarmHighDf
+        | WriteCommand::WarmHighDf { .. }
         | WriteCommand::StampClean => None,
     }
 }
