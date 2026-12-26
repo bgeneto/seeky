@@ -289,13 +289,13 @@ fn desk_check_writes_numbers_only() {
     assert!(made["name"].as_u64().unwrap() > 0, "{made:?}");
     assert!(made["no_text"].as_u64().unwrap() > 0, "{made:?}");
     for query in queries {
-        // No search gives a file without text.
+        // The name finds a file without text (SPEC-0010-R71).
         if query["kind"] == "no_text" {
-            assert_eq!(query["place"], Value::Null);
+            assert_eq!(query["place"], 1);
         }
     }
     assert!(queries.iter().any(|query| query["place"] == 1));
-    assert_eq!(record["result"]["kinds"]["no_text"]["first"], 0.0);
+    assert_eq!(record["result"]["kinds"]["no_text"]["first"], 1.0);
     assert!(
         record["result"]["kinds"]["name"]["mrr_10"]
             .as_f64()

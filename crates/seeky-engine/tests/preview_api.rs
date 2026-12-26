@@ -460,6 +460,7 @@ fn preview_page_does_not_log_terms_text_or_paths() {
 
     let capture = LogCapture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _all = common::keep_log_statements_on();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let img_hits = search_query(&engine, "blueprint");
@@ -619,6 +620,7 @@ fn preview_markdown_and_html_never_log_paths_terms_or_content() {
 
     let capture = LogCapture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _all = common::keep_log_statements_on();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let md_hits = search_query(&engine, "ULTRA_SECRET_MD_BODY_666");
@@ -878,6 +880,7 @@ fn preview_office_never_logs_paths_or_content_and_redacts_debug() {
 
     let capture = LogCapture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _all = common::keep_log_statements_on();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let docx_hits = search_query(&engine, "ULTRA_SECRET_DOCX_CONTENT_222");

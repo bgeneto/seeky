@@ -851,6 +851,7 @@ fn read_rust(root: &std::path::Path) -> String {
 }
 
 fn capture<T>(body: impl FnOnce() -> T) -> (T, String) {
+    let _all = common::keep_log_statements_on();
     let text = Arc::new(Mutex::new(String::new()));
     let layer = Capture(Arc::clone(&text));
     let subscriber = tracing_subscriber::registry().with(layer);

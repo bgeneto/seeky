@@ -439,6 +439,7 @@ fn logged(run: impl FnOnce() -> TestResult) -> Result<String, Box<dyn Error>> {
             Ok(())
         }
     }
+    let _all = common::keep_log_statements_on();
     let lines = Lines::default();
     let sink = lines.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -448,6 +449,20 @@ fn logged(run: impl FnOnce() -> TestResult) -> Result<String, Box<dyn Error>> {
     tracing::subscriber::with_default(subscriber, run)?;
     let bytes = lines.0.lock().unwrap().clone();
     Ok(String::from_utf8(bytes)?)
+}
+
+#[test]
+fn a_line_is_heard_when_another_thread_was_there_first() -> TestResult {
+    fn say() {
+        tracing::warn!("said");
+    }
+    let log = logged(|| {
+        std::thread::spawn(say).join().unwrap();
+        say();
+        Ok(())
+    })?;
+    assert_eq!(log.matches("said").count(), 1, "{log}");
+    Ok(())
 }
 
 // SPEC-0010-R77

@@ -31,6 +31,16 @@ const QUERIES: &[&str] = &[
     "zzyzx quaternion",
 ];
 
+/// Hold this while a test listens to what its own thread logs.
+///
+/// `tracing` remembers for each log statement whether anybody listens. While
+/// there is one listener, the first thread that reaches the statement decides
+/// it for all threads, and the thread of another test has no listener. With
+/// this second one, which wants everything, every statement stays on.
+pub fn keep_log_statements_on() -> tracing::Dispatch {
+    tracing::Dispatch::new(tracing_subscriber::registry())
+}
+
 /// Rename a file or folder of the fixture. Windows refuses to rename a folder
 /// while any process has a file open below it, and a virus scanner opens new
 /// files for a moment.

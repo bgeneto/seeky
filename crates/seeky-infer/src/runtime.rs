@@ -3775,7 +3775,10 @@ mod tests {
     // SPEC-0012-R11
     #[test]
     fn provider_diagnostics_are_retained_and_forwarded() {
-        let (registry, _, _) = registry(
+        // A folder of its own: the offer of the tier is remembered on disk.
+        let dir = TestDir::new("provider-events");
+        let (registry, _, _) = registry_in(
+            &dir.path().join("ort"),
             FakeFactory::new(|spec: &SessionSpec| {
                 Ok(Box::new(FakeRunner::embedding(
                     spec.provider,
@@ -3787,18 +3790,28 @@ mod tests {
         );
         let sink = Arc::new(CaptureProviderSink::default());
         registry.set_provider_event_sink(Arc::clone(&sink) as Arc<dyn ProviderEventSink>);
-        registry.detect_hardware();
+        // A fixed profile: the devices of this computer, and how fast they
+        // answer, would decide how many events there are.
+        registry.provider.detect(Arc::new(StaticProbe {
+            profile: gpu_profile(),
+        }));
         let diagnostics = registry.provider_diagnostics();
         assert_eq!(
             diagnostics.schema_version,
             seeky_core::PROVIDER_DIAGNOSTICS_SCHEMA_VERSION
         );
-        assert_eq!(diagnostics.events.len(), 1);
-        assert_eq!(sink.events().len(), 1);
-        assert!(matches!(
-            sink.events().first(),
-            Some(ProviderEvent::HardwareDetected { .. })
-        ));
+        for events in [diagnostics.events, sink.events()] {
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [
+                        ProviderEvent::HardwareDetected { .. },
+                        ProviderEvent::GpuTierOffered { .. }
+                    ]
+                ),
+                "{events:?}"
+            );
+        }
     }
 
     /// A probe that blocks until the test releases it.

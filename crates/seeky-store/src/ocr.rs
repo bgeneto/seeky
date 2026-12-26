@@ -782,13 +782,15 @@ mod tests {
     fn a_new_reading_forgets_only_what_failed() {
         const FAILED: [u8; 32] = [0; 32];
         const READ: [u8; 32] = [7; 32];
+        /// The outcome before, the pages, the outcome after, and the pages left.
+        type Case = (&'static str, &'static [[u8; 32]], Option<&'static str>, i64);
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE ocr_files (file_id INTEGER PRIMARY KEY, outcome TEXT NOT NULL);
              CREATE TABLE ocr_pages (file_id INTEGER NOT NULL, text_sha256 BLOB NOT NULL);",
         )
         .unwrap();
-        let cases: [(&str, &[[u8; 32]], Option<&str>, i64); 5] = [
+        let cases: [Case; 5] = [
             ("unavailable", &[], Some("unavailable"), 0),
             ("failed", &[], None, 0),
             ("failed", &[FAILED], Some("partial_ocred"), 0),
