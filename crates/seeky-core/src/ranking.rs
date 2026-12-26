@@ -683,6 +683,53 @@ impl Default for QueryClassRules {
     }
 }
 
+/// The values of the one relevance score (SPEC-0010 §4.2 `score.*`, R85;
+/// ADR-0110). `RankingConfig` gets it with plan step S4.6.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScoreConfig {
+    /// Whether the score orders the results. False until it is proven.
+    pub enabled: bool,
+    /// Count at which a word is worth half of what it can be worth.
+    pub saturation: f64,
+    /// Worth of a word of the file name, in places of a passage.
+    pub name_weight: f64,
+    /// Worth of a folder, in places of a passage.
+    pub folder_weight: f64,
+    /// Worth of a place in another passage of the file.
+    pub document_weight: f64,
+    /// Power of the text part; above 1, one more word outweighs repetition.
+    pub text_power: f64,
+    /// The highest value of the meaning part.
+    pub meaning_height: f64,
+    /// Share of meaning when some candidate has all words.
+    pub share_min: f64,
+    /// How fast the share of meaning grows with the words that all lack.
+    pub share_slope: f64,
+    /// The largest share of meaning.
+    pub share_max: f64,
+    /// `saturation` for a word that only other passages of the file have, in
+    /// the cover.
+    pub cover_saturation: f64,
+}
+
+impl Default for ScoreConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            saturation: 0.3,
+            name_weight: 40.0,
+            folder_weight: 3.0,
+            document_weight: 0.1,
+            text_power: 2.0,
+            meaning_height: 0.5,
+            share_min: 0.1,
+            share_slope: 3.0,
+            share_max: 0.8,
+            cover_saturation: 1.2,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Validation (R3)
 // ---------------------------------------------------------------------------
@@ -953,6 +1000,49 @@ impl DiversityConfig {
         }
         if self.passages_per_document == 0 {
             return Err(invalid("diversity.passages_per_document"));
+        }
+        Ok(())
+    }
+}
+
+impl ScoreConfig {
+    /// Validate every documented range (R3, R93).
+    ///
+    /// # Errors
+    ///
+    /// [`RankingConfigError::InvalidField`] naming the first out-of-range
+    /// field.
+    pub fn validate(&self) -> Result<(), RankingConfigError> {
+        let positive = |value: f64| value.is_finite() && value > 0.0;
+        if !positive(self.saturation) {
+            return Err(invalid("score.saturation"));
+        }
+        if !is_non_negative(self.name_weight) {
+            return Err(invalid("score.name_weight"));
+        }
+        if !is_non_negative(self.folder_weight) {
+            return Err(invalid("score.folder_weight"));
+        }
+        if !is_non_negative(self.document_weight) {
+            return Err(invalid("score.document_weight"));
+        }
+        if !positive(self.text_power) {
+            return Err(invalid("score.text_power"));
+        }
+        if !is_ratio(self.meaning_height) {
+            return Err(invalid("score.meaning_height"));
+        }
+        if !is_ratio(self.share_max) {
+            return Err(invalid("score.share_max"));
+        }
+        if !is_ratio(self.share_min) || self.share_min > self.share_max {
+            return Err(invalid("score.share_min"));
+        }
+        if !is_non_negative(self.share_slope) {
+            return Err(invalid("score.share_slope"));
+        }
+        if !positive(self.cover_saturation) {
+            return Err(invalid("score.cover_saturation"));
         }
         Ok(())
     }
@@ -2510,6 +2600,96 @@ mod tests {
             .validate()
             .expect("a zero depth is the disabled form");
         assert_eq!(config.candidate.lexical, 0);
+    }
+
+    #[test]
+    fn score_defaults_match_the_spec_initial_values() {
+        // SPEC-0010 §4.2, rows `score.*` (R93).
+        assert_eq!(
+            ScoreConfig::default(),
+            ScoreConfig {
+                enabled: false,
+                saturation: 0.3,
+                name_weight: 40.0,
+                folder_weight: 3.0,
+                document_weight: 0.1,
+                text_power: 2.0,
+                meaning_height: 0.5,
+                share_min: 0.1,
+                share_slope: 3.0,
+                share_max: 0.8,
+                cover_saturation: 1.2,
+            }
+        );
+        assert_eq!(ScoreConfig::default().validate(), Ok(()));
+    }
+
+    #[test]
+    fn score_validation_names_the_field_that_is_out_of_range() {
+        // SPEC-0010-R3 with the ranges of §4.2.
+        type Set = fn(&mut ScoreConfig, f64);
+        const BAD: [f64; 3] = [f64::NAN, f64::INFINITY, -0.1];
+        let positive: [(&str, Set); 3] = [
+            ("score.saturation", |c, v| c.saturation = v),
+            ("score.text_power", |c, v| c.text_power = v),
+            ("score.cover_saturation", |c, v| c.cover_saturation = v),
+        ];
+        let zero_or_more: [(&str, Set); 4] = [
+            ("score.name_weight", |c, v| c.name_weight = v),
+            ("score.folder_weight", |c, v| c.folder_weight = v),
+            ("score.document_weight", |c, v| c.document_weight = v),
+            ("score.share_slope", |c, v| c.share_slope = v),
+        ];
+        let ratios: [(&str, Set); 3] = [
+            ("score.meaning_height", |c, v| c.meaning_height = v),
+            ("score.share_min", |c, v| c.share_min = v),
+            ("score.share_max", |c, v| c.share_max = v),
+        ];
+        let check = |field: &'static str, set: Set, value: f64, accepted: bool| {
+            let mut config = ScoreConfig {
+                share_min: 0.0,
+                share_max: 1.0,
+                ..ScoreConfig::default()
+            };
+            set(&mut config, value);
+            let expected = if accepted {
+                Ok(())
+            } else {
+                Err(RankingConfigError::InvalidField { field })
+            };
+            assert_eq!(config.validate(), expected, "{field} = {value}");
+        };
+        for (field, set) in positive {
+            for bad in BAD.into_iter().chain([0.0]) {
+                check(field, set, bad, false);
+            }
+            check(field, set, 100.0, true);
+        }
+        for (field, set) in zero_or_more {
+            for bad in BAD {
+                check(field, set, bad, false);
+            }
+            check(field, set, 0.0, true);
+            check(field, set, 100.0, true);
+        }
+        for (field, set) in ratios {
+            for bad in BAD.into_iter().chain([1.1]) {
+                check(field, set, bad, false);
+            }
+            check(field, set, 0.0, true);
+            check(field, set, 1.0, true);
+        }
+        let crossed = ScoreConfig {
+            share_min: 0.6,
+            share_max: 0.5,
+            ..ScoreConfig::default()
+        };
+        assert_eq!(
+            crossed.validate(),
+            Err(RankingConfigError::InvalidField {
+                field: "score.share_min"
+            })
+        );
     }
 
     #[test]

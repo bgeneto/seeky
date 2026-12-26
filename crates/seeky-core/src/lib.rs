@@ -108,8 +108,9 @@ pub use ranking::{
     QueryAnalysis, QueryClass, QueryClassRules, QueryConfig, QueryRule, RANKING_CONFIG_VERSION,
     RERANK_PAIR_FLOOR, RankedHit, RankedOutcome, RankingCandidateDepths, RankingConfig,
     RankingConfigError, RankingDiagnostics, RankingEvent, RankingStage, RerankConfig,
-    RerankOutcome, RetrieverEmphasis, RetrieverRank, S6_RERANK_BUDGET_MS, SimilarityFallback,
-    SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch, TypedFilter, sha256_hex_bytes,
+    RerankOutcome, RetrieverEmphasis, RetrieverRank, S6_RERANK_BUDGET_MS, ScoreConfig,
+    SimilarityFallback, SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch,
+    TypedFilter, sha256_hex_bytes,
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;

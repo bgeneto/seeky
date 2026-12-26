@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Implemented (WP-2.1, WP-2.2, WP-2.13; benchmark gates not yet Verified). v1.3 adds R31 (a releasable, lazily rebuilt text indexing session; query session resident) for [ADR-0064](../adr/0064-memory-pressure-relief.md), Accepted (delegated: llm:deepseek-v4.1-flash-fast@revision-unavailable, 2026-12-05, ADR-0029; same-model-family limitation), Implemented (plan S2.2-S2.4). v1.1 amends only `OcrEngine` for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-1; v1.2 replaces the removed `Cuda` provider kind with `WebGpu` ([ADR-0053](../adr/0053-webgpu-replaces-cuda.md)); v1.5 adds R32–R34 with plan `2026-12-06-performance-auto-storage-and-bench-hardening`, all `Implemented` until Wave 4 of that plan lands |
-| Version | 1.6 (v1.6 amends R19: the hybrid golden test runs the model that the application installs, plan `2026-12-25-search-ranking`, step S1.2, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029; same-model-family limitation); v1.4 landed in the changelog without the field being bumped; v1.5 adds R32–R34 for fail-open run-time arena shrinkage, a write-once optimizer output, and a lazy indexing rebuild that keeps the accelerator policy, plan `2026-12-06-performance-auto-storage-and-bench-hardening`) |
+| Version | 1.7 (v1.7 adds R35, the optional manifest field `usual_cosine_range`, plan `2026-12-25-search-ranking`, step S4.5, [ADR-0110](../adr/0110-one-relevance-score.md), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); v1.6 amends R19: the hybrid golden test runs the model that the application installs, plan `2026-12-25-search-ranking`, step S1.2, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029; same-model-family limitation); v1.4 landed in the changelog without the field being bumped; v1.5 adds R32–R34 for fail-open run-time arena shrinkage, a write-once optimizer output, and a lazy indexing rebuild that keeps the accelerator policy, plan `2026-12-06-performance-auto-storage-and-bench-hardening`) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.1, WP-2.2, WP-2.13 (manifest and inference side; [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) owns the storage and retrieval side) |
 | Crates touched | `seeky-core` (manifest types, inference traits, `ProviderKind`, `Workload`, `CancelToken`, `InferError`), `seeky-infer` (manifest loader/validator, ORT session pools, tokenizers, prompts/pooling/normalization, reranker, sparse encoder, OCR split-graph greedy decoder, parity verifier, image preprocessing), `seeky-search` and `seeky-engine` (consume `seeky-core` traits and `ActiveModelDescriptor`), `tools/model-export` (v2 export, quantization, parity, manifest emission, Stage A screening), `tools/seeky-bench` (`bakeoff` command) |
@@ -166,6 +166,8 @@ cleanly. Every requirement starts `Open`.
 | SPEC-0005-R32 | WP-2.1 | If an indexing run that requested fail-open ORT arena shrinkage (R31) fails inside the run call, then `seeky-infer` shall clear the shrink request for that session and retry the run without shrinkage on the same provider, keep the batch and its results all-or-nothing, and request shrinkage again only after a later run succeeds without it; the failure shall not be reported as a provider failure, shall emit no `ProviderFallback`, shall not demote the component to CPU, and shall not repeat on every run. | unit `arena_shrinkage_run_error_disables_shrink_and_keeps_primary_provider` (fake session that rejects the shrink option, then succeeds) | R3 | Implemented |
 | SPEC-0005-R33 | WP-2.1 | When `seeky-infer` creates a session for a manifest variant that names an optimizer output, it shall reuse the existing output when it is present and valid and write it only when it is absent or unusable; a repeated or concurrent load of the same variant in the same asset cache shall not rewrite it, and an optimization that fails shall fall open to loading the un-optimized graph without overwriting the file. | inspection of session creation (`optimized.onnx` written once per variant, never per load); `indexing_session_release_rebuilds_lazily` stays green | — | Implemented |
 | SPEC-0005-R34 | WP-2.1 | A lazy indexing-session rebuild after a release (R31) shall honour the accelerator policy in force at rebuild time — `GovernorHint::allow_discrete_gpu` and the power state of SPEC-0012-R9 — instead of the value captured when the session was first built, so that a rebuild on battery in default mode builds no discrete-GPU indexing session and a rebuild on AC with the background-GPU setting on may use one; the query session and its provider shall not change. | unit `lazy_indexing_rebuild_honors_battery_accelerator_policy`; `query_session_survives_indexing_release` stays green | R3 | Implemented |
+| | | **The usual difference of meaning (v1.7, [ADR-0110](../adr/0110-one-relevance-score.md))** | | | |
+| SPEC-0005-R35 | WP-2.1 | (ADR-0110) A Model Manifest v1 of an embedding model may name `usual_cosine_range`, the usual difference between the highest and the lowest cosine of a full list by meaning (SPEC-0010-R86). The value shall be finite, above 0, and at most 2; a manifest with another value shall be refused as malformed (`InferError::ManifestInvalid`). `null` reads as absent, and the value of a model of another role is not read. Without the field the difference is unknown, and a manifest shall be written without it. The field is no part of the `SpaceRecipe` (§5.2), so that adding it changes no space key and no vector is made again. A build before this field refuses a manifest that has it (R1). | unit `a_manifest_reads_the_usual_cosine_range`; unit `a_usual_cosine_range_outside_its_range_is_refused`; unit `the_usual_cosine_range_is_no_part_of_the_vector_space` | — | Implemented (ADR-0110, plan `2026-12-25-search-ranking`) |
 
 Status: `Open` → `Implemented (WP-2.x)` (code and tests merged) → `Verified`
 (applicable benchmark gates passed with linked report).
@@ -391,6 +393,7 @@ pub struct ModelManifest {
     pub languages: Vec<String>,                      // e.g. ["pt", "en"] or ["multilingual"]
     pub license: LicenseInfo,
     pub components: Vec<ComponentSpec>,              // non-empty; unique component names
+    pub usual_cosine_range: Option<f64>,             // R35: finite, above 0, at most 2; absent = unknown
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -1134,7 +1137,8 @@ Artifacts written atomically to `--output`:
 violation with no partial state:
 
 1. **JSON parse & schema version:** UTF-8 JSON parsed with
-   `deny_unknown_fields`; `schema_version == 1`.
+   `deny_unknown_fields`; `schema_version == 1`. A `usual_cosine_range` outside
+   its range (R35) fails here.
 2. **Identifiers:** `id`, `revision`, component `name`, `variant_id`, and
    `space_id` match `^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$`, contain no `..`,
    no backslash, and no whitespace.
@@ -1352,6 +1356,7 @@ offline with `pytest`.
 | `indexing_session_release_rebuilds_lazily`, `indexing_session_rebuild_keeps_provider_and_spec`, `query_session_survives_indexing_release`, `release_during_an_active_batch_defers_until_the_run_returns`, `default_indexing_session_release_is_a_noop` | unit / concurrency | R31 |
 | `arena_shrinkage_run_error_disables_shrink_and_keeps_primary_provider` | unit | R32 (v1.5) |
 | `lazy_indexing_rebuild_honors_battery_accelerator_policy` | unit | R34 (v1.5) |
+| `a_manifest_reads_the_usual_cosine_range`, `a_usual_cosine_range_outside_its_range_is_refused`, `the_usual_cosine_range_is_no_part_of_the_vector_space` | unit | R35 (v1.7) |
 | `optimized.onnx` written once per variant + inspection | inspection | R33 (v1.5) |
 
 The v1.1 `OcrEngine` shape adds no requirement ID to §3: its behavior is
@@ -1442,6 +1447,7 @@ Per `AGENTS.md` §2, conflicts are reported rather than silently resolved:
 
 | Version | Date | Change |
 |---|---|---|
+| 1.7 | 2026-12-26 | **Plan `2026-12-25-search-ranking`, step S4.5 ([ADR-0110](../adr/0110-one-relevance-score.md)).** Adds R35: the optional field `usual_cosine_range` of the model manifest (§4.1), the usual difference of meaning that the score of SPEC-0010-R85 uses. It is no part of the vector space, so nothing is embedded again. |
 | 1.6 | 2026-12-25 | **Plan `2026-12-25-search-ranking`, step S1.2 ([ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md)).** R19: the hybrid golden test runs the pack of the default model. It ran the model of the prototype, which nobody may redistribute, so its file had not been captured since 2026-11-27, and only its owner could capture it after a change of the order. |
 | 1.5 | 2026-12-06 | **Plan `2026-12-06-performance-auto-storage-and-bench-hardening` step S1.2 and Wave 4.** Adds R32 (a run-time arena-shrink refusal disables shrinkage and keeps the primary provider instead of falling back to CPU), R33 (the optimizer output is reused and written once per variant, never on every load), and R34 (a lazy indexing-session rebuild honours the accelerator policy in force at rebuild time). Additive and `Open`; R1–R31 are unchanged. |
 | 1.4 | 2026-12-05 | **ADR-0071 accepted (maintainer directive, 2026-12-05; plan `2026-12-05-memory-footprint-and-pressure-liveness`, S1.2).** Extends R31: `OrtTextEmbedder` shares `ort::PrepackedWeights` across `query` and `indexing` sessions (and lazy rebuilds) when both share the same provider, and indexing runs request fail-open ORT arena shrinkage (`memory.enable_memory_arena_shrinkage`) when `EmbedderPowerHint.shrink_arena` is set. New Wave 2 tests added in S2.1–S2.2. |

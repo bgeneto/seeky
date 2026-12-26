@@ -6,7 +6,7 @@
 //!
 //! Requirement IDs refer to `docs/specs/SPEC-0005-model-manifest-and-ort-adapter.md`.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -594,6 +594,27 @@ pub struct ModelManifest {
     pub languages: Vec<String>,
     pub license: LicenseInfo,
     pub components: Vec<ComponentSpec>,
+    /// The usual difference between the highest and the lowest cosine of a
+    /// full list by meaning of this model (ADR-0110); absent when unknown. It
+    /// is no part of the vector space, so adding it embeds nothing again.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "usual_cosine_range"
+    )]
+    pub usual_cosine_range: Option<f64>,
+}
+
+/// Refuses a difference that two cosines cannot have. It is checked where the
+/// field is read, so that every reader of a manifest refuses the document as
+/// malformed.
+fn usual_cosine_range<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    match Option::<f64>::deserialize(deserializer)? {
+        Some(value) if !(value > 0.0 && value <= 2.0) => Err(serde::de::Error::custom(
+            "usual_cosine_range must be above 0 and at most 2",
+        )),
+        value => Ok(value),
+    }
 }
 
 /// Embedding-space elements of one generation (SPEC-0006 §4.3, ADR-0019).
@@ -1464,6 +1485,84 @@ mod tests {
             descriptor(ModelRole::Rerank, Some("pg-v1"))
                 .space_recipe(1)
                 .is_none()
+        );
+    }
+
+    /// A manifest with the given extra member, as JSON text.
+    fn manifest_json(extra: &str) -> String {
+        format!(
+            r#"{{"schema_version":1,"id":"embed/example/v1","revision":"r1","role":"embedding",
+            "modalities":["text"],"space_id":"example/1","default_channel":"text",{extra}
+            "languages":["pt"],"license":{{"spdx":"MIT","status":"allowed",
+            "license_file":"LICENSE","notice_file":"NOTICE","upstream_url":null,
+            "use_policy_note":null}},"components":[]}}"#
+        )
+    }
+
+    fn read_manifest(extra: &str) -> Result<ModelManifest, serde_json::Error> {
+        serde_json::from_str(&manifest_json(extra))
+    }
+
+    // SPEC-0005-R35
+    #[test]
+    fn a_manifest_reads_the_usual_cosine_range() {
+        let absent = read_manifest("").expect("without the field");
+        assert_eq!(absent.usual_cosine_range, None);
+        let null = read_manifest(r#""usual_cosine_range":null,"#).expect("null");
+        assert_eq!(null.usual_cosine_range, None);
+        for (text, value) in [("0.2", 0.2), ("2", 2.0), ("1e-9", 1e-9)] {
+            let manifest = read_manifest(&format!(r#""usual_cosine_range":{text},"#))
+                .expect("inside the range");
+            assert_eq!(manifest.usual_cosine_range, Some(value));
+            let written = serde_json::to_string(&manifest).expect("serialize");
+            let again: ModelManifest = serde_json::from_str(&written).expect("reparse");
+            assert_eq!(again, manifest);
+        }
+        // A build before the field refuses it, so it is never written empty.
+        let written = serde_json::to_string(&absent).expect("serialize");
+        assert!(!written.contains("usual_cosine_range"));
+    }
+
+    // SPEC-0005-R35
+    #[test]
+    fn a_usual_cosine_range_outside_its_range_is_refused() {
+        for bad in ["0", "0.0", "-0.2", "2.000001", "1e300", "1e400", "\"0.2\""] {
+            let result = read_manifest(&format!(r#""usual_cosine_range":{bad},"#));
+            assert!(result.is_err(), "{bad} was accepted");
+        }
+    }
+
+    // SPEC-0005-R35, SPEC-0005-R7
+    #[test]
+    fn the_usual_cosine_range_is_no_part_of_the_vector_space() {
+        let without = read_manifest("").expect("without the field");
+        let mut with = read_manifest(r#""usual_cosine_range":0.2,"#).expect("with the field");
+        with.usual_cosine_range = None;
+        assert_eq!(with, without, "the field changes nothing else");
+        // The space key is made of these members and of no other.
+        let recipe = descriptor(ModelRole::Embedding, Some("pg-v1"))
+            .space_recipe(1)
+            .expect("recipe");
+        let value = serde_json::to_value(recipe).expect("serialize");
+        let mut members: Vec<&str> = value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        members.sort_unstable();
+        assert_eq!(
+            members,
+            [
+                "dimension",
+                "image_preprocessing",
+                "input_recipe_version",
+                "model_id",
+                "parity_group",
+                "revision",
+                "space_id",
+                "tokenizer_revision",
+            ]
         );
     }
 

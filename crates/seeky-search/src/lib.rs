@@ -108,6 +108,7 @@ pub mod progressive;
 mod query;
 mod rerank;
 mod retrieve;
+pub mod score;
 mod snippet;
 
 pub use diversity::{DiversityInput, DiversityOutcome, SimilarityUsed, diversify};

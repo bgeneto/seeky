@@ -1427,6 +1427,15 @@ mod tests {
             parse(&unknown_field),
             Err(InferError::ManifestInvalid { .. })
         ));
+        // SPEC-0005-R35: a difference that two cosines cannot have.
+        let no_difference = base_manifest_json().replace(
+            "\"languages\":",
+            "\"usual_cosine_range\": 0,\n  \"languages\":",
+        );
+        assert!(matches!(
+            parse(&no_difference),
+            Err(InferError::ManifestInvalid { .. })
+        ));
         assert!(parse("{}").is_err());
         assert!(parse("not json").is_err());
     }
