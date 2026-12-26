@@ -1101,6 +1101,25 @@ for new indexing; a tie keeps what exists.
 - The choice, on half A: the best mean nDCG@10 among those that hold Q2 on `sdc-desk-v1` `dev` (each kind, each language) and
   on `sdc-v1` to `sdc-v3` `dev`. Within 1 point: (a), then (c), then (b). Only the chosen one is read on half B, once.
 
+### D38 — The cause in D37 was wrong; the candidates are written again, once (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- A replay of the score, which gives the order of the engine for all 1,790 questions of the five sets, shows that (a), (b), and
+  (c) change nothing on half A: 19.8 stays 19.8 (the replay counts copies in another way than `eval`, which says 21.6). In all 86 questions
+  the share of meaning is already at its limit, because no file has all the words (`cover` 0.18 to 0.87, median 0.49). D37 took the
+  weights of before the fit. On `sdc-desk-v1` (a) loses 1.6 points, (b) 12.3, and (c) 1.3. All three are dropped.
+- The cause: the limit of the share itself, `share_max`, 0.6. The other 40 % are words, and among many files alike in the
+  language of the question a few words more outweigh small differences of meaning. With `share_max` 1.0 half A gets 33.0,
+  but `scan` questions lose 3.6 points, beyond Q2. So the limit may only rise when languages differ.
+- This is the only second round. If none of these holds, Wave 9 is closed with this reason. Each changes only the limit, so
+  a question whose words are all in one file stays as it is:
+  - (d) `share_max` is 0.8 for every question.
+  - (e) `share_max` is 1.0 when at least 6 of the first 10 files by meaning have one known language and at least 6 of the
+    first 10 by text have one other known language; else 0.6.
+  - (f) `share_max` is `0.6 + 0.4 · x`, where `x` is the part of the first 10 files by meaning whose known language is another
+    than the one that most of the first 10 files by text have; 0.6 when no language has at least 6 of these.
+- The choice is made as D37 says, and within 1 point: (e), then (f), then (d).
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1505,3 +1524,5 @@ for new indexing; a tie keeps what exists.
   text, and it has no small remedy, so no step is added.
 - 2026-12-26 — llm:claude-opus-5-6 — S9.1 (D37): the share of meaning is what makes the whole search worse than meaning
   alone. The three candidates of S9.2 are written down; none was tried yet.
+- 2026-12-26 — llm:claude-opus-5-6 — The three candidates of D37 change nothing on half A, because its cause was wrong.
+  D38 has the true one and the second and last three.
