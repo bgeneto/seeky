@@ -3428,6 +3428,76 @@ fn search_completes_while_reranker_holds_a_barrier() -> TestResult {
     Ok(())
 }
 
+/// SPEC-0010-R45: the reranker call of a blocking search holds no lock or read
+/// snapshot that another search or a store write needs.
+#[test]
+fn search_completes_while_reranker_holds_a_barrier_blocking() -> TestResult {
+    let test_dir = TestDir::new("rerank-barrier")?;
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("a.txt", NEEDLE),
+            ("b.txt", &format!("{NEEDLE} b")),
+            ("c.txt", &format!("{NEEDLE} c")),
+        ],
+    )?;
+    let mut config = smallest_ranking();
+    config.rerank.enabled = true;
+    engine.set_ranking_config(config)?;
+    let (entered, has_entered) = channel();
+    let (release, released) = channel();
+    let reranker = Arc::new(HoldingReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "holding-reranker"),
+        calls: AtomicUsize::new(0),
+        holding: AtomicBool::new(false),
+        entered,
+        release: Mutex::new(released),
+    });
+    engine.set_reranker_for_test(Some(Arc::clone(&reranker) as Arc<dyn CrossEncoderReranker>));
+
+    // The blocking call is the one that is held.
+    let holder = engine.clone();
+    let held = std::thread::spawn(move || holder.search(&request("needle", None)));
+    has_entered.recv_timeout(DEADLINE)?;
+
+    let (done, searched) = channel();
+    let other = engine.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(other.search(&request("needle", None)));
+    });
+    let response = searched.recv_timeout(DEADLINE)??;
+    let mut names: Vec<&str> = response
+        .hits
+        .iter()
+        .filter_map(|hit| Path::new(&hit.path).file_name()?.to_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a.txt", "b.txt", "c.txt"]);
+
+    // The write is the history of a search. Its deletion truncates the log,
+    // which also waits for every read snapshot. Indexing a file would show no
+    // lock: the indexing lanes park while a query runs (SPEC-0007-R6).
+    let (done, written) = channel();
+    let writer = engine.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(
+            writer
+                .record_search("needle", None)
+                .and_then(|_| writer.clear_search_history()),
+        );
+    });
+    written.recv_timeout(DEADLINE)??;
+    assert!(
+        reranker.holding.load(Ordering::SeqCst),
+        "the first call was still held while the search and the write ran"
+    );
+
+    release.send(())?;
+    held.join().expect("the held search")?;
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// Regression: `LeasedLexical` must forward `matching_files` so progressive
 /// `start_search` applies cross-chunk Boolean exclusion (`A -B`) just like
 /// `search_ranked`.
@@ -3541,6 +3611,101 @@ fn an_upgrade_of_a_session_names_the_copies_of_a_result_that_it_brings_up() -> T
         let copies = hit.copies.expect("it has a copy");
         assert_eq!((copies.count, copies.files.len()), (1, 1));
     }
+    Ok(())
+}
+
+#[test]
+fn a_blocking_search_names_the_copies_of_a_result_that_the_reranker_brings_up() -> TestResult {
+    // SPEC-0010-R45, R76: the blocking search gives its reads back before the
+    // model, so it reads what it says about the copies before that, also of a
+    // result that it would not show without the model.
+    let test_dir = TestDir::new("blocking-copies")?;
+    let promoted = "The promoted contract names one needle among many ordinary words.";
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("top.txt", "needle needle needle needle"),
+            ("contract.txt", promoted),
+            ("copy/contract.txt", promoted),
+        ],
+    )?;
+    let mut config = smallest_ranking();
+    config.rerank.enabled = true;
+    config.rerank.weight = 1.0;
+    config.dedupe.enabled = true;
+    engine.set_ranking_config(config)?;
+    engine.set_reranker_for_test(Some(Arc::new(PromotingReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "promoting-reranker"),
+    })));
+
+    let response = engine.search(&request("needle", Some(1)))?;
+
+    let hit = &response.hits[0];
+    assert_eq!(hit.title, "contract", "the model brought it up");
+    let copies = hit.copies.as_ref().expect("it has a copy");
+    assert_eq!((copies.count, copies.files.len()), (1, 1));
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// Keeps every text that it is asked to read.
+struct KeepingReranker {
+    descriptor: ActiveModelDescriptor,
+    read: Mutex<Vec<String>>,
+}
+
+impl CrossEncoderReranker for KeepingReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        let mut read = self.read.lock().unwrap();
+        read.extend(passages.iter().map(|passage| (*passage).to_string()));
+        Ok(passages.iter().map(|_| 0.5).collect())
+    }
+}
+
+#[test]
+fn every_path_lets_the_reranker_read_the_name_below_the_registered_folder() -> TestResult {
+    // The blocking search, a session, and the upgrade of a session give the
+    // model the same line. No folder above the registered one is in it.
+    let test_dir = TestDir::new("rerank-names")?;
+    let (engine, _root) = corpus(&test_dir, &[("reports/2026/budget plan.txt", NEEDLE)])?;
+    let mut config = smallest_ranking();
+    config.rerank.enabled = true;
+    config.rerank.with_name = true;
+    engine.set_ranking_config(config.clone())?;
+    let reranker = Arc::new(KeepingReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "keeping-reranker"),
+        read: Mutex::new(Vec::new()),
+    });
+    engine.set_reranker_for_test(Some(Arc::clone(&reranker) as Arc<dyn CrossEncoderReranker>));
+    let taken = || std::mem::take(&mut *reranker.read.lock().unwrap());
+    let expected = [format!("reports/2026/budget plan\n{}", NEEDLE.trim_end())];
+
+    engine.search(&request("needle", None))?;
+    assert_eq!(taken(), expected, "blocking");
+
+    // Another query, so that no score of the cache answers.
+    drain(&engine.start_search(&request("benchmark", None), &interactive())?);
+    assert_eq!(taken(), expected, "session");
+
+    let tier1 = SearchSessionOptions {
+        stop_after: Some(Emission::Refined),
+        ..SearchSessionOptions::default()
+    };
+    drain(&engine.start_search(&request("lexical retrieval", None), &tier1)?);
+    let (upgrade, _) =
+        drain(&engine.start_search(&request("lexical retrieval", None), &interactive())?);
+    assert!(is_single_reranked(&upgrade), "{:?}", stages(&upgrade));
+    assert_eq!(taken(), expected, "upgrade");
+    engine.shutdown()?;
     Ok(())
 }
 

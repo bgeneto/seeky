@@ -191,6 +191,17 @@ mod tests {
         over_shipped(&json!({"rerank": {"enabled": false}})).expect("nothing is reranked");
     }
 
+    // SPEC-0003-R42
+    #[test]
+    fn the_name_that_the_reranker_reads_is_a_knob() {
+        let ranking = over_shipped(&json!({"rerank": {"with_name": true}})).expect("a knob");
+        assert!(ranking.rerank.with_name);
+        assert_eq!(
+            json!(changed(&document(&ranking))),
+            json!({"rerank.with_name": true})
+        );
+    }
+
     // SPEC-0010-R93
     #[test]
     fn an_old_ranking_config_is_refused_by_name() {

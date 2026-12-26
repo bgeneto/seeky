@@ -5,6 +5,7 @@
 //! every property test is deterministic (no clock, no network, no sleeps).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use seeky_core::S6_RERANK_BUDGET_MS;
 use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChunkContext,
     CopyGroup, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
@@ -16,13 +17,19 @@ use seeky_core::{
     StoreError, UnitFilter, UnitPlace, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
-    FirstStage, IndexState, QueryEnvironment, RankingError, RankingOutcome, RerankCache,
-    RerankWiring, SearchParameters, SearchResult, search_with_ranking, search_with_ranking_in,
+    BlockingPass, FirstStage, IndexState, QueryEnvironment, RankingError, RankingOutcome,
+    RerankCache, RerankWiring, SearchParameters, SearchResult, finish_blocking_pass,
+    search_until_reranked_in, search_with_ranking, search_with_ranking_in,
     search_with_ranking_progressive_in, search_with_ranking_reranked,
+};
+use seeky_search::{
+    EmissionObserver, EmissionPayload, NoDenseQuery, ProgressiveOptions, RefinedHandoffSink,
+    RefinedState, RerankTime, SnippetWiring, search_progressive, search_reranked_from_refined,
 };
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 /// Embedding dimension of the synthetic test vectors.
 const TEST_DIM: usize = 384;
@@ -2051,6 +2058,437 @@ impl CrossEncoderReranker for OrdinalReranker {
                 }
             })
             .collect())
+    }
+}
+
+/// Keeps every text that it is asked to read.
+struct KeepingReranker {
+    descriptor: ActiveModelDescriptor,
+    read: Mutex<Vec<String>>,
+}
+
+impl CrossEncoderReranker for KeepingReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> std::result::Result<Vec<f32>, InferError> {
+        let mut read = self.read.lock().unwrap();
+        read.extend(passages.iter().map(|passage| (*passage).to_string()));
+        Ok(passages.iter().map(|_| 0.5).collect())
+    }
+}
+
+/// A [`FakeStore`] that also says where its one file stands below its root.
+struct Placed<'a> {
+    store: &'a FakeStore,
+    below_root: &'a str,
+}
+
+impl Hydration for Placed<'_> {
+    fn hydrate(&self, ids: &[PassageId]) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.store.hydrate(ids)
+    }
+
+    fn hydrate_files(
+        &self,
+        files: &[FileId],
+    ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.store.hydrate_files(files)
+    }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> std::result::Result<FileSet, StoreError> {
+        self.store.matching_files(filter)
+    }
+
+    fn places(&self, units: &[UnitRef]) -> std::result::Result<Vec<UnitPlace>, StoreError> {
+        Ok(units
+            .iter()
+            .map(|&unit| UnitPlace {
+                unit,
+                file: FileId(unit.id()),
+                ordinal: 0,
+                rel_path: self.below_root.to_string(),
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn the_reranker_reads_the_name_and_folders_before_the_passage_only_when_asked() {
+    // One line with the folders below the root and the name without its
+    // extension, before the hidden context and the passage, so that the token
+    // budget cuts the passage and never the name. The cache of the scores does
+    // not give the score of one name to another (SPEC-0010-R47).
+    let mut chunk = context(1, "bill", 0, 40, "txt");
+    chunk.doc_context = Some("march 2026".into());
+    let store = FakeStore::new(vec![chunk], vec![(1, 1.0)], vec![], vec![], true);
+    let reranker = KeepingReranker {
+        descriptor: OrdinalReranker::new().descriptor,
+        read: Mutex::new(Vec::new()),
+    };
+    let cache = RerankCache::new(16);
+    let read = |with_name: bool, below_root: &str| -> Vec<String> {
+        let lexical = FakeLexical { store: &store };
+        let placed = Placed {
+            store: &store,
+            below_root,
+        };
+        let mut config = reranking_config();
+        config.rerank.with_name = with_name;
+        let outcome = search_with_ranking_reranked(
+            &SearchParameters {
+                query: "chunk",
+                typing: false,
+                query_vector: None,
+                usual_difference: None,
+                limit: 5,
+                filter: None,
+                filter_support: FilterSupport::FULL,
+                allowed_files: None,
+                first_stage: FirstStage {
+                    lexical: IndexState::Ready(&lexical),
+                    filename: IndexState::Off,
+                    vector: IndexState::Off,
+                },
+                hydration: &placed,
+                dedupe_hydration: None,
+                telemetry: false,
+            },
+            &config,
+            None,
+            &RerankWiring {
+                reranker: Some(&reranker),
+                cache: Some(&cache),
+                ..RerankWiring::none()
+            },
+        )
+        .expect("reranked");
+        assert!(outcome.rerank.is_applied());
+        assert_eq!(outcome.hits[0].snippet, "chunk 1 text");
+        std::mem::take(&mut *reranker.read.lock().unwrap())
+    };
+
+    let path = "reports/2026/budget plan.txt";
+    assert_eq!(read(false, path), ["march 2026\nchunk 1 text"]);
+    assert_eq!(
+        read(true, path),
+        ["reports/2026/budget plan\nmarch 2026\nchunk 1 text"]
+    );
+    assert_eq!(read(true, path), Vec::<String>::new(), "from the cache");
+    assert_eq!(
+        read(true, "reports/2027/budget plan.txt"),
+        ["reports/2027/budget plan\nmarch 2026\nchunk 1 text"]
+    );
+}
+
+#[test]
+fn a_blocking_pass_that_stops_before_the_reranker_ends_in_the_same_list() {
+    // SPEC-0010-R45: the caller gives its reads back between the two parts.
+    let store = three_document_store();
+    let config = reranking_config();
+    let reranker = OrdinalReranker::new();
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        ..RerankWiring::none()
+    };
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    let parameters = SearchParameters {
+        query: "chunk",
+        typing: false,
+        query_vector: None,
+        usual_difference: None,
+        limit: 10,
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: FirstStage {
+            lexical: IndexState::Ready(&lexical),
+            filename: IndexState::Ready(&filename),
+            vector: IndexState::Off,
+        },
+        hydration: &store,
+        dedupe_hydration: Some(&store),
+        telemetry: false,
+    };
+    let whole = search_with_ranking_reranked(&parameters, &config, None, &wiring).expect("whole");
+    assert!(whole.rerank.is_applied());
+
+    let environment = QueryEnvironment::default();
+    let first = search_until_reranked_in(&parameters, &config, &environment, &wiring, None)
+        .expect("first part");
+    assert!(matches!(first, BlockingPass::Rerank(_)), "a model reads");
+    let calls = reranker.calls();
+    let parts = finish_blocking_pass(first, &config, &wiring, None).expect("second part");
+    assert_eq!(
+        reranker.calls(),
+        calls + 1,
+        "the second part asks the model"
+    );
+    assert_eq!(hit_ids(&parts), hit_ids(&whole));
+    assert_eq!(parts.rerank, whole.rerank);
+
+    assert_eq!(parts.ranked_hits, whole.ranked_hits);
+    assert_eq!(stage_events(&parts), stage_events(&whole));
+
+    // Without a model there is nothing to stop for.
+    let none = RerankWiring::none();
+    let first = search_until_reranked_in(&parameters, &config, &environment, &none, None)
+        .expect("one part");
+    assert!(matches!(first, BlockingPass::Done(_)));
+}
+
+/// A clock that says how long a search has taken so far.
+struct UsedTime(u64);
+
+impl RerankTime for UsedTime {
+    fn now_ms(&self) -> u64 {
+        self.0
+    }
+}
+
+/// The word "chunk" over the three documents, without dense retrieval.
+fn three_document_parameters<'a>(
+    store: &'a FakeStore,
+    lexical: &'a FakeLexical<'a>,
+    filename: &'a FakeFilename<'a>,
+) -> SearchParameters<'a> {
+    SearchParameters {
+        query: "chunk",
+        typing: false,
+        query_vector: None,
+        usual_difference: None,
+        limit: 10,
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: FirstStage {
+            lexical: IndexState::Ready(lexical),
+            filename: IndexState::Ready(filename),
+            vector: IndexState::Off,
+        },
+        hydration: store,
+        dedupe_hydration: Some(store),
+        telemetry: false,
+    }
+}
+
+/// Keeps what was emitted and does `at_refined` while the list is not final.
+struct Emissions<F: FnMut()> {
+    seen: Vec<(Emission, bool)>,
+    at_refined: F,
+}
+
+impl<F: FnMut()> EmissionObserver for Emissions<F> {
+    fn emit(&mut self, payload: EmissionPayload) -> bool {
+        self.seen.push((payload.emission, payload.is_final));
+        if payload.emission == Emission::Refined && !payload.is_final {
+            (self.at_refined)();
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct KeptState(Option<RefinedState>);
+
+impl RefinedHandoffSink for KeptState {
+    fn publish(&mut self, state: RefinedState) {
+        self.0 = Some(state);
+    }
+}
+
+/// One session pass over the three documents that began at `started`.
+fn session_from<F: FnMut()>(
+    started: Instant,
+    wiring: &RerankWiring<'_>,
+    observer: &mut Emissions<F>,
+    handoff: Option<&mut KeptState>,
+) {
+    let store = three_document_store();
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    let mut dense = NoDenseQuery;
+    let mut options = ProgressiveOptions {
+        observer,
+        dense: &mut dense,
+        stop_after: None,
+        started,
+        handoff: handoff.map(|kept| kept as &mut dyn RefinedHandoffSink),
+    };
+    search_progressive(
+        &three_document_parameters(&store, &lexical, &filename),
+        &reranking_config(),
+        None,
+        &QueryEnvironment::default(),
+        wiring,
+        &SnippetWiring::none(),
+        &mut options,
+    )
+    .expect("session pass");
+}
+
+fn budget_time() -> Duration {
+    Duration::from_millis(S6_RERANK_BUDGET_MS)
+}
+
+#[test]
+fn the_reranker_gets_only_the_time_that_the_search_has_left() {
+    // SPEC-0010-R44: three pairs at 100 ms each need 300 ms of the 500.
+    let store = three_document_store();
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    for (used, per_pair_ms, read) in [
+        (150, Some(100.0), true),
+        (300, Some(100.0), false),
+        (S6_RERANK_BUDGET_MS, None, false),
+    ] {
+        let reranker = OrdinalReranker::new();
+        let clock = UsedTime(used);
+        let wiring = RerankWiring {
+            reranker: Some(&reranker),
+            per_pair_ms,
+            clock: Some(&clock),
+            ..RerankWiring::none()
+        };
+        let outcome = search_with_ranking_reranked(
+            &three_document_parameters(&store, &lexical, &filename),
+            &reranking_config(),
+            None,
+            &wiring,
+        )
+        .expect("search");
+        assert_eq!(outcome.rerank.is_applied(), read, "after {used} ms");
+        assert_eq!(reranker.calls(), usize::from(read), "after {used} ms");
+    }
+}
+
+#[test]
+fn a_blocking_search_counts_the_time_before_its_reranker_part() {
+    // SPEC-0010-R44: the time counts from the start of the search.
+    let store = three_document_store();
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    let reranker = OrdinalReranker::new();
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        ..RerankWiring::none()
+    };
+    let config = reranking_config();
+    let first = search_until_reranked_in(
+        &three_document_parameters(&store, &lexical, &filename),
+        &config,
+        &QueryEnvironment::default(),
+        &wiring,
+        None,
+    )
+    .expect("first part");
+    // Not a wait for anything: the search takes all of its time here.
+    std::thread::sleep(budget_time());
+    let outcome = finish_blocking_pass(first, &config, &wiring, None).expect("second part");
+    assert_eq!(
+        outcome.rerank,
+        RerankOutcome::Skipped {
+            reason: SkipReason::Budget
+        }
+    );
+    assert_eq!(reranker.calls(), 0);
+}
+
+#[test]
+fn a_session_counts_the_time_from_its_start_to_the_reranker() {
+    // SPEC-0010-R44: 400 ms before the pass and 100 ms after its `Refined`
+    // list are all of the time.
+    let reranker = OrdinalReranker::new();
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        ..RerankWiring::none()
+    };
+    let mut observer = Emissions {
+        seen: Vec::new(),
+        // Not a wait for anything: the search takes its time here.
+        at_refined: || std::thread::sleep(Duration::from_millis(100)),
+    };
+    let started = Instant::now()
+        .checked_sub(Duration::from_millis(S6_RERANK_BUDGET_MS - 100))
+        .expect("an earlier instant");
+    session_from(started, &wiring, &mut observer, None);
+    assert_eq!(reranker.calls(), 0);
+}
+
+#[test]
+fn a_session_that_has_used_its_time_ends_at_its_refined_list() {
+    // SPEC-0010-R44: the clock that the reranker reads also decides whether
+    // another list follows.
+    let reranker = OrdinalReranker::new();
+    let clock = UsedTime(S6_RERANK_BUDGET_MS);
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        clock: Some(&clock),
+        ..RerankWiring::none()
+    };
+    let mut observer = Emissions {
+        seen: Vec::new(),
+        at_refined: || {},
+    };
+    session_from(Instant::now(), &wiring, &mut observer, None);
+    let refined: Vec<bool> = observer
+        .seen
+        .iter()
+        .filter(|(emission, _)| *emission == Emission::Refined)
+        .map(|(_, is_final)| *is_final)
+        .collect();
+    assert_eq!(refined, [true]);
+    assert_eq!(reranker.calls(), 0);
+}
+
+#[test]
+fn the_upgrade_of_a_kept_list_counts_from_its_own_request() {
+    // SPEC-0002-R62, SPEC-0010-R44: the upgrade is a new request. The time of
+    // the search that kept the list is not its time.
+    let reranker = OrdinalReranker::new();
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        ..RerankWiring::none()
+    };
+    let long_ago = Instant::now()
+        .checked_sub(budget_time())
+        .expect("an earlier instant");
+    let mut observer = Emissions {
+        seen: Vec::new(),
+        at_refined: || {},
+    };
+    let mut kept = KeptState::default();
+    session_from(long_ago, &wiring, &mut observer, Some(&mut kept));
+    let state = kept.0.expect("a kept list");
+    assert_eq!(reranker.calls(), 0, "the first search had no time left");
+
+    for (started, calls) in [(long_ago, 0), (Instant::now(), 1)] {
+        let mut dense = NoDenseQuery;
+        let mut options = ProgressiveOptions {
+            observer: &mut observer,
+            dense: &mut dense,
+            stop_after: None,
+            started,
+            handoff: None,
+        };
+        search_reranked_from_refined(
+            state.clone(),
+            &reranking_config(),
+            None,
+            &wiring,
+            &SnippetWiring::none(),
+            &mut options,
+        )
+        .expect("upgrade");
+        assert_eq!(reranker.calls(), calls);
     }
 }
 

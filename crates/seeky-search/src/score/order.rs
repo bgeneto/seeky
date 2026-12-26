@@ -6,6 +6,8 @@ use crate::document::DocumentGroup;
 use seeky_core::{ChunkContext, DocId, UnitPlace, UnitRef, path_quality_cmp};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::path::Path;
 
 /// What orders a candidate beside its score. No hash and no number of the
 /// database is in it (R89).
@@ -65,6 +67,18 @@ impl Keys {
 
     pub(crate) fn insert(&mut self, unit: UnitRef, key: Key) {
         self.0.insert(unit, key);
+    }
+
+    /// The folders below the registered folder and the file name without its
+    /// extension, as the reranker may read them. A candidate without its place
+    /// has none.
+    pub(crate) fn name(&self, unit: UnitRef) -> Option<&str> {
+        let path = self.0.get(&unit)?.rel_path.as_str();
+        let name = match Path::new(path).extension().and_then(OsStr::to_str) {
+            Some(extension) => &path[..path.len() - extension.len() - 1],
+            None => path,
+        };
+        Some(name).filter(|name| !name.is_empty())
     }
 
     pub(crate) fn codes(&self, unit: UnitRef) -> u32 {
@@ -383,6 +397,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_name_loses_its_extension_and_no_folder_loses_a_dot() {
+        let mut keys = Keys::default();
+        let paths = [
+            (
+                "reports/2026/budget plan.final.pdf",
+                "reports/2026/budget plan.final",
+            ),
+            ("v1.2/notes", "v1.2/notes"),
+            ("work/.env", "work/.env"),
+            ("Readme.md", "Readme"),
+        ];
+        for (id, (path, _)) in paths.iter().enumerate() {
+            let mut key = Key::of(&passage(id as i64, "a"), None, 0);
+            key.rel_path = (*path).to_string();
+            keys.insert(unit(id as i64), key);
+        }
+        for (id, (_, name)) in paths.iter().enumerate() {
+            assert_eq!(keys.name(unit(id as i64)), Some(*name));
+        }
+        // Without its place a file has no name to read, and its full path is
+        // never one.
+        keys.insert(unit(9), Key::of(&passage(9, "a"), None, 0));
+        assert_eq!(keys.name(unit(9)), None);
+        assert_eq!(keys.name(unit(10)), None);
     }
 
     /// A file of the tests of R89: its modification time and its two paths.

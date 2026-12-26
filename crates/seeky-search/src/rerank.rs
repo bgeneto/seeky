@@ -221,22 +221,23 @@ impl Default for RerankCache {
 /// Production uses [`PassClock`]; tests substitute a deterministic fake so a
 /// budget test never sleeps (AGENTS.md 6).
 pub trait RerankTime: Send + Sync {
-    /// Milliseconds since the pass started.
+    /// Milliseconds that the search has taken, from its start.
     fn now_ms(&self) -> u64;
 }
 
-/// Wall clock started when a pass begins; the S6 budget counts from query
-/// submission (ADR-0027 decision 2).
+/// Wall clock of one search. It starts when the search does, not when the
+/// reranker does, because the S6 budget counts from query submission
+/// (ADR-0027 decision 2).
 #[derive(Debug)]
 pub struct PassClock {
     start: Instant,
 }
 
-impl Default for PassClock {
-    fn default() -> Self {
-        Self {
-            start: Instant::now(),
-        }
+impl PassClock {
+    /// The clock of a search that began at `start`.
+    #[must_use]
+    pub fn since(start: Instant) -> Self {
+        Self { start }
     }
 }
 
@@ -258,7 +259,8 @@ pub struct RerankWiring<'a> {
     pub cache: Option<&'a RerankCache>,
     /// Rolling per-pair cost estimate in milliseconds; `None` until measured.
     pub per_pair_ms: Option<f64>,
-    /// Time source of the adaptive budget; `None` uses a [`PassClock`].
+    /// Time source of the adaptive budget; `None` uses a [`PassClock`] from
+    /// the start of the search.
     pub clock: Option<&'a dyn RerankTime>,
     /// Where a pass reports the per-pair cost it measured (S3.4).
     ///
@@ -1614,6 +1616,44 @@ mod tests {
         .expect_err("the outer token was set");
         assert!(matches!(error, RankingError::Cancelled));
         assert_eq!(reranker.calls(), 1, "no further micro-batch ran");
+    }
+
+    #[test]
+    fn documents_and_passages_reach_the_model_until_the_pair_cap_cuts() {
+        // SPEC-0010-R44: the configured depth is what the model reads; the
+        // smallest of `documents * passages_per_document` and `max_pairs` cuts.
+        let (documents, texts) = corpus(40, 3);
+        for (top, passages, max_pairs, read) in [
+            (10, 1, 60, 10),
+            (20, 1, 60, 20),
+            (30, 1, 60, 30),
+            (10, 2, 60, 20),
+            (20, 2, 60, 40),
+            (30, 2, 60, 60),
+            (30, 2, 10, 10),
+        ] {
+            let config = RerankConfig {
+                documents: top,
+                passages_per_document: passages,
+                max_pairs,
+                latency_budget_ms: Some(10_000),
+                ..enabled_config()
+            };
+            let reranker = FakeReranker::new(Behaviour::Scores);
+            run(
+                &request(&config, &documents, &texts),
+                Some(&reranker),
+                None,
+                &RerankCache::new(64),
+                &FakeClock::new(1),
+            )
+            .expect("not cancelled");
+            assert_eq!(
+                reranker.batches().iter().sum::<usize>(),
+                read,
+                "{top} documents, {passages} passages, at most {max_pairs}"
+            );
+        }
     }
 
     #[test]

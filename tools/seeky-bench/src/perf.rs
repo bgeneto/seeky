@@ -22,8 +22,9 @@ use crate::environment::{self, EvaluationSettings};
 use crate::{Failure, Result};
 use budget::{Eligibility, HostFacts, QuietWindow, TierDeclaration};
 use seeky_engine::{
-    Emission, Engine, EngineEvents, IndexHealth, IndexProgress, QueryEmbeddingProbe, SearchMode,
-    SearchOptions, SearchRequest, SearchSessionOptions, SearchStage,
+    DegradeReason, Emission, Engine, EngineEvents, IndexHealth, IndexProgress, QueryEmbeddingProbe,
+    RankingConfig, RankingEvent, RankingStage, SearchMode, SearchOptions, SearchRequest,
+    SearchSessionOptions, SearchStage,
 };
 use seeky_eval::{
     Artifacts, Decision, DecisionStatus, PerformanceReport, QueryEmbeddingMetrics, Report,
@@ -37,7 +38,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use suites::{
-    Clock, EmbeddingTarget, MonotonicClock, QueryCacheMode, QueryExecution, QueryPlan,
+    Clock, EmbeddingTarget, MonotonicClock, QueryCacheMode, QueryExecution, QueryPlan, RerankerUse,
     SearchTarget, StageSample,
 };
 
@@ -228,6 +229,65 @@ pub fn record_environment(
     });
 }
 
+/// What the last list of a search says of the reranker (SPEC-0003-R27).
+/// `list` is its stage, `events` its events, and `has_text` whether a result
+/// has a passage.
+fn reranker_use(
+    list: Emission,
+    events: &[RankingEvent],
+    has_text: bool,
+    ranking: &RankingConfig,
+) -> RerankerUse {
+    let failed = events.iter().find_map(|event| match event {
+        RankingEvent::Degraded {
+            stage: RankingStage::Rerank,
+            reason,
+            ..
+        } => Some(*reason),
+        _ => None,
+    });
+    if let Some(reason) = failed {
+        return RerankerUse::Skipped(match reason {
+            DegradeReason::RerankerBudget => "time_limit_overrun",
+            DegradeReason::RerankerError => "reranker_error",
+            DegradeReason::RerankerAbsent => "no_model",
+            _ => "cancelled",
+        });
+    }
+    let stage = events.iter().find_map(|event| match event {
+        RankingEvent::Stage(stage) if stage.stage == RankingStage::Rerank => Some(stage),
+        _ => None,
+    });
+    if list == Emission::Reranked {
+        let config = &ranking.rerank;
+        let configured = config
+            .max_pairs
+            .min(config.documents * config.passages_per_document) as u64;
+        let (selected, read) = stage.map_or((None, None), |s| (s.items_in, s.items_out));
+        return if read < selected {
+            RerankerUse::Fewer("time_limit")
+        } else if read.is_some_and(|read| read < configured) {
+            RerankerUse::Fewer("few_candidates")
+        } else {
+            RerankerUse::All
+        };
+    }
+    // A list before the reranked one carries a rerank event only for a class of
+    // query that ends before the model. The pipeline sends none when the
+    // estimate of the time limit refuses the model, so that is what is left.
+    RerankerUse::Skipped(
+        if stage.is_some() || matches!(list, Emission::Instant | Emission::Hybrid) {
+            "query_class"
+        } else if !has_text {
+            "nothing_to_read"
+        } else if ranking.rerank.skip_margin.is_some() {
+            "time_limit_or_confident_name"
+        } else {
+            "time_limit"
+        },
+    )
+}
+
 struct EngineTarget<'a> {
     adapter: &'a EngineAdapter,
     stage: Option<Emission>,
@@ -261,6 +321,7 @@ impl SearchTarget for EngineTarget<'_> {
         let mut received = None;
         let mut stages: Vec<StageSample> = Vec::new();
         let mut query_embedding_ns = None;
+        let mut reranker = None;
         self.adapter.run_session(&request, &options, |update| {
             let accepted = self.stage.is_none_or(|stage| update.stage == stage);
             // A pass reports the stages each emission executed, so the
@@ -283,12 +344,24 @@ impl SearchTarget for EngineTarget<'_> {
                     received = Some(clock.now_ns());
                 }
             }
+            if self.stage == Some(Emission::Reranked) && update.is_final {
+                reranker = Some(reranker_use(
+                    update.stage,
+                    &update.events,
+                    update.response.hits.iter().any(|hit| hit.unit.is_none()),
+                    &self.adapter.engine().ranking_config(),
+                ));
+            }
             Ok(())
         })?;
-        Ok(received.map(|finished_ns| QueryExecution {
+        // A search without the reranker has no `reranked` list; it is counted
+        // all the same.
+        let finished_ns = received.or_else(|| reranker.map(|_| clock.now_ns()));
+        Ok(finished_ns.map(|finished_ns| QueryExecution {
             finished_ns,
             stages,
             query_embedding_ns,
+            reranker,
         }))
     }
 
@@ -705,6 +778,9 @@ fn record_latency_samples(
         samples.queries,
         samples.repetitions,
     );
+    if let Some(summary) = samples.reranker.summary() {
+        collected.warn(format!("search {stage} {condition}: {summary}"));
+    }
     if samples.samples_ms.is_empty() {
         collected.warn(format!(
             "search {stage} {condition} unavailable: no results received",
@@ -1200,6 +1276,120 @@ mod tests {
     }
 
     #[test]
+    fn the_last_list_says_what_the_reranker_did() {
+        // SPEC-0003-R27: how often a search is left without the reranker.
+        let stage = |switch: &str, items_in: u64, items_out: u64| -> RankingEvent {
+            serde_json::from_value(json!({
+                "kind": "stage", "emission": "reranked", "stage": "rerank", "switch": switch,
+                "items_in": items_in, "items_out": items_out, "duration_ns": 0,
+            }))
+            .expect("an event")
+        };
+        let degraded = |reason| RankingEvent::Degraded {
+            emission: Emission::Reranked,
+            stage: RankingStage::Rerank,
+            reason,
+        };
+        let mut ranking = seeky_engine::RankingConfig::default();
+        let used =
+            |list, events: &[RankingEvent], ranking: &_| reranker_use(list, events, true, ranking);
+        let reranked = Emission::Reranked;
+        assert_eq!(
+            used(reranked, &[stage("enabled", 10, 10)], &ranking),
+            RerankerUse::All
+        );
+        assert_eq!(
+            used(reranked, &[stage("enabled", 10, 4)], &ranking),
+            RerankerUse::Fewer("time_limit")
+        );
+        assert_eq!(
+            used(reranked, &[stage("enabled", 3, 3)], &ranking),
+            RerankerUse::Fewer("few_candidates")
+        );
+        // A call that failed still ends in a `reranked` list, with the order
+        // that the search had.
+        for (reason, name) in [
+            (DegradeReason::RerankerBudget, "time_limit_overrun"),
+            (DegradeReason::RerankerError, "reranker_error"),
+        ] {
+            let events = [stage("skipped_by_query_class", 0, 0), degraded(reason)];
+            assert_eq!(
+                used(reranked, &events, &ranking),
+                RerankerUse::Skipped(name)
+            );
+        }
+        let refined = Emission::Refined;
+        assert_eq!(
+            used(refined, &[stage("skipped_by_query_class", 9, 9)], &ranking),
+            RerankerUse::Skipped("query_class")
+        );
+        assert_eq!(
+            used(Emission::Hybrid, &[], &ranking),
+            RerankerUse::Skipped("query_class")
+        );
+        // No event says that the estimate of the time limit refused the model.
+        assert_eq!(
+            used(refined, &[], &ranking),
+            RerankerUse::Skipped("time_limit")
+        );
+        assert_eq!(
+            reranker_use(refined, &[], false, &ranking),
+            RerankerUse::Skipped("nothing_to_read")
+        );
+        ranking.rerank.skip_margin = Some(0.5);
+        assert_eq!(
+            used(refined, &[], &ranking),
+            RerankerUse::Skipped("time_limit_or_confident_name")
+        );
+    }
+
+    #[test]
+    fn perf_report_says_how_often_the_reranker_was_left_out() {
+        // Also when no search of the run was reranked, so that there is no
+        // latency to report.
+        let mut samples = suites::SearchSamples {
+            samples_ms: Vec::new(),
+            queries: 0,
+            repetitions: 1,
+            missing: 2,
+            stages_ms: BTreeMap::new(),
+            query_embedding_ms: Vec::new(),
+            reranker: suites::RerankerTally::default(),
+        };
+        samples.reranker.count(RerankerUse::Skipped("time_limit"));
+        samples.reranker.count(RerankerUse::Skipped("time_limit"));
+        let mut collected = Collected {
+            performance: empty_performance("T2"),
+            eligibility: Eligibility::new(
+                budget::Tier::T2,
+                &QuietWindow {
+                    verified: true,
+                    heavy_processes: Vec::new(),
+                },
+                false,
+            ),
+        };
+        record_latency_samples(
+            &mut collected,
+            &samples,
+            Some(Emission::Reranked),
+            "warm_idle",
+            "seeky-eval-v1",
+        )
+        .expect("recorded");
+        assert!(collected.performance.search.is_empty());
+        assert!(
+            collected.performance.warnings.contains(
+                &"search reranked warm_idle: reranker skipped by 2 of 2 searches \
+                  (time_limit 2); read fewer pairs than configured in 0"
+                    .to_string()
+            ),
+            "{:?}",
+            collected.performance.warnings
+        );
+    }
+
+    #[test]
     fn perf_report_includes_per_stage_latency_breakdown() {
         // SPEC-0003-R27: results.json carries p50/p95 per executed stage, with
         // the query embedding as its own row; a target without telemetry leaves
@@ -1214,6 +1404,7 @@ mod tests {
                 ("rerank", vec![1.0, 2.0, 3.0]),
             ]),
             query_embedding_ms: vec![4.0, 4.0, 4.0],
+            reranker: suites::RerankerTally::default(),
         };
         let mut collected = Collected {
             performance: empty_performance("T2"),

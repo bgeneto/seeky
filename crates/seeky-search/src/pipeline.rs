@@ -213,11 +213,60 @@ pub fn search_with_ranking_layered_in(
         snippet_wiring,
         (None, None),
     )
+    .and_then(|first| finish(first, ranking, cancel, wiring, snippet_wiring, None))
     .map_err(RankingError::of_a_stopped_read)
 }
 
-/// The blocking pass of [`search_with_ranking_reranked_in`] that also keeps what
-/// the score of its list is made of (SPEC-0003). The result is the same.
+/// A blocking pass up to where the reranker would read (SPEC-0010-R45).
+pub enum BlockingPass {
+    /// No model reads: the pass is complete.
+    Done(Box<RankingOutcome>),
+    /// The reranked stage is still to run. The state holds no read of the
+    /// store, so the caller gives its reads back before
+    /// [`finish_blocking_pass`].
+    Rerank(Box<RefinedState>),
+}
+
+impl From<RankingOutcome> for BlockingPass {
+    fn from(outcome: RankingOutcome) -> Self {
+        Self::Done(Box::new(outcome))
+    }
+}
+
+/// The first part of the blocking pass of [`search_with_ranking_reranked_in`],
+/// for a caller that holds a read of the store. `measure` keeps what the score
+/// of the list is made of (SPEC-0003); the result is the same with it.
+///
+/// The S6 time of the reranker counts from this call, so it holds what the
+/// first part and the caller take before [`finish_blocking_pass`].
+///
+/// # Errors
+///
+/// As [`search_with_ranking`].
+pub fn search_until_reranked_in(
+    params: &SearchParameters<'_>,
+    ranking: &RankingConfig,
+    environment: &QueryEnvironment<'_>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+    mut measure: Option<&mut ScoreMeasurement>,
+) -> std::result::Result<BlockingPass, RankingError> {
+    let first = run_layered(
+        params,
+        ranking,
+        None,
+        environment,
+        wiring,
+        &crate::snippet::SnippetWiring::none(),
+        (None, measure.as_deref_mut()),
+    )
+    .map_err(RankingError::of_a_stopped_read)?;
+    if let (Some(measure), BlockingPass::Done(outcome)) = (measure, &first) {
+        measure.shown(outcome.hits.iter().map(|hit| &hit.doc_id));
+    }
+    Ok(first)
+}
+
+/// The rest of a pass of [`search_until_reranked_in`]. It reads no store.
 ///
 /// The order that `measure` keeps is the one of the score, also when a reranker
 /// changes the list after it.
@@ -225,24 +274,46 @@ pub fn search_with_ranking_layered_in(
 /// # Errors
 ///
 /// As [`search_with_ranking`].
-pub fn search_with_ranking_measured_in(
-    params: &SearchParameters<'_>,
+pub fn finish_blocking_pass(
+    first: BlockingPass,
     ranking: &RankingConfig,
-    environment: &QueryEnvironment<'_>,
     wiring: &crate::rerank::RerankWiring<'_>,
-    measure: &mut ScoreMeasurement,
+    mut measure: Option<&mut ScoreMeasurement>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
-    let outcome = run_layered(
-        params,
+    let outcome = finish(
+        first,
         ranking,
         None,
-        environment,
         wiring,
         &crate::snippet::SnippetWiring::none(),
-        (None, Some(measure)),
+        measure.as_deref_mut(),
     )?;
-    measure.shown(outcome.hits.iter().map(|hit| &hit.doc_id));
+    if let Some(measure) = measure {
+        measure.shown(outcome.hits.iter().map(|hit| &hit.doc_id));
+    }
     Ok(outcome)
+}
+
+fn finish(
+    first: BlockingPass,
+    ranking: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+    snippet_wiring: &crate::snippet::SnippetWiring<'_>,
+    measure: Option<&mut ScoreMeasurement>,
+) -> std::result::Result<RankingOutcome, RankingError> {
+    match first {
+        BlockingPass::Done(outcome) => Ok(*outcome),
+        BlockingPass::Rerank(state) => run_reranked_stage(
+            *state,
+            ranking,
+            cancel,
+            wiring,
+            snippet_wiring,
+            None,
+            (None, measure),
+        ),
+    }
 }
 
 /// Run one pass and hand each emission to a progressive observer
@@ -277,6 +348,7 @@ pub fn search_with_ranking_progressive_in(
         snippet_wiring,
         (Some(options), None),
     )
+    .and_then(|first| finish(first, ranking, cancel, wiring, snippet_wiring, None))
     .map_err(RankingError::of_a_stopped_read)
 }
 
@@ -378,7 +450,11 @@ fn run_layered(
     wiring: &crate::rerank::RerankWiring<'_>,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
     (mut progress, mut measure): Followers<'_, '_>,
-) -> std::result::Result<RankingOutcome, RankingError> {
+) -> std::result::Result<BlockingPass, RankingError> {
+    // A session says when its request began. A blocking pass begins here.
+    let search_started = progress
+        .as_ref()
+        .map_or_else(Instant::now, |options| options.started);
     ranking.validate()?;
     let progressive = progress.is_some();
     let limit = params.limit.max(1);
@@ -678,7 +754,8 @@ fn run_layered(
             ranking,
             limit,
             score_log.lists,
-        ));
+        )
+        .into());
     }
 
     // Hybrid's own Retrieve stage: the dense channel, which ran beside the
@@ -1196,7 +1273,8 @@ fn run_layered(
                 ranking,
                 limit,
                 score_log.lists,
-            ));
+            )
+            .into());
         }
     }
 
@@ -1357,6 +1435,7 @@ fn run_layered(
             &depths,
             retrieval.candidate_cap_reached || document.dropped_by_cap > 0,
         );
+        let own_clock = crate::rerank::PassClock::since(search_started);
         let will_rerank = rerank_possible
             && rerank_would_run(
                 &analysis,
@@ -1364,7 +1443,7 @@ fn run_layered(
                 pre_diversity.as_ref().unwrap_or(&diverse),
                 &survivors,
                 wiring,
-                u64::try_from(options.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                wiring.clock.unwrap_or(&own_clock).now_ms(),
             );
         let timing = if params.telemetry {
             query_embedding.clone()
@@ -1422,6 +1501,7 @@ fn run_layered(
                     snippet_reuse: snippet_reuse.clone(),
                     score_log: score_log.clone(),
                     keys: keys.clone(),
+                    search_started,
                 });
             }
             emit_payload(
@@ -1455,7 +1535,8 @@ fn run_layered(
                 ranking,
                 limit,
                 score_log.lists,
-            ));
+            )
+            .into());
         }
         emit_payload(
             &mut *options.observer,
@@ -1482,7 +1563,7 @@ fn run_layered(
     // `Refined` emission came from, so a `Reranked`-only pass over a captured
     // copy of it yields the same list (SPEC-0002-R37).
     let rerank_allowed = analysis.stage_budget.rerank_allowed;
-    let state = RefinedState {
+    let mut state = RefinedState {
         words,
         analysis,
         retrieval,
@@ -1516,7 +1597,20 @@ fn run_layered(
         copies,
         score_log,
         keys,
+        search_started,
     };
+    // R45: the caller of a blocking pass holds a read of the store. It gets the
+    // state back, gives the read up, and only then lets the model read.
+    if !progressive && rerank_possible {
+        state
+            .copies
+            .read(
+                state.survivors.iter().map(|(context, _)| context.unit),
+                params.hydration,
+            )
+            .map_err(RankingError::Store)?;
+        return Ok(BlockingPass::Rerank(Box::new(state)));
+    }
     run_reranked_stage(
         state,
         ranking,
@@ -1526,6 +1620,7 @@ fn run_layered(
         Some(params.hydration),
         (progress, measure),
     )
+    .map(BlockingPass::from)
 }
 
 /// One pass's `Refined` state: everything the `Reranked` stage consumes.
@@ -1573,6 +1668,9 @@ pub struct RefinedState {
     score_log: ScoreLog,
     /// What orders beside the score.
     keys: order::Keys,
+    /// When the search began: the time of the reranker counts from it
+    /// (SPEC-0010-R44).
+    search_started: Instant,
 }
 
 impl RefinedState {
@@ -1629,13 +1727,16 @@ impl RefinedState {
 /// As the reranked stage of a full pass: a typed cancellation, index, store, or
 /// snippet failure.
 pub fn search_reranked_from_refined(
-    state: RefinedState,
+    mut state: RefinedState,
     ranking: &RankingConfig,
     cancel: Option<&CancelToken>,
     wiring: &crate::rerank::RerankWiring<'_>,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
     options: &mut crate::progressive::ProgressiveOptions<'_>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
+    // A new request asks for this list: the time of the search that kept the
+    // state is not its time.
+    state.search_started = options.started;
     run_reranked_stage(
         state,
         ranking,
@@ -1688,8 +1789,9 @@ fn run_reranked_stage(
         mut copies,
         mut score_log,
         keys,
+        search_started,
     } = state;
-    let pass_clock = crate::rerank::PassClock::default();
+    let pass_clock = crate::rerank::PassClock::since(search_started);
     let progressive = progress.is_some();
     // Reranked emission (WP-4.8; R44-R50; ADR-0027). It starts from the final
     // Refined ordering, so a skip or a failure keeps it untouched (R48).
@@ -1710,14 +1812,21 @@ fn run_reranked_stage(
         // ADR-0077 / ADR-0081: prepend hidden `doc_context` on passage 0 for
         // cross-encoder scoring so `token_budget` truncation never strips date
         // context on long passages or OCR pages, while leaving `context.text`
-        // verbatim for snippets.
+        // verbatim for snippets. The name of the file (`rerank.with_name`)
+        // stands before both, so the budget cuts the passage and never it.
         let owned_texts: BTreeMap<UnitRef, std::borrow::Cow<'_, str>> = survivors
             .iter()
             .map(|(context, _)| {
-                let text = match context.doc_context.as_deref().filter(|ctx| !ctx.is_empty()) {
-                    Some(ctx) => std::borrow::Cow::Owned(format!("{ctx}\n{}", context.text)),
-                    None => std::borrow::Cow::Borrowed(context.text.as_str()),
-                };
+                let name = ranking.rerank.with_name.then(|| keys.name(context.unit));
+                let mut text = std::borrow::Cow::Borrowed(context.text.as_str());
+                // The line that is put last stands first.
+                for line in [context.doc_context.as_deref(), name.flatten()]
+                    .into_iter()
+                    .flatten()
+                    .filter(|line| !line.is_empty())
+                {
+                    text = std::borrow::Cow::Owned(format!("{line}\n{text}"));
+                }
                 (context.unit, text)
             })
             .collect();

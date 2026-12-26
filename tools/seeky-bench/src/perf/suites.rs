@@ -101,6 +101,65 @@ pub struct QueryExecution {
     pub stages: Vec<StageSample>,
     /// The query-embedding duration when this execution embedded the query.
     pub query_embedding_ns: Option<u64>,
+    /// What the reranker did, when the measured stage is the reranked one.
+    pub reranker: Option<RerankerUse>,
+}
+
+/// What the reranker did in one search (SPEC-0003-R27).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RerankerUse {
+    /// It read as many pairs as configured.
+    All,
+    /// It read fewer, for this reason.
+    Fewer(&'static str),
+    /// The list has no score of the model, for this reason.
+    Skipped(&'static str),
+}
+
+/// The [`RerankerUse`] of all measured searches.
+#[derive(Clone, Debug, Default)]
+pub struct RerankerTally {
+    searches: u64,
+    skipped: BTreeMap<&'static str, u64>,
+    fewer: BTreeMap<&'static str, u64>,
+}
+
+impl RerankerTally {
+    pub(crate) fn count(&mut self, used: RerankerUse) {
+        self.searches += 1;
+        match used {
+            RerankerUse::All => {}
+            RerankerUse::Fewer(reason) => *self.fewer.entry(reason).or_default() += 1,
+            RerankerUse::Skipped(reason) => *self.skipped.entry(reason).or_default() += 1,
+        }
+    }
+
+    /// The counts in words; `None` when no search asked for the reranker.
+    #[must_use]
+    pub fn summary(&self) -> Option<String> {
+        let counted = |reasons: &BTreeMap<&str, u64>| {
+            let total: u64 = reasons.values().sum();
+            let each: Vec<String> = reasons
+                .iter()
+                .map(|(reason, count)| format!("{reason} {count}"))
+                .collect();
+            let each = if each.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", each.join(", "))
+            };
+            (total, each)
+        };
+        let (skipped, why_skipped) = counted(&self.skipped);
+        let (fewer, why_fewer) = counted(&self.fewer);
+        (self.searches > 0).then(|| {
+            format!(
+                "reranker skipped by {skipped} of {} searches{why_skipped}; read fewer pairs than \
+                 configured in {fewer}{why_fewer}",
+                self.searches
+            )
+        })
+    }
 }
 
 /// One end-to-end search execution.
@@ -121,6 +180,7 @@ pub trait SearchTarget {
                 finished_ns,
                 stages: Vec::new(),
                 query_embedding_ns: None,
+                reranker: None,
             }))
     }
 
@@ -167,6 +227,8 @@ pub struct SearchSamples {
     pub repetitions: u64,
     /// Executions that completed without emitting the requested stage.
     pub missing: u64,
+    /// What the reranker did in the executions that asked for it.
+    pub reranker: RerankerTally,
     /// Per-stage durations in milliseconds, keyed by the SPEC-0002 §10.4.4
     /// stage label. Empty when the target reported no telemetry.
     pub stages_ms: BTreeMap<&'static str, Vec<f64>>,
@@ -182,6 +244,7 @@ impl SearchSamples {
             queries: 0,
             repetitions,
             missing: 0,
+            reranker: RerankerTally::default(),
             stages_ms: BTreeMap::new(),
             query_embedding_ms: Vec::new(),
         }
@@ -193,6 +256,14 @@ impl SearchSamples {
             self.missing += 1;
             return;
         };
+        if let Some(used) = execution.reranker {
+            self.reranker.count(used);
+            // A search without the reranker is not a fast reranked one.
+            if matches!(used, RerankerUse::Skipped(_)) {
+                self.missing += 1;
+                return;
+            }
+        }
         self.samples_ms
             .push(elapsed_ms(start_ns, execution.finished_ns));
         for stage in &execution.stages {
@@ -370,6 +441,7 @@ pub fn measure_embedding(
         repetitions: plan.repetitions,
         samples_ms,
         missing: 0,
+        reranker: RerankerTally::default(),
         stages_ms: BTreeMap::new(),
         query_embedding_ms: Vec::new(),
     }))
@@ -520,6 +592,7 @@ mod tests {
                     duration_ns,
                 }],
                 query_embedding_ns: Some(duration_ns),
+                reranker: None,
             }))
         }
 
@@ -621,6 +694,52 @@ mod tests {
     }
 
     #[test]
+    fn a_search_without_the_reranker_is_counted_and_not_timed() {
+        // SPEC-0003-R25: it is not a fast reranked search.
+        struct Scripted(Mutex<Vec<RerankerUse>>);
+        impl SearchTarget for Scripted {
+            fn run_query(&self, _query: &str, _clock: &dyn Clock) -> Result<Option<u64>> {
+                unreachable!("the detailed run is measured")
+            }
+
+            fn run_query_detailed(
+                &self,
+                _query: &str,
+                clock: &dyn Clock,
+            ) -> Result<Option<QueryExecution>> {
+                Ok(Some(QueryExecution {
+                    finished_ns: clock.now_ns(),
+                    stages: Vec::new(),
+                    query_embedding_ns: None,
+                    reranker: self.0.lock().expect("script").pop(),
+                }))
+            }
+        }
+        // Taken from the end; the first one taken is the warm-up.
+        let script = Scripted(Mutex::new(vec![
+            RerankerUse::Skipped("time_limit"),
+            RerankerUse::Fewer("few_candidates"),
+            RerankerUse::Skipped("reranker_error"),
+            RerankerUse::Skipped("time_limit"),
+            RerankerUse::Fewer("time_limit"),
+            RerankerUse::All,
+            RerankerUse::Skipped("warm_up"),
+        ]));
+        let clock = FakeClock::default();
+        let samples = measure_search_with(&clock, &script, &plan(1, 6), QueryCacheMode::Warm)
+            .expect("samples");
+        assert_eq!(samples.queries, 3, "only the searches that the model read");
+        assert_eq!(samples.samples_ms.len(), 3);
+        assert_eq!(samples.missing, 3);
+        assert_eq!(
+            samples.reranker.summary().expect("asked"),
+            "reranker skipped by 3 of 6 searches (reranker_error 1, time_limit 2); \
+             read fewer pairs than configured in 2 (few_candidates 1, time_limit 1)"
+        );
+        assert_eq!(RerankerTally::default().summary(), None);
+    }
+
+    #[test]
     fn perf_cold_query_cache_evicts_rerank_cache_between_runs() {
         // SPEC-0003-R25: `--stage reranked --query-cache cold` must evict both
         // query-embedding and reranker score caches before every execution so
@@ -658,6 +777,7 @@ mod tests {
                         duration_ns: rerank_ns,
                     }],
                     query_embedding_ns: Some(embed_ns),
+                    reranker: None,
                 }))
             }
 

@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** S6.2 to S6.9: the parts are built beside Wave 4 and are joined here one by one. Then S6.10.
+- **Next:** the measurements of S7.1, then the ADR of S7.3.
 - **Work in progress:** none on this branch. Waves 1, 2, 3, and 5 are done, each with its pull request.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0114, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
@@ -461,7 +461,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 - [ ] S7.1 Compare, within S6: 10, 20, 30 documents; one or two passages; with and without the
   name and folder in what it reads. The order is measured without the time limit (D20). Then count,
   on the emulated T1 machine and on a busy one, how many searches the limit leaves without it (E11)
-- [ ] S7.2 The promised tests of SPEC-0010-R45 and R49, for the new rule. The blocking search
+- [x] S7.2 The promised tests of SPEC-0010-R45 and R49, for the new rule. The blocking search
   gives its snapshot back before the reranker, as a session does
 - [ ] S7.3 ADR: on or off by default, by gate Q6 (at least 3.0 points, significant, within S6)
 
@@ -469,7 +469,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 The first numbers (−1.2 points on average) say that it stays off by default.
 **Gates:** Q2, Q6, S6.
 **Tests:** `rerank_call_uses_configured_options`, `search_completes_while_reranker_holds_a_barrier`,
-`search_completes_while_reranker_holds_a_barrier_blocking` (in [`failing-tests/`](failing-tests/)).
+`search_completes_while_reranker_holds_a_barrier_blocking`.
 
 ### Wave 8 — What goes into the index
 
@@ -711,7 +711,7 @@ for new indexing; a tie keeps what exists.
   - the blocking `search` keeps its read snapshot while the reranker works, so another call that
     clears the history waits for the reranker (E9). A session, which the application uses, does not.
 - Options: `#[ignore]` in the tree; a branch; a patch file with the plan.
-- Chosen: patch files in [`failing-tests/`](failing-tests/). The step that repairs the cause applies
+- Chosen: patch files in the folder `failing-tests/` of this plan (empty and gone since S7.2). The step that repairs the cause applies
   its file with `git apply`, and the test goes to the tree with the repair, as section 6 of `AGENTS.md`
   asks. The list of excused names says where they are. The status of the requirements says what is open.
 - `os_component_tier_loads_no_graph_and_no_session` had nothing to test: no code has a component of
@@ -1478,3 +1478,6 @@ for new indexing; a tie keeps what exists.
   and text, on a thread of its own, and the quick list does not wait for it. A replaced search stops inside SQLite (p50
   27 µs, p95 50 µs after the cancel) and inside the scan of the vectors, and does not count as busy. The gates S1, S2,
   and S4 are measured in S6.10.
+- 2026-12-26 — llm:claude-opus-5-6 — S7.2 and the code of S7.1. The blocking search gives its read back before the model
+  reads. The time limit counts from the submission (finding E12). `perf` says how many searches had no reranker. The
+  knob `rerank.with_name` is off. The measurements of S7.1 come next.

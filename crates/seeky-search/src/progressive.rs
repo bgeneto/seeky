@@ -113,7 +113,8 @@ pub struct ProgressiveOptions<'a> {
     pub dense: &'a mut dyn DenseQuerySource,
     /// Only lowers the class budget of the query (SPEC-0002-R28).
     pub stop_after: Option<Emission>,
-    /// Monotonic session start, for the budget decisions that are reported.
+    /// When the request of this pass began. The S6 time of the reranker counts
+    /// from it (SPEC-0010-R44).
     pub started: Instant,
     /// Where a pass that ends at `Refined` publishes its state, when the caller
     /// keeps one for a later reranked-only pass (SPEC-0002-R28).

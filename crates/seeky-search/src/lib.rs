@@ -134,10 +134,10 @@ pub use document::{
 };
 pub use outcome::{HitSources, RankingOutcome, SearchResult};
 pub use pipeline::{
-    RefinedState, SearchParameters, search_reranked_from_refined, search_with_ranking,
-    search_with_ranking_in, search_with_ranking_layered_in, search_with_ranking_measured_in,
-    search_with_ranking_progressive_in, search_with_ranking_reranked,
-    search_with_ranking_reranked_in,
+    BlockingPass, RefinedState, SearchParameters, finish_blocking_pass,
+    search_reranked_from_refined, search_until_reranked_in, search_with_ranking,
+    search_with_ranking_in, search_with_ranking_layered_in, search_with_ranking_progressive_in,
+    search_with_ranking_reranked, search_with_ranking_reranked_in,
 };
 pub use progressive::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, NoDenseQuery,

@@ -6239,7 +6239,23 @@ impl Engine {
         // The engine owns the reranker and the process-local score cache (WP-4.8
         // wiring); the default build has no model and reports `NoModel`.
         let reranker = reranker_for_pass(&self.inner, &ranking);
-        let outcome = {
+        // S3.4: the pass predicts with the rolling measured cost and reports
+        // the cost it measured back to it.
+        let rerank_clock = self
+            .inner
+            .rerank_clock
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone());
+        let cost_sink = |per_pair_ms: f64| self.inner.rerank_cost.record(per_pair_ms);
+        let wiring = RerankWiring {
+            reranker: reranker.as_deref(),
+            cache: Some(&self.inner.rerank_cache),
+            per_pair_ms: self.inner.rerank_cost.for_pass(),
+            clock: rerank_clock.as_deref(),
+            cost_sink: Some(&cost_sink),
+        };
+        let first_parts = {
             // The generation that the vector was made for.
             let snapshot = self.inner.store.read_leased(&lease)?;
             let allowed = filter
@@ -6252,22 +6268,6 @@ impl Engine {
                 snapshot.vector(seeky_core::Modality::Text)
             } else {
                 Ok(None)
-            };
-            // S3.4: the pass predicts with the rolling measured cost and
-            // reports the cost it measured back to it.
-            let rerank_clock = self
-                .inner
-                .rerank_clock
-                .read()
-                .ok()
-                .and_then(|slot| slot.clone());
-            let cost_sink = |per_pair_ms: f64| self.inner.rerank_cost.record(per_pair_ms);
-            let wiring = RerankWiring {
-                reranker: reranker.as_deref(),
-                cache: Some(&self.inner.rerank_cache),
-                per_pair_ms: self.inner.rerank_cost.for_pass(),
-                clock: rerank_clock.as_deref(),
-                cost_sink: Some(&cost_sink),
             };
             let parameters = seeky_search::SearchParameters {
                 query: &request.query,
@@ -6288,31 +6288,34 @@ impl Engine {
                 telemetry: options.telemetry,
             };
             let pass = |measure: Option<&mut ScoreMeasurement>| {
-                match measure {
-                    Some(measure) => seeky_search::search_with_ranking_measured_in(
-                        &parameters,
-                        &ranking,
-                        &environment,
-                        &wiring,
-                        measure,
-                    ),
-                    None => seeky_search::search_with_ranking_reranked_in(
-                        &parameters,
-                        &ranking,
-                        None,
-                        &environment,
-                        &wiring,
-                    ),
-                }
+                seeky_search::search_until_reranked_in(
+                    &parameters,
+                    &ranking,
+                    &environment,
+                    &wiring,
+                    measure,
+                )
                 .map_err(|error| map_search_error(error.into()))
             };
-            let mut measures = measures.iter_mut();
-            let outcome = pass(measures.next())?;
-            for measure in measures {
-                pass(Some(measure))?;
+            let mut later = measures.iter_mut();
+            let mut first_parts = vec![pass(later.next())?];
+            for measure in later {
+                first_parts.push(pass(Some(measure))?);
             }
-            outcome
+            first_parts
         };
+        // R45: the snapshot ended with the block above, and the lease ends
+        // here. The reranker reads what the passes hand over.
+        drop(lease);
+        let mut measures = measures.iter_mut();
+        let mut finished = first_parts.into_iter().map(|first| {
+            seeky_search::finish_blocking_pass(first, &ranking, &wiring, measures.next())
+                .map_err(|error| map_search_error(error.into()))
+        });
+        let outcome = finished.next().ok_or_else(|| internal!("no pass ran"))??;
+        for later in finished {
+            later?;
+        }
 
         // SPEC-0010 §4.3: the diagnostics projection drops the query text, the
         // document groups, duplicate clusters, and every path. Build it before
@@ -6655,10 +6658,11 @@ impl Engine {
 
     /// Pin the time source the reranked stage measures with (S3.4).
     ///
-    /// Hidden: production keeps the stage's monotonic pass clock, because the
-    /// engine clock ticks in epoch milliseconds and the reranker's S6 arithmetic
-    /// subtracts the pass start from it. A test pins a stepping clock here to
-    /// assert the measured per-pair cost without a sleep.
+    /// Hidden: production counts from the start of the search with a monotonic
+    /// clock, because the engine clock ticks in epoch milliseconds and the
+    /// reranker's S6 arithmetic reads the time that the search has taken. A
+    /// test pins a stepping clock here to assert the measured per-pair cost
+    /// without a sleep.
     #[doc(hidden)]
     pub fn set_rerank_clock_for_test(&self, clock: Option<Arc<dyn seeky_search::RerankTime>>) {
         if let Ok(mut slot) = self.inner.rerank_clock.write() {
@@ -6732,6 +6736,7 @@ impl Engine {
         request: &SearchRequest,
         options: &SearchSessionOptions,
     ) -> Result<SearchSession> {
+        let submitted = Instant::now();
         let (limit, filter) = validate_session_request(self, request, options)?;
         let interactive = options.search.mode == SearchMode::Interactive;
         let crate::session::AdmittedSession {
@@ -6765,6 +6770,7 @@ impl Engine {
                         .map(|engine| engine.descriptor().provider.label().to_ascii_uppercase())
                 })
                 .unwrap_or_else(|| "BM25".to_string()),
+            submitted,
         };
         let inner = Arc::clone(&self.inner);
         let worker_state = Arc::clone(&state);
@@ -7222,6 +7228,9 @@ struct SessionJob {
     filter: Option<ResolvedFilter>,
     ranking: RankingConfig,
     backend: String,
+    /// When the engine took the query: the time of the reranker counts from
+    /// it (SPEC-0010-R44).
+    submitted: Instant,
 }
 
 /// Upper bound on the retained `Refined` handoff (SPEC-0002-R28).
@@ -8054,7 +8063,6 @@ fn run_session_pass(
         typed_filters: analysis.typed_filters.clone(),
         query_vector: &query_vector,
     };
-    let started = observer.started;
     // Only a pass that can end at `Refined` while a model is installed offers
     // its state to the two-tier handoff (SPEC-0002-R28).
     let mut handoff = SessionHandoffSink {
@@ -8076,7 +8084,7 @@ fn run_session_pass(
         observer: &mut observer,
         dense: &mut dense,
         stop_after: job.options.stop_after,
-        started,
+        started: job.submitted,
         handoff: handoff_enabled
             .then_some(&mut handoff as &mut dyn seeky_search::RefinedHandoffSink),
     };
@@ -8140,13 +8148,12 @@ fn run_rerank_only_pass(
         typed_filters: read.typed_filters,
         query_vector: &query_vector,
     };
-    let started = observer.started;
     let mut dense = seeky_search::NoDenseQuery;
     let mut options = ProgressiveOptions {
         observer: &mut observer,
         dense: &mut dense,
         stop_after: None,
-        started,
+        started: job.submitted,
         handoff: None,
     };
     seeky_search::search_reranked_from_refined(
@@ -11741,6 +11748,105 @@ mod tests {
         );
         engine.shutdown().expect("shutdown");
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_session_counts_the_time_from_the_moment_the_engine_took_the_query() {
+        // SPEC-0010-R44: the worker of the session is held back for all of the
+        // S6 time before its pass begins, so no reranked list follows.
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        struct UnaskedReranker {
+            descriptor: seeky_core::ActiveModelDescriptor,
+        }
+        impl seeky_core::CrossEncoderReranker for UnaskedReranker {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn score_pairs(
+                &self,
+                _query: &str,
+                _passages: &[&str],
+                _options: seeky_core::RerankOptions,
+                _cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<f32>, seeky_core::InferError> {
+                panic!("the search had no time left")
+            }
+        }
+
+        let dir = scratch_dir("session-time-from-submission");
+        let root = dir.join("docs");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("alpha.txt"), "needle in the haystack").unwrap();
+        let engine = Engine::open_lexical_for_test(
+            EngineConfig {
+                data_dir: dir.join("data"),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+        )
+        .unwrap();
+        engine.index_path(&root).unwrap();
+        let mut ranking = engine.ranking_config();
+        ranking.rerank.enabled = true;
+        ranking.rerank.skip_margin = None;
+        engine.set_ranking_config(ranking).unwrap();
+        engine.set_reranker_for_test(Some(Arc::new(UnaskedReranker {
+            descriptor: seeky_core::ActiveModelDescriptor {
+                role: seeky_core::ModelRole::Rerank,
+                id: "rerank/fixture".to_string(),
+                revision: "r1".to_string(),
+                component: "text".to_string(),
+                modality: seeky_core::Modality::Text,
+                variant_id: "fp32-cpu".to_string(),
+                precision: seeky_core::Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: None,
+                space_id: None,
+                parity_group: None,
+                tokenizer_revision: Some("tok-v1".to_string()),
+                preprocessing: "tok-v1".to_string(),
+                sha256: "c".repeat(64),
+            },
+        })));
+
+        // The worker reads this slot before its pass begins.
+        let held = engine.inner.rerank_clock.write().unwrap();
+        let session = engine
+            .start_search(
+                &SearchRequest {
+                    query: "needle".into(),
+                    limit: Some(5),
+                    utc_offset_minutes: None,
+                    typing: false,
+                },
+                &SearchSessionOptions::default(),
+            )
+            .unwrap();
+        // Not a wait for anything: the search takes all of its time here.
+        std::thread::sleep(std::time::Duration::from_millis(
+            seeky_core::S6_RERANK_BUDGET_MS,
+        ));
+        drop(held);
+
+        let mut refined = Vec::new();
+        loop {
+            match session.next() {
+                crate::session::SearchPoll::Finished(_) => break,
+                crate::session::SearchPoll::Update(update) => {
+                    if update.stage == seeky_core::Emission::Refined {
+                        refined.push(update.is_final);
+                    }
+                }
+                crate::session::SearchPoll::Timeout => {}
+            }
+        }
+        assert_eq!(refined, [true]);
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

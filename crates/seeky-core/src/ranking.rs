@@ -242,6 +242,10 @@ pub struct RerankConfig {
     /// What the probability of the reranker adds to the score of a document
     /// that it read (R91).
     pub weight: f64,
+    /// Whether the model reads, on a line before each passage, the folders
+    /// below the registered folder and the file name without its extension.
+    #[serde(default)]
+    pub with_name: bool,
 }
 
 impl Default for RerankConfig {
@@ -259,6 +263,7 @@ impl Default for RerankConfig {
             cache_capacity: 1024,
             latency_budget_ms: None,
             weight: 0.35,
+            with_name: false,
         }
     }
 }
@@ -913,6 +918,7 @@ impl RerankConfig {
             ("skip_margin", optional_number(self.skip_margin)),
             ("token_budget", integer(self.token_budget)),
             ("weight", number(self.weight)),
+            ("with_name", boolean(self.with_name)),
         ])
     }
 }
@@ -1801,7 +1807,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "bf0d7f640af56f74e6e7f7d2e64ec17025f0f8bfcfe9377f68d36ca96419adf7";
+        "a3e3c5339b215737681d15d75359d313e3c5bc5d38a5a3b9b129632e77ad29ed";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -1863,6 +1869,7 @@ mod tests {
         assert_eq!(config.rerank.cache_capacity, 1024);
         assert_eq!(config.rerank.latency_budget_ms, None);
         assert!((config.rerank.weight - 0.35).abs() < f64::EPSILON);
+        assert!(!config.rerank.with_name);
         assert_eq!(S6_RERANK_BUDGET_MS, 500);
         // R44: the configured depth keeps the ADR-0027 ten-pair floor.
         assert!(config.rerank.max_pairs >= RERANK_PAIR_FLOOR);
@@ -2256,6 +2263,7 @@ mod tests {
             |c| c.dedupe.passage_cosine_threshold = Some(0.95),
             |c| c.rerank.skip_margin = Some(0.5),
             |c| c.rerank.weight = 0.5,
+            |c| c.rerank.with_name = true,
             |c| c.length.buckets[0].factor = 0.9,
             |c| c.query.date_locales = vec![DateLocale::En],
             |c| c.snippets.enabled = false,
@@ -2271,6 +2279,16 @@ mod tests {
             assert!(seen.insert(changed), "hash collision on a semantic change");
         }
         assert_eq!(base.clone().config_hash(), base.config_hash());
+    }
+
+    #[test]
+    fn a_document_without_the_name_knob_reads_without_a_name() {
+        // SPEC-0010-R3: an existing file keeps its meaning.
+        let mut document = serde_json::to_value(RankingConfig::default()).expect("serializes");
+        let rerank = document["rerank"].as_object_mut().expect("a section");
+        assert!(rerank.remove("with_name").is_some(), "the knob is written");
+        let read: RankingConfig = serde_json::from_value(document).expect("reads");
+        assert_eq!(read, RankingConfig::default());
     }
 
     #[test]
