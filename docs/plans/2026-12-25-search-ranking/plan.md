@@ -1,8 +1,8 @@
 # Search that finds and orders like a person expects
 
-- **Status:** draft
+- **Status:** in progress
 - **Owner:** llm:claude-opus-5-6
-- **Approved:**
+- **Approved:** maintainer, 2026-12-25
 - **Updated:** 2026-12-25
 - **Branch:** plan/2026-12-25-search-ranking (each wave lands by its own pull request)
 - **Records:** see the table [Records](#records). New ADRs: measurements expire (Wave 1); every
@@ -12,12 +12,12 @@
 
 ## Current state
 
-- **Next:** approval by the maintainer. Then S1.1.
+- **Next:** S1.1, the ADR and the spec amendments of Wave 1, reviewed before the code.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
 - **Notes for the next agent:** [`findings.md`](findings.md) ties every finding to a step;
   a step may not be dropped without changing its line there. [`evidence.md`](evidence.md)
-  holds the measurements. Pull request 233 lands first: this plan uses its list of function
+  holds the measurements. Pull request 233 is on `main`: this plan uses its list of function
   words. Measure on a copy of an index, never on the data folder of the maintainer.
 
 ## Context and goal
@@ -541,3 +541,5 @@ for new indexing; a tie keeps what exists.
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
   screen, and changed after an independent review (D3); waits for approval.
+- 2026-12-25 — llm:claude-opus-5-6 — approved by the maintainer, with the recommendations of the
+  three open questions. Pull request 233 is merged. Next: S1.1.
