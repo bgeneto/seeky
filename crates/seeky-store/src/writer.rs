@@ -25,7 +25,7 @@ use seeky_core::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
@@ -363,11 +363,46 @@ impl<T> Pending<T> {
     }
 }
 
+/// The pause of a full disk (SPEC-0006-R15).
+///
+/// One number: odd while writes are paused, and larger after every
+/// [`Self::resume`]. So a refusal can tell whether writes were resumed since its
+/// transaction began: it then says nothing about the disk as it is now.
+#[derive(Debug, Default)]
+pub(crate) struct WritePause(AtomicU64);
+
+impl WritePause {
+    pub(crate) fn is_on(&self) -> bool {
+        self.0.load(Ordering::SeqCst) % 2 == 1
+    }
+
+    /// What a transaction that begins now gives to [`Self::refused`]; `None`
+    /// while writes are paused.
+    fn begin(&self) -> Option<u64> {
+        let now = self.0.load(Ordering::SeqCst);
+        now.is_multiple_of(2).then_some(now)
+    }
+
+    /// The disk refused a transaction. Returns whether that paused the writes.
+    fn refused(&self, begun: u64) -> bool {
+        let paused = begun + 1;
+        self.0
+            .compare_exchange(begun, paused, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    pub(crate) fn resume(&self) {
+        // The next even number.
+        let next = |now: u64| (now | 1) + 1;
+        self.0.update(Ordering::SeqCst, Ordering::SeqCst, next);
+    }
+}
+
 /// Cheap cloneable handle that submits work to the writer actor.
 #[derive(Clone)]
 pub struct WriterHandle {
     pub(crate) sender: SyncSender<StoreMessage>,
-    pub(crate) paused: Arc<AtomicBool>,
+    pub(crate) pause: Arc<WritePause>,
 }
 
 impl WriterHandle {
@@ -378,7 +413,7 @@ impl WriterHandle {
     /// `WritesPaused` after a full-disk failure until
     /// [`crate::Store::resume_writes`], `WriterClosed` when the thread is gone.
     pub fn submit(&self, command: WriteCommand) -> Result<Pending<ChangeSeq>> {
-        if self.paused.load(Ordering::SeqCst) {
+        if self.pause.is_on() {
             return Err(StoreError::WritesPaused);
         }
         let (reply, receiver) = std::sync::mpsc::channel();
@@ -435,7 +470,8 @@ impl UnitDelta {
 pub(crate) struct WriterState {
     conn: Connection,
     commit_seq: u64,
-    paused: bool,
+    /// When the current transaction began (R15).
+    begun: u64,
     /// One-shot full-volume fault injected by a test hook.
     fail_sqlite_full: bool,
     /// Exact totals, so that no commit scans a table. `None` while the store
@@ -512,7 +548,7 @@ fn next_message(
 }
 
 fn count_step(inner: &StoreInner, state: &mut WriterState) {
-    if inner.checks.pages_pending() || inner.paused.load(Ordering::SeqCst) {
+    if inner.checks.pages_pending() || inner.pause.is_on() {
         state.counting.schedule(COUNTING_BLOCKED);
         return;
     }
@@ -867,16 +903,13 @@ fn process_batch(
         commit_seq = state.commit_seq
     );
     let _entered = span.enter();
-    if state.paused && !inner.paused.load(Ordering::SeqCst) {
-        // `resume_writes` cleared the store-level pause.
-        state.paused = false;
-    }
-    if state.paused || inner.paused.load(Ordering::SeqCst) {
+    let Some(begun) = inner.pause.begin() else {
         for flight in batch {
             let _ = flight.reply.send(Err(StoreError::WritesPaused));
         }
         return Vec::new();
-    }
+    };
+    state.begun = begun;
 
     if let Err(error) = state.conn.execute_batch("BEGIN IMMEDIATE") {
         let failure = sqlite_to_store_error(error);
@@ -1150,9 +1183,7 @@ fn fail_batch(
     batch: Vec<(InFlight, Result<()>)>,
     error: &StoreError,
 ) {
-    if matches!(error, StoreError::DiskFull) {
-        state.paused = true;
-        inner.paused.store(true, Ordering::SeqCst);
+    if matches!(error, StoreError::DiskFull) && inner.pause.refused(state.begun) {
         inner.emit(&StorageEvent::DiskFull);
     }
     for (flight, _) in batch {
@@ -1305,14 +1336,14 @@ fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
     if inner.checks.pages_pending() {
         return;
     }
+    let begun = inner.pause.begin();
     if let Err(error) =
         generations::apply_outbox(&state.conn, &inner.index_dir, applier.as_ref(), &|| {
             inner.exit.stopping()
         })
         && matches!(error, StoreError::DiskFull)
+        && begun.is_some_and(|begun| inner.pause.refused(begun))
     {
-        state.paused = true;
-        inner.paused.store(true, Ordering::SeqCst);
         inner.emit(&seeky_core::StorageEvent::DiskFull);
     }
     // Otherwise the outbox keeps the work; the next open replays it (R17).
@@ -3274,7 +3305,7 @@ pub(crate) fn writer_state(
     WriterState {
         conn,
         commit_seq,
-        paused: false,
+        begun: 0,
         fail_sqlite_full,
         totals,
         vector_counts: BTreeMap::new(),

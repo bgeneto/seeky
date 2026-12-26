@@ -2,8 +2,7 @@
 //!
 //! ADR-0042 pins the manifest by compiling it into the application, so the
 //! release path never calls this module; it remains for a future remote
-//! catalog and for the non-shipping SPEC-0015 release-trust helper. Nothing
-//! here fetches a key or generates one (SPEC-0013-R3).
+//! catalog. Nothing here fetches a key or generates one (SPEC-0013-R3).
 //!
 //! The original verification order is preserved for that future use:
 //! `signing_key_id` (untrusted bytes, key selection only) → signature over the

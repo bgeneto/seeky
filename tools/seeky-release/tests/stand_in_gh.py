@@ -69,6 +69,10 @@ elif command == "release list":
     listed = [{"tagName": tag, "isDraft": one["draft"]} for tag, one in releases.items()]
     listed = listed[: int(option("--limit", "30"))]
     print(json.dumps([{field: one[field] for field in fields} for one in listed]))
+elif command == "release view":
+    release = releases.get(rest[0]) or end("release not found")
+    viewed = {"isDraft": release["draft"], "assets": release.get("assets", [])}
+    print(json.dumps({field: viewed[field] for field in option("--json").split(",")}))
 elif command == "release create":
     assert "--verify-tag" in rest, "a tag that does not exist would be made"
     # The worst case: a draft beside a public release of the same tag, where the next calls find

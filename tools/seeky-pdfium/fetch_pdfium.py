@@ -12,7 +12,7 @@ Both the downloaded archive and the extracted library are pinned by byte size
 and SHA-256 in `pins.json`, so a re-tagged or tampered archive is refused, and
 an archive that holds a different library than the reviewed one is refused too.
 The archive digest is the upstream one: `bblanchon/pdfium-binaries` publishes a
-SHA-256 for every release asset (SPEC-0015-R26 records the reviewed version).
+SHA-256 for every release asset (`release.json` of each release names the version).
 
 Internal tooling (ADR-0008): never a workspace member, never shipped, stdlib
 only, and the only network access is a `GET` of a pinned `https://` URL.

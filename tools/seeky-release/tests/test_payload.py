@@ -1,8 +1,9 @@
-"""What a release may contain (SPEC-0015 R2, R11, R20, R30)."""
+"""What a release may contain (SPEC-0015 R2, R11, R17, R20, R30, R35)."""
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -95,7 +96,7 @@ ADDED = {
     "msi": ("Seeky_1.2.3_x64_en-US.msi",),
     "nsis": ("$PLUGINSDIR/System.dll", "$PLUGINSDIR/modern-wizard.bmp", "uninstall.exe"),
     "appimage": tuple(f"squashfs-root/{name}" for name in BUILDER_FILES),
-    "deb": TAURI_FILES,
+    "deb": (*TAURI_FILES, "DEBIAN/control", "DEBIAN/md5sums"),
     "rpm": TAURI_FILES,
 }
 
@@ -130,9 +131,13 @@ class Installer:
     def put(self, name: str, content: bytes = b"made up") -> None:
         self.write(f"unpacked/{self.package.folder}{name}", content)
 
-    def add_to_program(self, texts: bytes, stamp: int = 0x17650F39) -> None:
-        known = b"".join(payload.ADDRESSES)
-        self.put(self.package.files[0], windows_program(stamp, self.texts + texts + known))
+    def add_to_program(
+        self, texts: bytes, stamp: int = 0x17650F39, downloads: bytes | None = None
+    ) -> None:
+        if downloads is None:
+            downloads = payload.DOWNLOAD_LIST.read_bytes()
+        texts = self.texts + texts + b"".join(payload.ADDRESSES) + downloads
+        self.put(self.package.files[0], windows_program(stamp, texts))
 
     def problems(self) -> list[str]:
         return payload.look_inside(
@@ -145,6 +150,44 @@ class PayloadTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="seeky-payload-")
         self.addCleanup(temporary.cleanup)
         return Path(temporary.name)
+
+    def look_at(
+        self, installers: dict[str, Installer], scripts: bytes = b"", without: str = ""
+    ) -> tuple[int, str, Path]:
+        """`main` over these installers, with nothing unpacked for real and no `rpm`. Gives its
+        result, its output, and the folder of the lists."""
+
+        bundles = self.folder()
+        pages = self.folder()
+        for name, content in Installer.pages.items():
+            (pages / name).parent.mkdir(exist_ok=True)
+            (pages / name).write_bytes(content)
+        for kind, installer in installers.items():
+            (bundles / kind).mkdir()
+            if kind != without:
+                name = installer.package.name.replace("*", "Seeky")
+                (bundles / kind / name).write_bytes(b"packed")
+
+        def unpack(package: payload.Package, file: Path, folder: Path) -> None:
+            for path in (installers[file.parent.name].folder / "unpacked").iterdir():
+                path.rename(folder / path.name)
+
+        self.asked: list[tuple[str, ...]] = []
+
+        def ask_rpm(file: Path, *questions: str) -> bytes:
+            self.asked.append(questions)
+            return scripts if "--scripts" in questions else b"libc.so.6\n"
+
+        lists = bundles / "lists" / "here"
+        given = ["--bundles", str(bundles), "--formats", ",".join(installers)]
+        given += ["--pages", str(pages), "--contents", str(lists)]
+        output = io.StringIO()
+        with (
+            mock.patch.object(payload, "unpack", unpack),
+            mock.patch.object(payload, "ask_rpm", ask_rpm),
+            contextlib.redirect_stdout(output),
+        ):
+            return payload.main(given), output.getvalue(), lists
 
     def assert_refused(self, installer: Installer, text: str) -> None:
         problems = installer.problems()
@@ -331,31 +374,17 @@ class PayloadTest(unittest.TestCase):
 
         self.assertEqual(set(payload.PACKAGES), {kind for _, kind in tag_release.INSTALLERS})
 
-        def unpack(package: payload.Package, file: Path, folder: Path) -> None:
-            for path in (installers[file.parent.name].folder / "unpacked").iterdir():
-                path.rename(folder / path.name)
-
         for formats in ("msi,nsis", "appimage,deb,rpm"):
             kinds = formats.split(",")
             faults = [(kind, fault) for kind in kinds for fault in ("no installer", "an address")]
             for wrong, fault in [("", ""), *faults]:
                 with self.subTest(formats, wrong=wrong, fault=fault):
                     installers = {kind: Installer(self, kind) for kind in kinds}
-                    bundles = self.folder()
-                    for kind, installer in installers.items():
-                        (bundles / kind).mkdir()
-                        if (kind, fault) != (wrong, "no installer"):
-                            name = installer.package.name.replace("*", "Seeky")
-                            (bundles / kind / name).write_bytes(b"packed")
-                        if (kind, fault) == (wrong, "an address"):
-                            installer.add_to_program(b"http://a.bc")
-                    given = ["--bundles", str(bundles), "--formats", formats]
-                    given += ["--pages", str(installer.folder / "pages")]
-                    with (
-                        mock.patch.object(payload, "unpack", unpack),
-                        contextlib.redirect_stdout(io.StringIO()),
-                    ):
-                        self.assertEqual(payload.main(given), 1 if wrong else 0)
+                    if fault == "an address":
+                        installers[wrong].add_to_program(b"http://a.bc")
+                    without = wrong if fault == "no installer" else ""
+                    code, _, _ = self.look_at(installers, without=without)
+                    self.assertEqual(code, 1 if wrong else 0)
 
         # The step itself, with a `python` that notes what it was asked for and fails.
         github = workflow.GitHub(self.folder() / "github")
@@ -371,6 +400,10 @@ class PayloadTest(unittest.TestCase):
             failure, _ = github.run_job({"steps": [look]}, support.REPO_ROOT, values)
             self.assertIsNotNone(failure, build["id"])
             asked = (github.folder / "asked.txt").read_text(encoding="utf-8").splitlines()
+            # Where the lists go is for the workflow to say.
+            at = asked.index("--contents")
+            self.assertTrue(asked.pop(at + 1))
+            asked.pop(at)
             expected = ["tools/seeky-release/payload.py"]
             expected += ["--bundles", f"target/{build['target']}/release/bundle"]
             expected += ["--formats", build["bundles"], "--pages", "apps/desktop/dist"]
@@ -389,6 +422,98 @@ class PayloadTest(unittest.TestCase):
         self.assertNotIn("if", steps[copied])
         for step in BUNDLE["steps"][: BUNDLE["steps"].index(steps[copied])]:
             self.assertNotIn("release-bundles", step.get("run", ""))
+
+    def test_the_program_has_the_list_of_the_record(self) -> None:
+        """R17: what the program downloads is what this commit says."""
+
+        downloads = payload.DOWNLOAD_LIST.read_bytes()
+        refused = "the program has not the list of downloads of this commit"
+        for kind in payload.PACKAGES:
+            for other in (b"", downloads[:-1], downloads.replace(b'"', b"'", 1)):
+                with self.subTest(kind=kind, length=len(other)):
+                    installer = Installer(self, kind)
+                    installer.add_to_program(b"", downloads=other)
+                    self.assertEqual(installer.problems(), [refused])
+
+    def test_the_list_has_links_rights_and_what_the_system_is_told(self) -> None:
+        """R35: two builds are compared by these lists."""
+
+        kinds = ("nsis", "appimage", "deb", "rpm")
+        installers = {kind: Installer(self, kind) for kind in kinds}
+        # Windows cannot show a right to run, and asks for a special right to make a link.
+        posix = os.name == "posix"
+        if posix:
+            (installers["deb"].folder / "unpacked" / "usr/bin/seeky").chmod(0o755)
+            link = installers["appimage"].folder / "unpacked" / "squashfs-root" / "AppRun"
+            link.unlink()
+            link.symlink_to("usr/bin/seeky")
+        code, output, lists = self.look_at(installers)
+        self.assertEqual(code, 0, output)
+
+        written = {kind: (lists / f"{kind}.json").read_bytes() for kind in kinds}
+        listed = {kind: json.loads(content) for kind, content in written.items()}
+        for content in written.values():
+            self.assertTrue(content.startswith(b'{\n  "files": {\n    "'))
+            self.assertNotIn(b"\r", content)
+        for kind, one in listed.items():
+            package = payload.PACKAGES[kind]
+            own = sorted(package.folder + name for name in package.files)
+            self.assertEqual(one["ours"], own, kind)
+            names = {*own, *ADDED[kind], *(["(needs)"] if kind == "rpm" else [])}
+            self.assertEqual(list(one["files"]), sorted(one["files"]), kind)
+            # On Windows `Seeky.png` and `seeky.png` are one file.
+            found, expected = ({name.lower() for name in them} for them in (one["files"], names))
+            self.assertEqual(found, expected, kind)
+
+        def entry(content: bytes, run: bool = False) -> dict[str, object]:
+            return {"sha256": hashlib.sha256(content).hexdigest(), "run": run}
+
+        files = listed["nsis"]["files"]
+        self.assertEqual(files["resources/pdfium/pdfium.dll"], entry(b"made up"))
+        self.assertEqual(files["uninstall.exe"], entry(b"made up"))
+        # Python says on Windows that one may run an `.exe`.
+        self.assertFalse(files["seeky.exe"]["run"])
+        self.assertEqual(listed["deb"]["files"]["DEBIAN/control"], entry(b"made up"))
+        self.assertEqual(listed["deb"]["files"]["usr/bin/seeky"]["run"], posix)
+        link = listed["appimage"]["files"]["squashfs-root/AppRun"]
+        self.assertEqual(link, {"link": "usr/bin/seeky"} if posix else entry(b"made up"))
+        self.assertEqual(listed["rpm"]["files"]["(needs)"], entry(b"libc.so.6\n"))
+        questions = ("--requires", "--provides", "--conflicts", "--obsoletes")
+        self.assertIn(questions, self.asked)
+        # Only so are the files that tell the system in the folder.
+        self.assertIn("--raw-extract", payload.PACKAGES["deb"].unpack)
+
+    def test_the_order_of_the_md5sums_is_no_difference(self) -> None:
+        """R35: the disk of the builder decides that order. A changed line is still seen."""
+
+        def listed(sums: bytes) -> dict[str, object]:
+            installer = Installer(self, "deb")
+            installer.put("DEBIAN/md5sums", sums)
+            code, output, lists = self.look_at({"deb": installer})
+            self.assertEqual(code, 0, output)
+            return json.loads((lists / "deb.json").read_bytes())["files"]
+
+        first = listed(b"11  usr/bin/seeky\n22  usr/lib/x\n")
+        self.assertEqual(first, listed(b"22  usr/lib/x\n11  usr/bin/seeky\n"))
+        self.assertNotEqual(first, listed(b"33  usr/bin/seeky\n22  usr/lib/x\n"))
+
+    def test_a_script_of_a_package_is_refused(self) -> None:
+        """R35: Seeky runs nothing when it is installed."""
+
+        for name in ("preinst", "postinst", "prerm", "postrm", "config", "triggers", "conffiles"):
+            with self.subTest(name):
+                installer = Installer(self, "deb")
+                installer.write(f"unpacked/DEBIAN/{name}", b"#!/bin/sh")
+                self.assert_refused(installer, f"DEBIAN/{name} is not expected")
+
+        script = b"postinstall scriptlet (using /bin/sh):\nrm -r made-up\n"
+        code, output, lists = self.look_at({"rpm": Installer(self, "rpm")}, scripts=script)
+        self.assertEqual(code, 1)
+        self.assertIn("Seeky.rpm: it runs a script at the installation", output)
+        self.assertNotIn("made-up", output)
+        self.assertIn(("--scripts", "--triggers", "--filetriggers"), self.asked)
+        # The list is written also then.
+        self.assertTrue((lists / "rpm.json").is_file())
 
     def test_dev_overrides_absent_from_release(self) -> None:
         """R30: no variable for developers in the program file, and one place that reads them."""
