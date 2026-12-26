@@ -674,6 +674,9 @@ for new indexing; a tie keeps what exists.
   proves nothing when nobody runs the test. One of them had failed since `sdc-v2` was published.
 - Decision: a step of the job that checks the specs runs them. They need no package, no network, and
   no large file: tried on a clone without the files of Git LFS, in 40 s.
+- Corrected the same day: two of the three test files of `context-bakeoff` need NumPy, which the trial had and
+  the CI machine does not, so the step failed there from the first day and nobody read it. No spec names a
+  test of that finished experiment. Only the test of its corpus runs in the CI now.
 
 ### D11 — What a list means that was cut before a filter (2026-12-26)
 
@@ -978,3 +981,5 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.18, first part: FiQA and NFCorpus leave `sdc-desk`, because their authors do not
   allow every use (C44, D23), and the English part of MLDR takes their place in the pinned sources. Nine tenths of the English
   text came from them. Next: the build, when the download is allowed.
+- 2026-12-26 — llm:claude-opus-5-6 — the CI step of S1.17 is repaired: it asked for a package that the CI machine does
+  not have (D10). The results of the CI are read after each push from now on.

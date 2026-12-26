@@ -213,13 +213,16 @@ jobs:
         run: python -m unittest discover -s tools/site-release/tests
 
       # The tests that SPEC-0003 and SPEC-0004 name for the corpora, the public
-      # datasets, and the judgments. They use no network and no package.
+      # datasets, and the judgments. They use no network and no package, so of
+      # context-bakeoff only the test of its corpus runs: the others need NumPy.
       - name: The data tools' own tests
         run: |
-          for tool in sdc-generator dataset-fetch qrels-drafter pool-drafter sdc-v2 context-bakeoff; do
+          for tool in sdc-generator dataset-fetch qrels-drafter pool-drafter sdc-v2; do
             echo "== $tool"
             PYTHONPATH="tools/$tool" python -m unittest discover -s "tools/$tool/tests"
           done
+          echo "== context-bakeoff, corpus"
+          python -m unittest discover -s tools/context-bakeoff/tests -p test_corpus.py
 
   compile:
     name: Compile (${{ matrix.os }})
