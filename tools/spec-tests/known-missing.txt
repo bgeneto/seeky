@@ -22,7 +22,6 @@ SPEC-0007-R9 done_job_rearms_on_a_signature_change  # not written yet
 SPEC-0007-R16 fast_commit_uses_one_writer_transaction_per_batch  # not written yet
 SPEC-0012-R3 gate_r3_peak_rss_with_accelerator  # not written yet
 SPEC-0012-R6 gate_r6_warm_start_with_compiled_cache  # not written yet
-SPEC-0008-R8 image_only_pdf_keeps_its_filename_entry_with_a_typed_reason  # written, and fails until S2.3 of plan 2026-12-25-search-ranking (failing-tests/ there)
 SPEC-0007-R41 index_path_runs_through_the_scheduler_and_is_single_flight  # not written yet
 SPEC-0007-R14 index_status_reads_no_user_files  # not written yet
 SPEC-0007-R35 indexer_progress_events_carry_ids_and_counts_only  # not written yet

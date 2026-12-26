@@ -571,8 +571,9 @@ Governed by [ADR-0023](../adr/0023-multimodal-ready-engine.md); candidates in
 ## 9. Tooling
 
 - `tools/seeky-bench` drives the real engine crates headlessly:
-  `index`, `eval`, `perf`, `compare`, `report`, `bakeoff` (§8), `desk-check`, `blind`.
-  Every one of them searches as the application does (SPEC-0003-R41).
+  `index`, `eval`, `perf`, `compare`, `report`, `bakeoff` (§8), `desk-check`,
+  `desk-questions`, `blind`. Those that search do it as the application does
+  (SPEC-0003-R41); `compare` and `report` only read records.
 - `crates/seeky-eval` implements loaders (BEIR-style `corpus/queries/qrels`
   layout plus SDC metadata), metrics, statistics, and report writers.
 - Microbenchmarks for hot paths use Rust benchmark harnesses (criterion/divan

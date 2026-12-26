@@ -37,6 +37,7 @@ State on 2026-12-25. Steps are those of the plan
 | [0031](../adr/0031-filename-index.md) | How a file name matches | | replaced by 0083 | |
 | [0033](../adr/0033-chunking-recipe-and-context-header.md), [0068](../adr/0068-structure-aware-chunking-default.md) | Longer passages that follow the structure of a document | | replaced by 0069 | |
 | [0035](../adr/0035-fusion-default.md) | The lists are joined by position, not by score | The first search; 40 questions | expired; its weights are replaced by 0054 | S4.5, S4.8 |
+| [0036](../adr/0036-q4-gate-counts-collapsible-duplicates.md) | Gate Q4 counts only the copies that the application may hide | The first search; 24 questions of `sdc-smoke` with many copies | the reason is a rule of the application, not a number: not affected; the rates of copies are expired | S2.12, S4.8 |
 | [0043](../adr/0043-default-text-embedding-model.md), [0048](../adr/0048-1-0-default-stack-confirmed-on-dev.md) | The embedding model `bekko-a8m` | Vectors alone, on `mldr-pt` and `beir-scifact`. The comparison of the three finalists in the application was planned and never made: its [report](results/2026-11-30-embedding-stage-c/report.md) is an empty form | vectors alone: not affected; as the choice for a real desk: expired | S8.2 |
 | [0048](../adr/0048-1-0-default-stack-confirmed-on-dev.md) | The set of defaults of version 1.0 | The first search; `sdc-v2` | expired; parts replaced by 0051, 0054, 0067, 0083 | S4.12 |
 | [0051](../adr/0051-progressive-ranking-default.md) | No step that spreads the results over more subjects | Application of 2026-11-30; `sdc-v2` | expired | S8.5 |
@@ -58,6 +59,10 @@ it reads 2,521 files that the old one skipped. That does not depend on the ranki
 
 These measured something other than the order of the results. Each one expires when the thing in the
 second column changes.
+
+[0040](../adr/0040-locked-budgets-v1.md) locks the budgets for time and memory. A budget is a goal, so no
+measurement can make it expire. The numbers beside the goals are of the prototype and of its search: they no
+longer say how fast Seeky is. S6.10 of the plan measures S1 to S5 again.
 
 | ADR | What was measured |
 |---|---|

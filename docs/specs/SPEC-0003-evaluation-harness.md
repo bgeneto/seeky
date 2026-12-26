@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer pre-approval in /goal); v0.6 adds R35–R39, `Implemented` by plan `2026-12-06-performance-auto-storage-and-bench-hardening` Wave 2 (R37 lands with Wave 3) |
+| Status | Accepted (maintainer pre-approval in /goal); v0.6 adds R35–R39, `Implemented` by plan `2026-12-06-performance-auto-storage-and-bench-hardening` Wave 2 (R37 lands with Wave 3); v0.8 adds R40, and v0.9 adds R41–R49, `Implemented` by plan `2026-12-25-search-ranking` Wave 1 (49 of 49) |
 | Version | 0.15 (where a declared folder is looked up: R32, plan `2026-12-25-search-ranking` S1.9); 0.14 (`desk-questions`, plan `2026-12-25-search-ranking` S1.6); 0.13 (`desk-check`: R46, R48, plan `2026-12-25-search-ranking` S1.7); 0.12 (`blind`: R47, the same plan, S1.8); 0.11 (records show what a search gives for questions without an answer, plan `2026-12-25-search-ranking` S1.6); 0.10 (a filter typed in a question is part of the search that is measured: R32; an index says what it has read, and PDF files need a reader: R17, R43; names of tests corrected; plan `2026-12-25-search-ranking`); 0.9 (one pipeline, records that name what they measured, distinct questions, `desk-check`, and `blind`: R41–R49, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029)); 0.8 (R40: `index` refuses an SDC tree whose files do not carry their declared `modified_at`, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; 0.6: Phase 1 quality, statistics, reporting, performance, CI smoke; Q4 per ADR-0036; SPEC-0002 v2 run records use schema 2; R35–R39 add truthful `perf` stages, cache control, per-stage telemetry, a complete `measured_auto` set, and a per-role routing record in the configuration snapshot, plan `2026-12-06-performance-auto-storage-and-bench-hardening`) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.1, WP-1.2, WP-1.5, WP-1.6, WP-1.8 |
@@ -919,7 +919,8 @@ every heading and row label.
 
 ### 4.8 `seeky-bench` commands and flags
 
-All commands require `--output <dir>` except `report` and `desk-questions`, accept
+All commands require `--output <dir>` except `report`, `desk-questions`, and `blind` with `--lists` or
+`--score`, accept
 `--seed <string>` (statistics only; in `desk-check` and `desk-questions` it chooses the questions,
 `sdc-desk-v1` when none is given), and emit exit code 0 only on success.
 `eval`, `perf`, and `compare` also accept `--work-package <WP-x.y>`,

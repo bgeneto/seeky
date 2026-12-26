@@ -12,14 +12,20 @@
 
 ## Current state
 
-- **Next:** the questions of `sdc-desk-v1` (S1.6, S1.16): better words in the questions that a rule makes, then
-  the draft of the set, then its check by a second model. The report (S1.9) is being measured.
+- **Next:** repair what the independent review of the wave found (D22: C34 to C43 in
+  [`findings.md`](findings.md)), one commit for each group. Then the report (S1.9), with indexes and
+  records made again by the last commit: those of the days before have the faults C33 to C35.
 - **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
   `pool_drafter draft-questions`, `judgments draft`, `review-questions`, `apply-review`, `judgments trim`,
   `judgments freeze-split`; then `seeky-bench blind --lists`, `pool_drafter draft` and `review`,
-  `apply-review`, `judgments add-pool`, `judgments publish`. The questions are missing: a trial of the
-  whole draft has 89 or more of each kind in each split, and 59 of `other_languages`. Nothing of S1.9
-  is pushed. `sdc-desk` is built with the commands of
+  `apply-review`, `judgments add-pool`, `judgments publish`. The questions are missing, for two reasons:
+  - *Words.* A second model refused 47 of 117 questions that the rule makes: names that are only digits and
+    letters, words that are in most files, and words from two far places of one text. The maker is
+    being corrected (`tools/seeky-bench/src/desk_questions/`).
+  - *A decision.* The questions about texts of public datasets, and every pool, need a model that ADR-0026 and
+    ADR-0028 allow to read them (D16). It is in the [maintainer queue](../maintainer-queue.md). The
+    questions about synthetic files are too few of each kind to publish the set without it.
+- **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
@@ -27,8 +33,6 @@
   a step may not be dropped without changing its line there. [`evidence.md`](evidence.md)
   holds the measurements. Pull request 233 is on `main`: this plan uses its list of function
   words. Measure on a copy of an index, never on the data folder of the maintainer.
-  In the specs, a requirement that this wave changes says "text open until S1.x". That step
-  removes these words, and puts the new names of tests in the table §6.1 of the spec.
 
 ## Context and goal
 
@@ -161,7 +165,7 @@ supersedes that decision, in part or whole, and that the index of ADRs says so.
 
 | Wave | ADR | Specs |
 |---|---|---|
-| 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (R3, R4, R17, R25, R41, R69, R70), 0003 (R17 to R19, R41 to R49), 0004 (R24, R28 to R32), 0006 (R23, R30, R44), 0010 (R1, R4, R42, R58, R70) |
+| 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (R3, R4, R17, R25, R41, R42, R69, R70), 0003 (R17 to R19, R23, R24, R32, R41 to R49), 0004 (R15, R17, R20 to R22, R24, R28 to R32), 0005 (R19), 0006 (R23, R30, R44), 0008 (R8), 0009 (R2), 0010 (R1, R4, R17, R42, R45, R58, R70) |
 | 2 | new: every file can be found. Changes 0083 (the table of names also holds files without text) and 0055 (quotes and minus read the name) | 0002, 0006 (R19, R57), 0008 (R8, R26), 0009 (R21), 0010 (R14, R17, R18, R28, R31 to R33, R61), 0014 |
 | 3 | new: one reading of the query. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0070, 0084, and 0104 | 0006 (R44, R57), 0010 (R14 to R16, R19, R63), 0014 |
 | 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0001 (§5.3, `unsafe`), 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
@@ -305,8 +309,8 @@ names grows by a third.
   of the rule that made it, and is made again when that changes
 - [ ] S3.5 Function words and repetitions count for nothing in names, class, snippet, and
   highlight. The full text keeps the limits of ADR-0070 and ADR-0104 until S4.8 compares them
-- [ ] S3.6 Pieces: `NotaFiscal123` is three words, `covid-19` is `covid19`, `1º` is `1o`; in
-  `vitamina c`, `C#` and `aula 5` the last character counts. A glued word also stays whole,
+- [ ] S3.6 Pieces: `NotaFiscal123` is three words, `covid-19` is `covid19`, `1º` and `1°`
+  are `1o`; in `vitamina c`, `C#` and `aula 5` the last character counts. A glued word also stays whole,
   because the text index holds `getUserName` as one word
 - [ ] S3.7 A word equal to an extension is a word, and also evidence for files of that type
 - [ ] S3.8 The full text and the names search whole words and their forms. The start of a word
@@ -345,7 +349,8 @@ hard ones, with and without accents), `no_form_is_a_prefix_match`,
   model manifest gets the optional field for the usual difference of meaning, measured by
   `seeky-bench` for each model
 - [ ] S4.6 The pipeline uses it behind a switch, for every query. The type of a query only
-  decides how long a search may take
+  decides how long a search may take. Files that have a code of the query come first, and the
+  others stay below
 - [ ] S4.7 Equal scores: newer first, then the better path; never a hash
 - [ ] S4.8 Fit on the `dev` split of `sdc-desk`; the full-text query with the limits of ADR-0070
   and ADR-0104 and without them. Guards, on groups with at least 50 distinct questions: no kind
@@ -385,14 +390,15 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 - [ ] S5.1 The records of this wave, reviewed
 - [ ] S5.2 A row is a document: selection and open preview stay when its best passage changes,
   and the preview fetches the new passage
-- [ ] S5.3 A preview scrolls when it opens and when its passage changes, not by itself
+- [ ] S5.3 A preview scrolls when it opens and when its passage changes, not by itself, and the
+  PDF preview asks for a page once
 - [ ] S5.4 Markdown, HTML, and Office open at the passage that matched
 - [ ] S5.5 Each row says why it is there: which words it has, in the text, name, or folder, or
   "by meaning" (needs S4.2 to S4.5). A row found by its name shows its best passage for the query,
   or says that its text has none of the words. When no file has any of the words, the list says so
   first. The percentage leaves the screen
 - [ ] S5.6 Words with letters and digits get snippets and highlights like any other, and no row
-  of a final list has an empty text line
+  has an empty text line, also while the list is still being refined
 - [ ] S5.7 A typed filter appears as a chip that one click removes; the tour says the same
 - [ ] S5.8 The filter bar shows what is applied, applies it at once, explains an invalid value,
   and uses the local day
@@ -404,7 +410,8 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 
 **Acceptance:** the view-model tests; a manual check in both themes and languages (queue).
 **Tests:** `a_better_passage_keeps_selection_and_preview`,
-`a_status_poll_does_not_scroll_the_preview`, `a_row_names_the_words_it_lacks`,
+`a_status_poll_does_not_scroll_the_preview`, `the_pdf_preview_asks_for_a_page_once`,
+`a_row_has_its_text_line_from_the_first_list_on`, `a_row_names_the_words_it_lacks`,
 `a_hit_by_name_does_not_show_an_unrelated_text`,
 `a_list_without_any_word_says_so_first`, `a_version_number_keeps_the_snippets`,
 `a_typed_filter_becomes_a_chip`, `an_invalid_filter_says_so`,
@@ -425,7 +432,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 - [ ] S6.9 Measure the 40 ms outside the full text by stage, and remove the copies of texts
 - [ ] S6.10 Report S1 to S5 on the tier of the gates, the desk copy (median, p95, maximum), and
   the synthetic index of 4.6 million passages, by stage. If the vector scan alone breaks S2
-  there, approximate search gets its own plan
+  there, approximate search gets its own plan; if another stage does, it gets a step in this wave
 
 **Acceptance:** on the desk copy p95 and maximum are below those of
 [`evidence.md`](evidence.md) section 6; the results do not change, except in S6.5.
@@ -817,6 +824,23 @@ for new indexing; a tie keeps what exists.
   cannot leak it. The questions keep the lengths that were counted once, by hand, in 69 searches
   (SPEC-0004 §5.4). When use changes, that count is made again in the same way.
 
+### D22 — What the independent review of the wave changes (2026-12-26)
+
+- By: llm:claude-opus-5-6, after five agents that wrote none of it read the engine, the harness, the desk
+  check with `blind`, the tools for the corpus and the judgments, and the documents (state of `ee74db8d`).
+  Each point was checked in the code before it was accepted.
+- No fault in the search of the application. Two faults had to be repaired before the wave can end: the desk
+  check could not have been repeated after Waves 2 and 8 (C36), and two tools could send files that are not
+  synthetic to a hosted model without asking (C42; nothing was sent that way).
+- C36: the files of an index are numbered by folder and path, the family of a file comes from its text, and
+  the questions of a comparison can be made from the older copy and asked in the newer one.
+- C34: an index of `sdc-desk` reads its pictures, as the index of the maintainer does. Without the option,
+  `index` says how many pictures it leaves out. The application leaves them out by default, too.
+- Five findings had a step whose words did not ask for all of them: S3.6, S4.6, S5.3, S5.6, and S6.10 do now.
+- SPEC-0008-R8 is open again until S2.3, because its test fails today.
+- One of the agents counted the lines and categories of three `test` files of questions with a script. It saw and
+  printed no question and no judgment, and no search ran on them.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -906,3 +930,7 @@ for new indexing; a tie keeps what exists.
   each question that declares a folder had an empty list, because the folder was looked up in the first root
   of the index. It counted as a miss of the search. In `sdc-smoke-v1` the category
   `mixed_semantic_metadata` had 0.000 with source code, and 1.000 without.
+- 2026-12-26 — llm:claude-opus-5-6 — five independent readers went through the wave (D22). The documents are
+  corrected in this commit; the harness, the desk check, and the tools follow. The gate of the wave holds so far:
+  1,679 searches of a copy of the real index give the same lists in every field with the code of before the wave and
+  with that of `521fa0ba`, and so do 560 of them with the reranker.

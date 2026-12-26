@@ -6,7 +6,7 @@ changing its line here. The numbers behind the lines are in [`evidence.md`](evid
 
 Where a line comes from: **U** a report of the maintainer, **M** a measurement, **E** the
 audit of the engine, **S** the audit of the screen, **P** pull request 233, **R** the
-independent review of this plan.
+independent review of this plan, **W** the work of Wave 1 and its independent review.
 
 ## A. The order of the results
 
@@ -98,6 +98,22 @@ independent review of this plan.
 | C25 | The hybrid golden file was last captured on the prototype (2026-11-27), with a model that Seeky may not distribute; no later change of the order could move it, and no check said so | R | S1.2: it runs the default model, and a test without a model compares the numbers of the two files |
 | C26 | "60 % of the files have an identical copy" was wrong: the 13,133 files without text counted as copies of each other. It is about 34 % | M | Corrected on 2026-12-26 in the evidence, ADR-0105, and SPEC-0004; S1.5 builds with the right number |
 | C27 | A run without a model read no PDF file and said nothing: the gate of the CI measured `sdc-smoke` without the text of its 17 PDFs | M | S1.3 |
+| C28 | A record named only the text model: two runs with different rerankers looked like one search | W | S1.13 |
+| C29 | `eval` refused a baseline that does not fit only at the end, after a `test` split had lost its only exposure | W | S1.13 |
+| C30 | A run with source code lost its weighted number in every `compare` | W | S1.14 |
+| C31 | The tests of the tools that make the data ran on no machine but that of their author; one had failed since `sdc-v2` was published | W | S1.17 |
+| C32 | A list whose candidates were cut before a filter counted as a complete one | W | S1.11 |
+| C33 | With source code, a question that declares a folder had an empty list: `mixed_semantic_metadata` counted as 0 | W | S1.9 |
+| C34 | `seeky-bench index` never read pictures and did not say so: 1,740 of the 6,000 files of `sdc-desk`, and a picture is among the answers of 54 of the 360 questions of `sdc-v1` | W | S1.9 |
+| C35 | No record names the model that recognized the text of scans and pictures, so two indexes with different texts look like one | W | S1.9 |
+| C36 | The questions of the desk check depend on the insides of an index (IDs, the hash of an empty text, the passages). After a change of Waves 2 or 8 they would be other questions, and the reference of S1.9 could not be used | W | S1.9 |
+| C37 | The desk check could not count a file without text as found, also when a search finds it | W | S1.9 |
+| C38 | A question with words of the name and of the text was dropped only when one passage of another file had all its words. Another version of the document has them in two places, and counted as wrong | W | S1.9 |
+| C39 | `summary.md` does not print the mean over all questions, the first number of `sdc-desk-v1` | W | S1.9 |
+| C40 | An engine that is opened to measure resumes work on the index when its text model has loaded | W | S1.9 |
+| C41 | `blind` does not check that the index has all its vectors, asks for more results than the application, and takes a double click as two answers | W | S1.9 |
+| C42 | Two tools could send the text of files that are not synthetic to a hosted model without asking. Nothing was sent that way | W | S1.16 |
+| C43 | When a second reviewer refuses a question that is already accepted, nothing in the set says so | W | S1.16 |
 
 ## D. Speed and wasted work
 
