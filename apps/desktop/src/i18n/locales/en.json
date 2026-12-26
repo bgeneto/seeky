@@ -972,7 +972,7 @@
   "search.tour.tips.folder.example": "in:Reports minutes",
   "search.tour.tips.folder.description": "in: only inside this folder.",
   "search.tour.tips.date.example": "report last month",
-  "search.tour.tips.date.description": "Dates such as today, yesterday, last week, last 30 days, or 2024-03-01 filter by modification date.",
+  "search.tour.tips.date.description": "Words like yesterday, last week, or after:2024-03-01 filter by modification date; a date alone is searched as text.",
   "search.tour.download.title": "One download to search by meaning",
   "search.tour.download.body": "Seeky needs its search model, its runtime, and text recognition for scanned pages. Download them once; they are checked and stay on this computer.",
   "search.tour.download.bodyWebgpu": "Seeky needs its search model, its runtime, and text recognition for scanned pages, plus GPU acceleration for this computer's graphics card. Download them once; they are checked and stay on this computer.",

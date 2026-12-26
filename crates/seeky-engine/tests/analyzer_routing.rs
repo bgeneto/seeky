@@ -39,6 +39,7 @@ fn hits_for(
         .search(&SearchRequest {
             query: query.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
         })?
         .hits
         .len())

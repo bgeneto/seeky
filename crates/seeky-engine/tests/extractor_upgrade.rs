@@ -184,6 +184,7 @@ fn hits(engine: &Engine, query: &str) -> Vec<String> {
         .search(&SearchRequest {
             query: query.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
         })
         .map(|response| response.hits.into_iter().map(|hit| hit.title).collect())
         .unwrap_or_default()

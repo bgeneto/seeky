@@ -662,6 +662,8 @@ struct QueryEnvironmentSources {
     /// Supplied UTC instant in nanoseconds; `None` leaves relative dates
     /// literal, which is the documented behaviour of a caller with no clock.
     now_ns: Option<i64>,
+    /// Distance of the caller from UTC in minutes; zero is UTC.
+    utc_offset_minutes: i32,
     /// Lowercase, dotless extensions in the index, in sorted order.
     extensions: Arc<Vec<String>>,
     /// `(root id, absolute prefix ending in '/')`, in listing order.
@@ -684,6 +686,7 @@ impl QueryEnvironmentSources {
     fn environment<'a>(&'a self, roots: &'a [QueryRoot<'a>]) -> QueryEnvironment<'a> {
         QueryEnvironment {
             now_ns: self.now_ns,
+            utc_offset_minutes: self.utc_offset_minutes,
             extensions: self.extensions.as_slice(),
             roots,
         }
@@ -695,7 +698,11 @@ impl QueryEnvironmentSources {
 /// One snapshot supplies the roots and the commit sequence the extension cache
 /// is keyed by; the readings are cheap (a handful of root rows, an index scan
 /// of `files.ext` only on a cache miss), and no lock is held across either.
-fn query_environment(state: &Inner) -> Result<QueryEnvironmentSources> {
+/// The offset from UTC is the one input that the caller gives (SPEC-0002-R72).
+fn query_environment(
+    state: &Inner,
+    utc_offset_minutes: Option<i32>,
+) -> Result<QueryEnvironmentSources> {
     let (roots, commit) = {
         let snapshot = state.store.read()?;
         let roots = snapshot
@@ -715,6 +722,7 @@ fn query_environment(state: &Inner) -> Result<QueryEnvironmentSources> {
     let extensions = corpus_extensions(state, commit)?;
     Ok(QueryEnvironmentSources {
         now_ns,
+        utc_offset_minutes: utc_offset_minutes.unwrap_or(0),
         extensions,
         roots,
     })
@@ -6041,7 +6049,7 @@ impl Engine {
                 "metadata filters require evaluation mode".into(),
             ));
         }
-        let limit = requested_limit(request, options.mode)?;
+        let limit = validate_request(request, options.mode)?;
         let started = Instant::now();
         let _span = tracing::info_span!("search", limit).entered();
         // R6/R18: the query counts as interactive work, so the lanes yield at
@@ -6053,7 +6061,7 @@ impl Engine {
         // from the engine, so `ext:`, `in:`, and relative dates resolve instead
         // of staying literal text (SPEC-0010-R16, R17, R18), here and in the
         // text that the model reads (SPEC-0002-R69).
-        let environment_sources = query_environment(&self.inner)?;
+        let environment_sources = query_environment(&self.inner, request.utc_offset_minutes)?;
         let environment_roots = environment_sources.query_roots();
         let environment = environment_sources.environment(&environment_roots);
 
@@ -6541,6 +6549,7 @@ impl Engine {
             id,
             query: request.query.clone(),
             limit,
+            utc_offset_minutes: request.utc_offset_minutes,
             options: options.clone(),
             filter,
             ranking,
@@ -6988,6 +6997,7 @@ struct SessionJob {
     id: SessionId,
     query: String,
     limit: usize,
+    utc_offset_minutes: Option<i32>,
     options: SearchSessionOptions,
     filter: Option<ResolvedFilter>,
     ranking: RankingConfig,
@@ -7035,6 +7045,7 @@ impl RefinedHandoffKey {
                 &job.query,
                 job.filter.as_ref(),
                 job.limit,
+                job.utc_offset_minutes.unwrap_or(0),
                 &job.ranking,
             ),
         }
@@ -7062,7 +7073,8 @@ impl seeky_search::RefinedHandoffSink for SessionHandoffSink {
     }
 }
 
-/// SHA-256 over `(query, filters, limit, ranking config hash)`.
+/// SHA-256 over `(query, filters, limit, offset from UTC, ranking config
+/// hash)`.
 ///
 /// Every field is length-prefixed, so two different requests never serialize to
 /// the same bytes. The digest is the only form the handoff cache keeps
@@ -7071,11 +7083,13 @@ fn refined_request_digest(
     query: &str,
     filter: Option<&ResolvedFilter>,
     limit: usize,
+    utc_offset_minutes: i32,
     ranking: &RankingConfig,
 ) -> String {
     let mut canonical = String::with_capacity(query.len() + 512);
     push_digest_field(&mut canonical, "query", query);
     push_digest_field(&mut canonical, "limit", &limit.to_string());
+    push_digest_field(&mut canonical, "offset", &utc_offset_minutes.to_string());
     push_digest_field(&mut canonical, "ranking", &ranking.config_hash());
     match filter {
         None => push_digest_field(&mut canonical, "filter", "none"),
@@ -7205,9 +7219,22 @@ fn reranker_for_pass(
     reranker
 }
 
-/// How many results a request asks for: 1 to 50 for a user, 20 when it does not
-/// say, and 1 to 1000 for an evaluation, which has to say (SPEC-0002-R17).
-fn requested_limit(request: &SearchRequest, mode: SearchMode) -> Result<usize> {
+/// The widest distance from UTC that a request may carry: one day
+/// (SPEC-0002-R72).
+const MAX_UTC_OFFSET_MINUTES: u32 = 1_440;
+
+/// What every entry point checks in a request, before it does any work. Returns
+/// how many results the request asks for: 1 to 50 for a user, 20 when it does
+/// not say, and 1 to 1000 for an evaluation, which has to say (SPEC-0002-R17).
+fn validate_request(request: &SearchRequest, mode: SearchMode) -> Result<usize> {
+    if request
+        .utc_offset_minutes
+        .is_some_and(|offset| offset.unsigned_abs() > MAX_UTC_OFFSET_MINUTES)
+    {
+        return Err(EngineError::InvalidInput(
+            "utc offset must be within one day".into(),
+        ));
+    }
     match mode {
         SearchMode::Interactive => Ok(request.limit.unwrap_or(20).clamp(1, 50)),
         SearchMode::Evaluation => {
@@ -7239,7 +7266,7 @@ fn validate_session_request(
             "evaluation sessions cannot supersede".into(),
         ));
     }
-    let limit = requested_limit(request, options.search.mode)?;
+    let limit = validate_request(request, options.search.mode)?;
     // A filter's root must exist before a session is created, in either
     // mode (SPEC-0002-R27, R45). Return it directly so `start_search` does not
     // resolve the same filter twice.
@@ -7656,10 +7683,11 @@ fn run_session_pass(
     };
     // WP-4.2: a session analyzes with the same environment as the blocking
     // path, so `ext:`, `in:`, and relative dates resolve here too.
-    let environment_sources = query_environment(inner).map_err(|error| match error {
-        EngineError::Storage(error) => SessionError::from_store(&error),
-        _ => SessionError::Internal("query environment unavailable"),
-    })?;
+    let environment_sources =
+        query_environment(inner, job.utc_offset_minutes).map_err(|error| match error {
+            EngineError::Storage(error) => SessionError::from_store(&error),
+            _ => SessionError::Internal("query environment unavailable"),
+        })?;
     let environment_roots = environment_sources.query_roots();
     let environment = environment_sources.environment(&environment_roots);
     let semantic_query = seeky_search::semantic_query(&job.query, &job.ranking.query, &environment);
@@ -10920,6 +10948,7 @@ mod tests {
                 &SearchRequest {
                     query: "needle".into(),
                     limit: Some(5),
+                    utc_offset_minutes: None,
                 },
                 &SearchOptions::default(),
             )
@@ -10942,6 +10971,7 @@ mod tests {
                 &SearchRequest {
                     query: "haystack".into(),
                     limit: Some(5),
+                    utc_offset_minutes: None,
                 },
                 &SearchOptions::default(),
             )
@@ -11095,6 +11125,7 @@ mod tests {
                     &SearchRequest {
                         query: (*query).into(),
                         limit: Some(5),
+                        utc_offset_minutes: None,
                     },
                     &SearchOptions::default(),
                 )
@@ -11112,6 +11143,7 @@ mod tests {
                 &SearchRequest {
                     query: queries[RERANK_COST_PROBE_AFTER as usize].into(),
                     limit: Some(5),
+                    utc_offset_minutes: None,
                 },
                 &SearchOptions::default(),
             )
@@ -11499,6 +11531,7 @@ mod tests {
         let request = SearchRequest {
             query: "needle".into(),
             limit: Some(5),
+            utc_offset_minutes: None,
         };
         let populate_tier1 = |telemetry: bool| {
             let options = SearchSessionOptions {
@@ -11554,6 +11587,28 @@ mod tests {
             "handoff must not match when semantic_available differs"
         );
         assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        // The offset is part of the key: the same words at another offset can
+        // name other days (SPEC-0002-R61, R72).
+        let elsewhere = SearchRequest {
+            utc_offset_minutes: Some(-180),
+            ..request.clone()
+        };
+        let session = engine
+            .start_search(
+                &elsewhere,
+                &SearchSessionOptions {
+                    stop_after: Some(seeky_core::Emission::Refined),
+                    ..SearchSessionOptions::default()
+                },
+            )
+            .unwrap();
+        drain_session(&session);
+        let slot = engine.inner.refined_handoff.lock().unwrap();
+        let other_digest = slot.as_ref().map(|entry| entry.key.digest.clone());
+        drop(slot);
+        assert!(other_digest.is_some_and(|digest| digest != stored_key.digest));
+        clear_refined_handoff(&engine.inner);
 
         // 4. Advancing the clock past REFINED_HANDOFF_TTL_MS expires the slot.
         populate_tier1(false);

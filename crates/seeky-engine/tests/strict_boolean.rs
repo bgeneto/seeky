@@ -184,6 +184,7 @@ fn ranked_names(engine: &Engine, query: &str) -> Result<Vec<String>, Box<dyn Err
         &SearchRequest {
             query: query.to_string(),
             limit: Some(20),
+            utc_offset_minutes: None,
         },
         &SearchOptions {
             mode: SearchMode::Evaluation,
@@ -211,6 +212,7 @@ fn progressive_names(engine: &Engine, query: &str) -> Result<Vec<String>, Box<dy
         &SearchRequest {
             query: query.to_string(),
             limit: Some(20),
+            utc_offset_minutes: None,
         },
         &SearchSessionOptions::default(),
     )?;

@@ -71,10 +71,20 @@ longer say how fast Seeky is. S6.10 of the plan measures S1 to S5 again.
 | [0058](../adr/0058-large-document-work-budgets.md), [0060](../adr/0060-incremental-ocr-passes.md) | Time and memory for large files and for text recognition |
 | [0064](../adr/0064-memory-pressure-relief.md), [0066](../adr/0066-compact-sqlite-v11-storage.md), [0071](../adr/0071-memory-footprint-and-pressure-liveness.md), [0095](../adr/0095-startup-critical-path.md) to [0102](../adr/0102-idle-lanes-sleep-until-an-event-or-a-deadline.md) | Memory, size on disk, and time to open, index, idle, and exit |
 
+## Versions of the order
+
+`PIPELINE_VERSION` in `crates/seeky-search/src/lib.rs` rises with each change that can move a result in any index
+(ADR-0105, decision 3). A record of `seeky-bench` names its version, and `compare` refuses two different ones.
+
+| Version | What it changed | Decided by |
+|---|---|---|
+| 3 | The golden files hold the order of the application, from every entry point | [0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md) |
+| 4 | A day begins at the midnight of the person, not of UTC. A date filters only with a word such as `after:`, `before:`, or `date:`, and a range includes its last day | [0106](../adr/0106-every-file-can-be-found.md), decisions 5 and 6 |
+
 ## How to keep this table
 
 - The commit that moves the golden files, or a default of the ranking, updates the rows that it touches
-  (ADR-0105, decision 7).
+  (ADR-0105, decision 7), and a new version of the order gets its row.
 - A row leaves *expired* only with a link to a report that names its pipeline, its corpus, and its
   questions.
 - A new decision with a number gets a row in the commit that accepts it.

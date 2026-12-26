@@ -232,6 +232,7 @@ fn search_query(engine: &Engine, query: &str) -> Vec<seeky_core::SearchHit> {
         .search(&SearchRequest {
             query: query.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
         })
         .expect("search")
         .hits

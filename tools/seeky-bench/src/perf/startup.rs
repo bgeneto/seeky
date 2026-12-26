@@ -125,6 +125,7 @@ pub fn run_probe(data_dir: &Path, config: &crate::environment::RunConfig) -> Res
     let request = seeky_engine::SearchRequest {
         query: "seeky startup probe".to_string(),
         limit: None,
+        utc_offset_minutes: None,
     };
     let options = seeky_engine::SearchSessionOptions {
         stop_after: Some(seeky_engine::Emission::Instant),

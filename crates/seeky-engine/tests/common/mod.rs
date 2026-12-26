@@ -448,6 +448,7 @@ pub fn run_golden(mode: Mode) -> TestResult {
         let response = engine.search(&SearchRequest {
             query: (*query).to_string(),
             limit: Some(20),
+            utc_offset_minutes: None,
         })?;
         match mode {
             Mode::Lexical => assert!(!response.semantic_used),

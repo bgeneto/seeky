@@ -297,6 +297,7 @@ impl Fixture {
     fn environment(&self) -> QueryEnvironment<'_> {
         QueryEnvironment {
             now_ns: Some(NOW),
+            utc_offset_minutes: 0,
             extensions: &self.extensions,
             roots: &self.roots,
         }
@@ -490,6 +491,7 @@ fn relative_date_filter_uses_the_supplied_now() {
     // Without a supplied now the same query is literal text and returns both.
     let literal_environment = QueryEnvironment {
         now_ns: None,
+        utc_offset_minutes: 0,
         extensions: &fixture.extensions,
         roots: &fixture.roots,
     };

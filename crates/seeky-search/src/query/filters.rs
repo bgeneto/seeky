@@ -1,11 +1,13 @@
 //! Inline metadata filters (SPEC-0010 §5.2, R17, R18).
 //!
 //! The scanner splits the query into words and balanced quoted spans, then
-//! removes the spans that parse as a filter: `ext:`, `in:`, an ISO-8601 date or
-//! date range, and the Portuguese or English relative-date expressions of §5.2.
-//! A relative date resolves only against a caller-supplied `now`, never the wall
-//! clock (R18); without one the expression stays literal text. An ambiguous
-//! numeric date (`03/04/2025`) is never a filter (Q7).
+//! removes the spans that parse as a filter: `ext:`, `in:`, `after:`, `before:`,
+//! `date:`, a range `D1..D2`, and the Portuguese or English relative-date
+//! expressions of §5.2. A date without one of these words is text (R73).
+//! Days begin at midnight of the caller's offset from UTC (R72). A relative
+//! date resolves only against a caller-supplied `now`, never the wall clock
+//! (R18); without one the expression stays literal text. An ambiguous numeric
+//! date (`03/04/2025`) is never a filter (Q7).
 //!
 //! Parsing is total: [`parse`] reports a recognized prefix with an unusable
 //! value as [`RankingError::InvalidQueryFilter`], and [`parse_lenient`] keeps
@@ -22,6 +24,8 @@ use seeky_core::{
 
 /// Nanoseconds in one UTC day.
 pub const NS_PER_DAY: i64 = 86_400_000_000_000;
+
+const NS_PER_MINUTE: i64 = 60_000_000_000;
 
 /// A registered corpus root the `in:` filter can resolve against.
 ///
@@ -43,6 +47,9 @@ pub struct FilterInput<'a> {
     /// Caller-supplied UTC instant in nanoseconds; `None` leaves relative dates
     /// literal (no ambient clock).
     pub now_ns: Option<i64>,
+    /// Distance of the caller from UTC in minutes, positive to the east; days,
+    /// weeks, months, and years begin at midnight of this offset (R72).
+    pub utc_offset_minutes: i32,
     /// Registered roots for `in:`.
     pub roots: &'a [QueryRoot<'a>],
 }
@@ -197,17 +204,17 @@ fn closes(open: char, candidate: char) -> bool {
 ///
 /// # Errors
 ///
-/// [`RankingError::InvalidQueryFilter`] when a recognized prefix (`ext:`, `in:`)
-/// carries a value that cannot become a filter, or when two date bounds invert.
-#[allow(clippy::too_many_lines)]
+/// [`RankingError::InvalidQueryFilter`] when a recognized prefix (`ext:`, `in:`,
+/// `after:`, `before:`, `date:`) or a range carries a value that cannot become a
+/// filter, or when two date filters exclude each other.
 pub fn parse(query: &str, input: &FilterInput<'_>) -> Result<ParsedFilters, RankingError> {
-    walk(query, input, true)
+    walk(query, input, true, true)
 }
 
 /// Parse the inline filters, keeping any unusable token as literal text.
 #[must_use]
 pub fn parse_lenient(query: &str, input: &FilterInput<'_>) -> ParsedFilters {
-    match walk(query, input, false) {
+    match walk(query, input, false, true) {
         Ok(parsed) => parsed,
         Err(_) => {
             // Unreachable in practice (the lenient walk keeps every failure as
@@ -219,7 +226,7 @@ pub fn parse_lenient(query: &str, input: &FilterInput<'_>) -> ParsedFilters {
                 config: &config,
                 ..*input
             };
-            walk(query, &disabled, false).unwrap_or_else(|_| ParsedFilters {
+            walk(query, &disabled, false, true).unwrap_or_else(|_| ParsedFilters {
                 text: nfc(query),
                 raw_text: nfc(query),
                 ..ParsedFilters::default()
@@ -238,12 +245,10 @@ struct Builder {
 }
 
 impl Builder {
-    fn widen_after(&mut self, value: i64) {
-        self.after = Some(self.after.map_or(value, |current| current.max(value)));
-    }
-
-    fn narrow_before(&mut self, value: i64) {
-        self.before = Some(self.before.map_or(value, |current| current.min(value)));
+    /// Several date filters must all hold, so the smallest range stays.
+    fn narrow_modified(&mut self, after: Option<i64>, before: Option<i64>) {
+        self.after = self.after.max(after);
+        self.before = self.before.into_iter().chain(before).min();
     }
 
     fn finish(self) -> Option<MetadataFilter> {
@@ -268,7 +273,14 @@ impl Builder {
     }
 }
 
-fn walk(query: &str, input: &FilterInput<'_>, strict: bool) -> Result<ParsedFilters, RankingError> {
+/// One pass over the query. Without `dates` every date word stays text.
+#[allow(clippy::too_many_lines)]
+fn walk(
+    query: &str,
+    input: &FilterInput<'_>,
+    strict: bool,
+    dates: bool,
+) -> Result<ParsedFilters, RankingError> {
     let mut parsed = ParsedFilters::default();
     if !input.config.filters_enabled {
         let normalized = nfc(query);
@@ -377,24 +389,38 @@ fn walk(query: &str, input: &FilterInput<'_>, strict: bool) -> Result<ParsedFilt
                     index += consumed;
                     continue;
                 }
-                if let Some((after, before)) = parse_iso(&folded[index]) {
-                    builder.widen_after(after);
-                    builder.narrow_before(before);
-                    parsed.fragments.push(FilterFragment {
-                        kind: FilterKind::Modified,
-                        text_span: (start, end),
-                    });
-                    parsed.rules.push(QueryRule::FilterDate);
+                if dates && let Some(value) = date_word(text) {
+                    match value {
+                        Some((after, before)) => {
+                            let offset = offset_ns(input.utc_offset_minutes);
+                            builder.narrow_modified(
+                                after.map(|local| local.saturating_sub(offset)),
+                                before.map(|local| local.saturating_sub(offset)),
+                            );
+                            parsed.fragments.push(FilterFragment {
+                                kind: FilterKind::Modified,
+                                text_span: (start, end),
+                            });
+                            parsed.rules.push(QueryRule::FilterDate);
+                        }
+                        None if strict => {
+                            return Err(RankingError::InvalidQueryFilter {
+                                kind: FilterKind::Modified,
+                            });
+                        }
+                        None => kept.push(text.to_string()),
+                    }
                     index += 1;
                     continue;
                 }
-                if let Some((relative, words, locale)) = relative_at(&segments, &folded, index)
+                if dates
+                    && let Some((relative, words, locale)) = relative_at(&segments, &folded, index)
                     && relative_date_enabled(locale, input.config)
                     && let Some(now) = input.now_ns
                 {
-                    let (after, before) = relative.resolve(now);
-                    builder.widen_after(after);
-                    builder.narrow_before(before);
+                    let (after, before) =
+                        relative.resolve(now, offset_ns(input.utc_offset_minutes));
+                    builder.narrow_modified(Some(after), Some(before));
                     parsed.fragments.push(FilterFragment {
                         kind: FilterKind::Modified,
                         text_span: (
@@ -424,8 +450,9 @@ fn walk(query: &str, input: &FilterInput<'_>, strict: bool) -> Result<ParsedFilt
                 kind: FilterKind::Modified,
             });
         }
-        builder.after = None;
-        builder.before = None;
+        // No file can hold them all. Dropping them would search for less than
+        // the person typed, so every date word is read again as text.
+        return walk(query, input, false, false);
     }
     parsed.filter = builder.finish();
     // Segments are whitespace-delimited, so joining with one space is already
@@ -550,41 +577,94 @@ fn resolve_folder(value: &str, roots: &[QueryRoot<'_>]) -> Option<FolderFilter> 
     }
 }
 
-/// Parse an ISO-8601 date or date range into an inclusive lower and exclusive
-/// upper bound in UTC nanoseconds.
-fn parse_iso(token: &str) -> Option<(i64, i64)> {
-    if let Some((start, end)) = token.split_once("..") {
-        let after = iso_day(start)?;
-        let before = iso_day(end)?;
-        if after >= before {
-            return None;
-        }
-        return Some((after, before));
+/// An inclusive lower and an exclusive upper bound in nanoseconds, in the
+/// calendar of the caller; `None` leaves a side open.
+type DateBounds = (Option<i64>, Option<i64>);
+
+/// What a word that filters by a written date holds (R73): `after:D`,
+/// `before:D`, `date:D`, `date:D1..D2`, or `D1..D2` alone. `None` for any other
+/// word, `Some(None)` when the value cannot be read.
+fn date_word(word: &str) -> Option<Option<DateBounds>> {
+    let closed = |(after, before): (i64, i64)| (Some(after), Some(before));
+    if let Some(value) = strip_prefix_ci(word, "after:") {
+        return Some(period(trim_token(value)).map(|(start, _)| (Some(start), None)));
     }
-    let after = iso_day(token)?;
-    Some((after, after.saturating_add(NS_PER_DAY)))
+    if let Some(value) = strip_prefix_ci(word, "before:") {
+        return Some(period(trim_token(value)).map(|(start, _)| (None, Some(start))));
+    }
+    if let Some(value) = strip_prefix_ci(word, "date:") {
+        let value = trim_token(value);
+        let (first, last) = value.split_once("..").unwrap_or((value, value));
+        return Some(range(first, last).map(closed));
+    }
+    // Alone, only days and months make a range: `2020..2024` can be anything.
+    let (first, last) = trim_token(word).split_once("..")?;
+    let day_or_month = |end| matches!(date_fields(end), Some((_, Some(_), _)));
+    (day_or_month(first) && day_or_month(last)).then(|| range(first, last).map(closed))
 }
 
-/// Parse exactly `YYYY-MM-DD` into the UTC start of that day.
-fn iso_day(token: &str) -> Option<i64> {
-    let bytes = token.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    if !bytes
-        .iter()
-        .enumerate()
-        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
-    {
-        return None;
-    }
-    let year: i64 = token[0..4].parse().ok()?;
-    let month: i64 = token[5..7].parse().ok()?;
-    let day: i64 = token[8..10].parse().ok()?;
-    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-        return None;
-    }
-    Some(days_from_civil(year, month, day).saturating_mul(NS_PER_DAY))
+/// From the start of `first` to the end of `last`; `None` when it ends before it
+/// starts.
+fn range(first: &str, last: &str) -> Option<(i64, i64)> {
+    let (start, _) = period(first)?;
+    let (_, end) = period(last)?;
+    (start < end).then_some((start, end))
+}
+
+/// The start of a day, month, or year and the start of the next one; `None` when
+/// the calendar has no such date.
+fn period(token: &str) -> Option<(i64, i64)> {
+    let (first, next) = match date_fields(token)? {
+        (year, None, _) => (days_from_civil(year, 1, 1), days_from_civil(year + 1, 1, 1)),
+        (year, Some(month), day) => {
+            if !(1..=12).contains(&month) {
+                return None;
+            }
+            match day {
+                None => {
+                    let (next_year, next_month) = shift_month(year, month, 1);
+                    (
+                        days_from_civil(year, month, 1),
+                        days_from_civil(next_year, next_month, 1),
+                    )
+                }
+                Some(day) if (1..=days_in_month(year, month)).contains(&day) => {
+                    let first = days_from_civil(year, month, day);
+                    (first, first + 1)
+                }
+                Some(_) => return None,
+            }
+        }
+    };
+    Some((
+        first.saturating_mul(NS_PER_DAY),
+        next.saturating_mul(NS_PER_DAY),
+    ))
+}
+
+/// The numbers of a token shaped `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`; the
+/// calendar is not checked here.
+fn date_fields(token: &str) -> Option<(i64, Option<i64>, Option<i64>)> {
+    let number = |part: &str, width: usize| {
+        (part.len() == width && part.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| part.parse::<i64>().ok())
+            .flatten()
+    };
+    let mut parts = token.split('-');
+    let year = number(parts.next()?, 4)?;
+    let month = match parts.next() {
+        Some(part) => Some(number(part, 2)?),
+        None => None,
+    };
+    let day = match parts.next() {
+        Some(part) => Some(number(part, 2)?),
+        None => None,
+    };
+    parts.next().is_none().then_some((year, month, day))
+}
+
+fn offset_ns(utc_offset_minutes: i32) -> i64 {
+    i64::from(utc_offset_minutes).saturating_mul(NS_PER_MINUTE)
 }
 
 /// One recognized relative-date expression.
@@ -603,10 +683,12 @@ enum Relative {
 }
 
 impl Relative {
-    fn resolve(self, now_ns: i64) -> (i64, i64) {
-        let days = now_ns.div_euclid(NS_PER_DAY);
+    /// The bounds as instants. Calendar units are those of the caller, whose
+    /// clock is `offset_ns` ahead of UTC.
+    fn resolve(self, now_ns: i64, offset_ns: i64) -> (i64, i64) {
+        let days = now_ns.saturating_add(offset_ns).div_euclid(NS_PER_DAY);
         let today = days.saturating_mul(NS_PER_DAY);
-        match self {
+        let (start, end) = match self {
             Self::Day(offset) => {
                 let start = today.saturating_add(offset.saturating_mul(NS_PER_DAY));
                 (start, start.saturating_add(NS_PER_DAY))
@@ -634,11 +716,18 @@ impl Relative {
                     days_from_civil(year + offset + 1, 1, 1).saturating_mul(NS_PER_DAY),
                 )
             }
-            Self::LastDays(count) => (
-                now_ns.saturating_sub(i64::from(count).saturating_mul(NS_PER_DAY)),
-                now_ns.saturating_add(1),
-            ),
-        }
+            // Counted from the instant, not from a midnight.
+            Self::LastDays(count) => {
+                return (
+                    now_ns.saturating_sub(i64::from(count).saturating_mul(NS_PER_DAY)),
+                    now_ns.saturating_add(1),
+                );
+            }
+        };
+        (
+            start.saturating_sub(offset_ns),
+            end.saturating_sub(offset_ns),
+        )
     }
 }
 
@@ -778,6 +867,7 @@ mod tests {
         FilterInput {
             config: default_config(),
             now_ns: now,
+            utc_offset_minutes: 0,
             roots: &[],
         }
     }
@@ -827,8 +917,8 @@ mod tests {
 
     #[test]
     fn iso_date_and_range_resolve_through_the_filter() {
-        // SPEC-0010-R17, R18: the range end is exclusive.
-        let single = parse("report 2024-03-01", &input(None)).expect("single");
+        // SPEC-0010-R17, R73: the range holds the whole of its last day.
+        let single = parse("report date:2024-03-01", &input(None)).expect("single");
         assert_eq!(single.text, "report");
         let filter = single.filter.expect("filter");
         assert_eq!(filter.modified_after_ns, Some(day(2024, 3, 1)));
@@ -838,12 +928,257 @@ mod tests {
         assert_eq!(range.text, "");
         let filter = range.filter.expect("filter");
         assert_eq!(filter.modified_after_ns, Some(day(2024, 3, 1)));
-        assert_eq!(filter.modified_before_ns, Some(day(2024, 6, 30)));
+        assert_eq!(filter.modified_before_ns, Some(day(2024, 7, 1)));
 
         // A calendar-invalid date stays literal text.
-        let invalid = parse("2024-13-45", &input(None)).expect("invalid");
-        assert_eq!(invalid.text, "2024-13-45");
+        let invalid = parse_lenient("date:2024-13-45", &input(None));
+        assert_eq!(invalid.text, "date:2024-13-45");
         assert!(invalid.filter.is_none());
+    }
+
+    const NS_PER_HOUR: i64 = 3_600 * 1_000_000_000;
+
+    fn input_at(now: i64, utc_offset_minutes: i32) -> FilterInput<'static> {
+        FilterInput {
+            utc_offset_minutes,
+            ..input(Some(now))
+        }
+    }
+
+    /// The bounds of the date filter that `query` became.
+    fn bounds(query: &str, input: &FilterInput<'_>) -> (Option<i64>, Option<i64>) {
+        let parsed = parse(query, input).unwrap_or_else(|error| panic!("{query}: {error}"));
+        let filter = parsed
+            .filter
+            .unwrap_or_else(|| panic!("{query}: no filter"));
+        (filter.modified_after_ns, filter.modified_before_ns)
+    }
+
+    fn between(after: i64, before: i64) -> (Option<i64>, Option<i64>) {
+        (Some(after), Some(before))
+    }
+
+    #[test]
+    fn today_is_the_local_day_late_in_the_evening() {
+        // SPEC-0010-R72: 22:00 on 31 December, three hours west of UTC, is
+        // already 1 January in UTC. Every unit follows the local calendar.
+        let evening = day(2027, 1, 1) + NS_PER_HOUR;
+        let west = input_at(evening, -180);
+        let shift = 3 * NS_PER_HOUR;
+        for (query, after, before) in [
+            ("hoje", day(2026, 12, 31), day(2027, 1, 1)),
+            ("yesterday", day(2026, 12, 30), day(2026, 12, 31)),
+            ("this week", day(2026, 12, 28), day(2027, 1, 4)),
+            ("este mês", day(2026, 12, 1), day(2027, 1, 1)),
+            ("this year", day(2026, 1, 1), day(2027, 1, 1)),
+        ] {
+            assert_eq!(
+                bounds(query, &west),
+                between(after + shift, before + shift),
+                "{query}"
+            );
+        }
+        // East of UTC the next day begins before the UTC day does.
+        let night = day(2026, 11, 29) + 23 * NS_PER_HOUR;
+        assert_eq!(
+            bounds("today", &input_at(night, 330)),
+            between(
+                day(2026, 11, 30) - 11 * NS_PER_HOUR / 2,
+                day(2026, 12, 1) - 11 * NS_PER_HOUR / 2
+            )
+        );
+        // "The last N days" counts from the instant, not from a midnight.
+        assert_eq!(
+            bounds("last 3 days", &west),
+            between(evening - 3 * NS_PER_DAY, evening + 1)
+        );
+    }
+
+    #[test]
+    fn date_resolution_depends_only_on_now_and_offset() {
+        // SPEC-0010-R72: the bounds in one offset are those of UTC at the
+        // shifted instant, moved back by the offset. Nothing else enters. A
+        // seeded sweep over instants of about 126 years around 1970.
+        const QUERIES: [&str; 13] = [
+            "hoje",
+            "ontem",
+            "anteontem",
+            "this week",
+            "last week",
+            "este mês",
+            "last month",
+            "this year",
+            "ano passado",
+            "date:2024-03",
+            "after:2024-03-01",
+            "before:2024",
+            "2024-01..2024-06",
+        ];
+        let mut seed = 0x5eed_u64;
+        let mut draw = |span: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            i64::try_from((seed >> 1) % span).expect("span fits")
+        };
+        for round in 0..2_000 {
+            let now = draw(8_000_000_000_000_000_000) - 4_000_000_000_000_000_000;
+            let offset = i32::try_from(draw(2_881) - 1_440).expect("offset");
+            let shift = i64::from(offset) * 60 * 1_000_000_000;
+            let query = QUERIES[round % QUERIES.len()];
+            let local = bounds(query, &input_at(now, offset));
+            let (after, before) = bounds(query, &input_at(now + shift, 0));
+            assert_eq!(
+                local,
+                (after.map(|ns| ns - shift), before.map(|ns| ns - shift)),
+                "{query} at {now} with offset {offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_date_is_text() {
+        // SPEC-0010-R73: only a word says that a date filters. A range of years
+        // without a word can be any pair of numbers.
+        for query in [
+            "2024-03-01",
+            "report 2024-03-01",
+            "ata 2024-03-15?",
+            "report 2024-03",
+            "2024",
+            "2020..2024",
+            "2024-03..2024",
+        ] {
+            let parsed = parse(query, &input(Some(NOW))).expect("parse");
+            assert_eq!(parsed.text, query);
+            assert!(parsed.filter.is_none(), "{query}");
+            assert!(parsed.fragments.is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn after_and_before_filter_by_date() {
+        // SPEC-0010-R73: `after:` holds the start of D, `before:` ends before it,
+        // `date:` is the whole of D.
+        let utc = input(None);
+        for (query, after, before) in [
+            ("after:2024-03-01", Some(day(2024, 3, 1)), None),
+            ("After:2024-06", Some(day(2024, 6, 1)), None),
+            ("before:2024-03-01", None, Some(day(2024, 3, 1))),
+            ("BEFORE:2024", None, Some(day(2024, 1, 1))),
+            ("after:2024,", Some(day(2024, 1, 1)), None),
+            ("date:2024", Some(day(2024, 1, 1)), Some(day(2025, 1, 1))),
+            ("Date:2024-02", Some(day(2024, 2, 1)), Some(day(2024, 3, 1))),
+            (
+                "date:2024-03-15",
+                Some(day(2024, 3, 15)),
+                Some(day(2024, 3, 16)),
+            ),
+            (
+                "after:2024-03-01 before:2024-04",
+                Some(day(2024, 3, 1)),
+                Some(day(2024, 4, 1)),
+            ),
+            // Several filters all hold: the smallest range.
+            (
+                "after:2024-01 after:2024-03 date:2024",
+                Some(day(2024, 3, 1)),
+                Some(day(2025, 1, 1)),
+            ),
+        ] {
+            assert_eq!(bounds(query, &utc), (after, before), "{query}");
+        }
+        let parsed = parse("report after:2024-03-01", &utc).expect("parse");
+        assert_eq!(parsed.text, "report");
+        assert_eq!(parsed.fragments[0].kind, FilterKind::Modified);
+        assert_eq!(parsed.fragments[0].text_span, (7, 23));
+        assert_eq!(parsed.rules, vec![QueryRule::FilterDate]);
+    }
+
+    #[test]
+    fn a_date_range_includes_its_last_day() {
+        // SPEC-0010-R73: from the start of D1 to the end of D2.
+        for (query, after, before) in [
+            (
+                "date:2024-03-01..2024-06-30",
+                day(2024, 3, 1),
+                day(2024, 7, 1),
+            ),
+            ("2024-03-01..2024-06-30", day(2024, 3, 1), day(2024, 7, 1)),
+            ("date:2024-01..2024-03", day(2024, 1, 1), day(2024, 4, 1)),
+            ("2024-12..2024-12-31", day(2024, 12, 1), day(2025, 1, 1)),
+            ("date:2023..2024", day(2023, 1, 1), day(2025, 1, 1)),
+            ("2024-03-05..2024-03-05", day(2024, 3, 5), day(2024, 3, 6)),
+        ] {
+            assert_eq!(
+                bounds(query, &input(None)),
+                between(after, before),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_date_value_stays_text() {
+        // SPEC-0010-R73, R21: text in a search, a typed error for a caller that
+        // wants to know.
+        for query in [
+            "after:",
+            "before:",
+            "date:",
+            "after:yesterday",
+            "date:2024-13",
+            "date:2024-02-30",
+            "after:2023-02-29",
+            "before:2024-3-1",
+            "after:2024/03/01",
+            "after:2024..2025",
+            "date:2024..",
+            "date:..2024",
+            "date:2024-06-30..2024-03-01",
+            "2024-06-30..2024-03-01",
+            "date:2025..2024",
+        ] {
+            let lenient = parse_lenient(query, &input(Some(NOW)));
+            assert_eq!(lenient.text, query);
+            assert!(lenient.filter.is_none(), "{query}");
+            assert!(
+                matches!(
+                    parse(query, &input(Some(NOW))),
+                    Err(RankingError::InvalidQueryFilter {
+                        kind: FilterKind::Modified
+                    })
+                ),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn dates_that_exclude_each_other_stay_text() {
+        // SPEC-0010-R73: no date can hold both, so none of the words was a
+        // filter. Dropping them would search for less than the person typed.
+        for query in [
+            "reunião de ontem para hoje",
+            "report after:2024-06 before:2024-03",
+        ] {
+            let lenient = parse_lenient(query, &input(Some(NOW)));
+            assert_eq!(lenient.text, query);
+            assert!(lenient.filter.is_none(), "{query}");
+            assert!(lenient.fragments.is_empty(), "{query}");
+            assert!(lenient.rules.is_empty(), "{query}");
+            assert!(matches!(
+                parse(query, &input(Some(NOW))),
+                Err(RankingError::InvalidQueryFilter {
+                    kind: FilterKind::Modified
+                })
+            ));
+        }
+        // The other filters of the query still hold.
+        let parsed = parse_lenient("ontem ext:pdf hoje", &input(Some(NOW)));
+        assert_eq!(parsed.text, "ontem hoje");
+        let filter = parsed.filter.expect("extension filter");
+        assert_eq!(filter.extensions, vec!["pdf"]);
+        assert_eq!(filter.modified_after_ns, None);
+        assert_eq!(filter.modified_before_ns, None);
     }
 
     #[test]
@@ -911,6 +1246,7 @@ mod tests {
         let english_only = FilterInput {
             config: &config,
             now_ns: Some(NOW),
+            utc_offset_minutes: 0,
             roots: &[],
         };
         assert_eq!(parse("hoje", &english_only).expect("pt").text, "hoje");
@@ -938,6 +1274,7 @@ mod tests {
         let disabled = FilterInput {
             config: &config,
             now_ns: Some(NOW),
+            utc_offset_minutes: 0,
             roots: &[],
         };
         let parsed = parse("annual ext:pdf", &disabled).expect("parse");
@@ -997,6 +1334,7 @@ mod tests {
         let with_roots = FilterInput {
             config: default_config(),
             now_ns: None,
+            utc_offset_minutes: 0,
             roots: &roots,
         };
         let parsed = parse("in:Reports/2024 budget", &with_roots).expect("folder");

@@ -475,6 +475,7 @@ fn failed_asset_demotes_capability_and_keeps_lexical() -> common::TestResult {
     let response = engine.search(&SearchRequest {
         query: "document".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(!response.hits.is_empty());
     assert!(!response.semantic_used);
@@ -505,6 +506,7 @@ fn search_works_during_provisioning() -> common::TestResult {
     let response = engine.search(&SearchRequest {
         query: "document".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(!response.hits.is_empty());
     assert!(
@@ -542,6 +544,7 @@ fn search_never_uses_a_model_different_from_the_recipe() -> common::TestResult {
     let response = engine.search(&SearchRequest {
         query: "document".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(
         !response.semantic_used,
@@ -645,6 +648,7 @@ fn v1_search_response_shape_is_unchanged_during_provisioning() -> common::TestRe
     let response = engine.search(&SearchRequest {
         query: "document".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     let payload = serde_json::to_value(&response)?;
     let mut keys: Vec<&str> = payload

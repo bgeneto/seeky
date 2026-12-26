@@ -35,6 +35,9 @@ pub struct QueryEnvironment<'a> {
     /// Caller-supplied UTC instant in nanoseconds; `None` leaves relative dates
     /// as literal query text.
     pub now_ns: Option<i64>,
+    /// Distance of the caller from UTC in minutes, positive to the east; zero
+    /// is UTC (SPEC-0010-R72). The analyzer has no time zone of its own.
+    pub utc_offset_minutes: i32,
     /// Lowercase, dotless extension set recorded in the index metadata.
     pub extensions: &'a [String],
     /// Registered corpus roots for `in:`.
@@ -72,8 +75,9 @@ pub fn semantic_query(
 ///
 /// # Errors
 ///
-/// [`RankingError::InvalidQueryFilter`] when `ext:` or `in:` carries a value that
-/// cannot become a filter, or when two date bounds invert (R21).
+/// [`RankingError::InvalidQueryFilter`] when `ext:`, `in:`, or a date filter
+/// carries a value that cannot become a filter, or when two date filters exclude
+/// each other (R21).
 pub fn try_analyze(
     query: &str,
     config: &QueryConfig,
@@ -91,6 +95,7 @@ fn filter_input<'a>(
     FilterInput {
         config,
         now_ns: environment.now_ns,
+        utc_offset_minutes: environment.utc_offset_minutes,
         roots: environment.roots,
     }
 }
@@ -808,6 +813,7 @@ mod tests {
         let extensions = extensions();
         let query_environment = QueryEnvironment {
             now_ns: Some(1_795_966_200_000_000_000),
+            utc_offset_minutes: 0,
             extensions: &extensions,
             roots: &[],
         };
@@ -856,6 +862,7 @@ mod tests {
         }];
         let query_environment = QueryEnvironment {
             now_ns: Some(1_795_966_200_000_000_000),
+            utc_offset_minutes: 0,
             extensions: &extensions,
             roots: &roots,
         };

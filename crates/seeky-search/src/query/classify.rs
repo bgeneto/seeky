@@ -192,7 +192,7 @@ fn is_code(token: &str) -> bool {
     digit && letter && !is_iso_date(token)
 }
 
-/// `YYYY-MM-DD` is a date filter, never a code (§5.2, "not a date").
+/// `YYYY-MM-DD` is a date, never a code (§5.2, "not a date").
 fn is_iso_date(token: &str) -> bool {
     let bytes = token.as_bytes();
     bytes.len() == 10

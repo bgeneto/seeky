@@ -194,6 +194,7 @@ fn search_req(query: &str) -> SearchRequest {
     SearchRequest {
         query: query.to_string(),
         limit: Some(10),
+        utc_offset_minutes: None,
     }
 }
 

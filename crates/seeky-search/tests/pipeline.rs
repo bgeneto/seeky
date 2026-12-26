@@ -1893,6 +1893,7 @@ fn every_ranking_knob_is_threaded_from_config() {
     let extensions = vec!["pdf".to_string()];
     let environment = seeky_search::QueryEnvironment {
         now_ns: Some(1_795_966_200_000_000_000),
+        utc_offset_minutes: 0,
         extensions: &extensions,
         roots: &[],
     };

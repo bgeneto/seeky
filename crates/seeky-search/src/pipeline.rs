@@ -3183,6 +3183,7 @@ mod tests {
         };
         let environment = QueryEnvironment {
             now_ns: None,
+            utc_offset_minutes: 0,
             extensions: &[],
             roots: &[],
         };
@@ -3278,6 +3279,7 @@ mod tests {
         };
         let environment = QueryEnvironment {
             now_ns: None,
+            utc_offset_minutes: 0,
             extensions: &[],
             roots: &[],
         };

@@ -240,6 +240,7 @@ pub(crate) fn search(adapter: &EngineAdapter, query: &str) -> Result<SearchOutco
     let request = SearchRequest {
         query: query.to_string(),
         limit: Some(SEARCH_LIMIT),
+        utc_offset_minutes: None,
     };
     adapter
         .final_list(&request, SearchOptions::default())

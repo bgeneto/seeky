@@ -300,7 +300,10 @@ export type MetadataFilter = {
   max_bytes?: number | null;
 };
 
-/** The arguments of `start_search(query, limit, filters, stop_after, channel)`. */
+/**
+ * The arguments of `start_search(query, limit, filters, stop_after, channel)`
+ * that the caller chooses. The client adds `utc_offset_minutes` itself.
+ */
 export type StartSearchRequest = {
   query: string;
   limit: number;

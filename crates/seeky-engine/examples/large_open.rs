@@ -209,6 +209,7 @@ fn search(engine: &Engine) -> Result<(), Box<dyn std::error::Error>> {
     let request = SearchRequest {
         query: "w1f w2a7".to_owned(),
         limit: Some(20),
+        utc_offset_minutes: None,
     };
     for _ in 0..3 {
         let started = Instant::now();

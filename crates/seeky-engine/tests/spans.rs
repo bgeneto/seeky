@@ -73,6 +73,7 @@ fn spans_carry_no_content_or_paths() -> common::TestResult {
     engine.search(&SearchRequest {
         query: query.to_string(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     engine.shutdown()?;
 

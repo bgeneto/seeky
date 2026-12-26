@@ -155,6 +155,7 @@ fn enabling_code_indexing_enqueues_background_jobs() -> common::TestResult {
     let before = engine.search(&SearchRequest {
         query: "coderustmarmot".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(
         before.hits.is_empty(),
@@ -166,6 +167,7 @@ fn enabling_code_indexing_enqueues_background_jobs() -> common::TestResult {
     let document = engine.search(&SearchRequest {
         query: "maintenance".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(
         document
@@ -216,6 +218,7 @@ fn disabling_code_indexing_removes_the_entries() -> common::TestResult {
     let indexed = engine.search(&SearchRequest {
         query: "coderustmarmot".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(
         indexed.hits.iter().any(|hit| hit.path.ends_with("main.rs")),
@@ -226,6 +229,7 @@ fn disabling_code_indexing_removes_the_entries() -> common::TestResult {
     let source = engine.search(&SearchRequest {
         query: "coderustmarmot".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(
         source.hits.is_empty(),
@@ -234,6 +238,7 @@ fn disabling_code_indexing_removes_the_entries() -> common::TestResult {
     let document = engine.search(&SearchRequest {
         query: "maintenance".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(
         document
@@ -312,6 +317,7 @@ fn code_job_claimed_after_disabling_creates_no_row() -> common::TestResult {
     let source = engine.search(&SearchRequest {
         query: "coderustmarmot".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(
         source.hits.is_empty(),
@@ -320,6 +326,7 @@ fn code_job_claimed_after_disabling_creates_no_row() -> common::TestResult {
     let by_name = engine.search(&SearchRequest {
         query: "main".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     assert!(
         by_name.hits.is_empty(),

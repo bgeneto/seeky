@@ -215,6 +215,7 @@ mod tests {
         let request = SearchRequest {
             query: query.to_owned(),
             limit: Some(5),
+            utc_offset_minutes: None,
         };
         let response = engine.search(&request).expect("search");
         !response.hits.is_empty()

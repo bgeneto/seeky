@@ -110,6 +110,7 @@ fn finds(engine: &Engine, query: &str) -> bool {
         .search(&SearchRequest {
             query: query.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
         })
         .map(|response| !response.hits.is_empty())
         .unwrap_or(false)
@@ -180,6 +181,7 @@ fn symlinked_directory_outside_the_root_is_not_indexed() -> common::TestResult {
     let response = engine.search(&SearchRequest {
         query: "inside".into(),
         limit: Some(10),
+        utc_offset_minutes: None,
     })?;
     for hit in &response.hits {
         assert!(
@@ -209,6 +211,7 @@ fn indexed_document_resolver_rejects_a_linked_parent() -> common::TestResult {
     let response = engine.search(&SearchRequest {
         query: "walker".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
     })?;
     let hit = response
         .hits

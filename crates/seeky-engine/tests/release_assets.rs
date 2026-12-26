@@ -319,6 +319,7 @@ fn release_engine_reaches_semantic_search_with_no_environment_variable() {
         .search(&SearchRequest {
             query: "installed asset set".to_string(),
             limit: Some(5),
+            utc_offset_minutes: None,
         })
         .expect("search");
     assert!(!response.hits.is_empty(), "the document is found");
@@ -398,6 +399,7 @@ fn lexical_search_on_a_clean_profile_with_no_assets() -> Result<(), Box<dyn std:
         let response = engine.search(&SearchRequest {
             query: query.to_string(),
             limit: Some(5),
+            utc_offset_minutes: None,
         })?;
         assert!(!response.semantic_used);
         assert_eq!(

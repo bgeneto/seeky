@@ -383,10 +383,14 @@ pub struct EngineStatus {
     pub health: IndexHealth,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SearchRequest {
     pub query: String,
     pub limit: Option<usize>,
+    /// Distance of the caller from UTC in minutes, positive to the east
+    /// (SPEC-0002-R72). A day in the query begins at midnight of this offset;
+    /// without one it begins at midnight UTC.
+    pub utc_offset_minutes: Option<i32>,
 }
 
 #[derive(Clone, Debug, Serialize)]

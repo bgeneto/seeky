@@ -243,6 +243,7 @@ fn every_document_format_indexes_and_is_findable() -> common::TestResult {
         let response = engine.search(&SearchRequest {
             query: fixture.marker.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
         })?;
         if !response
             .hits
@@ -452,6 +453,7 @@ fn one_line_office_documents_are_findable_by_their_words() -> common::TestResult
         let response = engine.search(&SearchRequest {
             query: word.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
         })?;
         if !response.hits.iter().any(|hit| hit.path.ends_with(name)) {
             missing.push(name);
@@ -654,6 +656,7 @@ fn code_files_are_not_indexed_when_the_setting_is_off() -> common::TestResult {
     let by_words = engine.search(&SearchRequest {
         query: "coderustmarmot".into(),
         limit: Some(10),
+        utc_offset_minutes: None,
     })?;
     assert!(
         by_words.hits.is_empty(),
@@ -662,6 +665,7 @@ fn code_files_are_not_indexed_when_the_setting_is_off() -> common::TestResult {
     let document = engine.search(&SearchRequest {
         query: "maintenance".into(),
         limit: Some(10),
+        utc_offset_minutes: None,
     })?;
     assert!(
         document
@@ -750,6 +754,7 @@ fn passages_preserve_extracted_locators_through_search_emissions() -> common::Te
             &SearchRequest {
                 query: query.to_string(),
                 limit: Some(10),
+                utc_offset_minutes: None,
             },
             &seeky_core::SearchSessionOptions::default(),
         )?;
@@ -802,6 +807,7 @@ fn mhtml_and_mhtm_index_and_search_without_mime_noise() -> common::TestResult {
             let response = engine.search(&SearchRequest {
                 query: query.clone(),
                 limit: Some(10),
+                utc_offset_minutes: None,
             })?;
             assert!(
                 response.hits.len() == 1 && response.hits[0].path.ends_with(name),
@@ -818,6 +824,7 @@ fn mhtml_and_mhtm_index_and_search_without_mime_noise() -> common::TestResult {
         let response = engine.search(&SearchRequest {
             query: noise.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
         })?;
         assert!(
             response.hits.is_empty(),

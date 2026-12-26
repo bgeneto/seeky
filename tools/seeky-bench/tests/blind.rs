@@ -1283,6 +1283,7 @@ fn a_search_with_the_limit_of_the_application_is_the_head_of_a_longer_one() {
             let request = SearchRequest {
                 query: query.to_string(),
                 limit: Some(limit),
+                utc_offset_minutes: None,
             };
             let list = engine
                 .final_list(&request, SearchOptions::default())

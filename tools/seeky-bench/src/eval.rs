@@ -107,6 +107,7 @@ pub(crate) fn execute(
             &SearchRequest {
                 query: query.to_owned(),
                 limit: Some(input.limit),
+                utc_offset_minutes: None,
             },
             SearchOptions {
                 mode: SearchMode::Evaluation,
