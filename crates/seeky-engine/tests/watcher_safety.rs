@@ -470,8 +470,9 @@ fn a_flood_of_watched_changes_loses_no_file() -> TestResult {
 // walk. A removal does not wait for it.
 #[test]
 fn a_walk_takes_in_the_new_files_of_its_batch() -> TestResult {
-    let (test_dir, engine, root) = watched_root("watch-walk-batch")?;
-    let corpus = test_dir.join("corpus");
+    let (_test_dir, engine, root) = watched_root("watch-walk-batch")?;
+    // The watcher reports paths below the stored one.
+    let corpus = Path::new(&root.path);
     engine.set_root_watching(&root.id, false)?;
     assert!(settle(&engine));
     let (gone, new) = (corpus.join("document-00.txt"), corpus.join("new.txt"));

@@ -706,3 +706,8 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   that finds 20,000 new files queues them in 555 ms (597 ms before). One after 5,000 files left
   takes 564 to 609 ms (381 to 385 ms before): each of them is looked at once more (F17). Merged
   `main`
+- 2026-12-26 — llm:claude-opus-5-6 — First run of the new tests on GitHub: all pass on Linux. On
+  Windows one test of S2.6 failed: the temporary folder has a second, short name there, and the
+  test used it for its events, which the watcher never does. Corrected. Repeated here with a
+  temporary folder behind a link: 2,945 tests pass and only this one failed, before its
+  correction
