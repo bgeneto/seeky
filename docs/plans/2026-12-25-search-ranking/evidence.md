@@ -230,3 +230,27 @@ is read again after each commit: 59 to 69 ms for 39,563 files. A search for `de`
   27,744 words of real text against a dictionary: 99.9 % of the plurals find their singular;
   0.1 % of the words bring more noise than hits. Joining verbs and word families as well
   (full lemmatization) was a tie (87.6 against 86.6).
+
+## 8. How the forms of a word are searched (2026-12-26)
+
+Full text only: no names, no meaning, no reranker. `dev` questions, nDCG@10. The questions of the desk are those of
+`sdc-desk-v1` before its last checks. The first row is the order of SQLite as it is; in the others a script counts
+BM25 (`k1` 1.2, `b` 0.75), and all forms of a word count as one word, except in the last row.
+
+| Rule | desk (1,519) | `sdc-v1` (318) | `sdc-v2` (235) | `sdc-v3` (188) |
+|---|---:|---:|---:|---:|
+| Today: every word as the start of a word | 61.8 | 45.6 | 52.9 | 56.3 |
+| Whole words and forms; the start only of a word that is unknown or has no other form (chosen) | 62.1 | 48.3 | 54.4 | 56.9 |
+| The start of every word, and its forms | 61.7 | 48.1 | 54.4 | 57.0 |
+| The start only of unknown words | 62.2 | 47.5 | 53.6 | 56.3 |
+| The chosen rule while the last word is typed | 62.0 | | | |
+| The chosen rule, each form as its own word in SQLite's `bm25()` | 57.1 | | | |
+
+- **Languages**, today and the chosen rule. Desk: Portuguese 55.2 and 55.8, English 63.0 and 62.9; German, Spanish, and
+  French 100 in both. Old sets: Portuguese wins 5.3, 2.9, and 1.7 points. No language loses, except French in
+  `sdc-v3` (92.5 and 90.6, 8 questions).
+- **Kinds of the desk.** Swapped number 90.6 and 92.7, an idea in other words 10.8 and 12.2, code 27.4 and 29.0, data 98.8 and
+  99.4, function words 89.6 and 89.9. Two lose more than 2 points in the text alone: a name with a detail (66.5 and
+  63.9) and scans (59.8 and 57.5). Gate Q2 looks at them in the whole search.
+- **Recall** in the first 100 of the desk is the same for all rules (73.0 to 73.1).
+- **Capitals.** Of 49,998 names of the real index, 492 have a function word in capitals that is not typed with Caps Lock.

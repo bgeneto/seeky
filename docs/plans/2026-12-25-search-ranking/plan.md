@@ -165,8 +165,8 @@ supersedes that decision, in part or whole, and that the index of ADRs says so.
 |---|---|---|
 | 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (R3, R4, R17, R25, R41, R42, R69, R70), 0003 (R17 to R19, R23, R24, R32, R41 to R49), 0004 (R15, R17, R20 to R22, R24, R28 to R32), 0005 (R19), 0006 (R23, R30, R44), 0008 (R8), 0009 (R2), 0010 (R1, R4, R17, R42, R45, R58, R70) |
 | 2 | [ADR-0106](../../adr/0106-every-file-can-be-found.md): every file can be found. Changes 0083 (the table of names also holds files without text), 0055 (quotes and minus read the name), 0078 (every page of a TIFF), and 0091 (a second recipe version for files without text). [ADR-0107](../../adr/0107-a-page-that-is-too-large-is-made-smaller.md), small: a page that is too large is made smaller, not refused; changes 0078 (its limit of pixels) | 0002 (R25, R41, R61, R64, R70 to R74), 0006 (R19, R57, R71, R72), 0007 (R62), 0008 (R8, R26, R27, R33, R36 to R38), 0009 (R17, R21, R38, R39), 0010 (R14, R17, R18, R28, R31 to R33, R61, R71 to R77), 0014 (R131 to R134) |
-| 3 | new: one reading of the query. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0070, 0084, and 0104 | 0006 (R44, R57), 0010 (R14 to R16, R19, R63), 0014 |
-| 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0001 (§5.3, `unsafe`), 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
+| 3 | [ADR-0109](../../adr/0109-the-words-of-a-query-are-read-once.md): the words of a query are read once. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0070, 0084, and 0104 | 0001 (§5.3, `unsafe`), 0002 (R66, R67, R75, R76), 0006 (R44, R45, R57, R73), 0010 (R15, R16, R19, R63, R70, R78 to R83), 0011 (R9, R11, R13), 0014 (R118, R120, R123, R135) |
+| 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
 | 5 | new, small: more rows on request. The setting of 0082 stays, for the first rows | 0014 |
 | 6 | none | 0002 and 0010 (when each stage starts) |
 | 7 | new: the reranker on or off, by gate Q6 | 0010 (R45, R49) |
@@ -320,14 +320,17 @@ of names grows by a third.
 - [ ] S3.2 `QueryAnalysis` holds the concepts; nothing changes yet (characterization tests first)
 - [ ] S3.3 Singular and plural in Portuguese and English: rules, exceptions, accents. A form
   matches only when it is identical, never as the start of a word
-- [ ] S3.4 The list of function words moves to `seeky-core`; a derived set stores the version
-  of the rule that made it, and is made again when that changes
+- [ ] S3.4 The list of function words moves to `seeky-core`. (That a derived set stores the version
+  of the rule that made it, and is made again when that changes, was done in S1.12)
 - [ ] S3.5 Function words and repetitions count for nothing in names, class, snippet, and
   highlight. The full text keeps the limits of ADR-0070 and ADR-0104 until S4.8 compares them
 - [ ] S3.6 Pieces: `NotaFiscal123` is three words, `covid-19` is `covid19`, `1º` and `1°`
   are `1o`; in `vitamina c`, `C#` and `aula 5` the last character counts. A glued word also stays whole,
   because the text index holds `getUserName` as one word
 - [ ] S3.7 A word equal to an extension is a word, and also evidence for files of that type
+- [ ] S4.2 Full-text evidence per word in one pass: a function inside FTS5, in one audited
+  `unsafe` module; the old path for BM25 parameters is removed. (From Wave 4: without it the forms
+  of a word lose, D30)
 - [ ] S3.8 The full text and the names search whole words and their forms. The start of a word
   is still searched for the word being typed (the request says whether the user is typing), for
   a word that the index does not have, and for a word without another form in the index. The
@@ -348,16 +351,16 @@ hard ones, with and without accents), `no_form_is_a_prefix_match`,
 `function_words_are_never_a_concept`, `a_query_of_function_words_only_keeps_them`,
 `glued_names_split_at_case_and_digits`, `a_glued_word_still_finds_itself_in_the_text`,
 `an_extension_word_does_not_change_the_order_rule`,
-`a_derived_set_of_another_rule_version_is_rebuilt`,
+`a_memo_of_other_rules_is_rebuilt` (S1.12),
 `search_snippet_and_preview_agree_on_every_form`, `quotes_stay_exact`,
 `half_a_word_still_finds_after_enter`, `a_word_without_forms_keeps_its_prefix_search`,
-`a_code_needs_three_digits`, `a_code_in_lower_case_is_a_code`.
+`a_code_needs_three_digits`, `a_code_in_lower_case_is_a_code`; for S4.2 `fts_evidence_equals_the_reference`,
+`one_offset_counts_once_per_concept`, `the_evidence_function_survives_any_match_expression`; and the
+other tests that SPEC-0002, SPEC-0010, and SPEC-0014 name for these steps.
 
 ### Wave 4 — One score
 
 - [ ] S4.1 The records of this wave, reviewed, with the grid of S4.8 written down before it runs
-- [ ] S4.2 Full-text evidence per word in one pass: a function inside FTS5, in one audited
-  `unsafe` module; the old path for BM25 parameters is removed
 - [ ] S4.3 Evidence per word from the name and the folder, for every file
 - [ ] S4.4 Evidence per word from the whole document, from the pass of S4.2
 - [ ] S4.5 The score as one pure function, with the rules for the cases without a value. The
@@ -387,8 +390,7 @@ than the old one. If the blind pairs disagree with the numbers, the default does
 and the plan returns to the maintainer.
 **Gates:** Q1 to Q4 and Q7; S1, S2, S3, and S6 (with the reranker) as the methodology measures
 them; on the desk copy, p95 not above today's; R1 and R2.
-**Tests:** `fts_evidence_equals_the_reference`, `one_offset_counts_once_per_concept`,
-`the_evidence_function_survives_any_match_expression`; properties
+**Tests:** properties
 `one_more_word_beats_repetition_up_to_four_words`, `more_evidence_never_lowers_a_text_score`,
 `the_score_does_not_depend_on_the_order_of_words`, `the_score_stays_between_zero_and_one`;
 `a_file_without_a_vector_is_worth_its_text`, `a_word_that_no_file_has_does_not_move_the_balance`,
@@ -971,6 +973,21 @@ for new indexing; a tie keeps what exists.
 - A repair alone would reach nobody's files: a page whose recognition failed once is never tried again. So a file that is
   read again for a newer reader also tries its failed pages again, once.
 - It is a step of its own (S2.20), with a small ADR, because ADR-0078 set the limit for pictures.
+
+### D30 — The forms of a word count as one word, so S4.2 comes into Wave 3 (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Options: S3.8 as planned, with each form as its own word of the FTS5 expression, and the function of S4.2 in
+  Wave 4; S4.2 before S3.8; no forms before Wave 4
+- Chosen: S4.2 before S3.8. As separate words each form brings its own credit, and the same rule falls from 61.8 to 57.1 on
+  the questions of the desk; counted as one word it rises to 62.1, and by 0.6 to 2.7 in the old sets (section 8 of
+  `evidence.md`). The order between two waves would have been worse than today's, and Q2 would have stopped it. Without
+  forms, Wave 3 would leave names, snippet, and previews with a reading that the text does not share.
+- The rule of S3.8 stays as planned. The start of a word for everything was equal, and it finds and marks what
+  nobody asked for (A15, G9); the start of a word only for unknown words loses the plurals of other languages.
+- Small additions that the records of the wave name: a function word in capitals is a word (`OS 1234`), and the Spanish
+  plural in `-les`.
+- Revert: an empty table of endings gives words without forms, and they are searched by their start
 
 ## Log
 

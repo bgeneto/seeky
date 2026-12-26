@@ -139,6 +139,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C46 | Three questions of `sdc-desk` asked for a `.css` file, a format that the application does not read, so no search could find it | W | S1.6 |
 | C47 | An index that is paused could still start one file: a queue looked for the pause before it chose the file and not after | W | Corrected in Wave 1 (`7198d256`) |
 | C48 | The English articles of `sdc-desk` had their whole first paragraph as title, and the text without it | W | S1.18 |
+| C54 | Searched as separate words, the forms of a word lose 4.7 points in the full text, because each form brings its own credit | M | S4.2, now in Wave 3 (D30) |
 
 ## D. Speed and wasted work
 
