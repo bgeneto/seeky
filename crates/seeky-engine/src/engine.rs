@@ -421,6 +421,8 @@ struct Inner {
     watch_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Runs the store checks that the open deferred (ADR-0096).
     store_checks: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Runs the one-time backfills. Only tests wait for them.
+    backfills: Mutex<Option<std::thread::JoinHandle<()>>>,
     test_lexical: bool,
 
     scheduler: Arc<Scheduler>,
@@ -1914,7 +1916,7 @@ fn start_backfills(state: &Inner) {
     // `U+FFFD` replacement characters, preserving the R5 cold-start budget.
     let store = state.store.clone();
     let scheduler = state.scheduler.clone();
-    let _ = std::thread::Builder::new()
+    let started = std::thread::Builder::new()
         .name("seeky-startup-backfill".into())
         .spawn(move || {
             Engine::run_ocr_doc_context_backfill(&store);
@@ -1923,6 +1925,9 @@ fn start_backfills(state: &Inner) {
             // the old short-document floor (SPEC-0008-R35).
             let _ = scheduler.reenqueue_short_document_candidates();
         });
+    if let Ok(mut backfills) = state.backfills.lock() {
+        *backfills = started.ok();
+    }
 }
 
 /// Put the saved exclusions in force after a folder was added or removed.
@@ -3390,6 +3395,7 @@ impl Engine {
             events,
             watch_worker: Mutex::new(None),
             store_checks: Mutex::new(None),
+            backfills: Mutex::new(None),
             test_lexical,
             scheduler,
             control,
@@ -5316,10 +5322,15 @@ impl Engine {
         Ok(self.inner.store.root_coverage()?)
     }
 
-    /// Committed store sequence for atomicity tests.
+    /// Committed store sequence for atomicity tests. The one-time backfills have
+    /// ended by then: they commit some transactions of their own after the open.
     #[doc(hidden)]
     #[must_use]
     pub fn store_commit_seq_for_test(&self) -> seeky_core::ChangeSeq {
+        let backfills = self.inner.backfills.lock().ok();
+        if let Some(running) = backfills.and_then(|mut slot| slot.take()) {
+            let _ = running.join();
+        }
         self.inner.store.commit_seq()
     }
 
