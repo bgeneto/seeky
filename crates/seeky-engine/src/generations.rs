@@ -257,7 +257,10 @@ pub(crate) fn try_promote(store: &Store) -> Result<Option<GenerationId>> {
             Ok(Some(building))
         }
         Err(StoreError::GenerationConflict(
-            GenerationConflict::BelowCoverage(_) | GenerationConflict::NotCaughtUp(_),
+            // Not complete, or no build any more: another thread asked first.
+            GenerationConflict::BelowCoverage(_)
+            | GenerationConflict::NotCaughtUp(_)
+            | GenerationConflict::NotBuilding(_),
         )) => Ok(None),
         Err(error) => Err(error.into()),
     }

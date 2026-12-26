@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S2.4: the trial of the commit of S1.4
-- **Work in progress:** correction of the races that the whole suite showed under load (F106, F107), under review
+- **Next:** S2.4: read in the second trial which of the installers are the same as a whole, then S2.5
+- **Work in progress:** none
 - **Verify before continuing:** `python -m unittest discover -s tools/seeky-release/tests`
-- **Notes for the next agent:** `known-missing.txt` gets no new line. The digests of the packers are in `packers.py` once S2.3 is done
+- **Notes for the next agent:** stress runs fill the temporary folder; delete it between them
 
 ## Context and goal
 
@@ -127,6 +127,7 @@ that run the code of the workflow; `spec_tests.py --check` passes with no new li
   is not published
 - [x] S2.3 The program that packs the AppImage has a fixed digest (F88), or the reason why not
 - [ ] S2.4 A trial on GitHub. Each difference is removed, or declared with its cause in ADR-0110
+- [x] S2.6 What the whole suite showed under load: F106, F107, and F108 of the other plan
 - [ ] S2.5 The trial is green on the last commit
 
 **Acceptance:** a green trial whose `release.json` says for each installer `reproduced` or
@@ -146,7 +147,9 @@ other plan.
 
 Public contracts: a release gets one more file, `release.json`. The page of the site takes the files
 by name and passes over others. No release ever had a record of the old form. The program itself does
-not change.
+not change. (S2.6 corrects the program: `crates/seeky-store/src/{lib,writer,lexical_merge}.rs`,
+`crates/seeky-engine/src/{generations.rs,indexing/}`, SPEC-0006 v0.27, and SPEC-0007 v0.31. No
+command, format, or setting changes.)
 
 ## Risks and rollback
 
@@ -185,6 +188,17 @@ None that stops the work.
   1-alpha-20250213-1, is older than that: its digest was computed on two machines of the trial. It
   proves that the file stays the same from now on, not who made it.
 
+**A full disk and a change of model (S2.6)**
+
+- The whole suite failed once, in a test of the full disk. It was not started again until it passed:
+  many runs at the same time showed the cause. The pause of the store is one number that grows with
+  each end of a pause, so a late refusal can tell that it is late.
+- A reviewer who did not write it (llm:claude-opus-5-6, ADR-0029) accepted the change and the two
+  amendments after five corrections. The largest: the lane read the pause after the reason for it,
+  which left the gap open.
+- S2.6 belongs to the code of the plan `2026-12-25-spec-promised-tests`, which was done. It lands
+  here because the other three pull requests of that plan were finished.
+
 ## Log
 
 - 2026-12-26 — llm:claude-opus-5-6 — plan written.
@@ -204,3 +218,8 @@ None that stops the work.
   says what the workflow does. CI runs the tests of `tools/seeky-pdfium` now; two of them had
   failed since the last PDFium, unnoticed. The first trial (51971156967) built Windows twice and
   stopped on Linux: Tauri fetches a fifth file, a GStreamer plugin, which `packers.py` knows now
+- 2026-12-26 — llm:claude-opus-5-6 — S2.6 done: F106, F107, and F108 are corrected. 1,040 runs
+  of the tests of the full disk under load failed 22 times before and never after. The whole
+  suite passes: 2,942 tests. The first trial that built everything twice (51978302736) found one
+  difference, in the tables of the MSI. It is declared in ADR-0110 with its cause; the AppImage
+  was the same as a whole

@@ -231,6 +231,9 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F103 | Some rules of the workflows could be broken without a failing test, such as the one that a problem in an installer stops the release | run, by the review | S4.10 |
 | F104 | A trial of a version that is public already shows the old changes in its notes, and a sentence among them stopped the second trial | run, on GitHub | S4.11 |
 | F105 | `a_full_intake_holds_the_watcher_back`, a test of this plan, looks for the new file among the waiting jobs. On a busy computer the job was done already | run, on GitHub; it fails each time with a delay of three seconds | S4.11 |
+| F106 | A commit that began while the disk was full can be refused after Seeky saw room again. This began a new wait, for more room than there was or for half an hour. And between a refusal and the pause, a lane could take another job | the whole suite failed once; then run under load, 22 of 1,040 runs | plan `2026-12-26-one-release-tool`, S2.6 |
+| F107 | A change of model can end with an error when the indexing takes the complete build into use a moment earlier. Since S2 of this plan the indexing does that on its own | run under load, 11 of 960 runs | the same, S2.6 |
+| F108 | Two tests of the indexing depend on which thread is first: `a_build_goes_on_until_no_file_lacks_a_vector` (of this plan) and `remove_root_rearms_idle_vacuum_until_freelist_empty` (older) | run under load | the same, S2.6 |
 
 ## Approach and rejected alternatives
 
