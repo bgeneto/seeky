@@ -5,6 +5,7 @@ is a folder: `state.json` has the runs of CI, the release, and the calls so far,
 the files of the release. `workflow.GitHub` writes it and reads it.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -63,10 +64,17 @@ elif command == "release upload":
         if name != "--clobber":
             shutil.copy2(name, ASSETS)
 elif command == "release download":
-    shutil.copytree(ASSETS, option("-D"), dirs_exist_ok=True)
+    folder = Path(option("-D"))
+    shutil.copytree(ASSETS, folder, dirs_exist_ok=True)
+    installers = [path for path in folder.iterdir() if path.suffix != ".txt"]
     if state["fault"] == "a damaged file":
-        damaged = next(path for path in Path(option("-D")).iterdir() if path.suffix == ".msi")
-        damaged.write_bytes(damaged.read_bytes()[::-1])
+        installers[0].write_bytes(installers[0].read_bytes()[::-1])
+    if state["fault"] == "an older run":
+        lines = []
+        for path in sorted(installers):
+            path.write_bytes(b"older " + path.read_bytes())
+            lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
+        (folder / "SHA256SUMS.txt").write_text("".join(lines), encoding="utf-8", newline="\n")
 else:
     end(f"the stand-in for gh does not know: {command}")
 end()

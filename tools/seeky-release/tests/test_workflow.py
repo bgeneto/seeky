@@ -149,7 +149,9 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 )
                 self.assertNotIn("--draft=false", calls[1])
                 self.assertEqual(calls[-1][1:], [TAG, "--draft=false", "--latest"])
-                self.assertIn("A change.", release.github.read()["release"]["notes"])
+                notes = release.github.read()["release"]["notes"]
+                for part in (*INSTALLERS.values(), "## Install\n", "## Instalação\n", "A change."):
+                    self.assertIn(part, notes)
 
     def test_release_workflow_fails_closed(self) -> None:
         """R33: whatever goes wrong, no release becomes public and a public one stays as it is."""
@@ -184,6 +186,10 @@ class ReleaseWorkflowTest(unittest.TestCase):
             "a version without changes": lambda release: (release.work / "CHANGELOG.md").write_text(
                 "# Changelog\n\n## 1.2.2\n", encoding="utf-8"
             ),
+            "a claim without a report": lambda release: (release.work / "CHANGELOG.md").write_text(
+                CHANGELOG.replace("A change.", "It is faster."), encoding="utf-8"
+            ),
+            "a signature nobody declared": lambda release: release.measure("deb", signature={}),
             "a file of another run in the draft": lambda release: release.on_github(
                 draft=True, files={"Seeky_1.2.2_x64-setup.exe": b"older"}
             ),
@@ -191,6 +197,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
             "the upload fails": fault("release upload"),
             "the files cannot be read back": fault("release download"),
             "a file comes back damaged": fault("a damaged file"),
+            "an older run comes back, whole in itself": fault("an older run"),
         }
         for name, change in cases.items():
             with self.subTest(name):

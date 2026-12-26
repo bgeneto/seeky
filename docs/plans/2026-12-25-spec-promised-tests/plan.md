@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S4.2
+- **Next:** S4.3
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -206,6 +206,8 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F78 | A kind of files that is switched off, when an exit or a crash interrupts the removal and the disk of a folder is away, stays in the search for that folder until the disk is back | read | not done: rare, and it ends by itself when the disk is back |
 | F79 | Many older tests leave their folders in the temporary folder of the system. On this machine there were about 24,000 of them, with 2 GB | run: counted | not here: [D14](#decisions) |
 | F80 | R12 of SPEC-0012 says that a change of provider keeps the variant of the model, while SPEC-0005 §5.5 chooses the variant by provider. The two agree as long as a model has one variant for all, as every shipped one has | read | nothing to do now. Whoever adds a model with two variants has to decide it |
+| F81 | Before a release becomes public, the files that GitHub gives back were compared only with the list of digests that came back with them, not with the build. An older run, whole in itself, would have passed | run | S4.2 |
+| F82 | `tools/seeky-release` has a second, weaker rule for claims: one report anywhere in the text is enough | read | not here: the plan about that tool (F11) decides |
 
 ## Approach and rejected alternatives
 
@@ -318,7 +320,7 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 ### Wave 4 — Release (SPEC-0015)
 
 - [x] S4.1 CI runs the tests of `tools/seeky-release` (F10). Lines 35, 39, 42, 43, and 44
-- [ ] S4.2 A function with tests writes the release notes, in English and Portuguese. It names
+- [x] S4.2 A function with tests writes the release notes, in English and Portuguese. It names
   the system requirements and refuses a claim without a report (lines 32, 36, and 38, F8)
 - [ ] S4.3 A fixed Windows image. The smoke gate also runs on `main`, and a tag needs both runs
   of its own commit, never the run of a pull request (lines 45, 46, and 47, F6 and F7)
@@ -729,3 +731,11 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   No defect found there. Sixteen rules broken on purpose: 15 were noticed, and the other, the
   size of a file, is also covered by its digest. CI now runs the tests of `tools/seeky-release`.
   Line 47 moves to S4.3, which changes the same script
+- 2026-12-26 — llm:claude-opus-5-6 — S4.2 done: lines 32, 36, and 38. The two programs inside
+  `release.yml` moved to `tools/seeky-release/tag_release.py`, first without a change: old and
+  new wrote the same files. Now the notes are in both languages and name what each file needs,
+  the same as the matrix of the spec, the packages, and the image of the build. A signature that
+  is not known stops the release, and so does a claim without a report. CI looks at the claims
+  of the open section too, so that an entry is refused when it is written and not at the tag. In
+  all of 0.7, four entries would have been refused, one of them without need. F81 was found and
+  corrected. Thirteen rules broken on purpose were all noticed

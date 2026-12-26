@@ -1,12 +1,12 @@
-"""What the release workflow does with the installers that were built (SPEC-0015-R33).
+"""What the release workflow does with the installers that were built (SPEC-0015).
 
 `.github/workflows/release.yml` calls it from the root of the checkout:
 
   python tools/seeky-release/tag_release.py assemble --version 1.2.3 --commit <sha>
       checks the builds in `incoming` and fills `dist` with the installers, `SHA256SUMS.txt`, and
-      `release-notes.md`
+      `release-notes.md`, in English and Portuguese
   python tools/seeky-release/tag_release.py verify
-      checks the files in `verify`, which GitHub gave back
+      compares the files in `verify`, which GitHub gave back, with those in `dist`
 
 It needs only Python. Whatever is wrong ends the run with `release: <reason>`.
 """
@@ -20,15 +20,80 @@ import re
 import shutil
 import sys
 from pathlib import Path
-from typing import NoReturn, Sequence
+from typing import Any, Mapping, NoReturn, Sequence
 
+# The installers of a release (SPEC-0015 §4.1), and for whom each one is, in both languages.
 INSTALLERS = {
-    ("windows-x86_64", "msi"),
-    ("windows-x86_64", "nsis"),
-    ("linux-x86_64", "appimage"),
-    ("linux-x86_64", "deb"),
-    ("linux-x86_64", "rpm"),
+    ("windows-x86_64", "nsis"): (
+        "Windows, for your user only, without an administrator (recommended)",
+        "Windows, só para o seu usuário, sem administrador (recomendado)",
+    ),
+    ("windows-x86_64", "msi"): (
+        "Windows, as a Windows Installer package",
+        "Windows, como pacote do Windows Installer",
+    ),
+    ("linux-x86_64", "appimage"): (
+        "Linux, runs without being installed",
+        "Linux, funciona sem ser instalado",
+    ),
+    ("linux-x86_64", "deb"): (
+        "Ubuntu and similar: `sudo apt install ./{file}`",
+        "Ubuntu e semelhantes: `sudo apt install ./{file}`",
+    ),
+    ("linux-x86_64", "rpm"): (
+        "Fedora and similar: `sudo dnf install ./{file}`",
+        "Fedora e semelhantes: `sudo dnf install ./{file}`",
+    ),
 }
+NOTES = """\
+Seeky {version} for Windows and Linux. *Em português: veja **Instalação**, abaixo.*
+
+## Install
+
+| File | For | Signature |
+|---|---|---|
+{english}
+
+- **Windows** 10 version 1809 or newer, 64-bit (x64). Seeky needs the Microsoft Edge WebView2 \
+Runtime. Windows 11 has it; Windows 10 may need it from Microsoft.
+- **Linux**: Ubuntu 24.04 or newer, or another system with glibc 2.39 or newer, 64-bit \
+(x86_64). Seeky needs WebKitGTK 4.1 and GTK 3; the `.deb` and the `.rpm` ask for them.
+- These minimum versions are declared, not tested on a clean machine.
+- No file is signed. Windows may say "Windows protected your PC": choose **More info**, then \
+**Run anyway**. Compare your download with `SHA256SUMS.txt`.
+- No account, key, telemetry, or upload: your files, their names, and your searches stay on \
+your computer.
+
+## Instalação
+
+| Arquivo | Para | Assinatura |
+|---|---|---|
+{portuguese}
+
+- **Windows** 10 versão 1809 ou mais recente, de 64 bits (x64). O Seeky precisa do Microsoft \
+Edge WebView2 Runtime. O Windows 11 já o tem; no Windows 10 pode ser preciso instalá-lo.
+- **Linux**: Ubuntu 24.04 ou mais recente, ou outro sistema com glibc 2.39 ou mais recente, de \
+64 bits (x86_64). O Seeky precisa do WebKitGTK 4.1 e do GTK 3; o `.deb` e o `.rpm` os pedem.
+- Essas versões mínimas são declaradas, não testadas em um computador limpo.
+- Nenhum arquivo é assinado. O Windows pode dizer "O Windows protegeu o computador": escolha \
+**Mais informações** e depois **Executar assim mesmo**. Compare o arquivo baixado com o \
+`SHA256SUMS.txt`.
+- Sem conta, chave, telemetria ou envio de dados: seus arquivos, os nomes deles e suas buscas \
+ficam no seu computador.
+- As mudanças estão abaixo, em inglês.
+
+## Changes
+
+{changes}
+
+Full changelog: https://github.com/bgeneto/seeky/blob/main/CHANGELOG.md
+"""
+CLAIM = re.compile(
+    r"\b(?:faster|fastest|quicker|speeds? up|sped up|less time|less memory|better|best"
+    r"|more accurate|sota|state[- ]of[- ]the[- ]art|ndcg|p95|throughput)\b",
+    re.IGNORECASE,
+)
+REPORT = re.compile(r"docs/benchmarks/results/[\w./-]*\w")
 SUMS = "SHA256SUMS.txt"
 
 
@@ -40,11 +105,11 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def assemble(incoming: Path, dist: Path, commit: str) -> None:
+def assemble(incoming: Path, dist: Path, commit: str) -> list[dict[str, Any]]:
     """Copy each expected installer once, exactly as its build measured it."""
 
     dist.mkdir(exist_ok=True)
-    found = set()
+    found: dict[tuple[str, str], dict[str, Any]] = {}
     measures = sorted(incoming.rglob("measure.json"))
     if not measures:
         refuse("no build measurements were downloaded")
@@ -56,7 +121,7 @@ def assemble(incoming: Path, dist: Path, commit: str) -> None:
             key = (artifact["build"], artifact["format"])
             if key in found:
                 refuse(f"duplicate artifact {key}")
-            found.add(key)
+            found[key] = artifact
             source = path.parent / artifact["file"]
             if not source.is_file():
                 refuse(f"missing artifact {artifact['file']}")
@@ -67,8 +132,8 @@ def assemble(incoming: Path, dist: Path, commit: str) -> None:
             if artifact.get("d1") != "pass":
                 refuse(f"D1 failed for {artifact['file']}")
             shutil.copy2(source, dist / artifact["file"])
-    if found != INSTALLERS:
-        missing, extra = sorted(INSTALLERS - found), sorted(found - INSTALLERS)
+    if set(found) != set(INSTALLERS):
+        missing, extra = sorted(set(INSTALLERS) - set(found)), sorted(set(found) - set(INSTALLERS))
         refuse(f"matrix mismatch; missing={missing} extra={extra}")
     installers = sorted(path for path in dist.iterdir() if path.name != SUMS)
     if len(installers) != len(INSTALLERS):
@@ -76,6 +141,7 @@ def assemble(incoming: Path, dist: Path, commit: str) -> None:
     lines = [f"{digest(path)}  {path.name}\n" for path in installers]
     (dist / SUMS).write_text("".join(lines), encoding="utf-8", newline="\n")
     print("".join(lines), end="")
+    return [found[key] for key in INSTALLERS]
 
 
 def changes(changelog: str, version: str) -> str:
@@ -89,43 +155,42 @@ def changes(changelog: str, version: str) -> str:
     return (rest[: following.start()] if following else rest).strip()
 
 
-def notes(version: str, changed: str) -> str:
-    return (
-        f"Seeky {version} is available for Windows 10/11 x64 and Linux x86_64.\n\n"
-        "## Install\n\n"
-        "### Windows 10/11 x64\n\n"
-        f"- **`Seeky_{version}_x64-setup.exe`**: per-user install, no administrator rights needed (recommended).\n"
-        f"- **`Seeky_{version}_x64_en-US.msi`**: standard Windows Installer package.\n\n"
-        "The Windows installers are **not code-signed**. Windows SmartScreen may show "
-        "\"Windows protected your PC\": choose **More info -> Run anyway**.\n\n"
-        "### Linux x86_64 (Ubuntu 24.04 or newer; glibc 2.39)\n\n"
-        f"- **`Seeky_{version}_amd64.AppImage`**: run directly, no installation.\n"
-        f"- **`Seeky_{version}_amd64.deb`**: `sudo apt install ./Seeky_{version}_amd64.deb`.\n"
-        f"- **`Seeky-{version}-1.x86_64.rpm`**: `sudo dnf install ./Seeky-{version}-1.x86_64.rpm` "
-        "on Fedora/RHEL-family systems; package names may differ.\n\n"
-        "The Linux packages are **not code-signed**. Verify every download against "
-        "`SHA256SUMS.txt`. The Linux minimum is declared and not clean-machine verified.\n\n"
-        "No account, license key, telemetry, analytics, or document upload is involved. "
-        "Your files, file names, and queries stay on this machine.\n\n"
-        "## Changes\n\n"
-        f"{changed}\n\n"
-        "Full changelog: https://github.com/bgeneto/seeky/blob/main/CHANGELOG.md\n"
+def refuse_claims_without_report(changed: str, root: Path) -> None:
+    """Refuse an entry that calls something faster or better and links no report of this tree."""
+
+    for entry in re.split(r"\n\s*\n|\n(?=\s*[-*] )", changed):
+        reports = [root / link for link in REPORT.findall(entry)]
+        if CLAIM.search(entry) and not any(report.is_file() for report in reports):
+            refuse(f"a claim without a committed report: {' '.join(entry.split())[:200]}")
+
+
+def notes(version: str, artifacts: Sequence[Mapping[str, Any]], changed: str) -> str:
+    """The text of the release, first in English and then in Portuguese."""
+
+    rows: tuple[list[str], list[str]] = ([], [])
+    for artifact in artifacts:
+        signature = artifact.get("signature") or {}
+        # Nothing signs yet. Whoever adds it also decides what the notes say about it.
+        if signature.get("state") != "unsigned" or not signature.get("reason"):
+            refuse(f"the notes cannot state the signature of {artifact['file']}: {signature}")
+        purposes = INSTALLERS[artifact["build"], artifact["format"]]
+        for language, purpose, state in zip(rows, purposes, ("not signed", "sem assinatura")):
+            language.append(f"| `{artifact['file']}` | {purpose.format(**artifact)} | {state} |")
+    return NOTES.format(
+        version=version, english="\n".join(rows[0]), portuguese="\n".join(rows[1]), changes=changed
     )
 
 
-def verify(returned: Path) -> None:
-    """Compare the files that GitHub gave back with their digests."""
+def verify(returned: Path, dist: Path) -> None:
+    """Refuse when GitHub gives back anything else than what was built."""
 
-    expected = {}
-    for line in (returned / SUMS).read_text(encoding="utf-8").splitlines():
-        sha256, name = line.split("  ", 1)
-        expected[name] = sha256
-    actual = {path.name for path in returned.iterdir() if path.name != SUMS}
-    if actual != set(expected):
-        missing, extra = sorted(set(expected) - actual), sorted(actual - set(expected))
+    expected = {path.name: digest(path) for path in dist.iterdir() if path.name != "release-notes.md"}
+    actual = {path.name: digest(path) for path in returned.iterdir()}
+    if set(actual) != set(expected):
+        missing, extra = sorted(set(expected) - set(actual)), sorted(set(actual) - set(expected))
         refuse(f"asset set mismatch; missing={missing} extra={extra}")
-    for name, sha256 in expected.items():
-        if digest(returned / name) != sha256:
+    for name in expected:
+        if actual[name] != expected[name]:
             refuse(f"re-downloaded digest mismatch for {name}")
     print(f"verified {len(expected)} assets")
 
@@ -138,13 +203,14 @@ def main(arguments: Sequence[str] | None = None) -> None:
     assembling.add_argument("--commit", required=True)
     commands.add_parser("verify")
     given = parser.parse_args(arguments)
-    if given.command == "verify":
-        verify(Path("verify"))
-        return
     dist = Path("dist")
-    assemble(Path("incoming"), dist, given.commit)
-    changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
-    text = notes(given.version, changes(changelog, given.version))
+    if given.command == "verify":
+        verify(Path("verify"), dist)
+        return
+    artifacts = assemble(Path("incoming"), dist, given.commit)
+    changed = changes(Path("CHANGELOG.md").read_text(encoding="utf-8"), given.version)
+    refuse_claims_without_report(changed, Path("."))
+    text = notes(given.version, artifacts, changed)
     (dist / "release-notes.md").write_text(text, encoding="utf-8", newline="\n")
 
 
