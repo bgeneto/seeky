@@ -1,8 +1,8 @@
 # Rebuild a damaged index from the startup screen
 
-- **Status:** draft
+- **Status:** approved
 - **Owner:** unassigned
-- **Approved:**
+- **Approved:** maintainer, in chat, 2026-12-26 (with the recommended answers to Q1 to Q3; see D1)
 - **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-26-rebuild-damaged-index
 - **Records:** new ADR (a damaged index is rebuilt on request; it replaces one consequence
@@ -11,13 +11,15 @@
 
 ## Current state
 
-- **Next:** the maintainer answers Q1 to Q3 or accepts the recommendations, and the plan is
-  approved. Then S1.1.
+- **Next:** wait until the plans `2026-12-25-search-ranking` and
+  `2026-12-25-spec-promised-tests` are in `main`, then merge `main` into this branch and
+  start with S1.1.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test deferred_checks --test storage`
-- **Notes for the next agent:** two other plans change the same files, so start after they
-  land (see **Affected files**). Use synthetic stores only, never the data folder of the
-  user. `tests/deferred_checks.rs` has helpers that kill a store and damage a table.
+- **Notes for the next agent:** those two plans change the same files (see **Affected
+  files**); check the line and requirement numbers again after the merge. Use synthetic
+  stores only, never the data folder of the user. `tests/deferred_checks.rs` has helpers
+  that kill a store and damage a table.
 
 ## Context and goal
 
@@ -381,15 +383,24 @@ difference until its index is damaged.
 | Q2 | What happens to the damaged file? | (a) deleted with the rebuild; (b) kept until the new index is complete, then deleted | (a). With (b) a file with document text and search history takes up to the size of the index for hours, and nothing reads it | Wave 2 |
 | Q3 | Should the rebuild reuse vectors and OCR text from the damaged file? | (a) no, make them again; (b) yes, in a later plan | (a). It would save most of the hours, but SQLite has no checksum per page, so a wrong vector that looks valid would stay unnoticed. Look again if users report damage | nothing |
 
-None of them is a hard stop (AGENTS.md §4.5), so they are not in the maintainer queue.
-Whoever approves the plan answers them or accepts the recommendations.
+Answered on 2026-12-26: (a) for all three (D1).
 
 ## Decisions
 
-None yet. The choices of the author are under **Approach and rejected alternatives**.
+### D1 — Q1 to Q3: folder list, damaged file, old vectors (2026-12-26)
+
+- By: maintainer
+- Options: see **Open questions**
+- Chosen: (a) for each. The folder list comes from the damaged file, or else from the user;
+  the damaged file is deleted with the rebuild; vectors and OCR text are made again. The
+  reasons are the recommendations in the table.
+- Revert: Q1 and Q3 can be added later without a change to what this plan builds. Q2 needs
+  a new step before the finish and a rule for when the copy goes.
 
 ## Log
 
 - 2026-12-26 — llm:claude-opus-5-6 — plan written. A second agent checked it against the
   code, and its ten findings are worked in; this does not replace the approval. Next: Q1 to
   Q3.
+- 2026-12-26 — llm:claude-opus-5-6 — the maintainer approved the plan with the recommended
+  answers (D1). Next: S1.1, after the two plans under **Current state** are in `main`.
