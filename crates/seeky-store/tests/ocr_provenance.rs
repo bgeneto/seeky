@@ -786,13 +786,12 @@ fn ocr_commit_populates_doc_context_and_fts_without_mutating_passage_text() {
         .unwrap()
         .unwrap()
         .search(
-            &seeky_core::LexicalQuery {
-                text: "outubro".to_string(),
-            },
+            &seeky_core::LexicalQuery::of_words("outubro", seeky_core::WordStart::Never),
             seeky_core::UnitFilter::All,
             10,
         )
-        .unwrap();
+        .unwrap()
+        .passages;
     assert!(
         !lexical.is_empty(),
         "FTS5 on ordinal 0 must match bilingual doc_context term 'outubro'"
@@ -848,13 +847,12 @@ fn ocr_commit_merges_doc_context_on_mixed_text_and_ocr_file() {
         .unwrap()
         .unwrap()
         .search(
-            &seeky_core::LexicalQuery {
-                text: "outubro".to_string(),
-            },
+            &seeky_core::LexicalQuery::of_words("outubro", seeky_core::WordStart::Never),
             seeky_core::UnitFilter::All,
             10,
         )
-        .unwrap();
+        .unwrap()
+        .passages;
     assert!(
         !lexical.is_empty(),
         "existing ordinal 0 FTS5 row must be refreshed with merged doc_context"
@@ -916,13 +914,12 @@ fn existing_ocr_files_backfill_doc_context_once_without_reocr() {
         .unwrap()
         .unwrap()
         .search(
-            &seeky_core::LexicalQuery {
-                text: "outubro".to_string(),
-            },
+            &seeky_core::LexicalQuery::of_words("outubro", seeky_core::WordStart::Never),
             seeky_core::UnitFilter::All,
             10,
         )
-        .unwrap();
+        .unwrap()
+        .passages;
     assert!(
         !lexical.is_empty(),
         "backfilled OCR doc_context must be searchable via FTS5"
@@ -1049,13 +1046,12 @@ fn full_text(store: &Store, word: &str) -> Vec<i64> {
         .unwrap()
         .unwrap()
         .search(
-            &seeky_core::LexicalQuery {
-                text: word.to_string(),
-            },
+            &seeky_core::LexicalQuery::of_words(word, seeky_core::WordStart::Never),
             seeky_core::UnitFilter::All,
             10,
         )
         .unwrap()
+        .passages
         .into_iter()
         .map(|hit| hit.unit.0)
         .collect();

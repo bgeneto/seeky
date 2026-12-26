@@ -7,8 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use seeky_core::{
-    ChangeSeq, FileId, FileSet, IndexKind, LexicalIndex, LexicalIndexWriter, LexicalQuery,
-    PassageChange, PassageId, Scored, UnitFilter,
+    Bm25Parameters, ChangeSeq, FileId, FileSet, IndexError, IndexKind, LexicalIndex,
+    LexicalIndexWriter, LexicalQuery, PassageChange, PassageId, Scored, UnitFilter, WordStart,
 };
 use seeky_store::{AnalyzerLanguage, LexicalAnalyzer, TantivyLexicalBuilder, TantivyLexicalIndex};
 use std::path::PathBuf;
@@ -74,6 +74,22 @@ fn open(dir: &Dir, analyzer: LexicalAnalyzer) -> TantivyLexicalIndex {
     TantivyLexicalIndex::open(&dir.index(), analyzer, "test-tantivy").expect("index")
 }
 
+fn words(words: &str) -> LexicalQuery {
+    LexicalQuery::of_words(words, WordStart::Never)
+}
+
+/// The passages of an answer; Tantivy searches no start of a word.
+fn passages(
+    index: &TantivyLexicalIndex,
+    query: &LexicalQuery,
+    filter: UnitFilter<'_>,
+    limit: usize,
+) -> Vec<Scored<PassageId>> {
+    let answer = index.search(query, filter, limit).expect("search");
+    assert_eq!(answer.by_start, vec![false; query.concepts.len()]);
+    answer.passages
+}
+
 fn assert_contract(hits: &[Scored<PassageId>], limit: usize) {
     assert!(hits.len() <= limit, "over limit: {hits:?}");
     for hit in hits {
@@ -101,37 +117,22 @@ fn tantivy_backend_obeys_r21() {
     assert_eq!(index.descriptor().backend, "tantivy");
     assert!(index.descriptor().supports_pushdown);
 
-    let query = LexicalQuery {
-        text: "\"the\"*".into(),
-    };
+    let query = words("the");
     // Stopwords are removed by the analyzer, so this query constrains nothing.
-    let hits = index.search(&query, UnitFilter::All, 10).expect("search");
+    let hits = passages(&index, &query, UnitFilter::All, 10);
     assert!(hits.is_empty(), "a stopword-only query returns nothing");
 
-    let query = LexicalQuery {
-        text: "\"annual\"* OR \"renewal\"*".into(),
-    };
-    let hits = index.search(&query, UnitFilter::All, 1).expect("search");
+    let query = words("annual renewal");
+    let hits = passages(&index, &query, UnitFilter::All, 1);
     assert_contract(&hits, 1);
     assert_eq!(hits.len(), 1);
     assert_eq!(
         hits,
-        index.search(&query, UnitFilter::All, 1).expect("search"),
+        passages(&index, &query, UnitFilter::All, 1),
         "identical input and snapshot must agree"
     );
-    assert!(
-        index
-            .search(&query, UnitFilter::All, 0)
-            .expect("search")
-            .is_empty()
-    );
-    assert_eq!(
-        index
-            .search(&query, UnitFilter::All, 10)
-            .expect("search")
-            .len(),
-        2
-    );
+    assert!(passages(&index, &query, UnitFilter::All, 0).is_empty());
+    assert_eq!(passages(&index, &query, UnitFilter::All, 10).len(), 2);
 }
 
 #[test]
@@ -140,15 +141,11 @@ fn tantivy_backend_pushes_down_top_k_of_allowed_units() {
     let dir = Dir::new();
     let _builder = populate(&dir, english());
     let index = open(&dir, english());
-    let query = LexicalQuery {
-        text: "\"annual\"* OR \"renewal\"* OR \"atlas\"*".into(),
-    };
-    let all = index.search(&query, UnitFilter::All, 10).expect("search");
+    let query = words("annual renewal atlas");
+    let all = passages(&index, &query, UnitFilter::All, 10);
     assert_eq!(all.len(), 3);
     let allowed = FileSet::new(vec![FileId(2), FileId(4)]);
-    let pushed = index
-        .search(&query, UnitFilter::Files(&allowed), 10)
-        .expect("search");
+    let pushed = passages(&index, &query, UnitFilter::Files(&allowed), 10);
     let expected: Vec<Scored<PassageId>> = all
         .iter()
         .copied()
@@ -156,12 +153,7 @@ fn tantivy_backend_pushes_down_top_k_of_allowed_units() {
         .collect();
     assert_eq!(pushed, expected);
     let empty = FileSet::new(Vec::new());
-    assert!(
-        index
-            .search(&query, UnitFilter::Files(&empty), 10)
-            .expect("search")
-            .is_empty()
-    );
+    assert!(passages(&index, &query, UnitFilter::Files(&empty), 10).is_empty());
 }
 
 #[test]
@@ -171,16 +163,8 @@ fn upsert_replaces_a_passage_and_delete_removes_it() {
     let mut builder = populate(&dir, english());
     let index = open(&dir, english());
     index.reload().expect("reload");
-    let query = LexicalQuery {
-        text: "\"budget\"*".into(),
-    };
-    assert_eq!(
-        index
-            .search(&query, UnitFilter::All, 5)
-            .expect("search")
-            .len(),
-        1
-    );
+    let query = words("budget");
+    assert_eq!(passages(&index, &query, UnitFilter::All, 5).len(), 1);
 
     let update = [PassageChange::Upsert {
         id: PassageId(1),
@@ -189,23 +173,15 @@ fn upsert_replaces_a_passage_and_delete_removes_it() {
     }];
     builder.apply(&update).expect("apply");
     // Not committed yet: the reader still serves the previous commit.
-    assert_eq!(
-        index
-            .search(&query, UnitFilter::All, 5)
-            .expect("search")
-            .len(),
-        1
-    );
+    assert_eq!(passages(&index, &query, UnitFilter::All, 5).len(), 1);
     builder.commit(ChangeSeq(2)).expect("commit");
     index.reload().expect("reload");
-    let remote = LexicalQuery {
-        text: "\"remote\"*".into(),
-    };
+    let remote = words("remote");
     assert_eq!(
-        index.search(&remote, UnitFilter::All, 5).expect("search"),
+        passages(&index, &remote, UnitFilter::All, 5),
         vec![Scored {
             unit: PassageId(1),
-            score: index.search(&remote, UnitFilter::All, 5).expect("search")[0].score,
+            score: passages(&index, &remote, UnitFilter::All, 5)[0].score,
         }]
     );
 
@@ -213,12 +189,7 @@ fn upsert_replaces_a_passage_and_delete_removes_it() {
     builder.apply(&delete).expect("apply");
     builder.commit(ChangeSeq(3)).expect("commit");
     index.reload().expect("reload");
-    assert!(
-        index
-            .search(&remote, UnitFilter::All, 5)
-            .expect("search")
-            .is_empty()
-    );
+    assert!(passages(&index, &remote, UnitFilter::All, 5).is_empty());
     assert_eq!(builder.applied_through(), ChangeSeq(3));
 }
 
@@ -243,16 +214,8 @@ fn reopened_index_serves_committed_segments() {
     let builder = populate(&dir, english());
     drop(builder);
     let index = open(&dir, english());
-    let query = LexicalQuery {
-        text: "\"coffee\"*".into(),
-    };
-    assert_eq!(
-        index
-            .search(&query, UnitFilter::All, 5)
-            .expect("search")
-            .len(),
-        1
-    );
+    let query = words("coffee");
+    assert_eq!(passages(&index, &query, UnitFilter::All, 5).len(), 1);
     assert!(index.disk_bytes() > 0);
     assert_eq!(index.analyzer(), english());
 }
@@ -275,9 +238,7 @@ fn malformed_queries_never_panic() {
         "\"a.*b\"*",
         "the and of",
     ] {
-        let query = LexicalQuery {
-            text: expression.to_string(),
-        };
+        let query = LexicalQuery::of_words(expression, WordStart::Typing);
         let result = index.search(&query, UnitFilter::All, 10);
         assert!(result.is_ok(), "{expression:?}: {result:?}");
     }
@@ -312,20 +273,48 @@ fn insertion_order_does_not_change_the_ranking() {
     reversed.apply(&changes).expect("apply");
     reversed.commit(ChangeSeq(1)).expect("commit");
 
-    let query = LexicalQuery {
-        text: "\"relatorio\"* OR \"contas\"*".into(),
-    };
-    let left = open(&first, portuguese())
-        .search(&query, UnitFilter::All, 10)
-        .expect("search");
-    let right = open(&second, portuguese())
-        .search(&query, UnitFilter::All, 10)
-        .expect("search");
+    let query = words("relatorio contas");
+    let left = passages(&open(&first, portuguese()), &query, UnitFilter::All, 10);
+    let right = passages(&open(&second, portuguese()), &query, UnitFilter::All, 10);
     assert_eq!(left, right);
-    assert_eq!(
-        left.len(),
-        2,
-        "the prefix applies to the stemmed term, as in FTS5: {left:?}"
-    );
-    assert_eq!(left[0].unit, PassageId(3), "best first: {left:?}");
+    // `contas` is no start of `contract`: whole stemmed terms only.
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].unit, PassageId(3));
+}
+
+#[test]
+fn a_form_of_several_tokens_needs_all_of_them() {
+    let dir = Dir::new();
+    let _builder = populate(&dir, english());
+    let index = open(&dir, english());
+    let found = |form: &str| {
+        let mut query = words("annual");
+        query.concepts[0].forms = vec![form.into()];
+        passages(&index, &query, UnitFilter::All, 10)
+            .iter()
+            .map(|hit| hit.unit)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found("annual budget"), [PassageId(1)]);
+    // Each token is in a passage, but no passage has both.
+    assert_eq!(found("annual renewal"), []);
+}
+
+// SPEC-0010-R34: never another pair than the one of the query.
+#[test]
+fn a_pair_that_tantivy_cannot_honor_is_a_typed_error() {
+    let dir = Dir::new();
+    let _builder = populate(&dir, english());
+    let index = open(&dir, english());
+    let mut query = words("annual");
+    query.bm25 = Bm25Parameters { k1: 0.9, b: 0.75 };
+    assert!(matches!(
+        index.search(&query, UnitFilter::All, 10),
+        Err(IndexError::Backend { code: 1, .. })
+    ));
+    query.bm25.k1 = -1.0;
+    assert!(matches!(
+        index.search(&query, UnitFilter::All, 10),
+        Err(IndexError::InvalidBm25Parameters)
+    ));
 }

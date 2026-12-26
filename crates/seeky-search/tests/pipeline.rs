@@ -9,11 +9,11 @@ use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChannelId,
     ChunkContext, CopyGroup, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
     DocumentConfig, DocumentDigest, DocumentWeights, Emission, FileId, FileSet, FilenameIndex,
-    FilterKind, FilterSupport, HitUnit, Hydration, IndexError, IndexKind, InferError, LexicalIndex,
-    LexicalQuery, Metric, Modality, ModelRole, NameHit, PassageId, Precision, ProviderKind,
-    QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig,
-    RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason, StageSwitch,
-    StoreError, TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    FilterKind, FilterSupport, HitUnit, Hydration, IndexError, IndexKind, InferError,
+    LexicalAnswer, LexicalIndex, LexicalQuery, Metric, Modality, ModelRole, NameHit, PassageId,
+    Precision, ProviderKind, QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag,
+    RerankConfig, RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason,
+    StageSwitch, StoreError, TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, IndexState, QueryEnvironment, RankingError, RankingOutcome, RerankCache,
@@ -161,7 +161,7 @@ impl LexicalIndex for FakeLexical<'_> {
         _query: &LexicalQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<Scored<PassageId>>, IndexError> {
+    ) -> std::result::Result<LexicalAnswer, IndexError> {
         self.store.lexical_calls.fetch_add(1, Ordering::SeqCst);
         self.store
             .lexical_limits
@@ -170,7 +170,7 @@ impl LexicalIndex for FakeLexical<'_> {
             .push(limit);
         self.store.arms_cancel(CancelPoint::Lexical);
         let allowed = self.store.allowed_ids(filter);
-        Ok(self
+        let passages = self
             .store
             .lexical
             .iter()
@@ -180,7 +180,11 @@ impl LexicalIndex for FakeLexical<'_> {
                 unit: PassageId(*id),
                 score: *score as f32,
             })
-            .collect())
+            .collect();
+        Ok(LexicalAnswer {
+            passages,
+            by_start: Vec::new(),
+        })
     }
 }
 
@@ -1855,8 +1859,8 @@ fn every_ranking_knob_is_threaded_from_config() {
         "dedupe.passage_cosine_threshold",          // WP-4.5
         "dedupe.boilerplate_df_threshold",          // WP-4.5
         "dedupe.boilerplate_factor",                // WP-4.5
-        "length.bm25_k1", // deferred: LexicalQuery (SPEC-0006) carries no BM25 parameters yet
-        "length.bm25_b",  // deferred: LexicalQuery (SPEC-0006) carries no BM25 parameters yet
+        "length.bm25_k1", // the fakes ignore it: `bm25_parameters_reach_the_lexical_query`
+        "length.bm25_b",  // the fakes ignore it: `bm25_parameters_reach_the_lexical_query`
         "length.reference_tokens", // inert below the document length weight
         "length.prior_gamma", // inert below the document length weight
         "rerank.documents", // WP-4.8

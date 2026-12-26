@@ -97,7 +97,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Version 3 is the first order of the application in the golden files. The
 /// numbers before it belong to the pipeline of the prototype. What each version
 /// changed stands in `docs/benchmarks/decisions.md`.
-pub const PIPELINE_VERSION: u32 = 11;
+pub const PIPELINE_VERSION: u32 = 12;
 
 mod diversity;
 mod document;
@@ -131,8 +131,8 @@ pub use progressive::{
     ProgressiveOptions, RefinedHandoffSink, search_progressive,
 };
 pub use query::{
-    FolderNames, QueryEnvironment, Route, analyze, phrase_matches, route, semantic_query,
-    try_analyze,
+    FolderNames, QueryEnvironment, Route, analyze, analyze_typing, phrase_matches, route,
+    semantic_query, try_analyze,
 };
 pub use rerank::{
     Pair, PassClock, RerankCache, RerankReport, RerankRequest, RerankTime, RerankWiring,

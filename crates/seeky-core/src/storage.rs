@@ -13,6 +13,8 @@
 use serde::{Deserialize, Serialize};
 
 pub use crate::infer::{ChannelId, Metric, Modality, SpaceRecipe};
+use crate::{Concept, ConceptKind, IdentifierContext, WordStart};
+use std::fmt;
 
 /// Internal, stable file identifier (renames keep it).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -502,11 +504,65 @@ pub struct VectorSpace {
     pub metric: Metric,
 }
 
-/// A normalized lexical query (SPEC-0006 section 4.4).
-#[derive(Clone, Debug)]
+/// The words of a query for the full text (SPEC-0006 section 4.4).
+#[derive(Clone)]
 pub struct LexicalQuery {
-    /// Backend query text; never logged.
-    pub text: String,
+    /// The words with their forms (SPEC-0010-R78), at most
+    /// [`crate::MAX_CONCEPTS`]. Text of the query: never logged.
+    pub concepts: Vec<Concept>,
+    /// The function words that are no concept, folded (SPEC-0010-R81).
+    pub function_words: Vec<String>,
+    /// How the other words take part in a query with a code (SPEC-0010-R70).
+    pub context: IdentifierContext,
+    /// `k1` and `b` of the scorer (SPEC-0010-R34).
+    pub bm25: Bm25Parameters,
+}
+
+impl LexicalQuery {
+    /// A query of the words of `words`, cut at white space: each one is a
+    /// concept with itself as its only form, and every one has `start`. The
+    /// words are taken as folded. For tests and tools; a search takes its
+    /// concepts from the analyzer.
+    #[must_use]
+    pub fn of_words(words: &str, start: WordStart) -> Self {
+        Self {
+            concepts: words
+                .split_whitespace()
+                .map(|word| Concept {
+                    word: word.to_string(),
+                    forms: vec![word.to_string()],
+                    kind: ConceptKind::Word,
+                    start,
+                })
+                .collect(),
+            function_words: Vec::new(),
+            context: IdentifierContext::default(),
+            bm25: Bm25Parameters::FTS5_DEFAULT,
+        }
+    }
+}
+
+/// The text of the query stays out of logs (SPEC-0017).
+impl fmt::Debug for LexicalQuery {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LexicalQuery")
+            .field("concepts", &self.concepts)
+            .field("function_words", &self.function_words.len())
+            .field("context", &self.context)
+            .field("bm25", &self.bm25)
+            .finish()
+    }
+}
+
+/// What a lexical search found.
+#[derive(Clone, Debug, Default)]
+pub struct LexicalAnswer {
+    /// Best first (SPEC-0006-R21).
+    pub passages: Vec<Scored<PassageId>>,
+    /// For each concept of the query, in its order, whether its start was
+    /// searched (SPEC-0006-R74).
+    pub by_start: Vec<bool>,
 }
 
 /// A strict Boolean/phrase predicate over indexed documents (ADR-0055, SPEC-0010-R59).
@@ -607,9 +663,7 @@ pub struct QueryVector<'a> {
 ///
 /// The values are configuration, per analyzer family, and never a backend
 /// default: a backend that cannot honor a non-default pair fails with
-/// [`IndexError::Backend`] instead of silently substituting its own constants;
-/// the shipped SQLite backend returns [`IndexError::InvalidBm25Parameters`] for
-/// a query form it cannot decompose.
+/// [`IndexError::Backend`] instead of silently substituting its own constants.
 /// The query-time carrier is the reversible choice — it changes no stored data
 /// and starts no generation rebuild — while the same values recorded in a
 /// generation build key would turn every tuning point into a new index.
@@ -653,50 +707,20 @@ pub trait LexicalIndex: Send + Sync {
     /// Identity and capabilities of this instance.
     fn descriptor(&self) -> &BackendDescriptor;
 
-    /// At most `limit` passages, best first (SPEC-0006-R21).
-    ///
-    /// # Errors
-    ///
-    /// The typed index failures of SPEC-0006 section 4.6.
-    fn search(
-        &self,
-        query: &LexicalQuery,
-        filter: UnitFilter<'_>,
-        limit: usize,
-    ) -> Result<Vec<Scored<PassageId>>, IndexError>;
-
-    /// The same ranking with explicit BM25 `k1`/`b` (SPEC-0010-R34).
-    ///
-    /// `None` or [`Bm25Parameters::FTS5_DEFAULT`] runs the backend's as-built
-    /// scorer, so the default path is byte-identical. A non-default pair must be
-    /// honored; a backend that cannot honor it returns a typed error —
-    /// [`IndexError::InvalidBm25Parameters`] for the shipped SQLite backend, or
-    /// [`IndexError::Backend`] with a non-zero code for another backend — rather
-    /// than overriding the caller's values with its own constants.
+    /// At most `limit` passages, best first (SPEC-0006-R21), scored with the
+    /// `k1` and `b` of the query. A backend that cannot honor the pair returns
+    /// a typed error and never uses other values (SPEC-0010-R34).
     ///
     /// # Errors
     ///
     /// The typed index failures of SPEC-0006 section 4.6 and
     /// [`IndexError::InvalidBm25Parameters`].
-    fn search_with_bm25(
+    fn search(
         &self,
         query: &LexicalQuery,
-        bm25: Option<Bm25Parameters>,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-        match bm25 {
-            None => self.search(query, filter, limit),
-            Some(parameters) if parameters.is_default() => self.search(query, filter, limit),
-            Some(parameters) => {
-                parameters.validate()?;
-                Err(IndexError::Backend {
-                    backend: self.descriptor().backend,
-                    code: 1,
-                })
-            }
-        }
-    }
+    ) -> Result<LexicalAnswer, IndexError>;
 
     /// Resolve the exact set of documents matching a strict Boolean/phrase
     /// predicate at document scope (ADR-0055, SPEC-0010-R61).
@@ -1498,12 +1522,12 @@ mod tests {
             _query: &LexicalQuery,
             filter: UnitFilter<'_>,
             limit: usize,
-        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+        ) -> Result<LexicalAnswer, IndexError> {
             let allowed = match filter {
                 UnitFilter::All => Vec::new(),
                 UnitFilter::Files(files) => files.ids().to_vec(),
             };
-            Ok(allowed
+            let passages = allowed
                 .iter()
                 .take(limit)
                 .enumerate()
@@ -1511,7 +1535,11 @@ mod tests {
                     unit: PassageId(file.0),
                     score: 1.0 / (index as f32 + 1.0),
                 })
-                .collect())
+                .collect();
+            Ok(LexicalAnswer {
+                passages,
+                by_start: Vec::new(),
+            })
         }
     }
 
@@ -1529,17 +1557,41 @@ mod tests {
         };
         let files = FileSet::new(vec![FileId(3), FileId(1), FileId(3)]);
         assert_eq!(files.ids(), [FileId(1), FileId(3)]);
+        let query = LexicalQuery::of_words("x", WordStart::Never);
         let hits = backend
-            .search(
-                &LexicalQuery { text: "x".into() },
-                UnitFilter::Files(&files),
-                10,
-            )
-            .expect("search");
+            .search(&query, UnitFilter::Files(&files), 10)
+            .expect("search")
+            .passages;
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].unit, PassageId(1));
         assert!(hits.windows(2).all(|pair| pair[0].score >= pair[1].score));
         assert_eq!(backend.descriptor().kind, IndexKind::Lexical);
+    }
+
+    // SPEC-0010-R34: a bad pair is never clamped.
+    #[test]
+    fn out_of_range_parameters_are_rejected() {
+        for (k1, b) in [
+            (-0.1, 0.75),
+            (f64::NAN, 0.75),
+            (1.2, -0.1),
+            (1.2, 1.1),
+            (1.2, f64::INFINITY),
+        ] {
+            let parameters = Bm25Parameters { k1, b };
+            assert!(parameters.validate().is_err(), "{parameters:?}");
+        }
+        assert!(Bm25Parameters::FTS5_DEFAULT.validate().is_ok());
+    }
+
+    #[test]
+    fn debug_of_a_lexical_query_prints_no_text() {
+        // SPEC-0017.
+        let mut query = LexicalQuery::of_words("contrato", WordStart::Typing);
+        query.function_words = vec!["sobre".into()];
+        let shown = format!("{query:?}");
+        assert!(!shown.contains("contrato"), "{shown}");
+        assert!(!shown.contains("sobre"), "{shown}");
     }
 
     #[test]

@@ -3209,8 +3209,8 @@ mod tests {
     use seeky_core::{
         BackendDescriptor, ChunkContext, DedupeHydration, DocumentDigest, Emission, FileId,
         FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError, IndexKind,
-        LexicalIndex, LexicalQuery, Modality, NameHit, PassageDigest, PassageId, RankingConfig,
-        Scored, StoreError, UnitFilter, UnitRef,
+        LexicalAnswer, LexicalIndex, LexicalQuery, Modality, NameHit, PassageDigest, PassageId,
+        RankingConfig, Scored, StoreError, UnitFilter, UnitRef,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -3336,13 +3336,16 @@ mod tests {
             _query: &LexicalQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-            Ok((1..=8)
-                .map(|id| Scored {
-                    unit: PassageId(id),
-                    score: 10.0 - id as f32,
-                })
-                .collect())
+        ) -> Result<LexicalAnswer, IndexError> {
+            Ok(LexicalAnswer {
+                passages: (1..=8)
+                    .map(|id| Scored {
+                        unit: PassageId(id),
+                        score: 10.0 - id as f32,
+                    })
+                    .collect(),
+                by_start: Vec::new(),
+            })
         }
     }
 

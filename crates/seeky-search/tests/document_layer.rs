@@ -18,8 +18,8 @@
 
 use seeky_core::{
     BackendDescriptor, ChunkContext, FileId, FilenameIndex, FilenameQuery, Hydration, IndexError,
-    IndexKind, LexicalIndex, LexicalQuery, Metric, Modality, NameHit, PassageId, QueryVector,
-    RankingConfig, Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    IndexKind, LexicalAnswer, LexicalIndex, LexicalQuery, Metric, Modality, NameHit, PassageId,
+    QueryVector, RankingConfig, Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     DocumentSignal, FirstStage, IndexState, RankingOutcome, SearchParameters,
@@ -189,6 +189,19 @@ fn terms(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The words the fake looks for: the word of each concept as typed, folded, and
+/// the function words.
+fn wanted_of(query: &LexicalQuery) -> Vec<String> {
+    let words: Vec<&str> = query
+        .concepts
+        .iter()
+        .filter_map(|concept| concept.forms.first())
+        .chain(&query.function_words)
+        .map(String::as_str)
+        .collect();
+    terms(&words.join(" "))
+}
+
 struct FakeLexical<'a> {
     corpus: &'a Corpus,
 }
@@ -203,8 +216,8 @@ impl LexicalIndex for FakeLexical<'_> {
         query: &LexicalQuery,
         _filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-        let wanted = terms(&query.text);
+    ) -> Result<LexicalAnswer, IndexError> {
+        let wanted = wanted_of(query);
         let mut hits: Vec<Scored<PassageId>> = self
             .corpus
             .passages
@@ -228,7 +241,10 @@ impl LexicalIndex for FakeLexical<'_> {
                 .then_with(|| left.unit.cmp(&right.unit))
         });
         hits.truncate(limit);
-        Ok(hits)
+        Ok(LexicalAnswer {
+            passages: hits,
+            by_start: Vec::new(),
+        })
     }
 }
 

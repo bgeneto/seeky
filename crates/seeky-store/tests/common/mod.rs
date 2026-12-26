@@ -676,26 +676,22 @@ pub fn blake3_hex(bytes: &[u8]) -> String {
     seeky_store::blake3_hex(bytes)
 }
 
-/// Lexical hits through the trait with the PoC's `bm25()` sign, so the
-/// migration parity check keeps comparing the same numbers (SPEC-0006-R23).
+/// Lexical hits through the trait for the words of `words`, the start of each
+/// one searched, with the PoC's `bm25()` sign (smaller is better).
 pub fn lexical_bm25(
     snapshot: &seeky_store::ReadSnapshot,
-    query: &str,
+    words: &str,
     limit: usize,
 ) -> Result<Vec<(i64, f64)>, StoreError> {
     let Some(index) = snapshot.lexical()? else {
         return Ok(Vec::new());
     };
-    let hits = index
-        .search(
-            &seeky_core::LexicalQuery {
-                text: query.to_string(),
-            },
-            seeky_core::UnitFilter::All,
-            limit,
-        )
+    let query = seeky_core::LexicalQuery::of_words(words, seeky_core::WordStart::Typing);
+    let answer = index
+        .search(&query, seeky_core::UnitFilter::All, limit)
         .map_err(StoreError::Index)?;
-    Ok(hits
+    Ok(answer
+        .passages
         .into_iter()
         .map(|hit| (hit.unit.0, -(hit.score as f64)))
         .collect())
@@ -704,10 +700,10 @@ pub fn lexical_bm25(
 /// Lexical passage IDs through the trait.
 pub fn lexical_ids(
     snapshot: &seeky_store::ReadSnapshot,
-    query: &str,
+    words: &str,
     limit: usize,
 ) -> Result<Vec<i64>, StoreError> {
-    Ok(lexical_bm25(snapshot, query, limit)?
+    Ok(lexical_bm25(snapshot, words, limit)?
         .into_iter()
         .map(|(id, _)| id)
         .collect())

@@ -23,8 +23,9 @@
   steps are done and its records accepted (D26). Open are the gates, which wait for the report of S1.9.
 - **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. Its records are accepted
   (S3.1). S4.2 is done, a query is read into words with their forms (S3.2, S3.3, S3.4, S3.6), the type of a query and
-  what a code is follow the new rules (S3.11), and the previews mark these words (S3.10). Next come the full text and
-  the names by concept (S3.8), with the rest of S3.5 and S3.7, then the snippet (S3.9).
+  what a code is follow the new rules (S3.11), the previews mark these words (S3.10), and the full text searches them
+  (first half of S3.8). Next come the names by concept (the other half of S3.8, with S3.7 and the rest of S3.5), then
+  the snippet (S3.9).
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -1253,3 +1254,8 @@ for new indexing; a tie keeps what exists.
   matcher in Rust and one in TypeScript that pass the same file of examples. Words in a row are not marked across the
   border of a tag; that stays so. The start of a word is marked for the word being typed; when the full text searches by
   concept (S3.8), it says for which words the start counted.
+- 2026-12-26 — llm:claude-opus-5-6 — S3.8, first half: the full text searches the words of a query with their forms, as
+  whole words, and says for which ones it searched the start. The scorer inside FTS5 is the only one left; the second
+  BM25 in Rust and the builders of FTS5 expressions are gone. Order 12. Reading, scoring, and choosing the best 200 of
+  50,000 synthetic passages took 20 ms at the median and 54 ms at the 95th percentile, against 24 ms and 59 ms for
+  `bm25()` in the same run on a busy computer; the gate S1 is measured at the end of the wave.

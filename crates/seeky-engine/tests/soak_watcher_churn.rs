@@ -114,10 +114,15 @@ fn body(version: u64, marker: &str) -> String {
     )
 }
 
-/// One alphanumeric token unique to a document's path; a plain token (no
-/// punctuation) cannot be split or phrase-matched into a broader query.
+/// One token of letters unique to a document's path. A query is cut at signs
+/// and between letters and digits (SPEC-0010-R80), so a digit is written as a
+/// letter.
 fn marker_token(name: &str) -> String {
-    let stem: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+    let stem: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_digit(10).map_or(c, |d| char::from(b'a' + d as u8)))
+        .collect();
     format!("marker{stem}")
 }
 

@@ -15,7 +15,7 @@ use crate::index::{MAX_INLINE_FILE_BINDS, push_file_predicate};
 use crate::{Result, StoreError};
 use rusqlite::types::ToSqlOutput;
 use rusqlite::{Connection, OptionalExtension, ffi, params};
-use seeky_core::{Bm25Parameters, FileId, FileSet};
+use seeky_core::{Bm25Parameters, FileId, FileSet, MAX_CONCEPTS};
 use std::cmp::Ordering;
 use std::ffi::{CStr, c_int, c_void};
 
@@ -23,11 +23,9 @@ use std::ffi::{CStr, c_int, c_void};
 const FUNCTION: &CStr = c"seeky_evidence";
 /// The type name under which the state of a query is bound.
 const STATE_TYPE: &CStr = c"seeky_evidence_state";
-/// The concepts of a query are numbered below this: one bit each in a `u64`.
-const MAX_CONCEPTS: usize = 64;
 
 /// A MATCH expression, and for each phrase of it, in its order, the concept that
-/// it belongs to (below 64).
+/// it belongs to (below [`MAX_CONCEPTS`], one bit each in a `u64`).
 pub(crate) struct Phrases<'a> {
     pub(crate) expression: &'a str,
     pub(crate) concept_of: &'a [u8],
@@ -129,13 +127,14 @@ impl Evidence {
 
     /// In how many passages of the instance the concept is. All matches are
     /// read, so this is exact, whatever filter the search carries.
+    #[cfg(test)]
     pub(crate) fn passages_with(&self, concept: u8) -> u64 {
         self.with.get(usize::from(concept)).copied().unwrap_or(0)
     }
 
-    /// BM25 of every passage that has one of the concepts of `needs` (all
-    /// passages when it is empty), larger is better.
-    pub(crate) fn scores(&self, parameters: Bm25Parameters, needs: u64) -> Vec<(i64, f64)> {
+    /// BM25 of every passage that has one of the concepts of each mask of
+    /// `needs` (all passages when there is no mask), larger is better.
+    pub(crate) fn scores(&self, parameters: Bm25Parameters, needs: &[u64]) -> Vec<(i64, f64)> {
         let Bm25Parameters { k1, b } = parameters;
         let passages = self.instance_passages as f64;
         // The formula of FTS5's `bm25()`, in its order of operations.
@@ -160,7 +159,7 @@ impl Evidence {
                     * ((times * (k1 + 1.0))
                         / (times + k1 * (1.0 - b + b * length / self.average_length)));
             }
-            if needs == 0 || found & needs != 0 {
+            if needs.iter().all(|mask| found & mask != 0) {
                 scores.push((passage.id, score));
             }
         }
@@ -528,7 +527,20 @@ mod tests {
 
     /// FTS5's own `bm25()`, the path that this module takes the place of.
     fn fts5(conn: &Connection, expression: &str, limit: usize) -> Vec<(i64, f64)> {
-        crate::db::bm25_filtered(conn, 1, expression, limit, None, None).expect("bm25")
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        conn.prepare(
+            "SELECT p.id, bm25(lexical_fts_1) AS score
+             FROM lexical_fts_1 JOIN passages p ON p.id = lexical_fts_1.rowid
+             WHERE lexical_fts_1 MATCH ?1 ORDER BY score, p.id LIMIT ?2",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![expression, limit], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect()
+        })
+        .expect("bm25")
     }
 
     /// Deterministic xorshift numbers from a fixed seed.
@@ -609,7 +621,7 @@ mod tests {
         let found = evidence(conn, expression, &concept_of).expect(expression);
         let got = best(
             conn,
-            found.scores(Bm25Parameters::FTS5_DEFAULT, 0),
+            found.scores(Bm25Parameters::FTS5_DEFAULT, &[]),
             None,
             usize::MAX,
         )
@@ -641,7 +653,7 @@ mod tests {
     ];
 
     /// The score of every passage, counted over the tokens of the texts.
-    fn reference(corpus: &Corpus, needs: u64) -> (Vec<(i64, f64)>, [u64; 6]) {
+    fn reference(corpus: &Corpus, needs: &[u64]) -> (Vec<(i64, f64)>, [u64; 6]) {
         let places = |tokens: &[&str], concept: u8| {
             let mut places = BTreeSet::new();
             for &(phrase, start_of_word, of) in FORMS {
@@ -683,7 +695,7 @@ mod tests {
                 score += if idf <= 0.0 { 1e-6 } else { idf }
                     * ((times * 2.2) / (times + 1.2 * (0.25 + 0.75 * length / average)));
             }
-            if found != 0 && (needs == 0 || found & needs != 0) {
+            if found != 0 && needs.iter().all(|mask| found & mask != 0) {
                 scores.push((id, score));
             }
         }
@@ -701,7 +713,7 @@ mod tests {
             .join(" OR ");
         let concept_of: Vec<u8> = FORMS.iter().map(|form| form.2).collect();
         let found = evidence(conn, &expression, &concept_of).expect("evidence");
-        for needs in [0, 0b10, 0b1_0100] {
+        for needs in [&[][..], &[0b10], &[0b1_0100], &[0b10, 0b1_0100]] {
             let (expected, with) = reference(corpus, needs);
             assert!(!expected.is_empty(), "the corpus has these words");
             let got = found.scores(Bm25Parameters::FTS5_DEFAULT, needs);
@@ -846,7 +858,7 @@ mod tests {
         let found = evidence(&conn, "alfa", &[0]).expect("evidence");
         // 7 passages, 2 with the word, 14 tokens in all.
         let idf = (5.5_f64 / 2.5).ln();
-        let scores = |k1, b| found.scores(Bm25Parameters { k1, b }, 0);
+        let scores = |k1, b| found.scores(Bm25Parameters { k1, b }, &[]);
 
         assert_scores(&scores(0.0, 0.75), &[(1, idf), (2, idf)], "k1 0");
         assert_scores(&scores(1.2, 0.0), &[(1, idf), (2, idf * 6.6 / 4.2)], "b 0");
@@ -858,6 +870,27 @@ mod tests {
             ],
             "defaults",
         );
+    }
+
+    // SPEC-0006-R45, R73: FTS5 cuts the text and the query, so case, accents,
+    // and the Unicode form make no difference to a score.
+    #[test]
+    fn custom_bm25_matches_uppercase_diacritics_and_nfd_text() {
+        let conn = database();
+        add(&conn, 1, 1, "Relatório anual");
+        add(&conn, 2, 1, "RELATÓRIO ANUAL");
+        add(&conn, 3, 1, "Relato\u{301}rio anual");
+        add(&conn, 4, 1, "nada aqui");
+        let scores = |form: &str| {
+            let found = evidence(&conn, &format!("\"{form}\""), &[0]).expect("evidence");
+            found.scores(Bm25Parameters::FTS5_DEFAULT, &[])
+        };
+        let expected = scores("relatorio");
+        assert_eq!(expected.len(), 3);
+        assert!(expected.iter().all(|(_, score)| *score == expected[0].1));
+        for form in ["RELATÓRIO", "Relato\u{301}rio"] {
+            assert_scores(&scores(form), &expected, form);
+        }
     }
 
     // SPEC-0006-R73
@@ -986,7 +1019,7 @@ mod tests {
                         for (concept, times) in counts.iter().flat_map(|row| &row.1) {
                             prop_assert!(concept_of.contains(concept) && *times >= 1);
                         }
-                        for (_, score) in found.scores(Bm25Parameters::FTS5_DEFAULT, 0) {
+                        for (_, score) in found.scores(Bm25Parameters::FTS5_DEFAULT, &[]) {
                             prop_assert!(score.is_finite() && score >= 0.0);
                         }
                         if let Some(phrases) = phrases {
@@ -1044,7 +1077,7 @@ mod tests {
             .collect();
         let new = |expression: &str, concept_of: &[u8]| {
             let found = evidence(&conn, expression, concept_of).expect("evidence");
-            let scores = found.scores(Bm25Parameters::FTS5_DEFAULT, 0);
+            let scores = found.scores(Bm25Parameters::FTS5_DEFAULT, &[]);
             best(&conn, scores, None, 200).expect("best")
         };
         let time = |run: &dyn Fn() -> Vec<(i64, f64)>| {

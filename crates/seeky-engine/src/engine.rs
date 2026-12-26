@@ -7561,8 +7561,7 @@ impl seeky_core::LexicalIndex for LeasedLexical<'_> {
         query: &seeky_core::LexicalQuery,
         filter: seeky_core::UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::PassageId>>, seeky_core::IndexError>
-    {
+    ) -> std::result::Result<seeky_core::LexicalAnswer, seeky_core::IndexError> {
         let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Lexical)?;
         let index = snapshot
             .lexical()
@@ -7573,26 +7572,6 @@ impl seeky_core::LexicalIndex for LeasedLexical<'_> {
                 kind: seeky_core::IndexKind::Lexical,
             })?;
         index.search(query, filter, limit)
-    }
-
-    fn search_with_bm25(
-        &self,
-        query: &seeky_core::LexicalQuery,
-        bm25: Option<seeky_core::Bm25Parameters>,
-        filter: seeky_core::UnitFilter<'_>,
-        limit: usize,
-    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::PassageId>>, seeky_core::IndexError>
-    {
-        let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Lexical)?;
-        let index = snapshot
-            .lexical()
-            .map_err(|_| seeky_core::IndexError::Unavailable {
-                kind: seeky_core::IndexKind::Lexical,
-            })?
-            .ok_or(seeky_core::IndexError::Unavailable {
-                kind: seeky_core::IndexKind::Lexical,
-            })?;
-        index.search_with_bm25(query, bm25, filter, limit)
     }
 
     fn matching_files(

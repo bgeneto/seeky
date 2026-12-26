@@ -733,7 +733,7 @@ fn hydration_drops_units_deleted_after_index_read() -> TestResult {
     write_file(&store, &root_id, &corpus.join("b.txt"), "b", "needle beta")?;
     let ids: Vec<PassageId> = {
         let snapshot = store.read()?;
-        lexical_ids(&snapshot, "\"needle\"*", 20)?
+        lexical_ids(&snapshot, "needle", 20)?
             .into_iter()
             .map(PassageId)
             .collect()
@@ -812,7 +812,7 @@ fn search_completes_while_writer_txn_is_open() -> TestResult {
         1,
         "the open write is invisible"
     );
-    let lexical = lexical_ids(&snapshot, "\"alpha\"*", 10)?;
+    let lexical = lexical_ids(&snapshot, "alpha", 10)?;
     let filename = filename_passage_ids(&snapshot, "alpha", 10)?;
     assert_eq!(lexical.len(), 1);
     assert_eq!(filename.len(), 1);

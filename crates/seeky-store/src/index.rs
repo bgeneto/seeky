@@ -13,17 +13,21 @@
 //! (section 4.4, R17), so no adapter implements it yet.
 
 use crate::db;
+use crate::error::sqlite_to_store_error;
+use crate::evidence::{self, Phrases};
 use crate::flat_vector::{FLAT_INT8_MMAP, FlatInt8MmapIndex};
+use crate::high_df::CommonTerms;
 use crate::names;
 use crate::reader::InstanceRef;
 use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
-    BackendDescriptor, Bm25Parameters, BooleanExpr, ChannelId, FileSet, FilenameIndex,
-    FilenameQuery, FilenameScoring, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric,
-    Modality, NameHit, PassageId, QueryVector, Scored, UnitFilter, UnitRef, VectorIndex,
-    VectorSpace,
+    BackendDescriptor, BooleanExpr, ChannelId, Concept, FileSet, FilenameIndex, FilenameQuery,
+    FilenameScoring, IdentifierContext, IndexError, IndexKind, LexicalAnswer, LexicalIndex,
+    LexicalQuery, MAX_CONCEPTS, Metric, Modality, NameHit, PassageId, QueryVector, Scored,
+    UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
+use std::cell::RefCell;
 use std::cmp::{Ordering as Rank, Reverse};
 use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -217,27 +221,157 @@ impl SqliteLexicalIndex {
         self.high_df.terms_for(self.instance_id)
     }
 
-    /// The FTS5 `MATCH` expression this analyzer accepts.
-    ///
-    /// The as-built `unicode61` path passes the caller's expression through
-    /// untouched (SPEC-0006-R23). The trigram tokenizer rejects a prefix `*`
-    /// and cannot match fewer than three characters, so the variant rewrites
-    /// the same terms into phrase alternatives; `None` means no term survives.
-    fn match_expression(&self, text: &str) -> Option<String> {
+    /// The best `limit` passages for the words of `query` (SPEC-0006-R73).
+    /// `by_start` gets, for each concept, whether its start was searched.
+    fn ranked(
+        &self,
+        connection: &Connection,
+        query: &LexicalQuery,
+        files: Option<&FileSet>,
+        limit: usize,
+        by_start: &mut [bool],
+    ) -> Result<Vec<(i64, f64)>> {
+        let table = db::lexical_table_name(self.instance_id);
+        let concepts = &query.concepts[..query.concepts.len().min(MAX_CONCEPTS)];
+        let has_code = concepts.iter().any(|concept| concept.kind.is_code());
+        // SPEC-0010-R70: with `Dropped`, only the codes of a query with a code
+        // are searched.
+        let codes_only = has_code && query.context == IdentifierContext::Dropped;
+        let searched = |concept: &Concept| !codes_only || concept.kind.is_code();
+        // The trigram variant matches parts of words as it is: it has no start
+        // of a word, and its vocabulary holds no words to call common.
         if !self.analyzer.is_trigram() {
-            return Some(text.to_string());
+            decide_starts(connection, &table, concepts, &searched, by_start)?;
         }
-        let terms = crate::analyzer::query_terms(text, self.analyzer.min_term_chars());
-        if terms.is_empty() {
-            return None;
+        // A query that must have its context keeps every word (SPEC-0010-R63).
+        let required = has_code && query.context == IdentifierContext::Required;
+        let high_df = self.high_df_terms().filter(|_| !required);
+        let none = CommonTerms::default();
+        let kept = high_df.as_ref().map_or(&none, |terms| &terms.common).apply(
+            concepts,
+            &query.function_words,
+            by_start,
+        );
+
+        let shortest = self.analyzer.min_term_chars();
+        let mut expression = Expression::default();
+        for ((number, concept), stays) in (0_u8..).zip(concepts).zip(kept.concepts) {
+            if !stays || !searched(concept) {
+                continue;
+            }
+            let start = by_start.get(usize::from(number)) == Some(&true);
+            expression.concept(number, concept, start, shortest);
         }
-        Some(
-            terms
-                .iter()
-                .map(|term| format!("\"{term}\""))
-                .collect::<Vec<_>>()
-                .join(" OR "),
-        )
+        if !codes_only {
+            // The function words are whole words, numbered after the concepts
+            // while there is room.
+            let numbers = (0..MAX_CONCEPTS as u8).skip(concepts.len());
+            let words = query.function_words.iter().zip(kept.function_words);
+            for (number, (word, stays)) in numbers.zip(words) {
+                if stays {
+                    expression.phrase(number, word, false, shortest);
+                }
+            }
+        }
+        if expression.concept_of.is_empty() {
+            return Ok(Vec::new());
+        }
+        let needs = needs(concepts, query.context, &expression.concept_of);
+        let phrases = Phrases {
+            expression: &expression.text,
+            concept_of: &expression.concept_of,
+        };
+        let found = evidence::read(connection, &table, &phrases)?;
+        evidence::best(connection, found.scores(query.bm25, &needs), files, limit)
+    }
+}
+
+/// The MATCH expression of a search, an `OR` of one phrase per form, and the
+/// concept of each phrase.
+#[derive(Default)]
+struct Expression {
+    text: String,
+    concept_of: Vec<u8>,
+}
+
+impl Expression {
+    /// Add a phrase for each form of `concept`. With `start`, the word itself
+    /// is searched by its start, and no other form is; a code has a start at
+    /// the end of each form (SPEC-0010-R79, R82).
+    fn concept(&mut self, number: u8, concept: &Concept, start: bool, shortest: usize) {
+        for (at, form) in concept.forms.iter().enumerate() {
+            let start = start && (at == 0 || concept.kind.is_code());
+            self.phrase(number, form, start, shortest);
+        }
+    }
+
+    /// Add `form` as a phrase of the concept `number`. A form without a token,
+    /// or shorter than the tokenizer can match, gives no phrase.
+    fn phrase(&mut self, number: u8, form: &str, start: bool, shortest: usize) {
+        if !form.chars().any(char::is_alphanumeric) || form.chars().count() < shortest {
+            return;
+        }
+        if !self.text.is_empty() {
+            self.text.push_str(" OR ");
+        }
+        self.text.push_str(&quoted(form));
+        if start {
+            self.text.push('*');
+        }
+        self.concept_of.push(number);
+    }
+}
+
+/// `text` as one FTS5 phrase. FTS5 reads an expression up to its first NUL.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\"").replace('\0', " "))
+}
+
+/// Whether the start of each word is searched (SPEC-0010-R82). A word that
+/// needs it asks the whole instance, whatever the filter, with a query that
+/// reads one row at most for each form (SPEC-0006-R74).
+fn decide_starts(
+    connection: &Connection,
+    table: &str,
+    concepts: &[Concept],
+    searched: &dyn Fn(&Concept) -> bool,
+    by_start: &mut [bool],
+) -> Result<()> {
+    let sql = format!("SELECT 1 FROM {table} WHERE {table} MATCH ?1 LIMIT 1");
+    let failure = RefCell::new(None);
+    let has = |form: &str| {
+        connection
+            .prepare_cached(&sql)
+            .and_then(|mut statement| statement.exists([quoted(form)]))
+            .unwrap_or_else(|error| {
+                failure.borrow_mut().replace(error);
+                true
+            })
+    };
+    for (start, concept) in by_start.iter_mut().zip(concepts) {
+        *start = searched(concept) && concept.by_its_start(has);
+    }
+    failure
+        .into_inner()
+        .map_or(Ok(()), |error| Err(sqlite_to_store_error(error)))
+}
+
+/// What a passage must have of a query with a code, as masks of which it needs
+/// one concept each (SPEC-0010-R70): one of the codes, and with `Required` one
+/// of the other words too, when the expression has any.
+fn needs(concepts: &[Concept], context: IdentifierContext, searched: &[u8]) -> Vec<u64> {
+    let (mut codes, mut words) = (0_u64, 0_u64);
+    for (number, concept) in concepts.iter().enumerate() {
+        if concept.kind.is_code() {
+            codes |= 1 << number;
+        } else if searched.iter().any(|&at| usize::from(at) == number) {
+            words |= 1 << number;
+        }
+    }
+    match context {
+        _ if codes == 0 => Vec::new(),
+        IdentifierContext::Required if words != 0 => vec![codes, words],
+        _ => vec![codes],
     }
 }
 
@@ -251,79 +385,24 @@ impl LexicalIndex for SqliteLexicalIndex {
         query: &LexicalQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<Scored<PassageId>>, IndexError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
+    ) -> std::result::Result<LexicalAnswer, IndexError> {
+        query.bm25.validate()?;
+        let mut by_start = vec![false; query.concepts.len()];
         let files = files_of(filter);
-        if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
+        if limit == 0 || files.is_some_and(FileSet::is_empty) {
+            return Ok(LexicalAnswer {
+                passages: Vec::new(),
+                by_start,
+            });
         }
-        let Some(expression) = self.match_expression(&query.text) else {
-            return Ok(Vec::new());
-        };
-        let high_df = self.high_df_terms();
         let rows = self
             .connection
-            .with(|connection| {
-                db::bm25_filtered(
-                    connection,
-                    self.instance_id,
-                    &expression,
-                    limit,
-                    files,
-                    high_df.as_ref().map(|terms| &terms.common),
-                )
-            })
+            .with(|connection| self.ranked(connection, query, files, limit, &mut by_start))
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
-        Ok(self.collect(rows, limit))
-    }
-
-    fn search_with_bm25(
-        &self,
-        query: &LexicalQuery,
-        bm25: Option<Bm25Parameters>,
-        filter: UnitFilter<'_>,
-        limit: usize,
-    ) -> std::result::Result<Vec<Scored<PassageId>>, IndexError> {
-        // `None` and the as-built pair keep FTS5's own scorer, byte-identical.
-        let Some(parameters) = bm25.filter(|parameters| !parameters.is_default()) else {
-            return self.search(query, filter, limit);
-        };
-        parameters.validate()?;
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let files = files_of(filter);
-        if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
-        }
-        let Some(expression) = self.match_expression(&query.text) else {
-            return Ok(Vec::new());
-        };
-        let high_df = self.high_df_terms();
-        let rows = self
-            .connection
-            .with(|connection| {
-                db::bm25_filtered_with(
-                    connection,
-                    self.instance_id,
-                    &expression,
-                    parameters,
-                    limit,
-                    files,
-                    high_df.as_ref().map(|terms| &terms.common),
-                )
-            })
-            .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
-        match rows {
-            Some(rows) => Ok(self.collect(rows, limit)),
-            // SPEC-0010-R34: an explicit pair that this backend cannot honor is
-            // a typed failure. Falling back to the stock scorer here would
-            // silently replace the configured k1/b, and the identifier
-            // pipeline's `("a"* OR "b"*) AND ("id")` form reaches this arm.
-            None => Err(IndexError::InvalidBm25Parameters),
-        }
+        Ok(LexicalAnswer {
+            passages: hits(rows),
+            by_start,
+        })
     }
 
     fn matching_files(
@@ -348,26 +427,23 @@ impl LexicalIndex for SqliteLexicalIndex {
     }
 }
 
-impl SqliteLexicalIndex {
-    /// Convert `(passage, lower-is-better score)` rows into the trait's ranking.
-    fn collect(&self, rows: Vec<(i64, f64)>, limit: usize) -> Vec<Scored<PassageId>> {
-        let mut hits: Vec<Scored<PassageId>> = rows
-            .into_iter()
-            .map(|(id, score)| Scored {
-                unit: PassageId(id),
-                // BM25 is smaller when better; the trait wants higher.
-                score: -(score as f32),
-            })
-            .collect();
-        hits.sort_by(|left, right| {
-            right
-                .score
-                .total_cmp(&left.score)
-                .then_with(|| left.unit.cmp(&right.unit))
-        });
-        hits.truncate(limit);
-        hits
-    }
+/// The rows of the scorer as hits: by score, then by ID, also where two scores
+/// round to one `f32` (SPEC-0006-R21).
+fn hits(rows: Vec<(i64, f64)>) -> Vec<Scored<PassageId>> {
+    let mut hits: Vec<Scored<PassageId>> = rows
+        .into_iter()
+        .map(|(id, score)| Scored {
+            unit: PassageId(id),
+            score: score as f32,
+        })
+        .collect();
+    hits.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.unit.cmp(&right.unit))
+    });
+    hits
 }
 
 /// The SQL filename/path backend (SPEC-0006-R23).
@@ -957,6 +1033,31 @@ mod tests {
 
     use super::*;
     use rusqlite::params;
+    use seeky_core::{ConceptKind, WordStart};
+
+    // SPEC-0010-R79, R82: a form is a whole word. Only the word itself, or a
+    // code, is searched by its start.
+    #[test]
+    fn no_form_is_a_prefix_match() {
+        let concept = |forms: [&str; 2], kind| Concept {
+            word: forms[0].into(),
+            forms: forms.map(String::from).to_vec(),
+            kind,
+            start: WordStart::WhenAlone,
+        };
+        let mut expression = Expression::default();
+        let word = concept(["venda", "vendas"], ConceptKind::Word);
+        expression.concept(0, &word, false, 1);
+        let alone = concept(["garant", "garants"], ConceptKind::Word);
+        expression.concept(1, &alone, true, 1);
+        let code = concept(["xt 65", "xt65"], ConceptKind::Code);
+        expression.concept(2, &code, true, 1);
+        assert_eq!(
+            expression.text,
+            r#""venda" OR "vendas" OR "garant"* OR "garants" OR "xt 65"* OR "xt65"*"#
+        );
+        assert_eq!(expression.concept_of, [0, 0, 1, 1, 2, 2]);
+    }
 
     #[test]
     #[ignore = "PERF-3 exact scoring microbenchmark; run with --release --ignored"]

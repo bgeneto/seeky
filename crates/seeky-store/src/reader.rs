@@ -100,6 +100,8 @@ pub(crate) fn open_reader(path: &std::path::Path) -> Result<Connection> {
         [],
         |row| row.get::<_, i64>(0),
     );
+    // The lexical search runs a function inside FTS5 (SPEC-0006-R73).
+    crate::evidence::register(&connection)?;
     Ok(connection)
 }
 

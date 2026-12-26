@@ -23,9 +23,9 @@
 
 use seeky_core::{
     BackendDescriptor, ChunkContext, Emission, FileId, FilenameIndex, FilenameQuery, Hydration,
-    IdentifierContext, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality,
-    NameHit, PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent, RankingStage, Scored,
-    StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    IdentifierContext, IndexError, IndexKind, LexicalAnswer, LexicalIndex, LexicalQuery, Metric,
+    Modality, NameHit, PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent,
+    RankingStage, Scored, StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, IndexState, QueryEnvironment, RankingOutcome, SearchParameters,
@@ -112,27 +112,6 @@ fn folded_tokens(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The terms of one `OR` group, as `(token, prefix)` pairs.
-fn or_terms(group: &str) -> Vec<(String, bool)> {
-    group
-        .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')')
-        .split(" OR ")
-        .filter_map(|term| {
-            let term = term.trim();
-            let prefix = term.ends_with('*');
-            let token = term.trim_end_matches('*').trim_matches('"');
-            (!token.is_empty()).then(|| (token.to_string(), prefix))
-        })
-        .collect()
-}
-
-/// Split an FTS5-like query into the groups that must all be satisfied.
-fn required_groups(text: &str) -> Vec<Vec<(String, bool)>> {
-    text.split(" AND ").map(or_terms).collect()
-}
-
 fn occurrences(tokens: &[String], term: &str, prefix: bool) -> usize {
     tokens
         .iter()
@@ -146,14 +125,14 @@ fn occurrences(tokens: &[String], term: &str, prefix: bool) -> usize {
         .count()
 }
 
-/// A lexical backend that implements the two query shapes the pipeline emits:
-/// the as-built `OR` of optional prefix terms and the identifier `AND` of exact
-/// terms. It scores by matching occurrences, so a noise document that repeats a
-/// common term outranks the exact match under the `OR` form — the diagnosed
-/// failure.
+/// A lexical backend that reads a query as the full text does (ADR-0109): every
+/// word is an optional prefix, and a query with a code needs one of its codes,
+/// and with `Required` one of the other words too. It scores by matching
+/// occurrences, so a noise document that repeats a common term outranks the
+/// exact match when nothing is required — the diagnosed failure.
 struct FakeLexical {
     corpus: Corpus,
-    last_query: Mutex<Option<String>>,
+    last_query: Mutex<Option<LexicalQuery>>,
 }
 
 impl FakeLexical {
@@ -164,12 +143,61 @@ impl FakeLexical {
         }
     }
 
-    fn last_query(&self) -> Option<String> {
+    fn last_query(&self) -> Option<LexicalQuery> {
         self.last_query
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
+}
+
+/// The score of one text, or `None` when it lacks what the query requires.
+fn full_text_score(query: &LexicalQuery, tokens: &[String]) -> Option<usize> {
+    let code_occurrences = |code: &str| -> usize {
+        let parts = folded_tokens(code);
+        let counts: Vec<usize> = parts
+            .iter()
+            .map(|part| occurrences(tokens, part, false))
+            .collect();
+        if counts.contains(&0) {
+            0
+        } else {
+            counts.iter().sum()
+        }
+    };
+    let (codes, words): (Vec<_>, Vec<_>) = query
+        .concepts
+        .iter()
+        .partition(|concept| concept.kind.is_code());
+    let exact: usize = codes
+        .iter()
+        .map(|concept| code_occurrences(&concept.forms[0]))
+        .sum();
+    let context: usize = words
+        .iter()
+        .map(|concept| occurrences(tokens, &concept.forms[0], true))
+        .sum();
+    if !codes.is_empty() {
+        if exact == 0 {
+            return None;
+        }
+        match query.context {
+            IdentifierContext::Required if !words.is_empty() && context == 0 => return None,
+            IdentifierContext::Dropped => return Some(exact),
+            _ => {}
+        }
+    }
+    let score = exact + context;
+    (score > 0).then_some(score)
+}
+
+/// The word of each concept as typed, folded.
+fn asked(query: &LexicalQuery) -> Vec<&str> {
+    query
+        .concepts
+        .iter()
+        .map(|concept| concept.forms[0].as_str())
+        .collect()
 }
 
 impl LexicalIndex for FakeLexical {
@@ -182,30 +210,18 @@ impl LexicalIndex for FakeLexical {
         query: &LexicalQuery,
         _filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+    ) -> Result<LexicalAnswer, IndexError> {
         *self
             .last_query
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(query.text.clone());
-        let groups = required_groups(&query.text);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(query.clone());
         let mut hits: Vec<Scored<PassageId>> = self
             .corpus
             .docs
             .iter()
             .filter_map(|doc| {
-                let tokens = folded_tokens(&doc.text);
-                let mut score = 0;
-                for group in &groups {
-                    let group_score: usize = group
-                        .iter()
-                        .map(|(term, prefix)| occurrences(&tokens, term, *prefix))
-                        .sum();
-                    if group_score == 0 {
-                        return None;
-                    }
-                    score += group_score;
-                }
-                (score > 0).then_some(Scored {
+                let score = full_text_score(query, &folded_tokens(&doc.text))?;
+                Some(Scored {
                     unit: PassageId(doc.chunk),
                     score: score as f32,
                 })
@@ -218,7 +234,10 @@ impl LexicalIndex for FakeLexical {
                 .then_with(|| left.unit.cmp(&right.unit))
         });
         hits.truncate(limit);
-        Ok(hits)
+        Ok(LexicalAnswer {
+            passages: hits,
+            by_start: Vec::new(),
+        })
     }
 }
 
@@ -454,18 +473,19 @@ fn identifier_corpus() -> Vec<Doc> {
 
 /// The regression the post-R58 B1 run exposed: the exact identifier document is
 /// not the fused #1 because the optional `OR` lets the recency-ordered filename
-/// channel outvote it. The recorded query text is the failing-first assertion:
-/// before the repair it was `"fr"* OR "2024"* OR "1242"*`.
+/// channel outvote it. The recorded query is the failing-first assertion: before
+/// the repair every part of the code was an optional word of its own.
 #[test]
 fn exact_identifier_orders_the_exact_match_first() {
     // SPEC-0010-R15, R19.
     let fixture = Fixture::new(identifier_corpus());
     let outcome = fixture.run("FR-2024-1242", &RankingConfig::default());
     assert_eq!(outcome.analysis.class, QueryClass::Identifier);
-    assert_eq!(
-        fixture.lexical.last_query(),
-        Some("\"fr\" AND \"2024\" AND \"1242\"".to_string()),
-        "the identifier tokens must be required, not optional"
+    let recorded = fixture.lexical.last_query().expect("lexical query");
+    assert_eq!(asked(&recorded), ["fr 2024 1242"]);
+    assert!(
+        recorded.concepts[0].kind.is_code(),
+        "the identifier must be required, not optional"
     );
     assert_eq!(
         top_ids(&outcome).first().copied(),
@@ -516,9 +536,13 @@ fn known_item_with_an_identifier_orders_the_item_first() {
         "the identifier budget must skip MMR"
     );
     let recorded = fixture.lexical.last_query().expect("lexical query");
+    assert_eq!(recorded.context, IdentifierContext::Required);
     assert!(
-        recorded.ends_with("AND (\"ct\" AND \"2019\" AND \"01291\")"),
-        "the code must be a required group: {recorded}"
+        recorded
+            .concepts
+            .iter()
+            .any(|concept| concept.kind.is_code() && concept.forms[0] == "ct 2019 01291"),
+        "the code must be one required concept: {recorded:?}"
     );
     assert_eq!(top_ids(&outcome).first().copied(), Some(1));
 }
@@ -551,10 +575,9 @@ fn non_latin_identifier_keeps_the_exact_match_first() {
     config.query.identifier_context = IdentifierContext::Required;
     let outcome = fixture.run("概要レポート JA-2022-0869", &config);
     assert_eq!(outcome.analysis.class, QueryClass::Identifier);
-    assert_eq!(
-        fixture.lexical.last_query(),
-        Some("(\"概要レポート\"*) AND (\"ja\" AND \"2022\" AND \"0869\")".to_string())
-    );
+    let recorded = fixture.lexical.last_query().expect("lexical query");
+    assert_eq!(recorded.context, IdentifierContext::Required);
+    assert_eq!(asked(&recorded), ["概要レポート", "ja 2022 0869"]);
     assert_eq!(top_ids(&outcome).first().copied(), Some(1));
 }
 
@@ -617,9 +640,13 @@ fn non_identifier_query_keeps_the_v1_or_form() {
     let fixture = Fixture::new(identifier_corpus());
     let outcome = fixture.run("synthese 2024", &RankingConfig::default());
     assert_ne!(outcome.analysis.class, QueryClass::Identifier);
-    assert_eq!(
-        fixture.lexical.last_query(),
-        Some("\"synthese\"* OR \"2024\"*".to_string())
+    let recorded = fixture.lexical.last_query().expect("lexical query");
+    assert_eq!(asked(&recorded), ["synthese", "2024"]);
+    assert!(
+        recorded
+            .concepts
+            .iter()
+            .all(|concept| !concept.kind.is_code())
     );
 }
 

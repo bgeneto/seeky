@@ -528,7 +528,7 @@ fn lexical_results_survive_space_mismatch() -> TestResult {
             .is_err()
     );
     // The other retrievers keep serving.
-    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(lexical_ids(&snapshot, "alpha", 10)?.len(), 1);
     assert_eq!(filename_passage_ids(&snapshot, "alpha", 10)?.len(), 1);
     drop(snapshot);
     corpus.store.shutdown()?;
@@ -556,7 +556,7 @@ fn active_serves_during_build() -> TestResult {
     // retriever answers.
     let snapshot = corpus.store.read()?;
     assert_eq!(snapshot.text().expect("text").generation, active);
-    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(lexical_ids(&snapshot, "alpha", 10)?.len(), 1);
     assert_eq!(filename_passage_ids(&snapshot, "alpha", 10)?.len(), 1);
     assert_eq!(vector_hits(&snapshot, &[1.0, 0.0, 0.0, 0.0], 10)?.len(), 1);
     drop(snapshot);
@@ -630,7 +630,7 @@ fn changes_during_build_reach_both_generations() -> TestResult {
     // Search never waits for the build.
     let snapshot = store.read()?;
     assert_eq!(snapshot.text().expect("text").generation, active);
-    assert_eq!(lexical_ids(&snapshot, "\"during\"*", 10)?.len(), 1);
+    assert_eq!(lexical_ids(&snapshot, "during", 10)?.len(), 1);
     drop(snapshot);
     store.shutdown()?;
     Ok(())
@@ -758,7 +758,7 @@ fn failed_build_leaves_active_generation_untouched() -> TestResult {
     let snapshot = corpus.store.read()?;
     assert_eq!(snapshot.text().expect("text").generation, active);
     assert!(snapshot.dense_available());
-    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(lexical_ids(&snapshot, "alpha", 10)?.len(), 1);
     assert_eq!(filename_passage_ids(&snapshot, "alpha", 10)?.len(), 1);
     assert_eq!(vector_hits(&snapshot, &[1.0, 0.0, 0.0, 0.0], 10)?.len(), 1);
     drop(snapshot);
@@ -1011,7 +1011,7 @@ fn pinned_lease_survives_a_concurrent_generation_switch() -> TestResult {
         first,
         "a leased reader survives a concurrent generation switch"
     );
-    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(lexical_ids(&snapshot, "alpha", 10)?.len(), 1);
     drop(snapshot);
     drop(lease);
     corpus.store.shutdown()?;
@@ -1313,7 +1313,7 @@ fn build_refused_when_disk_insufficient() -> TestResult {
     // The active generation still serves every query.
     assert_eq!(active_of(&store, "text"), GenerationId(1));
     let snapshot = store.read()?;
-    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(lexical_ids(&snapshot, "alpha", 10)?.len(), 1);
     drop(snapshot);
     store.shutdown()?;
     Ok(())
@@ -1349,7 +1349,7 @@ fn build_pauses_on_low_disk() -> TestResult {
     // Search is not paused, and the build resumes once space returns.
     let snapshot = store.read()?;
     assert_eq!(snapshot.text().expect("text").generation, active);
-    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(lexical_ids(&snapshot, "alpha", 10)?.len(), 1);
     drop(snapshot);
     probe.free.store(u64::MAX, Ordering::SeqCst);
     embed_all(&store, building, &units, 4, "pg-test")?;
