@@ -1293,3 +1293,6 @@ for new indexing; a tie keeps what exists.
   802 MB for an A4 page, 904 to 956 MB for RGB pictures of 16.7 and 40 million pixels, and above the limit for
   transparency (1,067) and progressive JPEG (1,021 and 1,140). After: at most 986 MB; progressive JPEG and 16-bit
   pictures that need more than 200 MB are refused (ADR-0113).
+- 2026-12-26 — llm:claude-opus-5-6 — Two tests of the engine that failed once under load. One showed a defect of the
+  program: a scan removed files that were indexed while it ran (B40), corrected with a test. The waits of the tests have
+  one helper with a limit of 120 s.

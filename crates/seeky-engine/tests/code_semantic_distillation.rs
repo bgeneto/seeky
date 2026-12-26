@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config};
+use common::{NoopEvents, TestDir, config, wait_until};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, InferError, JobState, Lane, LexicalQuery,
     Modality, ModelRole, Precision, ProviderKind, TaggedVector, TextEmbedder, UnitFilter,
@@ -19,7 +19,6 @@ use seeky_engine::Engine;
 use seeky_store::{Store, StoreConfig, VolumeDiskSpace};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 const DIMENSION: usize = 8;
 
@@ -124,17 +123,6 @@ impl TextEmbedder for RecordingEmbedder {
     fn apply_governor_hint(&self, _hint: GovernorHint) -> Result<(), InferError> {
         Ok(())
     }
-}
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
 }
 
 fn lanes_idle(engine: &Engine) -> bool {

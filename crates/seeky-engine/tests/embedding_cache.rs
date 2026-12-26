@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config, rename_on_disk};
+use common::{NoopEvents, TestDir, config, rename_on_disk, wait_until};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
     ProviderKind, RelPath, SpaceRecipe, TaggedVector, TextEmbedder,
@@ -25,7 +25,7 @@ use seeky_store::{
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const DIMENSION: usize = 8;
 
@@ -136,17 +136,6 @@ impl TextEmbedder for CountingEmbedder {
 // ---------------------------------------------------------------------------
 // Harness
 // ---------------------------------------------------------------------------
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
 
 fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(parent) = path.parent() {

@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, lexical_engine, write_documents};
+use common::{NoopEvents, TestDir, lexical_engine, wait_until, write_documents};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
     ProviderKind, ReconcileReport, ReconcileState, TaggedVector, TextEmbedder,
@@ -22,17 +22,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const RECONCILE_FIXTURE_TIMEOUT: Duration = Duration::from_secs(60);
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + RECONCILE_FIXTURE_TIMEOUT;
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
 
 fn wait_for_reconcile(engine: &Engine) -> ReconcileReport {
     engine
@@ -634,6 +623,40 @@ fn search_answers_while_reconcile_walks() -> common::TestResult {
     assert!(!report.cancelled, "{report:?}");
     assert!(wait_for_drain(&engine));
     assert_eq!(engine.index_control().status().coverage[0].files_total, 200);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R27, SPEC-0008-R6: a walk that runs while a class is switched on
+// did not look for it. The rows that the switch adds meanwhile are not missing.
+#[test]
+fn rows_added_while_the_walk_runs_are_kept() -> common::TestResult {
+    let test_dir = TestDir::new("reconcile-added-meanwhile")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(&corpus.join("note.txt"), "A note about the river survey.")?;
+    write(&corpus.join("tool.rs"), "fn measure_the_river() {}")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    let control = engine.index_control();
+    control.set_reconcile_pause_after_scanned(Some(1));
+    let walker = {
+        let control = control.clone();
+        std::thread::spawn(move || control.reconcile(ReconcileScope::All))
+    };
+    assert!(
+        control.wait_for_reconcile_pause(RECONCILE_FIXTURE_TIMEOUT),
+        "the walk reaches its pause point"
+    );
+    engine.set_code_indexing(true)?;
+    common::settle_class_changes(&engine);
+    assert!(wait_until(|| engine
+        .file_id_for_test(&root.id, "tool.rs")
+        .is_ok_and(|file| file.is_some())));
+    control.release_reconcile_pause();
+    let report = walker.join().map_err(|_| "walker thread")?;
+    assert_eq!(report.removed, 0, "{report:?}");
+    assert!(engine.file_id_for_test(&root.id, "tool.rs")?.is_some());
     engine.shutdown()?;
     Ok(())
 }

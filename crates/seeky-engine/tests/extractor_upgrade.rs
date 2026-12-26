@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config, write_stored_zip};
+use common::{NoopEvents, TestDir, config, wait_until, write_stored_zip};
 use seeky_core::{
     CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractRecipe,
     ExtractedDocument, ExtractionService, FileSignature, ParseStage, RecipeVersions,
@@ -106,17 +106,6 @@ impl ExtractionService for Counting {
         };
         chosen.or_else(|| self.inner.recipe_versions(format, extension))
     }
-}
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
 }
 
 /// Wait for the startup reconcile (and its upgrade sweep) and for every lane

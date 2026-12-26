@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config, lexical_engine, write_documents};
+use common::{NoopEvents, TestDir, config, lexical_engine, wait_until, write_documents};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, GovernorMode, InferError, JobState, Lane,
     Modality, ModelRole, Precision, ProviderKind, ReindexScope, RelPath, TaggedVector,
@@ -213,17 +213,6 @@ impl TextEmbedder for FakeEmbedder {
 // ---------------------------------------------------------------------------
 // Harness
 // ---------------------------------------------------------------------------
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
 
 fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(parent) = path.parent() {

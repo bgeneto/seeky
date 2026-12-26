@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{RecordingEvents, TestDir, TestResult, config};
+use common::{RecordingEvents, TestDir, TestResult, config, wait_until};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GenerationId, GovernorHint, GovernorMode, ImageInput,
     IndexerEvent, IndexerEventReceiver, InferError, JobErrorKind, JobOutcome, JobState, JobTrigger,
@@ -29,19 +29,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const DIMENSION: usize = 8;
-
-/// Wait for a condition the scheduler reaches asynchronously. Yields between
-/// checks instead of sleeping; fails after a generous deadline.
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
 
 fn wait_for_idle(engine: &Engine) {
     let control = engine.index_control();
