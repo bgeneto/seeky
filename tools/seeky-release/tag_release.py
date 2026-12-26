@@ -354,6 +354,9 @@ def notes(version: str, commit: str, artifacts: Sequence[Mapping[str, Any]], cha
             language.append(f"| `{artifact['file']}` | {purpose.format(**artifact)} | {state} |")
     builders = [artifact["builder"] for artifact in artifacts]
     images = {f"`{builder['runner_label']}` ({builder['image_version']})" for builder in builders}
+    # The changelog names files of the repository. The page of a release is not beside them.
+    files = f"](https://github.com/bgeneto/seeky/blob/{commit}/"
+    changed = re.sub(r"\]\((?!https?://|#)", files, changed)
     return NOTES.format(
         version=version,
         english="\n".join(rows[0]),

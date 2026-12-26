@@ -139,6 +139,22 @@ class NotesTest(unittest.TestCase):
         unreleased = tag_release.changes(changelog, "Unreleased")
         tag_release.refuse_claims_without_report(unreleased, support.REPO_ROOT)
 
+    def test_the_changes_link_to_files_of_the_commit(self) -> None:
+        """R27: `docs/x.md` of the changelog leads nowhere on the page of a release."""
+
+        written = tag_release.notes(
+            VERSION,
+            "c" * 40,
+            [],
+            "- One ([ADR](docs/adr/1.md), [two](AGENTS.md)), [three](https://x.invalid/3) (four).",
+        )
+        base = f"https://github.com/bgeneto/seeky/blob/{'c' * 40}/"
+        self.assertIn(
+            f"- One ([ADR]({base}docs/adr/1.md), [two]({base}AGENTS.md)), "
+            "[three](https://x.invalid/3) (four).\n",
+            written,
+        )
+
     def test_both_languages_name_the_version_and_promise_privacy(self) -> None:
         """R27: the version, and that nothing about the user leaves the computer."""
 
