@@ -11,10 +11,9 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config, lexical_engine, write_documents};
+use common::{GatedExtraction, NoopEvents, TestDir, config, lexical_engine, write_documents};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
-    ExtractedDocument, ExtractionService, GovernorHint, IndexSummary, InferError, JobErrorKind,
+    ActiveModelDescriptor, CancelToken, GovernorHint, IndexSummary, InferError, JobErrorKind,
     Modality, ModelRole, Precision, ProviderKind, ReconcileReport, ReconcileState, ReindexScope,
     TaggedVector, TextEmbedder,
 };
@@ -23,8 +22,8 @@ use seeky_engine::indexing::{
 };
 use seeky_engine::{Engine, EngineConfig, SearchRequest, TestWatchEvent};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const RECONCILE_FIXTURE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -1069,31 +1068,6 @@ fn a_watched_change_does_not_empty_a_folder_out_of_reach() -> common::TestResult
     Ok(())
 }
 
-/// The product's extraction, which waits while the gate is locked.
-struct Gated {
-    inner: seeky_extract::InProcessExtraction,
-    gate: Mutex<()>,
-    /// The file that was given last.
-    given: Mutex<Option<PathBuf>>,
-}
-
-impl ExtractionService for Gated {
-    fn extract(
-        &self,
-        input: &ExtractInput<'_>,
-        limits: &ExtractLimits,
-        cancel: &CancelToken,
-    ) -> Result<ExtractedDocument, ExtractError> {
-        *self.given.lock().unwrap() = Some(input.path.to_path_buf());
-        drop(self.gate.lock().unwrap());
-        self.inner.extract(input, limits, cancel)
-    }
-
-    fn recipe_version(&self, format: DocumentFormat) -> Option<u32> {
-        self.inner.recipe_version(format)
-    }
-}
-
 // SPEC-0007-R74: a reindex ends when its work is done. A file that the automatic
 // check removed meanwhile is no work any more.
 #[test]
@@ -1101,11 +1075,7 @@ fn a_scope_does_not_wait_for_a_file_that_a_reconcile_removed() -> common::TestRe
     let test_dir = TestDir::new("scope-removed")?;
     let corpus = test_dir.join("corpus");
     write_documents(&corpus, 2)?;
-    let extraction = Arc::new(Gated {
-        inner: seeky_extract::InProcessExtraction::new(),
-        gate: Mutex::new(()),
-        given: Mutex::new(None),
-    });
+    let extraction = GatedExtraction::new();
     let engine = Engine::open_lexical_with_extraction_for_test(
         config(&test_dir),
         Arc::new(NoopEvents),
@@ -1119,12 +1089,12 @@ fn a_scope_does_not_wait_for_a_file_that_a_reconcile_removed() -> common::TestRe
     for name in ["document-00.txt", "document-01.txt"] {
         write(&corpus.join(name), "A renewal note with a new text.")?;
     }
-    *extraction.given.lock().unwrap() = None;
+    let read = extraction.given().len();
     let gate = extraction.gate.lock().unwrap();
     let handle = engine
         .index_control()
         .reindex(ReindexScope::Root(root.id.clone()))?;
-    let given = || extraction.given.lock().unwrap().clone();
+    let given = || extraction.given().get(read).cloned();
     let held = wait_until(|| given().is_some()).then(given).flatten();
     let held = held.expect("the lane has begun a file");
     let waiting = if held.ends_with("document-00.txt") {
