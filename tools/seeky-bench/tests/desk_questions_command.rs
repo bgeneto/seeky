@@ -28,6 +28,7 @@ const CONTRACTS: [(&str, &str); 6] = [
 const VOCABULARY: &str = "processo trata reforma escola municipal telhado muro ginásio \
     refeitório auditório estacionamento relatório orçamento anual despesas biblioteca \
     recibo pagamento mensalidade transporte escolar motorista cliente cidade pedido \
+    cartao cartão postal viagem \
     Campinas Mariana calcular média notas alunos contrato praia férias aprovou";
 
 struct Doc {
@@ -108,6 +109,12 @@ fn documents() -> Vec<Doc> {
             "code",
             "en",
             &["def calcular(notas): return sum(notas) / len(notas)  # média dos alunos"],
+        ),
+        doc(
+            "code/estilos/cartao_postal.css",
+            "code",
+            "en",
+            &[".cartao { color: red } /* cartão postal da viagem */"],
         ),
         // The maker takes no sentence of a first passage for `content`.
         doc(
@@ -398,6 +405,21 @@ fn copies_are_one_family_and_a_scanned_page_is_a_recognized_file() {
         path_of(&scans[0]["target_document_ids"][0]),
         "files/documents/digitalizado/recibo.pdf"
     );
+}
+
+// SPEC-0004-R31
+#[test]
+fn a_file_that_the_application_does_not_read_is_no_target() {
+    let desk = Desk::new();
+    let output = desk.run("questions.json", &["--per-kind", "50"]).unwrap();
+    let found = read(&output);
+    let targets: BTreeSet<&str> = list(&found, "questions")
+        .iter()
+        .flat_map(|question| list(question, "target_document_ids"))
+        .map(|id| desk.holding(id).path.as_str())
+        .collect();
+    assert!(targets.contains("files/code/notas/calcular_media.py"));
+    assert!(!targets.contains("files/code/estilos/cartao_postal.css"));
 }
 
 #[test]

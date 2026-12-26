@@ -21,9 +21,10 @@ const PLACE_WORDS: usize = 40;
 pub(super) enum Rule {
     /// No file outside the target families, in one name or one passage.
     Family,
-    /// No file outside the target families, in its folders, name, and text
-    /// together: for words that come from two places of the target, which
-    /// another version of it has in two places too.
+    /// As `Family`, and no file outside them that has the two parts in two
+    /// places: the words of the name or title together, and the words of the
+    /// detail together in a passage. Another version of the target has them
+    /// so.
     Spread,
     /// No other file, not even a copy, in its folders, name, and text.
     File,
@@ -69,6 +70,10 @@ pub(super) struct Variant {
     /// extension for `Rule::Extension`, any for `Rule::Minus`.
     pub(super) elsewhere: bool,
     pub(super) minus: Option<Box<Minus>>,
+    /// Of `Rule::Spread`: the last file read that has the words of the name or
+    /// title together, and the last one that has the words of the detail
+    /// together; 0 for none.
+    pub(super) parts: [u32; 2],
     /// The passage that has the words, when one has them.
     pub(super) passage: Option<usize>,
 }
@@ -78,6 +83,8 @@ pub(super) struct Draft {
     /// Every file with the folded name of this one is a target.
     pub(super) by_stem: bool,
     pub(super) slots: Vec<Slot>,
+    /// Of `Rule::Spread`: the slots of the words of the detail.
+    pub(super) detail: u32,
     pub(super) variants: Vec<Variant>,
     /// The passage of the wordings that are added now.
     passage: Option<usize>,
@@ -89,6 +96,7 @@ impl Draft {
             rule,
             by_stem: false,
             slots: Vec::new(),
+            detail: 0,
             variants: Vec::new(),
             passage: None,
         }
@@ -99,9 +107,8 @@ impl Draft {
         self
     }
 
-    /// Add a wording. `text` is what is typed, `search` the words that another
-    /// file must have to answer it too.
-    fn wording(&mut self, text: String, search: impl IntoIterator<Item = Slot>) {
+    /// The bits of these words in the masks; a new word gets the next one.
+    fn mask(&mut self, search: impl IntoIterator<Item = Slot>) -> u32 {
         let mut mask = 0_u32;
         for slot in search {
             let at = self.slots.iter().position(|seen| *seen == slot);
@@ -112,6 +119,13 @@ impl Draft {
             // A draft has a handful of words; more than 32 cannot happen.
             mask |= 1_u32.checked_shl(at as u32).unwrap_or(0);
         }
+        mask
+    }
+
+    /// Add a wording. `text` is what is typed, `search` the words that another
+    /// file must have to answer it too.
+    fn wording(&mut self, text: String, search: impl IntoIterator<Item = Slot>) {
+        let mask = self.mask(search);
         if mask != 0 && self.variants.iter().all(|seen| seen.text != text) {
             self.variants.push(Variant {
                 mask,
@@ -119,6 +133,7 @@ impl Draft {
                 alive: true,
                 elsewhere: false,
                 minus: None,
+                parts: [0; 2],
                 passage: self.passage,
             });
         }
@@ -422,6 +437,7 @@ impl<'a, 'f> View<'a, 'f> {
             (detail.len() >= 2).then(|| texts(&longest(&detail, 2)))
         })?;
         let mut draft = Draft::new(Rule::Spread).at(at);
+        draft.detail = draft.mask(detail.iter().map(|word| Slot::of(key(word))));
         for count in 1..=known.len() {
             let mut typed = texts(&longest(&known, count));
             typed.extend(&detail);

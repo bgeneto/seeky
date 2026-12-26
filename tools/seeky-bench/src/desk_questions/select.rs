@@ -21,7 +21,8 @@ const LENGTHS: [usize; 5] = [9, 23, 25, 23, 20];
 /// Portuguese and English get at least this share each, in percent.
 const LEAST_LANGUAGE_SHARE: usize = 30;
 
-/// A way to make questions. The two halves of `quotes_and_minus` are apart.
+/// A way to make questions. The two halves of `quotes_and_minus` and of
+/// `other_languages` are apart.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Way {
     Name,
@@ -33,7 +34,8 @@ enum Way {
     Copies,
     Content,
     Scan,
-    OtherLanguages,
+    OtherTitle,
+    OtherText,
     NumberSwapped,
     FunctionWords,
     Data,
@@ -44,7 +46,7 @@ enum Way {
 }
 
 impl Way {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Name,
         Self::NoText,
         Self::NameAndDetail,
@@ -54,7 +56,8 @@ impl Way {
         Self::Copies,
         Self::Content,
         Self::Scan,
-        Self::OtherLanguages,
+        Self::OtherTitle,
+        Self::OtherText,
         Self::NumberSwapped,
         Self::FunctionWords,
         Self::Data,
@@ -75,7 +78,7 @@ impl Way {
             Self::Copies => QueryKind::Copies,
             Self::Content => QueryKind::Content,
             Self::Scan => QueryKind::Scan,
-            Self::OtherLanguages => QueryKind::OtherLanguages,
+            Self::OtherTitle | Self::OtherText => QueryKind::OtherLanguages,
             Self::NumberSwapped => QueryKind::NumberSwapped,
             Self::FunctionWords => QueryKind::FunctionWords,
             Self::Data => QueryKind::Data,
@@ -101,7 +104,7 @@ impl Way {
                 words && (half == 0) == (self == Self::Quotes)
             }
             Self::Scan => words && file.recognized,
-            Self::OtherLanguages => matches!(view.language, Language::Other(_)),
+            Self::OtherTitle | Self::OtherText => matches!(view.language, Language::Other(_)),
             Self::Data => words && file.kind == FileKind::Data,
         }
     }
@@ -111,13 +114,13 @@ impl Way {
             Self::Name => view.name(),
             Self::NoText => view.no_text(),
             Self::NameAndDetail => view.name_and_detail(),
-            Self::Title => view.title(),
+            Self::Title | Self::OtherTitle => view.title(),
             Self::TitleAndDetail => view.title_and_detail(),
             Self::Folder => view.folder(),
             Self::Copies => view.copies(),
             Self::Content => view.content_words(),
             Self::Scan => view.scan(),
-            Self::OtherLanguages => view.other_language(),
+            Self::OtherText => view.other_language(),
             Self::NumberSwapped => view.number_swapped(),
             Self::FunctionWords => view.function_words(),
             Self::Data => view.data(),
@@ -414,17 +417,17 @@ pub(super) fn select(
     let mut taken = Taken::default();
     for (kind, list) in &kinds {
         let before = taken.chosen.len();
-        let ways: &[Way] = match kind {
-            QueryKind::QuotesAndMinus => &[Way::Quotes, Way::Minus],
-            _ => &[],
+        let ways = match kind {
+            QueryKind::QuotesAndMinus => Some([Way::Quotes, Way::Minus]),
+            QueryKind::OtherLanguages => Some([Way::OtherTitle, Way::OtherText]),
+            _ => None,
         };
-        let halves: Vec<(Option<Way>, usize)> = if ways.is_empty() {
-            vec![(None, per_kind)]
-        } else {
-            vec![
-                (Some(Way::Quotes), per_kind.div_ceil(2)),
-                (Some(Way::Minus), per_kind / 2),
-            ]
+        let halves: Vec<(Option<Way>, usize)> = match ways {
+            Some([first, second]) => vec![
+                (Some(first), per_kind.div_ceil(2)),
+                (Some(second), per_kind / 2),
+            ],
+            None => vec![(None, per_kind)],
         };
         for (way, wanted) in halves {
             let of_way = |at: &usize| way.is_none_or(|way| origins[*at].way == way);

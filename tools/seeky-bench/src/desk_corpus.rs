@@ -10,6 +10,7 @@ use crate::desk_questions::{
     in_one_place, long_words, make_questions, text_key, value_changes,
 };
 use crate::{Failure, Result, parse_flags, perf};
+use seeky_engine::extraction::class_of;
 use seeky_eval::{AnswerUnit, Passage, QueryKind, SdcCorpus, load_sdc_corpus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -31,6 +32,8 @@ struct CorpusFile<'a> {
     bytes: u64,
     passage_ids: Vec<&'a str>,
     passages: Vec<&'a str>,
+    /// The application reads files with this extension, so an index has it.
+    is_read: bool,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +104,7 @@ impl<'a> CorpusFiles<'a> {
                 bytes: metadata.byte_count,
                 passage_ids: own.iter().map(|passage| passage.id.as_str()).collect(),
                 passages: own.iter().map(|passage| passage.text.as_str()).collect(),
+                is_read: class_of(name).is_some(),
             });
         }
         Ok(Self(files))
@@ -121,7 +125,7 @@ impl DeskSource for CorpusFiles<'_> {
                 language: file.language,
                 bytes: file.bytes,
                 passages: &file.passages,
-                may_be_asked_about: true,
+                may_be_asked_about: file.is_read,
             });
         }
         Ok(())

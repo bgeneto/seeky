@@ -792,6 +792,8 @@ for new indexing; a tie keeps what exists.
   - **The very longest files.** The spec allows 100,000 passages, so the longest file here has 6,700.
   - **Size.** 6,000 files in place of 40,000. A search has fewer wrong files to choose from, so every number
     is better here than on a real desk. Only differences between two builds count (ADR-0105).
+- One of the 6,000 files is in no index: a `.css` file of this repository, a format that the application does not
+  read. No question asks for it.
 - Its public texts are encyclopedia articles, in Portuguese and in English. No report, contract, or e-mail of a real person is in it: those of the
   corpus are written for it.
 
@@ -1009,3 +1011,6 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.18: the English part of MLDR is on the computer, and `sdc-desk` is built from it
   (`2a4d7b91…`, D23). The model that may read its public texts was on the computer too, and is measured (D16). Both
   questions leave the maintainer queue. Next: the questions of the set.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.6: two kinds of questions that a rule makes had too few for a set (`title_and_detail` 62
+  of 200, `other_languages` 113). A long file counted as another answer because it has almost every word somewhere (C45). Now
+  200 and 175. The questions of the desk check change with them, so its numbers of the days before cannot be compared.

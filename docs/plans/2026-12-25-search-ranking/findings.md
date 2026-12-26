@@ -115,6 +115,10 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C42 | Two tools could send the text of files that are not synthetic to a hosted model without asking. Nothing was sent that way | W | S1.16 |
 | C43 | When a second reviewer refuses a question that is already accepted, nothing in the set says so | W | S1.16 |
 | C44 | The authors of two public datasets of `sdc-desk` do not allow every use; the license had been taken from the card of a copy. 634 of the 6,000 files | W | S1.18 |
+| C45 | The repair of C38 went too far: a long file has almost every word somewhere, so it counted as another answer. Of 200 questions with words of the title and of the text, 62 were left | W | S1.6 |
+| C46 | Three questions of `sdc-desk` asked for a `.css` file, a format that the application does not read, so no search could find it | W | S1.6 |
+| C47 | An index that is paused could still start one file: a queue looked for the pause before it chose the file and not after | W | Corrected in Wave 1 (`7198d256`) |
+| C48 | The English articles of `sdc-desk` had their whole first paragraph as title, and the text without it | W | S1.18 |
 
 ## D. Speed and wasted work
 

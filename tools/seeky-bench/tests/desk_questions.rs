@@ -256,22 +256,26 @@ fn a_title_and_detail_question_adds_words_from_the_middle() {
 // SPEC-0004-R31
 #[test]
 fn a_question_of_two_places_has_no_rival_with_the_words_apart() {
-    // Each rival has the words of the name or title and the detail, but never
-    // all of them in one name or one passage.
-    for (kind, name) in [
-        (QueryKind::NameAndDetail, "parecer trator.pdf"),
-        (QueryKind::TitleAndDetail, "d.pdf"),
+    // A rival has the words of the name or title together, and the two words
+    // of the detail together in one passage.
+    for (kind, name, known) in [
+        (
+            QueryKind::NameAndDetail,
+            "parecer trator.pdf",
+            ["parecer", "trator"],
+        ),
+        (
+            QueryKind::TitleAndDetail,
+            "d.pdf",
+            ["Regulamento", "Arborização"],
+        ),
     ] {
         let first = if kind == QueryKind::NameAndDetail {
             "Capa."
         } else {
             TITLE
         };
-        let apart = if kind == QueryKind::NameAndDetail {
-            "parecer trator"
-        } else {
-            TITLE
-        };
+        let together = known.join(" ");
         let files = || {
             let mut files = detail_files(name, first);
             files.push(title_vocabulary());
@@ -280,22 +284,49 @@ fn a_question_of_two_places_has_no_rival_with_the_words_apart() {
         let asked = |more: File| {
             let mut all = files();
             all.push(more);
-            of(&questions(all), kind, 1).len()
+            of(&questions(all), kind, 1)
+                .iter()
+                .map(|question| query_words(&question.text))
+                .collect::<Vec<_>>()
         };
-        let detail = ["Troca hidráulica.", "Vazamento."];
+        let detail = "Vazamento da hidráulica.";
+        let none: [usize; 0] = [];
 
-        // In three passages, in the name, and in a folder. The words of the
-        // title are not in the first passage, where they would be its title
-        // too.
-        let passages = ["Capa.", apart, detail[0], detail[1]];
-        assert_eq!(asked(file(2, "antigo.pdf", "pt", &passages)), 0, "{kind:?}");
-        let in_name = file(2, &format!("{apart}.pdf"), "pt", &detail);
-        assert_eq!(asked(in_name), 0, "{kind:?}");
-        let in_folder = file(2, "antigo.pdf", "pt", &detail).folders(&["R", apart]);
-        assert_eq!(asked(in_folder), 0, "{kind:?}");
-        // Without a word of the detail it is no rival.
-        let half = file(2, "antigo.pdf", "pt", &["Capa.", apart, detail[0]]);
-        assert_eq!(asked(half), 1, "{kind:?}");
+        // The words of the title are not in the first passage, where they
+        // would be its title too. In another passage, in the name, in a
+        // folder, and in a folder and the name together.
+        let in_passage = file(2, "antigo.pdf", "pt", &["Capa.", &together, detail]);
+        assert_eq!(asked(in_passage), none, "{kind:?}");
+        let in_name = file(2, &format!("{together}.pdf"), "pt", &["Capa.", detail]);
+        assert_eq!(asked(in_name), none, "{kind:?}");
+        let in_folder = file(2, "antigo.pdf", "pt", &["Capa.", detail]).folders(&["R", &together]);
+        assert_eq!(asked(in_folder), none, "{kind:?}");
+        let in_path = file(2, &format!("{}.pdf", known[1]), "pt", &["Capa.", detail])
+            .folders(&["R", known[0]]);
+        assert_eq!(asked(in_path), none, "{kind:?}");
+        // All words in one name, and none in the text.
+        let all_named = format!("{together} hidráulica vazamento.pdf");
+        assert_eq!(
+            asked(file(2, &all_named, "pt", &["Capa."])),
+            none,
+            "{kind:?}"
+        );
+
+        // The two words of the detail are never in one passage.
+        let apart = ["Capa.", &together, "Troca hidráulica.", "Vazamento."];
+        assert_eq!(
+            asked(file(2, "antigo.pdf", "pt", &apart)).len(),
+            1,
+            "{kind:?}"
+        );
+        // The detail is in one passage, but each word of the name or title
+        // stands alone: one of them is not enough for the rival.
+        let scattered = ["Capa.", known[0], known[1], detail];
+        assert_eq!(
+            asked(file(2, "antigo.pdf", "pt", &scattered)),
+            [4],
+            "{kind:?}"
+        );
 
         // A copy of the target stays a target.
         let mut all = files();
@@ -513,6 +544,70 @@ fn a_question_of_another_language_keeps_that_language() {
     assert!(in_order(spanish, &question.text));
     // The words of Portuguese and English are not those of this file.
     assert!(made.iter().all(|q| q.kind == QueryKind::OtherLanguages));
+}
+
+const SPANISH_TITLE: &str = "Reglamento Municipal de Arbolado Urbano";
+
+// SPEC-0004-R31
+#[test]
+fn another_language_is_asked_by_the_title_and_by_the_text() {
+    let sentence = "El ingeniero revisó cuidadosamente la tubería principal durante la mañana.";
+    let made = questions(vec![
+        file(1, "a.pdf", "es", &[SPANISH_TITLE, sentence]),
+        vocabulary(93, "es", "reglamento municipal arbolado urbano"),
+        vocabulary(
+            94,
+            "es",
+            "ingeniero revisó cuidadosamente tubería principal durante mañana",
+        ),
+    ]);
+    let asked = of(&made, QueryKind::OtherLanguages, 1);
+    assert_eq!(asked.len(), 2);
+    for (passage, text) in [(0, SPANISH_TITLE), (1, sentence)] {
+        let question = asked
+            .iter()
+            .find(|question| question.evidence == Some((1, passage)))
+            .unwrap();
+        assert!(in_order(text, &question.text), "{passage}");
+        assert_eq!(question.language, "es");
+        assert_eq!(question.targets, [1]);
+    }
+}
+
+// SPEC-0004-R31
+#[test]
+fn half_of_the_questions_of_another_language_have_words_of_the_title() {
+    // Ten files without a title, and one with a title and a text.
+    let sentences: Vec<String> = (0..11)
+        .map(|at| {
+            let word = |stem: &str| format!("{stem}{}", letters(at));
+            let words = ["puente", "camino", "molino", "huerto", "granja", "bosque"];
+            format!(
+                "El {} de la {} y el {}.",
+                words.map(word).join(" "),
+                word("torre"),
+                word("faro")
+            )
+        })
+        .collect();
+    let mut files: Vec<File> = (1..=10)
+        .map(|number| {
+            let text = sentences[number as usize].as_str();
+            file(number, "a.pdf", "es", &["Portada.", text])
+        })
+        .collect();
+    files.push(file(11, "b.pdf", "es", &[SPANISH_TITLE, &sentences[0]]));
+    let mut known = sentences.join(" ").replace('.', "");
+    known.push_str(" reglamento municipal arbolado urbano");
+    files.push(vocabulary(95, "es", &known));
+    let made = make_questions(&Source(files), 2, SEED).unwrap();
+    let asked: Vec<_> = made
+        .iter()
+        .filter(|q| q.kind == QueryKind::OtherLanguages)
+        .collect();
+    assert_eq!(asked.len(), 2);
+    let by_title = asked.iter().filter(|q| q.evidence == Some((11, 0))).count();
+    assert_eq!(by_title, 1);
 }
 
 #[test]
@@ -1065,7 +1160,17 @@ fn check_only_answer(files: &[File], question: &DeskQuestion) {
         let rival = if question.answer == AnswerUnit::File {
             other.number != question.targets[0] && words.is_subset(&everything(other))
         } else if two_places {
-            targets.iter().all(|t| t.family != other.family) && words.is_subset(&everything(other))
+            // The last two words are the detail.
+            let (known, detail) = typed.split_at(typed.len() - 2);
+            let known = tokens(&known.join(" "));
+            let detail = tokens(&detail.join(" "));
+            let in_passage = |wanted: &BTreeSet<String>| {
+                other.passages.iter().any(|p| wanted.is_subset(&tokens(p)))
+            };
+            let mut path = name_tokens(&other.stem);
+            path.extend(other.folders.iter().flat_map(|f| name_tokens(f)));
+            let apart = (known.is_subset(&path) || in_passage(&known)) && in_passage(&detail);
+            targets.iter().all(|t| t.family != other.family) && (in_one_place(other) || apart)
         } else {
             targets.iter().all(|t| t.family != other.family)
                 && extension.is_none_or(|wanted| other.extension == wanted)
@@ -1276,7 +1381,7 @@ fn a_family_gives_at_most_one_question_of_a_kind_and_three_in_all() {
     let made = make_questions(&Source(files.clone()), 100, SEED).unwrap();
     let family = |number: u32| files.iter().find(|f| f.number == number).unwrap().family;
     let mut all: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut of_kind = BTreeSet::new();
+    let mut of_kind: BTreeMap<_, usize> = BTreeMap::new();
     for question in &made {
         // A name question may target several families; it is drawn from one.
         if matches!(question.kind, QueryKind::Name | QueryKind::NoText) {
@@ -1284,11 +1389,11 @@ fn a_family_gives_at_most_one_question_of_a_kind_and_three_in_all() {
         }
         let drawn = family(question.targets[0]);
         *all.entry(drawn).or_default() += 1;
-        assert!(
-            of_kind.insert((question.kind, drawn)),
-            "{:?}",
-            question.kind
-        );
+        let count = of_kind.entry((question.kind, drawn)).or_default();
+        *count += 1;
+        // Another language is asked by the title and by the text.
+        let most = 1 + usize::from(question.kind == QueryKind::OtherLanguages);
+        assert!(*count <= most, "{:?}", question.kind);
     }
     assert!(all.values().all(|count| *count <= 3));
     assert!(all.values().any(|count| *count == 3));

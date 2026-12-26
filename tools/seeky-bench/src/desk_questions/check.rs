@@ -34,34 +34,40 @@ impl Lookup {
                 .map(|slot| slot.0.map(|word| lookup.id(word)))
                 .collect();
             for variant in &candidate.draft.variants {
-                let rarest = candidate
-                    .draft
-                    .slots
-                    .iter()
-                    .zip(&slots)
-                    .enumerate()
-                    .filter(|(slot, _)| has(variant.mask, *slot))
-                    .min_by_key(|(_, (slot, _))| {
-                        let [word, other] = slot.0;
-                        let second = if other == word {
-                            0
-                        } else {
-                            census.families_with(other)
-                        };
-                        u64::from(census.families_with(word)) + u64::from(second)
-                    });
-                let Some((_, (_, ids))) = rarest else {
-                    continue;
-                };
-                let lists = if matches!(candidate.draft.rule, Rule::File | Rule::Spread) {
-                    &mut lookup.by_file
-                } else {
-                    &mut lookup.by_place
-                };
-                for id in ids {
-                    let list = &mut lists[*id as usize];
-                    if list.last() != Some(&at) {
-                        list.push(at);
+                // The two parts of a `Spread` wording can stand in two places,
+                // so each part is looked up. The detail of the other rules is
+                // empty.
+                let detail = candidate.draft.detail;
+                for part in [variant.mask & !detail, variant.mask & detail] {
+                    let rarest = candidate
+                        .draft
+                        .slots
+                        .iter()
+                        .zip(&slots)
+                        .enumerate()
+                        .filter(|(slot, _)| has(part, *slot))
+                        .min_by_key(|(_, (slot, _))| {
+                            let [word, other] = slot.0;
+                            let second = if other == word {
+                                0
+                            } else {
+                                census.families_with(other)
+                            };
+                            u64::from(census.families_with(word)) + u64::from(second)
+                        });
+                    let Some((_, (_, ids))) = rarest else {
+                        continue;
+                    };
+                    let lists = if candidate.draft.rule == Rule::File {
+                        &mut lookup.by_file
+                    } else {
+                        &mut lookup.by_place
+                    };
+                    for id in ids {
+                        let list = &mut lists[*id as usize];
+                        if list.last() != Some(&at) {
+                            list.push(at);
+                        }
                     }
                 }
             }
@@ -114,12 +120,53 @@ impl Marks {
         }
     }
 
-    /// Whether every slot of the wording is here.
-    fn all_of(&self, variant: &Variant, slots: &[[u32; 2]]) -> bool {
+    /// Whether every slot of the mask is here.
+    fn all_of(&self, mask: u32, slots: &[[u32; 2]]) -> bool {
         slots.iter().enumerate().all(|(slot, ids)| {
-            !has(variant.mask, slot) || ids.iter().any(|id| self.stamps[*id as usize] == self.now)
+            !has(mask, slot) || ids.iter().any(|id| self.stamps[*id as usize] == self.now)
         })
     }
+}
+
+/// Where words stand together.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Place {
+    Passage,
+    /// The name of a file.
+    Name,
+    /// The folders and the name of a file together. Only the words of the name
+    /// or title of a `Rule::Spread` wording are looked for there.
+    Path,
+}
+
+/// Note which parts of a `Rule::Spread` wording stand together here, and drop
+/// it when the file has both: in one place, or in two.
+fn two_places(
+    variant: &mut Variant,
+    detail: u32,
+    slots: &[[u32; 2]],
+    here: &Marks,
+    place: Place,
+    file: u32,
+) {
+    let known = variant.mask & !detail;
+    match place {
+        Place::Passage => {
+            if here.all_of(known, slots) {
+                variant.parts[0] = file;
+            }
+            if here.all_of(variant.mask & detail, slots) {
+                variant.parts[1] = file;
+            }
+        }
+        Place::Path => {
+            if here.all_of(known, slots) {
+                variant.parts[0] = file;
+            }
+        }
+        Place::Name => variant.alive &= !here.all_of(variant.mask, slots),
+    }
+    variant.alive &= variant.parts != [file; 2];
 }
 
 struct Checker<'a> {
@@ -141,28 +188,32 @@ impl Checker<'_> {
             }
         }
         for passage in file.passages {
-            self.place(file, passage, words::words(passage).map(key), true);
+            self.place(
+                file,
+                passage,
+                words::words(passage).map(key),
+                Place::Passage,
+            );
         }
         // The name comes last: it gives words for a minus only where no passage
         // has the two words.
-        self.place(
-            file,
-            file.stem,
-            census::name_keys(file.stem).into_iter(),
-            false,
-        );
+        let name = census::name_keys(file.stem);
+        self.place(file, file.stem, name.iter().copied(), Place::Name);
+        let path = census::folder_keys(file.folders).into_iter().chain(name);
+        self.place(file, "", path, Place::Path);
         self.whole_file(file);
         self.close_minus();
     }
 
-    /// Check one name or passage.
+    /// Check one place: a passage, a name, or a name with its folders.
     fn place(
         &mut self,
         file: &DeskFile<'_>,
         text: &str,
         keys: impl Iterator<Item = u64>,
-        is_passage: bool,
+        place: Place,
     ) {
+        let is_passage = place == Place::Passage;
         self.place.clear();
         for word in keys {
             if let Some(id) = self.lookup.ids.get(&word) {
@@ -175,14 +226,20 @@ impl Checker<'_> {
             // common words lead to many candidates, in many passages.
             self.lookup.by_place[*id as usize].retain(|&at| {
                 let candidate = &mut self.candidates[at as usize];
-                if candidate.own.binary_search(&file.family).is_ok() {
+                let rule = candidate.draft.rule;
+                if candidate.own.binary_search(&file.family).is_ok()
+                    || (place == Place::Path && rule != Rule::Spread)
+                {
                     return true;
                 }
                 let slots = &self.lookup.slots[at as usize];
                 let mut open = false;
                 for (wording, variant) in candidate.draft.variants.iter_mut().enumerate() {
-                    if variant.alive && self.place.all_of(variant, slots) {
-                        match candidate.draft.rule {
+                    if variant.alive && rule == Rule::Spread {
+                        let detail = candidate.draft.detail;
+                        two_places(variant, detail, slots, &self.place, place, self.file.now);
+                    } else if variant.alive && self.place.all_of(variant.mask, slots) {
+                        match rule {
                             Rule::Family | Rule::Spread | Rule::File => variant.alive = false,
                             Rule::Extension => {
                                 if file.extension == &*candidate.extension {
@@ -227,19 +284,14 @@ impl Checker<'_> {
         for id in &self.file.present {
             for &at in &self.lookup.by_file[*id as usize] {
                 let candidate = &mut self.candidates[at as usize];
-                // A copy of the target answers a question too, unless the
-                // question asks for one file.
-                let is_target = if candidate.draft.rule == Rule::Spread {
-                    candidate.own.binary_search(&file.family).is_ok()
-                } else {
-                    candidate.number == file.number
-                };
-                if is_target {
+                // Only for a question of one file: a copy of its target is a
+                // rival too.
+                if candidate.number == file.number {
                     continue;
                 }
                 let slots = &self.lookup.slots[at as usize];
                 for variant in &mut candidate.draft.variants {
-                    if self.file.all_of(variant, slots) {
+                    if self.file.all_of(variant.mask, slots) {
                         variant.alive = false;
                     }
                 }
