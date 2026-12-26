@@ -11,6 +11,7 @@
 use crate::db::{self, EmbeddedUnit, FileRecord, PassageRecord, UnitKind};
 use crate::error::sqlite_to_store_error;
 use crate::generations;
+use crate::high_df::Refresh;
 use crate::lexical_merge::LexicalDeletes;
 use crate::root_removal;
 use crate::status_rows::{self, Totals};
@@ -27,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
 
@@ -306,7 +307,11 @@ pub enum WriteCommand {
     /// Build the missing or stale high-DF sets on the writer connection
     /// (ADR-0095). Derived data only: changes no index row and does not
     /// advance `commit_seq`.
-    WarmHighDf,
+    WarmHighDf {
+        /// A set of any other number of passages is stale, and not only one
+        /// that is 20% away (SPEC-0002-R70).
+        exact: bool,
+    },
     /// Checkpoint and refresh the clean-shutdown stamp after an idle tick
     /// (ADR-0095). Writes only the `.clean-shutdown` sidecar; changes no
     /// database row and does not advance `commit_seq`.
@@ -370,6 +375,16 @@ impl<T> Pending<T> {
             Err(_) => Err(StoreError::WriterClosed),
         }
     }
+
+    /// Wait for at most `timeout`. `None` means that the submission is not
+    /// resolved yet; the writer still runs it.
+    pub(crate) fn wait_timeout(self, timeout: Duration) -> Option<Result<T>> {
+        match self.receiver.recv_timeout(timeout) {
+            Ok(result) => Some(result),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Err(StoreError::WriterClosed)),
+        }
+    }
 }
 
 /// Cheap cloneable handle that submits work to the writer actor.
@@ -395,6 +410,26 @@ impl WriterHandle {
             .send(StoreMessage::Command(Box::new(command), reply))
             .map_err(|_| StoreError::WriterClosed)?;
         Ok(Pending { receiver })
+    }
+
+    /// Submit a command that may be left out: `None` when the queue is full.
+    ///
+    /// # Errors
+    ///
+    /// As [`WriterHandle::submit`].
+    pub(crate) fn try_submit(&self, command: WriteCommand) -> Result<Option<Pending<ChangeSeq>>> {
+        if self.paused.load(Ordering::SeqCst) {
+            return Err(StoreError::WritesPaused);
+        }
+        let (reply, receiver) = std::sync::mpsc::channel();
+        match self
+            .sender
+            .try_send(StoreMessage::Command(Box::new(command), reply))
+        {
+            Ok(()) => Ok(Some(Pending { receiver })),
+            Err(TrySendError::Full(_)) => Ok(None),
+            Err(TrySendError::Disconnected(_)) => Err(StoreError::WriterClosed),
+        }
     }
 }
 
@@ -781,7 +816,7 @@ fn process_batch(
             WriteCommand::IncrementalVacuum { .. }
                 | WriteCommand::MergeLexical { .. }
                 | WriteCommand::ShrinkMemory
-                | WriteCommand::WarmHighDf
+                | WriteCommand::WarmHighDf { .. }
                 | WriteCommand::StampClean
         )
     });
@@ -799,10 +834,15 @@ fn process_batch(
             }
             // The memo reads the lexical index and writes a row, so it waits for
             // the page check, which asks for it again (SPEC-0006-R61).
-            WriteCommand::WarmHighDf if inner.checks.pages_pending() => Ok(()),
-            WriteCommand::WarmHighDf => {
+            WriteCommand::WarmHighDf { .. } if inner.checks.pages_pending() => Ok(()),
+            WriteCommand::WarmHighDf { exact } => {
                 let started = std::time::Instant::now();
-                let result = inner.high_df.refresh_active(&state.conn);
+                let refresh = if *exact {
+                    Refresh::Changed
+                } else {
+                    Refresh::Grown
+                };
+                let result = inner.high_df.refresh_active(&state.conn, refresh);
                 tracing::debug!(
                     target: "seeky::startup",
                     step = "store.high_df_warm",
@@ -1063,7 +1103,7 @@ fn process_batch(
                     );
                 }
                 if lexical_rebuilt {
-                    if let Err(error) = inner.high_df.refresh_active_forced(&state.conn) {
+                    if let Err(error) = inner.high_df.refresh_active(&state.conn, Refresh::Forced) {
                         tracing::debug!(
                             target: "seeky::store",
                             error = %error,
@@ -1071,7 +1111,7 @@ fn process_batch(
                         );
                     }
                 } else if lifecycle_changed
-                    && let Err(error) = inner.high_df.refresh_active(&state.conn)
+                    && let Err(error) = inner.high_df.refresh_active(&state.conn, Refresh::Grown)
                 {
                     tracing::debug!(
                         target: "seeky::store",
@@ -1106,9 +1146,13 @@ fn process_batch(
                 // collection released go now instead of waiting for the next
                 // idle tick (SPEC-0007-R54). Bounded, so a large removal never
                 // blocks the writer thread.
-                if let Err(error) =
-                    incremental_vacuum(&state.conn, VACUUM_AFTER_DELETE_PAGES, inner)
-                {
+                if let Err(error) = {
+                    let pages = inner
+                        .hooks
+                        .vacuum_after_delete_pages
+                        .unwrap_or(VACUUM_AFTER_DELETE_PAGES);
+                    incremental_vacuum(&state.conn, pages, inner)
+                } {
                     tracing::debug!(
                         target: "seeky::store",
                         error = %error,
@@ -1704,9 +1748,9 @@ fn apply_one(
         }
         WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(conn, *pages, inner),
         // Handled in the maintenance partition, outside any write transaction.
-        WriteCommand::WarmHighDf | WriteCommand::StampClean | WriteCommand::MergeLexical { .. } => {
-            Ok(())
-        }
+        WriteCommand::WarmHighDf { .. }
+        | WriteCommand::StampClean
+        | WriteCommand::MergeLexical { .. } => Ok(()),
         WriteCommand::ShrinkMemory => conn
             .execute_batch("PRAGMA shrink_memory;")
             .map_err(sqlite_to_store_error),
@@ -2073,7 +2117,7 @@ fn building_generation_low_disk(
     Ok((free < inner.config.min_free_bytes).then_some(free))
 }
 
-fn active_text_chunking(conn: &Connection) -> Result<i64> {
+pub(crate) fn active_text_chunking(conn: &Connection) -> Result<i64> {
     let id: Option<i64> = conn
         .query_row(
             "SELECT chunking_id FROM generations

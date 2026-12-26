@@ -6,9 +6,10 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::dataset::{
-    Dataset, Document, DocumentId, DocumentJudgment, DuplicateClusterKind, DuplicateClusterLabel,
-    EvaluationConfiguration, LanguageSlice, Passage, PassageId, PassageJudgment, Query,
-    QueryCategory, QueryId, Split, duplicate_families_from_clusters,
+    AnswerUnit, Dataset, Document, DocumentId, DocumentJudgment, DuplicateClusterKind,
+    DuplicateClusterLabel, EvaluationConfiguration, LanguageSlice, Passage, PassageId,
+    PassageJudgment, Query, QueryCategory, QueryId, QueryKind, Split, UnansweredQuestion,
+    duplicate_families_from_clusters,
 };
 use crate::error::{EvalError, Result, display_path};
 use crate::qrels::{DocumentQrel, EvidenceSpan, PassageQrel, Provenance, validate_grade};
@@ -16,6 +17,10 @@ use crate::util::{
     canonical_json, is_regular_file, join_relative, normalize_relative_path, read_json, read_jsonl,
     sha256_file, sha256_hex, value_sha256,
 };
+
+/// A picture without words and a PDF with one empty page: only their name says
+/// what they are (SPEC-0004-R28). Every other format has a text.
+const TEXTLESS_FORMATS: [&str; 2] = ["picture", "empty-pdf"];
 
 const SIDECARS: [&str; 5] = [
     "corpus.jsonl",
@@ -141,6 +146,9 @@ struct JudgmentSetManifest {
     split_seed: String,
     compatible_corpus_hashes: Vec<String>,
     query_counts: BTreeMap<String, u64>,
+    /// Present exactly in a set with questions without an answer
+    /// (SPEC-0004-R32).
+    negative_query_counts: Option<NegativeQueryCounts>,
     #[serde(default)]
     query_file_sha256: BTreeMap<String, String>,
     file_sha256: BTreeMap<String, String>,
@@ -148,6 +156,27 @@ struct JudgmentSetManifest {
     test_pool_system_ids: Vec<String>,
     supersedes: Option<String>,
     test_exposure: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct NegativeQueryCounts {
+    dev: u64,
+    test: u64,
+}
+
+const NEGATIVE_QUERY_FILES: [&str; 2] =
+    ["negative_queries.dev.jsonl", "negative_queries.test.jsonl"];
+
+#[derive(Debug, Deserialize)]
+struct NegativeQueryRecord {
+    #[serde(rename = "_id")]
+    id: String,
+    text: String,
+    language: String,
+    kind: String,
+    reason: String,
+    split: String,
+    provenance: Provenance,
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,6 +191,8 @@ struct QueryRecord {
     configuration: String,
     split: String,
     filters: Option<serde_json::Value>,
+    kind: Option<String>,
+    answer: Option<String>,
     provenance: Provenance,
 }
 
@@ -169,13 +200,18 @@ fn manifest_error(location: &str, message: impl Into<String>) -> EvalError {
     EvalError::data("SCHEMA", location, message)
 }
 
-/// Load and validate an SDC corpus plus one frozen judgment set.
-pub fn load_sdc(
-    corpus_dir: &Path,
-    judgment_set_dir: &Path,
-    split: Split,
-    configuration: EvaluationConfiguration,
-) -> Result<Dataset> {
+/// An SDC corpus without judgments, checked as [`load_sdc`] checks it.
+pub struct SdcCorpus {
+    pub corpus_id: String,
+    pub corpus_hash: String,
+    pub documents: BTreeMap<DocumentId, Document>,
+    pub passages: BTreeMap<PassageId, Passage>,
+    duplicate_families: BTreeMap<DocumentId, String>,
+    duplicate_clusters: Vec<DuplicateClusterLabel>,
+}
+
+/// Load and validate an SDC corpus alone, without a judgment set.
+pub fn load_sdc_corpus(corpus_dir: &Path) -> Result<SdcCorpus> {
     let manifest_path = corpus_dir.join("manifest.json");
     let manifest: SdcManifest = read_json(&manifest_path)?;
     validate_manifest_shape(&manifest)?;
@@ -261,10 +297,37 @@ pub fn load_sdc(
         &cluster_validation.kinds,
     )?;
 
+    Ok(SdcCorpus {
+        corpus_id: manifest.corpus_id,
+        corpus_hash: manifest.corpus_hash,
+        documents: all_documents,
+        passages: all_passages,
+        duplicate_families,
+        duplicate_clusters,
+    })
+}
+
+/// Load and validate an SDC corpus plus one frozen judgment set.
+pub fn load_sdc(
+    corpus_dir: &Path,
+    judgment_set_dir: &Path,
+    split: Split,
+    configuration: EvaluationConfiguration,
+) -> Result<Dataset> {
+    let SdcCorpus {
+        corpus_id,
+        corpus_hash,
+        documents: all_documents,
+        passages: all_passages,
+        duplicate_families,
+        duplicate_clusters,
+    } = load_sdc_corpus(corpus_dir)?;
+
     let judgment_manifest_path = judgment_set_dir.join("judgment-set.json");
     let judgment_manifest: JudgmentSetManifest = read_json(&judgment_manifest_path)?;
-    validate_judgment_manifest(&judgment_manifest, &manifest, split)?;
+    validate_judgment_manifest(&judgment_manifest, &corpus_hash, split)?;
     let judgment_set_hash = sha256_file(&judgment_manifest_path)?;
+    let supersedes = replaced_judgment_sets(judgment_set_dir)?;
 
     let split_name = match split {
         Split::Dev => "dev",
@@ -273,7 +336,24 @@ pub fn load_sdc(
     let queries_name = format!("queries.{split_name}.jsonl");
     let documents_qrels_name = format!("qrels.{split_name}.documents.jsonl");
     let passages_qrels_name = format!("qrels.{split_name}.passages.jsonl");
-    for name in [&queries_name, &documents_qrels_name, &passages_qrels_name] {
+    let mut split_files = vec![&queries_name, &documents_qrels_name, &passages_qrels_name];
+    // Only the manifest says that a set has questions without an answer: a file
+    // with this name that no hash pins stays unread.
+    let negatives_name = format!("negative_queries.{split_name}.jsonl");
+    if judgment_manifest.negative_query_counts.is_some() {
+        if let Some(name) = NEGATIVE_QUERY_FILES
+            .iter()
+            .find(|name| !judgment_manifest.file_sha256.contains_key(**name))
+        {
+            return Err(EvalError::data(
+                "FROZEN_REQUIRED",
+                format!("judgment-set.json:{name}"),
+                "questions without an answer have no published hash",
+            ));
+        }
+        split_files.push(&negatives_name);
+    }
+    for name in split_files {
         let expected = judgment_manifest.file_sha256.get(name).ok_or_else(|| {
             EvalError::data(
                 "FROZEN_REQUIRED",
@@ -348,6 +428,23 @@ pub fn load_sdc(
         ));
     }
 
+    let unanswered = match &judgment_manifest.negative_query_counts {
+        Some(counts) => {
+            let expected = match split {
+                Split::Dev => counts.dev,
+                Split::Test => counts.test,
+            };
+            read_unanswered(
+                judgment_set_dir,
+                &negatives_name,
+                split_name,
+                expected,
+                &published_query_ids,
+            )?
+        }
+        None => Vec::new(),
+    };
+
     let document_qrels = read_jsonl::<DocumentQrel>(&judgment_set_dir.join(&documents_qrels_name))?;
     let passage_qrels = read_jsonl::<PassageQrel>(&judgment_set_dir.join(&passages_qrels_name))?;
 
@@ -389,19 +486,20 @@ pub fn load_sdc(
 
     let query_set_sha256 = sha256_hex(canonical_json(selected_queries.as_slice())?.as_bytes());
     let fingerprint_value = serde_json::json!({
-        "corpus_hash": &manifest.corpus_hash,
+        "corpus_hash": &corpus_hash,
         "judgment_set_id": &judgment_manifest.judgment_set_id,
         "judgment_set_hash": &judgment_set_hash,
         "query_set_sha256": &query_set_sha256,
     });
     let fingerprint = value_sha256(&fingerprint_value)?;
 
-    Dataset::new(
-        manifest.corpus_id,
-        manifest.corpus_hash,
+    let mut dataset = Dataset::new(
+        corpus_id,
+        corpus_hash,
         fingerprint,
         judgment_manifest.judgment_set_id,
         judgment_set_hash,
+        supersedes,
         split,
         configuration,
         selected_documents.into_values(),
@@ -412,7 +510,114 @@ pub fn load_sdc(
         duplicate_families,
         &duplicate_clusters,
         true,
-    )
+    )?;
+    dataset.set_questions_without_answer(unanswered);
+    Ok(dataset)
+}
+
+/// Read the questions of one split that no file answers (SPEC-0004-R32). A
+/// judgment that names one of them is refused with those of the queries, since
+/// its ID is not one of them.
+fn read_unanswered(
+    judgment_set_dir: &Path,
+    file: &str,
+    split_name: &str,
+    expected_count: u64,
+    query_ids: &BTreeSet<QueryId>,
+) -> Result<Vec<UnansweredQuestion>> {
+    let records = read_jsonl::<NegativeQueryRecord>(&judgment_set_dir.join(file))?;
+    if records.len() as u64 != expected_count {
+        return Err(EvalError::data(
+            "SCHEMA",
+            format!("judgment-set.json:negative_query_counts.{split_name}"),
+            "question count differs from the published split",
+        ));
+    }
+    let mut ids = BTreeSet::new();
+    let mut questions = Vec::with_capacity(records.len());
+    for (index, record) in records.into_iter().enumerate() {
+        let location = format!("{file}:{}", index + 1);
+        let wrong = |message: String| EvalError::data("SCHEMA", &location, message);
+        if record.id.trim().is_empty() || record.text.is_empty() {
+            return Err(wrong("question ID and text must be nonempty".to_owned()));
+        }
+        if record.language.trim().is_empty() {
+            return Err(wrong("question language is empty".to_owned()));
+        }
+        if record.kind != "no_answer" {
+            return Err(wrong(format!(
+                "the kind of a question without an answer is no_answer, not {}",
+                record.kind
+            )));
+        }
+        if !matches!(record.reason.as_str(), "subject_missing" | "value_changed") {
+            return Err(wrong(format!("unknown reason: {}", record.reason)));
+        }
+        if record.split != split_name {
+            return Err(wrong(
+                "question split differs from requested split".to_owned(),
+            ));
+        }
+        record.provenance.validate_gate_eligible(&location)?;
+        if query_ids.contains(&record.id) {
+            return Err(EvalError::data(
+                "DUPLICATE_ID",
+                location,
+                "the ID is also a query of the set",
+            ));
+        }
+        if !ids.insert(record.id.clone()) {
+            return Err(EvalError::data(
+                "DUPLICATE_ID",
+                location,
+                "duplicate question ID",
+            ));
+        }
+        questions.push(UnansweredQuestion {
+            id: record.id,
+            text: record.text,
+        });
+    }
+    Ok(questions)
+}
+
+/// The judgment sets that the one in `judgment_set_dir` replaces, the newest
+/// first (SPEC-0003-R44). A set names only the one before it, so each one of
+/// the line has to be in a folder with its name beside this one: a question of
+/// a line with a hole would count twice.
+pub fn replaced_judgment_sets(judgment_set_dir: &Path) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Link {
+        judgment_set_id: String,
+        supersedes: Option<String>,
+    }
+    let link = |dir: &Path| read_json::<Link>(&dir.join("judgment-set.json"));
+    let newest = link(judgment_set_dir)?;
+    let mut replaced: Vec<String> = Vec::new();
+    let mut next = newest.supersedes;
+    while let Some(id) = next {
+        if id == newest.judgment_set_id || replaced.contains(&id) {
+            return Err(EvalError::data(
+                "SCHEMA",
+                "judgment-set.json:supersedes",
+                format!("the judgment sets replace each other in a ring at {id}"),
+            ));
+        }
+        let dir = judgment_set_dir.join("..").join(&id);
+        let older = link(&dir)
+            .ok()
+            .filter(|older| older.judgment_set_id == id)
+            .ok_or_else(|| {
+                EvalError::data(
+                    "DANGLING_REFERENCE",
+                    "judgment-set.json:supersedes",
+                    format!("the replaced judgment set {id} is not beside this one"),
+                )
+            })?;
+        replaced.push(id);
+        next = older.supersedes;
+    }
+    Ok(replaced)
 }
 
 fn validate_manifest_shape(manifest: &SdcManifest) -> Result<()> {
@@ -575,14 +780,21 @@ fn validate_document(
     location: &str,
     manifest: &SdcManifest,
 ) -> Result<()> {
-    if record.id.trim().is_empty() || record.text.is_empty() {
+    if record.id.trim().is_empty() {
         return Err(EvalError::data(
             "SCHEMA",
             location,
-            "document ID and text must be nonempty",
+            "document ID must be nonempty",
         ));
     }
     let metadata = &record.metadata;
+    if record.text.is_empty() != TEXTLESS_FORMATS.contains(&metadata.format.as_str()) {
+        return Err(EvalError::data(
+            "SCHEMA",
+            location,
+            "only a picture or an empty PDF is without text, and it must be",
+        ));
+    }
     let relative = normalize_relative_path(&metadata.relative_path)?;
     let file = manifest
         .files
@@ -681,11 +893,15 @@ fn validate_extraction_truth(
     documents: &BTreeMap<DocumentId, Document>,
 ) -> Result<()> {
     let location = format!("extraction-truth.jsonl:{line}");
-    if !documents.contains_key(&record.document_id) {
+    let document = documents.get(&record.document_id).ok_or_else(|| {
+        EvalError::data("DANGLING_REFERENCE", &location, "unknown truth document")
+    })?;
+    // Only a file without text has an empty one (`validate_document`).
+    if document.text.is_empty() {
         return Err(EvalError::data(
-            "DANGLING_REFERENCE",
+            "SCHEMA",
             location,
-            "unknown truth document",
+            "a file without text has no extraction truth",
         ));
     }
     if sha256_hex(record.text.as_bytes()) != record.text_sha256 {
@@ -930,7 +1146,7 @@ fn validate_versions(
 
 fn validate_judgment_manifest(
     manifest: &JudgmentSetManifest,
-    corpus: &SdcManifest,
+    corpus_hash: &str,
     split: Split,
 ) -> Result<()> {
     if manifest.schema_version != 1
@@ -947,7 +1163,7 @@ fn validate_judgment_manifest(
     if !manifest
         .compatible_corpus_hashes
         .iter()
-        .any(|hash| hash == &corpus.corpus_hash)
+        .any(|hash| hash == corpus_hash)
     {
         return Err(EvalError::data(
             "HASH_MISMATCH",
@@ -1035,6 +1251,7 @@ fn validate_query(record: &QueryRecord, location: &str, split: Split) -> Result<
     if let Some(filters) = &record.filters {
         validate_filters(filters, location)?;
     }
+    let (kind, answer) = validate_kind(record, category, location)?;
     record.provenance.validate_gate_eligible(location)?;
     Ok(Query {
         id: record.id.clone(),
@@ -1046,7 +1263,45 @@ fn validate_query(record: &QueryRecord, location: &str, split: Split) -> Result<
         configuration: query_configuration,
         split: query_split,
         filters: record.filters.clone(),
+        kind,
+        answer,
     })
+}
+
+/// Read the kind and the answer of a question (SPEC-0004-R30). A kind has one
+/// category and one answer, so a row that says otherwise is a mistake of the
+/// set, which would move the question to another group or to another rule.
+fn validate_kind(
+    record: &QueryRecord,
+    category: QueryCategory,
+    location: &str,
+) -> Result<(Option<QueryKind>, Option<AnswerUnit>)> {
+    let wrong = |message: String| EvalError::data("SCHEMA", location, message);
+    let kind = (record.kind.as_deref())
+        .map(QueryKind::parse)
+        .transpose()
+        .map_err(|error| wrong(error.to_string()))?;
+    let answer = (record.answer.as_deref())
+        .map(AnswerUnit::parse)
+        .transpose()
+        .map_err(|error| wrong(error.to_string()))?;
+    if let Some(kind) = kind {
+        if kind.category() != category {
+            return Err(wrong(format!(
+                "a question of the kind {} belongs to the category {}",
+                kind.as_str(),
+                kind.category().as_str()
+            )));
+        }
+        if kind.answer() != answer.unwrap_or_default() {
+            return Err(wrong(format!(
+                "a question of the kind {} has `answer` = \"{}\"",
+                kind.as_str(),
+                kind.answer().as_str()
+            )));
+        }
+    }
+    Ok((kind, answer))
 }
 
 fn validate_filters(filters: &serde_json::Value, location: &str) -> Result<()> {
@@ -1172,7 +1427,16 @@ fn validate_document_qrels(
                 "grade 0 must not carry evidence passages",
             ));
         }
-        if record.grade >= 2 && record.evidence_passage_ids.is_empty() {
+        // Its name is the evidence of a file without text (SPEC-0004-R28).
+        let without_text = all_document.text.is_empty();
+        if without_text && !record.evidence_passage_ids.is_empty() {
+            return Err(EvalError::data(
+                "SCHEMA",
+                &location,
+                "a file without text has no evidence passage to cite",
+            ));
+        }
+        if record.grade >= 2 && !without_text && record.evidence_passage_ids.is_empty() {
             return Err(EvalError::data(
                 "SCHEMA",
                 &location,

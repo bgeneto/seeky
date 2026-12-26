@@ -26,16 +26,16 @@ use crate::watcher::{
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
-    AssetClass, AssetEntry, Backend, CandidateDepths, CapabilityFailure, CapabilityKind,
-    CapabilityState, DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService,
-    FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
-    IndexSummary, Lane, LaneStatus, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
-    ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
-    ProviderKind, ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig,
-    QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope,
-    ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome,
-    SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
-    SequencedProviderEventSink, SessionConfig, SessionId, Supersession, TextEmbedder, Workload,
+    AssetClass, AssetEntry, Backend, CapabilityFailure, CapabilityKind, CapabilityState,
+    DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
+    GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary, Lane,
+    LaneStatus, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs, ProviderAvailability,
+    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
+    ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
+    QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
+    RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
+    SearchSessionOptions, SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionConfig,
+    SessionId, Supersession, TextEmbedder, Workload,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
@@ -220,6 +220,18 @@ pub struct EngineConfig {
     pub resource_dir: Option<PathBuf>,
 }
 
+/// What an engine does by itself from its open on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Background {
+    /// As in the application: it indexes, watches, reconciles, checks,
+    /// backfills, and resumes builds.
+    Run,
+    /// Nothing, for a measurement: no folder of the index is read, listed, or
+    /// watched, because the folders are the real folders of a person, and a
+    /// text model or a recognizer that loads queues no job.
+    Off,
+}
+
 #[derive(Clone, Debug)]
 pub struct ResolvedEngineConfig {
     pub data_dir: PathBuf,
@@ -247,6 +259,8 @@ pub struct ResolvedEngineConfig {
     /// (SPEC-0013-R22). `None` is the delivered default: no cross-encoder, and
     /// every pass reports `Skipped { reason: NoModel }` (SPEC-0010-R48).
     pub rerank_dir: Option<PathBuf>,
+    /// Only the two opens for a measurement change it.
+    background: Background,
 }
 
 impl EngineConfig {
@@ -292,8 +306,28 @@ impl EngineConfig {
             rerank_dir: dev_path_override(std::env::var_os("SEEKY_RERANK_DIR"), allow_overrides)
                 .or_else(|| installed.rerank_model_dir()),
             data_dir: self.data_dir.clone(),
+            background: Background::Run,
         })
     }
+}
+
+/// The paths of `config`, without everything that a model needs.
+fn resolve_without_model(config: &EngineConfig) -> Result<ResolvedEngineConfig> {
+    resolve_with_provider_paths(config, None, None, None)
+}
+
+/// The paths of `config`, with the model and runtime paths of the caller.
+fn resolve_with_provider_paths(
+    config: &EngineConfig,
+    model_dir: Option<PathBuf>,
+    ort_lib: Option<PathBuf>,
+    webgpu_lib: Option<PathBuf>,
+) -> Result<ResolvedEngineConfig> {
+    let mut resolved = config.resolve()?;
+    resolved.model_dir = model_dir;
+    resolved.ort_lib = ort_lib;
+    resolved.webgpu_lib = webgpu_lib;
+    Ok(resolved)
 }
 
 /// A documented development override, honoured only where `allow` is true.
@@ -381,6 +415,7 @@ pub struct Engine {
 
 struct Inner {
     store: Store,
+    background: Background,
     /// Applies the source-code and image switches in the background.
     class_changes: crate::class_change::ClassChanges,
     engine: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>>,
@@ -454,8 +489,8 @@ struct Inner {
     /// [`Engine::detect_hardware`] (SPEC-0012-R3, §5.2).
     provider_profile: RwLock<Option<HardwareProfile>>,
 
-    /// The authoritative ranking configuration sessions run with
-    /// (SPEC-0002-R42, R43). `search_with` keeps the frozen v1.1 path.
+    /// The ranking configuration that every search runs with
+    /// (SPEC-0002-R42, R43, R69).
     ranking_config: RwLock<RankingConfig>,
     /// Process-local query-embedding LRU (SPEC-0002-R44).
     query_cache: Mutex<QueryCache>,
@@ -1008,6 +1043,10 @@ fn session_config_for(policy: ProviderPolicy) -> SessionConfig {
 /// transcribe (SPEC-0009-R14).
 fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>) -> Result<usize> {
     state.ocr.install(engine);
+    // As a load of the text model: an engine for a measurement queues no job.
+    if state.background == Background::Off {
+        return Ok(0);
+    }
     let count = reenqueue_ocr_candidates(state)?;
     state.control.wake();
     Ok(count)
@@ -2090,23 +2129,37 @@ fn ensure_engine(state: &Inner) -> Result<()> {
             state.text_model_use.fresh();
         }
         crate::diagnostics::model_loaded(&descriptor);
-        // The embedder is in its slot, so the end of a pending page check sees it
-        // there and does this instead (SPEC-0007-R64).
-        if state.scheduler.pages_sound() {
-            prepare_text_generation(state, &descriptor)?;
-        }
-        // Only now can a dense query be answered, so only now does the capability
-        // flip to `Ready` (one event; SPEC-0013-R18).
-        report_semantic_parity(state, backend, true);
-        // Files whose semantic job failed only because no model was loaded get a
-        // fresh run now that one is. A failed re-arm leaves them failed; it never
-        // fails the load.
-        let _ = state.scheduler.reenqueue_model_failures();
-        // Wake the lanes so backfill jobs queued by `resume_build` start right away
-        // even when there were no prior model-failure rows to re-arm.
-        state.scheduler.wake();
-        return Ok(());
+        return take_up_text_model(state, &descriptor, backend);
     }
+}
+
+/// What follows a load of the text model, once its embedder is in the slot.
+fn take_up_text_model(
+    state: &Inner,
+    descriptor: &seeky_core::ActiveModelDescriptor,
+    backend: Backend,
+) -> Result<()> {
+    // An engine for a measurement queues no job and starts no generation: it
+    // searches the generation that the copy has, and has no lanes to wake.
+    let fills = state.background == Background::Run;
+    // The embedder is in its slot, so the end of a pending page check sees it
+    // there and does this instead (SPEC-0007-R64).
+    if fills && state.scheduler.pages_sound() {
+        prepare_text_generation(state, descriptor)?;
+    }
+    // Only now can a dense query be answered, so only now does the capability
+    // flip to `Ready` (one event; SPEC-0013-R18).
+    report_semantic_parity(state, backend, true);
+    if fills {
+        // Files whose semantic job failed only because no model was loaded get
+        // a fresh run now that one is. A failed re-arm leaves them failed; it
+        // never fails the load.
+        let _ = state.scheduler.reenqueue_model_failures();
+        // Wake the lanes so backfill jobs queued by `resume_build` start right
+        // away even when there were no prior model-failure rows to re-arm.
+        state.scheduler.wake();
+    }
+    Ok(())
 }
 
 /// Register the provisioned reranker pack path without eagerly loading weights
@@ -2325,31 +2378,7 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
     let Ok(registry) = provider_registry(state) else {
         return;
     };
-    let settings = state
-        .provider_settings
-        .read()
-        .map(|settings| settings.clone())
-        .unwrap_or_default();
-    let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
-    let key = pack
-        .dir
-        .as_deref()
-        .and_then(|dir| registry.inspect_manifest(dir, false).ok())
-        .map(|manifest| selection_key(manifest.manifest(), SelectionComponent::FirstComponent));
-    let (rev, var) = key
-        .as_ref()
-        .map(|key| (key.revision.clone(), key.variant_id.clone()))
-        .unwrap_or_default();
-    // The reranker serves queries only, so only `Query` is selected (R49).
-    let decision = session_decision_for_workload(
-        state,
-        &registry,
-        &settings,
-        backend,
-        &rev,
-        &var,
-        ComponentWorkloads::QueryOnly,
-    );
+    let (key, decision) = rerank_session_decision(state, &registry, pack.dir.as_deref());
     if let Some(key) = &key {
         // The reranker serves queries only, so its own refusals are the whole
         // report: no `WorkloadSplit` can arise from one workload (R55).
@@ -2371,6 +2400,82 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
     if resident {
         stamp_reranker_served(state);
     }
+}
+
+/// The provider decision for the pack in `dir`, and the key of its reports.
+fn rerank_session_decision(
+    state: &Inner,
+    registry: &Arc<ModelRegistry>,
+    dir: Option<&Path>,
+) -> (Option<SelectionKey>, SessionDecision) {
+    let settings = state
+        .provider_settings
+        .read()
+        .map(|settings| settings.clone())
+        .unwrap_or_default();
+    let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
+    let key = dir
+        .and_then(|dir| registry.inspect_manifest(dir, false).ok())
+        .map(|manifest| selection_key(manifest.manifest(), SelectionComponent::FirstComponent));
+    let (revision, variant) = key
+        .as_ref()
+        .map(|key| (key.revision.clone(), key.variant_id.clone()))
+        .unwrap_or_default();
+    // The reranker serves queries only, so only `Query` is selected (R49).
+    let decision = session_decision_for_workload(
+        state,
+        registry,
+        &settings,
+        backend,
+        &revision,
+        &variant,
+        ComponentWorkloads::QueryOnly,
+    );
+    (key, decision)
+}
+
+/// The cross-encoder that a search of the present configuration runs with
+/// (SPEC-0002-R42); `policy` holds when no provider can be asked.
+///
+/// A pack that waits for its first search is described from its manifest, as
+/// the model that this search loads: whether a model is in memory is not a part
+/// of the configuration. A pack that failed to load serves no search.
+fn configured_reranker(
+    state: &Inner,
+    policy: ProviderPolicy,
+) -> Option<seeky_core::ActiveModelDescriptor> {
+    if !state
+        .ranking_config
+        .read()
+        .is_ok_and(|config| config.rerank.enabled)
+    {
+        return None;
+    }
+    if let Some(reranker) = installed_reranker(state) {
+        // The live provider, as in the routing (SPEC-0012-R64).
+        return Some(seeky_core::ActiveModelDescriptor {
+            provider: reranker.active_provider(),
+            ..reranker.descriptor().clone()
+        });
+    }
+    let failed = state.reranker_cache.lock().is_ok_and(|cache| {
+        matches!(
+            cache.status(),
+            crate::rerank::RerankStatus::Unavailable { .. }
+        )
+    });
+    if failed {
+        return None;
+    }
+    let dir = installed_rerank_dir(state)?;
+    let policy = provider_registry(state).map_or(policy, |registry| {
+        rerank_session_decision(state, &registry, Some(&dir))
+            .1
+            .policy
+    });
+    seeky_infer::describe_rerank_pack(&dir, policy, &session_config_for(policy))
+        .ok()
+        .flatten()
 }
 
 /// Record that the resident reranker is in use (ADR-0071, SPEC-0007-R50).
@@ -2896,16 +3001,25 @@ impl Engine {
         Self::open_lexical(config, events)
     }
 
-    /// Open a lexical-only engine: no semantic model, PDFium disabled.
+    /// Open an engine without a model: no text model, no ONNX Runtime, no
+    /// `WebGPU`. It reads PDF files as `open` does, with the reader that
+    /// `config` resolves.
     ///
-    /// This is the supported headless lexical mode used by `seeky-bench` and by
-    /// hardware-free tests. It is additive and does not change `open`.
+    /// `seeky-bench` uses it for a run without a model, because a measurement
+    /// has to read what the application reads.
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_without_model(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+    ) -> Result<Engine> {
+        Self::open_resolved(resolve_without_model(&config)?, events, true, None)
+    }
+
+    /// Open without a model and without a PDF reader, so that a hardware-free
+    /// test does not depend on a library of the machine.
     #[allow(clippy::needless_pass_by_value)] // mirrors `open`
     pub fn open_lexical(config: EngineConfig, events: Arc<dyn EngineEvents>) -> Result<Engine> {
-        let mut resolved = config.resolve()?;
-        resolved.model_dir = None;
-        resolved.ort_lib = None;
-        resolved.webgpu_lib = None;
+        let mut resolved = resolve_without_model(&config)?;
         resolved.pdfium_dll = None;
         Self::open_resolved(resolved, events, true, None)
     }
@@ -2920,10 +3034,7 @@ impl Engine {
         events: Arc<dyn EngineEvents>,
         extraction: Arc<dyn ExtractionService>,
     ) -> Result<Engine> {
-        let mut resolved = config.resolve()?;
-        resolved.model_dir = None;
-        resolved.ort_lib = None;
-        resolved.webgpu_lib = None;
+        let mut resolved = resolve_without_model(&config)?;
         resolved.pdfium_dll = None;
         Self::open_resolved_with_ocr(resolved, events, true, None, None, Some(extraction))
     }
@@ -3027,11 +3138,61 @@ impl Engine {
         ort_lib: Option<PathBuf>,
         webgpu_lib: Option<PathBuf>,
     ) -> Result<Engine> {
-        let mut resolved = config.resolve()?;
-        resolved.model_dir = model_dir;
-        resolved.ort_lib = ort_lib;
-        resolved.webgpu_lib = webgpu_lib;
+        let resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
         Self::open_resolved(resolved, events, false, None)
+    }
+
+    /// The same without a PDF reader, also when `config` resolves one
+    /// (`seeky-bench --without-pdf`).
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_with_provider_paths_without_pdf_for_test(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        model_dir: Option<PathBuf>,
+        ort_lib: Option<PathBuf>,
+        webgpu_lib: Option<PathBuf>,
+    ) -> Result<Engine> {
+        let mut resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
+        resolved.pdfium_dll = None;
+        Self::open_resolved(resolved, events, false, None)
+    }
+
+    /// Open the copy of an index to measure it. It takes the paths of
+    /// [`Engine::open_with_provider_paths_for_test`], and searches as that
+    /// engine does, but starts no background work: no indexing lane, no
+    /// watcher, no reconcile, no backfill, no resumed build, and no removal
+    /// that an exit stopped. So it reads no file of the indexed folders.
+    ///
+    /// The open checks the pages of the database itself. It does not defer
+    /// that check.
+    ///
+    /// For a measurement, never a Tauri command.
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_for_measurement(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        model_dir: Option<PathBuf>,
+        ort_lib: Option<PathBuf>,
+        webgpu_lib: Option<PathBuf>,
+    ) -> Result<Engine> {
+        let mut resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
+        resolved.background = Background::Off;
+        Self::open_resolved(resolved, events, false, None)
+    }
+
+    /// [`Engine::open_for_measurement`] without a model, as
+    /// [`Engine::open_without_model`] is to [`Engine::open`].
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_for_measurement_without_model(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+    ) -> Result<Engine> {
+        let mut resolved = resolve_without_model(&config)?;
+        resolved.background = Background::Off;
+        Self::open_resolved(resolved, events, true, None)
     }
 
     fn open_resolved(
@@ -3059,10 +3220,11 @@ impl Engine {
         let instance_lock =
             InstanceLock::acquire(&config.data_dir).map_err(|error| map_lock_error(&error))?;
         phases.end("engine.instance_lock");
+        let background = config.background;
         // ADR-0096: the checks that read the whole index run after the open.
         let store = Store::open(
             StoreConfig {
-                defer_checks: true,
+                defer_checks: background == Background::Run,
                 ..StoreConfig::new(config.data_dir.clone())
             },
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
@@ -3081,16 +3243,19 @@ impl Engine {
                 .ok()
                 .as_deref(),
         )?;
-        if !unchecked {
+        // What the open may start to change. A measurement reads the index as it
+        // is.
+        let may_write = background == Background::Run && !unchecked;
+        if may_write {
             crate::analyzer::apply(&store, analyzer_policy)?;
         }
         phases.end("engine.analyzer_apply");
         // A test-injected embedder and its semantic generation are in place
         // before the lanes start, so no pending job is claimed against an empty
         // slot (which would defer it with `ModelUnavailable`).
-        let resume_on_ingest = injected_embedder.is_none() && !unchecked;
+        let resume_on_ingest = injected_embedder.is_none() && may_write;
         if let Some(embedder) = &injected_embedder
-            && !unchecked
+            && may_write
         {
             ensure_semantic_generation(&store, embedder.descriptor(), analyzer_policy)?;
             crate::generations::resume_build(&store)?;
@@ -3369,6 +3534,7 @@ impl Engine {
             crate::class_change::ClassChanges::new(store.clone(), scheduler.clone());
         let inner = Arc::new(Inner {
             store,
+            background,
             class_changes,
             engine: engine_slot,
             engine_load: Mutex::new(()),
@@ -3437,24 +3603,6 @@ impl Engine {
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
         phases.end("engine.build_pipeline");
-        // Start scheduler lanes only after `engine_state` is bound so the
-        // semantic lane can never race ahead of initialization and fail with
-        // `ModelUnavailable`.
-        let startup_store = inner.store.clone();
-        inner.scheduler.start_threads(move || {
-            if resume_on_ingest {
-                let step = Instant::now();
-                match crate::generations::resume_build(&startup_store) {
-                    Ok(building) => tracing::info!(
-                        target: "seeky::startup",
-                        step = "engine.resume_build",
-                        building = building.map(|generation| generation.0),
-                        elapsed_ms = step.elapsed().as_millis() as u64,
-                    ),
-                    Err(error) => tracing::warn!(error = %error, "semantic build resume/backfill failed at open"),
-                }
-            }
-        });
         let engine = Engine {
             inner,
             lock: Arc::new(Mutex::new(Some(instance_lock))),
@@ -3469,8 +3617,55 @@ impl Engine {
                 }
             }));
         }
-        let worker = spawn_watch_worker(engine.inner.clone(), watch_rx)?;
-        *engine
+        match background {
+            Background::Run => engine.start_background_work(
+                watch_rx,
+                roots,
+                &saved_exclusions,
+                store_checks_control,
+                resume_on_ingest,
+                &mut phases,
+            )?,
+            Background::Off => {}
+        }
+        phases.finish();
+        Ok(engine)
+    }
+
+    /// Everything that an open engine does by itself: the lanes, the watchers,
+    /// the reconcile, the sweeps, the removals and backfills that are left, and
+    /// the deferred checks. An engine for a measurement never gets here.
+    fn start_background_work(
+        &self,
+        watch_rx: Receiver<WatchMessage>,
+        roots: Vec<Root>,
+        saved_exclusions: &SavedExclusions,
+        store_checks_control: Control,
+        resume_on_ingest: bool,
+        phases: &mut OpenPhases,
+    ) -> Result<()> {
+        // No check has run since the open, so the pages are as it left them.
+        let unchecked = self.inner.store.page_check_pending();
+        // Start scheduler lanes only after `engine_state` is bound so the
+        // semantic lane can never race ahead of initialization and fail with
+        // `ModelUnavailable`.
+        let startup_store = self.inner.store.clone();
+        self.inner.scheduler.start_threads(move || {
+            if resume_on_ingest {
+                let step = Instant::now();
+                match crate::generations::resume_build(&startup_store) {
+                    Ok(building) => tracing::info!(
+                        target: "seeky::startup",
+                        step = "engine.resume_build",
+                        building = building.map(|generation| generation.0),
+                        elapsed_ms = step.elapsed().as_millis() as u64,
+                    ),
+                    Err(error) => tracing::warn!(error = %error, "semantic build resume/backfill failed at open"),
+                }
+            }
+        });
+        let worker = spawn_watch_worker(self.inner.clone(), watch_rx)?;
+        *self
             .inner
             .watch_worker
             .lock()
@@ -3490,38 +3685,37 @@ impl Engine {
             // ADR-0092 §3: a failure leaves the preference alone; the root
             // retries on its backoff and is reconciled meanwhile.
             if root.watch_enabled
-                && let Err(failure) = engine
+                && let Err(failure) = self
                     .inner
                     .watcher
-                    .start(&root, &engine.inner.scheduler.exclusions().root(&root.id))
+                    .start(&root, &self.inner.scheduler.exclusions().root(&root.id))
             {
-                note_watch_failure(&engine.inner, &root.id, &root.path, failure.class);
+                note_watch_failure(&self.inner, &root.id, &root.path, failure.class);
             }
         }
         phases.end("engine.start_watchers");
-        update_health(&engine.inner, |_| {});
-        show_unreadable_exclusions(&engine.inner, &saved_exclusions);
+        update_health(&self.inner, |_| {});
+        show_unreadable_exclusions(&self.inner, saved_exclusions);
         phases.end("engine.first_health");
         // SPEC-0007-R27: reconcile the filesystem against the committed
         // signatures on every open; the walk runs off the caller's thread so
         // `Engine::open` stays cheap. A paused governor defers it to resume, and
         // unchecked pages defer it to the end of their check.
         if has_roots {
-            engine
-                .inner
+            self.inner
                 .scheduler
                 .start_reconcile(crate::indexing::ReconcileScope::All);
         }
-        engine.inner.class_changes.resume_exclusions()?;
+        self.inner.class_changes.resume_exclusions()?;
         if !unchecked {
-            finish_root_removals(&engine.inner);
-            start_backfills(&engine.inner);
+            finish_root_removals(&self.inner);
+            start_backfills(&self.inner);
         }
         let store_checks = {
-            let sound = Arc::downgrade(&engine.inner);
+            let sound = Arc::downgrade(&self.inner);
             let damaged = sound.clone();
             crate::store_checks::spawn(
-                engine.inner.store.clone(),
+                self.inner.store.clone(),
                 store_checks_control,
                 move || {
                     if unchecked && let Some(state) = sound.upgrade() {
@@ -3535,12 +3729,11 @@ impl Engine {
                 },
             )?
         };
-        if let Ok(mut slot) = engine.inner.store_checks.lock() {
+        if let Ok(mut slot) = self.inner.store_checks.lock() {
             *slot = Some(store_checks);
         }
         phases.end("engine.start_background_work");
-        phases.finish();
-        Ok(engine)
+        Ok(())
     }
 
     /// One-shot background backfill of `files.doc_context` and ordinal-0 FTS5 for
@@ -4786,6 +4979,10 @@ impl Engine {
         self.inner.class_changes.wait(timeout)
     }
 
+    pub(crate) fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
     #[cfg(test)]
     pub(crate) fn class_changes(&self) -> &crate::class_change::ClassChanges {
         &self.inner.class_changes
@@ -5325,6 +5522,29 @@ impl Engine {
         self.inner.store.commit_seq()
     }
 
+    /// Wait until the one-time backfills of an open have written their marks.
+    /// They commit from their own thread, so a test that counts commits must
+    /// not read the first number before this.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wait_for_backfills_for_test(&self, timeout: Duration) -> bool {
+        let marked = || -> std::result::Result<bool, seeky_store::Error> {
+            // A snapshot shows only commits that the sequence already counts.
+            let snapshot = self.inner.store.read()?;
+            Ok(!snapshot.ocr_doc_context_backfill_needed()?
+                && !snapshot.encoding_backfill_needed()?
+                && !snapshot.short_document_backfill_needed()?)
+        };
+        let deadline = Instant::now() + timeout;
+        while !matches!(marked(), Ok(true)) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
     /// Wait until the watch worker processed every message sent before this
     /// call, and the recovery work due after it (SPEC-0007-R63 tests).
     ///
@@ -5769,203 +5989,49 @@ impl Engine {
     }
 
     /// Evaluation and perf entry point; never exposed as a shell command.
+    ///
+    /// The pass of [`Self::search_ranked`] without its diagnostics.
     pub fn search_with(
         &self,
         request: &SearchRequest,
         options: &SearchOptions,
     ) -> Result<SearchOutcome> {
-        if options.filters.is_some() && options.mode != SearchMode::Evaluation {
-            return Err(EngineError::InvalidInput(
-                "metadata filters require evaluation mode".into(),
-            ));
-        }
-        let limit = match options.mode {
-            SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
-            SearchMode::Evaluation => {
-                let Some(limit) = request.limit else {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation search requires an explicit limit".into(),
-                    ));
-                };
-                if !(1..=1000).contains(&limit) {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation limit must be in 1..=1000".into(),
-                    ));
-                }
-                limit
-            }
-        };
-        let started = Instant::now();
-        let _span = tracing::info_span!("search", limit).entered();
-        // R6/R18: the query counts as interactive work, so the lanes yield at
-        // their next batch window. The guard is an atomic, never a lock: search
-        // does not wait for indexing and indexing does not hold search back.
-        let _query = self.inner.scheduler.query_guard();
-
-        let semantic_used = ensure_engine(&self.inner).is_ok()
-            && semantic_ready(&self.inner)
-            && self
-                .inner
-                .store
-                .read()
-                .map(|snapshot| {
-                    snapshot.dense_available() && dense_space_matches(&self.inner, &snapshot)
-                })
-                .unwrap_or(false);
-        let mut query_embedding = None;
-        let query_vector = if semantic_used {
-            let embed_started = Instant::now();
-            let embedded = {
-                let embedder = self
-                    .inner
-                    .engine
-                    .lock()
-                    .map_err(|_| internal!("engine lock poisoned"))?
-                    .clone();
-                match embedder {
-                    Some(embedder) => {
-                        let semantic = seeky_search::semantic_query(
-                            &request.query,
-                            &seeky_core::QueryConfig::default(),
-                            &seeky_search::QueryEnvironment::default(),
-                        );
-                        if semantic.trim().is_empty() {
-                            Ok((None, None))
-                        } else {
-                            let identity = embedder.descriptor().model_identity();
-                            embedder
-                                .embed_query(&semantic)
-                                .map(|vector| (Some(vector.values), Some(identity)))
-                        }
-                    }
-                    None => Ok((None, None)),
-                }
-            };
-            match embedded {
-                Ok((vector, identity)) => {
-                    if options.telemetry && vector.is_some() {
-                        query_embedding = Some(QueryEmbeddingTiming {
-                            duration_ns: elapsed_ns(embed_started),
-                            cache_hit: false,
-                            model: identity,
-                        });
-                    }
-                    vector
-                }
-                // v1 behavior: an embedding failure degrades to lexical search.
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-
-        let filter = match &options.filters {
-            Some(filter) => Some(self.resolve_filter(filter)?),
-            None => None,
-        };
-
-        let candidate_depths = match options.mode {
-            SearchMode::Interactive => CandidateDepths {
-                filename: 40,
-                lexical: 80,
-                dense: if query_vector.is_some() { 80 } else { 0 },
-            },
-            SearchMode::Evaluation => CandidateDepths {
-                filename: limit.max(40),
-                lexical: limit.max(80),
-                dense: if query_vector.is_some() {
-                    limit.max(80)
-                } else {
-                    0
-                },
-            },
-        };
-
-        let result = {
-            let snapshot = self.inner.store.read()?;
-            let allowed = filter
-                .as_ref()
-                .map(|filter| snapshot.filter_file_set(filter))
-                .transpose()?;
-            let lexical = snapshot.lexical()?;
-            let filename = snapshot.filename()?;
-            let vector = snapshot.vector(seeky_core::Modality::Text)?;
-            seeky_search::search_first_stage(&seeky_search::SearchParameters {
-                query: &request.query,
-                query_vector: query_vector.as_deref(),
-                limit,
-                candidate_depths,
-                filter: filter.as_ref(),
-                filter_support: FilterSupport::FULL,
-                allowed_files: allowed.as_ref(),
-                first_stage: seeky_search::FirstStage {
-                    lexical,
-                    filename,
-                    vector,
-                },
-                hydration: &snapshot,
-                dedupe_hydration: Some(&snapshot),
-                telemetry: options.telemetry,
-            })
-            .map_err(map_search_error)?
-        };
-
-        let backend = self
-            .inner
-            .engine
-            .lock()
-            .map_err(|_| internal!("engine lock poisoned"))?
-            .as_ref()
-            .map(|engine| engine.descriptor().provider.label().to_ascii_uppercase())
-            .unwrap_or_else(|| "BM25".to_string());
-        let response = SearchResponse {
-            hits: result.hits,
-            backend,
-            semantic_used: query_vector.is_some(),
-            took_ms: started.elapsed().as_millis() as u64,
-        };
-        let telemetry = if options.telemetry {
-            Some(SearchTelemetry {
-                schema_version: SearchTelemetry::SCHEMA_VERSION,
-                delivery_stage: DeliveryStage::Single,
-                total_ns: elapsed_ns(started),
-                query_embedding,
-                stages: result.stages,
-                results_requested: limit,
-                results_returned: response.hits.len(),
-            })
-        } else {
-            None
-        };
-        Ok(SearchOutcome {
-            response,
-            depth: result.depth,
-            filter: result.filter,
-            telemetry,
-        })
+        Ok(self.search_ranked(request, options)?.outcome)
     }
 
-    /// Evaluation-only ablation entry point (SPEC-0010-R58; additive v1.2).
+    /// One blocking pass of the engine's only ranking (SPEC-0002-R69), with the
+    /// diagnostics that an evaluation reads (SPEC-0010-R58).
     ///
-    /// Returns the frozen [`SearchOutcome`] of [`Self::search_with`] plus a
-    /// [`seeky_core::RankingDiagnostics`] assembled from the same pass, so
-    /// `seeky-bench` can read the ablation signals, the dedupe report, the
-    /// rerank outcome, the stage events, and the shortfall without calling a
-    /// stage module. The pass runs the engine's authoritative
-    /// [`RankingConfig`] (the one `set_ranking_config` writes and the session
-    /// path uses); the v1.1 `search`/`search_with` as-built configuration is
-    /// untouched.
+    /// The pass runs what a session runs: the [`RankingConfig`] that the engine
+    /// holds, the same query environment, the same text for the query
+    /// embedding, and the installed models. The requested quantity only cuts
+    /// the list; the candidate depths are those of the configuration (R17).
+    /// `seeky-bench` reads the ablation signals, the dedupe report, the rerank
+    /// outcome, the stage events, and the shortfall here without calling a
+    /// stage module.
     ///
-    /// This is never a Tauri command and it changes no v1 response shape or
-    /// score. The diagnostics carry IDs, scores, counts, and rule identities
-    /// only — never query text, a title, a file name, or a path (R55, R58).
+    /// This is never a Tauri command. The diagnostics carry IDs, scores,
+    /// counts, and rule identities only — never query text, a title, a file
+    /// name, or a path (R55, R58).
     ///
     /// # Errors
     ///
-    /// The same typed errors as [`Self::search_with`], plus the typed ranking
-    /// failures of SPEC-0010 §4.4 (invalid config, non-finite backend score,
-    /// cancellation) mapped onto [`EngineError`].
+    /// `InvalidInput` for a quantity or a filter that the mode refuses, plus
+    /// the typed ranking failures of SPEC-0010 §4.4 (invalid config, non-finite
+    /// backend score, cancellation) mapped onto [`EngineError`]. A stage that
+    /// panics is `Internal`, as in a session (SPEC-0002-R35).
     pub fn search_ranked(
+        &self,
+        request: &SearchRequest,
+        options: &SearchOptions,
+    ) -> Result<RankedOutcome> {
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.run_blocking_pass(request, options)
+        }))
+        .unwrap_or_else(|_| Err(internal!("stage panic")))
+    }
+
+    fn run_blocking_pass(
         &self,
         request: &SearchRequest,
         options: &SearchOptions,
@@ -5975,85 +6041,39 @@ impl Engine {
                 "metadata filters require evaluation mode".into(),
             ));
         }
-        let limit = match options.mode {
-            SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
-            SearchMode::Evaluation => {
-                let Some(limit) = request.limit else {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation search requires an explicit limit".into(),
-                    ));
-                };
-                if !(1..=1000).contains(&limit) {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation limit must be in 1..=1000".into(),
-                    ));
-                }
-                limit
-            }
-        };
+        let limit = requested_limit(request, options.mode)?;
         let started = Instant::now();
-        let _span = tracing::info_span!("search.ranked", limit).entered();
-        // R6/R18: the query counts as interactive work, so indexing never holds
-        // it back and no lock spans a stage.
+        let _span = tracing::info_span!("search", limit).entered();
+        // R6/R18: the query counts as interactive work, so the lanes yield at
+        // their next batch window. The guard is an atomic, never a lock: search
+        // does not wait for indexing and indexing does not hold search back.
         let _query = self.inner.scheduler.query_guard();
         let ranking = self.ranking_config();
+        // WP-4.2: the analyzer's instant, extension registry, and roots come
+        // from the engine, so `ext:`, `in:`, and relative dates resolve instead
+        // of staying literal text (SPEC-0010-R16, R17, R18), here and in the
+        // text that the model reads (SPEC-0002-R69).
+        let environment_sources = query_environment(&self.inner)?;
+        let environment_roots = environment_sources.query_roots();
+        let environment = environment_sources.environment(&environment_roots);
 
-        let semantic_used = ensure_engine(&self.inner).is_ok()
-            && semantic_ready(&self.inner)
-            && self
-                .inner
-                .store
-                .read()
-                .map(|snapshot| {
-                    snapshot.dense_available() && dense_space_matches(&self.inner, &snapshot)
-                })
-                .unwrap_or(false);
-        let mut query_embedding = None;
-        let query_vector = if semantic_used {
-            let embed_started = Instant::now();
-            let embedded = {
-                let embedder = self
-                    .inner
-                    .engine
-                    .lock()
-                    .map_err(|_| internal!("engine lock poisoned"))?
-                    .clone();
-                match embedder {
-                    Some(embedder) => {
-                        let semantic = seeky_search::semantic_query(
-                            &request.query,
-                            &seeky_core::QueryConfig::default(),
-                            &seeky_search::QueryEnvironment::default(),
-                        );
-                        if semantic.trim().is_empty() {
-                            Ok((None, None))
-                        } else {
-                            let identity = embedder.descriptor().model_identity();
-                            embedder
-                                .embed_query(&semantic)
-                                .map(|vector| (Some(vector.values), Some(identity)))
-                        }
-                    }
-                    None => Ok((None, None)),
-                }
-            };
-            match embedded {
-                Ok((vector, identity)) => {
-                    if options.telemetry && vector.is_some() {
-                        query_embedding = Some(QueryEmbeddingTiming {
-                            duration_ns: elapsed_ns(embed_started),
-                            cache_hit: false,
-                            model: identity,
-                        });
-                    }
-                    vector
-                }
-                // The v1 fail-open rule: an embedding failure degrades to
-                // lexical-only, it never fails the pass.
-                Err(_) => None,
-            }
-        } else {
-            None
+        // An embedding failure degrades to lexical search; it never fails the
+        // pass (SPEC-0002-R35).
+        let semantic = seeky_search::semantic_query(&request.query, &ranking.query, &environment);
+        let lease = self.inner.store.lease()?;
+        let dense = PassDense {
+            inner: &self.inner,
+            lease: &lease,
+            cancel: None,
+            query: &semantic,
+            telemetry: options.telemetry,
+            // An evaluation reads the time of the embedding, not of the cache.
+            cached: false,
+        }
+        .dense_query();
+        let (query_vector, query_embedding) = match dense {
+            Some(query) => (Some(query.vector), query.timing),
+            None => (None, None),
         };
 
         let filter = match &options.filters {
@@ -6063,20 +6083,10 @@ impl Engine {
 
         // The engine owns the reranker and the process-local score cache (WP-4.8
         // wiring); the default build has no model and reports `NoModel`.
-        let reranker = self
-            .inner
-            .reranker
-            .read()
-            .ok()
-            .and_then(|slot| slot.clone());
-        // WP-4.2: the analyzer's instant, extension registry, and roots come
-        // from the engine, so `ext:`, `in:`, and relative dates resolve instead
-        // of staying literal text (SPEC-0010-R16, R17, R18).
-        let environment_sources = query_environment(&self.inner)?;
-        let environment_roots = environment_sources.query_roots();
-        let environment = environment_sources.environment(&environment_roots);
+        let reranker = reranker_for_pass(&self.inner, &ranking);
         let outcome = {
-            let snapshot = self.inner.store.read()?;
+            // The generation that the vector was made for.
+            let snapshot = self.inner.store.read_leased(&lease)?;
             let allowed = filter
                 .as_ref()
                 .map(|filter| snapshot.filter_file_set(filter))
@@ -6102,11 +6112,6 @@ impl Engine {
                     query: &request.query,
                     query_vector: query_vector.as_deref(),
                     limit,
-                    candidate_depths: CandidateDepths {
-                        filename: ranking.candidate.filename,
-                        lexical: ranking.candidate.lexical,
-                        dense: ranking.candidate.dense,
-                    },
                     filter: filter.as_ref(),
                     filter_support: FilterSupport::FULL,
                     allowed_files: allowed.as_ref(),
@@ -6231,23 +6236,22 @@ impl Engine {
     pub fn config_snapshot(&self) -> Result<EngineConfigSnapshot> {
         let backend = backend_from_state(&self.inner)?;
         let policy = effective_policy(&self.inner, backend);
-        let model = if self.inner.test_lexical {
-            None
-        } else {
-            match text_model_dir(&self.inner).ok() {
-                Some(model_dir) => Some(
-                    seeky_infer::describe_model(&model_dir, policy, &session_config_for(policy))
-                        .map_err(|_| EngineError::MetadataUnavailable("model.sha256".into()))?,
-                ),
-                None => None,
-            }
-        };
+        let mut models = Vec::with_capacity(2);
+        if !self.inner.test_lexical
+            && let Ok(model_dir) = text_model_dir(&self.inner)
+        {
+            models.push(
+                seeky_infer::describe_model(&model_dir, policy, &session_config_for(policy))
+                    .map_err(|_| EngineError::MetadataUnavailable("model.sha256".into()))?,
+            );
+        }
+        models.extend(configured_reranker(&self.inner, policy));
         let threads = std::thread::available_parallelism()
             .map(|value| u32::try_from(value.get()).unwrap_or(u32::MAX))
             .unwrap_or(1);
         EngineConfigSnapshot::build(
             &backend,
-            model.as_ref(),
+            &models,
             threads,
             &self.ranking_config(),
             self.query_cache_config(),
@@ -6255,11 +6259,43 @@ impl Engine {
         )
     }
 
-    /// The authoritative ranking configuration sessions run with
-    /// (SPEC-0002-R42, R43).
+    /// The sets that the store derives from the index and that can change the
+    /// order of the results, with the version of their rules (SPEC-0002-R70).
     ///
-    /// `search`/`search_with` keep the frozen v1.1 as-built configuration; this
-    /// is the v2 path's configuration and the value the snapshot renders.
+    /// Never a Tauri command, and never a term of the index.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure.
+    pub fn derived_sets(&self) -> Result<Vec<seeky_store::DerivedSet>> {
+        Ok(self.inner.store.derived_sets()?)
+    }
+
+    /// Whether this engine has a reader for the text of PDF files.
+    ///
+    /// For a measurement, which records it. Never a Tauri command.
+    #[must_use]
+    pub fn reads_pdf_text(&self) -> bool {
+        pdfium_library(&self.inner).is_some()
+    }
+
+    /// Wait until the rules of this build have made each derived set at the
+    /// present size of the index, so that two indexes of one corpus have equal
+    /// sets (SPEC-0002-R70). `false` when `timeout` ends first.
+    ///
+    /// A measurement calls it before its first query, when indexing has ended.
+    /// The application does not: it refreshes a set when the index has changed
+    /// by 20% (SPEC-0006-R44). Never a Tauri command.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure, or that of the writer.
+    pub fn wait_for_derived_sets(&self, timeout: Duration) -> Result<bool> {
+        Ok(self.inner.store.wait_for_derived_sets(timeout)?)
+    }
+
+    /// The ranking configuration that every search runs with, and the value
+    /// that the snapshot renders (SPEC-0002-R42, R43, R69).
     #[must_use]
     pub fn ranking_config(&self) -> RankingConfig {
         self.inner
@@ -7150,6 +7186,46 @@ fn installed_reranker(inner: &Inner) -> Option<Arc<dyn seeky_core::CrossEncoderR
     inner.reranker.read().ok().and_then(|slot| slot.clone())
 }
 
+/// The reranker that a pass runs with, the same for a session and for a
+/// blocking call (SPEC-0002-R69).
+///
+/// An installed model is marked as used, so that the idle release leaves it
+/// alone. A model that was released starts to load for the next pass; this one
+/// does not wait for it.
+fn reranker_for_pass(
+    inner: &Arc<Inner>,
+    ranking: &RankingConfig,
+) -> Option<Arc<dyn seeky_core::CrossEncoderReranker>> {
+    let reranker = installed_reranker(inner);
+    if reranker.is_some() {
+        stamp_reranker_served(inner);
+    } else if ranking.rerank.enabled {
+        spawn_lazy_reranker_warmup(inner);
+    }
+    reranker
+}
+
+/// How many results a request asks for: 1 to 50 for a user, 20 when it does not
+/// say, and 1 to 1000 for an evaluation, which has to say (SPEC-0002-R17).
+fn requested_limit(request: &SearchRequest, mode: SearchMode) -> Result<usize> {
+    match mode {
+        SearchMode::Interactive => Ok(request.limit.unwrap_or(20).clamp(1, 50)),
+        SearchMode::Evaluation => {
+            let Some(limit) = request.limit else {
+                return Err(EngineError::InvalidInput(
+                    "evaluation search requires an explicit limit".into(),
+                ));
+            };
+            if !(1..=1000).contains(&limit) {
+                return Err(EngineError::InvalidInput(
+                    "evaluation limit must be in 1..=1000".into(),
+                ));
+            }
+            Ok(limit)
+        }
+    }
+}
+
 /// Validate a start request without touching any session (SPEC-0002-R27).
 fn validate_session_request(
     engine: &Engine,
@@ -7163,22 +7239,7 @@ fn validate_session_request(
             "evaluation sessions cannot supersede".into(),
         ));
     }
-    let limit = match options.search.mode {
-        SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
-        SearchMode::Evaluation => {
-            let Some(limit) = request.limit else {
-                return Err(EngineError::InvalidInput(
-                    "evaluation search requires an explicit limit".into(),
-                ));
-            };
-            if !(1..=1000).contains(&limit) {
-                return Err(EngineError::InvalidInput(
-                    "evaluation limit must be in 1..=1000".into(),
-                ));
-            }
-            limit
-        }
-    };
+    let limit = requested_limit(request, options.search.mode)?;
     // A filter's root must exist before a session is created, in either
     // mode (SPEC-0002-R27, R45). Return it directly so `start_search` does not
     // resolve the same filter twice.
@@ -7561,16 +7622,10 @@ fn run_session_pass(
     let lexical_adapter = reader.lexical_adapter();
     let filename_adapter = reader.filename_adapter();
     let vector_adapter = reader.vector_adapter();
-    let depths = CandidateDepths {
-        filename: job.ranking.candidate.filename,
-        lexical: job.ranking.candidate.lexical,
-        dense: job.ranking.candidate.dense,
-    };
     let params = seeky_search::SearchParameters {
         query: &job.query,
         query_vector: None,
         limit: job.limit,
-        candidate_depths: depths,
         filter: job.filter.as_ref(),
         filter_support: FilterSupport::FULL,
         allowed_files: allowed.as_ref(),
@@ -7589,12 +7644,7 @@ fn run_session_pass(
         dedupe_hydration: Some(&reader),
         telemetry: job.options.search.telemetry,
     };
-    let reranker = inner.reranker.read().ok().and_then(|slot| slot.clone());
-    if reranker.is_none() && job.ranking.rerank.enabled {
-        spawn_lazy_reranker_warmup(inner);
-    } else if reranker.is_some() {
-        stamp_reranker_served(inner);
-    }
+    let reranker = reranker_for_pass(inner, &job.ranking);
     let rerank_clock = inner.rerank_clock.read().ok().and_then(|slot| slot.clone());
     let cost_sink = |per_pair_ms: f64| inner.rerank_cost.record(per_pair_ms);
     let wiring = RerankWiring {
@@ -7613,12 +7663,13 @@ fn run_session_pass(
     let environment_roots = environment_sources.query_roots();
     let environment = environment_sources.environment(&environment_roots);
     let semantic_query = seeky_search::semantic_query(&job.query, &job.ranking.query, &environment);
-    let mut dense = SessionDense {
+    let mut dense = PassDense {
         inner,
         lease: &lease,
-        cancel: state.cancel_token(),
+        cancel: Some(state.cancel_token()),
         query: &semantic_query,
         telemetry: job.options.search.telemetry,
+        cached: true,
     };
     let release_phase = || reader.release_phase();
     let mut observer = SessionObserver {
@@ -7725,18 +7776,29 @@ fn run_rerank_only_pass(
     Ok(())
 }
 
-/// The engine's lazy dense-query source, backed by the query-embedding LRU.
-struct SessionDense<'a> {
+/// The query vector of one pass, for a session and for a blocking call
+/// (SPEC-0002-R69). `None` means a search without the semantic channel.
+struct PassDense<'a> {
     inner: &'a Arc<Inner>,
     lease: &'a Arc<seeky_store::GenerationLease>,
-    cancel: &'a seeky_core::CancelToken,
+    cancel: Option<&'a seeky_core::CancelToken>,
     query: &'a str,
     telemetry: bool,
+    /// Whether the pass reads and fills the query-embedding cache
+    /// (SPEC-0002-R44).
+    cached: bool,
 }
 
-impl DenseQuerySource for SessionDense<'_> {
+impl PassDense<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.cancel
+            .is_some_and(seeky_core::CancelToken::is_cancelled)
+    }
+}
+
+impl DenseQuerySource for PassDense<'_> {
     fn dense_query(&mut self) -> Option<DenseQuery> {
-        if self.cancel.is_cancelled() || self.query.trim().is_empty() {
+        if self.is_cancelled() || self.query.trim().is_empty() {
             return None;
         }
         // A missing capability, model, space, or generation is the documented
@@ -7753,7 +7815,7 @@ impl DenseQuerySource for SessionDense<'_> {
         if ensure_engine(self.inner).is_err() {
             return None;
         }
-        if !semantic_ready(self.inner) || self.cancel.is_cancelled() {
+        if !semantic_ready(self.inner) || self.is_cancelled() {
             return None;
         }
         self.inner.session_reads.fetch_add(1, Ordering::Relaxed);
@@ -7764,13 +7826,12 @@ impl DenseQuerySource for SessionDense<'_> {
         drop(snapshot);
         let embedder = self.inner.engine.lock().ok()?.clone()?;
         let identity = embedder.descriptor().model_identity();
-        let key = query_cache_key(embedder.descriptor(), self.query);
-        if let Some(vector) = self
-            .inner
-            .query_cache
-            .lock()
-            .ok()
-            .and_then(|mut cache| cache.get(&key))
+        let key = self
+            .cached
+            .then(|| query_cache_key(embedder.descriptor(), self.query));
+        if let Some(vector) = key
+            .as_deref()
+            .and_then(|key| self.inner.query_cache.lock().ok()?.get(key))
         {
             return Some(DenseQuery {
                 vector,
@@ -7784,7 +7845,9 @@ impl DenseQuerySource for SessionDense<'_> {
         let started = Instant::now();
         let vector = embedder.embed_query(self.query).ok()?.values;
         let duration_ns = elapsed_ns(started);
-        if let Ok(mut cache) = self.inner.query_cache.lock() {
+        if let Some(key) = key
+            && let Ok(mut cache) = self.inner.query_cache.lock()
+        {
             cache.insert(key, vector.clone());
         }
         Some(DenseQuery {
@@ -8762,6 +8825,9 @@ fn attach_benchmark_context(
 mod exit_tests;
 
 #[cfg(test)]
+mod measurement_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use notify::event::{CreateKind, RemoveKind};
@@ -9544,6 +9610,70 @@ mod tests {
             serde_json::to_vec(&metadata).expect("metadata serializes"),
         )
         .expect("write metadata");
+    }
+
+    // SPEC-0003-R17: a measurement without a model reads PDF files as the
+    // application does.
+    #[test]
+    fn only_the_lexical_open_has_no_pdf_reader() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        type Open = fn(EngineConfig, Arc<dyn EngineEvents>) -> Result<Engine>;
+
+        let root = scratch_dir("pdf-reader");
+        let data_dir = root.join("data");
+        let (model, _) = install_fixture_asset(
+            &data_dir,
+            seeky_core::AssetClass::EmbeddingModel,
+            "model/fixture",
+            "1.0.0",
+            &[(seeky_core::FileRole::ModelJson, "model.json", b"{}")],
+        );
+        write_fixture_metadata(&data_dir, vec![model]);
+        // The reader is loaded when a PDF is read, so its name is enough.
+        let resources = root.join("resources");
+        std::fs::create_dir_all(&resources).expect("resource dir");
+        std::fs::write(resources.join(pdfium_library_name()), b"not a library")
+            .expect("the reader");
+        let config = EngineConfig {
+            data_dir,
+            resource_dir: Some(resources),
+        };
+        assert!(
+            config.resolve().expect("paths").model_dir.is_some(),
+            "there is a model to leave out"
+        );
+
+        let cases: [(&str, Open, bool); 4] = [
+            ("without a model", Engine::open_without_model, true),
+            ("lexical", Engine::open_lexical, false),
+            (
+                "with paths",
+                |config, events| {
+                    Engine::open_with_provider_paths_for_test(config, events, None, None, None)
+                },
+                true,
+            ),
+            (
+                "with paths, without PDF",
+                |config, events| {
+                    Engine::open_with_provider_paths_without_pdf_for_test(
+                        config, events, None, None, None,
+                    )
+                },
+                false,
+            ),
+        ];
+        for (name, open, reads) in cases {
+            let engine = open(config.clone(), Arc::new(NoopEvents)).expect("engine");
+            assert_eq!(engine.reads_pdf_text(), reads, "{name}");
+            assert!(!engine.status().expect("status").model_ready, "{name}");
+            engine.shutdown().expect("shutdown");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // SPEC-0013-R22: a release build resolves the ONNX Runtime library and

@@ -16,8 +16,10 @@ mod cache_orphans;
 mod checks;
 mod codec;
 mod db;
+mod derived_sets;
 mod error;
 mod exit;
+mod file_texts;
 #[cfg(feature = "filename-challenger")]
 mod filename_challenger;
 mod flat_vector;
@@ -60,7 +62,9 @@ pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
     PassageRecord, PassageView, StaleSelector, UnitKind,
 };
+pub use derived_sets::DerivedSet;
 pub use exit::StoreShutdown;
+pub use file_texts::FileText;
 
 /// Fold a filename or filename query term with the store's shared R45 fold
 /// (NFC, Unicode lowercase, Latin diacritics stripped, non-Latin scripts
@@ -407,6 +411,10 @@ pub struct TestHooks {
     /// a test can prove the bounded vacuum is not redundant (SPEC-0007-R54).
     /// Test seam only.
     pub vacuum_statements: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Pages that the writer frees right after a removal (SPEC-0007-R54).
+    /// `None` keeps the shipped 4,096; `0` leaves them all to the idle tick.
+    /// Test seam only.
+    pub vacuum_after_delete_pages: Option<u32>,
     /// Counts `fts5vocab` high-DF scans the writer performs. A startup test
     /// asserts that a valid persisted memo needs zero scans.
     /// Test seam only.
@@ -1104,7 +1112,9 @@ impl Store {
     /// Does nothing while the page check is owed; the check asks again when it
     /// passes (SPEC-0006-R61).
     pub fn warm_high_df(&self) {
-        let _ = self.writer.submit(WriteCommand::WarmHighDf);
+        let _ = self
+            .writer
+            .submit(WriteCommand::WarmHighDf { exact: false });
     }
 
     /// Checkpoint the database and refresh the clean-shutdown stamp (ADR-0095).

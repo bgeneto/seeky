@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Implemented (v1, v1.1; §5.5 amended in v1.2); v2 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v2.1 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029); §11 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029; R53 amended in v0.14 for ADR-0080 deduplication, maintainer directive 2026-12-07); v0.13 adds §12 (R61–R62, the single-slot `Refined` handoff of API v2.2) with plan `2026-12-06-performance-auto-storage-and-bench-hardening`, both rows `Implemented`; v0.15 adds §13 (R63–R66, preview rendering, neighbor-passage text context, and normalized PDF highlight boxes per ADR-0084, plan `2026-12-06-preview-rendering-and-highlights`), `Implemented`; v0.16 amends R64 and adds R67 (Markdown/HTML bounded source preview and HTML sanitization + highlight injection per ADR-0088, plan `2026-12-08-markdown-and-html-preview`), `Implemented`; v0.17 amends R67 (bounded local sibling CSS/raster inlining, typographic fallback, and `external_resources_blocked` on `PreviewHtml`, plan `2026-12-08-html-preview-local-assets-and-notice`), `Implemented`; v0.18 amends R64 and adds R68 (structured Office/ODF preview per ADR-0089, plan `2026-12-08-structured-office-and-odf-preview`), `Implemented` |
-| Version | 0.19 (v0.19 amends R14, R48 and R55: one deadline for the exit, [ADR-0099](../adr/0099-an-exit-has-a-limit.md), plan `2026-12-23-bounded-fts-merge`, accepted (delegated: llm:claude-opus-5-6@revision-unavailable, 2026-12-23, ADR-0029); API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3; API v2.1 adds the terminal-failure transport; §11 Accepted adds local search history for WP-7.10; §4.3 adds `EngineError::NetworkRoot`, ADR-0052; §12 adds the API v2.2 single-slot `Refined` handoff, plan `2026-12-06-performance-auto-storage-and-bench-hardening`; v0.14 amends §11 R53 for full `(query, canonical filters)` search-history deduplication per [ADR-0080](../adr/0080-search-history-deduplication.md), plan `2026-12-07-search-history-dedup`; v0.15 adds §13 preview rendering and in-context highlights per [ADR-0084](../adr/0084-preview-rendering-boundary.md), plan `2026-12-06-preview-rendering-and-highlights`; v0.16 amends §13 R64 and adds R67 for Markdown and HTML visual preview per [ADR-0088](../adr/0088-markdown-and-html-preview.md), plan `2026-12-08-markdown-and-html-preview`; v0.17 amends R67 for bounded local sibling CSS/raster inlining, typographic fallback, and `PreviewHtml.external_resources_blocked`, plan `2026-12-08-html-preview-local-assets-and-notice`; v0.18 amends R64 and adds R68 for structured Office/ODF preview per [ADR-0089](../adr/0089-structured-office-and-odf-preview.md), plan `2026-12-08-structured-office-and-odf-preview`) |
+| Version | 0.21 (v0.21: §9.5.1 names the depths of R17, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); v0.20: one search, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md): amends R3, R4, R17, R25, R41 and §5.5, adds R69 and R70, plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); v0.19 amends R14, R48 and R55: one deadline for the exit, [ADR-0099](../adr/0099-an-exit-has-a-limit.md), plan `2026-12-23-bounded-fts-merge`, accepted (delegated: llm:claude-opus-5-6@revision-unavailable, 2026-12-23, ADR-0029); API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3; API v2.1 adds the terminal-failure transport; §11 Accepted adds local search history for WP-7.10; §4.3 adds `EngineError::NetworkRoot`, ADR-0052; §12 adds the API v2.2 single-slot `Refined` handoff, plan `2026-12-06-performance-auto-storage-and-bench-hardening`; v0.14 amends §11 R53 for full `(query, canonical filters)` search-history deduplication per [ADR-0080](../adr/0080-search-history-deduplication.md), plan `2026-12-07-search-history-dedup`; v0.15 adds §13 preview rendering and in-context highlights per [ADR-0084](../adr/0084-preview-rendering-boundary.md), plan `2026-12-06-preview-rendering-and-highlights`; v0.16 amends §13 R64 and adds R67 for Markdown and HTML visual preview per [ADR-0088](../adr/0088-markdown-and-html-preview.md), plan `2026-12-08-markdown-and-html-preview`; v0.17 amends R67 for bounded local sibling CSS/raster inlining, typographic fallback, and `PreviewHtml.external_resources_blocked`, plan `2026-12-08-html-preview-local-assets-and-notice`; v0.18 amends R64 and adds R68 for structured Office/ODF preview per [ADR-0089](../adr/0089-structured-office-and-odf-preview.md), plan `2026-12-08-structured-office-and-odf-preview`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation)) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.2, WP-0.3; Phase 1 — prerequisite for WP-1.2, WP-1.6, and B0 (SPEC-0003 H1); Phase 4 — WP-4.3, and the API prerequisite for WP-7.3–WP-7.5, WP-7.7; Phase 7 — WP-7.10 (search history, §11) |
 | Crates touched | `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-desktop`; v1.1 adds no crate and no shell change; v2 adds session and update types to `seeky-core`, a progressive emission seam to `seeky-search`, session runner and config plumbing to `seeky-engine`, and three shell commands; v2.1 adds `SessionMessage`/`SessionFailure` to `seeky-engine`; §11 adds history types to `seeky-core`, the table and retention to `seeky-store`, the history methods to `seeky-engine`, and six narrow shell commands |
@@ -47,8 +47,8 @@ PoC; and the shell has no SQLite, model, or filesystem access of its own.
 |---|---|---|---|
 | SPEC-0002-R1 | `seeky-engine` shall expose an `Engine` type whose methods (§4.2) cover every PoC command: status, roots, watching, backend selection and probing, indexing and its cancellation, search, document view, and document path resolution. | compile-time: the shell calls only these methods | Implemented (WP-0.3) |
 | SPEC-0002-R2 | No public item of an engine crate shall take or return a Tauri type, and `Engine` shall be `Clone + Send + Sync`. | inspection; static assertion test `engine_is_send_sync_clone` | Implemented (WP-0.2) |
-| SPEC-0002-R3 | When the golden corpus is indexed and the golden queries are run, the engine shall return, per query, the same ranked list (relative path, chunk start and end, page, matched channels, rank) as the snapshot captured from the PoC, with scores equal within 1e-9 for the lexical-only run and 1e-6 for the hybrid run. | `seeky-engine` tests `golden_lexical` (hardware-free) and `golden_hybrid_cpu` (`hw-tests`) | Implemented (WP-0.2) |
-| SPEC-0002-R4 | The golden snapshot shall be captured on the PoC before any code moves, by a capture test added to the PoC in WP-0.2's first commit, and committed with its corpus and query list. | inspection of commit order; snapshot file header records the source commit | Implemented (WP-0.2) |
+| SPEC-0002-R3 | When the golden corpus is indexed and the golden queries are run, the engine shall return, per query, the same ranked list (relative path, chunk start and end, page, matched channels, rank) as the committed baseline of the snapshot (§5.5), which holds the order of the application (ADR-0105), with scores equal within 1e-9 for the lexical-only run and 1e-6 for the hybrid run. | `seeky-engine` tests `golden_lexical` (hardware-free) and `golden_hybrid_cpu` (`hw-tests`) | Implemented (WP-0.2) |
+| SPEC-0002-R4 | The first golden snapshot shall be captured on the PoC before any code moves, and committed with its corpus and query list. Each later baseline shall be captured by the same tests from the pipeline of R69. The number of the baseline, the same for both files, is the version of the pipeline (`PIPELINE_VERSION`): a commit that changes the order of the results for any index shall raise it, capture both files again, and name the ADR or the spec that decided the change (§5.5). A capture that changes the order under the same number shall be refused. | unit `a_capture_of_another_order_needs_a_new_version`; inspection of the commit that changes a golden file | Implemented (WP-0.2) |
 | SPEC-0002-R5 | The shell shall keep every PoC command name, argument name, and JSON payload shape unchanged, except that `open_local_file(path)` is replaced by `open_document(id)`. | inspection; the React UI works with only the `open_document` call changed; `npm run build` | Implemented (WP-0.3) |
 | SPEC-0002-R6 | When `open_document` is called with an ID that is not in the index, the shell shall return an error and open nothing. | integration test on `Engine::document_path` returning `None`; shell code review | Implemented (WP-0.3) |
 | SPEC-0002-R7 | When `open_document` resolves a document whose extension is not in the open allowlist (§5.4), the shell shall reveal the file in the system file manager instead of opening it. | unit test of the allowlist function; manual check on Windows | Implemented (WP-0.3) |
@@ -253,14 +253,26 @@ runtime behavior is unchanged.
   characters, an accented Portuguese term, and a no-hit query.
 - **Runs:** `golden_lexical` with no model (the semantic channel is disabled)
   and PDFium pointed at a nonexistent path, so the PDF is skipped on every
-  machine; `golden_hybrid_cpu` (`hw-tests`) with the local model on the CPU
-  backend and the local PDFium.
+  machine; `golden_hybrid_cpu` (`hw-tests`) with the model that the application
+  installs (ADR-0043, the pack that `SEEKY_MODEL_DIR` names) on the CPU backend and
+  the local PDFium.
 - **Comparison:** per query, the ordered list of (relative path, chunk start,
   chunk end, page, matched channels) must be identical, and scores within the
   tolerance of R3. Items whose scores tie within the tolerance may swap order.
 - **Snapshot:** JSON under `crates/seeky-engine/tests/golden/`, with a header
-  recording the PoC commit, backend, and Seeky version. Re-capturing it later
-  requires a reason in the commit message and a CHANGELOG entry.
+  recording the PoC commit, backend, and Seeky version, and in the hybrid file the
+  model. Re-capturing it later requires a reason in the commit message and a CHANGELOG
+  entry.
+- **The order of the application (amendment 2026-12-25, v0.20,
+  [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md)).** From
+  baseline 3 on, both files hold what a user of the application sees: the pipeline of
+  R69 with the default `RankingConfig`. They have one number, the version of the
+  pipeline (`PIPELINE_VERSION`, exported by `seeky-engine`), which every record of a
+  measurement names (SPEC-0003-R43). An accepted ADR or spec that changes this order
+  raises the number and re-captures them under the rules of the next item, and the same
+  commit updates the table of decisions that rest on measurements
+  ([`decisions.md`](../benchmarks/decisions.md)). The corpus has five files, so a change
+  that these questions do not show raises the number too.
 - **Snapshot baseline and authorized re-capture (amendment 2026-11-29, v1.2).**
   A snapshot is a *versioned baseline*: the header records a
   `golden_baseline_version` in addition to the fields above. An Accepted spec
@@ -287,6 +299,9 @@ runtime behavior is unchanged.
 |---|---|
 | PoC capture test → committed snapshot | R4 |
 | `golden_lexical`, `golden_hybrid_cpu` | R3, R15 |
+| `a_capture_of_another_order_needs_a_new_version` | R4 |
+| `every_entry_point_returns_the_list_of_the_session`, `a_typed_filter_is_not_embedded_on_any_entry_point`, `a_blocking_search_is_a_use_of_the_reranker`, `stage_panic_terminates_without_poisoning_the_engine` | R69 |
+| `the_first_results_do_not_depend_on_the_requested_quantity` | R17 |
 | `engine_is_send_sync_clone` (static assertion) | R2 |
 | `open_allowlist_reveals_code_and_unknown_types` | R7 |
 | `document_path_unknown_id_is_none` | R6 |
@@ -297,6 +312,7 @@ runtime behavior is unchanged.
 | `shutdown_stops_watchers` | R14 |
 | `config_resolves_explicit_locations` | R16 |
 | The 9 PoC tests in their new crates | R15 |
+| `derived_sets_name_their_rules_and_state`, `an_index_with_an_old_derived_set_becomes_current` | R70 |
 
 ### 6.2 Benchmark gates
 
@@ -325,6 +341,8 @@ behavior. Index and search timings must not be claimed better or worse.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.21 | 2026-12-26 | §9.5.1 said that the evaluation mode reads more candidates than the application. It does not since 0.20: the depths come from the ranking configuration in both modes (R17), and the requested number only cuts the list (plan `2026-12-25-search-ranking`) |
+| 0.20 | 2026-12-25 | **One search ([ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, step S1.1).** Adds R69 (every entry point runs the pipeline of the application) and R70 (derived sets are named, and a caller can wait for them). Amends R3, R4, R25, R41, and §5.5: the golden files hold the order of the application, captured again once, under one number, the version of the pipeline. Amends R17: the requested quantity only cuts the list, and never reads deeper. §10.3 and §10.4 follow: `search` and `search_with` run the same pipeline as a session. |
 | 0.19 | 2026-12-23 | **One deadline for the exit ([ADR-0099](../adr/0099-an-exit-has-a-limit.md), plan `2026-12-23-bounded-fts-merge`, step S0.1).** Amends R14 and R48: the join of the watcher and of the workers shares the deadline of SPEC-0007-R67 instead of having no limit. Amends R55: when the writer did not end within its limit, the rebuild of the history table is owed to the next shutdown. |
 | 0.18 | 2026-12-08 | **API v2.5 structured Office and OpenDocument preview (§13, R64 amendment, R68)**, [ADR-0089](../adr/0089-structured-office-and-odf-preview.md), plan `2026-12-08-structured-office-and-odf-preview`. Extends `PreviewKind` with `Document` (`docx`, `odt`), `Spreadsheet` (`xlsx`, `xls`, `ods`), and `Presentation` (`pptx`, `odp`), and adds redacted `PreviewOffice` DTOs plus `Engine::preview_office(doc_id, sheet_hint, row_hint, slide_hint)` with zero new Rust crates, zip-bomb decompression guards, strict per-format caps, raster-only bounded embedded images (never SVG), and zero path or content logging. R68 starts `Planned`. |
 | 0.17 | 2026-12-08 | **Amends R67 (bounded local sibling CSS/raster inlining, low-specificity typographic fallback, and `PreviewHtml.external_resources_blocked`)**, plan `2026-12-08-html-preview-local-assets-and-notice`. Extends HTML preview sanitization to inline bounded local `<link rel="stylesheet">` (≤ 128 KiB/file, ≤ 256 KiB total, sanitized) and local raster `<img>` assets (≤ 512 KiB/image, ≤ 1 MiB total, never SVG) strictly within the HTML file's canonicalized parent directory, injects a low-specificity `:where(html, body)` system typographic fallback, and reports `external_resources_blocked: bool` when scripts or remote visual assets are stripped (excluding plain `<a href>` hyperlinks). |
@@ -404,7 +422,7 @@ Accepted 2026-11-27: each row is `Open` until implemented; no v1 row changes.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0002-R17 | When `Engine::search_with` runs with `SearchMode::Evaluation` and `SearchRequest.limit = n`, the engine shall accept `1 <= n <= 1000`, ask every enabled first-stage retriever for at least `n` candidates (or its configured floor when larger), return at most `n` unique chunk hits, and report the effective candidate depths, the returned hit and distinct-document counts, and whether any candidate cap was reached; `n = 0` or `n > 1000` shall fail with `InvalidInput`, and `SearchMode::Interactive` shall keep the v1 clamp to `1..=50`. | `eval_depth_accepts_1000_and_rejects_1001`; `eval_depth_fills_requested_hits_when_matches_exist`; `depth_report_counts_distinct_documents_and_cap`; `interactive_search_keeps_v1_depth_clamp` | Implemented (WP-1.2) |
+| SPEC-0002-R17 | When `Engine::search_with` runs with `SearchMode::Evaluation` and `SearchRequest.limit = n`, the engine shall accept `1 <= n <= 1000`, ask each first-stage retriever for the depth of the `RankingConfig` that the engine holds, whatever `n` is, so that `n` only cuts the list, return at most `n` unique chunk hits, and report the effective candidate depths, the returned hit and distinct-document counts, and whether any candidate cap was reached; `n = 0` or `n > 1000` shall fail with `InvalidInput`, and `SearchMode::Interactive` shall keep the v1 clamp to `1..=50`. | `eval_depth_accepts_1000_and_rejects_1001`; `the_first_results_do_not_depend_on_the_requested_quantity`; `depth_report_counts_distinct_documents_and_cap`; `interactive_search_keeps_v1_depth_clamp` | Implemented (WP-1.2) |
 | SPEC-0002-R18 | The engine shall order search hits by score descending, then document ID ascending (bytewise), then chunk start ascending, chunk end ascending, and chunk ID ascending, so that for a fixed index, configuration, query, mode, and filter the serialized hit list is identical on every call. | `equal_scores_order_by_document_then_offsets`; `repeated_search_is_byte_identical`; property `candidate_insertion_order_does_not_change_ranking` | Implemented (WP-1.2) |
 | SPEC-0002-R19 | When `SearchOptions.telemetry` is true, the engine shall return a `SearchTelemetry` value with the schema version, `delivery_stage = single`, total duration, one timing record per executed search stage in canonical order, the query-embedding timing when the semantic channel runs, and the requested and returned hit counts; enabling telemetry shall not change any hit, score, order, filter outcome, or error, and no record shall contain query text or a query hash, document ID, title, path, snippet, absolute path, or user data. | `telemetry_records_each_executed_stage_once`; `telemetry_does_not_change_hits_or_filter_outcome`; `telemetry_omits_query_document_and_path_fields`; `telemetry_emits_single_delivery_stage_only` | Implemented (WP-1.2) |
 | SPEC-0002-R20 | When `Engine::probe_query_embedding` is called, the engine shall perform exactly one batch-1 query embedding with cache bypass and return its duration and public model identity, or `Unavailable` when no semantic model is available; it shall not return the vector or text, shall not read or write the query-embedding cache, and shall not change the hits of a later search. | `query_embedding_probe_is_batch_one_and_uncached`; `query_embedding_probe_reports_unavailable_without_model`; `query_embedding_probe_does_not_change_search_results` | Implemented (WP-1.2) |
@@ -412,7 +430,7 @@ Accepted 2026-11-27: each row is `Open` until implemented; no v1 row changes.
 | SPEC-0002-R22 | The engine shall report every active predicate's application mode (`pushdown` or `post`), an aggregate mode that is `pushdown` only when all predicates were applied before candidate truncation, the examined and matched candidate counts, the returned count, and `possibly_incomplete`; post filtering shall examine the candidate pool before the final limit truncation and preserve the relative order of surviving hits; `possibly_incomplete` shall be exactly `DepthReport::candidate_cap_reached && FilterReport::matched < DepthReport::requested_hits`, so a bounded raw pool is never reported as a complete filtered ranking; a filter that matches nothing shall return an empty successful response rather than an error. | `filter_report_records_pushdown_and_post_per_predicate`; `post_filter_examines_pool_before_limit_truncation`; `post_filter_at_configured_depth_is_possibly_incomplete`; `filtered_search_at_exhausted_depth_is_complete`; `filtered_search_with_no_matches_is_empty_success` | Implemented (WP-1.2) |
 | SPEC-0002-R23 | If an active predicate requires metadata that is absent, not representable, or not complete for the indexed documents, then the engine shall fail the request with `EngineError::MetadataUnavailable` naming only the metadata field and return no partial hits; a malformed filter (no predicate, invalid extension, non-normalized folder, `min_bytes > max_bytes`, or `modified_after_ns >= modified_before_ns`) shall fail with `InvalidInput`, and an unknown folder root shall fail with `NotFound`. | `missing_filter_metadata_is_metadata_unavailable`; `malformed_filter_is_invalid_input`; `unknown_filter_root_is_not_found`; `filter_error_names_field_not_path` | Implemented (WP-1.2) |
 | SPEC-0002-R24 | `Engine::config_snapshot` shall expose the effective semantic configuration as canonical JSON and its lowercase SHA-256, identical for two engines with the same effective configuration regardless of data, resource, or output paths, changing when a semantic setting or an active model's content changes, excluding paths, credentials, timestamps, logging destinations, and user or host identity, and failing with `MetadataUnavailable` when an active model has no content hash. | `config_snapshot_is_canonical_and_stable`; `config_snapshot_is_path_independent`; `config_snapshot_changes_when_semantic_setting_changes`; `config_snapshot_requires_active_model_hash`; `config_snapshot_contains_no_paths_or_user_data` | Implemented (WP-1.2) |
-| SPEC-0002-R25 | `Engine::search`, `SearchResponse`, `SearchHit`, `EngineStatus`, the §4.4 shell commands, and every v1 JSON payload shape shall keep their v1 signatures, fields, and result semantics; `Engine::search` shall keep its v1 clamp, hits, and scores, with the defined order of score ties (R18) as the only permitted difference; the v1.1 methods shall not be exposed as Tauri commands; and no v1.1 return value, error, or log record shall contain document content, titles, file names, absolute or user paths, query text, or secrets. | `v1_search_results_and_payload_are_unchanged`; existing `golden_lexical` and `golden_hybrid_cpu`; `v1_1_methods_are_not_shell_commands` (inspection); `new_outputs_contain_no_content_or_paths` | Implemented (WP-1.2) |
+| SPEC-0002-R25 | `Engine::search`, `SearchResponse`, `SearchHit`, `EngineStatus`, the §4.4 shell commands, and every v1 JSON payload shape shall keep their v1 signatures and fields; `Engine::search` shall keep its v1 clamp, and its hits, scores, and order shall be those of R69; the v1.1 methods shall not be exposed as Tauri commands; and no v1.1 return value, error, or log record shall contain document content, titles, file names, absolute or user paths, query text, or secrets. | `v1_search_results_and_payload_are_unchanged`; existing `golden_lexical` and `golden_hybrid_cpu`; `v1_1_methods_are_not_shell_commands` (inspection); `new_outputs_contain_no_content_or_paths` | Implemented (WP-1.2) |
 
 Dependency map for the requesting spec:
 
@@ -688,19 +706,19 @@ variants and their conditions are unchanged.
 
 #### 9.5.1 Mode, depth, and candidates
 
-- `SearchMode::Interactive` preserves v1 exactly: `None` means 20 and the
-  request is clamped to `1..=50`; candidate depths are the v1 configured
-  defaults. Telemetry is the only addition, and it does not change retrieval.
+- `SearchMode::Interactive` clamps as v1 does: `None` means 20, and the request
+  is clamped to `1..=50`. Telemetry does not change retrieval.
 - `SearchMode::Evaluation` requires `Some(n)` with `1 <= n <= 1000`;
   `None`, `0`, and values above 1,000 are `InvalidInput`. A request is never
   silently clamped in this mode, because clamping would misreport depth.
 - `SearchOptions.filters` is valid only with `SearchMode::Evaluation`; filters
   with the interactive mode are `InvalidInput` in v1.1, because product filter
   syntax and UI are out of scope.
-- In evaluation mode, every enabled retriever requests
-  `max(n, configured_floor)` candidates. The floor and effective request are
-  recorded in `DepthReport::candidate_depths`. This is a deliberate depth
-  increase outside product budgets; it must not be used to claim S1–S5.
+- In both modes, every enabled retriever asks for the depth of the
+  `RankingConfig` that the engine holds, whatever `n` is (R17), and
+  `DepthReport::candidate_depths` records it. `n` only cuts the final list. A
+  long list has more snippets to make than one of the application, so its time
+  must not be used to claim S1–S5.
 - `distinct_documents` is the number of unique `doc_id` values among the
   returned hits. It is a diagnostic, not a depth guarantee; a single document
   may contribute several chunks.
@@ -946,7 +964,7 @@ fixtures, and no network.
 | Test | Requirement IDs |
 |---|---|
 | `eval_depth_accepts_1000_and_rejects_1001` | R17 |
-| `eval_depth_fills_requested_hits_when_matches_exist` | R17 |
+| `the_first_results_do_not_depend_on_the_requested_quantity` | R17 |
 | `depth_report_counts_distinct_documents_and_cap` | R17 |
 | `interactive_search_keeps_v1_depth_clamp` | R17, R25 |
 | `equal_scores_order_by_document_then_offsets` | R18 |
@@ -990,8 +1008,8 @@ fixtures, and no network.
 - No new benchmark gate and no quality claim. The extension makes Q3
   Recall@100 and SPEC-0003 §3.2 performance metrics measurable; WP-1.7/B0 owns
   their evidence and ADR budget locking.
-- Interactive defaults, candidate depths, and the §4.1 JSON payloads are
-  unchanged; the v1 golden tests pass without a new snapshot.
+- The §4.1 JSON payloads are unchanged. The candidate depths are those of the
+  `RankingConfig` in both modes (R17, v0.20).
 - Evaluation depth and filters are not eligible for S1–S5 or any product
   budget. `perf` measures the interactive path through
   `search_with(..., SearchMode::Interactive)`.
@@ -1034,6 +1052,12 @@ The maintainer accepted every proposal below as written on 2026-11-27.
 | 11 | A SPEC-0004 `extensions` filter could mean the file suffix or the corpus `format`; they differ for `scanned-pdf` and `scanned-image`. | Filter the indexed file suffix (the user's `ext:` intent); the harness validates that every declared filter token is a real suffix in the corpus. Change the definition only if the maintainer reads `format` as normative. | Maintainer | No |
 
 ## 10. API v2 progressive search
+
+> **Amended by v0.20 (ADR-0105).** This section was written while `search` and
+> `search_with` kept the order of the first prototype. Since v0.20 they run the
+> pipeline of a session (R69). Their signatures, clamp, errors, filter rules, and
+> payloads did not change; their hits, scores, order, and candidate depths did, once,
+> with new golden files.
 
 > **Status: Accepted 2026-11-29 (delegated, ADR-0029) and implemented by
 > WP-4.3.** §1–§9 are the binding Implemented v1/v1.1 contract and are not
@@ -1150,8 +1174,8 @@ owner. The status column reads `Open` for every v2 row.
 | SPEC-0002-R38 | For a fixed index generation, configuration, query, filter, and fixed component outcomes, two sessions in one process shall deliver the same number of updates with identical hit lists, scores, orders, event lists, and stage names; a session replayed from the committed fixture shall produce the same bytes; only a decision taken from measured time may change the emitted ordering, and it shall be reported in `events`. | integration `two_sessions_are_identical`; integration `session_emissions_match_the_committed_fixture`; unit `timing_decisions_are_reported_not_implicit` (inherits SPEC-0010-R7) | Open |
 | SPEC-0002-R39 | For every hit with a snippet in a `Refined` or `Reranked` emission, the update shall carry exactly one `HitSnippet` aligned to that hit, projecting SPEC-0011's `Snippet` (`start_utf8`, `end_utf8`, `highlights`, both truncation flags, `locator`, `strategy`) without duplicating the text, which shall remain exactly `SearchHit.snippet`; each highlight shall be a valid UTF-8 byte range into that string, and no markup, HTML, or generated text shall be added. | unit `snippet_details_align_one_to_one_with_hits`; unit `highlight_ranges_are_valid_into_the_hit_snippet`; unit `snippet_payload_adds_no_markup_or_duplicate_text` | Open |
 | SPEC-0002-R40 | Every update shall carry the provisioner's `ProvisionCapabilities` unchanged (SPEC-0013-R31), and the engine shall publish `Engine::capabilities`; a stage that cannot run because a capability is not ready shall be reported as absent or degraded rather than as an error, and a `Reranked` emission shall never be fabricated when no reranker model is active. | integration `capability_flags_are_reported_on_every_stage`; unit `capabilities_equal_the_provisioner_value`; unit `no_fabricated_reranked_emission` | Open |
-| SPEC-0002-R41 | No v1 or v1.1 search-result, command, or ranking behavior shall change: `Engine::search` and `Engine::search_with` keep their hits, scores, order, filter outcomes, and errors; `SearchRequest`, `SearchOptions` (no new field), `SearchResponse`, `SearchHit`, `EngineStatus`, `EngineConfig`, `EngineEvents`, and the §4.4 payloads (with the single §4.4 v2 transport exception) keep their v1 shapes; and `golden_lexical`/`golden_hybrid_cpu` pass with the committed snapshot unchanged. The versioned v1.1 diagnostics and the v1 error enum change once, only as §10.4.2/§10.4.4/§10.4.6 define: `SearchTelemetry.schema_version` 1→2 with the extended `SearchStage`/`DeliveryStage` sets, `EngineConfigSnapshot` schema 1→2 with the `ranking` object, and `EngineError::SearchBusy`; the v1.1 config baseline is invalidated by design, and this section amends R25 for exactly those diagnostics, snapshot, and enum surfaces. | existing `v1_search_results_and_payload_are_unchanged`, `golden_lexical`, `golden_hybrid_cpu` (`hw-tests`); unit `v1_1_search_with_signature_is_unchanged` (compile-time); unit `search_with_emits_telemetry_schema_2`; unit `search_with_telemetry_keeps_single_and_the_extended_stage_set`; unit `config_snapshot_reports_schema_2`; unit `config_snapshot_hash_is_stable_within_schema_2`; unit `search_busy_is_additive_and_only_from_start_search`; inspection `search_options_has_no_new_fields` | Open |
-| SPEC-0002-R42 | `EngineConfigSnapshot` shall report `schema_version = 2` — the declared v1.1 bump of R41 — one authoritative `ranking` object (`version`, lowercase SHA-256, and the canonical `RankingConfig` document), and the effective delivery/session, limit, query-cache, filter, model, and execution keys of §10.4.6, without duplicating a ranking or snippet knob outside `ranking.config`; it shall keep the canonical-JSON, path-independence, and no-content rules of R24, and shall change when any effective ranking or snippet value or active model changes. | unit `config_snapshot_v2_shape_is_normative`; unit `config_snapshot_v2_is_path_independent_and_stable`; unit `config_snapshot_v2_changes_with_ranking_or_snippet`; unit `config_snapshot_v2_has_no_duplicate_ranking_keys`; unit `config_snapshot_reports_schema_2`; inspection `config_snapshot_v1_fixture_is_not_compared_across_the_bump` | Open |
+| SPEC-0002-R41 | No v1 or v1.1 command, shape, or error shall change: `Engine::search` and `Engine::search_with` keep their filter outcomes and errors, and their hits, scores, and order are those of R69 (amended v0.20, ADR-0105); `SearchRequest`, `SearchOptions` (no new field), `SearchResponse`, `SearchHit`, `EngineStatus`, `EngineConfig`, `EngineEvents`, and the §4.4 payloads (with the single §4.4 v2 transport exception) keep their v1 shapes; and `golden_lexical`/`golden_hybrid_cpu` pass with the committed snapshot of their baseline (§5.5). The versioned v1.1 diagnostics and the v1 error enum change once, only as §10.4.2/§10.4.4/§10.4.6 define: `SearchTelemetry.schema_version` 1→2 with the extended `SearchStage`/`DeliveryStage` sets, `EngineConfigSnapshot` schema 1→2 with the `ranking` object, and `EngineError::SearchBusy`; the v1.1 config baseline is invalidated by design, and this section amends R25 for exactly those diagnostics, snapshot, and enum surfaces. | existing `v1_search_results_and_payload_are_unchanged`, `golden_lexical`, `golden_hybrid_cpu` (`hw-tests`); unit `v1_1_search_with_signature_is_unchanged` (compile-time); unit `search_with_emits_telemetry_schema_2`; unit `search_with_telemetry_keeps_single_and_the_extended_stage_set`; unit `config_snapshot_reports_schema_2`; unit `config_snapshot_hash_is_stable_within_schema_2`; unit `search_busy_is_additive_and_only_from_start_search`; inspection `search_options_has_no_new_fields` | Open |
+| SPEC-0002-R42 | `EngineConfigSnapshot` shall report `schema_version = 2` — the declared v1.1 bump of R41 — one authoritative `ranking` object (`version`, lowercase SHA-256, and the canonical `RankingConfig` document), and the effective delivery/session, limit, query-cache, filter, model, and execution keys of §10.4.6, without duplicating a ranking or snippet knob outside `ranking.config`; it shall keep the canonical-JSON, path-independence, and no-content rules of R24, and shall change when any effective ranking or snippet value or active model changes. | unit `config_snapshot_v2_shape_is_normative`; unit `config_snapshot_v2_is_path_independent_and_stable`; unit `config_snapshot_v2_changes_with_ranking_or_snippet`; unit `config_snapshot_v2_has_no_duplicate_ranking_keys`; unit `config_snapshot_reports_schema_2`; unit `rerank_pack_is_described_as_the_model_it_loads`; integration `config_snapshot_names_the_reranker_that_a_search_runs_with`; inspection `config_snapshot_v1_fixture_is_not_compared_across_the_bump` | Open |
 | SPEC-0002-R43 | `Engine::ranking_config` shall return the effective configuration and `set_ranking_config` shall validate it with `RankingConfig::validate` before applying, apply atomically to sessions started afterwards, leave a running session on the configuration it started with, and record that session's `config_version` and `config_hash` in every update; an invalid configuration shall return `InvalidInput` naming only the field and shall change nothing. | unit `set_ranking_config_applies_to_new_sessions_only`; unit `invalid_ranking_config_names_the_field_and_changes_nothing`; unit `updates_carry_the_session_config_hash`; integration `bench_can_run_two_configs_without_restart` | Open |
 | SPEC-0002-R44 | The engine shall keep a process-local query-embedding LRU bounded by `QueryCacheConfig.capacity`, keyed by the active vector-space identity and a digest of the query, retaining no plaintext query; it shall be cleared when the model, space, or cache configuration changes and on `clear_query_cache`; a hit shall not change hits, scores, order, filter outcome, or errors and shall report `cache_hit = true`; `probe_query_embedding` shall still bypass and not populate it; a disabled cache shall perform no lookup and no insert. | unit `query_cache_hit_does_not_change_results`; unit `query_cache_key_includes_the_space_identity`; unit `query_cache_retains_no_plaintext_query`; unit `query_cache_is_bounded_and_clearable`; unit `probe_still_bypasses_the_query_cache`; unit `disabled_cache_has_no_lookups` | Open |
 | SPEC-0002-R45 | When a session is started with metadata filters, the engine shall apply them exactly as R21–R23 define (pushdown where supported, a `FilterReport` on every emission, fail-closed `MetadataUnavailable`) in interactive mode as well as evaluation mode, with the interactive depth kept at the 1..=50 clamp; `Engine::search_with` shall keep the v1.1 rule that rejects interactive filters. | integration `interactive_session_applies_filters`; unit `interactive_session_filter_metadata_failure_is_typed`; unit `search_with_still_rejects_interactive_filters` | Open |
@@ -1366,9 +1390,9 @@ handle stores it once and returns the same `Arc<SessionOutcome>` on every later
 call, so `Finished` is repeatable without copying an error.
 
 `start_search` returns as soon as the session is admitted and validated; the
-pipeline runs on the session's worker. A caller that wants the v1 behavior calls
-`search`/`search_with`, which keep their v1/v1.1 semantics and never create a
-session. `start_search` validates a filter with R21–R23 in either mode and does
+pipeline runs on the session's worker. A caller that wants one blocking answer calls
+`search`/`search_with`, which run the same pipeline (R69), keep their v1/v1.1 limits,
+errors, and filter rules, and never create a session. `start_search` validates a filter with R21–R23 in either mode and does
 **not** copy the v1.1 rule that rejects filters with `SearchMode::Interactive`;
 that rule stays specific to `search_with` (R45). `SearchOptions` gains no field:
 only its `filters` doc comment is reworded to say "valid only with Evaluation
@@ -1649,9 +1673,8 @@ start_search(valid) ──> Running ──update*──> Completed
   adaptive reduction) may change the ordering and are always reported.
 - The session never produces a second ranking implementation: it orchestrates
   the same `seeky-search` stages as the blocking pass, and the final emission is
-  the blocking pass's output (R37). `search_with` is deliberately *not* that
-  comparator: it remains the frozen v1 first-stage path, and v1 goldens stay
-  green.
+  the blocking pass's output (R37). `search`, `search_with`, and `search_ranked`
+  are that blocking pass (R69).
 
 #### 10.5.6 Query-embedding LRU
 
@@ -1749,16 +1772,15 @@ start_search(valid) ──> Running ──update*──> Completed
 3. **Payload reuse, not replacement.** Every update embeds the v1
    `SearchResponse`, so the UI's hit rendering and the bench's parsing keep
    working; `SearchHit` is unchanged.
-4. **Blocking paths stay.** `search`/`search_with` keep their v1/v1.1 behavior,
-   including the interactive 1..=50 clamp, the evaluation rules, and the
-   rejection of interactive filters in `search_with` (R45). `seeky-bench` keeps
-   using them; `search_with` still reports `delivery_stage = single`, with
+4. **Blocking paths stay.** `search`/`search_with` keep their v1/v1.1 signatures,
+   the interactive 1..=50 clamp, the evaluation rules, and the rejection of
+   interactive filters in `search_with` (R45); their order is that of a session
+   (R69, v0.20). `seeky-bench` drains a session (SPEC-0003-R41); `search_with` still reports `delivery_stage = single`, with
    `schema_version = 2` and the extended stage vocabulary, which a consumer
    must read as a versioned schema (proposed to SPEC-0003 as a run-record
    field).
-5. **Golden snapshots unchanged.** `golden_lexical` and `golden_hybrid_cpu`
-   pass with the committed snapshot and no re-capture; §5.5's baseline rules
-   apply untouched. v2 changes no extraction, chunking, tokenizer, or
+5. **Golden snapshots.** v2 itself needed no re-capture; v0.20 captured them once
+   more from the pipeline of the application (§5.5). v2 changes no extraction, chunking, tokenizer, or
    embedding input.
 6. **Config hashes change once, declared.** `EngineConfigSnapshot.schema_version`
    1 → 2 invalidates every prior `config_hash` by design; this is the declared
@@ -1928,7 +1950,7 @@ Property tests (besides the examples above):
   snippet, extraction, or embedding behavior. Q1–Q7 and R3–R6 remain the
   ranking reports' (WP-4.12/B3). v2 must not regress them and has no quality
   claim of its own.
-- Goldens: `golden_lexical` and `golden_hybrid_cpu` must pass unchanged (R41).
+- Goldens: `golden_lexical` and `golden_hybrid_cpu` must pass against their baseline (R41, §5.5).
 
 #### 10.6.3 Inspection
 
@@ -2436,5 +2458,7 @@ Additive preview DTOs live in `seeky-core` and are re-exported by `seeky-engine`
 | SPEC-0002-R66 | `Engine::preview_page_highlights(doc_id, page, terms)` shall match up to 8 bounded literal/folded terms (≤ 64 chars each, using the canonical `seeky-core` Unicode NFC + case/diacritic folder with no regex compilation) over PDFium `PdfPageText::chars()` on the dedicated preview worker, transform matched `loose_bounds()` boxes from PDF bottom-left space (accounting for `/CropBox` origin and `/Rotate` 0°/90°/180°/270°) into `[0.0, 1.0]` top-left normalized rectangles merged per line, and return `has_text_layer: false` with empty `rects` when no text layer exists. | unit `shared_unicode_folding_matches_existing_search_behavior`; unit `pdf_preview_highlights_literal_and_folded_terms`; unit `pdf_preview_highlight_rects_stay_normalized_and_handle_rotation_and_cropbox`; unit `pdf_preview_without_a_text_layer_returns_no_highlights`; unit `pdf_preview_semantic_only_hit_gets_no_invented_mark`; unit `pdf_preview_highlight_terms_and_rects_are_bounded` | Implemented |
 | SPEC-0002-R67 | `Engine::preview_markdown_source(doc_id, max_bytes)` and `Engine::preview_html(doc_id, terms, max_bytes)` shall resolve `doc_id` without exposing paths, read at most a clamped `max_bytes` (default 256 KiB, hard cap 512 KiB) via `seeky-extract`'s encoding-aware decoder, flag `truncated` when the file exceeds the cap, sanitize HTML with a zero-dependency streaming sanitizer (stripping scripts, iframes, objects, embeds, refresh meta tags, `on*` handlers, `javascript:`/`vbscript:`/`data:text/html` URLs, and all remote `http(s)://`/`//` URLs and CSS `@import`/`url(...)`; inlining bounded local `<link rel="stylesheet">` (≤ 128 KiB/file, ≤ 256 KiB total) and local raster `<img>` assets (≤ 512 KiB/image, ≤ 1 MiB total, never SVG) strictly within the HTML file's canonicalized parent directory; preserving local `<style>`; injecting strict meta-CSP and a low-specificity `:where(html, body)` typographic fallback; and setting `external_resources_blocked` when scripts or remote assets are omitted, excluding plain `<a href>` hyperlinks), wrap up to 8 bounded folded query terms (≤ 64 chars each) inside text nodes with `<mark class="seeky-hit">` (`id="seeky-first-hit"` on the first hit) without panicking on malformed/truncated markup, and never log paths, terms, or document content. | unit `preview_info_classifies_markdown_and_html_documents`; unit `preview_markdown_source_enforces_byte_cap_and_flags_truncation`; unit `html_sanitizer_strips_scripts_handlers_iframes_and_remote_urls`; unit `html_sanitizer_preserves_local_styles_and_injects_strict_csp`; unit `html_highlighter_marks_folded_terms_only_in_text_nodes_and_sets_first_hit_id`; unit `html_sanitizer_never_panics_on_malformed_or_truncated_markup`; unit `preview_markdown_and_html_never_log_paths_terms_or_content`; unit `html_preview_inlines_local_css_and_raster_images_within_parent_dir`; unit `html_preview_rejects_path_traversal_svg_and_oversized_local_assets`; unit `html_sanitizer_flags_external_resources_without_false_positives_on_links`; unit `html_sanitizer_injects_low_specificity_typographic_fallback` | Implemented |
 | SPEC-0002-R68 | `Engine::preview_office(doc_id, sheet_hint, row_hint, slide_hint)` shall resolve `doc_id` without exposing paths, dispatch by lowercase extension (`docx`, `odt`, `xlsx`, `xls`, `ods`, `pptx`, `odp`), enforce `zip_support` decompression limits on ZIP containers and strict structural caps (documents: ≤ 400 blocks, ≤ 128 KiB text, raster-only PNG/JPEG/GIF/WebP/BMP images ≤ 256 KiB each and ≤ 1 MiB total, never SVG; spreadsheets: ≤ 16 sheets, ≤ 200 rows per sheet windowed around `row_hint` on the active sheet, ≤ 32 columns, bounded ODS repeat expansion; presentations: ≤ 100 slides windowed around `slide_hint` plus optional ≤ 256 KiB raster cover thumbnail), return `Ok(None)` for unsupported, malformed, truncated, encrypted, or oversized files without panicking, redact document text/cells/notes/images from `Debug`, and never log paths or document content. | unit `preview_info_classifies_office_and_odf_documents`; unit `office_preview_extracts_docx_structure_and_bounded_raster_images`; unit `office_preview_extracts_odt_structure_and_blocks_svg_images`; unit `office_preview_extracts_xlsx_and_ods_sheets_with_row_hint_windowing`; unit `office_preview_extracts_pptx_and_odp_slides_notes_and_thumbnail`; unit `office_preview_rejects_zip_bomb_malformed_and_oversized_containers`; unit `preview_office_never_logs_paths_or_content_and_redacts_debug` | Implemented |
+| SPEC-0002-R69 | `Engine::search`, `Engine::search_with`, `Engine::search_ranked`, and a search session shall run one ranking pipeline (SPEC-0010 §5.1) with the `RankingConfig` that the engine holds, the same query environment (clock, extensions, roots), the same text for the query embedding, and the same installed models, so that one request over one index generation, with the same component outcomes (R37), gives the same final hits, scores, and order from each of them. The engine shall hold no other ranking. A blocking call counts as a use of the reranker, starts to load one that was released, as a session does, and gives a stage panic as the typed error `Internal`, never as an unwinding. | integration `every_entry_point_returns_the_list_of_the_session`; integration `a_typed_filter_is_not_embedded_on_any_entry_point`; integration `a_blocking_search_is_a_use_of_the_reranker`; integration `stage_panic_terminates_without_poisoning_the_engine`; inspection: `seeky-search` has no function that ranks without a `RankingConfig` | Implemented (v0.20, ADR-0105) |
+| SPEC-0002-R70 | `Engine::derived_sets` shall name each set that the store derives from the index and that can change an order (today: the common terms of SPEC-0006-R44), with the version of the rules that made it and whether it is current; `Engine::wait_for_derived_sets(timeout)` shall have each set made again that other rules made, or that was made from another number of passages than the active generation has now (without the 20 % band of SPEC-0006-R44, so that two indexes of one corpus have equal sets), and shall return `true` when this is done, and `false` at the timeout. Neither is a shell command, and neither returns a term of the index. | integration `derived_sets_name_their_rules_and_state`; integration `an_index_with_an_old_derived_set_becomes_current` | Implemented (v0.20, ADR-0105) |
 
 

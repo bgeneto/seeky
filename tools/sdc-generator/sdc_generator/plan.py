@@ -151,13 +151,16 @@ def _is_non_latin(language: str) -> bool:
     return language.lower().startswith(_NON_LATIN_PREFIXES)
 
 
+def _fits_one_page(blocks: list[Block]) -> bool:
+    """Whether a scan of these blocks has one page, with some room to spare."""
+
+    return sum(len(wrap_text(block.text, 62)) + 1 for block in blocks) <= 40
+
+
 def _fits_scan(doc: Document) -> bool:
     if _is_non_latin(doc.language):
         return False
-    lines = 0
-    for block in doc.blocks:
-        lines += len(wrap_text(block.text, 62)) + 1
-    return lines <= 40 and doc.format in ("pdf", "docx", "md", "txt", "html", "rtf", "odt", "epub", "eml")
+    return _fits_one_page(doc.blocks) and doc.format in ("pdf", "docx", "md", "txt", "html", "rtf", "odt", "epub", "eml")
 
 
 def _render_recipe(fmt: str, scan_recipe: str | None) -> str:

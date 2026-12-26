@@ -376,7 +376,7 @@ fn counting_does_not_hold_back_commands() -> TestResult {
         .map(|_| {
             store
                 .writer()
-                .submit(WriteCommand::WarmHighDf)
+                .submit(WriteCommand::WarmHighDf { exact: false })
                 .expect("queue")
         })
         .collect();

@@ -36,8 +36,8 @@ per-document file hashes.
 | Dataset ID | Source | License (download-only) | Mode | Splits | Notes |
 |---|---|---|---|---|---|
 | `beir-scifact` | `mteb/scifact` mirror of BEIR SciFact | CC-BY-SA-4.0 per BEIR card | `files_root` | `dev` = source train claims, `test` = source test | English domain-shift sanity; document judgments only |
-| `beir-nfcorpus` | `mteb/nfcorpus` mirror of BEIR NFCorpus | CC-BY-SA-4.0 per BEIR card | `files_root` | native `dev` and `test` | English biomedical sanity |
-| `beir-fiqa` | `mteb/fiqa` mirror of BEIR FiQA | CC-BY-SA-4.0 per BEIR card | `files_root` | native `dev` and `test` | English finance sanity |
+| `beir-nfcorpus` | `mteb/nfcorpus` mirror of BEIR NFCorpus | CC-BY-SA-4.0 per BEIR card; academic use per the authors | `files_root` | native `dev` and `test` | English biomedical sanity |
+| `beir-fiqa` | `mteb/fiqa` mirror of BEIR FiQA | CC-BY-SA-4.0 per BEIR card; non-commercial use per the authors | `files_root` | native `dev` and `test` | English finance sanity |
 | `beir-trec-covid` | `mteb/trec-covid` mirror of BEIR TREC-COVID | CC-BY-SA-4.0 per BEIR card | `files_root: null` | deterministic 50/50 carve-out of source test (25 / 25) | 171,331 docs; 2 TREC `-1` non-relevant grades mapped to `0` |
 | `mldr-pt` | `Shitao/MLDR` `mldr-v1.0-pt` | MIT per MLDR card | `files_root` | native `dev` and `test` | Portuguese long documents; category `conceptual` |
 | `mldr-en` | `Shitao/MLDR` `mldr-v1.0-en` | MIT per MLDR card | `files_root: null` | native `dev` (200) and `test` (800) | 200,000 English long documents; category `conceptual` |
@@ -50,8 +50,14 @@ per-document file hashes.
 ### Notes on source normalization and splits
 
 - **BEIR license cards:** the `mteb/<name>` mirrors re-package upstream BEIR
-  releases without declaring a license in their own cards, so the pinned
-  `BeIR/<name>` dataset card is the authoritative license/terms record.
+  releases without declaring a license in their own cards, so the pins name the
+  `BeIR/<name>` dataset card. That card gives one license for all copies, and the
+  authors of a dataset can be narrower: [FiQA](https://sites.google.com/view/fiqa/home) is for
+  non-commercial use ([discussion](https://huggingface.co/datasets/BeIR/fiqa/discussions/3)), and
+  [NFCorpus](https://www.cl.uni-heidelberg.de/statnlpgroup/nfcorpus/) for academic use.
+  [SciFact](https://github.com/allenai/scifact/blob/master/LICENSE.md) is free (ODC-By 1.0, CC BY 4.0).
+  Downloading for internal evaluation stays allowed (ADR-0022); no text of the first two may
+  enter a corpus of this project (SPEC-0004 §4.2).
 - **`beir-scifact`** uses SciFact's own train claims as `dev` (the source has
   no dev qrels). **`mldr-pt`** and **`mldr-en`** use both native splits
   unchanged.

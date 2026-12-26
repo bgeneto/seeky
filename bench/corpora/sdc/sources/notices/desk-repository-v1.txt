@@ -1,0 +1,16 @@
+Desk corpus, source code of this repository - source notice
+===========================================================
+
+Source set: desk-repository-v1
+Redistribution class: permissive-core
+License: MIT (repository LICENSE)
+
+The desk corpus takes source code of this repository at one commit. The
+generator reads it from the local clone. The files are renamed and moved into
+other folders.
+
+Source items:
+- seeky-code-v1 (MIT), commit e064e169aae97f14ee9d0d8a31cb9872a6c18535
+
+Attribution: Source code of Seeky, MIT licensed.
+Copyright (c) 2026 Seeky contributors

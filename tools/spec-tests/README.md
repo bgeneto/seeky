@@ -12,9 +12,10 @@ python tools/spec-tests/spec_tests.py --json
 
 A name from a spec's §6.1 table is **enforced** when at least one requirement it
 verifies is `Implemented` in that spec's §3. The name must then exist as code: a
-Rust `fn name`, a Rust integration test target `tests/name.rs`, a Python
-`def name`, or a quoted test title in `test(...)` / `it(...)`. A mention in
-prose or a comment does not count.
+Rust `fn name`, a Rust integration test target `tests/name.rs`, a fuzz target
+`fuzz/fuzz_targets/name.rs` with its `[[bin]]` in the `Cargo.toml` of that fuzz
+folder, a Python `def name`, or a quoted test title in `test(...)` / `it(...)`.
+A mention in prose or a comment does not count.
 
 §6.1 runs to the next `##` or `###` heading, so tables under `####`
 subheadings count. In a row's first cell, a `†` marker, a parenthesised note

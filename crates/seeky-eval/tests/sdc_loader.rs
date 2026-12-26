@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use seeky_eval::{EvaluationConfiguration, Split, load_sdc};
+use seeky_eval::{
+    AnswerUnit, EvaluationConfiguration, QueryCategory, QueryKind, Split, load_sdc,
+    replaced_judgment_sets,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -462,6 +465,37 @@ fn sdc_rejects_draft_or_unverified_judgments() {
     );
 }
 
+/// SPEC-0004-R22: no set that is still a draft, and no set that holds one
+/// draft record, reaches a benchmark.
+#[test]
+fn draft_judgment_set_is_not_benchmark_eligible() {
+    let refusal = |fixture: &SdcFixture| load_dev(fixture).unwrap_err().code();
+    for state in ["draft", "split_frozen"] {
+        let fixture = make_fixture();
+        let path = fixture.qrels.join("judgment-set.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest["state"] = json!(state);
+        fs::write(&path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+        assert_eq!(refusal(&fixture), "FROZEN_REQUIRED", "{state}");
+    }
+    for name in [
+        "queries.dev.jsonl",
+        "qrels.dev.documents.jsonl",
+        "qrels.dev.passages.jsonl",
+    ] {
+        let fixture = make_fixture();
+        let path = fixture.qrels.join(name);
+        let content = fs::read_to_string(&path).unwrap().replacen(
+            "\"state\":\"verified\"",
+            "\"state\":\"draft\"",
+            1,
+        );
+        fs::write(&path, content).unwrap();
+        write_judgment_manifest(&fixture.qrels);
+        assert_eq!(refusal(&fixture), "FROZEN_REQUIRED", "{name}");
+    }
+}
+
 #[test]
 fn sdc_rejects_partial_or_extra_output_files() {
     let fixture = make_fixture();
@@ -518,4 +552,543 @@ fn committed_sdc_smoke_v1_loads_as_published() {
     .unwrap();
     assert_eq!(dataset.id, "sdc-smoke");
     assert!(!dataset.queries().is_empty());
+}
+
+/// SPEC-0004-R12, R26: the default run of the committed smoke set asks its
+/// eight categories without code; only a code-enabled run reads source code
+/// and asks the questions about it.
+#[test]
+fn smoke_default_and_code_runs_use_disjoint_configurations() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let load = |configuration| {
+        load_sdc(
+            &root.join("bench/corpora/sdc/sdc-smoke"),
+            &root.join("bench/qrels/sdc/sdc-smoke-v1"),
+            Split::Dev,
+            configuration,
+        )
+        .unwrap()
+    };
+    let count = |dataset: &seeky_eval::Dataset| {
+        let mut counts = BTreeMap::new();
+        for query in dataset.queries() {
+            *counts.entry(query.category.as_str()).or_insert(0) += 1;
+        }
+        counts
+    };
+
+    let default = load(EvaluationConfiguration::Default);
+    let categories = count(&default);
+    assert_eq!(categories.len(), 8, "{categories:?}");
+    assert!(categories.values().all(|&queries| queries >= 5));
+    for query in default.queries() {
+        assert_eq!(query.configuration, EvaluationConfiguration::Default);
+        assert_ne!(query.category, QueryCategory::CodeSearch);
+    }
+
+    let code = load(EvaluationConfiguration::CodeEnabled);
+    assert!(count(&code)["code_search"] >= 5);
+    for query in code.queries() {
+        assert_eq!(
+            query.category == QueryCategory::CodeSearch,
+            query.configuration == EvaluationConfiguration::CodeEnabled,
+            "{}",
+            query.id
+        );
+    }
+
+    let corpus = fs::read_to_string(root.join("bench/corpora/sdc/sdc-smoke/corpus.jsonl")).unwrap();
+    let source_code: Vec<String> = corpus
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["metadata"]["file_class"] == "source_code")
+        .map(|row| row["_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!source_code.is_empty());
+    for id in &source_code {
+        assert!(default.document(id).is_none(), "{id}");
+        assert!(code.document(id).is_some(), "{id}");
+    }
+}
+
+/// SPEC-0004-R30: a published set has no kinds. The fields that it does not
+/// have must not change the hash that its records carry.
+#[test]
+fn a_set_without_kinds_keeps_its_hash() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let load = |configuration| {
+        load_sdc(
+            &root.join("bench/corpora/sdc/sdc-smoke"),
+            &root.join("bench/qrels/sdc/sdc-smoke-v1"),
+            Split::Dev,
+            configuration,
+        )
+        .unwrap()
+        .query_set_sha256()
+        .to_owned()
+    };
+    assert_eq!(
+        load(EvaluationConfiguration::Default),
+        "7fdbaa702fb1da39b65d17f52f46047d6f17785d3816c88af100d3005543eba3"
+    );
+    assert_eq!(
+        load(EvaluationConfiguration::CodeEnabled),
+        "9a4d3ff94eeb2fa7c874a9618f2f44b0225901f5e902ff889692586fe4aa3e9b"
+    );
+}
+
+/// Change one query of the fixture and publish the set again.
+fn edit_query(fixture: &SdcFixture, id: &str, edit: impl Fn(&mut Value)) {
+    let path = fixture.qrels.join("queries.dev.jsonl");
+    let rows: Vec<Value> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            if row["_id"] == id {
+                edit(&mut row);
+            }
+            row
+        })
+        .collect();
+    write_jsonl(&path, &rows);
+    write_judgment_manifest(&fixture.qrels);
+}
+
+fn load_dev(fixture: &SdcFixture) -> seeky_eval::Result<seeky_eval::Dataset> {
+    load_sdc(
+        &fixture.corpus,
+        &fixture.qrels,
+        Split::Dev,
+        EvaluationConfiguration::Default,
+    )
+}
+
+/// SPEC-0004-R30: the loader reads the kind and the answer of a question, and
+/// refuses what the closed list of §4.5 does not have.
+#[test]
+fn a_kind_goes_with_its_category_and_its_answer() {
+    let with = |category: &str, kind: &str, answer: Option<&str>| {
+        let fixture = make_fixture();
+        edit_query(&fixture, "q1", |row| {
+            row["category"] = json!(category);
+            row["kind"] = json!(kind);
+            row["answer"] = json!(answer);
+        });
+        load_dev(&fixture)
+    };
+    let query = |dataset: &seeky_eval::Dataset| {
+        let query = &dataset.queries()[0];
+        assert_eq!(query.id, "q1");
+        (query.kind, query.answer)
+    };
+
+    let dataset = with("known_item", "title", Some("family")).unwrap();
+    assert_eq!(
+        query(&dataset),
+        (Some(QueryKind::Title), Some(AnswerUnit::Family))
+    );
+    let dataset = with("known_item", "folder", None).unwrap();
+    assert_eq!(query(&dataset), (Some(QueryKind::Folder), None));
+    let dataset = load_dev(&make_fixture()).unwrap();
+    assert_eq!(query(&dataset), (None, None));
+
+    for (category, kind, answer, word) in [
+        ("conceptual", "title", Some("family"), "known_item"),
+        ("known_item", "poem", Some("family"), "poem"),
+        ("known_item", "title", Some("any"), "any"),
+        ("known_item", "title", None, "family"),
+        ("known_item", "folder", Some("family"), "file"),
+        ("known_item", "no_answer", None, "negative_queries"),
+    ] {
+        let error = with(category, kind, answer).unwrap_err();
+        assert_eq!(error.code(), "SCHEMA", "{category} {kind} {answer:?}");
+        assert!(error.to_string().contains(word), "{error}");
+    }
+}
+
+/// SPEC-0003-R44: a line of judgment sets, the newest first.
+#[test]
+fn a_set_names_every_set_that_it_replaces() {
+    let fixture = make_fixture();
+    let sets = fixture.qrels.parent().unwrap().join("sets");
+    let publish = |name: &str, replaces: Option<&str>| {
+        let target = sets.join(name);
+        fs::create_dir_all(&target).unwrap();
+        for entry in fs::read_dir(&fixture.qrels).unwrap() {
+            let entry = entry.unwrap();
+            let text = fs::read_to_string(entry.path())
+                .unwrap()
+                .replace("sdc-smoke-v1", name);
+            fs::write(target.join(entry.file_name()), text).unwrap();
+        }
+        let manifest = target.join("judgment-set.json");
+        let mut value: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        value["supersedes"] = json!(replaces);
+        for (file, hash) in value["file_sha256"].as_object_mut().unwrap() {
+            *hash = json!(sha256(&fs::read(target.join(file)).unwrap()));
+        }
+        value["query_file_sha256"]["dev"] = value["file_sha256"]["queries.dev.jsonl"].clone();
+        fs::write(&manifest, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    };
+    let load = |name: &str| {
+        load_sdc(
+            &fixture.corpus,
+            &sets.join(name),
+            Split::Dev,
+            EvaluationConfiguration::Default,
+        )
+    };
+    publish("desk-v1", None);
+    publish("desk-v2", Some("desk-v1"));
+    publish("desk-v3", Some("desk-v2"));
+    assert!(load("desk-v1").unwrap().supersedes.is_empty());
+    assert_eq!(load("desk-v2").unwrap().supersedes, ["desk-v1"]);
+    assert_eq!(load("desk-v3").unwrap().supersedes, ["desk-v2", "desk-v1"]);
+
+    // A line with a hole would count one question twice.
+    publish("lost-v2", Some("lost-v1"));
+    let error = load("lost-v2").unwrap_err();
+    assert_eq!(error.code(), "DANGLING_REFERENCE");
+    assert!(error.to_string().contains("lost-v1"), "{error}");
+
+    publish("ring-v1", Some("ring-v2"));
+    publish("ring-v2", Some("ring-v1"));
+    assert_eq!(load("ring-v2").unwrap_err().code(), "SCHEMA");
+}
+
+/// SPEC-0003-R44: the three published sets of the first corpus are one line.
+#[test]
+fn the_published_line_of_judgment_sets_is_known() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/qrels/sdc");
+    for (set, replaced) in [
+        ("sdc-v1", &[][..]),
+        ("sdc-v2", &["sdc-v1"][..]),
+        ("sdc-v3", &["sdc-v2", "sdc-v1"][..]),
+    ] {
+        assert_eq!(replaced_judgment_sets(&root.join(set)).unwrap(), replaced);
+    }
+}
+
+fn read_rows(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Put one more document, `doc-4`, into the corpus and publish both again.
+fn add_document(
+    fixture: &SdcFixture,
+    format: &str,
+    text: &str,
+    passage: Option<&str>,
+    truth: Option<&str>,
+) {
+    let path = "files/documents/doc-4.bin";
+    let content = b"the bytes of doc-4";
+    write(&fixture.corpus.join(path), "the bytes of doc-4");
+    let corpus = fixture.corpus.join("corpus.jsonl");
+    let mut rows = read_rows(&corpus);
+    let mut row = rows[0].clone();
+    row["_id"] = json!("doc-4");
+    row["title"] = json!("doc-4");
+    row["text"] = json!(text);
+    let metadata = &mut row["metadata"];
+    metadata["relative_path"] = json!(path);
+    metadata["format"] = json!(format);
+    metadata["content_sha256"] = json!(sha256(content));
+    metadata["byte_count"] = json!(content.len());
+    metadata["text_sha256"] = json!(sha256(text.as_bytes()));
+    metadata["duplicate_cluster_ids"] = json!([]);
+    metadata["version_group_id"] = Value::Null;
+    metadata["version_number"] = Value::Null;
+    metadata["is_latest"] = Value::Null;
+    rows.push(row);
+    write_jsonl(&corpus, &rows);
+
+    let passages = fixture.corpus.join("passages.jsonl");
+    let mut passage_rows = read_rows(&passages);
+    if let Some(passage) = passage {
+        let mut row = passage_rows[0].clone();
+        row["_id"] = json!("doc-4:p:1");
+        row["document_id"] = json!("doc-4");
+        row["text"] = json!(passage);
+        row["start_utf8"] = json!(0);
+        row["end_utf8"] = json!(passage.len());
+        row["text_sha256"] = json!(sha256(passage.as_bytes()));
+        passage_rows.push(row);
+        write_jsonl(&passages, &passage_rows);
+    }
+    if let Some(truth) = truth {
+        let path = fixture.corpus.join("extraction-truth.jsonl");
+        let mut rows = read_rows(&path);
+        rows.push(json!({
+            "document_id": "doc-4",
+            "locator": {"page": 1},
+            "text": truth,
+            "text_sha256": sha256(truth.as_bytes()),
+            "truth_origin": "generator-known"
+        }));
+        write_jsonl(&path, &rows);
+    }
+
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(fixture.corpus.join("manifest.json")).unwrap()).unwrap();
+    let mut files = manifest["files"].as_array().unwrap().clone();
+    files.push(json!({"path": path, "byte_count": content.len(), "sha256": sha256(content)}));
+    write_manifest(&fixture.corpus, files);
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(fixture.corpus.join("manifest.json")).unwrap()).unwrap();
+    manifest["document_count"] = json!(rows.len());
+    manifest["passage_count"] = json!(passage_rows.len());
+    write(
+        &fixture.corpus.join("manifest.json"),
+        &serde_json::to_string_pretty(&manifest).unwrap(),
+    );
+    write_judgment_manifest(&fixture.qrels);
+}
+
+/// Judge `doc-4` for the question `q1` and publish the set again.
+fn judge_doc_4(fixture: &SdcFixture, text: &str, grade: u8, evidence: &[&str]) {
+    let path = fixture.qrels.join("qrels.dev.documents.jsonl");
+    let mut rows = read_rows(&path);
+    rows.retain(|row| row["document_id"] != "doc-4");
+    let mut row = rows[0].clone();
+    row["document_id"] = json!("doc-4");
+    row["document_text_sha256"] = json!(sha256(text.as_bytes()));
+    row["grade"] = json!(grade);
+    row["evidence_passage_ids"] = json!(evidence);
+    rows.push(row);
+    write_jsonl(&path, &rows);
+    write_judgment_manifest(&fixture.qrels);
+}
+
+// SPEC-0004-R28
+#[test]
+fn only_a_file_without_text_may_have_an_empty_text() {
+    let refused = |format: &str, text: &str, passage: Option<&str>, truth: Option<&str>| {
+        let fixture = make_fixture();
+        add_document(&fixture, format, text, passage, truth);
+        load_dev(&fixture).unwrap_err().code()
+    };
+    for format in ["picture", "empty-pdf"] {
+        let fixture = make_fixture();
+        add_document(&fixture, format, "", None, None);
+        let dataset = load_dev(&fixture).unwrap();
+        assert_eq!(dataset.document("doc-4").unwrap().text, "", "{format}");
+
+        assert_eq!(refused(format, "words", None, None), "SCHEMA", "{format}");
+        assert_eq!(
+            refused(format, "", Some("words"), None),
+            "SCHEMA",
+            "{format}"
+        );
+        assert_eq!(
+            refused(format, "", None, Some("words")),
+            "SCHEMA",
+            "{format}"
+        );
+    }
+    for format in ["txt", "pdf", "json"] {
+        assert_eq!(refused(format, "", None, None), "SCHEMA", "{format}");
+    }
+}
+
+// SPEC-0004-R28
+#[test]
+fn a_file_without_text_is_judged_by_its_name() {
+    let fixture = make_fixture();
+    add_document(&fixture, "picture", "", None, None);
+    for grade in 0..=3 {
+        judge_doc_4(&fixture, "", grade, &[]);
+        let dataset = load_dev(&fixture).unwrap();
+        assert!(
+            dataset
+                .document_judgments("q1")
+                .iter()
+                .any(|judgment| judgment.document_id == "doc-4" && judgment.grade == grade),
+            "{grade}"
+        );
+    }
+    for grade in 1..=3 {
+        judge_doc_4(&fixture, "", grade, &["doc-1:p:1"]);
+        let error = load_dev(&fixture).unwrap_err();
+        assert_eq!(error.code(), "SCHEMA", "{grade}");
+        assert!(error.to_string().contains("without text"), "{error}");
+    }
+
+    // A file with text still needs its evidence.
+    let fixture = make_fixture();
+    add_document(&fixture, "txt", "words", Some("words"), None);
+    judge_doc_4(&fixture, "words", 2, &[]);
+    assert_eq!(load_dev(&fixture).unwrap_err().code(), "SCHEMA");
+}
+
+/// A row of `negative_queries.<split>.jsonl`.
+fn unanswered(id: &str, split: &str) -> Value {
+    json!({
+        "_id": id,
+        "text": "epsilon zeta",
+        "language": "en",
+        "kind": "no_answer",
+        "reason": "subject_missing",
+        "split": split,
+        "provenance": provenance()
+    })
+}
+
+/// Publish the fixture with questions without an answer in `dev`, then apply
+/// `update` to the manifest of the set.
+fn publish_unanswered(fixture: &SdcFixture, rows: &[Value], update: impl FnOnce(&mut Value)) {
+    write_jsonl(&fixture.qrels.join("negative_queries.dev.jsonl"), rows);
+    write_jsonl(&fixture.qrels.join("negative_queries.test.jsonl"), &[]);
+    let path = fixture.qrels.join("judgment-set.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["negative_query_counts"] = json!({"dev": rows.len(), "test": 0});
+    for name in ["negative_queries.dev.jsonl", "negative_queries.test.jsonl"] {
+        let digest = sha256(&fs::read(fixture.qrels.join(name)).unwrap());
+        manifest["file_sha256"][name] = json!(digest);
+    }
+    update(&mut manifest);
+    write(&path, &serde_json::to_string_pretty(&manifest).unwrap());
+}
+
+/// SPEC-0004-R32: the questions have a place of their own. The queries of the
+/// set and their hash stay what they are.
+#[test]
+fn questions_without_an_answer_are_read_beside_the_queries() {
+    let plain = load_dev(&make_fixture()).unwrap();
+    assert!(plain.questions_without_answer().is_empty());
+
+    let fixture = make_fixture();
+    let mut changed = unanswered("none-2", "dev");
+    changed["reason"] = json!("value_changed");
+    publish_unanswered(&fixture, &[changed, unanswered("none-1", "dev")], |_| {});
+    let dataset = load_dev(&fixture).unwrap();
+    let ids: Vec<_> = dataset
+        .questions_without_answer()
+        .iter()
+        .map(|question| (question.id.as_str(), question.text.as_str()))
+        .collect();
+    assert_eq!(
+        ids,
+        [("none-1", "epsilon zeta"), ("none-2", "epsilon zeta")]
+    );
+    assert_eq!(dataset.queries().len(), plain.queries().len());
+    assert_eq!(dataset.query_set_sha256(), plain.query_set_sha256());
+    assert!(!dataset.contains_query("none-1"));
+    assert_ne!(dataset.judgment_set_hash, plain.judgment_set_hash);
+}
+
+/// SPEC-0004-R32: an older set has a file with this name that no hash pins. A
+/// set without the counts is read as before.
+#[test]
+fn a_set_without_the_counts_leaves_the_file_unread() {
+    let fixture = make_fixture();
+    write(
+        &fixture.qrels.join("negative_queries.dev.jsonl"),
+        "not even JSON\n",
+    );
+    let dataset = load_dev(&fixture).unwrap();
+    assert!(dataset.questions_without_answer().is_empty());
+}
+
+/// SPEC-0004-R32
+#[test]
+fn the_hash_and_the_count_of_questions_without_an_answer_are_checked() {
+    let load = |update: &dyn Fn(&mut Value)| {
+        let fixture = make_fixture();
+        publish_unanswered(&fixture, &[unanswered("none-1", "dev")], |manifest| {
+            update(manifest);
+        });
+        load_dev(&fixture).map(|_| ())
+    };
+    load(&|_| {}).unwrap();
+
+    let error = load(&|manifest| {
+        manifest["file_sha256"]["negative_queries.dev.jsonl"] = json!("0".repeat(64));
+    })
+    .unwrap_err();
+    assert_eq!(error.code(), "HASH_MISMATCH", "{error}");
+
+    let error = load(&|manifest| manifest["negative_query_counts"]["dev"] = json!(2)).unwrap_err();
+    assert_eq!(error.code(), "SCHEMA", "{error}");
+    assert!(
+        error.to_string().contains("negative_query_counts.dev"),
+        "{error}"
+    );
+
+    // The set has both files or it is not published, whichever split is read.
+    for name in ["negative_queries.dev.jsonl", "negative_queries.test.jsonl"] {
+        let error = load(&|manifest| {
+            manifest["file_sha256"]
+                .as_object_mut()
+                .unwrap()
+                .remove(name);
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), "FROZEN_REQUIRED", "{name}: {error}");
+        assert!(error.to_string().contains(name), "{error}");
+    }
+}
+
+/// SPEC-0004-R32
+#[test]
+fn a_question_without_an_answer_that_is_not_publishable_is_refused() {
+    let refused = |edit: &dyn Fn(&mut Value)| {
+        let fixture = make_fixture();
+        let mut row = unanswered("none-1", "dev");
+        edit(&mut row);
+        publish_unanswered(&fixture, &[row], |_| {});
+        load_dev(&fixture).unwrap_err()
+    };
+    for (field, value, code, word) in [
+        ("_id", json!(""), "SCHEMA", "nonempty"),
+        ("text", json!(""), "SCHEMA", "nonempty"),
+        ("language", json!(" "), "SCHEMA", "language"),
+        ("kind", json!("title"), "SCHEMA", "no_answer"),
+        ("reason", json!("forgotten"), "SCHEMA", "forgotten"),
+        ("split", json!("test"), "SCHEMA", "split"),
+        ("split", json!("train"), "SCHEMA", "split"),
+        ("_id", json!("q1"), "DUPLICATE_ID", "also a query"),
+    ] {
+        let error = refused(&|row| row[field] = value.clone());
+        assert_eq!(error.code(), code, "{field} {value}: {error}");
+        assert!(error.to_string().contains(word), "{error}");
+    }
+
+    let error = refused(&|row| row["provenance"]["state"] = json!("draft"));
+    assert_eq!(error.code(), "FROZEN_REQUIRED", "{error}");
+    let error = refused(&|row| row["provenance"]["verified_by"] = json!([]));
+    assert_eq!(error.code(), "PROVENANCE_INCOMPLETE", "{error}");
+
+    let fixture = make_fixture();
+    let row = unanswered("none-1", "dev");
+    publish_unanswered(&fixture, &[row.clone(), row], |_| {});
+    assert_eq!(load_dev(&fixture).unwrap_err().code(), "DUPLICATE_ID");
+}
+
+/// SPEC-0004-R32: a question without an answer has no judgment of any grade.
+#[test]
+fn a_judgment_of_a_question_without_an_answer_is_refused() {
+    for name in ["qrels.dev.documents.jsonl", "qrels.dev.passages.jsonl"] {
+        let fixture = make_fixture();
+        let path = fixture.qrels.join(name);
+        let mut rows = read_rows(&path);
+        let mut row = rows[0].clone();
+        row["query_id"] = json!("none-1");
+        row["grade"] = json!(0);
+        if name == "qrels.dev.documents.jsonl" {
+            row["evidence_passage_ids"] = json!([]);
+        }
+        rows.push(row);
+        write_jsonl(&path, &rows);
+        write_judgment_manifest(&fixture.qrels);
+        publish_unanswered(&fixture, &[unanswered("none-1", "dev")], |_| {});
+        let error = load_dev(&fixture).unwrap_err();
+        assert_eq!(error.code(), "DANGLING_REFERENCE", "{name}: {error}");
+        assert!(error.to_string().contains(name), "{error}");
+    }
 }

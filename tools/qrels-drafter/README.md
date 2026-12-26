@@ -241,10 +241,29 @@ stratum is odd (add or reject one draft first):
 python -m qrels_drafter resplit --set bench/qrels/sdc/drafts/sdc-v1
 ```
 
-`apply-review` applies a reviewer's prompt-v1 JSON Lines output to the draft
+`apply-review` applies the JSON Lines output of a reviewer to the draft
 records it covers (`--corpus`, `--set`, `--review`, `--reviewer`); see
 `docs/benchmarks/sdc-v1-second-review.md` for the verdict rules. A model
 reviewer's own drafts carry the SHA-256 of the review prompt block.
+
+Two reviewers disagree when the second one says `reject`, `fix_query`, or
+`needs_adjudication` about a query that another one verified, or gives a
+verified record another grade. The record stays as it is,
+and `disputed_by` in its provenance names the second reviewer. The summary lists
+the queries with such a mark under `open_disagreements`. `trim`, `freeze-split`,
+`add-pool`, and `publish` refuse while one is open. A third reviewer closes it
+with `apply-review`: `accept` and `fix_grades` leave the marked records
+`adjudicated` (`fix_grades` can set the final grade), and `reject` rejects the
+query. `fix_query` and `needs_adjudication` of a third reviewer leave it open:
+a question as it stands is kept or rejected. A reviewer who drafted a record of
+the query, or already gave a verdict on one, cannot be the third: such a verdict
+changes nothing.
+
+A desk draft also has `negative_queries.draft.jsonl`, the questions that no
+file answers (SPEC-0004 R32): `accept` verifies such a row and `reject` rejects
+it, and it takes no judgment. For a set split by family, `--prompt` is by
+default the desk question review prompt (the log comes from
+`pool_drafter review-questions`).
 
 Version 0.2.0 changes (first `sdc-v1` H6 review):
 

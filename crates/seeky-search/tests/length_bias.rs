@@ -427,11 +427,6 @@ fn run(
         query,
         query_vector: Some(&query_vector),
         limit: 50,
-        candidate_depths: seeky_core::CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: seeky_core::FilterSupport::FULL,
         allowed_files: None,

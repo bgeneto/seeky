@@ -196,7 +196,7 @@ def gates(manifest: dict[str, Any], rows: dict[str, list[dict[str, Any]]]) -> li
             llm_drafts += 1
     result.append(
         _gate(
-            "provenance_is_complete_for_human_and_llm_drafts",
+            "provenance_is_complete_for_human_llm_and_tool_drafts",
             "fail" if problem else "pass",
             problem or "every row carries drafted_by, verified_by, state, and the "
             "llm_prompt_sha256 of an LLM draft",

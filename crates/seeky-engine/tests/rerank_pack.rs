@@ -328,6 +328,93 @@ fn idle_reranker_unloads_after_120s_inactivity() -> TestResult {
     Ok(())
 }
 
+// SPEC-0002-R42: a search with another reranker gives another order, so the
+// configuration names the model, also while the pack waits for its first
+// search.
+#[test]
+fn config_snapshot_names_the_reranker_that_a_search_runs_with() -> TestResult {
+    let test_dir = TestDir::new("rerank-snapshot")?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let rerank = |enabled: bool| {
+        let mut ranking = engine.ranking_config();
+        ranking.rerank.enabled = enabled;
+        engine.set_ranking_config(ranking)
+    };
+    let models = || -> Result<serde_json::Value, Box<dyn Error>> {
+        let snapshot = engine.config_snapshot()?.canonical_json();
+        Ok(serde_json::from_str::<serde_json::Value>(&snapshot)?["models"].clone())
+    };
+    rerank(false)?;
+    engine.set_reranker_pack_for_test(Some(common::write_reranker_fixture(&test_dir)?));
+    assert_eq!(models()?, serde_json::json!([]), "no search runs it");
+
+    rerank(true)?;
+    let waiting = engine.config_snapshot()?;
+    let entry = models()?[0].clone();
+    let text = |key: &str| entry[key].as_str().unwrap_or_default().to_string();
+    let (digest, recipe) = (text("sha256"), text("preprocessing"));
+    assert!(digest.len() == 64 && recipe.contains("fixture-tokenizer"));
+    assert_eq!(
+        models()?,
+        serde_json::json!([{
+            "task": "reranker", "id": "rerank/fixture", "revision": "r1", "variant": "fp32-cpu",
+            "dimension": null, "sha256": digest, "provider": "cpu", "preprocessing": recipe,
+        }])
+    );
+
+    let resident = |sha256: String| -> Arc<dyn CrossEncoderReranker> {
+        Arc::new(FailingReranker {
+            descriptor: ActiveModelDescriptor {
+                variant_id: "fp32-cpu".into(),
+                preprocessing: recipe.clone(),
+                sha256,
+                ..descriptor()
+            },
+        })
+    };
+    engine.set_reranker_for_test(Some(resident(digest)));
+    assert_eq!(
+        engine.config_snapshot()?.canonical_json(),
+        waiting.canonical_json(),
+        "a model in memory is the model that waited for a search"
+    );
+    engine.set_reranker_for_test(Some(resident("d".repeat(64))));
+    assert_ne!(engine.config_snapshot()?.sha256(), waiting.sha256());
+
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0002-R69, SPEC-0007-R59: a blocking search runs the reranker as a
+// session does, so it is a use, and the idle tick leaves the model alone.
+#[test]
+fn a_blocking_search_is_a_use_of_the_reranker() -> TestResult {
+    let test_dir = TestDir::new("rerank-blocking-use")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus, "doc-0.txt", &format!("{NEEDLE} body"))?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let clock = Arc::new(seeky_engine::indexing::FakeClock::new(1_000));
+    engine.set_clock_for_test(Arc::clone(&clock) as Arc<dyn seeky_engine::indexing::Clock>);
+    engine.set_reranking_enabled(true)?;
+    engine.index_path(&corpus)?;
+    let mut cache = RerankerCache::new(RerankPackConfig::new(test_dir.join("pack")));
+    let status = cache.ensure(true, &FailingPackLoader);
+    engine.set_reranker_for_test(status.instance());
+
+    clock.advance(119_000);
+    assert_eq!(engine.search(&request("needle", 3))?.hits.len(), 1);
+    clock.advance(119_000);
+    assert!(
+        !engine.idle_tick_for_test(),
+        "the search restarted the window"
+    );
+    clock.advance(1_000);
+    assert!(engine.idle_tick_for_test(), "120 s after the search");
+
+    engine.shutdown()?;
+    Ok(())
+}
+
 // S6.4, SPEC-0007-R50, ADR-0071: installing a model is a use, not idleness.
 //
 // The measured-Auto harness registers the reranker pack and then measures and

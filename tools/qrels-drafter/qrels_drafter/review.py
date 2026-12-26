@@ -11,7 +11,22 @@ is turned into provenance changes, touching only records that are still
   a record whose grade or evidence the reviewer changed, and every record the
   reviewer added, becomes the reviewer's own draft (it needs yet another
   reviewer). Changes to records that are not drafts are reported, not applied.
-- fix_query and needs_adjudication: nothing changes; the query is reported.
+- fix_query and needs_adjudication: the query is reported; only a
+  disagreement, below, changes anything.
+- reject of a query that another reviewer verified: the two disagree, so it is
+  reported as needs_adjudication (ADR-0026).
+
+A disagreement stays in the draft (SPEC-0004 5.5): a second reviewer who says
+reject, fix_query, or needs_adjudication about a verified query, or gives a
+verified record another grade, is named in `disputed_by` of its provenance;
+nothing else of the record changes. The generator freezes no set with such a
+mark. A third reviewer, who has no verdict on any record of the query and
+drafted none, closes it: `accept` and `fix_grades` leave the marked records
+`adjudicated`, `reject` rejects the query, and the two other verdicts leave it
+open.
+
+A question without an answer (SPEC-0004 R32) has a row in a file of its own and
+no judgments: accept verifies that row, reject rejects it.
 
 A model never verifies its own draft: the whole log is refused, and nothing
 is written, if any record it would verify was drafted by the reviewer.
@@ -32,16 +47,15 @@ _REVIEWER = re.compile(r"^(human:\S+|llm:[^@\s]+@\S+)$")
 
 
 def prompt_sha256(prompt_path: Path) -> str:
-    """SHA-256 of the text between the PROMPT v1 code fences (fences excluded)."""
+    """SHA-256 of the text between the code fences of the PROMPT block (fences excluded)."""
 
     text = prompt_path.read_text(encoding="utf-8")
-    try:
-        block = text.split("<!-- PROMPT v1 BEGIN -->", 1)[1].split("<!-- PROMPT v1 END -->", 1)[0]
-    except IndexError as error:
-        raise ValueError(f"{prompt_path} has no PROMPT v1 block") from error
-    lines = block.strip("\n").split("\n")
+    found = re.search(r"<!-- PROMPT (v\d+) BEGIN -->(.*?)<!-- PROMPT \1 END -->", text, re.DOTALL)
+    if found is None:
+        raise ValueError(f"{prompt_path} has no PROMPT block")
+    lines = found.group(2).strip("\n").split("\n")
     if len(lines) < 2 or not lines[0].startswith("```") or lines[-1] != "```":
-        raise ValueError(f"{prompt_path}: the PROMPT v1 block is not one fenced code block")
+        raise ValueError(f"{prompt_path}: the PROMPT block is not one fenced code block")
     return hashlib.sha256(("\n".join(lines[1:-1]) + "\n").encode("utf-8")).hexdigest()
 
 
@@ -55,6 +69,33 @@ def _reject(provenance: dict, reviewer: str) -> None:
     provenance["state"] = "rejected"
     if reviewer not in provenance["verified_by"]:
         provenance["verified_by"].append(reviewer)
+
+
+def _reviewers(rows: list[dict]) -> set[str]:
+    """Everyone who drafted a record or already gave a verdict on one."""
+
+    names: set[str] = set()
+    for row in rows:
+        provenance = row["provenance"]
+        names.update([provenance["drafted_by"], *provenance["verified_by"], *provenance.get("disputed_by", [])])
+    return names
+
+
+def _dispute(provenance: dict, reviewer: str) -> None:
+    """Mark a verified record; a reviewer does not disagree with their own verdict."""
+
+    if provenance["state"] == "verified" and reviewer not in provenance["verified_by"]:
+        provenance["disputed_by"] = [reviewer]
+
+
+def _decide(provenance: dict, reviewer: str, state: str) -> None:
+    """Close a disagreement with the verdict of the third reviewer."""
+
+    for name in [*provenance.pop("disputed_by", []), reviewer]:
+        if name not in provenance["verified_by"]:
+            provenance["verified_by"].append(name)
+    provenance["state"] = state
+    provenance["adjudicated_by"] = reviewer if state == "adjudicated" else None
 
 
 def _own_draft(reviewer: str, prompt_hash: str | None) -> dict:
@@ -90,7 +131,15 @@ def apply_review(
     queries = read_jsonl(draft_dir / "queries.draft.jsonl")
     documents = read_jsonl(draft_dir / "qrels.draft.documents.jsonl")
     passages = read_jsonl(draft_dir / "qrels.draft.passages.jsonl")
+    # Without the count, a file of this name is not part of the set (SPEC-0004 4.7).
+    negatives_path = draft_dir / "negative_queries.draft.jsonl"
+    negatives = read_jsonl(negatives_path) if "negative_query_counts" in manifest else []
     query_by_id = {row["_id"]: row for row in queries}
+    without_answer = {row["_id"] for row in negatives}
+    both = sorted(without_answer & set(query_by_id))
+    if both:
+        raise ValueError(f"an ID is a query and a question without an answer: {both[:5]}")
+    query_by_id |= {row["_id"]: row for row in negatives}
     docs_by_query: dict[str, dict[str, dict]] = {}
     for row in documents:
         docs_by_query.setdefault(row["query_id"], {})[row["document_id"]] = row
@@ -111,6 +160,8 @@ def apply_review(
             raise ValueError(f"line {number}: query {query_id} is reviewed twice")
         if entry.get("verdict") not in VERDICTS:
             raise ValueError(f"line {number}: unknown verdict {entry.get('verdict')!r}")
+        if query_id in without_answer and (entry.get("document_grades") or entry.get("passage_grades")):
+            raise ValueError(f"line {number}: {query_id} has no answer, so it takes no judgments")
         seen.add(query_id)
         entries.append(entry)
 
@@ -127,6 +178,7 @@ def apply_review(
     summary = {
         "accept": 0, "fix_grades": 0, "reject": 0, "fix_query": [], "needs_adjudication": [],
         "verified_records": 0, "rejected_records": 0, "reviewer_drafts": 0, "out_of_scope": [],
+        "adjudicated_records": 0,
     }
     added_documents: list[dict] = []
     added_passages: list[dict] = []
@@ -135,6 +187,25 @@ def apply_review(
         query = query_by_id[query_id]
         doc_rows = docs_by_query.get(query_id, {})
         passage_rows = passages_by_query.get(query_id, {})
+        rows = [query, *doc_rows.values(), *passage_rows.values()]
+        disputed = [row for row in rows if "disputed_by" in row["provenance"]]
+        if disputed:
+            if verdict != "fix_query" and reviewer in _reviewers(rows):
+                verdict = "needs_adjudication"
+            elif verdict == "reject":
+                summary["reject"] += 1
+                for row in rows:
+                    if row["provenance"]["state"] != "rejected":
+                        _decide(row["provenance"], reviewer, "rejected")
+                        summary["rejected_records"] += 1
+                continue
+        elif query["provenance"]["state"] in ("verified", "adjudicated") and verdict in (
+            "reject", "fix_query", "needs_adjudication",
+        ):
+            _dispute(query["provenance"], reviewer)
+            if verdict == "reject":
+                verdict = "needs_adjudication"
+        closing = {id(row) for row in disputed}
         if verdict in ("fix_query", "needs_adjudication"):
             summary[verdict].append(query_id)
             continue
@@ -175,7 +246,9 @@ def apply_review(
                 ) and ("subtopic_labels" not in item or labels == sorted(row["subtopic_labels"]))
                 if same:
                     continue
-                if row["provenance"]["state"] != "draft":
+                if row["provenance"]["state"] != "draft" and id(row) not in closing:
+                    if item["grade"] != row["grade"]:
+                        _dispute(row["provenance"], reviewer)
                     summary["out_of_scope"].append(f"{query_id}/{doc_id}")
                     continue
                 row["grade"] = item["grade"]
@@ -185,8 +258,9 @@ def apply_review(
                     row["subtopic_labels"] = labels
                 if row["grade"] == 0:
                     row["evidence_passage_ids"] = []
-                row["provenance"] = _own_draft(reviewer, prompt_hash)
-                changed_docs.add(doc_id)
+                if id(row) not in closing:
+                    row["provenance"] = _own_draft(reviewer, prompt_hash)
+                    changed_docs.add(doc_id)
             for item in entry.get("passage_grades", []):
                 passage_id = item["passage_id"]
                 row = passage_rows.get(passage_id)
@@ -207,14 +281,19 @@ def apply_review(
                     continue
                 if item["grade"] == row["grade"]:
                     continue
-                if row["provenance"]["state"] != "draft":
+                if row["provenance"]["state"] != "draft" and id(row) not in closing:
+                    _dispute(row["provenance"], reviewer)
                     summary["out_of_scope"].append(f"{query_id}/{passage_id}")
                     continue
                 row["grade"] = item["grade"]
                 if row["grade"] == 0:
                     row["evidence_spans"] = []
-                row["provenance"] = _own_draft(reviewer, prompt_hash)
-                changed_passages.add(passage_id)
+                if id(row) not in closing:
+                    row["provenance"] = _own_draft(reviewer, prompt_hash)
+                    changed_passages.add(passage_id)
+        for row in disputed:
+            _decide(row["provenance"], reviewer, "adjudicated")
+            summary["adjudicated_records"] += 1
         summary["reviewer_drafts"] += len(changed_docs) + len(changed_passages)
         if query["provenance"]["state"] == "draft":
             _verify(query["provenance"], reviewer)
@@ -228,6 +307,13 @@ def apply_review(
                 _verify(row["provenance"], reviewer)
                 summary["verified_records"] += 1
 
+    summary["open_disagreements"] = sorted(
+        {
+            row.get("query_id", row.get("_id"))
+            for row in [*query_by_id.values(), *documents, *passages]
+            if "disputed_by" in row["provenance"]
+        }
+    )
     documents = sorted([*documents, *added_documents], key=lambda row: (row["query_id"], row["document_id"]))
     passages = sorted(
         [*passages, *added_passages], key=lambda row: (row["query_id"], row["document_id"], row["passage_id"])
@@ -235,4 +321,6 @@ def apply_review(
     write_bytes(draft_dir / "queries.draft.jsonl", jsonl_bytes(queries))
     write_bytes(draft_dir / "qrels.draft.documents.jsonl", jsonl_bytes(documents))
     write_bytes(draft_dir / "qrels.draft.passages.jsonl", jsonl_bytes(passages))
+    if negatives:
+        write_bytes(negatives_path, jsonl_bytes(negatives))
     return summary

@@ -292,6 +292,8 @@ pub fn load_beir(manifest_path: &Path, split: Split) -> Result<Dataset> {
             configuration,
             split,
             filters: None,
+            kind: None,
+            answer: None,
         });
     }
 
@@ -329,6 +331,7 @@ pub fn load_beir(manifest_path: &Path, split: Split) -> Result<Dataset> {
         fingerprint,
         format!("{}-{}", manifest.dataset_id, split_name),
         judgment_set_hash,
+        Vec::new(),
         split,
         EvaluationConfiguration::Default,
         documents.into_values(),

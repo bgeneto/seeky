@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-{{NONCE}}'; style-src 'nonce-{{NONCE}}'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seeky</title>
+<style nonce="{{NONCE}}">
+/* The colours of the application (apps/desktop/src/theme/tokens.ts). */
+:root {
+  color-scheme: light dark;
+  --bg: #f3f5f8; --panel: #ffffff; --raised: #f7f9fb; --selected: #e2eafc;
+  --border: #d8dde5; --strong: #727c8b; --focus: #2456c7;
+  --text: #141a22; --muted: #465161; --subtle: #566172; --warning: #8a4b00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0e12; --panel: #11161d; --raised: #151c25; --selected: #192335;
+    --border: #242c37; --strong: #5f6c7d; --focus: #8fb2ff;
+    --text: #e8edf4; --muted: #a0abb9; --subtle: #8794a5; --warning: #ffc978;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+main { max-width: 1240px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 13px; font-weight: 600; margin: 0; color: var(--subtle); }
+h2 { font-size: 13px; margin: 0 0 8px; }
+p { margin: 4px 0; }
+#query { font-size: 18px; font-weight: 650; margin: 4px 0 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#notice { color: var(--warning); }
+.lists { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 700px) { .lists { grid-template-columns: minmax(0, 1fr); } }
+ol { margin: 0; padding: 0; list-style: none; counter-reset: rank; }
+li { counter-increment: rank; display: flex; gap: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 6px; }
+li::before { content: counter(rank); flex: none; min-width: 2ch; text-align: right; color: var(--subtle); font-size: 12px; }
+.body { min-width: 0; flex: 1; }
+.head, .detail { display: flex; align-items: center; gap: 9px; }
+.title, .folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.title { font-weight: 650; }
+.badge { flex: none; font-size: 11px; border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; color: var(--muted); background: var(--raised); }
+.detail { font-size: 12px; color: var(--subtle); margin-top: 2px; }
+.page { flex: none; }
+.snippet { margin: 4px 0 0; color: var(--muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.empty { color: var(--subtle); }
+.bar { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--border); padding: 10px 0; margin-top: 10px; }
+.row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.row + .row { margin-top: 8px; }
+.hint { text-align: center; font-size: 12px; color: var(--subtle); }
+button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--strong); border-radius: 6px; padding: 7px 16px; cursor: pointer; }
+button[aria-pressed="true"] { background: var(--selected); border: 2px solid var(--focus); padding: 6px 15px; font-weight: 650; }
+button[aria-pressed="true"]::before { content: "\2713\00a0" / ""; }
+button[aria-disabled="true"] { opacity: 0.5; cursor: default; }
+button:focus-visible, h1:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<noscript><p>This page needs JavaScript. Esta página precisa de JavaScript.</p></noscript>
+<main>
+  <h1 id="heading"></h1>
+  <p id="query"></p>
+  <p id="notice"></p>
+  <div id="compare">
+    <div class="lists">
+      <section aria-labelledby="left-title"><h2 id="left-title"></h2><ol id="left"></ol></section>
+      <section aria-labelledby="right-title"><h2 id="right-title"></h2><ol id="right"></ol></section>
+    </div>
+    <div class="bar">
+      <div class="row" role="group" id="choices">
+        <button type="button" id="answer-left" aria-keyshortcuts="1 ArrowLeft"></button>
+        <button type="button" id="answer-same" aria-keyshortcuts="3"></button>
+        <button type="button" id="answer-right" aria-keyshortcuts="2 ArrowRight"></button>
+      </div>
+      <div class="row">
+        <button type="button" id="previous"></button>
+        <button type="button" id="next"></button>
+        <button type="button" id="save"></button>
+      </div>
+      <p class="hint" id="progress"></p>
+      <p class="hint" id="keys"></p>
+    </div>
+  </div>
+  <p class="hint" id="equal"></p>
+  <p class="sr-only" role="status" id="status"></p>
+</main>
+<script type="application/json" id="data">{{DATA}}</script>
+<script nonce="{{NONCE}}">
+"use strict";
+(() => {
+  const TEXT = {
+    en: {
+      pair: "Search {number} of {total}",
+      progress: "{done} of {total} answered",
+      left: "Left list",
+      right: "Right list",
+      choices: "Which list is better?",
+      "answer-left": "Left is better",
+      "answer-right": "Right is better",
+      "answer-same": "The same",
+      keys: "Keys: 1 or left arrow, 2 or right arrow, 3 for the same.",
+      previous: "Previous",
+      next: "Next",
+      save: "Save answers",
+      page: "p.{page}",
+      empty: "No results",
+      equal: "Searches with equal lists, not shown: {count}",
+      nothing: "Every search gave equal lists. There is nothing to compare.",
+      done: "All answered. Save the answers.",
+      saved: "answers.json is where this browser puts downloads.",
+      unkept: "This browser does not keep the answers of this file. Save them before you close the page.",
+    },
+    pt: {
+      pair: "Busca {number} de {total}",
+      progress: "{done} de {total} respondidas",
+      left: "Lista da esquerda",
+      right: "Lista da direita",
+      choices: "Qual lista é melhor?",
+      "answer-left": "A da esquerda é melhor",
+      "answer-right": "A da direita é melhor",
+      "answer-same": "Iguais",
+      keys: "Teclas: 1 ou seta esquerda, 2 ou seta direita, 3 para iguais.",
+      previous: "Anterior",
+      next: "Próxima",
+      save: "Salvar respostas",
+      page: "p. {page}",
+      empty: "Nenhum resultado",
+      equal: "Buscas com listas iguais, não mostradas: {count}",
+      nothing: "Todas as buscas deram listas iguais. Não há o que comparar.",
+      done: "Tudo respondido. Salve as respostas.",
+      saved: "answers.json está onde este navegador guarda os downloads.",
+      unkept: "Este navegador não guarda as respostas deste arquivo. Salve-as antes de fechar a página.",
+    },
+  };
+  const CHOICES = ["left", "right", "same"];
+  // Up and down stay for scrolling: a list is often longer than the window.
+  const KEYS = { 1: "left", ArrowLeft: "left", 2: "right", ArrowRight: "right", 3: "same" };
+
+  const byId = (id) => document.getElementById(id);
+  const data = JSON.parse(byId("data").textContent);
+  const total = data.pairs.length;
+  const language = /^pt/i.test(navigator.language || "") ? "pt" : "en";
+  const t = (key, values = {}) =>
+    TEXT[language][key].replace(/\{(\w+)\}/g, (_, name) => values[name]);
+
+  const storageKey = "seeky-blind-" + data.id;
+  let kept = true;
+  const answers = load();
+  let at = firstOpen();
+
+  function load() {
+    const found = {};
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "{}");
+      localStorage.setItem(storageKey, JSON.stringify(saved));
+      for (let number = 1; number <= total; number += 1) {
+        if (CHOICES.includes(saved[number])) found[number] = saved[number];
+      }
+    } catch {
+      kept = false;
+    }
+    return found;
+  }
+
+  function store() {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(answers));
+    } catch {
+      kept = false;
+    }
+  }
+
+  function done() {
+    return Object.keys(answers).length;
+  }
+
+  function firstOpen() {
+    for (let index = 0; index < total; index += 1) {
+      if (!answers[index + 1]) return index;
+    }
+    return 0;
+  }
+
+  // Every text goes in as text, never as markup.
+  function element(tag, name, text) {
+    const made = document.createElement(tag);
+    made.className = name;
+    if (text !== undefined) made.textContent = text;
+    return made;
+  }
+
+  function row(hit) {
+    const item = element("li", "");
+    const body = element("div", "body");
+    const head = element("div", "head");
+    const title = element("span", "title", hit.title);
+    title.title = hit.title;
+    head.append(title);
+    if (hit.extension) head.append(element("span", "badge", hit.extension.toUpperCase()));
+    const detail = element("div", "detail");
+    if (hit.page) detail.append(element("span", "page", t("page", { page: hit.page })));
+    const folder = element("span", "folder", hit.folder);
+    folder.title = hit.folder;
+    detail.append(folder);
+    body.append(head, detail, element("p", "snippet", hit.snippet));
+    item.append(body);
+    return item;
+  }
+
+  function list(id, hits) {
+    const rows = hits.map(row);
+    byId(id).replaceChildren(...(rows.length ? rows : [element("li", "empty", t("empty"))]));
+  }
+
+  function render() {
+    const pair = data.pairs[at];
+    byId("heading").textContent = t("pair", { number: at + 1, total });
+    byId("query").textContent = pair.query;
+    list("left", pair.left);
+    list("right", pair.right);
+    for (const choice of CHOICES) {
+      byId("answer-" + choice).setAttribute("aria-pressed", String(answers[at + 1] === choice));
+    }
+    byId("previous").setAttribute("aria-disabled", String(at === 0));
+    byId("next").setAttribute("aria-disabled", String(at === total - 1));
+    byId("progress").textContent = t("progress", { done: done(), total });
+    byId("notice").textContent = kept ? "" : t("unkept");
+  }
+
+  function show(index) {
+    if (index < 0 || index >= total) return;
+    at = index;
+    render();
+    window.scrollTo(0, 0);
+    byId("status").textContent = `${byId("heading").textContent}. ${data.pairs[at].query}`;
+  }
+
+  function choose(choice) {
+    answers[at + 1] = choice;
+    store();
+    if (at + 1 < total) {
+      show(at + 1);
+    } else {
+      render();
+    }
+    if (done() === total) byId("status").textContent = t("done");
+  }
+
+  function save() {
+    const file = {
+      schema_version: 1,
+      kind: "blind_answers",
+      page: data.id,
+      answers: data.pairs.flatMap((_, index) =>
+        answers[index + 1] ? [{ number: index + 1, answer: answers[index + 1] }] : [],
+      ),
+    };
+    const text = JSON.stringify(file, null, 2) + "\n";
+    const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "answers.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    byId("status").textContent = t("saved");
+  }
+
+  // The second click of a double click would act on the next pair, which the
+  // person has not seen yet.
+  function onClick(id, action) {
+    byId(id).addEventListener("click", (event) => {
+      if (event.detail <= 1) action();
+    });
+  }
+
+  document.documentElement.lang = language;
+  byId("equal").textContent = t("equal", { count: data.equal });
+  if (total === 0) {
+    byId("compare").hidden = true;
+    byId("heading").textContent = t("nothing");
+    return;
+  }
+  byId("left-title").textContent = t("left");
+  byId("right-title").textContent = t("right");
+  byId("choices").setAttribute("aria-label", t("choices"));
+  byId("keys").textContent = t("keys");
+  for (const id of ["answer-left", "answer-right", "answer-same", "previous", "next", "save"]) {
+    byId(id).textContent = t(id);
+  }
+  for (const choice of CHOICES) {
+    onClick("answer-" + choice, () => choose(choice));
+  }
+  onClick("previous", () => show(at - 1));
+  onClick("next", () => show(at + 1));
+  onClick("save", save);
+  document.addEventListener("keydown", (event) => {
+    // A browser clicks the focused button again and again while Enter or Space
+    // is held.
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+    // Alt with an arrow goes back in the browser; a held key is one answer.
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat) return;
+    if (!Object.hasOwn(KEYS, event.key)) return;
+    event.preventDefault();
+    choose(KEYS[event.key]);
+  });
+  render();
+})();
+</script>
+</body>
+</html>

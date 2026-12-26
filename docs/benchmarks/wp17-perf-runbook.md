@@ -43,13 +43,13 @@ cargo build --release -p seeky-bench
 ```powershell
 .\target\release\seeky-bench.exe index `
   --corpus sdc-s `
-  --config tools\seeky-bench\configs\b0-poc-cpu.json `
+  --config tools\seeky-bench\configs\app-cpu.json `
   --data-dir %LOCALAPPDATA%\seeky-dev\b0-perf\sdc-s-cpu `
   --output %LOCALAPPDATA%\seeky-dev\b0-perf\index-cpu `
   --work-package WP-1.7 --spec SPEC-0003
 ```
 
-Repeat with `tools\seeky-bench\configs\b0-poc-lexical.json` for the BM25-only
+Repeat with `tools\seeky-bench\configs\app-lexical.json` for the BM25-only
 lexical reference.
 
 ### Step 3 — Verify a quiet window, then run `seeky-bench perf` under H3
@@ -60,7 +60,7 @@ Ensure no `python`, `cargo`, `rustc`, or `node` processes are running, then:
 .\tools\seeky-bench\scripts\run-t1-emulated.ps1 `
   -BenchExe .\target\release\seeky-bench.exe `
   -Corpus sdc-s `
-  -Config tools\seeky-bench\configs\b0-poc-cpu.json `
+  -Config tools\seeky-bench\configs\app-cpu.json `
   -DataDir %LOCALAPPDATA%\seeky-dev\b0-perf\sdc-s-cpu `
   -Output docs\benchmarks\results\<YYYY-MM-DD>-baseline-b0\perf-sdc-s-cpu `
   -QueriesFile bench\qrels\sdc\drafts\sdc-v1\queries.draft.jsonl `

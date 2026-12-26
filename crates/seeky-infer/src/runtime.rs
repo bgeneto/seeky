@@ -775,15 +775,7 @@ impl ModelRegistry {
             return Ok(RerankPackLoad::NoManifest);
         }
         let manifest = self.inspect_manifest(dir, false)?;
-        let declares_reranker = manifest.manifest().role == seeky_core::ModelRole::Rerank
-            && manifest.manifest().components.iter().any(|component| {
-                component
-                    .io
-                    .outputs
-                    .iter()
-                    .any(|tensor| tensor.role == TensorRole::Logits)
-            });
-        if !declares_reranker {
+        if !declares_reranker(&manifest) {
             return Ok(RerankPackLoad::NotAReranker);
         }
         Ok(RerankPackLoad::Loaded(
@@ -1710,11 +1702,37 @@ pub fn describe_model(
     let component = manifest
         .text_component()
         .ok_or(InferError::ComponentNotFound { component: "text" })?;
+    describe_component(&manifest, component, policy, config)
+}
+
+/// As [`describe_model`], for the cross-encoder of the reranker pack in `dir`.
+/// `None` when the folder holds no reranker.
+pub fn describe_rerank_pack(
+    dir: &Path,
+    policy: seeky_core::ProviderPolicy,
+    config: &seeky_core::SessionConfig,
+) -> Result<Option<ActiveModelDescriptor>> {
+    if !dir.join("model.json").is_file() {
+        return Ok(None);
+    }
+    let manifest = inspect_manifest(dir, config.allow_review_required_license)?;
+    if !declares_reranker(&manifest) {
+        return Ok(None);
+    }
+    describe_component(&manifest, rerank_component(&manifest)?, policy, config).map(Some)
+}
+
+fn describe_component(
+    manifest: &ValidatedManifest,
+    component: &ComponentSpec,
+    policy: seeky_core::ProviderPolicy,
+    config: &seeky_core::SessionConfig,
+) -> Result<ActiveModelDescriptor> {
     for provider in provider_candidates(policy) {
         let Some(variant) = select_variant(component, provider) else {
             continue;
         };
-        verify_component_files(&manifest, component, variant)?;
+        verify_component_files(manifest, component, variant)?;
         if let Some(requested) = config.truncation_dimension
             && !component.io.truncatable_to.contains(&requested)
         {
@@ -1899,6 +1917,18 @@ fn provider_id(kind: ProviderKind) -> ProviderId {
 
 fn device_fingerprint() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Whether the manifest is that of a reranker with a cross-encoder.
+fn declares_reranker(manifest: &ValidatedManifest) -> bool {
+    manifest.manifest().role == seeky_core::ModelRole::Rerank
+        && manifest.manifest().components.iter().any(|component| {
+            component
+                .io
+                .outputs
+                .iter()
+                .any(|tensor| tensor.role == TensorRole::Logits)
+        })
 }
 
 fn rerank_component(manifest: &ValidatedManifest) -> Result<&ComponentSpec> {

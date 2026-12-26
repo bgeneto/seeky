@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer pre-approval in /goal); v0.6 adds R35–R39, `Implemented` by plan `2026-12-06-performance-auto-storage-and-bench-hardening` Wave 2 (R37 lands with Wave 3) |
-| Version | 0.8 (R40: `index` refuses an SDC tree whose files do not carry their declared `modified_at`, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; 0.6: Phase 1 quality, statistics, reporting, performance, CI smoke; Q4 per ADR-0036; SPEC-0002 v2 run records use schema 2; R35–R39 add truthful `perf` stages, cache control, per-stage telemetry, a complete `measured_auto` set, and a per-role routing record in the configuration snapshot, plan `2026-12-06-performance-auto-storage-and-bench-hardening`) |
+| Status | Accepted (maintainer pre-approval in /goal); v0.6 adds R35–R39, `Implemented` by plan `2026-12-06-performance-auto-storage-and-bench-hardening` Wave 2 (R37 lands with Wave 3); v0.8 adds R40, and v0.9 adds R41–R49, `Implemented` by plan `2026-12-25-search-ranking` Wave 1 (49 of 49) |
+| Version | 0.20 (what the questions of `desk-check` depend on: R46, §4.7, wording; plan `2026-12-25-search-ranking` S1.9); 0.19 (the indexes that `perf` makes, and the arms of `deploy`: R17, R43, R44, plan `2026-12-25-search-ranking` S1.9); 0.18 (questions that a later build can be asked again: R46, R48, §4.7, plan `2026-12-25-search-ranking` S1.9); 0.17 (the pictures of a corpus, and the model that recognized its text: R17, R43, plan `2026-12-25-search-ranking` S1.9), 0.10 to 0.20 accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); 0.16 (the first numbers of a summary, and the lists of `blind`: §4.7, §4.8, plan `2026-12-25-search-ranking` S1.9); 0.15 (where a declared folder is looked up: R32, plan `2026-12-25-search-ranking` S1.9); 0.14 (`desk-questions`, plan `2026-12-25-search-ranking` S1.6); 0.13 (`desk-check`: R46, R48, plan `2026-12-25-search-ranking` S1.7); 0.12 (`blind`: R47, the same plan, S1.8); 0.11 (records show what a search gives for questions without an answer, plan `2026-12-25-search-ranking` S1.6); 0.10 (a filter typed in a question is part of the search that is measured: R32; an index says what it has read, and PDF files need a reader: R17, R43; names of tests corrected; plan `2026-12-25-search-ranking`); 0.9 (one pipeline, records that name what they measured, distinct questions, `desk-check`, and `blind`: R41–R49, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029)); 0.8 (R40: `index` refuses an SDC tree whose files do not carry their declared `modified_at`, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; 0.6: Phase 1 quality, statistics, reporting, performance, CI smoke; Q4 per ADR-0036; SPEC-0002 v2 run records use schema 2; R35–R39 add truthful `perf` stages, cache control, per-stage telemetry, a complete `measured_auto` set, and a per-role routing record in the configuration snapshot, plan `2026-12-06-performance-auto-storage-and-bench-hardening`) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.1, WP-1.2, WP-1.5, WP-1.6, WP-1.8 |
 | Crates touched | `seeky-eval` (new implementation); `tools/seeky-bench` (new workspace tool); `bench/datasets/` and `bench/exposures/` data contracts |
@@ -77,14 +77,14 @@ All requirements are open. The WP column names the implementation owner.
 | SPEC-0003-R14 | WP-1.1 | If any dataset, qrels, run, report, configuration, or statistics input is malformed, then `seeky-eval` and `seeky-bench` shall return a stable typed error with a nonempty location and shall not panic; JSONL/TSV/TREC readers shall be fuzzed with arbitrary bytes. | fuzz targets for JSONL, TSV, TREC, and report readers; `harness_never_panics_on_malformed_inputs` | Implemented (WP-1.1) |
 | SPEC-0003-R15 | WP-1.2 | `seeky-bench` shall expose the `index`, `eval`, `perf`, `compare`, and `report` subcommands with the required flags in §4.8, resolve corpus names only through built-in SDC mappings or `bench/datasets/<dataset-id>/manifest.json`, and reject unknown, conflicting, or unsupported flag combinations before touching the engine. | `cli_exposes_all_five_subcommands_and_flags`; `unknown_or_conflicting_flags_fail_before_engine_open`; corpus-resolution tests | Implemented (WP-1.2) |
 | SPEC-0003-R16 | WP-1.2 | Before any run, `seeky-bench` shall capture the privacy-safe environment of §4.9 and hash the semantic engine/ranking configuration with SHA-256 over canonical JSON excluding paths, credentials, output locations, and wall-clock values; a second run with the same effective configuration shall produce the same hash. | `combined_config_hash_is_path_independent_and_semantic`; `semantic_changes_change_config_hash`; `environment_capture_contains_no_user_or_private_path` | Implemented (WP-1.2) |
-| SPEC-0003-R17 | WP-1.2 | When `index` runs, it shall add the selected corpus roots through the `Engine` API with watching disabled for deterministic benchmark indexing, wait for the requested coverage, and write an index metadata sidecar binding corpus hash, code configuration, config hash, model hashes, counts, and timings; `eval` and `perf` shall reject a sidecar that does not match. | `index_writes_metadata_and_disables_watching`; `eval_rejects_mismatched_index_metadata`; `index_reuses_only_compatible_data_directory` | Implemented (WP-1.2) |
-| SPEC-0003-R18 | WP-1.2 | When `eval` runs, it shall load exactly one frozen split/configuration, issue the fixed queries through `Engine::search` in deterministic query-ID order, request at least the maximum metric cutoff, build a document TREC run and, where supported, a mapped passage run, evaluate them with `seeky-eval`, and atomically write `run.trec` (documents), optional `run.passages.trec`, `results.json`, `summary.md`, the environment, the config snapshot, and checksums. | `eval_writes_complete_reproducible_artifact_set`; `eval_query_order_is_deterministic`; `eval_rejects_insufficient_result_depth` | Implemented (WP-1.2) |
-| SPEC-0003-R19 | WP-1.2 | When `compare` runs, it shall validate identical report/evaluator schema versions, dataset, split, judgment-set, query membership, and compatible metric definitions, compute paired statistics and the requested gate, and write a comparison report without rerunning the engine. | `compare_requires_compatible_runs`; `compare_writes_paired_statistics`; `compare_never_opens_engine` | Implemented (WP-1.2) |
+| SPEC-0003-R17 | WP-1.2 | When `index` runs, it shall add the selected corpus roots through the `Engine` API with watching disabled for deterministic benchmark indexing, wait for the requested coverage, and write an index metadata sidecar binding corpus hash, code configuration, config hash (of the configuration that makes an index: without the ranking and its reranker, the version of the pipeline, and the versions of the derived sets, which change no index, so that variants of the ranking share one), model hashes, counts, timings, and `readers`: what the index has read besides plain documents, that is the text of PDF files (`pdf`), by recognition the text of scanned pages (`ocr`), the picture files (`images`), and the model that recognized the text (`recognizer`, read from the index after indexing). A run without a model shall read PDF files as the application does. `index` shall index picture files only with `--with-images`, which turns the setting of the application on before the roots are added. With the flag and no model that reads the text in images, or without a text model, in whose lane the engine recognizes text, `index` shall stop with `IMAGE_READER_MISSING` before it creates anything. Without the flag, when the selected roots hold pictures, it shall say on standard error how many are not in the index, that the application leaves them out by default too, and the name of the flag. When the selected roots hold PDF files and the run has no PDF reader, `index` shall stop with `PDF_READER_MISSING` before it creates anything, unless `--without-pdf` asks for an index without their text; a run shall add nothing to an index that has read other files; the recognizer is not part of this rule, since a run can name it only from the text that it has recognized. `perf` follows both rules for the indexes that it makes. Those indexes take the classes of files that the searched index has: source code (`--code-enabled`), and pictures, for which `perf` stops with `IMAGE_READER_MISSING` when nothing can read them. `eval` and `perf` shall reject a sidecar that does not match, and one from before `readers`. | `index_writes_metadata_and_disables_watching`; `eval_rejects_mismatched_index_metadata`; `index_reuses_only_compatible_data_directory`; `a_ranking_variant_uses_the_same_index`; `a_corpus_with_pdf_files_needs_a_pdf_reader`; `without_pdf_takes_no_reader_even_when_one_is_there`; `an_index_is_not_filled_by_a_run_that_reads_other_files`; `perf_makes_its_own_index_by_the_same_rule`; `perf_makes_its_own_index_with_the_pictures_of_the_searched_one`; `perf_indexes_the_source_code_of_a_code_enabled_run`; `with_images_puts_the_pictures_into_the_index_and_says_so`; `with_images_needs_a_model_that_reads_pictures`; `a_pack_without_a_text_model_recognizes_nothing`; `a_corpus_with_pictures_says_how_many_the_index_leaves_out`; `an_index_with_pictures_is_not_filled_by_a_run_without_them`; `an_index_from_before_the_pictures_still_loads` | Implemented (WP-1.2, S1.13, S1.3) |
+| SPEC-0003-R18 | WP-1.2 | When `eval` runs, it shall load exactly one frozen split/configuration, issue every query that the split and the configuration select (§4.4; with `code_enabled`, all nine categories) through the search session of the application (R41) in deterministic query-ID order, request at least the maximum metric cutoff, build a document TREC run and, where supported, a mapped passage run, evaluate them with `seeky-eval`, and atomically write `run.trec` (documents), optional `run.passages.trec`, `results.json`, `summary.md`, the environment, the config snapshot, and checksums. | `eval_writes_complete_reproducible_artifact_set`; `eval_query_order_is_deterministic`; `eval_rejects_insufficient_result_depth`; `a_code_enabled_run_asks_every_question` | Implemented (WP-1.2, S1.13) |
+| SPEC-0003-R19 | WP-1.2 | When `compare` runs, it shall validate identical report/evaluator schema versions, dataset, split, judgment-set, query membership, compatible metric definitions, and the same pipeline (R43), compute paired statistics and the requested gate, and write a comparison report without rerunning the engine. | `compare_requires_compatible_runs`; `compare_writes_paired_statistics`; `compare_never_opens_engine`; `compare_refuses_two_pipelines_without_an_adr` | Implemented (WP-1.2, S1.13) |
 | SPEC-0003-R20 | WP-1.2 | When `report` runs, it shall render a new Markdown report solely from an existing validated results JSON, without recomputing metrics or reading corpus content, and shall refuse to overwrite differing report content without explicit `--overwrite`. | `report_recomputes_nothing`; `report_requires_existing_results`; `report_overwrite_requires_flag` | Implemented (WP-1.2) |
 | SPEC-0003-R21 | WP-1.2 | If `eval` targets `test`, then it shall require a valid predeclared confirmation manifest, clean source, a matching frozen judgment set, and an append-only matching exposure ledger; it shall record each confirmation before its first query, update only SPEC-0004's `test_exposure` field on the first-ever exposure, allow only the declared baseline and at most two candidate configurations, forbid rerunning a completed confirmation, and never expose a tuning path. | `test_eval_requires_confirmation_and_clean_tree`; `test_exposure_is_written_before_first_query`; `test_rejects_new_or_modified_configs`; `completed_confirmation_cannot_rerun`; `later_confirmation_does_not_rewrite_test_exposure` | Implemented (WP-1.2) |
 | SPEC-0003-R22 | WP-1.2 | The harness shall not write query text, document text, document file names, absolute paths, user names, or secrets to results, Markdown reports, logs, or diagnostics; committed reports for private datasets shall contain aggregate metrics only. | privacy scan of golden artifacts; `private_report_omits_per_query_and_paths`; logging review | Implemented (WP-1.2) |
-| SPEC-0003-R23 | WP-1.5 | Each public dataset shall have a versioned manifest in `bench/datasets/<dataset-id>/manifest.json` recording source revision/URLs, terms/license, expected hashes, local file hashes, split files, corpus layout, and transformation version; download scripts shall run offline after download, verify hashes and terms, and never commit or redistribute bulk data. | `dataset_manifest_requires_license_source_and_hashes`; `dataset_download_rejects_hash_or_terms_mismatch`; repository-size/license inspection | Implemented (WP-1.5) |
-| SPEC-0003-R24 | WP-1.5 | When a public dataset is prepared, the tools shall produce BEIR files with explicit `dev`/`test` mappings, stable query IDs, categories and language slices required by §4.2, deterministic constructed cross-lingual pairs, and a dataset fingerprint; the same inputs, transform version, and seed shall yield identical files and fingerprint. | `public_dataset_transform_is_byte_deterministic`; `constructed_cross_lingual_pairs_are_stable`; `manifest_splits_categories_and_languages_validate` | Implemented (WP-1.5) |
+| SPEC-0003-R23 | WP-1.5 | Each public dataset shall have a versioned manifest in `bench/datasets/<dataset-id>/manifest.json` recording source revision/URLs, terms/license, expected hashes, local file hashes, split files, corpus layout, and transformation version; download scripts shall run offline after download, verify hashes and terms, and never commit or redistribute bulk data. | `manifest_requires_license_source_and_hashes`; `download_rejects_hash_mismatch`; `download_rejects_terms_mismatch`; repository-size/license inspection | Implemented (WP-1.5) |
+| SPEC-0003-R24 | WP-1.5 | When a public dataset is prepared, the tools shall produce BEIR files with explicit `dev`/`test` mappings, stable query IDs, categories and language slices required by §4.2, deterministic constructed cross-lingual pairs, and a dataset fingerprint; the same inputs, transform version, and seed shall yield identical files and fingerprint. | `transform_is_byte_deterministic`; `prepare_is_deterministic`; `constructed_pairs_are_stable_and_record_both_languages`; `manifest_requires_both_splits`; `manifest_rejects_code_category_and_unknown_slice`; `beir_categories_and_language_slices_are_enforced` | Implemented (WP-1.5) |
 | SPEC-0003-R25 | WP-1.6 | When `perf` measures search, it shall time each requested stage/condition on a fixed `dev` query set, discard warm-up, compute p50/p95/p99 with bootstrap confidence intervals, and require at least 1,000 query samples per stage or 30 repetitions of the fixed set before a value is budget-eligible. | `perf_latency_percentiles_match_reference`; `perf_bootstrap_ci_matches_fixed_seed_reference`; `undersampled_perf_is_marked_not_budget_eligible` | Implemented (WP-1.6) |
 | SPEC-0003-R26 | WP-1.6 | When `perf` runs indexing/interference suites, it shall measure query-embedding batch-1 latency, extraction files/s and MB/s, embedding passages/s, lexical and semantic time-to-searchable, and S5 interference ratio using the same query set and hardware as the idle run. | `perf_indexing_and_embedding_metrics_are_present`; `time_to_searchable_uses_first_matching_result`; `interference_ratio_matches_hand_calculation` | Implemented (WP-1.6) |
 | SPEC-0003-R27 | WP-1.6 | When `perf` runs resource/startup/distribution suites, it shall record idle and peak RSS with scope and sampling interval, separate page-cache bytes where available, index bytes per 1k passages, cold start to Instant- and semantic-capable, and optional installer/download/OCR/visual/energy fields without inventing unavailable measurements. | `perf_resources_match_reference_fixture`; `perf_startup_marks_cold_and_scope`; `unavailable_optional_metrics_are_explicit` | Implemented (WP-1.6) |
@@ -92,7 +92,7 @@ All requirements are open. The WP column names the implementation owner.
 | SPEC-0003-R29 | WP-1.8 | When `compare --gate wp1.8` runs, it shall require two clean `sdc-smoke-v1` `dev` evaluations in the default configuration with identical corpus, judgment set, config hash, query membership, OS family/architecture, and hardware tier; compare macro nDCG@10 over the eight non-code categories; and pass only when the candidate drop from the baseline is at most 1.0 nDCG point. | `wp18_gate_passes_at_exactly_one_point_drop`; `wp18_gate_fails_above_threshold`; `wp18_requires_eight_non_code_categories_and_same_config` | Implemented |
 | SPEC-0003-R30 | WP-1.8 | The WP-1.8 gate shall fail unless every `sdc-smoke-v1` query and judgment is verified or adjudicated (by a human or model reviewer, ADR-0026), the judgment set is frozen with `test_exposure` not applicable, no source-code document or `code_search` query is present, and the baseline commit matches the supplied current-`main` SHA. | `wp18_rejects_unverified_or_draft_smoke_data`; `wp18_rejects_code_results`; `wp18_rejects_non_main_baseline` | Implemented |
 | SPEC-0003-R31 | WP-1.8 | Before passing WP-1.8, `compare` shall validate ranking invariants and rerun determinism: unique targets, contiguous ranks, finite nonincreasing scores, complete expected query coverage, only default documents, and identical target order in a second clean run of the same candidate. | `wp18_ranking_invariants_reject_bad_runs`; `wp18_requires_identical_repeat_order`; boundary tests for every invariant | Implemented |
-| SPEC-0003-R32 | WP-1.2 | Where a query declares structured filters, `seeky-bench` shall apply the supported extension/date/folder/size predicates exactly to corpus metadata, report whether filtering was pushed into retrieval or applied to returned hits, and fail with a typed error when required metadata is unavailable rather than ignoring a filter. | `filters_are_applied_exactly_and_reported`; `unsupported_filter_metadata_is_an_error`; `post_filtering_does_not_hide_truncated_depth` | Implemented (WP-1.2) |
+| SPEC-0003-R32 | WP-1.2 | Where a query declares structured filters, `seeky-bench` shall apply the supported extension/date/folder/size predicates exactly to corpus metadata, report whether filtering was pushed into retrieval or applied to returned hits, and fail with a typed error when required metadata is unavailable rather than ignoring a filter. A declared folder is looked up in the indexed root that holds it, never in a root that is chosen by its position. A question whose list was cut before such a filter shall fail the run. A filter that is typed in the text of a question belongs to the search that is measured: the list that the application shows is its result, a match that the cut hid counts as not found, and the record shall say for how many questions this happened (`quality.cut_before_filter`). | `filters_are_applied_exactly_and_reported`; `unsupported_filter_metadata_is_an_error`; `post_filtering_does_not_hide_truncated_depth`; `a_code_enabled_run_looks_up_a_folder_in_the_root_that_holds_it`; `a_folder_goes_to_the_root_that_holds_it` | Implemented (WP-1.2) |
 | SPEC-0003-R33 | WP-4.12 | Where duplicate-cluster labels exist, the evaluator shall also compute `CollapsibleDuplicateRate@k` and family `Recall@k` on the duplicate-heavy slice exactly as §4.4 defines for gate Q4 (ADR-0036), judge collapsibility pairwise from cluster kind, recorded extension, and shared version clusters without union-find transitivity, keep `DuplicateRate@k` and literal `Recall@k` reported beside them, and report both new metrics unavailable when the dataset has no cluster labels. | `collapsible_duplicate_rate_matches_reference_value`; `collapsible_pairs_never_cross_extension_version_or_scan`; `family_recall_matches_reference_value`; `missing_clusters_report_metric_unavailable` | Implemented (WP-4.12) |
 | SPEC-0003-R34 | WP-1.1 | As disclosed secondary pool-completeness diagnostics (D-0105), the evaluator shall compute document `CondensedNdcg@k` (`condensed_ndcg_<k>`, filtering the full returned ranking to documents present in the query's judgments before truncating at `k` and applying the §4.4 linear-gain nDCG formula) and `UnjudgedRate@k` (`unjudged_rate_<k>`, fraction of the first `k` returned unique documents absent from the query's judgments, 0 when empty), and `seeky-bench` shall include `condensed_ndcg_10` and `unjudged_rate_10` in default quality reports without replacing the weighted primary or deciding any gate. | `condensed_ndcg_drops_unjudged_and_matches_reference_value`; `condensed_ndcg_equals_ndcg_when_all_returned_are_judged`; `unjudged_rate_counts_absent_qrels_at_cutoff`; `condensed_ndcg_and_unjudged_rate_parse_from_metric_ids` | Implemented (WP-1.1) |
 | SPEC-0003-R35 | WP-1.6 | `seeky-bench perf` shall accept `--stage reranked`, timing the `Reranked` emission of the progressive session path, and shall apply a run configuration whose `ranking` section it carries to the measured engine through `Engine::set_ranking_config` (SPEC-0002-R43) instead of refusing it, recording that configuration's version and hash in the run; every other stage name of §4.8 keeps its meaning, `single` stays the default, and an unknown or unsupported `--stage` still fails before the engine opens as R15 requires. | `perf_accepts_reranked_stage_and_ranking_config`; `unknown_or_conflicting_flags_fail_before_engine_open` stays green | Implemented |
@@ -101,6 +101,15 @@ All requirements are open. The WP column names the implementation owner.
 | SPEC-0003-R38 | WP-1.2 | When `perf` runs with the `measured_auto` backend, it shall register the complete measured component set before it calls `benchmark_providers()`: the ranking configuration, the reranker pack when reranking is enabled, and the OCR pack when one is installed (`SEEKY_OCR_DIR`), so that the `Auto` measurement covers query embedding, indexing embedding, reranking, and OCR; an optional pack that is absent shall leave its role unmeasured and stated as unmeasured, and shall never cause the whole measurement to report CPU. | `measured_auto_registers_reranker_and_ocr_before_benchmark` | Implemented |
 | SPEC-0003-R39 | WP-1.2 | The engine configuration snapshot a run writes shall carry one additive routing record per role — query embedding, indexing embedding, reranking, OCR — naming the policy in force (`auto`, `cpu`, or an explicit provider), the provider actually selected for that role, and whether that role was active, ready, or disabled; a role an `Auto` policy placed on the accelerator shall be recorded as such and never as `cpu`, and a role whose pack is absent shall not be recorded as active. The record is additive to the schema-2 snapshot of SPEC-0002-R42: a reader that ignores it keeps working, and the recorded configuration hash still covers only the semantic configuration. | `config_snapshot_records_per_role_hybrid_routing`; `combined_config_hash_is_path_independent_and_semantic` stays green | Implemented |
 | SPEC-0003-R40 | WP-1.2 | When `seeky-bench index` indexes an SDC corpus, it shall, before the engine opens and before the data directory or `--output` is created, compare the filesystem modification time of every file the selected roots declare in `corpus.jsonl` with that row's `metadata.modified_at`, in whole seconds with a tolerance of 2 seconds; if any file differs, it shall fail with exit 3 and `CORPUS_MTIME_MISMATCH`, naming the number of differing and checked files and the restamp command (`PYTHONPATH=tools/sdc-generator python -m sdc_generator stamp-mtimes --output <tree>`). A row whose `modified_at` is missing or unparseable, or whose file is missing, shall fail with exit 3 and a typed message, never a panic, whether or not a judgment set is published. BEIR datasets declare no dates and are not checked; the `perf` fresh-index suites (`indexing`, `interference`) measure cost, not ranking, and are not checked. Rationale: the engine answers date filters from the indexed mtime, and a checkout or copy loses the dates the generator stamps (decision D-0095), which silently made every date-windowed query unanswerable. Plan [`2026-12-08-declared-mtimes-and-navigational-fusion`](../plans/2026-12-08-declared-mtimes-and-navigational-fusion/plan.md). | `index_rejects_sdc_tree_without_declared_mtimes`; `index_accepts_sdc_tree_with_declared_mtimes`; `index_does_not_check_mtimes_for_beir_datasets`; `index_rejects_sdc_row_with_missing_or_unparseable_modified_at`; `index_rejects_sdc_tree_with_a_missing_declared_file`; generator `test_stamp_mtimes_restores_declared_dates_after_a_pin` | Implemented |
+| SPEC-0003-R41 | S1.13 | Every command that searches (`eval`, `bakeoff`, `perf`, `idle`, `ocr`, and the gate of R29) shall run the search session of the application (SPEC-0002-R69) with the `RankingConfig` that the engine holds, and shall offer no other ranking. One place of the harness shall start every search. | `every_command_that_searches_runs_the_app_pipeline` (inspection of the callers, and one run of each command); `the_search_side_runs_and_names_the_app_pipeline` (`ocr`, whose pages need a pack) | Implemented (S1.13) |
+| SPEC-0003-R42 | S1.13 | Where a run configuration has a `ranking` section, the harness shall lay it over the `RankingConfig` that ships: a knob that the section does not name keeps the value of the application, a knob that does not exist is refused with its name before the engine opens a search, and a `version` other than that of the build is refused. A section that reranks shall name `rerank.latency_budget_ms`, and is refused when it does not: with the time limit of the application (`null`), how busy the computer is decides which searches are reranked, and a run that compares orders needs a limit that no search reaches. A ranking that reranks shall be refused while no reranker is loaded, because no search would run it. | `a_ranking_section_changes_only_what_it_names`; `an_unknown_ranking_knob_is_refused_by_name`; `a_ranking_that_reranks_names_its_time_limit`; `a_ranking_that_reranks_needs_the_reranker` | Implemented (S1.13) |
+| SPEC-0003-R43 | S1.13 | Every record of a run that searches shall name its pipeline in `system.pipeline` (§4.6): the name, its version (SPEC-0002-R4), whether the ranking is the one that ships, the knobs that differ, the version and hash of the ranking, the version of each derived set of the index (SPEC-0002-R70), and the `readers` of that index (R17), which are those of the index and not of the run that searches it. The summary of a record shall name the four readers. The harness shall wait, before the first query, until each derived set is made by the rules of this build at the present size of the index (SPEC-0002-R70), and fail with `DERIVED_SET_STALE` when that does not happen. The version of the pipeline, those of the derived sets, and the readers shall enter `config_hash`. `compare` shall accept two records that differ only in knobs of the ranking, and its report shall name each of these knobs with both values, and the two commits. It shall refuse every other difference of pipeline or configuration, naming each reader that differs, also the pictures and the recognizer, and a record that names no pipeline, unless `--allow-config-change ADR-NNNN` names the decision. `bakeoff --stage deploy` shall refuse, before the first measurement and in the words of `compare`, arms whose indexes differ in whether PDF files, scanned pages, or pictures were read; the recognizers may differ, and its summary shall name that of each arm. The gate of R29 keeps its stricter rule: the same `config_hash`, or an ADR. | `the_record_names_the_pipeline_and_each_derived_set`; `compare_refuses_two_pipelines_without_an_adr`; `compare_refuses_a_record_without_a_pipeline`; `compare_names_the_ranking_knobs_that_differ`; `a_stale_derived_set_stops_the_run_by_its_name`; `compare_refuses_two_recognizers`; `a_record_without_pictures_and_recognizer_says_it_has_none`; `the_files_of_an_index_show_what_it_has_read`; `bakeoff_deploy_refuses_arms_that_read_different_files`; `bakeoff_deploy_names_the_recognizer_of_each_arm` | Implemented (S1.13) |
+| SPEC-0003-R44 | S1.14 | The record shall give the number of distinct questions, in total and by kind (SPEC-0004-R30), the kind of each question, and the older judgment sets that its set replaces. Where `compare` receives several pairs of records (`--pair <baseline>,<candidate>`), it shall count a question that is in more than one pair once, with its values in the newest set that holds it, and shall draw questions, not rows, for the interval and the test. A question is `<line>/<query_id>`, where the line is the oldest set that its own set replaces (`supersedes`), or its own set. `compare` shall refuse two pairs that hold the same question when neither set replaces the other, and pairs that are not all of the same two systems. `config_hash` holds what an index has read, so two sets whose corpora differ in pictures or scans are not of the same two systems, and the refusal names what differs in the readers. | `a_question_in_two_sets_counts_once`; `the_newest_judgments_of_a_question_count`; `questions_of_unrelated_datasets_never_merge`; `compare_joins_sets_and_reads_gate_q2`; `compare_refuses_pairs_that_are_not_two_systems`; `the_record_counts_the_questions_of_each_kind` | Implemented (S1.14) |
+| SPEC-0003-R45 | S1.14 | `compare` shall read gate Q2 on groups with at least 50 distinct questions. It shall report a smaller group with its size and join it with its parent: a kind with its category; a category with its family (*names*: `filename_partial`; *exact*: `exact_identifier` and `mixed_semantic_metadata`; *content*: the other categories of the default configuration); a family, a language slice, or `code_search`, with the whole set. Where the parent is small as well, the next larger group decides; where the whole set is small, no group does, and the gate is not applicable. It shall name each small group whose loss is more than 2.0 points with an interval below zero. | `a_small_group_is_joined_with_its_parent`; `a_small_group_with_a_clear_loss_is_named`; `gate_q2_reads_the_large_groups_and_names_the_small_ones` | Implemented (S1.14) |
+| SPEC-0003-R46 | S1.7 | `seeky-bench desk-check --index <dir> --output <dir>` shall make queries of the kinds of SPEC-0004-R30 from a copy of an index of the user, run them as R41 says in the scratch copy of R48, and write numbers only: per kind the number of queries, how often the target is first and in the first ten, and MRR@10; for each query its kind, its number, and the place of its target; one digest of all queries; and the proportions of that index (kinds of files, copies, files without text, long files) beside those of `sdc-desk`. With `--baseline <desk-check.json>` it shall compare the two runs query by query, and refuse when their digests differ. The same files shall give the same queries, also from an index that was made again by a build that reads and cuts them the same way. With `--questions-from <dir>` it shall make the queries from another index of the same files, ask in `--index` those whose targets are all there, write how many it did not ask, and compare the queries that both runs asked. With `--leave-out <folder>` it shall make no query from a file below a folder of that name. It shall keep every query and list in memory, and shall write no query, title, name, path, or text of a file, in no output, message, or log. | `desk_check_writes_numbers_only`; `desk_check_compares_only_the_same_queries`; `desk_check_asks_for_as_many_results_as_the_application`; `desk_check_makes_the_same_questions_of_the_files_indexed_in_another_order`; `the_order_of_the_files_changes_no_question`; `a_family_is_the_files_with_the_same_passages`; `desk_check_asks_the_questions_of_another_index`; `a_question_keeps_its_number_when_one_before_it_is_not_asked`; `desk_check_leaves_out_the_files_of_a_folder`; `a_file_that_is_left_out_gives_no_question_and_stays_a_rival`; `a_language_with_few_files_is_joined_with_the_others` | Implemented (S1.7) |
+| SPEC-0003-R47 | S1.8 | `seeky-bench blind --index <dir> --queries <file> --lists <file>` shall write the lists of one system: for each query, up to `--depth` files (20 by default) with their passages, and the place of each in the index. `blind --baseline <lists> --candidate <lists> --output <dir>` shall make one HTML file from two of them, of two configurations or of two builds. The file opens without a server or a network. For each query whose lists differ it shows both, with the side of each system drawn at random, and the answers *left*, *right*, and *the same*; it counts equal lists without showing them. Nothing on the page, in its text or in its source, shall say which side is new. The page shall export the answers only; `blind --score <answers> --key <key>` shall read them with the key file, and print totals. | `blind_pairs_hide_which_side_is_new`; `blind_scores_answers_with_the_key` | Implemented (S1.8) |
+| SPEC-0003-R48 | S1.7, S1.8 | `desk-check` and `blind` handle data of a person. They shall search in a scratch copy of `--index`, made inside the folder of their output, with indexing, watching, and the check of the roots off, and shall delete it at the end, also after an error; one that a stopped run left is deleted before the next. The index of `--questions-from` is copied, refused, and deleted as `--index` is. They shall never write to `--index`, shall refuse it when it is the data folder that the application uses, and shall refuse each path that they write (`--output`, `--lists`) and each file of lists, answers, or keys that they read when it is inside a Git repository. A file of queries may be inside one, since a published set is public; the queries that come from an index of a person are never written (R46). The settings that are saved in the index apply. When they rerank, the reranker shall have no time limit (R42), and the record names that (R43). | `the_saved_reranker_of_an_index_has_no_time_limit`; `desk_check_does_not_write_to_the_index_and_deletes_its_copy`; `desk_check_refuses_the_folder_of_the_application`; `desk_check_refuses_a_path_in_a_repository`; `the_lists_of_an_index_have_its_files_and_leave_it_unchanged`; `blind_refuses_the_live_index_and_each_path_in_a_repository`; `the_scratch_copy_is_gone_after_lists_that_fail` | Implemented (S1.7, S1.8) |
+| SPEC-0003-R49 | S1.14 | Where a query says `answer = "family"` (SPEC-0004-R30), the evaluator shall read its document and passage metrics by family of exact copies, as §4.4 defines: a returned copy of a judged file counts as that file, a second copy keeps its place and counts for nothing, and the ideal list has each family once. A query without `answer`, or with `answer = "file"`, shall keep the metrics of before. | `a_copy_counts_as_the_file_it_copies`; `a_second_copy_takes_a_place_and_gives_nothing`; `metrics_without_an_answer_field_do_not_change` | Implemented (S1.14) |
 
 Status: `Open` → `Implemented` (code and tests merged, tagged with the WP) →
 `Verified` (applicable benchmark gate passed with a linked report). The
@@ -128,6 +137,8 @@ seeky-eval/src/
   run.rs       TREC run, run rows, target mapping
   metrics.rs   metric definitions and per-query aggregation
   stats.rs     paired randomization, bootstrap, Holm
+  groups.rs    the groups of questions that gate Q2 reads (R45)
+  sets.rs      one comparison over several judgment sets (R44)
   report.rs    versioned report object and schema validation
   error.rs     EvalError
   lib.rs       stable re-exports
@@ -199,6 +210,8 @@ pub struct Query {
     pub configuration: EvaluationConfiguration,
     pub split: Split,
     pub filters: Option<serde_json::Value>,
+    pub kind: Option<QueryKind>,      // SPEC-0004-R30
+    pub answer: Option<AnswerUnit>,   // SPEC-0004-R30; none = File
 }
 
 #[derive(Clone, Debug)]
@@ -225,6 +238,7 @@ pub struct Dataset {
     pub fingerprint: String,
     pub judgment_set_id: String,
     pub judgment_set_hash: String,
+    pub supersedes: Vec<String>,      // sets that this one replaces, newest first
     pub split: Split,
     pub configuration: EvaluationConfiguration,
     // Private validated maps; accessors return slices/iterators.
@@ -259,6 +273,7 @@ pub struct Comparison {
     pub paired_queries: usize,
     pub seed: String,
     pub metrics: BTreeMap<String, PairedStatistic>,
+    pub groups: Vec<GroupComparison>, // nDCG@10 of each group (R45)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -325,6 +340,12 @@ pub fn compare(
     candidate: &EvaluationResult,
     options: &StatsOptions,
 ) -> Result<Comparison, EvalError>;
+pub fn compare_sets(                  // R44
+    pairs: &[SetPair<'_>],
+    options: &StatsOptions,
+    baseline_name: &str,
+    candidate_name: &str,
+) -> Result<JoinedComparison, EvalError>;
 pub fn write_report_json(report: &Report, path: &Path) -> Result<(), EvalError>;
 pub fn write_report_markdown(report: &Report, path: &Path) -> Result<(), EvalError>;
 ```
@@ -355,6 +376,9 @@ judgments, passage judgments, duplicate families, and data fingerprints.
 | `REPORT_INVALID` | Required report field absent or inconsistent |
 | `TEST_NOT_ALLOWED` | Test guard, confirmation, exposure, or clean-tree failure |
 | `INDEX_INCOMPATIBLE` | Data directory metadata does not match run |
+| `PDF_READER_MISSING` | The corpus has PDF files, the run has no PDF reader, and `--without-pdf` was not given (R17) |
+| `IMAGE_READER_MISSING` | `--with-images` was given and the run has no model that reads the text in images, or no text model (R17) |
+| `DERIVED_SET_STALE` | A derived set of the index is still not the one of this build after ten minutes (R43) |
 | `PRIVACY` | A public artifact would contain private content or paths |
 
 Messages may change; codes and conditions may not.
@@ -604,6 +628,21 @@ Gate Q4 uses two further metrics on the same slice (ADR-0036, R33):
 The collapsible rate deliberately omits the engine's SimHash and size-ratio
 thresholds (SPEC-0010-R29): those are the mechanism under test.
 
+**One file in several places (v0.9, R49).** The application shows one copy of a file. A
+judgment set that marks each copy as relevant asks for all of them, and a perfect answer
+with one of three copies gets 0.47 nDCG. So a query may say `answer = "family"`
+(SPEC-0004-R30). For such a query the families are the `exact_byte` clusters only, and:
+
+- the judged targets are the families of the judged files; a family has the best grade of
+  its judged members;
+- the first returned member of a family has the grade of the family. Each later member
+  keeps its rank and has gain 0;
+- the ideal sum, and the denominator of `Recall@k`, have each family once;
+- a passage of a copy is the passage at the same offsets of the judged file.
+
+Versions, near-duplicates, scans, and the same text in another format are other files: the
+set judges them one by one. `answer = "file"` (the default) uses the definitions above.
+
 Pool-completeness diagnostics (D-0105, R34) are secondary, disclosed metrics
 that never replace `weighted_primary` and never decide a gate:
 
@@ -625,13 +664,17 @@ including those whose zero convention is defined above, and report
 
 Aggregates are:
 
-- `macro`: arithmetic mean of per-query values.
+- `macro`: arithmetic mean of per-query values. It is the first number of `sdc-desk-v1`,
+  where every kind has the same number of questions and so weighs the same
+  (SPEC-0004-R31).
+- `kind`: macro within each kind (SPEC-0004-R30), where the set has kinds.
 - `category`: macro within each `QueryCategory`, including `code_search` only in
   a code-enabled evaluation.
 - `language`: macro within each `LanguageSlice`, reported separately.
 - `weighted_primary`: `0.35*Pt + 0.35*En + 0.15*CrossLingual + 0.15*Other`
   of macro nDCG@10 over `configuration = default` queries. All four slices must
-  be present; missing slices are an error, never reweighted. In a code-enabled
+  be present; missing slices are an error, never reweighted. It is reported for
+  `sdc-desk-v1` and decides nothing there. In a code-enabled
   evaluation it is still computed over the same eight default-configuration
   categories, so its change reflects retrieval/index pollution; code results
   remain separate.
@@ -681,6 +724,14 @@ For each metric and paired query ID set:
 - **Paired input validation.** Query IDs and slice/category assignments must be
   identical; differing metric cutoffs, datasets, or splits fail. Input metric
   values are the already computed ratios, not rounded report values.
+- **Several sets (v0.9, R44).** Each pair is validated by itself. Then the questions of
+  all pairs become one sorted list, with each question once, and the procedures above run
+  over it with `<line>/<query_id>` as the query ID. The weighted primary is computed again
+  from these questions, and is absent when one of its four slices is.
+- **Groups (v0.9, R45).** The same procedures run for nDCG@10 over the questions of each
+  group: the whole set, each language slice, category, and kind, and each family that has
+  a category with too few questions and more questions than this category. A group with 50
+  questions or more decides by itself.
 
 Latency bootstrap uses the same primitive with purposes
 `latency-bootstrap` and keys `"<b>:<sample-index>"`; the resample statistic is
@@ -725,7 +776,10 @@ present, except a comparison may carry a pointer to both source results.
     "fingerprint": "<sha256>",
     "judgment_set_id": "sdc-smoke-v1",
     "judgment_set_hash": "<sha256>",
+    "supersedes": [],
     "query_count": 40,
+    "distinct_questions": 40,
+    "kinds": {},
     "query_set_sha256": "<sha256>",
     "visibility": "public"
   },
@@ -733,7 +787,19 @@ present, except a comparison may carry a pointer to both source results.
     "system_id": "lexical-b0",
     "config_hash": "<sha256>",
     "models": [],
-    "provider": "cpu"
+    "provider": "cpu",
+    "pipeline": {
+      "name": "app",
+      "version": 3,
+      "ranking": "shipped",
+      "changed": {},
+      "ranking_version": 2,
+      "ranking_sha256": "<sha256>",
+      "ranking_config": {},
+      "base_config_hash": "<sha256>",
+      "derived_sets": [{"name": "common_terms", "version": "<sha256>"}],
+      "readers": {"pdf": true, "ocr": true, "images": false, "recognizer": "<engine id>@<engine revision>/<preprocessing version>"}
+    }
   },
   "command": ["seeky-bench", "eval", "--corpus", "sdc-smoke"],
   "quality": {
@@ -780,14 +846,19 @@ measurements. Required semantics for fields beyond this example:
 | `environment` | Object from §4.9; no hostname, user, or absolute path |
 | `dataset` | Exact hashes and split/configuration; per-query coverage fields |
 | `system.models` | Ordered list of `{id, task, variant, sha256, provider}` or empty |
+| `system.pipeline` | R43. `name` is `app`. `version` is the number of SPEC-0002-R4, which a commit that changes the order raises. `ranking` is `shipped` or `variant`; `changed` maps the path of each knob that differs from the shipped ranking to its value (`"fusion.k": 30`), and is empty for `shipped`. `ranking_config` is the whole ranking configuration, with every knob; `ranking_sha256` is the hash of its canonical JSON (SPEC-0010-R4). `base_config_hash` is the hash of §4.9 without the ranking, without the reranker and its provider, which a knob switches on, and without the name of the run, so that two rankings of one pipeline can be told from two pipelines. `derived_sets` is sorted by name; `version` is the SHA-256 of the rules, not of the terms. `readers` says whether the searched index read the text of PDF files (`pdf`) and, by recognition, the text of scanned pages (`ocr`; of pictures only with `images`), and whether the picture files are in it (`images`; a record without the field has none). `recognizer` is the model that recognized the text, as `<engine id>@<engine revision>/<preprocessing version>`; when the index has more than one, all of them, sorted and joined with `, `; absent when no file of the index has recognized text. The application does not record the readers, so for `desk-check` and `blind` the index shows them: a PDF file has a passage, a text comes from recognition, the saved setting for pictures, and the recognizer of each file with recognized text. A record from before v0.9 has no `pipeline`: it is of an unknown pipeline |
+| `dataset.distinct_questions`, `dataset.kinds` | Number of distinct questions, and a map from kind to number; empty when the set has no kinds |
+| `dataset.supersedes` | The judgment sets that this one replaces, the newest first (`["sdc-v2", "sdc-v1"]` for `sdc-v3`); empty for a set that replaces none |
 | `quality.filter_mode` | `none`, `pushdown`, or `post`; records whether structured metadata filters were applied by retrieval or to returned hits |
+| `quality.cut_before_filter` | Number of questions with a filter in their text that acted after the candidates had been cut, and whose list is shorter than the largest cutoff (R32); absent when there is none |
+| `quality.without_answer` | What the run shows for the questions without an answer (SPEC-0004-R32): `{questions, empty_lists, files_shown, files_without_a_word}`, the last two as means for a question; absent when the set has none. No average, no test, and no gate reads it |
 | `quality.macro` | `ndcg_10`, `mrr_10`, `recall_100`, `success_1`, plus optional passage/snippet metrics; `null` only where the dataset makes the metric unavailable |
 | `quality.weighted_primary` | Exact §4.4 weighted value over the eight default-configuration categories; code-enabled runs report the same eight-category subscore plus separate code metrics |
-| `quality.slices` | Map of `language` / `category` / `configuration` groups, each with query count and metrics |
-| `quality.per_query` | Local/public only; list of `{query_id, category, language_slice, metrics}` sorted by query ID; never query text |
+| `quality.slices` | Map of `language` / `category` / `configuration` groups, and of `kind` where the set has kinds, each with query count and metrics |
+| `quality.per_query` | Local/public only; list of `{query_id, category, kind, language_slice, metrics}` sorted by query ID, with `kind` null where the set has no kinds; never query text |
 | `performance` | The object in §4.10 or null |
-| `comparisons` | Baseline/candidate IDs, paired query count, seed, per-metric `{delta, delta_points, ci95, p_value, holm_p, significance}`; no raw private content |
-| `gates` | List of `{id, status, threshold, observed, details}` with status `pass`, `fail`, `not-applicable` |
+| `comparisons` | Baseline/candidate IDs, paired query count, seed, per-metric `{delta, delta_points, ci95, p_value, holm_p, significance}`; `commits`, the commit of each side; `ranking_knobs`, a map from the path of each knob that differs to its two values, empty when none differs and absent when a record names no pipeline; `groups` (R45), a list of `{group, questions, delta_points, ci95_low, ci95_high, p_value, reading, joined_with}`, where `reading` is `holds`, `fails`, `small`, or `small_with_clear_loss`, and `joined_with` names the larger group that decides for a small one; `sets` (R44), one `{judgment_set_id, fingerprint, questions, counted, commits}` for each pair that was joined, and then `dataset` describes all of them: names joined with `+`, and the SHA-256 of the list where a hash differs; `without_answer`, one `{judgment_set_id, baseline, candidate}` for each set with questions without an answer, where a side is null when its record does not count them; no raw private content |
+| `gates` | List of `{id, status, threshold, observed, details}` with status `pass`, `fail`, `not-applicable`. `compare` writes one row `Q2` for each candidate (R45): the worst group that decides, the groups that fail, and the small ones with a clear loss |
 | `decision` | `adopt`, `reject`, `inconclusive`, or `not-applicable`, plus bounded text; a harness never invents a bake-off ADR decision |
 | `artifacts` | Relative filenames and digests only; no absolute paths |
 
@@ -824,11 +895,19 @@ but never content or paths.
 ## 5. Reproduction
 ```
 
-Quality writes a system table ordered baseline first with weighted nDCG@10 and
-the pt/en/cross-lingual/other columns, Recall@100, MRR@10, then per-category
-rows and paired differences with 95% CIs and p-values. A missing slice/metric
+Quality writes a system table ordered baseline first with the number of
+questions, macro and weighted nDCG@10 (§4.4), the pt/en/cross-lingual/other
+columns, Recall@100, and MRR@10, then per-category rows and paired differences
+with 95% CIs and p-values. A missing slice/metric
 is `—`; the writer must not turn `null` into 0. Performance uses the S1/S2/S3,
 passages/s, RSS idle/peak, disk/1M, download columns; missing values are `—`.
+The setup names the pipeline, the knobs that differ from the shipped ranking, and
+the derived sets, and it counts the distinct questions, by kind as well (R44). Below
+the paired differences, which a report of `compare` has too, one table for each
+candidate shows what gate Q2 reads in each group (R45), and each comparison names its
+two commits, or its sets with the commits of each, and the knobs that differ (R43).
+A set with questions without an answer adds one small table to the report, and one with both sides
+to a comparison.
 The Pareto section names `pareto.svg` only when that file exists, otherwise
 `Not generated`. Analysis uses query IDs, never query/document text. Decision
 uses the methodology rule and records an ADR only when a report owner did so;
@@ -842,8 +921,10 @@ every heading and row label.
 
 ### 4.8 `seeky-bench` commands and flags
 
-All commands require `--output <dir>` except `report`, accept
-`--seed <string>` (statistics only), and emit exit code 0 only on success.
+All commands require `--output <dir>` except `report`, `desk-questions`, and `blind` with `--lists` or
+`--score`, accept
+`--seed <string>` (statistics only; in `desk-check` and `desk-questions` it chooses the questions,
+`sdc-desk-v1` when none is given), and emit exit code 0 only on success.
 `eval`, `perf`, and `compare` also accept `--work-package <WP-x.y>`,
 `--spec <SPEC-NNNN>`, `--area <text>`, `--title <text>`,
 `--hypothesis <text>`, and repeatable `--gate-id <id>` to fill the template
@@ -855,15 +936,18 @@ under `<repo>`; external data directories are rendered as
 
 | Command | Required flags and behavior |
 |---|---|
-| `index` | `--corpus <id> --data-dir <dir> --config <path> [--code-enabled] [--fresh]`. Adds the dataset roots, indexes headlessly, disables watching, waits for each enabled capability (lexical always; semantic when configured), and writes `<output>/index.json` plus a run summary. `--fresh` is required to reuse a nonempty data directory. |
+| `index` | `--corpus <id> --data-dir <dir> --config <path> [--code-enabled] [--fresh] [--without-pdf] [--with-images]`. Adds the dataset roots, indexes headlessly, disables watching, waits for each enabled capability (lexical always; semantic when configured), and writes `<output>/index.json` plus a run summary. `--fresh` is required to reuse a nonempty data directory. `--without-pdf` indexes without the text of PDF files, also when the run has a reader (R17). `--with-images` indexes the picture files and needs a model that reads them and a text model, in a configuration with `semantic` true (R17). |
 | `eval` | `--corpus <id> --split <dev\|test> --config <path> --data-dir <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen\|deploy\|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean]`. Default `--limit` is 100; `--system-id` defaults to the config hash prefix. Dev defaults to `screen`; test requires `confirm`, `--confirmation`, clean tree, and §4.11. |
-| `perf` | `--corpus <id> --config <path> --data-dir <dir> [--suite <search,embedding,indexing,interference,resources,startup,all>] [--stage <single\|instant\|hybrid\|refined\|reranked>] [--query-cache <cold\|warm>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0\|T1\|T1-emulated\|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]`. `--split` is always `dev`; test is rejected. Defaults are `--suite all`, `--stage single`, `--query-cache warm`, 30 repetitions, all dev queries up to 1,000, and the tier detected from the environment. A `--config` whose file carries a `ranking` section is applied through `Engine::set_ranking_config` and measured (v0.6, R35); `--stage reranked` times the rerank emission of the progressive session path; `--query-cache cold` bypasses the query-embedding cache before each timed query (R36). `--tier T1-emulated` requires documented CPU affinity and memory cap. |
-| `compare` | `--baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--output <dir>] [--seed <seed>]`. No engine is opened. One or more candidates form one Holm family; `--gate wp1.8` requires exactly one candidate, its repeat input, and the current main SHA. |
+| `perf` | `--corpus <id> --config <path> --data-dir <dir> [--suite <search,embedding,indexing,interference,resources,startup,all>] [--stage <single\|instant\|hybrid\|refined\|reranked>] [--query-cache <cold\|warm>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0\|T1\|T1-emulated\|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled] [--without-pdf]`. `--split` is always `dev`; test is rejected. Defaults are `--suite all`, `--stage single`, `--query-cache warm`, 30 repetitions, all dev queries up to 1,000, and the tier detected from the environment. A `--config` whose file carries a `ranking` section is applied through `Engine::set_ranking_config` and measured (v0.6, R35); `--stage reranked` times the rerank emission of the progressive session path; `--query-cache cold` bypasses the query-embedding cache before each timed query (R36). `--tier T1-emulated` requires documented CPU affinity and memory cap. |
+| `compare` | `--baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--pair <baseline.json>,<candidate.json> ...] [--allow-config-change <ADR-NNNN>] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--output <dir>] [--seed <seed>]`. No engine is opened. One or more candidates form one Holm family; `--pair`, which takes the place of `--baseline` and `--candidate` and goes with no gate, joins several sets into one comparison of two systems (R44); the report reads gate Q2 (R45), which does not change the exit code; `--gate wp1.8` requires exactly one candidate, its repeat input, and the current main SHA. |
+| `desk-check` | `--index <dir> --output <dir> [--config <path>] [--per-kind <1..=1000>] [--seed <seed>] [--baseline <desk-check.json>] [--allow-config-change <ADR-NNNN>] [--questions-from <dir>] [--leave-out <folder> ...]`. R46, R48, and the rules below. `--index` is a copy of a data folder, made while the application was closed. Default 200 queries of each kind. |
+| `desk-questions` | `--corpus <id> --per-kind <n> --output <file> [--seed <seed>] [--missing <file.jsonl>] [--changed <n>]`. SPEC-0004-R31, R32. Reads an SDC corpus and opens no engine. `--output` is a file. |
+| `blind` | `--index <dir> --queries <file> --lists <file> [--config <path>] [--depth <1..=24>]`, then `--baseline <lists> --candidate <lists> --output <dir>`, then `--score <answers.json> --key <key.json>`. R47, R48, and the rules below. |
 | `report` | `--results <results.json> --output <summary.md> [--overwrite]`. Reads only report JSON and writes Markdown. |
 
 Common defaults and rules:
 
-- Built-in corpora are `sdc-smoke`, `sdc-s`, and `sdc-m`. Any other corpus ID
+- Built-in corpora are `sdc-smoke`, `sdc-s`, `sdc-m`, and `sdc-desk`. Any other corpus ID
   must resolve to a committed `bench/datasets/<id>/manifest.json`.
 - `--code-enabled` is rejected for BEIR datasets that do not declare a code
   root, and for SDC smoke it produces a separate code-enabled report; the
@@ -876,6 +960,65 @@ Common defaults and rules:
 - A corpus path or dataset manifest cannot point into a user's home by default;
   private-corpus support is explicit and redacted, never a default.
 - No command accepts a query, document, or path typed by the webview.
+- `desk-questions` writes up to `--per-kind` questions of each kind that a rule makes into one JSON
+  file, whole or not at all, and prints counts only. The same corpus and seed give the same bytes.
+  `--changed` adds `value_changed` questions: a value that no file has replaces one of a question
+  outside the set. `--missing` (lines of `text` and `language`) adds `subject_missing` ones; the run
+  fails, naming the line, when one place of a file has all words of three letters or more.
+
+Rules of `desk-check`:
+
+- Without `--config` it runs the application, as `blind` does, and it asks for as many results as the
+  application (24). `summary.md` and the last line of the output name the models, and each knob of the
+  ranking that is not the one that ships: the settings of the index can have the reranker on. Two searches
+  run at the same time, which changes no place. Every passage that owes a vector must have one, made by the
+  model of the run; else it stops with `INDEX_INCOMPATIBLE`, since a search by words alone is not the
+  application.
+- It makes the kinds of SPEC-0004 §4.5 that a rule can make, so not `conceptual`, `two_languages`, and
+  `code`. The same files, seed (`sdc-desk-v1` when none is given), `--per-kind`, and `--leave-out` give
+  the same questions. They do not depend on the order in which an index was made: files are numbered in
+  the order of the path of their indexed folder and their path below it. An index that reads the files, or
+  cuts them into passages, in another way gives other questions: `--questions-from` is for that.
+- The place of a target is counted in files, and a file counts once. The target is found when one file of
+  its family is. A family is the files with the same passages, by a hash of their texts with a
+  separator; the hash of the text that an index keeps is not used, since an index has it for some kinds
+  of files only. An index has no hash of the bytes of a file, so a file without text is a family of its
+  own.
+- `--questions-from` names another index of the same files, such as the copy that a baseline was made of,
+  for a change that cuts the texts into other passages. It is copied, read without a model, and deleted
+  before `--index` is copied. A target is found again by the path of its folder and its path below it. A
+  question whose targets are not all in `--index` is not asked. The digest is that of all questions.
+- `--leave-out <folder>` can be given more than once. A file below a folder of that name (the indexed
+  folder too, without regard to case) gives no question: an index can hold a folder that is not of its
+  person, such as test data. The file is still a rival: its words count in the check that no other file
+  has the words and in the counts of common words, and a search can give it. When a family has files
+  on both sides, a file outside makes the question, and every copy is a target. The quotas of the
+  languages count only the files that a question can be made from. A name that no file has stops the
+  run before a question is made; the message has the number of the flag, not the name.
+- `--baseline` needs the same questions (`STATS_INPUT_MISMATCH` before anything is searched). Knobs of
+  the ranking may differ, and so may the commit; two different pipelines need
+  `--allow-config-change`, as in `compare` (R43). A question that one of the two runs did not ask is not
+  compared.
+- The output folder is empty or holds an earlier record, which is replaced, and `--baseline` is not in it.
+- Words of the engine and of a panic are left out of every message, since they can name a file.
+
+Rules of `blind`:
+
+- A file of queries is `.jsonl`, with `_id`, `text`, and optionally `kind` in each row, or a text file
+  with a query in each line, whose ID is the number of the line. IDs are unique.
+- Without `--config` it runs the application: its model, the settings that are saved in the index (a
+  reranker without its time limit, R48), and the ranking that ships. Without a text model it stops,
+  since lists made by words alone would look like those of the application.
+- It asks for as many results as the application (24), so `--depth` is at most 24. The vectors are
+  checked as in `desk-check`, with the same `INDEX_INCOMPATIBLE`.
+- Two lists are equal when they have the same files in the same order, with the same passages.
+- An output that holds a `key.json` is refused: the answers of its page need that key.
+- The page speaks English or Portuguese, as the browser does. Keys: 1 or left arrow, 2 or right arrow,
+  and 3 for *the same*. It keeps the answers in the browser until they are saved to a file.
+- `--score` refuses the answers of another page, an unknown pair or answer, and two answers for one pair. It
+  prints for all queries, and for each kind, the pairs shown and answered, how often each system was
+  better, *the same*, and the equal lists; and how likely a split at least as uneven is by luck
+  alone (exact two-sided sign test, without the pairs that are *the same*).
 
 ### 4.9 Environment, configuration hash, and artifacts
 
@@ -920,7 +1063,7 @@ ranking or measured performance: provider/EP and thread counts, session and
 batch settings, model IDs/revisions/quantized variant hashes and preprocessing,
 chunker/input recipe, lexical/filename/vector settings, fusion/ranking/stage
 toggles and weights, candidate/document limits, diversity/dedupe settings,
-`code_enabled`, evaluation result depth, metric cutoffs, and seed. It excludes
+`code_enabled`, evaluation result depth, metric cutoffs, seed, and the pipeline identity of R43 (name, version, the version of each derived set, and the readers of the index). It excludes
 data/output paths, resource-dir paths, temp/cache roots, credentials,
 timestamps, and logging destinations. `config_hash = SHA-256(canonical_json(snapshot))`.
 Model files, when present, are also hashed; model IDs alone are insufficient.
@@ -938,6 +1081,31 @@ checksums.sha256             SHA-256 of every artifact, paths relative
 index.json                   index command only
 exposure.json                test eval only, append-only record
 ```
+
+`desk-check` writes `desk-check.json`, `summary.md` with the same numbers, and `checksums.sha256`. The record
+has `schema_version` 1, `kind` `desk_check`, `generated_at`, `commit` (null outside a repository), the captured
+`environment`, `system` (§4.6), and:
+
+| Field | Holds |
+|---|---|
+| `index` | `files`, `passages`, `vectors`, `left_out_files` (files below a folder of `--leave-out`), and `language_shares` of the other files: language codes only, to three decimals, with the languages of fewer than 20 files in `other` |
+| `questions` | `digest` (SHA-256 of the kinds, texts, and targets in their order), `seed`, `per_kind`, `made`, the number of each kind, `from_another_index` (true with `--questions-from`), and `not_asked`, the number of questions whose targets are not all in `--index` |
+| `result` | `all` (the mean of all questions, the first number to read), `kinds`, and `mean_of_kinds`: each with the share of targets that are `first` and `in_first_ten`, and `mrr_10` |
+| `queries` | `{kind, number, place}` for each question that was asked, where `number` counts all questions of the kind; `place` is null when the list does not have the target |
+| `proportions` | `values`: each proportion of SPEC-0004 §4.4 for this `index` (its files that are not left out) and for the `profile` `sdc-desk`; null where an index does not know it. `has_profile` is false outside a repository |
+| `comparison` | with `--baseline`: the fields of `comparisons` (§4.6), and `targets`, how many have a `better`, a `worse`, and the `same` place; else null |
+
+`blind` writes files of its own, without checksums, since they stay on the computer of that person. Each
+has `schema_version` 1 and a `kind`:
+
+| File | `kind` | Fields |
+|---|---|---|
+| `--lists` | `blind_lists` | `generated_at`, `commit`, `system` (§4.6), `index {files, passages, vectors}`, `depth`, and `queries`: `{id, kind, text, files}`, where a file is `{folder, path, title, extension, hits}` and a hit is `{start, end, page, snippet}` |
+| `key.json` | `blind_key` | `page`, `equal_lists`, `equal_lists_by_kind`, `pairs` (`{number, id, kind, candidate}`, where `candidate` is `left` or `right`), and `baseline` and `candidate` with the `generated_at`, `commit`, `system`, and `index` of their lists |
+| `answers.json`, saved by the page | `blind_answers` | `page`, and `answers` (`{number, answer}`, where `answer` is `left`, `right`, or `same`) |
+
+`pairs.html` is the page. It holds both lists of each pair and the number of the page, which the key and
+the answers name, and nothing about the two systems.
 
 A directory is created only after input validation; a failed command leaves a
 previous artifact directory unchanged. `checksums.sha256` includes all files
@@ -1003,7 +1171,7 @@ a fabricated zero. Required Phase 1 shape:
 
 The JSON above is a shape example; its numeric values are placeholders, not
 measurements. Each search row maps its `stage` to the methodology budget: `single` is
-end-to-end v1 search and is not labeled S1/S2/S3; when the engine exposes
+the end of one whole pass of the pipeline (R41) and is not labeled S1/S2/S3; when the engine exposes
 progressive updates, rows use `instant`, `hybrid`, and `refined` and may claim
 S1/S2/S3. `condition` is `warm_idle`, `warm_indexing`, or `cold`; cold means a
 fresh process with the existing index, and `os_cache` records whether the page
@@ -1121,8 +1289,8 @@ written to logs or a committed public report.
 ### 5.1 Query execution and canonical passage mapping
 
 Queries are sorted by `query_id` before execution. For each query,
-`seeky-bench` calls `Engine::search` with `SearchRequest.limit = --limit` and
-the frozen config. It must receive an ordered hit list; results are never
+`seeky-bench` runs one search session with `SearchRequest.limit = --limit` and the
+configuration of the run, and takes its final list (R41). It must receive an ordered hit list; results are never
 sorted by score, which can be rounded. A returned hit beyond the requested
 limit or a duplicate chunk is an engine-contract error.
 
@@ -1140,7 +1308,13 @@ drops a filter silently. Let `available_depth = min(requested_limit,
 documented_engine_max_depth)`. If the raw hit count equals `available_depth` and
 filtering leaves fewer hits than the largest metric cutoff, the filtered list
 might have omitted matching lower-ranked hits and the invocation fails
-`INSUFFICIENT_DEPTH` rather than reporting a starved ranking as quality.
+`INSUFFICIENT_DEPTH` rather than reporting a starved ranking as quality. The
+same holds when a candidate list of the first stage was full
+(`candidate_cap_reached`): the engine counts its hits after its own filter, so
+the raw hit count does not show that cut. A filter that the user typed in the
+question (`ext:pdf`) never stops a run. It is part of the search of the
+application, its short list is what a user gets, and the record counts the
+question in `cut_before_filter`.
 When the Engine supports pushdown, the same query is sent with filters and
 `filter_mode = "pushdown"`. The current v1 capability gap and its resolved prerequisite are recorded in
 §7.
@@ -1521,8 +1695,25 @@ directories, fixed seeds, and no network.
 | `index_writes_metadata_and_disables_watching` | R17 |
 | `index_reuses_only_compatible_data_directory` | R17 |
 | `eval_rejects_mismatched_index_metadata` | R17, R18 |
+| `a_ranking_variant_uses_the_same_index` | R17 |
+| `only_the_lexical_open_has_no_pdf_reader` | R17 |
+| `a_corpus_with_pdf_files_needs_a_pdf_reader` | R17 |
+| `without_pdf_takes_no_reader_even_when_one_is_there` | R17 |
+| `a_corpus_without_pdf_files_needs_no_reader` | R17 |
+| `an_index_is_not_filled_by_a_run_that_reads_other_files` | R17 |
+| `an_index_from_before_the_readers_is_refused` | R17 |
+| `perf_makes_its_own_index_by_the_same_rule` | R17 |
+| `perf_makes_its_own_index_with_the_pictures_of_the_searched_one` | R17 |
+| `perf_indexes_the_source_code_of_a_code_enabled_run` | R17 |
+| `with_images_puts_the_pictures_into_the_index_and_says_so` | R17 |
+| `with_images_needs_a_model_that_reads_pictures` | R17 |
+| `a_pack_without_a_text_model_recognizes_nothing` | R17 |
+| `a_corpus_with_pictures_says_how_many_the_index_leaves_out` | R17 |
+| `an_index_with_pictures_is_not_filled_by_a_run_without_them` | R17 |
+| `an_index_from_before_the_pictures_still_loads` | R17 |
 | `eval_writes_complete_reproducible_artifact_set` | R18 |
 | `eval_query_order_is_deterministic` | R18 |
+| `a_code_enabled_run_asks_every_question` | R18 |
 | `eval_rejects_insufficient_result_depth` | R18, R29 |
 | `compare_requires_compatible_runs` | R19 |
 | `compare_writes_paired_statistics` | R19 |
@@ -1537,11 +1728,15 @@ directories, fixed seeds, and no network.
 | `later_confirmation_does_not_rewrite_test_exposure` | R21 |
 | `test_resume_requires_same_confirmation_and_configs` | R21 |
 | `test_never_loads_queries_in_index_or_perf` | R21, R28 |
-| `dataset_manifest_requires_license_source_and_hashes` | R23 |
-| `dataset_download_rejects_hash_or_terms_mismatch` | R23 |
-| `public_dataset_transform_is_byte_deterministic` | R24 |
-| `constructed_cross_lingual_pairs_are_stable` | R24 |
-| `manifest_splits_categories_and_languages_validate` | R24 |
+| `manifest_requires_license_source_and_hashes` | R23 |
+| `download_rejects_hash_mismatch` | R23 |
+| `download_rejects_terms_mismatch` | R23 |
+| `transform_is_byte_deterministic` | R24 |
+| `prepare_is_deterministic` | R24 |
+| `constructed_pairs_are_stable_and_record_both_languages` | R24 |
+| `manifest_requires_both_splits` | R24 |
+| `manifest_rejects_code_category_and_unknown_slice` | R24 |
+| `beir_categories_and_language_slices_are_enforced` | R24 |
 | `perf_latency_percentiles_match_reference` | R25 |
 | `perf_bootstrap_ci_matches_fixed_seed_reference` | R25 |
 | `undersampled_perf_is_marked_not_budget_eligible` | R25, R28 |
@@ -1567,6 +1762,8 @@ directories, fixed seeds, and no network.
 | `filters_are_applied_exactly_and_reported` | R32 |
 | `unsupported_filter_metadata_is_an_error` | R32 |
 | `post_filtering_does_not_hide_truncated_depth` | R32 |
+| `a_code_enabled_run_looks_up_a_folder_in_the_root_that_holds_it` | R32 |
+| `a_folder_goes_to_the_root_that_holds_it` | R32 |
 | `perf_accepts_reranked_stage_and_ranking_config` | R35 |
 | `perf_cold_query_cache_measures_uncached_embedding` | R36 |
 | `perf_query_cache_mode_defaults_to_warm` | R36 |
@@ -1578,6 +1775,58 @@ directories, fixed seeds, and no network.
 | `index_does_not_check_mtimes_for_beir_datasets` | R40 |
 | `index_rejects_sdc_row_with_missing_or_unparseable_modified_at` | R40 |
 | `index_rejects_sdc_tree_with_a_missing_declared_file` | R40 |
+| `every_command_that_searches_runs_the_app_pipeline` | R41 |
+| `the_search_side_runs_and_names_the_app_pipeline` | R41 |
+| `a_ranking_section_changes_only_what_it_names` | R42 |
+| `an_unknown_ranking_knob_is_refused_by_name` | R42 |
+| `a_ranking_that_reranks_names_its_time_limit` | R42 |
+| `a_ranking_that_reranks_needs_the_reranker` | R42 |
+| `each_configuration_is_one_search_under_the_name_of_its_file` | R42 |
+| `the_record_names_the_pipeline_and_each_derived_set` | R43 |
+| `a_record_names_what_its_index_has_read` | R43 |
+| `compare_refuses_two_pipelines_without_an_adr` | R43 |
+| `compare_refuses_a_record_without_a_pipeline` | R43 |
+| `compare_names_the_ranking_knobs_that_differ` | R43 |
+| `compare_refuses_two_recognizers` | R43 |
+| `a_record_without_pictures_and_recognizer_says_it_has_none` | R43 |
+| `the_files_of_an_index_show_what_it_has_read` | R43 |
+| `bakeoff_deploy_refuses_arms_that_read_different_files` | R43 |
+| `bakeoff_deploy_names_the_recognizer_of_each_arm` | R43 |
+| `a_stale_derived_set_stops_the_run_by_its_name` | R43 |
+| `a_question_in_two_sets_counts_once` | R44 |
+| `the_newest_judgments_of_a_question_count` | R44 |
+| `questions_of_unrelated_datasets_never_merge` | R44 |
+| `the_weighted_primary_of_joined_sets_uses_each_question_once` | R44 |
+| `the_weighted_primary_of_a_code_enabled_run_is_compared` | R44 |
+| `the_record_counts_the_questions_of_each_kind` | R44 |
+| `compare_joins_sets_and_reads_gate_q2` | R44, R45 |
+| `compare_refuses_pairs_that_are_not_two_systems` | R44 |
+| `a_small_group_is_joined_with_its_parent` | R45 |
+| `a_small_group_with_a_clear_loss_is_named` | R45 |
+| `gate_q2_reads_the_large_groups_and_names_the_small_ones` | R45 |
+| `desk_check_writes_numbers_only` | R46 |
+| `desk_check_compares_only_the_same_queries` | R46 |
+| `desk_check_asks_for_as_many_results_as_the_application` | R46 |
+| `desk_check_makes_the_same_questions_of_the_files_indexed_in_another_order` | R46 |
+| `the_order_of_the_files_changes_no_question` | R46 |
+| `a_family_is_the_files_with_the_same_passages` | R46 |
+| `desk_check_asks_the_questions_of_another_index` | R46 |
+| `a_question_keeps_its_number_when_one_before_it_is_not_asked` | R46 |
+| `desk_check_leaves_out_the_files_of_a_folder` | R46 |
+| `a_file_that_is_left_out_gives_no_question_and_stays_a_rival` | R46 |
+| `a_language_with_few_files_is_joined_with_the_others` | R46 |
+| `blind_pairs_hide_which_side_is_new` | R47 |
+| `blind_scores_answers_with_the_key` | R47 |
+| `the_saved_reranker_of_an_index_has_no_time_limit` | R48 |
+| `desk_check_does_not_write_to_the_index_and_deletes_its_copy` | R48 |
+| `desk_check_refuses_the_folder_of_the_application` | R48 |
+| `desk_check_refuses_a_path_in_a_repository` | R48 |
+| `the_lists_of_an_index_have_its_files_and_leave_it_unchanged` | R47, R48 |
+| `blind_refuses_the_live_index_and_each_path_in_a_repository` | R48 |
+| `the_scratch_copy_is_gone_after_lists_that_fail` | R48 |
+| `a_copy_counts_as_the_file_it_copies` | R49 |
+| `a_second_copy_takes_a_place_and_gives_nothing` | R49 |
+| `metrics_without_an_answer_field_do_not_change` | R49 |
 
 No unit test asserts ranking quality; quality evidence comes only from a clean
 `seeky-bench` run and the methodology.
@@ -1647,6 +1896,18 @@ an error, never a quality result.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.20 | 2026-12-26 | R46 and §4.7, wording: the questions of `desk-check` do not depend on the order in which an index was made; they do on how it reads and cuts the files (plan `2026-12-25-search-ranking`, step S1.9) |
+| 0.19 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.9, findings of the second reading. R17: `perf` makes its own indexes with the source code and the pictures of the searched one; without them it timed a smaller index and said nothing. R43: `bakeoff --stage deploy` refuses arms whose indexes have read different files, and names the recognizer of each. R44: why two corpora of which one has pictures cannot be joined, and the refusal says it |
+| 0.18 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.9. R46 and §4.7: the questions of `desk-check` depend on the files and not on how an index was made, so a build that changes the index can be asked the same ones. `--questions-from` makes them from another index of the same files, and `--leave-out` takes the files of a folder out of the targets. The record says how many questions were not asked, and joins languages with few files. R48: the second index is copied, refused, and deleted as the first |
+| 0.17 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.9. R17: `index` leaves pictures out and says how many; `--with-images` indexes them, and stops with `IMAGE_READER_MISSING` when nothing would read them. R43: `readers` also says whether pictures are in the index and which model recognized its text; both enter `config_hash`, and `compare` names a difference. `base_config_hash` of a record from before differs for this reason |
+| 0.16 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.9. §4.7: the quality table starts with the number of questions and macro nDCG@10. §4.8: `blind` asks for as many results as the application (24, before 100) and refuses an index without the vectors of its model, as `desk-check` does. No requirement changes |
+| 0.15 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.9. R32 says that a declared folder is looked up in the root that holds it. With source code, the run took the first root of the index, and such a question found nothing |
+| 0.14 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.6: §4.8 has the command `desk-questions`, which makes questions from the files of a corpus with the maker of `desk-check` and the same default seed. No requirement changes |
+| 0.13 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.7: `desk-check` exists (R46), and both commands keep to R48, whose tests have their real names. §4.8 has the flags and rules of the command, and §4.9 its record. A ranking that reranks names its time limit (R42), and the reranker that is saved in an index has none in both commands (R48) |
+| 0.12 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.8: `blind` exists (R47). §4.6 says how the readers of an index are known that the application made; §4.8 has the rules of the command, and §4.9 the files that it writes |
+| 0.11 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.6: a record says what the run shows for the questions that no file answers (SPEC-0004-R32), and a comparison shows both sides (§4.6, §4.7) |
+| 0.10 | 2026-12-26 | Plan `2026-12-25-search-ranking`, step S1.11. R32 says what a cut list means: with a filter that the question declares, the run fails, also when only a candidate list of the first stage was cut, which the engine reported and the harness did not read; with a filter that the user typed, the list of the application is the result, and the record counts such questions (`quality.cut_before_filter`). The seven tests that this spec promised for R21, R23, R24, and R32 exist now: two were written, and five were there under other names, which the tables have now. Step S1.3: a run without a model reads PDF files, as the application does; until then it read none and said nothing. R17: a corpus with PDF files needs a reader or `--without-pdf`, and the sidecar names the readers. R43: records name them, and `compare` tells two readings apart. |
+| 0.9 | 2026-12-25 | **A measurement names what it measured ([ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, step S1.1).** Adds R41 (every command runs the search of the application), R42 (a `ranking` section names only what it changes), R43 (records name the pipeline and the derived sets, and `compare` refuses two different ones), R44 and R45 (distinct questions, and small groups joined with their parent), R46 to R48 (`desk-check` and `blind`, on a scratch copy of an index of the user, never inside a repository), and R49 (a copy counts as the file that it copies, where the set says so). Amends R17 (variants of the ranking share an index), R18 (a run with code asks every question), R19, §4.4, §4.6, §4.8, §4.9, §4.10, and §5.1. Step S1.13 implements R41 to R43 and this text of R17, R18, and R19. It adds to R42 that a ranking that reranks needs the reranker, and says in §4.6 what the base hash leaves out and what a comparison names. Step S1.14 implements R44, R45, and R49. It says in R44 how a question of a line of sets is named and what is refused, in R45 what happens when the parent is small too, and in §4.5 to §4.8 what the record and the report hold. |
 | 0.8 | 2026-12-08 | **Plan `2026-12-08-declared-mtimes-and-navigational-fusion` step S1.1.** Adds R40 (`Open` in S1.1, `Implemented` in S1.2): `seeky-bench index` refuses, with exit 3 and `CORPUS_MTIME_MISMATCH`, an SDC tree whose files do not carry their declared `modified_at`, before creating anything; the generator's new `stamp-mtimes` command (SPEC-0004 0.9) restores them. Cites decision D-0095. The version skips 0.7, which two earlier traceability rows already use. Reviewed under ADR-0029 with the plan (external review `llm:gemini-4-neon@revision-unavailable`, maintainer approval 2026-12-08). |
 | 0.6 | 2026-12-06 | **Plan `2026-12-06-performance-auto-storage-and-bench-hardening` step S1.2 and Wave 2.** Adds R35 (`perf --stage reranked`, and a `ranking` section in `--config` applied instead of refused), R36 (`--query-cache cold\|warm`, default `warm`, cold never serving a cached query embedding), R37 (per-stage p50/p95 for `lexical`, `filename`, `query_embed`, `dense`, `hydrate`, `dedupe`, `snippets`, `rerank` in `results.json` and `summary.md`), R38 (`measured_auto` registers the ranking configuration, reranker, and OCR before `benchmark_providers()`), and R39 (one additive per-role routing record in the configuration snapshot, no `Auto`-to-`cpu` flattening). Additive flags only; R1–R34 are unchanged, the five existing invocations keep their defaults, and every new row is `Open`. |
 | 0.7 | 2026-12-01 | Traceability (audit C-S4): R16 names the existing test `combined_config_hash_is_path_independent_and_semantic` (`tools/seeky-bench/src/environment.rs`) instead of the unwritten `config_hash_is_stable_and_path_independent`; no requirement text changes |

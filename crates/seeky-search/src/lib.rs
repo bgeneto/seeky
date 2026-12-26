@@ -86,7 +86,18 @@ impl From<RankingError> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-mod config;
+/// The version of the order that this pipeline gives (SPEC-0002-R4, ADR-0105).
+///
+/// Raise it in each commit that changes the order of the results for any
+/// index, also when the golden files do not show the change. The same commit
+/// captures the golden files again and names the decision behind the change.
+/// A record of `seeky-bench` carries this number, so that two builds with
+/// different orders never look like one.
+///
+/// Version 3 is the first order of the application in the golden files. The
+/// numbers before it belong to the pipeline of the prototype.
+pub const PIPELINE_VERSION: u32 = 3;
+
 mod diversity;
 mod document;
 mod fuse;
@@ -109,10 +120,9 @@ pub use document::{
 pub use fuse::{FusedUnit, fuse, fuse_tagged_rankings};
 pub use outcome::{HitSources, RankingOutcome, SearchResult};
 pub use pipeline::{
-    RefinedState, SearchParameters, search, search_first_stage, search_reranked_from_refined,
-    search_with_ranking, search_with_ranking_in, search_with_ranking_layered_in,
-    search_with_ranking_progressive_in, search_with_ranking_reranked,
-    search_with_ranking_reranked_in,
+    RefinedState, SearchParameters, search_reranked_from_refined, search_with_ranking,
+    search_with_ranking_in, search_with_ranking_layered_in, search_with_ranking_progressive_in,
+    search_with_ranking_reranked, search_with_ranking_reranked_in,
 };
 pub use progressive::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, NoDenseQuery,

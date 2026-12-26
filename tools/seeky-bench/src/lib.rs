@@ -8,19 +8,24 @@
 
 pub mod artifact;
 pub mod bakeoff;
+mod blind;
 pub mod corpus;
+pub mod desk_check;
+pub mod desk_corpus;
+pub mod desk_questions;
 pub mod engine;
 pub mod environment;
 pub mod gate;
 pub mod idle;
 pub mod ocr;
 pub mod perf;
+pub mod private_index;
+pub mod ranking;
 pub mod smoke_gate;
 
 use artifact::ArtifactDir;
 use corpus::BenchPaths;
-use environment::{CombinedConfig, EvaluationSettings, RunConfig};
-use seeky_eval::{Dataset, MetricSelection, Split, StatsOptions, SystemInfo};
+use seeky_eval::{MetricSelection, Split, StatsOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -138,15 +143,17 @@ impl Parsed {
     }
 }
 
-const BOOL_FLAGS: [&str; 5] = [
+const BOOL_FLAGS: [&str; 7] = [
     "--help",
     "--code-enabled",
     "--fresh",
     "--require-clean",
     "--overwrite",
+    "--without-pdf",
+    "--with-images",
 ];
 
-const REPEATABLE: [&str; 2] = ["--candidate", "--gate-id"];
+const REPEATABLE: [&str; 4] = ["--candidate", "--pair", "--gate-id", "--leave-out"];
 
 pub(crate) fn parse_flags(args: &[String], allowed: &[&str]) -> Result<Parsed> {
     let mut parsed = Parsed::default();
@@ -207,13 +214,16 @@ pub fn run_with_paths(paths: &BenchPaths, args: Vec<String>) -> Result<()> {
         return Ok(());
     }
     match command.as_str() {
-        "index" => command_index(paths, rest),
+        "index" => command_index(paths, rest, None),
         "eval" => command_eval(paths, rest),
-        "perf" => command_perf(paths, rest),
+        "perf" => command_perf(paths, rest, None),
         "ocr" => command_ocr(paths, rest),
         "compare" => command_compare(paths, rest),
         "bakeoff" => bakeoff::command(paths, rest),
+        "blind" => blind::command(paths, rest),
         "idle" => idle::command(rest),
+        "desk-check" => desk_check::command(paths, rest),
+        "desk-questions" => desk_corpus::command(paths, rest),
         "report" => command_report(rest),
         perf::startup::PROBE_COMMAND => command_startup_probe(rest),
         other => Err(Failure::usage(format!("unknown subcommand {other}"))),
@@ -224,13 +234,19 @@ fn print_usage() {
     println!(
         "seeky-bench (internal, never shipped)\n\n\
          Usage:\n\
-           seeky-bench index   --corpus <id> --data-dir <dir> --config <path> --output <dir> [--code-enabled] [--fresh]\n\
+           seeky-bench index   --corpus <id> --data-dir <dir> --config <path> --output <dir> [--code-enabled] [--fresh] [--without-pdf] [--with-images]\n\
            seeky-bench eval    --corpus <id> --split <dev|test> --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen|deploy|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean] [--seed <seed>]\n\
-           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]\n\
+           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled] [--without-pdf]\n\
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
+           seeky-bench compare --pair <baseline.json>,<candidate.json> [--pair ...] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--judgment-set <id>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
+           seeky-bench blind   --index <dir> --queries <file> --lists <file> [--config <path>] [--depth <1..=50>]\n\
+           seeky-bench blind   --baseline <lists> --candidate <lists> --output <dir>\n\
+           seeky-bench blind   --score <answers.json> --key <key.json>\n\
            seeky-bench ocr     --pages <dir> --output <dir> [--repetitions <n>] [--no-text <n>] [--backend <cpu|webgpu|auto>] [--corpus <id> --config <path> --data-dir <dir>]\n\
            seeky-bench idle    --config <path> --data-dir <empty dir> --output <dir> [--seconds <n>] [--samples <n>] [--soak-seconds <n>]\n\
+           seeky-bench desk-check --index <dir> --output <dir> [--config <path>] [--per-kind <1..=1000>] [--baseline <desk-check.json>] [--allow-config-change <ADR-NNNN>] [--seed <seed>] [--questions-from <dir>] [--leave-out <folder> ...]\n\
+           seeky-bench desk-questions --corpus <id> --per-kind <n> --output <file> [--seed <seed>] [--missing <file.jsonl>] [--changed <n>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\
          All commands emit exit code 0 only on success."
     );
@@ -318,7 +334,32 @@ fn common_metadata_allowed(allowed: &mut Vec<&str>) {
 // index
 // ---------------------------------------------------------------------------
 
-fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
+/// What gives an open engine stand-ins for the models that it does not load.
+type StandIn<'a> = &'a dyn Fn(&seeky_engine::Engine) -> seeky_engine::Result<()>;
+
+/// `index` with the models that `stand_in` installs, for the tests of the
+/// harness: no test has the files of a model, and recognition needs a text
+/// model and one that reads pictures.
+///
+/// # Errors
+///
+/// As the command.
+#[doc(hidden)]
+pub fn run_index_with(paths: &BenchPaths, args: &[String], stand_in: StandIn<'_>) -> Result<()> {
+    command_index(paths, args, Some(stand_in))
+}
+
+/// `perf` with the models that `stand_in` installs, as [`run_index_with`].
+///
+/// # Errors
+///
+/// Those of `seeky-bench perf`.
+#[doc(hidden)]
+pub fn run_perf_with(paths: &BenchPaths, args: &[String], stand_in: StandIn<'_>) -> Result<()> {
+    command_perf(paths, args, Some(stand_in))
+}
+
+fn command_index(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'_>>) -> Result<()> {
     let mut allowed = vec![
         "--corpus",
         "--data-dir",
@@ -326,6 +367,8 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
         "--output",
         "--fresh",
         "--code-enabled",
+        "--without-pdf",
+        "--with-images",
     ];
     common_metadata_allowed(&mut allowed);
     let parsed = parse_flags(args, &allowed)?;
@@ -335,6 +378,8 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
     let output = PathBuf::from(parsed.required("--output")?);
     let code_enabled = parsed.flag("--code-enabled");
     let fresh = parsed.flag("--fresh");
+    let without_pdf = parsed.flag("--without-pdf");
+    let with_images = parsed.flag("--with-images");
 
     let config = environment::load_run_config(&config_path)?;
     let corpus = corpus::resolve(paths, &corpus_id, code_enabled)?;
@@ -358,38 +403,70 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
         ));
     }
 
+    engine::require_pdf_reader(
+        &corpus.roots,
+        engine::finds_pdf_reader(&data_dir)?,
+        without_pdf,
+    )?;
+    if with_images {
+        engine::require_recognizer(Some(&data_dir), &config, stand_in.is_some())?;
+    }
+
     let started = std::time::Instant::now();
-    let adapter = engine::EngineAdapter::open(&data_dir, &config)?;
+    let adapter = engine::EngineAdapter::open_choosing_pdf(&data_dir, &config, without_pdf)?;
     let snapshot = adapter
         .engine()
         .config_snapshot()
         .map_err(|error| Failure::engine(error.to_string()))?;
-    if nonempty {
-        engine::verify_index(
-            adapter.engine(),
-            &sidecar_path,
-            &corpus,
-            &corpus_hash,
-            code_enabled,
-        )?;
+    let existing = nonempty
+        .then(|| {
+            engine::verify_index(
+                adapter.engine(),
+                &sidecar_path,
+                &corpus,
+                &corpus_hash,
+                code_enabled,
+            )
+        })
+        .transpose()?;
+    // After the configuration is read: a later run of the tests has no
+    // stand-in, and the configuration of their index has to be one that it can
+    // match.
+    if let Some(install) = stand_in {
+        install(adapter.engine()).map_err(engine::engine_failure)?;
     }
-    let root_labels = adapter.index_roots(&corpus)?;
+    let run = seeky_eval::IndexReaders {
+        images: with_images,
+        ..adapter.readers()
+    };
+    if let Some(existing) = existing {
+        engine::require_same_readers(&existing.readers, run.clone())?;
+    }
+    if !with_images {
+        engine::note_left_out_pictures(&corpus.roots)?;
+    }
+    let root_labels = adapter.index_roots(&corpus, with_images)?;
     let status = adapter
         .engine()
         .status()
         .map_err(|error| Failure::engine(error.to_string()))?;
     let snapshot_json = snapshot.canonical_json();
     let elapsed_ms = started.elapsed().as_millis() as u64;
+    // Only the index says which model recognized its text.
+    let readers = seeky_eval::IndexReaders {
+        recognizer: private_index::readers(adapter.engine())?.recognizer,
+        ..run
+    };
     adapter
         .shutdown()
         .map_err(|error| Failure::engine(error.to_string()))?;
 
     let metadata = engine::IndexMetadata {
-        schema_version: 1,
+        schema_version: engine::SIDECAR_SCHEMA,
         corpus_id: corpus.id.clone(),
         corpus_hash: corpus_hash.clone(),
         code_enabled,
-        config_hash: snapshot.sha256(),
+        config_hash: environment::index_config_hash(&snapshot_json)?,
         models: environment::snapshot_models(&snapshot_json),
         counts: engine::IndexCounts {
             documents: status.counts.documents,
@@ -397,6 +474,7 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
         },
         timings: engine::IndexTimings { elapsed_ms },
         roots: root_labels,
+        readers,
     };
     engine::write_sidecar(&sidecar_path, &metadata)?;
 
@@ -569,7 +647,7 @@ mod eval;
 // perf
 // ---------------------------------------------------------------------------
 
-fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
+fn command_perf(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'_>>) -> Result<()> {
     let mut allowed = vec![
         "--corpus",
         "--config",
@@ -586,6 +664,7 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
         "--cpus",
         "--memory-limit",
         "--code-enabled",
+        "--without-pdf",
     ];
     common_metadata_allowed(&mut allowed);
     let parsed = parse_flags(args, &allowed)?;
@@ -663,6 +742,7 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
         suites,
         stage,
         query_cache,
+        without_pdf: parsed.flag("--without-pdf"),
         interference_corpus,
         repetitions,
         queries,
@@ -679,7 +759,7 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
         ),
     };
     perf::run(
-        paths, &corpus, &dataset, &config, &data_dir, &output, &options, args,
+        paths, &corpus, &dataset, &config, &data_dir, &output, &options, args, stand_in,
     )
 }
 
@@ -731,14 +811,15 @@ fn command_ocr(paths: &BenchPaths, args: &[String]) -> Result<()> {
                 Some(value) => perf::parse_positive("--queries", value, 10_000)? as usize,
                 None => 100,
             };
-            Some(ocr::SearchSide {
-                adapter: engine::EngineAdapter::open(Path::new(data_dir), &config)?,
-                queries: dataset.queries.iter().take(limit).cloned().collect(),
-                repetitions: match parsed.value("--search-repetitions") {
+            Some(ocr::SearchSide::open(
+                Path::new(data_dir),
+                &config,
+                dataset.queries.iter().take(limit).cloned().collect(),
+                match parsed.value("--search-repetitions") {
                     Some(value) => perf::parse_positive("--search-repetitions", value, 1_000)?,
                     None => 3,
                 },
-            })
+            )?)
         }
     };
     let result = ocr::run(&options, search)?;
@@ -769,6 +850,7 @@ fn command_compare(paths: &BenchPaths, args: &[String]) -> Result<()> {
     let mut allowed = vec![
         "--baseline",
         "--candidate",
+        "--pair",
         "--repeat-candidate",
         "--gate",
         "--baseline-commit",
@@ -777,18 +859,7 @@ fn command_compare(paths: &BenchPaths, args: &[String]) -> Result<()> {
     ];
     common_metadata_allowed(&mut allowed);
     let parsed = parse_flags(args, &allowed)?;
-    let baseline_path = PathBuf::from(parsed.required("--baseline")?);
-    let candidates: Vec<PathBuf> = parsed
-        .values("--candidate")
-        .iter()
-        .map(PathBuf::from)
-        .collect();
-    if candidates.is_empty() {
-        return Err(Failure::usage("compare requires at least one --candidate"));
-    }
-    let repeat = parsed.value("--repeat-candidate").map(PathBuf::from);
-    let gate = parsed.value("--gate").map(str::to_string);
-    let baseline_commit = parsed.value("--baseline-commit").map(str::to_string);
+    let mut pairs = compared_pairs(&parsed)?;
     let allow_config_change = parsed.value("--allow-config-change").map(str::to_string);
     if let Some(adr) = allow_config_change.as_deref()
         && !smoke_gate::is_valid_adr_id(adr)
@@ -797,27 +868,81 @@ fn command_compare(paths: &BenchPaths, args: &[String]) -> Result<()> {
             "--allow-config-change must name an ADR identifier (for example ADR-0027)",
         ));
     }
-    let output = PathBuf::from(parsed.required("--output")?);
     let seed = seed_of(&parsed);
+    let metadata = report_metadata(
+        &parsed,
+        "comparison",
+        "paired comparison",
+        "WP-1.2",
+        "SPEC-0003",
+    );
+    if pairs.len() > 1 {
+        return gate::compare_pairs(
+            paths,
+            &pairs,
+            allow_config_change.as_deref(),
+            Path::new(parsed.required("--output")?),
+            &seed,
+            metadata,
+            args,
+        );
+    }
+    // One pair is an ordinary comparison.
+    let (baseline_path, candidates) = match pairs.pop() {
+        Some((baseline, candidate)) => (baseline, vec![candidate]),
+        None => {
+            let candidates = parsed.values("--candidate").iter().map(PathBuf::from);
+            (
+                PathBuf::from(parsed.required("--baseline")?),
+                candidates.collect(),
+            )
+        }
+    };
+    if candidates.is_empty() {
+        return Err(Failure::usage("compare requires at least one --candidate"));
+    }
+    let repeat = parsed.value("--repeat-candidate").map(PathBuf::from);
     gate::compare(
         paths,
         &baseline_path,
         &candidates,
         repeat.as_deref(),
-        gate.as_deref(),
-        baseline_commit.as_deref(),
+        parsed.value("--gate"),
+        parsed.value("--baseline-commit"),
         allow_config_change.as_deref(),
-        &output,
+        Path::new(parsed.required("--output")?),
         &seed,
-        report_metadata(
-            &parsed,
-            "comparison",
-            "paired comparison",
-            "WP-1.2",
-            "SPEC-0003",
-        ),
+        metadata,
         args,
     )
+}
+
+/// The records of each `--pair <baseline>,<candidate>` (SPEC-0003-R44).
+fn compared_pairs(parsed: &Parsed) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let pairs = parsed.values("--pair");
+    let other_flag = [
+        "--baseline",
+        "--candidate",
+        "--repeat-candidate",
+        "--gate",
+        "--baseline-commit",
+    ]
+    .into_iter()
+    .find(|flag| parsed.value(flag).is_some());
+    if let (false, Some(flag)) = (pairs.is_empty(), other_flag) {
+        return Err(Failure::usage(format!("--pair does not go with {flag}")));
+    }
+    pairs
+        .iter()
+        .map(|pair| match pair.split(',').collect::<Vec<_>>()[..] {
+            [baseline, candidate] if !baseline.is_empty() && !candidate.is_empty() => {
+                Ok((PathBuf::from(baseline), PathBuf::from(candidate)))
+            }
+            _ => Err(Failure::usage(
+                "--pair takes <baseline results.json>,<candidate results.json>",
+            )),
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -836,7 +961,7 @@ fn command_report(args: &[String]) -> Result<()> {
 // shared helpers used by eval and perf
 // ---------------------------------------------------------------------------
 
-pub(crate) fn commit_info(root: &Path) -> Result<CommitInfo> {
+pub(crate) fn commit_info(root: &Path) -> Result<seeky_eval::CommitInfo> {
     if !root.join(".git").exists() {
         return Err(Failure::dataset(
             "repository state unavailable: no .git directory under the bench root",
@@ -844,7 +969,7 @@ pub(crate) fn commit_info(root: &Path) -> Result<CommitInfo> {
     }
     let sha = run_git(root, &["rev-parse", "HEAD"])?;
     let status = run_git(root, &["status", "--porcelain"])?;
-    Ok(CommitInfo {
+    Ok(seeky_eval::CommitInfo {
         sha,
         dirty: !status.trim().is_empty(),
     })
@@ -861,11 +986,6 @@ pub(crate) fn run_git(root: &Path, args: &[&str]) -> Result<String> {
         return Err(Failure::dataset("git command failed"));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-pub(crate) struct CommitInfo {
-    pub sha: String,
-    pub dirty: bool,
 }
 
 pub(crate) fn command_display(
@@ -904,56 +1024,6 @@ pub(crate) fn command_display(
         }
     }
     command
-}
-
-pub(crate) fn system_info(snapshot_json: &str, config_hash: &str, system_id: &str) -> SystemInfo {
-    let value: serde_json::Value =
-        serde_json::from_str(snapshot_json).unwrap_or(serde_json::Value::Null);
-    let provider = value
-        .get("execution")
-        .and_then(|execution| execution.get("provider"))
-        .and_then(|provider| provider.as_str())
-        .unwrap_or("cpu")
-        .to_string();
-    let models = environment::snapshot_models(snapshot_json)
-        .into_iter()
-        .map(|model| seeky_eval::ModelInfo {
-            id: model.id,
-            task: model.task,
-            variant: model.variant,
-            sha256: model.sha256,
-            provider: model.provider,
-        })
-        .collect();
-    SystemInfo {
-        system_id: system_id.to_string(),
-        config_hash: config_hash.to_string(),
-        models,
-        provider,
-    }
-}
-
-pub(crate) fn combined(
-    snapshot_json: &str,
-    config: &RunConfig,
-    settings: &EvaluationSettings,
-) -> Result<CombinedConfig> {
-    environment::combined_config(snapshot_json, config, settings)
-}
-
-pub(crate) fn dataset_info(dataset: &Dataset, visibility: &str) -> seeky_eval::DatasetInfo {
-    seeky_eval::DatasetInfo {
-        id: dataset.id.clone(),
-        split: dataset.split,
-        configuration: dataset.configuration,
-        corpus_hash: dataset.corpus_hash.clone(),
-        fingerprint: dataset.fingerprint.clone(),
-        judgment_set_id: dataset.judgment_set_id.clone(),
-        judgment_set_hash: dataset.judgment_set_hash.clone(),
-        query_count: dataset.queries().len() as u64,
-        query_set_sha256: dataset.query_set_sha256().to_string(),
-        visibility: visibility.to_string(),
-    }
 }
 
 pub(crate) fn stats_options(seed: &str) -> StatsOptions {

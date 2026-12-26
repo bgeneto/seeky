@@ -1,0 +1,22 @@
+Desk corpus, synthetic texts - source notice
+============================================
+
+Source set: desk-synthetic-v1
+Redistribution class: permissive-core
+License: MIT (repository LICENSE)
+
+Language models wrote these texts, notes, source files, and lists of words for
+the Seeky Desktop Corpus. They contain no personal data, real contact details,
+or third-party text. Every person, company, identifier, and address is
+fictitious.
+
+Source items:
+- syn-desk-names-v1 (MIT)
+- syn-desk-data-v1 (MIT)
+- syn-desk-articles-pt-v1 (MIT)
+- syn-desk-articles-en-v1 (MIT)
+- syn-desk-notes-v1 (MIT)
+- syn-desk-code-v1 (MIT)
+
+Attribution: Seeky Desktop Corpus synthetic templates, MIT licensed.
+Copyright (c) 2026 Seeky contributors

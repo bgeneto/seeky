@@ -818,6 +818,7 @@ mod tests {
         behaviour: Behaviour,
         calls: AtomicUsize,
         batches: Mutex<Vec<usize>>,
+        options: Mutex<Vec<RerankOptions>>,
         texts: Mutex<Vec<Vec<String>>>,
     }
 
@@ -828,6 +829,7 @@ mod tests {
                 behaviour,
                 calls: AtomicUsize::new(0),
                 batches: Mutex::new(Vec::new()),
+                options: Mutex::new(Vec::new()),
                 texts: Mutex::new(Vec::new()),
             }
         }
@@ -843,6 +845,14 @@ mod tests {
 
         fn batches(&self) -> Vec<usize> {
             self.batches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+
+        /// The options of every call, in call order (R45).
+        fn options(&self) -> Vec<RerankOptions> {
+            self.options
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone()
@@ -878,6 +888,10 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(passages.len());
+            self.options
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(options);
             self.texts
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1549,29 +1563,42 @@ mod tests {
     }
 
     #[test]
-    fn configured_options_reach_every_call() {
+    fn rerank_call_uses_configured_options() {
         // SPEC-0010-R45: token budget and micro-batch come from config.
         let (documents, texts) = corpus(10, 2);
-        let config = RerankConfig {
-            token_budget: 128,
-            micro_batch: 3,
-            ..enabled_config()
-        };
-        let reranker = FakeReranker::new(Behaviour::Scores);
-        let cache = RerankCache::new(64);
-        let clock = FakeClock::new(1);
-        let report = run(
-            &request(&config, &documents, &texts),
-            Some(&reranker),
-            None,
-            &cache,
-            &clock,
-        )
-        .expect("not cancelled");
-        assert!(report.applied);
-        let batches = reranker.batches();
-        assert_eq!(batches.iter().sum::<usize>(), report.selected);
-        assert!(batches.iter().all(|size| *size <= config.micro_batch));
+        for (token_budget, micro_batch) in [(128, 3), (384, 5)] {
+            let config = RerankConfig {
+                token_budget,
+                micro_batch,
+                ..enabled_config()
+            };
+            let reranker = FakeReranker::new(Behaviour::Scores);
+            let report = run(
+                &request(&config, &documents, &texts),
+                Some(&reranker),
+                None,
+                &RerankCache::new(64),
+                &FakeClock::new(1),
+            )
+            .expect("not cancelled");
+            assert!(report.applied);
+            let batches = reranker.batches();
+            assert!(batches.len() > 1, "more than one call: {batches:?}");
+            assert_eq!(batches.iter().sum::<usize>(), report.selected);
+            assert!(batches.iter().all(|size| *size <= micro_batch));
+            let options = reranker.options();
+            assert_eq!(options.len(), batches.len());
+            for (options, size) in options.iter().zip(batches) {
+                assert_eq!(
+                    (
+                        options.max_pair_tokens,
+                        options.micro_batch_size,
+                        options.max_pairs
+                    ),
+                    (token_budget, micro_batch, size)
+                );
+            }
+        }
     }
 
     #[test]

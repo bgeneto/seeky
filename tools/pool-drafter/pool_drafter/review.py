@@ -1,13 +1,13 @@
-"""Review the pooled draft judgments with the committed prompt v1 (ADR-0026).
+"""Review the pooled draft judgments with the committed review prompt (ADR-0026).
 
 The reviewer is a hosted model without file access, so every query is one
-self-contained request: the prompt v1 text as the system message, and one JSON
+self-contained request: the prompt text as the system message, and one JSON
 object holding the query, its draft grades, and the text and passages of
 exactly the documents it drafted. Nothing outside that set is sent, no path is
 sent, and the size is bounded by fixed character limits so the same input
 always produces the same request.
 
-The reply is validated against the v1 OUTPUT schema and against the draft
+The reply is validated against the prompt's OUTPUT schema and against the draft
 itself before it is kept: the verdict enum, grades 0-3, ids from the query's
 draft only, evidence for a grade 2 or 3, and a query-validity check that agrees
 with an "accept". An invalid reply is retried with the specific correction up
@@ -31,9 +31,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .client import ChatClient, ClientError, FatalClientError
+from .judge import FILES_WITHOUT_TEXT, twin_passages
+from .lists import FILE_CHARS, excerpt
 from .replies import reply_objects
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"  # of the committed judgment review prompt
+_PROMPT_BEGIN = re.compile(r"<!-- PROMPT (v\d+) BEGIN -->")
 VERDICTS = ("accept", "fix_grades", "fix_query", "reject", "needs_adjudication")
 QUERY_CHECK_KEYS = ("plausible", "category_fit", "language_fit", "answerable", "unique_target", "near_duplicate_of")
 DOCUMENT_GRADE_KEYS = ("document_id", "draft_grade", "grade", "evidence_passage_ids", "subtopic_labels", "reason")
@@ -68,7 +71,7 @@ class ReviewPrompt:
 
 
 def load_review_prompt(path: Path) -> ReviewPrompt:
-    """The committed prompt v1 text and its hash.
+    """The text of a committed prompt, the version its markers name, and its hash.
 
     The hash is computed exactly like ``qrels-drafter apply-review --prompt``
     hashes it (the fenced lines joined with ``\\n`` plus one trailing newline),
@@ -76,14 +79,16 @@ def load_review_prompt(path: Path) -> ReviewPrompt:
     """
 
     content = path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    begin, end = f"<!-- PROMPT {PROMPT_VERSION} BEGIN -->", f"<!-- PROMPT {PROMPT_VERSION} END -->"
-    if content.count(begin) != 1 or content.count(end) != 1:
-        raise ReviewError(f"{path.name} must hold exactly one PROMPT {PROMPT_VERSION} block")
+    versions = _PROMPT_BEGIN.findall(content)
+    if len(versions) != 1 or content.count(f"<!-- PROMPT {versions[0]} END -->") != 1:
+        raise ReviewError(f"{path.name} must hold exactly one PROMPT block")
+    version = versions[0]
+    begin, end = f"<!-- PROMPT {version} BEGIN -->", f"<!-- PROMPT {version} END -->"
     block = content.split(begin, 1)[1].split(end, 1)[0].strip("\n").split("\n")
     if len(block) < 2 or not block[0].startswith("```") or block[-1] != "```":
-        raise ReviewError(f"{path.name}: the PROMPT {PROMPT_VERSION} block is not one fenced code block")
+        raise ReviewError(f"{path.name}: the PROMPT {version} block is not one fenced code block")
     text = "\n".join(block[1:-1])
-    return ReviewPrompt(PROMPT_VERSION, text, hashlib.sha256((text + "\n").encode("utf-8")).hexdigest())
+    return ReviewPrompt(version, text, hashlib.sha256((text + "\n").encode("utf-8")).hexdigest())
 
 
 @dataclass(frozen=True)
@@ -132,7 +137,7 @@ def load_review_documents(corpus_dir: Path, wanted: set[str]) -> tuple[dict[str,
     documents = {}
     for doc, row in meta.items():
         ordered = tuple((pid, text) for _, pid, text in sorted(passages[doc]))
-        if not ordered:
+        if not ordered and row["metadata"].get("format") not in FILES_WITHOUT_TEXT:
             raise ReviewError(f"document {doc} has no canonical passages")
         documents[doc] = ReviewDocument(doc, row.get("title", ""), row.get("text", ""), row["metadata"], ordered)
     return documents, frozenset(all_ids)
@@ -156,7 +161,7 @@ class DraftPassage:
     grade: int
 
 
-def _prov_state(row: dict, number: int, name: str) -> str:
+def provenance_state(row: dict, number: int, name: str) -> str:
     provenance = row.get("provenance")
     state = provenance.get("state") if isinstance(provenance, dict) else None
     if not isinstance(state, str):
@@ -164,7 +169,7 @@ def _prov_state(row: dict, number: int, name: str) -> str:
     return state
 
 
-def _drafted_by(row: dict, number: int, name: str) -> str:
+def drafter_of(row: dict, number: int, name: str) -> str:
     provenance = row.get("provenance")
     drafted_by = provenance.get("drafted_by") if isinstance(provenance, dict) else None
     if not isinstance(drafted_by, str) or not drafted_by:
@@ -235,7 +240,7 @@ def plan_review(document_rows: list[dict], passage_rows: list[dict], queries: di
     drafted_by: set[str] = set()
     set_ids: set[str] = set()
     for number, row in enumerate(document_rows, 1):
-        state = _prov_state(row, number, "qrels.draft.documents.jsonl")
+        state = provenance_state(row, number, "qrels.draft.documents.jsonl")
         if state != "draft":
             if state not in DECIDED_STATES:
                 raise ReviewError(f"qrels.draft.documents.jsonl:{number}: state {state!r} is not 'draft'")
@@ -251,7 +256,7 @@ def plan_review(document_rows: list[dict], passage_rows: list[dict], queries: di
             raise ReviewError(f"qrels.draft.documents.jsonl:{number}: missing field {exc}") from exc
         if query_id not in queries:
             raise ReviewError(f"{query_id}: drafted query absent from the judgment set")
-        owner = _drafted_by(row, number, "qrels.draft.documents.jsonl")
+        owner = drafter_of(row, number, "qrels.draft.documents.jsonl")
         set_ids.add(query_set_id)
         drafted_by.add(owner)
         documents.setdefault(query_id, []).append(
@@ -259,7 +264,7 @@ def plan_review(document_rows: list[dict], passage_rows: list[dict], queries: di
         )
         document_ids.setdefault(query_id, set()).add(document_id)
     for number, row in enumerate(passage_rows, 1):
-        state = _prov_state(row, number, "qrels.draft.passages.jsonl")
+        state = provenance_state(row, number, "qrels.draft.passages.jsonl")
         if state != "draft":
             if state not in DECIDED_STATES:
                 raise ReviewError(f"qrels.draft.passages.jsonl:{number}: state {state!r} is not 'draft'")
@@ -276,7 +281,7 @@ def plan_review(document_rows: list[dict], passage_rows: list[dict], queries: di
             raise ReviewError(f"{query_id}/{passage_id}: draft passage without a draft document")
         if document_id not in document_ids.get(query_id, set()):
             raise ReviewError(f"{query_id}/{passage_id}: draft passage of {document_id}, which has no draft judgment")
-        drafted_by.add(_drafted_by(row, number, "qrels.draft.passages.jsonl"))
+        drafted_by.add(drafter_of(row, number, "qrels.draft.passages.jsonl"))
         passages.setdefault(query_id, []).append(DraftPassage(query_id, document_id, passage_id, grade))
     if len(set_ids) > 1:
         raise ReviewError(f"the pool mixes judgment sets {sorted(set_ids)}")
@@ -354,6 +359,63 @@ def _scope_note() -> list[str]:
     ]
 
 
+def _document_entry(
+    query: dict, document: ReviewDocument, text: str, passages: list[tuple[str, str]], passage_chars: int
+) -> dict:
+    meta = document.metadata
+    facts = filter_facts(query.get("filters"), meta)
+    return {
+        "document_id": document.document_id,
+        "title": document.title,
+        "format": meta.get("format"),
+        "languages": meta.get("languages"),
+        "modified_at": meta.get("modified_at"),
+        "byte_count": meta.get("byte_count"),
+        "duplicate_cluster_ids": meta.get("duplicate_cluster_ids") or [],
+        "version": {
+            "version_group_id": meta.get("version_group_id"),
+            "version_number": meta.get("version_number"),
+            "is_latest": meta.get("is_latest"),
+        },
+        "filters": facts,
+        "filters_match": all(facts.values()) if facts else None,
+        "text": text,
+        "text_truncated": len(text) < len(document.text),
+        "passages": [{"passage_id": pid, "text": body[:passage_chars]} for pid, body in passages],
+    }
+
+
+def _pooled_entry(
+    query: dict,
+    document: ReviewDocument,
+    limits: ReviewLimits,
+    hits: list[tuple[int, str]],
+    cited: tuple[str, ...],
+    file_chars: int,
+    share: int | None,
+) -> dict:
+    """A file of a pool: whole, or its cited and found parts; within ``share`` when given."""
+
+    floor = max(1, len(cited))
+    limit = file_chars if share is None else max(floor, min(file_chars, share))
+    head = document.text[: limits.document_chars]
+    while True:
+        passage_chars = max(1, min(limits.passage_chars, limit // floor))
+        chosen = excerpt(list(document.passages), hits, cited, limit, passage_chars)
+        passages = [(pid, text) for pid, text in document.passages if chosen is None or pid in chosen]
+        # The start of a long file is not the part that the search found.
+        entry = _document_entry(query, document, head if chosen is None else "", passages, passage_chars)
+        size = len(json.dumps(entry, ensure_ascii=False))
+        if share is None or size <= share:
+            return entry
+        if chosen is None and head:
+            head = ""  # it repeats the passages
+        elif limit > floor:
+            limit = max(floor, limit - (size - share))
+        else:
+            return entry  # better over the limit than a file left out
+
+
 def build_evidence(
     *,
     query: dict,
@@ -365,55 +427,71 @@ def build_evidence(
     split: str,
     limits: ReviewLimits,
     rubric_note: tuple[str, ...] = (),
+    hits: dict[str, list[tuple[int, str]]] | None = None,
+    file_chars: int = FILE_CHARS,
+    prompt_version: str = PROMPT_VERSION,
 ) -> QueryEvidence:
-    """One self-contained request for one query (deterministic and bounded)."""
+    """One self-contained request for one query (deterministic and bounded).
 
-    payload_documents = []
-    omitted: list[str] = []
-    document_passages: dict[str, frozenset[str]] = {}
-    budget = limits.evidence_chars
+    Without ``hits``, a file that does not fit the request is left out and named.
+    With ``hits`` (what the lists of a pool found in each file) no file is left
+    out: one longer than ``file_chars`` is sent in part, and when the request
+    would still be too long, each file gets an equal share of it.
+    """
+
     for item in draft.documents:
-        document = documents.get(item.document_id)
-        if document is None:
+        if item.document_id not in documents:
             raise ReviewError(f"draft document {item.document_id} is not in the corpus")
-        known = frozenset(pid for pid, _ in document.passages)
-        document_passages[item.document_id] = known
-        meta = document.metadata
-        facts = filter_facts(query.get("filters"), meta)
-        entry = {
-            "document_id": document.document_id,
-            "title": document.title,
-            "format": meta.get("format"),
-            "languages": meta.get("languages"),
-            "modified_at": meta.get("modified_at"),
-            "byte_count": meta.get("byte_count"),
-            "duplicate_cluster_ids": meta.get("duplicate_cluster_ids") or [],
-            "version": {
-                "version_group_id": meta.get("version_group_id"),
-                "version_number": meta.get("version_number"),
-                "is_latest": meta.get("is_latest"),
-            },
-            "filters": facts,
-            "filters_match": all(facts.values()) if facts else None,
-            "text": document.text[: limits.document_chars],
-            "text_truncated": len(document.text) > limits.document_chars,
-            "passages": [
-                {"passage_id": pid, "text": text[: limits.passage_chars]}
-                for pid, text in document.passages
-            ],
-        }
-        size = len(json.dumps(entry, ensure_ascii=False))
-        if size > budget:
-            omitted.append(document.document_id)
-            continue
-        budget -= size
-        payload_documents.append(entry)
+    omitted: list[str] = []
+    if hits is None:
+        payload_documents = []
+        budget = limits.evidence_chars
+        for item in draft.documents:
+            document = documents[item.document_id]
+            entry = _document_entry(
+                query, document, document.text[: limits.document_chars], list(document.passages), limits.passage_chars
+            )
+            size = len(json.dumps(entry, ensure_ascii=False))
+            if size > budget:
+                omitted.append(document.document_id)
+                continue
+            budget -= size
+            payload_documents.append(entry)
+    else:
+
+        def pooled(share: int | None) -> list[dict]:
+            entries = []
+            for item in draft.documents:
+                cited = [*item.evidence]
+                cited += [p.passage_id for p in draft.passages if p.document_id == item.document_id]
+                entries.append(
+                    _pooled_entry(
+                        query,
+                        documents[item.document_id],
+                        limits,
+                        hits.get(item.document_id, []),
+                        tuple(dict.fromkeys(cited)),
+                        file_chars,
+                        share,
+                    )
+                )
+            return entries
+
+        payload_documents = pooled(None)
+        if sum(len(json.dumps(entry, ensure_ascii=False)) for entry in payload_documents) > limits.evidence_chars:
+            payload_documents = pooled(limits.evidence_chars // len(payload_documents))
+    # A file that is left out keeps its passage ids: the reply may still name them.
+    document_passages = {
+        item.document_id: frozenset(pid for pid, _ in documents[item.document_id].passages) for item in draft.documents
+    }
+    for entry in payload_documents:
+        document_passages[entry["document_id"]] = frozenset(p["passage_id"] for p in entry["passages"])
     payload = {
         "scope": _scope_note(),
         # A set-specific reading of the rubric (for example a maintainer
         # decision on how a facet of every query is graded); only with --rubric-note.
         **({"set_rubric": list(rubric_note)} if rubric_note else {}),
-        "prompt_version": PROMPT_VERSION,
+        "prompt_version": prompt_version,
         "judgment_set": {"id": set_id, "base_set_id": base_set_id, "split": split},
         "query": {
             "query_id": query["_id"],
@@ -519,6 +597,12 @@ def parse_review_reply(content: str, evidence: QueryEvidence) -> dict:
     means an example or a stale object cannot be applied by accident.
     """
 
+    return first_valid(content, lambda data: _validate_review(data, evidence))
+
+
+def first_valid(content: str, validate) -> dict:
+    """The first object of a reply that ``validate`` takes, else its first error."""
+
     if not (content or "").strip():
         raise ReviewError("the reply is empty; reply with one JSON object only")
     first_error: ReviewError | None = None
@@ -534,7 +618,7 @@ def parse_review_reply(content: str, evidence: QueryEvidence) -> dict:
         if not isinstance(data, dict):
             continue
         try:
-            return _validate_review(data, evidence)
+            return validate(data)
         except ReviewError as exc:
             if first_error is None:
                 first_error = exc
@@ -618,6 +702,13 @@ def _validate_review(data: dict, evidence: QueryEvidence) -> dict:
                 "reason": _reason(item.get("reason"), where),
             }
         )
+
+    # A model that accepts often lists the grades that it confirms. When each of
+    # them is the grade of the draft, the reply changes nothing.
+    if verdict == "accept" and all(
+        item["grade"] == item["draft_grade"] for item in (*document_grades, *passage_grades)
+    ):
+        document_grades, passage_grades = [], []
 
     # A grade 2 or 3 document needs one of its evidence passages graded positive
     # in the same reply (prompt v1, relevance rubric).
@@ -721,9 +812,10 @@ class ReviewContext:
     client: ChatClient | None
     model: str
     reviewed_by: str
-    set_id: str
-    base_set_id: str
-    split: str
+    # Not read by the workers or the log: a review of questions has none.
+    set_id: str = ""
+    base_set_id: str = ""
+    split: str = ""
     max_attempts: int = 3
 
 
@@ -756,7 +848,7 @@ def load_cache(path: Path) -> dict[str, dict]:
     return cache
 
 
-def review_query(context: ReviewContext, evidence: QueryEvidence) -> dict:
+def review_query(context: ReviewContext, evidence: QueryEvidence, parse=parse_review_reply) -> dict:
     messages = [
         {"role": "system", "content": context.prompt.text},
         {"role": "user", "content": evidence.message},
@@ -774,7 +866,7 @@ def review_query(context: ReviewContext, evidence: QueryEvidence) -> dict:
             "prompt_tokens": (completion.usage or {}).get("prompt_tokens"),
         }
         try:
-            row = parse_review_reply(completion.content, evidence)
+            row = parse(completion.content, evidence)
         except ReviewError as exc:
             last_error = str(exc)
             messages = [
@@ -813,12 +905,38 @@ def canonical_row(row: dict) -> dict:
     return ordered
 
 
+def with_copies(row: dict, first: dict[tuple[str, str], str], documents: dict[str, ReviewDocument]) -> dict:
+    """A log row of one copy of each file, with the same entries for the other copies."""
+
+    copies: dict[str, list[tuple[str, dict[str, str]]]] = {}
+    for (query_id, document_id), asked in sorted(first.items()):
+        if query_id == row["query_id"] and document_id != asked:
+            twins = twin_passages(documents[asked].passages, documents[document_id].passages)
+            copies.setdefault(asked, []).append((document_id, twins))
+    if not copies:
+        return row
+    document_grades = []
+    for item in row["document_grades"]:
+        document_grades.append(item)
+        for document_id, twins in copies.get(item["document_id"], []):
+            evidence = [twins[pid] for pid in item["evidence_passage_ids"]]
+            document_grades.append(item | {"document_id": document_id, "evidence_passage_ids": evidence})
+    every_copy = [twins for group in copies.values() for _, twins in group]
+    passage_grades = []
+    for item in row["passage_grades"]:
+        pid = item["passage_id"]
+        passage_grades.append(item)
+        passage_grades.extend(item | {"passage_id": twins[pid]} for twins in every_copy if pid in twins)
+    return row | {"document_grades": document_grades, "passage_grades": passage_grades}
+
+
 def run_reviews(
     context: ReviewContext,
     evidences: list[QueryEvidence],
     cache_path: Path,
     workers: int = 1,
     progress=None,
+    parse=parse_review_reply,
 ) -> dict:
     if not 1 <= workers <= MAX_WORKERS:
         raise ReviewError(f"workers must be in 1..{MAX_WORKERS}")
@@ -835,7 +953,7 @@ def run_reviews(
     def work(item):
         key, evidence = item
         try:
-            result = review_query(context, evidence)
+            result = review_query(context, evidence, parse)
         except FatalClientError:
             # The endpoint refused the run (auth or credits); every remaining
             # request would fail the same way. Record nothing and stop.
@@ -863,7 +981,22 @@ def run_reviews(
     return {"cached": len(evidences) - len(todo), "requested": len(todo), "ok": counts["ok"], "failed": counts["failed"]}
 
 
-def write_log(context: ReviewContext, evidences: list[QueryEvidence], cache_path: Path, output: Path) -> dict:
+def write_rows(output: Path, rows: list[dict]) -> None:
+    """A log that ``qrels-drafter apply-review`` reads."""
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("w", encoding="utf-8", newline="\n") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def write_log(
+    context: ReviewContext,
+    evidences: list[QueryEvidence],
+    cache_path: Path,
+    output: Path,
+    canonical=canonical_row,
+) -> dict:
     """Write the prompt-v1 log rows from the cache (no model call)."""
 
     cache = load_cache(cache_path)
@@ -875,17 +1008,14 @@ def write_log(context: ReviewContext, evidences: list[QueryEvidence], cache_path
             missing.append(evidence.query_id)
             continue
         try:
-            row = canonical_row(entry["review"])
+            row = canonical(entry["review"])
         except (KeyError, TypeError) as exc:
             raise ReviewError(f"{cache_path.name}: malformed cached review for {evidence.query_id}") from exc
         rows.append(row)
         verdicts[row["verdict"]] += 1
         if entry.get("fingerprint"):
             fingerprints.add(entry["fingerprint"])
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w", encoding="utf-8", newline="\n") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    write_rows(output, rows)
     return {
         "reviewed_queries": len(rows),
         "missing_queries": len(missing),

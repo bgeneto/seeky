@@ -69,9 +69,9 @@ impl ArtifactDir {
     /// ranking identity D-0030 defines (SPEC-0010-R4).
     ///
     /// The two fields sit beside the harness `config_hash` and never inside
-    /// the frozen v1 `EngineConfigSnapshot`. They are additive: the report
-    /// object keeps its schema, and `seeky-eval` ignores the extra keys when
-    /// it reads `results.json` back.
+    /// the `EngineConfigSnapshot`. They are additive: the report object keeps
+    /// its schema, and `seeky-eval` ignores the extra keys when it reads
+    /// `results.json` back.
     pub fn write_run_record(
         &self,
         name: &str,

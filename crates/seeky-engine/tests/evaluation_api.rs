@@ -216,11 +216,13 @@ fn eval_depth_accepts_1000_and_rejects_1001() -> TestResult {
     Ok(())
 }
 
-/// SPEC-0002-R17
+/// SPEC-0002-R17: the requested quantity cuts the list. It never makes the
+/// search read deeper, so a measurement with 100 results shows the first ten
+/// that a user sees.
 #[test]
-fn eval_depth_fills_requested_hits_when_matches_exist() -> TestResult {
-    let test_dir = TestDir::new("eval-depth-fill")?;
-    let files: Vec<(String, String)> = (0..120)
+fn the_first_results_do_not_depend_on_the_requested_quantity() -> TestResult {
+    let test_dir = TestDir::new("eval-depth-fixed")?;
+    let files: Vec<(String, String)> = (0..260)
         .map(|index| {
             (
                 format!("doc-{index:03}.txt"),
@@ -233,13 +235,25 @@ fn eval_depth_fills_requested_hits_when_matches_exist() -> TestResult {
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect();
     let (engine, _corpus) = index_corpus(&test_dir, &refs)?;
-    let outcome = engine.search_with(&eval_request("needle", 100), &eval_options())?;
-    assert_eq!(outcome.response.hits.len(), 100);
-    assert_eq!(outcome.depth.requested_hits, 100);
-    assert_eq!(outcome.depth.returned_hits, 100);
-    assert_eq!(outcome.depth.candidate_depths.lexical, 100);
-    assert_eq!(outcome.depth.candidate_depths.dense, 0);
-    assert!(outcome.depth.candidate_cap_reached);
+    let configured = engine.ranking_config().candidate;
+    let all = engine.search_with(&eval_request("needle", 1_000), &eval_options())?;
+    assert_eq!(all.response.hits.len(), configured.lexical);
+    for limit in [1, 10, 50, 100] {
+        let outcome = engine.search_with(&eval_request("needle", limit), &eval_options())?;
+        assert_eq!(outcome.depth.requested_hits, limit);
+        assert_eq!(outcome.depth.returned_hits, limit);
+        assert_eq!(outcome.depth.candidate_depths.lexical, configured.lexical);
+        assert_eq!(outcome.depth.candidate_depths.filename, configured.filename);
+        assert_eq!(
+            outcome.depth.candidate_depths.dense, 0,
+            "no model is installed"
+        );
+        assert!(outcome.depth.candidate_cap_reached);
+        let ids = |hits: &[seeky_engine::SearchHit]| -> Vec<i64> {
+            hits.iter().take(limit).map(|hit| hit.chunk_id).collect()
+        };
+        assert_eq!(ids(&outcome.response.hits), ids(&all.response.hits));
+    }
     engine.shutdown()?;
     Ok(())
 }
@@ -253,13 +267,24 @@ fn depth_report_counts_distinct_documents_and_cap() -> TestResult {
         &test_dir,
         &[
             ("one.txt", long.as_str()),
-            ("two.txt", NEEDLE),
-            ("three.txt", NEEDLE),
+            ("two.txt", &format!("{NEEDLE} two")),
+            ("three.txt", &format!("{NEEDLE} three")),
         ],
     )?;
+    // The application gives one row for each document.
+    let rows = engine.search_with(&eval_request("needle", 20), &eval_options())?;
+    assert_eq!(rows.depth.distinct_documents, 3);
+    assert_eq!(rows.depth.returned_hits, rows.response.hits.len());
+    assert_eq!(rows.response.hits.len(), 3);
+    assert!(!rows.depth.candidate_cap_reached);
+    // The report counts documents, not rows: a variant that gives one row for
+    // each passage has more rows than documents.
+    let mut passages = engine.ranking_config();
+    passages.document.enabled = false;
+    engine.set_ranking_config(passages)?;
     let outcome = engine.search_with(&eval_request("needle", 20), &eval_options())?;
-    assert!(outcome.response.hits.len() >= 3);
-    assert!(outcome.depth.distinct_documents < outcome.response.hits.len());
+    assert!(outcome.response.hits.len() > 3);
+    assert_eq!(outcome.depth.distinct_documents, 3);
     assert!(!outcome.depth.candidate_cap_reached);
     engine.shutdown()?;
     Ok(())
@@ -1135,6 +1160,56 @@ fn new_outputs_contain_no_content_or_paths() -> TestResult {
     Ok(())
 }
 
+/// SPEC-0002-R70
+#[test]
+fn derived_sets_name_their_rules_and_state() -> TestResult {
+    let test_dir = TestDir::new("derived-sets")?;
+    let corpus = test_dir.join("corpus");
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    // `wait` gives up at the timeout, so a slow machine only waits longer.
+    let wait = || engine.wait_for_derived_sets(Duration::from_secs(60));
+
+    write(&corpus, "small.txt", "palavracomum palavracomum")?;
+    engine.index_path(&corpus)?;
+    let sets = engine.derived_sets()?;
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].name, "common_terms");
+    assert!(
+        sets[0].version.len() == 64 && sets[0].version.bytes().all(|b| b.is_ascii_hexdigit()),
+        "the version is the SHA-256 of the rules"
+    );
+    assert!(sets[0].current, "a small index needs no set");
+
+    // More than 1,000 passages, and one word in all of them.
+    let body: String = (0..16_000)
+        .map(|line| {
+            format!("Linha {line} palavracomum do registro de manutenção da rede elétrica.\n\n")
+        })
+        .collect();
+    write(&corpus, "large.txt", &body)?;
+    engine.index_path(&corpus)?;
+    let passages = engine.status()?.counts.chunks;
+    assert!(passages > 1_000, "{passages}");
+    assert!(wait()?);
+
+    // One more file is inside the band of 20%, so its set is not of this size.
+    write(&corpus, "other.txt", "mais um arquivo palavracomum")?;
+    engine.index_path(&corpus)?;
+    let stale = engine.derived_sets()?;
+    assert_eq!(stale[0].version, sets[0].version);
+    assert!(!stale[0].current);
+    assert!(!engine.wait_for_derived_sets(Duration::ZERO)?);
+    assert!(wait()?);
+    let sets = engine.derived_sets()?;
+    assert!(sets[0].current);
+    assert!(
+        !format!("{sets:?}{stale:?}").contains("palavracomum"),
+        "no term of the index"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// SPEC-0002-R25 (inspection)
 #[test]
 fn v1_1_methods_are_not_shell_commands() -> TestResult {
@@ -1152,7 +1227,12 @@ fn v1_1_methods_are_not_shell_commands() -> TestResult {
     // SPEC-0014 v2 section 4.8.1 declares `config_snapshot` as a v2 shell
     // command (R42 reads the snapshot through it), so it is no longer in the
     // v1.1 forbidden set; `search_with` and the probe remain engine-only.
-    for forbidden in ["search_with", "probe_query_embedding"] {
+    for forbidden in [
+        "search_with",
+        "probe_query_embedding",
+        "derived_sets",
+        "wait_for_derived_sets",
+    ] {
         assert!(
             !sources.contains(forbidden),
             "{forbidden} leaked into the shell"

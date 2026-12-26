@@ -5,11 +5,12 @@
 //! events, cancellation polling, filtering, and the assembly of the result and
 //! the diagnostics.
 //!
-//! One pass executes the stages the as-built behavior needs and labels each with
-//! the first emission that requires it (§5.1). Progressive per-emission delivery
-//! is SPEC-0002 v2's (WP-4.3); the stages it will emit are already the §4.3 ones.
+//! One pass executes the stages that its [`RankingConfig`] asks for and labels
+//! each with the first emission that requires it (§5.1). A blocking call and a
+//! progressive session run this same body; no function here ranks without a
+//! configuration (R1, ADR-0105).
 
-use crate::config;
+use crate::RankingError;
 use crate::diversity;
 use crate::document::length as length_rule;
 use crate::document::{
@@ -18,12 +19,11 @@ use crate::document::{
     order_by_best_passage_scoped,
 };
 use crate::fuse;
-use crate::outcome::{self, HitSources, RankingOutcome, SearchResult};
+use crate::outcome::{self, HitSources, RankingOutcome};
 use crate::progressive::{EmissionPayload, StageLog};
 use crate::query;
 use crate::rerank;
 use crate::retrieve::{self, FirstStage, RetrievalRequest};
-use crate::{Error, RankingError, Result};
 use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DedupeHydration, DedupeReport,
     DepthReport, DocId, DocumentMetadata, Emission, FilterApplication, FilterMode, FilterReport,
@@ -47,10 +47,6 @@ pub struct SearchParameters<'a> {
     /// Effective result depth; the caller has already applied the mode clamp
     /// or the evaluation bound.
     pub limit: usize,
-    /// Candidate depth the caller resolved from its configuration. Used by
-    /// [`search_first_stage`] to derive the ranking config; a caller of
-    /// [`search_with_ranking`] passes the depths in that config instead.
-    pub candidate_depths: CandidateDepths,
     /// Validated metadata filter.
     pub filter: Option<&'a ResolvedFilter>,
     /// Which predicate kinds the caller's configuration can push down.
@@ -68,52 +64,9 @@ pub struct SearchParameters<'a> {
     pub telemetry: bool,
 }
 
-/// v1 signature: one blocking lexical/hybrid search, clamped to 1..=50.
-pub fn search(
-    first_stage: &FirstStage<'_>,
-    hydration: &dyn Hydration,
-    query: &str,
-    query_vector: Option<&[f32]>,
-    limit: usize,
-) -> Result<Vec<SearchHit>> {
-    let limit = limit.clamp(1, 50);
-    let candidate_depths = CandidateDepths {
-        filename: 40,
-        lexical: 80,
-        dense: if query_vector.is_some() { 80 } else { 0 },
-    };
-    let result = search_first_stage(&SearchParameters {
-        query,
-        query_vector,
-        limit,
-        candidate_depths,
-        filter: None,
-        filter_support: FilterSupport::FULL,
-        allowed_files: None,
-        first_stage: *first_stage,
-        hydration,
-        dedupe_hydration: None,
-        telemetry: false,
-    })?;
-    Ok(result.hits)
-}
-
-/// Evaluation pipeline with optional filters and telemetry.
-///
-/// Runs the as-built ranking config: the caller's [`CandidateDepths`] with the
-/// optional stages of SPEC-0010 §4.2 disabled, so v1 hits, scores, and order are
-/// unchanged (SPEC-0010-R1).
-pub fn search_first_stage(params: &SearchParameters<'_>) -> Result<SearchResult> {
-    let ranking = config::baseline_config(params.candidate_depths);
-    search_with_ranking(params, &ranking, None)
-        .map(RankingOutcome::into_result)
-        .map_err(Error::from)
-}
-
 /// Run one ranking pass with an explicit configuration (SPEC-0010 §4.2).
 ///
-/// The config is authoritative for every knob, including the candidate depths;
-/// `params.candidate_depths` is only the bridge input of [`search_first_stage`].
+/// The config is authoritative for every knob, including the candidate depths.
 ///
 /// The analysis runs with the default [`QueryEnvironment`]: no supplied `now`,
 /// no extension registry, and no registered roots, so relative dates and `in:`
@@ -613,7 +566,7 @@ fn run_layered(
         // needs it too (R14); and when the document layer is enabled, one
         // multi-chunk document can occupy several top fused passages, so the
         // full pool must be hydrated before collapsing to one hit per document
-        // (R9) so `limit` is not starved. The frozen v1 path keeps `limit`.
+        // (R9) so `limit` is not starved.
         let fetch = if post_filtering
             || boolean_post_filter
             || !phrases.is_empty()
@@ -917,8 +870,7 @@ fn run_layered(
         .map(|(context, _)| context.doc_id.clone())
         .collect();
 
-    // Exact then near collapse over the score-ordered documents (R28–R33). The
-    // v1 path keeps `document.enabled = false`, so this never changes it.
+    // Exact then near collapse over the score-ordered documents (R28–R33).
     let duplicates = if ranking.document.enabled && ranking.dedupe.enabled {
         let ranked: Vec<ScoredDocument<'_>> = grouping
             .documents
@@ -1783,8 +1735,8 @@ fn run_reranked_stage(
     // Refined/Reranked final selection (R9, R52, R53): when the document layer
     // is enabled, collapse to one representative passage per document over
     // `diverse` (which is MMR-selected when diversity is enabled, or the
-    // document-layer groups otherwise). When disabled (the frozen v1 path),
-    // keep the per-passage survivors unchanged.
+    // document-layer groups otherwise). When disabled, keep the per-passage
+    // survivors unchanged.
     if ranking.document.enabled {
         survivors = collapse_to_document_hits(
             &survivors,
@@ -3019,10 +2971,10 @@ mod tests {
     use crate::retrieve::FirstStage;
     use crate::snippet::SnippetWiring;
     use seeky_core::{
-        BackendDescriptor, CandidateDepths, ChunkContext, DedupeHydration, DocumentDigest,
-        Emission, FileId, FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError,
-        IndexKind, LexicalIndex, LexicalQuery, Modality, PassageDigest, PassageId, RankingConfig,
-        Scored, StoreError, UnitFilter,
+        BackendDescriptor, ChunkContext, DedupeHydration, DocumentDigest, Emission, FileId,
+        FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError, IndexKind,
+        LexicalIndex, LexicalQuery, Modality, PassageDigest, PassageId, RankingConfig, Scored,
+        StoreError, UnitFilter,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -3217,11 +3169,6 @@ mod tests {
             query: "alpha",
             query_vector: None,
             limit: 10,
-            candidate_depths: CandidateDepths {
-                filename: ranking.candidate.filename,
-                lexical: ranking.candidate.lexical,
-                dense: ranking.candidate.dense,
-            },
             filter: None,
             filter_support: FilterSupport::FULL,
             allowed_files: None,
@@ -3317,11 +3264,6 @@ mod tests {
             query: "alpha",
             query_vector: None,
             limit: 10,
-            candidate_depths: CandidateDepths {
-                filename: ranking.candidate.filename,
-                lexical: ranking.candidate.lexical,
-                dense: ranking.candidate.dense,
-            },
             filter: None,
             filter_support: FilterSupport::FULL,
             allowed_files: None,

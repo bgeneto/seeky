@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "source_set_id": "desk-synthetic-v1",
+  "redistribution_class": "permissive-core",
+  "items": [
+    {
+      "source_item_id": "syn-desk-names-v1",
+      "origin": "synthetic",
+      "template_id": "syn-desk-names-v1",
+      "template_sha256": "3dfa2fd01b7069365f982a4d1991be89eb2ae32de4d3562971380104bc4df8cf",
+      "license": {
+        "id": "MIT",
+        "text_url": "https://raw.githubusercontent.com/bgeneto/seeky/e064e169aae97f14ee9d0d8a31cb9872a6c18535/LICENSE",
+        "text_sha256": "5a95f7c1f15153520dcfe553ccebc3f9485b91f10845746ad127afc6bd1bdc4c",
+        "attribution": "Seeky Desktop Corpus synthetic templates, MIT licensed.",
+        "notice_path": "notices/desk-synthetic-v1.txt"
+      }
+    },
+    {
+      "source_item_id": "syn-desk-data-v1",
+      "origin": "synthetic",
+      "template_id": "syn-desk-data-v1",
+      "template_sha256": "5a84738d45ba9f1de3359a52fd49f8036a79d3b8bbd1ab952b5a9c3fa54ce2fa",
+      "license": {
+        "id": "MIT",
+        "text_url": "https://raw.githubusercontent.com/bgeneto/seeky/e064e169aae97f14ee9d0d8a31cb9872a6c18535/LICENSE",
+        "text_sha256": "5a95f7c1f15153520dcfe553ccebc3f9485b91f10845746ad127afc6bd1bdc4c",
+        "attribution": "Seeky Desktop Corpus synthetic templates, MIT licensed.",
+        "notice_path": "notices/desk-synthetic-v1.txt"
+      }
+    },
+    {
+      "source_item_id": "syn-desk-articles-pt-v1",
+      "origin": "synthetic",
+      "template_id": "syn-desk-articles-pt-v1",
+      "template_sha256": "29e7f56af4b1f8fff23c10ae5b2e9f033aa9c99a5a4bcff6895543cda57f852a",
+      "license": {
+        "id": "MIT",
+        "text_url": "https://raw.githubusercontent.com/bgeneto/seeky/e064e169aae97f14ee9d0d8a31cb9872a6c18535/LICENSE",
+        "text_sha256": "5a95f7c1f15153520dcfe553ccebc3f9485b91f10845746ad127afc6bd1bdc4c",
+        "attribution": "Seeky Desktop Corpus synthetic templates, MIT licensed.",
+        "notice_path": "notices/desk-synthetic-v1.txt"
+      }
+    },
+    {
+      "source_item_id": "syn-desk-articles-en-v1",
+      "origin": "synthetic",
+      "template_id": "syn-desk-articles-en-v1",
+      "template_sha256": "6784782088d41f0debcb13382380617aadcb757f77255a89947fb6fc0713b9b1",
+      "license": {
+        "id": "MIT",
+        "text_url": "https://raw.githubusercontent.com/bgeneto/seeky/e064e169aae97f14ee9d0d8a31cb9872a6c18535/LICENSE",
+        "text_sha256": "5a95f7c1f15153520dcfe553ccebc3f9485b91f10845746ad127afc6bd1bdc4c",
+        "attribution": "Seeky Desktop Corpus synthetic templates, MIT licensed.",
+        "notice_path": "notices/desk-synthetic-v1.txt"
+      }
+    },
+    {
+      "source_item_id": "syn-desk-notes-v1",
+      "origin": "synthetic",
+      "template_id": "syn-desk-notes-v1",
+      "template_sha256": "52d3674390d1449bdff13110439f5d076dcb2c0f979e01051cc2b7465d269e31",
+      "license": {
+        "id": "MIT",
+        "text_url": "https://raw.githubusercontent.com/bgeneto/seeky/e064e169aae97f14ee9d0d8a31cb9872a6c18535/LICENSE",
+        "text_sha256": "5a95f7c1f15153520dcfe553ccebc3f9485b91f10845746ad127afc6bd1bdc4c",
+        "attribution": "Seeky Desktop Corpus synthetic templates, MIT licensed.",
+        "notice_path": "notices/desk-synthetic-v1.txt"
+      }
+    },
+    {
+      "source_item_id": "syn-desk-code-v1",
+      "origin": "synthetic",
+      "template_id": "syn-desk-code-v1",
+      "template_sha256": "ea062db223526e0db70a347662554e5fd21de0f3deda71200354be84cd5c92a6",
+      "license": {
+        "id": "MIT",
+        "text_url": "https://raw.githubusercontent.com/bgeneto/seeky/e064e169aae97f14ee9d0d8a31cb9872a6c18535/LICENSE",
+        "text_sha256": "5a95f7c1f15153520dcfe553ccebc3f9485b91f10845746ad127afc6bd1bdc4c",
+        "attribution": "Seeky Desktop Corpus synthetic templates, MIT licensed.",
+        "notice_path": "notices/desk-synthetic-v1.txt"
+      }
+    }
+  ]
+}

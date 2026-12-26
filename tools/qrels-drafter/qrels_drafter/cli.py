@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import config
 from .audit import AuditError, audit_directory
+from .jsonio import load_json
 from .model import ModelError, command_runner, llama_cpp_runner
 from .pipeline import run_draft
 
@@ -137,10 +138,24 @@ def _cmd_resplit(args: argparse.Namespace) -> int:
     return 0
 
 
+def _review_prompt(draft_dir: Path) -> Path:
+    """The prompt that a model reviews this sort of set with.
+
+    The questions of a set split by family have no pool, so they have a prompt
+    of their own.
+    """
+
+    family = load_json(draft_dir / "judgment-set.json").get("split_by") == "family"
+    name = "desk-question-review-prompt.md" if family else "judgment-review-prompt.md"
+    return Path(__file__).resolve().parents[3] / "docs" / "benchmarks" / name
+
+
 def _cmd_apply_review(args: argparse.Namespace) -> int:
     from .review import apply_review, prompt_sha256
 
-    prompt_hash = prompt_sha256(Path(args.prompt)) if args.reviewer.startswith("llm:") else None
+    prompt_hash = None
+    if args.reviewer.startswith("llm:"):
+        prompt_hash = prompt_sha256(Path(args.prompt) if args.prompt else _review_prompt(Path(args.set)))
     summary = apply_review(Path(args.corpus), Path(args.set), Path(args.review), args.reviewer, prompt_hash)
     print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
     return 0
@@ -371,8 +386,8 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--reviewer", required=True, help="human:<id> or llm:<model>@<revision>")
     review.add_argument(
         "--prompt",
-        default=str(Path(__file__).resolve().parents[3] / "docs" / "benchmarks" / "judgment-review-prompt.md"),
-        help="the review prompt file (its PROMPT v1 hash goes on a model reviewer's own drafts)",
+        help="the review prompt file (the hash of its PROMPT block goes on a model reviewer's own drafts); "
+        "by default the desk prompt for a set split by family, else the judgment prompt",
     )
     review.set_defaults(handler=_cmd_apply_review)
 

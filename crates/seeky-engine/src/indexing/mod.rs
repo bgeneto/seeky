@@ -9,8 +9,12 @@
 mod batching;
 mod control;
 mod energy;
-#[cfg(test)]
-pub(crate) mod fake_ocr;
+#[cfg(any(test, feature = "bench-ocr"))]
+#[doc(hidden)]
+pub mod fake_embedder;
+#[cfg(any(test, feature = "bench-ocr"))]
+#[doc(hidden)]
+pub mod fake_ocr;
 mod governor;
 mod ingress;
 mod lanes;

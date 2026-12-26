@@ -10,11 +10,15 @@
 use crate::artifact::ArtifactDir;
 use crate::corpus::{self, BenchPaths};
 use crate::engine::{self, EngineAdapter};
-use crate::environment::{self, EvaluationSettings};
+use crate::environment::EvaluationSettings;
+use crate::eval::was_cut_before_filter;
 use crate::perf::budget::Tier;
-use crate::{DEFAULT_METRICS, DEFAULT_SEED, Failure, Result, command_display, dataset_info};
+use crate::{DEFAULT_METRICS, DEFAULT_SEED, Failure, Result, command_display};
 use seeky_engine::{SearchMode, SearchOptions, SearchRequest};
-use seeky_eval::{Dataset, EvaluationResult, MetricSelection, Run, RunRow, RunTarget, Split};
+use seeky_eval::{
+    Dataset, DatasetInfo, EvaluationResult, IndexReaders, MetricSelection, Run, RunRow, RunTarget,
+    Split, SystemInfo,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -95,6 +99,13 @@ struct Quality {
     success_1: Option<f64>,
     queries_without_positive: usize,
     unavailable_metrics: Vec<String>,
+    /// SPEC-0003-R32; a run that does not search has none.
+    #[serde(skip_serializing_if = "is_zero")]
+    cut_before_filter: u64,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Serialize)]
@@ -113,6 +124,8 @@ struct Cost {
 
 #[derive(Debug, Serialize)]
 struct Measured {
+    /// The search that was measured (SPEC-0003-R43).
+    system: SystemInfo,
     config_hash: String,
     queries: usize,
     query_p95_ms: Option<f64>,
@@ -193,7 +206,8 @@ struct EngineMeasurement {
     load_ms: f64,
     query_p95_ms: Option<f64>,
     queries: usize,
-    config_hash: String,
+    cut_before_filter: u64,
+    system: SystemInfo,
     exposure: Option<serde_json::Value>,
 }
 
@@ -432,7 +446,7 @@ fn command_deploy(
         judgment_set,
     )?;
     let base = candidates_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut results = Vec::new();
+    let mut arms = Vec::with_capacity(document.candidates.len());
     for entry in &document.candidates {
         let config = entry
             .config
@@ -444,6 +458,11 @@ fn command_deploy(
             .as_deref()
             .map(|path| resolve_relative(base, path))
             .ok_or_else(|| Failure::dataset("a deploy candidate needs data_dir"))?;
+        arms.push((entry, config, data_dir));
+    }
+    require_same_files(&arms)?;
+    let mut results = Vec::new();
+    for (entry, config, data_dir) in arms {
         let measurement = run_engine_system(
             paths,
             &corpus,
@@ -474,6 +493,28 @@ fn command_deploy(
     )
 }
 
+/// Refuse arms whose indexes have read different files, since their quality
+/// would differ for that alone. The recognizer can be what is compared, so it
+/// may differ.
+fn require_same_files(arms: &[(&CandidateEntry, PathBuf, PathBuf)]) -> Result<()> {
+    let mut first: Option<(String, IndexReaders)> = None;
+    for (entry, _, data_dir) in arms {
+        let mut readers = engine::read_sidecar(&engine::sidecar_path(data_dir))?.readers;
+        readers.recognizer = None;
+        let name = format!("{} {}", entry.id, entry.variant);
+        let Some((other, seen)) = &first else {
+            first = Some((name, readers));
+            continue;
+        };
+        if let Some(difference) = engine::reader_difference((other, seen), (&name, &readers)) {
+            return Err(Failure::engine(format!(
+                "INDEX_INCOMPATIBLE: the indexes have read different files: {difference}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn deployed_result(
     entry: &CandidateEntry,
     area: &str,
@@ -496,10 +537,14 @@ fn deployed_result(
             .clone()
             .unwrap_or_else(|| "seeky-engine".to_string()),
         run_trec_sha256: None,
-        quality: quality_from(&measurement.evaluation),
+        quality: Quality {
+            cut_before_filter: measurement.cut_before_filter,
+            ..quality_from(&measurement.evaluation)
+        },
         cost,
         measured: Some(Measured {
-            config_hash: measurement.config_hash.clone(),
+            system: measurement.system.clone(),
+            config_hash: measurement.system.config_hash.clone(),
             queries: measurement.queries,
             query_p95_ms: measurement.query_p95_ms,
             load_ms: Some(measurement.load_ms),
@@ -661,27 +706,17 @@ fn run_engine_system(
             "INDEX_INCOMPATIBLE: no index metadata; run `seeky-bench index` first",
         ));
     }
-    let config = environment::load_run_config(&input.config_path)?;
-    if config.ranking.is_some() {
-        // Bake-offs measure the frozen search path; a ranking variant belongs
-        // to `eval` and is refused rather than silently ignored.
-        return Err(Failure::usage("--config ranking is honored by `eval` only"));
-    }
+    let config = crate::environment::load_run_config(&input.config_path)?;
     let started = Instant::now();
     let adapter = EngineAdapter::open(&input.data_dir, &config)?;
     let load_ms = started.elapsed().as_secs_f64() * 1000.0;
-    engine::verify_index(
+    let index = engine::verify_index(
         adapter.engine(),
         &sidecar,
         corpus,
         &dataset.corpus_hash,
         false,
     )?;
-    let snapshot_json = adapter
-        .engine()
-        .config_snapshot()
-        .map_err(|error| Failure::engine(error.to_string()))?
-        .canonical_json();
     let settings = EvaluationSettings {
         split: dataset.split,
         configuration: dataset.configuration,
@@ -689,9 +724,9 @@ fn run_engine_system(
         metrics: crate::metric_ids(),
         seed: DEFAULT_SEED.to_string(),
     };
-    let combined = crate::combined(&snapshot_json, &config, &settings)?;
-    let config_hash = combined.sha256();
-    let mut system_id: String = config_hash.chars().take(8).collect();
+    let mut system = adapter
+        .measured_system(&config, Some(&settings), index.readers)?
+        .info;
     let mut exposure_started = None;
     if let Some(confirmation) = input.confirmation.as_deref() {
         let began = crate::gate::begin_test_run(
@@ -700,67 +735,55 @@ fn run_engine_system(
             dataset,
             confirmation,
             &input.config_path,
-            &config_hash,
+            &system.config_hash,
             &settings,
             output,
         )?;
-        system_id = began.system_id().to_string();
+        system.system_id = began.system_id().to_string();
         exposure_started = Some(began);
     }
 
-    let roots = root_prefixes(corpus);
-    let root_id = adapter
-        .engine()
-        .list_roots()
-        .map_err(|error| Failure::engine(error.to_string()))?
-        .first()
-        .map(|root| root.id.clone())
-        .ok_or_else(|| Failure::engine("the data directory has no indexed root"))?;
-    let root_label = corpus
-        .root_labels
-        .first()
-        .cloned()
-        .ok_or_else(|| Failure::engine("the corpus declares no indexed root"))?;
+    let roots = adapter.corpus_roots(corpus)?;
     let selection = crate::selection()?;
     let max_cutoff = selection.max_cutoff() as usize;
     let query_filters = corpus::query_filters(corpus, dataset.split)?;
-    let mut queries = dataset.queries().to_vec();
-    queries.sort_by(|left, right| left.id.cmp(&right.id));
 
     let mut document_rows: BTreeMap<String, Vec<(String, f64)>> = BTreeMap::new();
     let mut samples_ms = Vec::new();
-    for query in &queries {
-        if query.split != dataset.split || query.configuration != dataset.configuration {
-            continue;
-        }
+    let mut cut_before_filter = 0_u64;
+    for query in dataset.queries() {
         let filter = match query
             .filters
             .as_ref()
             .or_else(|| query_filters.get(&query.id))
         {
             Some(value) => Some(
-                engine::parse_query_filter(value, &root_id, &root_label)
+                engine::parse_query_filter(value, &roots.ids)
                     .map_err(|error| Failure::dataset(error.to_string()))?,
             ),
             None => None,
         };
+        let declared_filter = filter.is_some();
         let began = Instant::now();
-        let outcome = adapter
-            .engine()
-            .search_with(
-                &SearchRequest {
-                    query: query.text.clone(),
-                    limit: Some(input.limit),
-                },
-                &SearchOptions {
-                    mode: SearchMode::Evaluation,
-                    filters: filter,
-                    telemetry: false,
-                },
-            )
-            .map_err(|error| Failure::engine(error.to_string()))?;
+        let outcome = adapter.final_list(
+            &SearchRequest {
+                query: query.text.clone(),
+                limit: Some(input.limit),
+            },
+            SearchOptions {
+                mode: SearchMode::Evaluation,
+                filters: filter,
+                telemetry: false,
+            },
+        )?;
         samples_ms.push(began.elapsed().as_secs_f64() * 1000.0);
-        if engine::depth_is_insufficient(&outcome.depth, outcome.filter.as_ref(), max_cutoff) {
+        cut_before_filter += u64::from(was_cut_before_filter(&outcome, max_cutoff));
+        if engine::depth_is_insufficient(
+            &outcome.depth,
+            outcome.filter.as_ref(),
+            max_cutoff,
+            declared_filter,
+        ) {
             return Err(Failure::report(format!(
                 "INSUFFICIENT_DEPTH: query {} returned {} hits below the {max_cutoff} cutoff",
                 query.id, outcome.depth.returned_hits
@@ -768,7 +791,7 @@ fn run_engine_system(
         }
         let mut seen = BTreeSet::new();
         for (index, hit) in outcome.response.hits.iter().enumerate() {
-            let document_id = engine::hit_document(dataset, hit, &roots)
+            let document_id = engine::hit_document(dataset, hit, &roots.prefixes)
                 .map_err(|error| Failure::dataset(error.to_string()))?;
             if seen.insert(document_id.clone()) {
                 document_rows
@@ -780,7 +803,7 @@ fn run_engine_system(
         }
     }
 
-    let run_id = format!("seekybench{}", &config_hash[..12]);
+    let run_id = format!("seekybench{}", &system.config_hash[..12]);
     let mut rows = Vec::new();
     for (query_id, documents) in &document_rows {
         for (index, (document_id, score)) in documents.iter().enumerate() {
@@ -794,43 +817,29 @@ fn run_engine_system(
     }
     let document_run = Run {
         run_id,
-        system_id: system_id.clone(),
+        system_id: system.system_id.clone(),
         rows,
     };
     let evaluation = seeky_eval::evaluate(dataset, &document_run, &selection)
         .map_err(|error| Failure::report(error.to_string()))?;
     let exposure = match exposure_started.as_ref() {
-        Some(began) => Some(crate::gate::complete_test_run(paths, began, &config_hash)?),
+        Some(began) => Some(crate::gate::complete_test_run(
+            paths,
+            began,
+            &system.config_hash,
+        )?),
         None => None,
     };
     adapter.shutdown()?;
     Ok(EngineMeasurement {
         evaluation,
+        cut_before_filter,
         load_ms,
         query_p95_ms: percentile95(&samples_ms),
         queries: samples_ms.len(),
-        config_hash,
+        system,
         exposure,
     })
-}
-
-fn root_prefixes(corpus: &corpus::Corpus) -> Vec<(String, String)> {
-    let mut prefixes: Vec<(String, String)> = corpus
-        .roots
-        .iter()
-        .zip(&corpus.root_labels)
-        .map(|(root, label)| {
-            let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
-            let prefix = canonical
-                .to_string_lossy()
-                .replace('\\', "/")
-                .trim_end_matches('/')
-                .to_string();
-            (prefix, label.clone())
-        })
-        .collect();
-    prefixes.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
-    prefixes
 }
 
 fn percentile95(samples: &[f64]) -> Option<f64> {
@@ -891,7 +900,7 @@ fn finish_report(
         confirmation: confirmation_summary,
         generated_at: crate::environment::rfc3339_now(),
         command: command_display(paths, &[], args),
-        dataset: dataset_info(dataset, &corpus.visibility),
+        dataset: DatasetInfo::of(dataset, &corpus.visibility),
         candidates: results,
         pareto,
         new_engine_margins: margins,
@@ -972,6 +981,7 @@ fn quality_from(evaluation: &EvaluationResult) -> Quality {
         success_1: macro_metric("success_1"),
         queries_without_positive: evaluation.queries_without_positive,
         unavailable_metrics: evaluation.unavailable_metrics.iter().cloned().collect(),
+        cut_before_filter: 0,
     }
 }
 
@@ -1275,6 +1285,20 @@ fn render_summary(report: &BakeoffReport<'_>) -> String {
     );
     text.push_str("## 1. Setup\n\n");
     text.push_str(&format!("- Candidates: {}.\n", report.candidates.len()));
+    let recognizers: Vec<_> = report
+        .candidates
+        .iter()
+        .filter_map(|candidate| {
+            let pipeline = candidate.measured.as_ref()?.system.pipeline.as_ref()?;
+            Some((&candidate.id, pipeline.readers.recognizer.as_deref()))
+        })
+        .collect();
+    if recognizers.iter().any(|(_, name)| name.is_some()) {
+        for (id, name) in recognizers {
+            let name = name.map_or_else(|| "none".to_string(), |name| format!("`{name}`"));
+            text.push_str(&format!("- Recognizer of the index of {id}: {name}.\n"));
+        }
+    }
     text.push_str(&format!("- Command: `{}`\n\n", report.command.join(" ")));
     text.push_str("## 2. Results\n\n### Quality\n\n");
     text.push_str("| Candidate | Weighted nDCG@10 | nDCG@10 | MRR@10 | Recall@100 | Success@1 |\n");

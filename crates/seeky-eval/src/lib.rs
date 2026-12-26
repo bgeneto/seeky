@@ -7,38 +7,47 @@
 mod beir;
 mod dataset;
 mod error;
+mod groups;
 mod metrics;
 mod qrels;
 mod report;
 mod run;
 mod sdc;
+mod sets;
 mod stats;
 mod util;
 
 pub use beir::load_beir;
 pub use dataset::{
-    Dataset, Document, DocumentId, DocumentJudgment, DuplicateClusterKind, DuplicateClusterLabel,
-    EvaluationConfiguration, LanguageSlice, Passage, PassageId, PassageJudgment, Query,
-    QueryCategory, QueryId, Split,
+    AnswerUnit, Dataset, Document, DocumentId, DocumentJudgment, DuplicateClusterKind,
+    DuplicateClusterLabel, EvaluationConfiguration, LanguageSlice, Passage, PassageId,
+    PassageJudgment, Query, QueryCategory, QueryId, QueryKind, Split, UnansweredQuestion,
 };
 pub use error::{EvalError, Result};
+pub use groups::{
+    CategoryFamily, GroupComparison, GroupReading, Q2_MAX_LOSS_POINTS, Q2_MIN_QUESTIONS,
+    QuestionGroup,
+};
 pub use metrics::{
     EvaluationResult, MetricKind, MetricSelection, MetricSpec, QueryContext, evaluate,
     weighted_primary,
 };
 pub use report::{
-    Artifacts, CommitInfo, ComparisonMetric, ComparisonReport, DatasetInfo, Decision,
-    DecisionStatus, DiversitySummary, DuplicateSummary, GateResult, GateStatus, IndexingMetrics,
-    InterferenceRatio, LatencyMetrics, ModelInfo, PerformanceReport, QualityReport,
-    QueryEmbeddingMetrics, QueryMetrics, Report, ReportKind, ReportMetadata, ResourceMetrics,
-    SCHEMA_VERSION, SearchMeasurement, SearchableLatency, SliceGroups, SliceMetrics, StageLatency,
-    StartupMetrics, SystemInfo, TimeToSearchable, ToolInfo, render_markdown, write_report_json,
+    Artifacts, CommitInfo, ComparedCommits, ComparedWithoutAnswer, ComparisonMetric,
+    ComparisonReport, DatasetInfo, Decision, DecisionStatus, DerivedSetInfo, DiversitySummary,
+    DuplicateSummary, GateResult, GateStatus, GroupReport, IndexReaders, IndexingMetrics,
+    InterferenceRatio, JoinedSet, KnobValues, LatencyMetrics, ModelInfo, PerformanceReport,
+    PipelineInfo, QualityReport, QueryEmbeddingMetrics, QueryMetrics, RankingOrigin, Report,
+    ReportKind, ReportMetadata, ResourceMetrics, SCHEMA_VERSION, SearchMeasurement,
+    SearchableLatency, SliceGroups, SliceMetrics, StageLatency, StartupMetrics, SystemInfo,
+    TimeToSearchable, ToolInfo, UnansweredList, WithoutAnswer, render_markdown, write_report_json,
     write_report_markdown,
 };
 pub use run::{
     ChunkHit, MappedChunkRun, Run, RunRow, RunTarget, map_chunk_run, read_trec_run, write_trec_run,
 };
-pub use sdc::load_sdc;
+pub use sdc::{SdcCorpus, load_sdc, load_sdc_corpus, replaced_judgment_sets};
+pub use sets::{JoinedComparison, SetPair, compare_sets};
 pub use stats::{
     Comparison, PairedStatistic, Significance, StatsOptions, compare, compare_many, holm_adjust,
 };

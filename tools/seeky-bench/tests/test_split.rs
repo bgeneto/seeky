@@ -69,11 +69,12 @@ fn prepare(fixture: &support::Fixture) -> Prepared {
     let config_path = fixture.config("default.json");
     let config = environment::load_run_config(&config_path).unwrap();
     let adapter = EngineAdapter::open(&data, &config).expect("open");
-    let snapshot = adapter.engine().config_snapshot().unwrap().canonical_json();
-    adapter.shutdown().unwrap();
-    let config_hash = environment::combined_config(&snapshot, &config, &settings())
+    let config_hash = adapter
+        .measured_system(&config, Some(&settings()), adapter.readers())
         .unwrap()
-        .sha256();
+        .info
+        .config_hash;
+    adapter.shutdown().unwrap();
 
     let confirmation = fixture.work.join("confirmation.json");
     support::write(
@@ -341,6 +342,80 @@ fn malformed_confirmation_is_rejected() {
         "{}",
         failure.message
     );
+}
+
+/// Run `index` and the search suite of `perf` on a corpus of the fixture.
+fn index_and_perf(fixture: &support::Fixture, corpus: &str) {
+    let paths = BenchPaths::at(fixture.root.clone());
+    let data = fixture.data_dir(corpus);
+    let config = fixture.config("default.json");
+    run(
+        &paths,
+        &[
+            "index",
+            "--corpus",
+            corpus,
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--output",
+            fixture.output(&format!("{corpus}-index")).to_str().unwrap(),
+        ],
+    )
+    .expect("index");
+    run(
+        &paths,
+        &[
+            "perf",
+            "--corpus",
+            corpus,
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--output",
+            fixture.output(&format!("{corpus}-perf")).to_str().unwrap(),
+            "--suite",
+            "search",
+            "--repetitions",
+            "1",
+        ],
+    )
+    .expect("perf");
+}
+
+/// SPEC-0003-R21, R28: `index` and `perf` work on the dev split only. The test
+/// queries here cannot be loaded, so a command that tried to would fail.
+#[test]
+fn test_never_loads_queries_in_index_or_perf() {
+    // BEIR: the loader checks the hash of every local file, so the test files
+    // keep matching hashes and hold text that is not a query or a judgment.
+    let beir = support::build();
+    let dataset = beir.dataset_dir();
+    let manifest_path = dataset.join("manifest.json");
+    let mut manifest = read_json(&manifest_path);
+    for relative in ["data/queries.test.jsonl", "data/qrels.test.tsv"] {
+        let text = "not a test file\n";
+        support::write(&dataset.join(relative), text);
+        manifest["local_file_sha256"][relative] = json!(support::sha256_text(text));
+    }
+    support::write(&manifest_path, &manifest.to_string());
+    let tiny = corpus::resolve(&BenchPaths::at(beir.root.clone()), "tiny", false).unwrap();
+    corpus::load_dataset(&tiny, Split::Test, EvaluationConfiguration::Default, None)
+        .expect_err("the test split cannot be loaded");
+    index_and_perf(&beir, "tiny");
+
+    // SDC: a directory in the place of each test file cannot be read at all.
+    let sdc = support::sdc::build();
+    for name in [
+        "queries.test.jsonl",
+        "qrels.test.documents.jsonl",
+        "qrels.test.passages.jsonl",
+    ] {
+        std::fs::create_dir(support::sdc::qrels_dir(&sdc).join(name)).unwrap();
+    }
+    index_and_perf(&sdc, "sdc-smoke");
 }
 
 /// SPEC-0003-R21 (dry validation never touches test)

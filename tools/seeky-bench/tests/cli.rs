@@ -125,7 +125,54 @@ fn perf_accepts_a_ranking_config_and_reranked_stage() {
     assert_eq!(output.status.code(), Some(4));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("no index metadata"), "{stderr}");
-    assert!(!stderr.contains("honored by `eval` only"), "{stderr}");
+}
+
+/// SPEC-0003-R41: a ranking that reranks is not measured without a reranker,
+/// because the record would name a search that nobody ran.
+#[test]
+fn a_ranking_that_reranks_needs_the_reranker() {
+    let fixture = support::build();
+    let data = fixture.data_dir("no-reranker");
+    let index = args(&[
+        "index",
+        "--corpus",
+        "tiny",
+        "--data-dir",
+        data.to_str().unwrap(),
+        "--config",
+        fixture.config("default.json").to_str().unwrap(),
+        "--output",
+        fixture.output("no-reranker-index").to_str().unwrap(),
+    ]);
+    run_with_paths(&BenchPaths::at(fixture.root.clone()), index).expect("index");
+    let config = fixture.config("reranked.json");
+    support::write(
+        &config,
+        r#"{"schema_version":1,"name":"reranked","backend":"cpu","semantic":false,"ranking":{"rerank":{"enabled":true,"latency_budget_ms":null}}}"#,
+    );
+    let record = fixture.output("no-reranker");
+    let output = binary()
+        .env("SEEKY_BENCH_ROOT", &fixture.root)
+        .env_remove("SEEKY_RERANK_DIR")
+        .args(args(&[
+            "eval",
+            "--corpus",
+            "tiny",
+            "--split",
+            "dev",
+            "--config",
+            config.to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--output",
+            record.to_str().unwrap(),
+        ]))
+        .output()
+        .expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("`rerank.enabled`"), "{stderr}");
+    assert!(!record.exists());
 }
 
 /// SPEC-0003-R27: an unknown `--query-cache` value fails before engine work.
@@ -203,4 +250,50 @@ fn index_requires_fresh_for_a_nonempty_data_directory() {
     )
     .expect_err("nonempty without --fresh");
     assert_eq!(failure.code, 2);
+}
+
+/// SPEC-0003-R42: each file of `configs/` is one search, under its own name.
+#[test]
+fn each_configuration_is_one_search_under_the_name_of_its_file() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("configs");
+    let mut configurations = Vec::new();
+    let mut rankings = Vec::new();
+    for entry in std::fs::read_dir(&folder).unwrap() {
+        let path = entry.unwrap().path();
+        let file = path.file_name().unwrap().to_str().unwrap().to_string();
+        match file.strip_suffix(".ranking.json") {
+            Some(name) => rankings.push(name.to_string()),
+            None => configurations.push(path),
+        }
+    }
+    configurations.sort();
+    for name in rankings {
+        let owner = folder.join(format!("{name}.json"));
+        let text = std::fs::read_to_string(&owner)
+            .unwrap_or_else(|_| panic!("{name}.ranking.json has no configuration"));
+        assert!(
+            text.contains(&format!("\"{name}.ranking.json\"")),
+            "{name}.json does not use its ranking"
+        );
+    }
+
+    let mut shipped: Vec<(String, serde_json::Value)> = Vec::new();
+    for path in configurations {
+        let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let config = seeky_bench::environment::load_run_config(&path)
+            .unwrap_or_else(|failure| panic!("{name}: {failure}"));
+        assert_eq!(config.name, name);
+        // The workflow of the smoke gate reads this one by its path from two
+        // checkouts, the older of which has only the names of its own time.
+        if config.ranking.is_some() || name == "ci-smoke-lexical" {
+            continue;
+        }
+        let mut search: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        search.as_object_mut().unwrap().remove("name");
+        if let Some((other, _)) = shipped.iter().find(|(_, known)| *known == search) {
+            panic!("{name} and {other} measure the same");
+        }
+        shipped.push((name, search));
+    }
 }

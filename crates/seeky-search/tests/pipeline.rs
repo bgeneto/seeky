@@ -8,17 +8,17 @@
 use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChannelId,
     ChunkContext, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
-    DocumentConfig, DocumentDigest, Emission, FileId, FileSet, FilenameIndex, FilterKind,
-    FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalIndex, LexicalQuery,
-    Metric, Modality, ModelRole, PassageId, Precision, ProviderKind, QueryVector, RankingConfig,
-    RankingEvent, RankingStage, RankingTag, RerankConfig, RerankOptions, RerankOutcome,
-    ResolvedFilter, RetrieverKind, Scored, SkipReason, StoreError, TaggedRanking, UnitFilter,
-    UnitRef, VectorIndex, VectorSpace,
+    DocumentConfig, DocumentDigest, DocumentWeights, Emission, FileId, FileSet, FilenameIndex,
+    FilterKind, FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalIndex,
+    LexicalQuery, Metric, Modality, ModelRole, PassageId, Precision, ProviderKind, QueryVector,
+    RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig, RerankOptions,
+    RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason, StageSwitch, StoreError,
+    TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, QueryEnvironment, RankingError, RankingOutcome, RerankCache, RerankWiring,
-    SearchParameters, SearchResult, search_first_stage, search_with_ranking,
-    search_with_ranking_in, search_with_ranking_progressive_in, search_with_ranking_reranked,
+    SearchParameters, SearchResult, search_with_ranking, search_with_ranking_in,
+    search_with_ranking_progressive_in, search_with_ranking_reranked,
 };
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -346,7 +346,7 @@ fn context(chunk_id: i64, doc: &str, start: i64, end: i64, ext: &str) -> ChunkCo
     }
 }
 
-/// Run the as-built pipeline over a fake corpus.
+/// Run the default ranking over a fake corpus, with the depths of the case.
 #[allow(clippy::too_many_arguments)]
 fn run(
     store: &FakeStore,
@@ -357,7 +357,11 @@ fn run(
     filter: Option<&ResolvedFilter>,
     filter_support: FilterSupport,
     telemetry: bool,
-) -> Result<SearchResult, seeky_search::Error> {
+) -> Result<SearchResult, RankingError> {
+    let mut config = RankingConfig::default();
+    config.candidate.filename = depths.filename;
+    config.candidate.lexical = depths.lexical;
+    config.candidate.dense = depths.dense;
     let lexical = FakeLexical { store };
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
@@ -378,19 +382,23 @@ fn run(
         filename: Some(&filename),
         vector: Some(&vector),
     };
-    search_first_stage(&SearchParameters {
-        query,
-        query_vector,
-        limit,
-        candidate_depths: depths,
-        filter,
-        filter_support,
-        allowed_files: allowed_files.as_ref(),
-        first_stage,
-        hydration: store,
-        dedupe_hydration: None,
-        telemetry,
-    })
+    search_with_ranking(
+        &SearchParameters {
+            query,
+            query_vector,
+            limit,
+            filter,
+            filter_support,
+            allowed_files: allowed_files.as_ref(),
+            first_stage,
+            hydration: store,
+            dedupe_hydration: None,
+            telemetry,
+        },
+        &config,
+        None,
+    )
+    .map(RankingOutcome::into_result)
 }
 
 fn context_matches(filter: &ResolvedFilter, context: &ChunkContext) -> bool {
@@ -427,11 +435,6 @@ fn run_ranking(
             query,
             query_vector,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: None,
             filter_support: FilterSupport::FULL,
             allowed_files: None,
@@ -474,11 +477,6 @@ fn run_ranking_filtered(
             query,
             query_vector: None,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: Some(filter),
             filter_support: FilterSupport::NONE,
             allowed_files: Some(&allowed),
@@ -514,11 +512,6 @@ fn run_ranking_in(
             query,
             query_vector,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: None,
             filter_support: FilterSupport::FULL,
             allowed_files: None,
@@ -603,7 +596,7 @@ fn length_probe_store() -> FakeStore {
 }
 
 // ---------------------------------------------------------------------------
-// The v1 behavior must not change behind the refactor (SPEC-0010-R1)
+// Order, filters, and missing indexes under the default ranking
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -623,22 +616,14 @@ fn equal_scores_order_by_document_then_offsets() {
         true,
     );
     let query_vector = vec![1.0_f32; TEST_DIM];
-    let result = run(
-        &store,
-        "same",
-        Some(&query_vector),
-        10,
-        CandidateDepths {
-            filename: 40,
-            lexical: 80,
-            dense: 80,
-        },
-        None,
-        FilterSupport::FULL,
-        false,
-    )
-    .expect("search");
-    let order: Vec<(&str, i64)> = result
+    // Equal weights and one row for each passage: the configuration in which
+    // two passages of one document can tie in a list.
+    let mut config = RankingConfig::default();
+    config.fusion.kind = seeky_core::FusionKind::Rrf;
+    config.document.enabled = false;
+    let outcome =
+        run_ranking(&store, "same", Some(&query_vector), 10, &config, None).expect("search");
+    let order: Vec<(&str, i64)> = outcome
         .hits
         .iter()
         .map(|hit| (hit.doc_id.as_str(), hit.start))
@@ -898,27 +883,26 @@ fn missing_indexes_leave_the_other_channels_serving() {
         true,
     );
     let filename = FakeFilename { store: &store };
-    let result = search_first_stage(&SearchParameters {
-        query: "a",
-        query_vector: None,
-        limit: 10,
-        candidate_depths: CandidateDepths {
-            filename: 40,
-            lexical: 80,
-            dense: 0,
+    let result = search_with_ranking(
+        &SearchParameters {
+            query: "a",
+            query_vector: None,
+            limit: 10,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: None,
+                filename: Some(&filename),
+                vector: None,
+            },
+            hydration: &store,
+            dedupe_hydration: None,
+            telemetry: false,
         },
-        filter: None,
-        filter_support: FilterSupport::FULL,
-        allowed_files: None,
-        first_stage: FirstStage {
-            lexical: None,
-            filename: Some(&filename),
-            vector: None,
-        },
-        hydration: &store,
-        dedupe_hydration: None,
-        telemetry: false,
-    })
+        &RankingConfig::default(),
+        None,
+    )
     .expect("search");
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].matched, vec!["filename".to_string()]);
@@ -2244,11 +2228,6 @@ fn run_ranking_reranked(
             query,
             query_vector,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: None,
             filter_support: FilterSupport::FULL,
             allowed_files: None,
@@ -2353,6 +2332,177 @@ fn reranked_order_replaces_refined_order() {
         ]
     );
     assert!(!stages.contains(&RankingStage::Document));
+}
+
+/// Three one-passage documents. The names of `first` and `last` match; the
+/// cross-encoder double scores `middle` highest.
+fn three_document_store() -> FakeStore {
+    FakeStore::new(
+        vec![
+            context(1, "first", 0, 40, "pdf"),
+            context(2, "middle", 0, 40, "pdf"),
+            context(3, "last", 0, 40, "pdf"),
+        ],
+        vec![(1, 3.0), (2, 2.0), (3, 1.0)],
+        vec![(1, 1), (3, 3)],
+        vec![],
+        true,
+    )
+}
+
+/// Run the three documents with the reranker on and no diversity selection.
+fn rerank_three_documents(config: &RankingConfig) -> RankingOutcome {
+    let reranker = OrdinalReranker::new();
+    let outcome = run_ranking_reranked(
+        &three_document_store(),
+        "chunk",
+        None,
+        10,
+        config,
+        &RerankWiring {
+            reranker: Some(&reranker),
+            cache: None,
+            per_pair_ms: None,
+            clock: None,
+            cost_sink: None,
+        },
+    )
+    .expect("reranked");
+    assert!(outcome.rerank.is_applied());
+    outcome
+}
+
+fn reranking_config() -> RankingConfig {
+    let mut config = RankingConfig::default();
+    config.rerank.enabled = true;
+    config.diversity.enabled = false;
+    config
+}
+
+#[test]
+fn reaggregation_uses_same_signals_and_weights() {
+    // SPEC-0010-R49: the second aggregation keeps what the configuration names
+    // of `p_max`, `title`, and `length`, weighs the cross-encoder `p_max` 10:1
+    // over the filename `title`, and leaves out the lexical signals (ADR-0081).
+    // A configured value only switches `p_max` and `title` on or off.
+    let weights = |p_max, p_topk, coverage, title, consensus, length| DocumentWeights {
+        p_max,
+        p_topk,
+        coverage,
+        title,
+        consensus,
+        length,
+    };
+    // (configured weights, signals that stay, weights of p_max, title, length)
+    let cases: [(DocumentWeights, &[&str], [f64; 3]); 5] = [
+        (
+            DocumentWeights::default(),
+            &["p_max", "title"],
+            [10.0, 1.0, 0.0],
+        ),
+        (
+            weights(0.2, 3.0, 5.0, 7.0, 9.0, 0.0),
+            &["p_max", "title"],
+            [10.0, 1.0, 0.0],
+        ),
+        (
+            weights(1.0, 1.0, 1.0, 0.0, 1.0, 0.0),
+            &["p_max"],
+            [10.0, 0.0, 0.0],
+        ),
+        (
+            weights(0.0, 1.0, 1.0, 1.0, 1.0, 0.0),
+            &["title"],
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            weights(1.0, 1.0, 1.0, 1.0, 1.0, 0.5),
+            &["p_max", "title", "length_prior"],
+            [10.0, 1.0, 0.5],
+        ),
+    ];
+    for (configured, stays, [p_max, title, length]) in cases {
+        let mut config = reranking_config();
+        config.document.weights = configured;
+        let outcome = rerank_three_documents(&config);
+        let report = outcome.document.as_ref().expect("document report");
+        assert_eq!(
+            report.enabled_signals.enabled_labels(),
+            stays,
+            "signals for {configured:?}"
+        );
+        assert_eq!(outcome.documents.len(), 3);
+        for document in &outcome.documents {
+            let signals = document.signals;
+            assert_eq!(
+                (signals.p_topk, signals.coverage, signals.consensus),
+                (0.0, 0.0, 0.0),
+                "lexical signals for {configured:?}"
+            );
+            let doc = document.doc_id.as_str();
+            // The double's logits are 0.1, 0.8, and 0.2, min-max normalized.
+            let logit = match doc {
+                "middle" => 1.0,
+                "last" => 1.0 / 7.0,
+                _ => 0.0,
+            };
+            let expected_p_max = if p_max > 0.0 { logit } else { 0.0 };
+            assert!(
+                (f64::from(signals.p_max) - expected_p_max).abs() < 1e-6,
+                "p_max of {doc} for {configured:?}: {signals:?}"
+            );
+            let expected_title = if title > 0.0 && doc == "first" {
+                1.0
+            } else {
+                0.0
+            };
+            assert_eq!(signals.title, expected_title, "title of {doc}");
+            assert_eq!(signals.length_prior > 0.0, length > 0.0);
+            let expected_score = p_max * f64::from(signals.p_max)
+                + title * f64::from(signals.title)
+                + length * f64::from(signals.length_prior);
+            assert!(
+                (document.score - expected_score).abs() < 1e-5,
+                "score of {doc} for {configured:?}: {} != {expected_score}",
+                document.score
+            );
+        }
+    }
+}
+
+#[test]
+fn reranked_pass_reports_reaggregate_not_document() {
+    // SPEC-0010-R49, R5: the second aggregation is the `Reaggregate` stage of
+    // the `Reranked` emission. The `Document` stage does not run again, also
+    // when the document layer is off.
+    for (enabled, switch) in [
+        (true, StageSwitch::Enabled),
+        (false, StageSwitch::DisabledByConfig),
+    ] {
+        let mut config = reranking_config();
+        config.document.enabled = enabled;
+        let outcome = rerank_three_documents(&config);
+        let runs = |wanted: RankingStage| -> Vec<(Emission, StageSwitch)> {
+            outcome
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    RankingEvent::Stage(stage) if stage.stage == wanted => {
+                        Some((stage.emission, stage.switch))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            runs(RankingStage::Reaggregate),
+            vec![(Emission::Reranked, switch)]
+        );
+        assert_eq!(
+            runs(RankingStage::Document),
+            vec![(Emission::Hybrid, switch)]
+        );
+    }
 }
 
 #[test]
@@ -3045,11 +3195,6 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
         query: "build log",
         query_vector: None,
         limit: 4,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
@@ -3222,11 +3367,6 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
         query: "chunk text",
         query_vector: None,
         limit: 5,
-        candidate_depths: CandidateDepths {
-            filename: 10,
-            lexical: 10,
-            dense: 10,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
@@ -3438,11 +3578,6 @@ fn reranked_emission_reuses_refined_snippets_for_unchanged_hits() {
         query: "chunk",
         query_vector: None,
         limit: 4,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
@@ -3538,11 +3673,6 @@ fn reranked_emission_reports_its_own_stages_in_telemetry() {
         query: "chunk",
         query_vector: None,
         limit: 4,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
@@ -3651,11 +3781,6 @@ fn reranker_receives_doc_context_without_leaking_into_snippets() {
         query: "luznorte march 2026",
         query_vector: Some(&[1.0, 0.0, 0.0, 0.0]),
         limit: 5,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,

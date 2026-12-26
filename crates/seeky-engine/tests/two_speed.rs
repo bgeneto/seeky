@@ -819,6 +819,7 @@ fn companions_commit_in_single_transaction_and_emit_job_finished() -> common::Te
                 .iter()
                 .any(|coverage| coverage.files_total >= 4)
     }));
+    assert!(engine.wait_for_backfills_for_test(Duration::from_secs(20)));
     let before = engine.store_commit_seq_for_test();
     gate.release();
     assert!(wait_until(|| coverage_complete(&engine, 4)));

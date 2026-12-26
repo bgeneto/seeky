@@ -794,25 +794,20 @@ fn mhtml_and_mhtm_index_and_search_without_mime_noise() -> common::TestResult {
         "both mhtml and mhtm must index: {summary:?}"
     );
 
-    for query in ["mhtmlmarmot", "Renovação"] {
-        let response = engine.search(&SearchRequest {
-            query: query.to_string(),
-            limit: Some(10),
-        })?;
-        assert!(
-            response
-                .hits
-                .iter()
-                .any(|hit| hit.path.ends_with("archive.mhtml")),
-            "archive.mhtml missing for {query}: {response:?}"
-        );
-        assert!(
-            response
-                .hits
-                .iter()
-                .any(|hit| hit.path.ends_with("legacy.mhtm")),
-            "legacy.mhtm missing for {query}: {response:?}"
-        );
+    for word in ["mhtmlmarmot", "Renovação"] {
+        // The two files are copies, and a search shows one copy of a file: the
+        // filter asks for each of them.
+        for (extension, name) in [("mhtml", "archive.mhtml"), ("mhtm", "legacy.mhtm")] {
+            let query = format!("{word} ext:{extension}");
+            let response = engine.search(&SearchRequest {
+                query: query.clone(),
+                limit: Some(10),
+            })?;
+            assert!(
+                response.hits.len() == 1 && response.hits[0].path.ends_with(name),
+                "{name} missing for {query}: {response:?}"
+            );
+        }
     }
 
     for noise in [

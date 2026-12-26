@@ -18,6 +18,7 @@ mod health;
 mod history;
 mod indexer;
 pub mod indexing;
+mod measurement;
 mod preview;
 mod provider;
 pub mod rerank;
@@ -45,6 +46,7 @@ pub use exclusions::{
     FolderExclusions, RefusedExclusion,
 };
 pub use history::{SearchHistoryEntry, SearchHistoryId};
+pub use measurement::IndexedFile;
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
 pub use rerank::{
     PackLoad, RegistryRerankLoader, RerankAbsence, RerankFailure, RerankPackConfig,
@@ -70,11 +72,11 @@ pub use seeky_core::{
     ProbeCompleteness, ProbeField, ProviderAvailability, ProviderBenchmarkReport,
     ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
     ProviderPolicy, ProviderRefusal, ProviderState, ProvisionCapabilities, QueryCacheConfig,
-    QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingDiagnostics, RefusalScope,
-    ReindexScope, Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome,
-    SearchRequest, SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry,
-    SearchUpdate, SequencedProviderEventSink, SessionId, StageTiming, Supersession,
-    TextContextWindow, ThirdPartyNotices, Workload,
+    QueryEmbeddingProbe, QueryEmbeddingTiming, RANKING_CONFIG_VERSION, RankedOutcome,
+    RankingConfig, RankingDiagnostics, RefusalScope, ReindexScope, Root, RootCoverage, RootId,
+    SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
+    SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate, SequencedProviderEventSink,
+    SessionId, StageTiming, Supersession, TextContextWindow, ThirdPartyNotices, Workload, fold,
 };
 pub use seeky_provision::{
     AssetRepair, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, RepairOutcome,
@@ -87,6 +89,8 @@ pub use seeky_store::{AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting};
 // runs on (an open migrates to it or refuses a newer one) and the ONNX
 // Runtime binding.
 pub use seeky_infer::ORT_LABEL;
+pub use seeky_search::PIPELINE_VERSION;
+pub use seeky_store::DerivedSet;
 pub use seeky_store::LATEST_SCHEMA_VERSION as STORE_SCHEMA_VERSION;
 pub use session::{
     SearchPoll, SearchSession, SessionError, SessionFailure, SessionFailureCause, SessionMessage,

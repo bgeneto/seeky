@@ -51,7 +51,7 @@ class CheckTest(unittest.TestCase):
                 "frozen_pool_has_no_unjudged_candidate",
                 "test_pool_panel_precedes_exposure",
                 "unverified_item_never_enters_test",
-                "provenance_is_complete_for_human_and_llm_drafts",
+                "provenance_is_complete_for_human_llm_and_tool_drafts",
                 "explicit_zero_is_distinct_from_unjudged",
             },
         )
@@ -64,6 +64,11 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(by_name["unverified_item_never_enters_test"]["status"], "pass")
 
     def test_check_prints_the_freeze_and_publish_plan_without_running_it(self) -> None:
+        def published() -> list[tuple[str, int]]:
+            root = support.REPO_ROOT / "bench" / "qrels" / "sdc"
+            return sorted((path.name, path.stat().st_mtime_ns) for path in root.rglob("*"))
+
+        before = published()
         report, _ = check(self.output, self.corpus)
         commands = report["plan"]["commands"]
         self.assertEqual(len(commands), 4)
@@ -73,7 +78,7 @@ class CheckTest(unittest.TestCase):
         self.assertIn("judgments publish --draft", commands[2])
         self.assertIn("judgments validate --set", commands[3])
         self.assertTrue(commands[3].endswith("sdc-v2 --corpus " + str(self.corpus)))
-        self.assertFalse((support.REPO_ROOT / "bench" / "qrels" / "sdc" / "sdc-v2").exists())
+        self.assertEqual(published(), before)
         self.assertTrue(any("freeze-split refuses" in note for note in report["plan"]["notes"]))
 
     def test_check_fails_when_the_generator_refuses_the_set(self) -> None:

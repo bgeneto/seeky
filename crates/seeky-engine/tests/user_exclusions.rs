@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, TestResult, config};
+use common::{NoopEvents, TestDir, TestResult, config, rename_on_disk};
 use seeky_core::{
     CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
     ExtractionService, GenerationId, HealthIssueKind, JobErrorKind, JobTrigger, Lane, NewJob,
@@ -14,17 +14,17 @@ use seeky_core::{
 use seeky_engine::{Engine, ExclusionChange, ExclusionRefusal, GovernorMode, TestWatchEvent};
 use seeky_store::{SavedList, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// The product's extraction, counting the files it is given.
+/// The product's extraction, keeping the files it is given.
 struct Counting {
     inner: seeky_extract::InProcessExtraction,
-    files: AtomicUsize,
+    /// One entry for each read.
+    files: Mutex<Vec<PathBuf>>,
     /// While locked, an extraction that has begun does not end.
     gate: Mutex<()>,
 }
@@ -36,7 +36,7 @@ impl ExtractionService for Counting {
         limits: &ExtractLimits,
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
-        self.files.fetch_add(1, Ordering::SeqCst);
+        self.files.lock().unwrap().push(input.path.to_path_buf());
         drop(self.gate.lock().unwrap());
         self.inner.extract(input, limits, cancel)
     }
@@ -70,7 +70,7 @@ impl World {
             corpus,
             reads: Arc::new(Counting {
                 inner: seeky_extract::InProcessExtraction::new(),
-                files: AtomicUsize::new(0),
+                files: Mutex::new(Vec::new()),
                 gate: Mutex::new(()),
             }),
         };
@@ -143,6 +143,8 @@ impl World {
 
     fn open(&self) -> Outcome<Engine> {
         let engine = self.start()?;
+        // Before `settle`: the backfills can queue files.
+        assert!(engine.wait_for_backfills_for_test(PATIENCE));
         settle(&engine);
         Ok(engine)
     }
@@ -156,6 +158,29 @@ impl World {
         )?;
         let _ = engine.index_control().wait_for_reconcile(PATIENCE);
         Ok(engine)
+    }
+}
+
+impl World {
+    /// How many times a file was read.
+    fn reads(&self) -> usize {
+        self.reads.files.lock().unwrap().len()
+    }
+
+    /// The files that were read, each named once: a check of a folder can queue
+    /// a file that a watched change has queued too.
+    fn files_read(&self) -> Vec<String> {
+        let paths = self.reads.files.lock().unwrap();
+        let mut names: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                let rel = path.strip_prefix(&self.corpus).unwrap_or(path);
+                rel.to_string_lossy().replace('\\', "/")
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 }
 
@@ -200,7 +225,7 @@ fn watch(engine: &Engine, events: Vec<TestWatchEvent>) {
 
 fn rename(engine: &Engine, from: &Path, to: &Path) -> TestResult {
     std::fs::create_dir_all(to.parent().unwrap())?;
-    std::fs::rename(from, to)?;
+    rename_on_disk(from, to)?;
     watch(
         engine,
         vec![
@@ -264,7 +289,7 @@ fn every_entry_point_refuses_an_excluded_path() -> TestResult {
     );
     watch(&engine, events);
     assert_eq!(indexed(&engine), ["keep.txt", "p/tool.rs"]);
-    assert_eq!(world.reads.files.load(Ordering::SeqCst), 2, "files read");
+    assert_eq!(world.files_read(), ["keep.txt", "p/tool.rs"]);
     engine.shutdown()?;
     Ok(())
 }
@@ -332,13 +357,13 @@ fn a_burst_in_an_excluded_folder_creates_no_work() -> TestResult {
     let world = World::new("burst", &["keep.txt"])?;
     world.save(&json(&["*.log"]), &["Build"])?;
     let engine = world.open()?;
-    let reads = world.reads.files.load(Ordering::SeqCst);
+    let reads = world.reads();
     let commits = engine.store_commit_seq_for_test();
     let events = (0..CHANGES)
         .map(|n| TestWatchEvent::Modify(world.path(&format!("Build/{}/out {n}.txt", n % 50))))
         .collect();
     watch(&engine, events);
-    assert_eq!(world.reads.files.load(Ordering::SeqCst), reads);
+    assert_eq!(world.reads(), reads);
     assert_eq!(engine.store_commit_seq_for_test(), commits, "no job at all");
     assert_eq!(indexed(&engine), ["keep.txt"]);
     engine.shutdown()?;
@@ -376,14 +401,14 @@ fn an_unreadable_list_stops_new_files_and_keeps_the_index() -> TestResult {
             before,
             "{name}: nothing new, nothing gone"
         );
-        let reads = world.reads.files.load(Ordering::SeqCst);
+        let reads = world.reads();
         let corpus = world.dir.join("corpus");
         assert!(engine.index_path(&corpus).is_err(), "{name}");
         // The other folders are still indexed, so this one is only left out.
         engine.index_control().reindex(ReindexScope::All)?.wait();
         watch(&engine, vec![TestWatchEvent::Modify(world.path("new.txt"))]);
         assert_eq!(indexed(&engine), before, "{name}");
-        assert_eq!(world.reads.files.load(Ordering::SeqCst), reads, "{name}");
+        assert_eq!(world.reads(), reads, "{name}");
 
         // What is gone leaves the index all the same.
         std::fs::remove_file(world.path("b.txt"))?;
@@ -505,7 +530,7 @@ fn a_queued_file_is_not_processed_after_its_exclusion() -> TestResult {
     control.set_mode(GovernorMode::Default)?;
     settle(&engine);
     assert_eq!(indexed(&engine), ["c.txt", "keep.txt"]);
-    assert_eq!(world.reads.files.load(Ordering::SeqCst), 2, "files read");
+    assert_eq!(world.files_read(), ["c.txt", "keep.txt"]);
     engine.shutdown()?;
     Ok(())
 }
@@ -519,7 +544,8 @@ fn a_job_running_at_its_exclusion_leaves_no_entry() -> TestResult {
     let held = world.reads.gate.lock().unwrap();
     let event = TestWatchEvent::Create(world.write("Archive/a.txt")?);
     engine.submit_watch_events_for_test(&root_id(&engine), vec![event])?;
-    assert!(wait_until(|| world.reads.files.load(Ordering::SeqCst) == 2));
+    let reading = || world.files_read().contains(&"Archive/a.txt".to_owned());
+    assert!(wait_until(reading));
     engine.set_exclusions(&world.subfolder(&engine, "Archive"))?;
     drop(held);
     settle(&engine);
@@ -593,7 +619,7 @@ fn an_interrupted_exclusion_is_finished_at_the_next_start() -> TestResult {
     // The list is saved and its sweep never ran.
     world.save("[]", &["Archive"])?;
     world.set("index.exclusions_sweep_pending", "1")?;
-    std::fs::rename(world.dir.join("corpus"), world.dir.join("unplugged"))?;
+    rename_on_disk(&world.dir.join("corpus"), &world.dir.join("unplugged"))?;
     let engine = world.open()?;
     assert_eq!(indexed(&engine), ["b.txt"]);
     engine.shutdown()?;

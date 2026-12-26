@@ -9,6 +9,7 @@ use common::{TestDir, TestResult};
 use seeky_store::TestHooks;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 fn counter() -> Arc<AtomicU64> {
     Arc::new(AtomicU64::new(0))
@@ -300,6 +301,81 @@ fn dirty_write_after_idle_stamp_runs_quick_check() -> TestResult {
         1,
         "a write after the stamp must invalidate it"
     );
+    Ok(())
+}
+
+/// SPEC-0002-R70, SPEC-0006-R44: a set that other rules made, or that was made
+/// at another size of the index, is not current. A caller can wait for the
+/// right one, and the next open finds it.
+#[test]
+fn an_index_with_an_old_derived_set_becomes_current() -> TestResult {
+    let dir = TestDir::new()?;
+    let corpus = dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let open = |scans: &Arc<AtomicU64>| {
+        common::open_with(
+            &dir,
+            TestHooks {
+                high_df_ratio: Some(0.5),
+                high_df_min_passages: Some(1),
+                high_df_scans: Some(Arc::clone(scans)),
+                ..TestHooks::default()
+            },
+        )
+    };
+    let is_current = |store: &seeky_store::Store| -> Result<bool, seeky_store::StoreError> {
+        let sets = store.derived_sets()?;
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].name, "common_terms");
+        assert_eq!(sets[0].version.len(), 64, "a SHA-256");
+        Ok(sets[0].current)
+    };
+    let store = open(&counter())?;
+    let root = common::add_root(&store, &corpus)?;
+    let add = |store: &seeky_store::Store, index: usize| {
+        common::write_file(
+            store,
+            &root,
+            &corpus.join(format!("doc-{index}.txt")),
+            &format!("doc-{index}"),
+            &format!("documento {index} de teste"),
+        )
+    };
+    for index in 0..10 {
+        add(&store, index)?;
+    }
+    let instance = lexical_instance(&store);
+    store.shutdown()?;
+
+    // A row of a former build: the right size, and no version of its rules.
+    overwrite_high_df_memo(
+        &dir,
+        r#"{"units_at_build":10,"dropped":["teste"],"whole_words":[]}"#,
+    )?;
+    let scans = counter();
+    let store = open(&scans)?;
+    assert!(!is_current(&store)?, "other rules made the set");
+    assert!(store.wait_for_derived_sets(Duration::from_secs(60))?);
+    assert!(is_current(&store)?);
+    assert_eq!(count(&scans), 1);
+
+    // One more passage is inside the band of 20%, so the application keeps the
+    // set. Two indexes of one corpus have equal sets only at one size.
+    add(&store, 10)?;
+    assert_eq!(store.high_df_cached_units(instance), Some(10));
+    assert!(!is_current(&store)?, "the set is of ten passages");
+    assert!(store.wait_for_derived_sets(Duration::from_secs(60))?);
+    assert_eq!(store.high_df_cached_units(instance), Some(11));
+    // A set that is current is not made again.
+    assert!(store.wait_for_derived_sets(Duration::ZERO)?);
+    assert_eq!(count(&scans), 2);
+    store.shutdown()?;
+
+    let scans = counter();
+    let store = open(&scans)?;
+    assert!(is_current(&store)?, "the next open finds the set");
+    assert_eq!(count(&scans), 0);
+    store.shutdown()?;
     Ok(())
 }
 
