@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** the measurement of wave 2 and its pull request, then S3.1
+- **Next:** S3.1
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -700,3 +700,9 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   on purpose, each at another place, are all noticed. No line of SPEC-0007 is left, 65 in all.
   The test found a mistake of S2.17: a refusal that is heard late began the wait for room anew.
   Corrected in a commit of its own
+- 2026-12-26 — llm:claude-opus-5-6 — Wave 2 is complete: no line of SPEC-0007 is left. Measured
+  in release mode with 20,000 small files, the code of today and that before this wave in turns,
+  six times each: a reindex without changes takes 250 to 292 ms (285 to 327 ms before), and one
+  that finds 20,000 new files queues them in 555 ms (597 ms before). One after 5,000 files left
+  takes 564 to 609 ms (381 to 385 ms before): each of them is looked at once more (F17). Merged
+  `main`
