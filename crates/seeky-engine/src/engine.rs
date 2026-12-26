@@ -228,7 +228,7 @@ enum Background {
     Run,
     /// Nothing, for a measurement: no folder of the index is read, listed, or
     /// watched, because the folders are the real folders of a person, and a
-    /// text model that loads queues no job.
+    /// text model or a recognizer that loads queues no job.
     Off,
 }
 
@@ -1043,6 +1043,10 @@ fn session_config_for(policy: ProviderPolicy) -> SessionConfig {
 /// transcribe (SPEC-0009-R14).
 fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>) -> Result<usize> {
     state.ocr.install(engine);
+    // As a load of the text model: an engine for a measurement queues no job.
+    if state.background == Background::Off {
+        return Ok(0);
+    }
     let count = reenqueue_ocr_candidates(state)?;
     state.control.wake();
     Ok(count)

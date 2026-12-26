@@ -16,8 +16,8 @@ use crate::perf::budget::Tier;
 use crate::{DEFAULT_METRICS, DEFAULT_SEED, Failure, Result, command_display};
 use seeky_engine::{SearchMode, SearchOptions, SearchRequest};
 use seeky_eval::{
-    Dataset, DatasetInfo, EvaluationResult, MetricSelection, Run, RunRow, RunTarget, Split,
-    SystemInfo,
+    Dataset, DatasetInfo, EvaluationResult, IndexReaders, MetricSelection, Run, RunRow, RunTarget,
+    Split, SystemInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -446,7 +446,7 @@ fn command_deploy(
         judgment_set,
     )?;
     let base = candidates_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut results = Vec::new();
+    let mut arms = Vec::with_capacity(document.candidates.len());
     for entry in &document.candidates {
         let config = entry
             .config
@@ -458,6 +458,11 @@ fn command_deploy(
             .as_deref()
             .map(|path| resolve_relative(base, path))
             .ok_or_else(|| Failure::dataset("a deploy candidate needs data_dir"))?;
+        arms.push((entry, config, data_dir));
+    }
+    require_same_files(&arms)?;
+    let mut results = Vec::new();
+    for (entry, config, data_dir) in arms {
         let measurement = run_engine_system(
             paths,
             &corpus,
@@ -486,6 +491,28 @@ fn command_deploy(
         output,
         args,
     )
+}
+
+/// Refuse arms whose indexes have read different files, since their quality
+/// would differ for that alone. The recognizer can be what is compared, so it
+/// may differ.
+fn require_same_files(arms: &[(&CandidateEntry, PathBuf, PathBuf)]) -> Result<()> {
+    let mut first: Option<(String, IndexReaders)> = None;
+    for (entry, _, data_dir) in arms {
+        let mut readers = engine::read_sidecar(&engine::sidecar_path(data_dir))?.readers;
+        readers.recognizer = None;
+        let name = format!("{} {}", entry.id, entry.variant);
+        let Some((other, seen)) = &first else {
+            first = Some((name, readers));
+            continue;
+        };
+        if let Some(difference) = engine::reader_difference((other, seen), (&name, &readers)) {
+            return Err(Failure::engine(format!(
+                "INDEX_INCOMPATIBLE: the indexes have read different files: {difference}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn deployed_result(
@@ -1258,6 +1285,20 @@ fn render_summary(report: &BakeoffReport<'_>) -> String {
     );
     text.push_str("## 1. Setup\n\n");
     text.push_str(&format!("- Candidates: {}.\n", report.candidates.len()));
+    let recognizers: Vec<_> = report
+        .candidates
+        .iter()
+        .filter_map(|candidate| {
+            let pipeline = candidate.measured.as_ref()?.system.pipeline.as_ref()?;
+            Some((&candidate.id, pipeline.readers.recognizer.as_deref()))
+        })
+        .collect();
+    if recognizers.iter().any(|(_, name)| name.is_some()) {
+        for (id, name) in recognizers {
+            let name = name.map_or_else(|| "none".to_string(), |name| format!("`{name}`"));
+            text.push_str(&format!("- Recognizer of the index of {id}: {name}.\n"));
+        }
+    }
     text.push_str(&format!("- Command: `{}`\n\n", report.command.join(" ")));
     text.push_str("## 2. Results\n\n### Quality\n\n");
     text.push_str("| Candidate | Weighted nDCG@10 | nDCG@10 | MRR@10 | Recall@100 | Success@1 |\n");

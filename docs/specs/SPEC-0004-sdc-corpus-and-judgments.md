@@ -1219,6 +1219,8 @@ comments its requirement IDs.
 | `no_family_is_a_target_in_both_splits` | R31 |
 | `the_target_is_the_only_family_with_the_words` | R31 |
 | `a_question_of_two_places_has_no_rival_with_the_words_apart` | R31 |
+| `remembered_words_stand_in_one_line_of_code_or_of_a_text_without_sentences` | R31 |
+| `a_line_of_more_than_40_words_is_cut_and_not_dropped` | R31 |
 | `questions_without_an_answer_never_enter_an_average` | R32 |
 
 No unit test asserts ranking quality. Quality is measured only by

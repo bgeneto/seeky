@@ -531,35 +531,34 @@ impl<'a, 'f> View<'a, 'f> {
         draft.finish()
     }
 
-    /// The sentence that a person remembers: 8 to 40 words, at least 72 %
-    /// letters, and 5 or more content words.
-    fn sentence(&self, first_allowed: bool) -> Option<(usize, &'f str)> {
+    /// The place that a person remembers: a sentence or a line of 8 words or
+    /// more, at least 72 % letters, and 5 or more content words.
+    fn remembered_place(&self, first_allowed: bool) -> Option<(usize, &'f str)> {
         let mut best: Option<(u64, usize, &str)> = None;
         let skipped = usize::from(!first_allowed);
         for (at, passage) in self.file.passages.iter().enumerate().skip(skipped) {
-            for (part, sentence) in sentences(passage).enumerate() {
+            for (part, place) in places(self.file.kind, passage).into_iter().enumerate() {
                 let order = self.order(at, part + 1);
                 if best.is_some_and(|(seen, ..)| seen <= order) {
                     continue;
                 }
-                let count = words::words(sentence).take(41).count();
-                let (letters, all) = census::letter_share(sentence);
-                if (8..=40).contains(&count)
+                let (letters, all) = census::letter_share(place);
+                if words::words(place).nth(7).is_some()
                     && letters * 100 >= all * 72
-                    && self.content(sentence).len() >= 5
+                    && self.content(place).len() >= 5
                 {
-                    best = Some((order, at, sentence));
+                    best = Some((order, at, place));
                 }
             }
         }
-        best.map(|(_, at, sentence)| (at, sentence))
+        best.map(|(_, at, place)| (at, place))
     }
 
-    /// A person types the words of one sentence that they remember.
+    /// A person types the words of one place that they remember.
     fn remembered(&self, first_allowed: bool) -> Option<Draft> {
-        let (at, sentence) = self.sentence(first_allowed)?;
+        let (at, place) = self.remembered_place(first_allowed)?;
         let mut draft = Draft::new(Rule::Family).at(at);
-        longest_wordings(&mut draft, &self.content(sentence), 3..=5);
+        longest_wordings(&mut draft, &self.content(place), 3..=5);
         draft.finish()
     }
 
@@ -592,8 +591,8 @@ impl<'a, 'f> View<'a, 'f> {
 
     /// A person remembers the words, but not whether one or several.
     pub(super) fn number_swapped(&self) -> Option<Draft> {
-        let (at, sentence) = self.sentence(false)?;
-        let content = self.content(sentence);
+        let (at, place) = self.remembered_place(false)?;
+        let content = self.content(place);
         let passage: HashKeySet = words::words(self.file.passages[at]).map(key).collect();
         let wanted = 1 + (self.order(at, 0) & 1) as usize;
         let mut other: BTreeMap<usize, String> = BTreeMap::new();
@@ -627,9 +626,9 @@ impl<'a, 'f> View<'a, 'f> {
     /// A person types a piece of a sentence as it is said, with the articles
     /// and prepositions between the words: at most 7 words.
     pub(super) fn function_words(&self) -> Option<Draft> {
-        let (at, sentence) = self.sentence(false)?;
-        let all: Vec<&str> = words::words(sentence).collect();
-        let content = self.content(sentence);
+        let (at, place) = self.remembered_place(false)?;
+        let all: Vec<&str> = words::words(place).collect();
+        let content = self.content(place);
         let mut draft = Draft::new(Rule::Family).at(at);
         for count in 2..=4 {
             let best = content

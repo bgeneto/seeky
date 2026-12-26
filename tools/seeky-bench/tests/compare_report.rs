@@ -387,6 +387,27 @@ fn compare_refuses_pairs_that_are_not_two_systems() {
         failure.message
     );
 
+    // Two corpora of which one has pictures: one system reads more in one of
+    // them, and the message says what.
+    let pictures = pair_of_records(&fixture, &baseline, "with-pictures", &[], &rows);
+    for system in ["old", "new"] {
+        let path = fixture.work.join(format!("with-pictures-{system}.json"));
+        mutate(&path.clone(), &path, |value| {
+            value["system"]["config_hash"] = json!(format!("{system} with pictures"));
+            value["system"]["pipeline"]["readers"]["images"] = json!(true);
+        });
+    }
+    let failure = compare_pairs(&paths, &[&first, &pictures], &output, &[])
+        .expect_err("indexes that have read different files");
+    assert_eq!(failure.code, 5, "{}", failure.message);
+    assert!(
+        failure
+            .message
+            .contains("different files: the pictures only in with-pictures"),
+        "{}",
+        failure.message
+    );
+
     // `--pair` takes the place of the two other flags, and no gate reads it.
     let record = baseline.join("results.json");
     let record = record.to_str().unwrap();

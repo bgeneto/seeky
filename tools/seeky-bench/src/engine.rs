@@ -498,23 +498,7 @@ impl EngineAdapter {
     /// `images`, the picture files are indexed too; without it the setting of
     /// the index is left as it is, which in a new index is off.
     pub fn index_roots(&self, corpus: &Corpus, images: bool) -> Result<Vec<String>> {
-        // ADR-0024: source code is opt-in. A `code_enabled` corpus must turn
-        // the setting on before the fast lane scans its code root; otherwise
-        // the run indexes only documents and silently measures nothing.
-        self.engine
-            .set_code_indexing(corpus.code_enabled)
-            .map_err(|error| Failure::engine(error.to_string()))?;
-        if images {
-            self.engine.set_image_ocr(true).map_err(engine_failure)?;
-        }
-        if !self
-            .engine
-            .wait_for_class_changes(std::time::Duration::from_secs(600))
-        {
-            return Err(Failure::engine(
-                "the settings for source code and pictures did not settle",
-            ));
-        }
+        self.set_classes(corpus.code_enabled, images)?;
         let mut labels = Vec::with_capacity(corpus.roots.len());
         for (root, label) in corpus.roots.iter().zip(&corpus.root_labels) {
             let added = self
@@ -533,6 +517,28 @@ impl EngineAdapter {
                 .map_err(|error| Failure::engine(error.to_string()))?;
         }
         Ok(labels)
+    }
+
+    /// The two settings of the application that decide which files it indexes.
+    /// Source code is opt-in (ADR-0024): a `code_enabled` corpus must turn it on
+    /// before the fast lane scans its code root; otherwise the run indexes only
+    /// documents and silently measures nothing.
+    pub(crate) fn set_classes(&self, code: bool, images: bool) -> Result<()> {
+        self.engine
+            .set_code_indexing(code)
+            .map_err(engine_failure)?;
+        if images {
+            self.engine.set_image_ocr(true).map_err(engine_failure)?;
+        }
+        if self
+            .engine
+            .wait_for_class_changes(std::time::Duration::from_secs(600))
+        {
+            return Ok(());
+        }
+        Err(Failure::engine(
+            "the settings for source code and pictures did not settle",
+        ))
     }
 
     /// The roots of the corpus in the open index.
@@ -626,15 +632,21 @@ pub(crate) fn require_pdf_reader(
 }
 
 /// Refuse to make an index with pictures that nothing would read, before
-/// anything is created. `given` says that the caller brings a recognizer.
+/// anything is created. `data_dir` is `None` for an index in a new folder,
+/// which has no installed pack. `given` says that the caller brings a
+/// recognizer.
 ///
 /// # Errors
 ///
 /// `IMAGE_READER_MISSING` when no OCR pack is named or installed, and for a run
 /// without a text model, whose engine skips the lane that recognizes text.
-pub(crate) fn require_recognizer(data_dir: &Path, config: &RunConfig, given: bool) -> Result<()> {
-    let has_pack =
-        dev_path("SEEKY_OCR_DIR").is_some() || engine_config(data_dir).has_installed_recognizer();
+pub(crate) fn require_recognizer(
+    data_dir: Option<&Path>,
+    config: &RunConfig,
+    given: bool,
+) -> Result<()> {
+    let has_pack = dev_path("SEEKY_OCR_DIR").is_some()
+        || data_dir.is_some_and(|dir| engine_config(dir).has_installed_recognizer());
     // The text model of a run is always the one that it names.
     let found = given || (has_pack && dev_path("SEEKY_MODEL_DIR").is_some());
     if config.semantic && found {

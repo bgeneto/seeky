@@ -994,3 +994,7 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — the second reading of the wave: two readers, no finding that blocks. Three findings
   about the tools for judgments are corrected: a run with missing replies could write over the judgments of an earlier
   one, a draft could be written again over a reviewed set, and a second reviewer who wanted another wording left no mark.
+- 2026-12-26 — llm:claude-opus-5-6 — the second reading, the measuring tools: six faults corrected. The ones that change a
+  number: `perf` timed the indexing without the source code and the pictures of the searched index, and remembered words
+  could come from two lines of a file without sentences. An engine that measures no longer queues scans when a
+  recognizer loads. The amended specs up to this day are accepted, except the last two versions of SPEC-0003 and SPEC-0004.

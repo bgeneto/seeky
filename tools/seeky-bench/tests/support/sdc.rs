@@ -87,8 +87,12 @@ fn documents() -> Vec<Doc> {
         .collect();
     docs.push(Doc {
         id: CODE_DOCUMENT.to_string(),
-        path: "files/code/code-1.txt".to_string(),
-        text: format!("fn main() {{ let {CODE_WORD} = 1; }} // notes"),
+        path: "files/code/code-1.rs".to_string(),
+        // More than one passage of the engine, which the other files do not have.
+        text: format!(
+            "fn main() {{ let {CODE_WORD} = 1; }} // notes\n{}",
+            "fn weigh(cargo: &Cargo) -> u32 { cargo.boxes * cargo.weight }\n".repeat(200)
+        ),
         class: "source_code",
     });
     docs
@@ -163,7 +167,7 @@ fn write_corpus(corpus: &Path, rendered: bool, in_folder: bool) {
     }
     if rendered {
         for doc in &mut docs {
-            doc.path = doc.path.replace(".txt", ".html");
+            doc.path = doc.path.replace(".txt", ".html").replace(".rs", ".html");
         }
     }
     let mut files = Vec::new();

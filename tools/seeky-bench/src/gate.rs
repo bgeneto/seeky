@@ -933,9 +933,24 @@ fn one_system(side: &str, first: &Report, other: &Report) -> Result<()> {
     if first.system.config_hash == other.system.config_hash {
         return Ok(());
     }
+    // The hash also holds what an index has read, which the corpus decides too.
+    let pipelines = first
+        .system
+        .pipeline
+        .as_ref()
+        .zip(other.system.pipeline.as_ref());
+    let read = pipelines.and_then(|(left, right)| {
+        engine::reader_difference(
+            (&first.dataset.judgment_set_id, &left.readers),
+            (&other.dataset.judgment_set_id, &right.readers),
+        )
+    });
+    let read = read.map_or_else(String::new, |difference| {
+        format!("; their indexes have read different files: {difference}")
+    });
     Err(Failure::report(format!(
         "STATS_INPUT_MISMATCH: the {side} of the pairs are two systems: configuration {} for {}, \
-         and {} for {}",
+         and {} for {}{read}",
         first.system.config_hash,
         first.dataset.judgment_set_id,
         other.system.config_hash,

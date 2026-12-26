@@ -354,6 +354,8 @@ fn a_model_that_loads_for_a_measurement_queues_no_job_and_starts_no_generation()
     );
     scratch.write("budget.txt", "The annual budget of the house association.");
     scratch.write("notes.txt", "Meeting notes about the roof and the garden.");
+    // Indexed with no recognizer, which leaves it for the first one.
+    scratch.write("scan.bmp", image());
     let embedder = ByteEmbedder::new_shared();
     let engine = Engine::open_with_embedder_for_test(
         scratch.config(),
@@ -361,6 +363,8 @@ fn a_model_that_loads_for_a_measurement_queues_no_job_and_starts_no_generation()
         embedder.clone(),
     )
     .expect("open");
+    engine.set_image_ocr(true).expect("images");
+    assert!(engine.wait_for_class_changes(PATIENCE));
     engine.index_path(&scratch.corpus()).expect("index");
     drain(&engine);
     let queries = ["house", "annual budget", "garden roof"];
@@ -385,6 +389,13 @@ fn a_model_that_loads_for_a_measurement_queues_no_job_and_starts_no_generation()
 
     // Another model: the application would start to build its vectors.
     load(&engine, &ByteEmbedder::of_space("fake/other"));
+    assert_eq!(owed_work(&engine), before);
+
+    // A recognizer: the application would read the picture.
+    let queued = engine
+        .install_ocr_engine(crate::indexing::fake_ocr::reading("fake-ocr", "r1"))
+        .expect("recognition");
+    assert_eq!(queued, 0);
     assert_eq!(owed_work(&engine), before);
     engine.shutdown().expect("shutdown");
 }

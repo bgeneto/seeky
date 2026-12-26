@@ -359,6 +359,7 @@ pub(crate) fn run(
     output: &Path,
     options: &PerfOptions,
     command: &[String],
+    stand_in: Option<crate::StandIn<'_>>,
 ) -> Result<()> {
     let sidecar = engine::sidecar_path(data_dir);
     if !sidecar.is_file() {
@@ -398,15 +399,26 @@ pub(crate) fn run(
         &dataset.info.corpus_hash,
         corpus.code_enabled,
     )?;
+    // After the configuration is read, as `index` does it.
+    if let Some(install) = stand_in {
+        install(adapter.engine()).map_err(engine::engine_failure)?;
+    }
     // These suites make indexes of their own. The record names one reading, so
     // theirs has to be that of the searched index; refuse before any time.
+    let images = index.readers.images;
     if options.suites.indexing || options.suites.interference {
         let mut roots = corpus.roots.clone();
         if let Some((background, _)) = &options.interference_corpus {
             roots.extend_from_slice(&background.roots);
         }
-        let run = adapter.readers();
+        let run = seeky_eval::IndexReaders {
+            images,
+            ..adapter.readers()
+        };
         engine::require_pdf_reader(&roots, run.pdf, options.without_pdf)?;
+        if images {
+            engine::require_recognizer(None, config, stand_in.is_some())?;
+        }
         engine::require_same_readers(&index.readers, run)?;
     }
     let settings = EvaluationSettings {
@@ -518,6 +530,8 @@ pub(crate) fn run(
             &plan,
             options,
             &system.provider,
+            images,
+            stand_in,
         )?;
     }
     if !options.suites.indexing {
@@ -840,7 +854,7 @@ fn add_unwatched_root(engine: &Engine, path: &Path) -> Result<()> {
 }
 
 /// Bulk indexing, time-to-searchable, and interference on a fresh data dir.
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn fresh_index_suites(
     collected: &mut Collected,
     clock: &dyn Clock,
@@ -849,6 +863,8 @@ fn fresh_index_suites(
     plan: &QueryPlan,
     options: &PerfOptions,
     provider: &str,
+    images: bool,
+    stand_in: Option<crate::StandIn<'_>>,
 ) -> Result<()> {
     let workspace = Workspace::create()?;
     let progress = Arc::new(ProgressCounter::default());
@@ -860,6 +876,10 @@ fn fresh_index_suites(
         options.without_pdf,
     )?;
     let engine = adapter.engine();
+    if let Some(install) = stand_in {
+        install(engine).map_err(engine::engine_failure)?;
+    }
+    adapter.set_classes(corpus.code_enabled, images)?;
 
     // Bulk indexing throughput over the corpus roots.
     let mut source_bytes = 0_u64;

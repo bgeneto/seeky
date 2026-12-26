@@ -19,8 +19,11 @@ use seeky_bench::environment::load_run_config;
 use seeky_engine::indexing::fake_embedder::ByteEmbedder;
 use seeky_engine::indexing::fake_ocr;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use support::Fixture;
 
 /// Every input of a run that the environment of a developer may name.
@@ -464,6 +467,61 @@ fn perf_makes_its_own_index_by_the_same_rule() {
     assert!(record["performance"]["indexing"].is_object(), "{record}");
 }
 
+/// The indexes that `perf` makes take the pictures that the searched index has.
+#[test]
+fn perf_makes_its_own_index_with_the_pictures_of_the_searched_one() {
+    let fixture = support::build();
+    add_pictures(&fixture);
+    let data = index_pictures(&fixture, "data", "r1");
+    let config = with_model(&fixture);
+    let suite = ["--suite", "indexing"];
+    let missing = Reader::Missing;
+    let (run, output) = on_index_as(&fixture, missing, "perf", &config, &data, "refused", &suite);
+    let message = refused(&run, 4);
+    assert!(message.contains("IMAGE_READER_MISSING"), "{message}");
+    assert!(!output.exists());
+
+    let output = fixture.work.join("timed");
+    let mut values = vec![fixture.root.to_str().unwrap()];
+    values.extend(["--corpus", "tiny", "--data-dir", data.to_str().unwrap()]);
+    values.extend(["--config", config.to_str().unwrap()]);
+    values.extend(["--output", output.to_str().unwrap()]);
+    values.extend(suite);
+    in_a_child("perf_child", &values.join("\n"));
+    let record = read_json(&output.join("results.json"));
+    assert_eq!(record["system"]["pipeline"]["readers"]["images"], true);
+    assert!(record["performance"]["indexing"].is_object(), "{record}");
+}
+
+/// The body of the run of `perf` above, in the process that it starts.
+#[test]
+fn perf_child() {
+    let Ok(values) = std::env::var(CHILD) else {
+        return;
+    };
+    let mut values = values.lines().map(String::from);
+    let root = PathBuf::from(values.next().unwrap());
+    let args: Vec<String> = values.collect();
+    // One count for each engine that gets the stand-ins: the searched index
+    // first, then the index that `perf` makes.
+    let reads: RefCell<Vec<Arc<AtomicUsize>>> = RefCell::default();
+    seeky_bench::run_perf_with(&BenchPaths::at(root), &args, &|engine| {
+        let count = Arc::default();
+        reads.borrow_mut().push(Arc::clone(&count));
+        engine.install_embedder_for_test(ByteEmbedder::new_shared())?;
+        engine
+            .install_ocr_engine(fake_ocr::counted("fake-ocr", "r1", count))
+            .map(drop)
+    })
+    .unwrap_or_else(|failure| panic!("{}", failure.message));
+    let reads: Vec<usize> = reads
+        .borrow()
+        .iter()
+        .map(|count| count.load(Ordering::SeqCst))
+        .collect();
+    assert_eq!(reads, [0, 2], "images read, by engine");
+}
+
 /// A white 24-bit BMP of 160 by 160 pixels.
 fn picture() -> Vec<u8> {
     const SIDE: u32 = 160;
@@ -502,12 +560,23 @@ fn index_pictures_fresh(fixture: &Fixture, data: &Path, revision: &str) -> PathB
     data.to_path_buf()
 }
 
-/// What the child of a test gets: the root of the fixture, the revision of the
-/// recognizer, and the arguments of `index`, one per line.
-const PICTURE_CHILD: &str = "SEEKY_TEST_PICTURE_CHILD";
+/// What the child of a test gets: the root of the fixture and the arguments of
+/// its command, one per line; for `index` the revision of the recognizer comes
+/// after the root.
+const CHILD: &str = "SEEKY_TEST_CHILD";
 
-/// The run is a process of its own, as the others are, so that nothing of the
-/// environment of a developer reaches it.
+/// The run of a test with stand-ins, in a process of its own as the others
+/// are, so that nothing of the environment of a developer reaches it.
+fn in_a_child(test: &str, values: &str) {
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", test, "--nocapture"]);
+    for input in DEVELOPMENT_INPUTS {
+        child.env_remove(input);
+    }
+    child.env(CHILD, values);
+    succeeded(&child.output().expect("run the child"));
+}
+
 fn read_pictures(fixture: &Fixture, data: &Path, output: &str, revision: &str, extra: &[&str]) {
     let config = with_model(fixture);
     let output = fixture.work.join(output);
@@ -525,20 +594,14 @@ fn read_pictures(fixture: &Fixture, data: &Path, output: &str, revision: &str, e
         "--with-images",
     ];
     values.extend(extra);
-    let mut child = Command::new(std::env::current_exe().unwrap());
-    child.args(["--exact", "picture_child", "--nocapture"]);
-    for input in DEVELOPMENT_INPUTS {
-        child.env_remove(input);
-    }
-    child.env(PICTURE_CHILD, values.join("\n"));
-    succeeded(&child.output().expect("run the child"));
+    in_a_child("picture_child", &values.join("\n"));
 }
 
 /// The body of [`read_pictures`], in the process that it starts. It does
 /// nothing in the usual run.
 #[test]
 fn picture_child() {
-    let Ok(values) = std::env::var(PICTURE_CHILD) else {
+    let Ok(values) = std::env::var(CHILD) else {
         return;
     };
     let mut values = values.lines().map(String::from);

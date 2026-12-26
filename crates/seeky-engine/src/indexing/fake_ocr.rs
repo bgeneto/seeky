@@ -12,11 +12,18 @@ use seeky_core::{
     OcrCapabilityIdentity, OcrEngine, OcrPageText, Precision, ProviderKind,
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// An engine that gives one text for every image. It has a descriptor, so the
 /// routing shows a recognition in use.
 #[must_use]
 pub fn reading(asset_id: &str, revision: &str) -> Arc<dyn OcrEngine> {
+    counted(asset_id, revision, Arc::default())
+}
+
+/// The same, which counts in `reads` the images that it reads.
+#[must_use]
+pub fn counted(asset_id: &str, revision: &str, reads: Arc<AtomicUsize>) -> Arc<dyn OcrEngine> {
     let descriptor = ActiveModelDescriptor {
         role: ModelRole::OcrRecognize,
         id: asset_id.to_string(),
@@ -41,6 +48,7 @@ pub fn reading(asset_id: &str, revision: &str) -> Arc<dyn OcrEngine> {
         descriptor: Some(descriptor),
         active: ProviderKind::Cpu,
         text: Some("Fatura de energia eletrica com vencimento em dezembro"),
+        reads,
     })
 }
 
@@ -51,6 +59,7 @@ pub(crate) struct StandInOcr {
     active: ProviderKind,
     /// What it reads in every image; `None` when a test must not ask.
     text: Option<&'static str>,
+    reads: Arc<AtomicUsize>,
 }
 
 impl StandInOcr {
@@ -65,6 +74,7 @@ impl StandInOcr {
             descriptor: None,
             active: ProviderKind::Cpu,
             text: None,
+            reads: Arc::default(),
         })
     }
 
@@ -83,6 +93,7 @@ impl StandInOcr {
             descriptor: Some(descriptor),
             active,
             text: None,
+            reads: Arc::default(),
         })
     }
 }
@@ -108,6 +119,7 @@ impl OcrEngine for StandInOcr {
         // A wiring test never transcribes a page; a call there would be a bug
         // in the test, and a typed cancellation is the honest answer.
         let text = self.text.ok_or(InferError::Cancelled)?;
+        self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(OcrPageText {
             text: text.into(),
             mean_confidence: Some(0.92),

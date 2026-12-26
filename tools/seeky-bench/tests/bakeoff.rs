@@ -577,6 +577,105 @@ fn bakeoff_deploy_writes_cost_table() {
     assert!(!summary.contains(fixture.root.to_str().unwrap()));
 }
 
+/// Two arms of `deploy`, each on an index of its own with `readers` in place of
+/// what its index has read.
+fn two_arms(fixture: &support::Fixture, readers: [Value; 2]) -> (Value, PathBuf) {
+    let paths = BenchPaths::at(fixture.root.clone());
+    let config = fixture.config("default.json");
+    let [mut document, mut second] = ["first", "second"].map(|name| {
+        let data = fixture.data_dir(name);
+        let output = fixture.output(&format!("index-{name}"));
+        run_with_paths(
+            &paths,
+            args(&[
+                "index",
+                "--corpus",
+                "tiny",
+                "--data-dir",
+                data.to_str().unwrap(),
+                "--config",
+                config.to_str().unwrap(),
+                "--output",
+                output.to_str().unwrap(),
+            ]),
+        )
+        .expect("index");
+        let mut document = deploy_document(&config, &data);
+        document["candidates"][0]["id"] = json!(name);
+        document
+    });
+    for (document, readers) in [&document, &second].into_iter().zip(readers) {
+        let data = PathBuf::from(document["candidates"][0]["data_dir"].as_str().unwrap());
+        let path = data.join("index.metadata.json");
+        let mut sidecar = read_json(&path);
+        sidecar["readers"] = readers;
+        std::fs::write(&path, sidecar.to_string()).unwrap();
+    }
+    let arm = second["candidates"][0].take();
+    document["candidates"].as_array_mut().unwrap().push(arm);
+    let directory = fixture.work.join("arms");
+    std::fs::create_dir_all(&directory).unwrap();
+    (document, directory)
+}
+
+fn deploy(fixture: &support::Fixture, document: &Value, directory: &Path) -> Result<(), Failure> {
+    let candidates = directory.join("candidates.json");
+    std::fs::write(&candidates, document.to_string()).unwrap();
+    let output = directory.join("out");
+    bakeoff(
+        fixture,
+        &[
+            "--stage",
+            "deploy",
+            "--candidates",
+            candidates.to_str().unwrap(),
+            "--corpus",
+            "tiny",
+            "--tier",
+            "T2",
+            "--output",
+            output.to_str().unwrap(),
+        ],
+    )
+}
+
+/// SPEC-0003-R43
+#[test]
+fn bakeoff_deploy_refuses_arms_that_read_different_files() {
+    let fixture = support::build();
+    let plain = json!({"pdf": true, "ocr": false, "images": false});
+    let pictures = json!({"pdf": true, "ocr": false, "images": true});
+    let (mut document, directory) = two_arms(&fixture, [plain, pictures]);
+    // The first arm cannot be measured: the refusal comes before any.
+    document["candidates"][0]["config"] = json!("absent.json");
+    let failure = deploy(&fixture, &document, &directory).expect_err("other files");
+    assert!(
+        failure
+            .message
+            .contains("the indexes have read different files: the pictures only in second"),
+        "{}",
+        failure.message
+    );
+    assert!(!directory.join("out/results.json").exists());
+}
+
+/// SPEC-0003-R43: the recognizer can be what a bake-off compares.
+#[test]
+fn bakeoff_deploy_names_the_recognizer_of_each_arm() {
+    let fixture = support::build();
+    let read = |recognizer: &str| json!({"pdf": true, "ocr": true, "images": false, "recognizer": recognizer});
+    let readers = [read("fake-ocr@r1/1"), read("fake-ocr@r2/1")];
+    let (document, directory) = two_arms(&fixture, readers);
+    deploy(&fixture, &document, &directory).expect("two recognizers");
+    let summary = std::fs::read_to_string(directory.join("out/summary.md")).unwrap();
+    for line in [
+        "- Recognizer of the index of first: `fake-ocr@r1/1`.",
+        "- Recognizer of the index of second: `fake-ocr@r2/1`.",
+    ] {
+        assert!(summary.contains(line), "{summary}");
+    }
+}
+
 /// SPEC-0003-R32: a measured stage counts the lists that a typed filter cut,
 /// as `eval` does.
 #[test]

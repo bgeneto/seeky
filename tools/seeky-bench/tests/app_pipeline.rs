@@ -277,6 +277,29 @@ fn a_code_enabled_run_asks_every_question() {
     assert_eq!(asked, judged, "every question that counts was asked");
 }
 
+/// SPEC-0003-R17: `perf` makes an index of its own for the times of indexing,
+/// with the source code that the searched index has.
+#[test]
+fn perf_indexes_the_source_code_of_a_code_enabled_run() {
+    let fixture = sdc::build();
+    let shipped = config(&fixture, "shipped", None);
+    let data = index(&fixture, "sdc-smoke", &shipped, &["--code-enabled"]);
+    let output = fixture.work.join("perf");
+    let mut values = vec!["perf", "--corpus", "sdc-smoke", "--code-enabled"];
+    values.extend(["--suite", "indexing", "--config", shipped.to_str().unwrap()]);
+    values.extend(["--data-dir", data.to_str().unwrap()]);
+    values.extend(["--output", output.to_str().unwrap()]);
+    run(&fixture, &values).expect("perf");
+    let counts = read_json(&data.join("index.metadata.json"))["counts"].clone();
+    let timed = read_json(&output.join("results.json"))["performance"]["indexing"].clone();
+    let passages_of_a_file = |values: &Value, passages: &str, files: &str| {
+        values[passages].as_f64().unwrap() / values[files].as_f64().unwrap()
+    };
+    let searched = passages_of_a_file(&counts, "chunks", "documents");
+    let own = passages_of_a_file(&timed, "passages_per_s", "files_per_s");
+    assert!((searched - own).abs() < 1e-6, "{counts} {timed}");
+}
+
 /// SPEC-0003-R32: the index lists its roots by path, so with source code the
 /// code root comes first. A folder of a question is still looked up in the root
 /// that holds it.

@@ -216,7 +216,7 @@ pub fn run_with_paths(paths: &BenchPaths, args: Vec<String>) -> Result<()> {
     match command.as_str() {
         "index" => command_index(paths, rest, None),
         "eval" => command_eval(paths, rest),
-        "perf" => command_perf(paths, rest),
+        "perf" => command_perf(paths, rest, None),
         "ocr" => command_ocr(paths, rest),
         "compare" => command_compare(paths, rest),
         "bakeoff" => bakeoff::command(paths, rest),
@@ -349,6 +349,16 @@ pub fn run_index_with(paths: &BenchPaths, args: &[String], stand_in: StandIn<'_>
     command_index(paths, args, Some(stand_in))
 }
 
+/// `perf` with the models that `stand_in` installs, as [`run_index_with`].
+///
+/// # Errors
+///
+/// Those of `seeky-bench perf`.
+#[doc(hidden)]
+pub fn run_perf_with(paths: &BenchPaths, args: &[String], stand_in: StandIn<'_>) -> Result<()> {
+    command_perf(paths, args, Some(stand_in))
+}
+
 fn command_index(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'_>>) -> Result<()> {
     let mut allowed = vec![
         "--corpus",
@@ -399,7 +409,7 @@ fn command_index(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'
         without_pdf,
     )?;
     if with_images {
-        engine::require_recognizer(&data_dir, &config, stand_in.is_some())?;
+        engine::require_recognizer(Some(&data_dir), &config, stand_in.is_some())?;
     }
 
     let started = std::time::Instant::now();
@@ -637,7 +647,7 @@ mod eval;
 // perf
 // ---------------------------------------------------------------------------
 
-fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
+fn command_perf(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'_>>) -> Result<()> {
     let mut allowed = vec![
         "--corpus",
         "--config",
@@ -749,7 +759,7 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
         ),
     };
     perf::run(
-        paths, &corpus, &dataset, &config, &data_dir, &output, &options, args,
+        paths, &corpus, &dataset, &config, &data_dir, &output, &options, args, stand_in,
     )
 }
 

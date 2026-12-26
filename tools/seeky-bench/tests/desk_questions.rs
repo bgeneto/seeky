@@ -562,6 +562,118 @@ fn a_function_words_question_keeps_the_small_words_between() {
     );
 }
 
+/// The longest words stand at the end of the first line and at the start of
+/// the second, so that words from both lines would be picked.
+const TWO_LINES: &str = "a equipe da obra vistoriou com calma o talude da barragem preocupante\n\
+    na infiltração extraordinária apareceu no dreno de pedra junto ao muro";
+
+const TWO_SPANISH_LINES: &str = "el equipo de la obra revisó con calma el talud de la presa preocupante\n\
+    en filtración extraordinaria apareció junto al drenaje de piedra del muro";
+
+fn two_lines_vocabulary() -> Vec<File> {
+    let singular = "equipe obra vistoriou calma talude barragem preocupante infiltração \
+                    extraordinária apareceu dreno pedra junto muro";
+    // The other numbers are known too: two files have them.
+    let plural = "barragens preocupantes infiltrações extraordinárias";
+    let spanish = "equipo obra revisó calma talud presa preocupante filtración \
+                   extraordinaria apareció junto drenaje piedra muro";
+    vec![
+        vocabulary(80, "pt", singular),
+        vocabulary(81, "pt", plural),
+        vocabulary(82, "pt", plural),
+        vocabulary(83, "es", spanish),
+    ]
+}
+
+#[test]
+fn remembered_words_stand_in_one_line_of_code_or_of_a_text_without_sentences() {
+    // A full stop makes no sentences of the lines of code.
+    for (name, end) in [("a.txt", ""), ("a.rs", ".")] {
+        let portuguese = format!("{TWO_LINES}{end}");
+        let spanish = format!("{TWO_SPANISH_LINES}{end}");
+        let target = |language: &str, body: &str| file(1, name, language, &["Capa", body]);
+        for (kind, language, body, target) in [
+            (
+                QueryKind::Content,
+                "pt",
+                &portuguese,
+                target("pt", &portuguese),
+            ),
+            (
+                QueryKind::NumberSwapped,
+                "pt",
+                &portuguese,
+                target("pt", &portuguese),
+            ),
+            (
+                QueryKind::FunctionWords,
+                "pt",
+                &portuguese,
+                target("pt", &portuguese),
+            ),
+            (
+                QueryKind::Scan,
+                "pt",
+                &portuguese,
+                target("pt", &portuguese).recognized(),
+            ),
+            (
+                QueryKind::OtherLanguages,
+                "es",
+                &spanish,
+                target("es", &spanish),
+            ),
+        ] {
+            let mut files = two_lines_vocabulary();
+            files.push(target);
+            let made = questions(files);
+            let question = one(&made, kind, 1);
+            assert_eq!(question.language, language);
+            // Without its number, since one word may be swapped.
+            let stem = |word: &str| {
+                let word = fold(word).replace("oes", "ao");
+                word.trim_end_matches(['s', '.'])
+                    .trim_end_matches(['m', 'n'])
+                    .to_string()
+            };
+            let line_has = |line: &str| {
+                let mut rest = line.split_whitespace().map(stem);
+                words_of(&question.text)
+                    .iter()
+                    .all(|word| rest.any(|seen| seen == stem(word)))
+            };
+            assert!(
+                body.lines().any(line_has),
+                "{name}, {kind:?}: {}",
+                question.text
+            );
+        }
+    }
+}
+
+#[test]
+fn a_line_of_more_than_40_words_is_cut_and_not_dropped() {
+    let words = "abacate abelha acervo adubo agenda alicate almoxarife andaime anzol arame \
+                 arquivo asfalto azulejo balcão balde bandeja barraca batente bigorna bloco \
+                 bomba borracha broca bueiro cabide cadeado caibro caixote calçada caldeira \
+                 caminhão canaleta caneta canteiro capacete carreta cartório catraca cavalete cebola \
+                 cerâmica chaminé chapisco cimento cisterna cobertura colher compasso concreto corrente";
+    let words: Vec<&str> = words.split_whitespace().collect();
+    assert_eq!(words.len(), 50);
+    let line = words.join(" ");
+    let made = questions(vec![
+        file(1, "a.txt", "pt", &["Capa", &line]),
+        vocabulary(97, "pt", &line),
+    ]);
+    let question = one(&made, QueryKind::Content, 1);
+    let (first, rest) = words.split_at(40);
+    assert!(
+        in_order(&first.join(" "), &question.text) || in_order(&rest.join(" "), &question.text),
+        "{}",
+        question.text
+    );
+}
+
 #[test]
 fn a_data_question_has_a_value_of_the_same_passage() {
     let made = questions(vec![
