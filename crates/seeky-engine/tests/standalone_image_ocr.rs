@@ -16,8 +16,8 @@ use seeky_core::{
     ProviderKind, SearchRequest, TaggedVector, TextEmbedder,
 };
 use seeky_engine::indexing::{
-    DocumentRasterizers, NoMemoryPressure, OcrLane, OcrPassHooks, OcrRasterizers, OcrRunConfig,
-    SystemClock,
+    DocumentRasterizers, ImagePages, NoMemoryPressure, OcrLane, OcrPassHooks, OcrRasterizers,
+    OcrRunConfig, SystemClock,
 };
 use seeky_engine::{Engine, TestWatchEvent};
 use seeky_extract::PageRasterizer;
@@ -158,7 +158,17 @@ impl OcrEngine for PixelKeyedOcrEngine {
             ImageInput::Rgb8 { bytes, .. } => bytes.first().copied().unwrap_or(0),
             _ => 0,
         };
-        let text = if first_r >= 200 {
+        // A magenta picture is a page of a TIFF: its green tells which.
+        let magenta = match image {
+            ImageInput::Rgb8 {
+                bytes: [200..=255, green, 200..=255, ..],
+                ..
+            } => TIFF_PAGES.iter().find(|page| page.0 == *green),
+            _ => None,
+        };
+        let text = if let Some((_, _, text)) = magenta {
+            (*text).to_string()
+        } else if first_r >= 200 {
             "Fatura energia eletrica vencimento dezembro valor 245 reais".to_string()
         } else {
             // Only 2 words — fails the ADR-0078 D2 `> 2` words relevance rule.
@@ -171,6 +181,154 @@ impl OcrEngine for PixelKeyedOcrEngine {
             stage_timings: None,
         })
     }
+}
+
+/// The pages of the test TIFF: the green of the page, a word that only it
+/// has, and its text.
+const TIFF_PAGES: [(u8, &str, &str); 3] = [
+    (
+        10,
+        "moradia",
+        "Contrato de arrendamento da moradia em Lisboa",
+    ),
+    (
+        20,
+        "condominio",
+        "Anexo das despesas de condominio do predio",
+    ),
+    (30, "senhorio", "Recibo de caucao assinado pelo senhorio"),
+];
+
+fn tiff_page(page: usize) -> Option<[u8; 3]> {
+    Some([220, TIFF_PAGES[page].0, 220])
+}
+
+/// A corpus with `lease.tif` of the given pages.
+fn tiff_corpus(
+    test_dir: &TestDir,
+    pages: &[Option<[u8; 3]>],
+) -> std::io::Result<(PathBuf, PathBuf)> {
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let lease = corpus.join("lease.tif");
+    std::fs::write(&lease, common::tiff_of(pages))?;
+    Ok((corpus, lease))
+}
+
+/// For each page of the test TIFF, the page of the passage with its word that a
+/// search for the word names.
+fn pages_found(engine: &Engine) -> Result<[Option<i64>; 3], Box<dyn std::error::Error>> {
+    let mut found = [None; 3];
+    for (place, (_, word, _)) in found.iter_mut().zip(TIFF_PAGES) {
+        *place = engine
+            .search(&search_req(word))?
+            .hits
+            .first()
+            .filter(|hit| hit.snippet.contains(word))
+            .and_then(|hit| hit.page);
+    }
+    Ok(found)
+}
+
+/// Index `corpus` with recognition of images on.
+fn index_corpus(engine: &Engine, corpus: &Path) -> TestResult {
+    engine.set_image_ocr(true)?;
+    common::settle_class_changes(engine);
+    engine.index_path(corpus)?;
+    wait_for_idle(engine);
+    Ok(())
+}
+
+// SPEC-0009-R39
+#[test]
+fn every_page_of_a_tiff_is_recognized() -> TestResult {
+    let test_dir = TestDir::new("img-ocr-tiff")?;
+    let (corpus, _) = tiff_corpus(&test_dir, &[tiff_page(0), tiff_page(1), tiff_page(2)])?;
+
+    let (engine, ocr) = open_test_engine(&test_dir);
+    index_corpus(&engine, &corpus)?;
+
+    assert_eq!(ocr.calls(), 3);
+    assert_eq!(pages_found(&engine)?, [Some(1), Some(2), Some(3)]);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0009-R39 and R13
+#[test]
+fn a_damaged_tiff_page_fails_alone() -> TestResult {
+    let test_dir = TestDir::new("img-ocr-tiff-damaged")?;
+    let (corpus, _) = tiff_corpus(&test_dir, &[tiff_page(0), None, tiff_page(2)])?;
+
+    let (engine, ocr) = open_test_engine(&test_dir);
+    index_corpus(&engine, &corpus)?;
+
+    assert_eq!(ocr.calls(), 2);
+    assert_eq!(pages_found(&engine)?, [Some(1), None, Some(3)]);
+    engine.shutdown()?;
+
+    // The failed page is not tried again by the same build.
+    let (engine, ocr) = open_test_engine(&test_dir);
+    settle(&engine);
+    assert_eq!(ocr.calls(), 0);
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// The pictures as an older build read them: one page each.
+struct OnePage;
+
+impl OcrRasterizers for OnePage {
+    fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+        ImagePages
+            .rasterizer(path)
+            .map(|(rasterizer, _)| (rasterizer, 1))
+    }
+}
+
+/// An index of `lease.tif` as an older build left it: its first page only.
+fn index_of_an_older_build(test_dir: &TestDir) -> Result<(), Box<dyn std::error::Error>> {
+    let (corpus, lease) = tiff_corpus(test_dir, &[tiff_page(0), tiff_page(1), tiff_page(2)])?;
+    let engine = open_with_rasterizers(test_dir, Arc::new(OnePage));
+    let ocr = install_ocr_engine(&engine);
+    index_corpus(&engine, &corpus)?;
+    assert_eq!(ocr.calls(), 1);
+    assert_eq!(pages_found(&engine)?, [Some(1), None, None]);
+    engine.shutdown()?;
+    stamp_as_an_older_build(test_dir, &lease);
+    Ok(())
+}
+
+/// After the update the other two pages are recognized, once.
+fn assert_the_other_pages_are_recognized_once(test_dir: &TestDir) -> TestResult {
+    for expected_calls in [2, 0] {
+        let (engine, ocr) = open_test_engine(test_dir);
+        settle(&engine);
+        assert_eq!(ocr.calls(), expected_calls);
+        assert_eq!(pages_found(&engine)?, [Some(1), Some(2), Some(3)]);
+        engine.shutdown()?;
+    }
+    Ok(())
+}
+
+// SPEC-0009-R39, SPEC-0008-R38
+#[test]
+fn the_other_pages_of_an_older_tiff_are_recognized_once() -> TestResult {
+    let test_dir = TestDir::new("img-ocr-tiff-older")?;
+    index_of_an_older_build(&test_dir)?;
+    assert_the_other_pages_are_recognized_once(&test_dir)
+}
+
+// SPEC-0009-R39 and R14: recognition is not there at the update.
+#[test]
+fn the_other_pages_of_a_tiff_wait_for_the_recognition() -> TestResult {
+    let test_dir = TestDir::new("img-ocr-tiff-waits")?;
+    index_of_an_older_build(&test_dir)?;
+    let engine = open_without_ocr_engine(&test_dir);
+    settle(&engine);
+    assert_eq!(pages_found(&engine)?, [Some(1), None, None]);
+    engine.shutdown()?;
+    assert_the_other_pages_are_recognized_once(&test_dir)
 }
 
 /// Build an uncompressed 24-bit BMP of `(width, height)` filled with RGB `(r, g, b)`.
@@ -270,8 +428,8 @@ fn stamp_as_an_older_build(test_dir: &TestDir, path: &Path) {
             file: FileRecord {
                 root_id: root_id.clone(),
                 title: path.file_stem().unwrap().to_string_lossy().into_owned(),
-                path,
-                ext: "bmp".to_string(),
+                path: path.clone(),
+                ext: path.extension().unwrap().to_string_lossy().into_owned(),
                 size: signature.size,
                 modified: signature.modified_ns / 1_000_000_000,
                 modified_ns: signature.modified_ns,

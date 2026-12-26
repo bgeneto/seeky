@@ -34,6 +34,7 @@ enum PreviewJob {
     },
     ImageRender {
         path: PathBuf,
+        page: u32,
         max_width: u32,
         max_pixels: u32,
         reply: mpsc::SyncSender<Option<PreviewPage>>,
@@ -132,6 +133,7 @@ impl PreviewWorker {
     pub(crate) fn render_image(
         &self,
         path: PathBuf,
+        page: u32,
         max_width: u32,
         max_pixels: u32,
     ) -> Option<PreviewPage> {
@@ -139,6 +141,7 @@ impl PreviewWorker {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         tx.send(PreviewJob::ImageRender {
             path,
+            page,
             max_width,
             max_pixels,
             reply: reply_tx,
@@ -205,12 +208,13 @@ fn run_worker(rx: &mpsc::Receiver<PreviewJob>) {
             }
             PreviewJob::ImageRender {
                 path,
+                page,
                 max_width,
                 max_pixels,
                 reply,
             } => {
                 let capped = max_pixels.min(PREVIEW_MAX_PIXELS);
-                let rendered = preview_image_file(&path, max_width, capped, &image_caps);
+                let rendered = preview_image_file(&path, page, max_width, capped, &image_caps);
                 let _ = reply.send(rendered);
             }
             PreviewJob::Shutdown => break,

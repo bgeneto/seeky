@@ -268,6 +268,45 @@ fn the_preview_shows_a_picture_above_the_limit_of_the_recognizer() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+// SPEC-0009-R39, SPEC-0002-R64 and R65
+#[test]
+fn the_preview_shows_the_page_of_a_tiff() {
+    let root = temp_dir("tiff-pages");
+    let (engine, docs_dir) = open_ocr_test_engine(&root);
+    let colours = [[200, 10, 10], [10, 200, 10], [10, 10, 200]];
+    std::fs::write(
+        docs_dir.join("scan.tif"),
+        common::tiff_of(&colours.map(Some)),
+    )
+    .expect("write tiff");
+    engine.set_image_ocr(true).expect("enable image ocr");
+    common::settle_class_changes(&engine);
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let hits = search_query(&engine, "blueprint");
+    let id = &hits.first().expect("picture hit").doc_id;
+    assert_eq!(
+        engine.preview_info(id).expect("info"),
+        Some(PreviewInfo {
+            kind: PreviewKind::Image,
+            pages: Some(3),
+        })
+    );
+    // A page outside the range is the nearest one.
+    for (asked, shown) in [(1, 1), (2, 2), (3, 3), (0, 1), (99, 3)] {
+        let page = engine
+            .preview_page(id, asked, 100)
+            .expect("render")
+            .expect("a page");
+        assert_eq!((page.page, page.page_count), (shown, 3), "asked {asked}");
+        assert_eq!(page.rgb[..3], colours[shown as usize - 1], "asked {asked}");
+    }
+
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // SPEC-0002-R64
 #[test]
 fn preview_info_reports_pdf_pages_and_image_single_page() {

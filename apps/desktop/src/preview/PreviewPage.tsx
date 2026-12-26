@@ -173,7 +173,8 @@ export function PreviewPage({
   return (
     <div className="preview-page-viewer">
       <div className="preview-page-toolbar">
-        {kind === "pdf" ? (
+        {/* A picture can have pages too: a TIFF. */}
+        {kind === "pdf" || total > 1 ? (
           <div className="preview-page-nav">
             <button
               type="button"

@@ -1,19 +1,24 @@
 //! Bounded standalone image preview with EXIF orientation support (ADR-0078, ADR-0084).
 
-use crate::ocr::ImageDecodeCaps;
-use crate::ocr::image::{declared_size, sniff_supported, to_image_format};
+use crate::ocr::image::{
+    SupportedFormat, declared_size, decode_image_page, sniff_supported, to_image_format,
+};
+use crate::ocr::{ImageDecodeCaps, tiff};
 use crate::preview::clamp_preview_dimensions;
-use image::{ImageDecoder, ImageReader, Limits, imageops::FilterType};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType};
 use seeky_core::{PREVIEW_MAX_PIXELS, PreviewPage};
 use std::io::Cursor;
 use std::path::Path;
 
-/// Decode, orient (EXIF), and downscale a standalone image file on disk.
+/// Decode, orient (EXIF), and downscale one page of a standalone image file on
+/// disk. Only a TIFF has more than one page; `page` is clamped to its pages.
 ///
 /// Returns `None` on missing, oversized, unsupported, or malformed input without panicking.
 #[must_use]
 pub fn preview_image_file(
     path: &Path,
+    page: u32,
     max_width: u32,
     max_pixels: u32,
     caps: &ImageDecodeCaps,
@@ -23,16 +28,17 @@ pub fn preview_image_file(
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    preview_image_bytes(&bytes, max_width, max_pixels, caps)
+    preview_image_bytes(&bytes, page, max_width, max_pixels, caps)
 }
 
-/// Decode, orient (EXIF), and downscale a standalone image payload.
+/// Decode, orient (EXIF), and downscale one page of a standalone image payload.
 ///
 /// Enforces `caps` (byte ceiling and decoded pixel ceiling) and clamps output
 /// to `max_width` and `max_pixels.min(PREVIEW_MAX_PIXELS)`.
 #[must_use]
 pub fn preview_image_bytes(
     bytes: &[u8],
+    page: u32,
     max_width: u32,
     max_pixels: u32,
     caps: &ImageDecodeCaps,
@@ -44,6 +50,63 @@ pub fn preview_image_bytes(
         return None;
     }
     let format = sniff_supported(bytes)?;
+    let (page, page_count, dynamic) = if format == SupportedFormat::Tiff {
+        tiff_page(bytes, page, caps)?
+    } else {
+        (1, 1, single_page(bytes, format, caps)?)
+    };
+
+    let capped_pixels = max_pixels.min(PREVIEW_MAX_PIXELS);
+    let (dst_w, dst_h) =
+        clamp_preview_dimensions(dynamic.width(), dynamic.height(), max_width, capped_pixels)?;
+    let resized = if dst_w != dynamic.width() || dst_h != dynamic.height() {
+        dynamic.resize_exact(dst_w, dst_h, FilterType::Triangle)
+    } else {
+        dynamic
+    };
+    let rgb = resized.to_rgb8();
+    let width = rgb.width();
+    let height = rgb.height();
+    let raw = rgb.into_raw();
+    let expected = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(3)?;
+    if width == 0 || height == 0 || raw.len() != expected {
+        return None;
+    }
+
+    Some(PreviewPage {
+        page,
+        page_count,
+        width,
+        height,
+        rgb: raw,
+    })
+}
+
+/// The wanted page of a TIFF, turned as its directory says, with its number
+/// and the number of pages.
+fn tiff_page(bytes: &[u8], page: u32, caps: &ImageDecodeCaps) -> Option<(u32, u32, DynamicImage)> {
+    let offsets: Vec<u64> = tiff::pages(&mut Cursor::new(bytes)).collect();
+    let count = u32::try_from(offsets.len()).ok()?;
+    let page = page.clamp(1, count.max(1));
+    let document = decode_image_page(bytes, page, caps).ok()?;
+    let rgb = image::RgbImage::from_raw(document.width, document.height, document.rgb)?;
+    let mut dynamic = DynamicImage::ImageRgb8(rgb);
+    let offset = *offsets.get(usize::try_from(page - 1).ok()?)?;
+    if let Some(orientation) = tiff::orientation(bytes, offset).and_then(Orientation::from_exif) {
+        dynamic.apply_orientation(orientation);
+    }
+    Some((page, count, dynamic))
+}
+
+/// The one picture of a file of another format, turned as its EXIF data says.
+fn single_page(
+    bytes: &[u8],
+    format: SupportedFormat,
+    caps: &ImageDecodeCaps,
+) -> Option<DynamicImage> {
     if let Some((w, h)) = declared_size(format, bytes) {
         if w == 0 || h == 0 {
             return None;
@@ -70,38 +133,11 @@ pub fn preview_image_bytes(
         return None;
     }
     let orientation = decoder.orientation().ok();
-    let mut dynamic = image::DynamicImage::from_decoder(decoder).ok()?;
+    let mut dynamic = DynamicImage::from_decoder(decoder).ok()?;
     if let Some(orientation) = orientation {
         dynamic.apply_orientation(orientation);
     }
-
-    let capped_pixels = max_pixels.min(PREVIEW_MAX_PIXELS);
-    let (dst_w, dst_h) =
-        clamp_preview_dimensions(dynamic.width(), dynamic.height(), max_width, capped_pixels)?;
-    let resized = if dst_w != dynamic.width() || dst_h != dynamic.height() {
-        dynamic.resize_exact(dst_w, dst_h, FilterType::Triangle)
-    } else {
-        dynamic
-    };
-    let rgb = resized.to_rgb8();
-    let width = rgb.width();
-    let height = rgb.height();
-    let raw = rgb.into_raw();
-    let expected = usize::try_from(width)
-        .ok()?
-        .checked_mul(usize::try_from(height).ok()?)?
-        .checked_mul(3)?;
-    if width == 0 || height == 0 || raw.len() != expected {
-        return None;
-    }
-
-    Some(PreviewPage {
-        page: 1,
-        page_count: 1,
-        width,
-        height,
-        rgb: raw,
-    })
+    Some(dynamic)
 }
 
 #[cfg(test)]
@@ -154,7 +190,7 @@ mod tests {
         // Landscape 8x4 JPEG with EXIF Orientation 6 (90° CW) must decode as portrait 4x8.
         let raw_jpeg = encode_rgb(8, 4, image::ImageFormat::Jpeg);
         let oriented_jpeg = inject_jpeg_exif_orientation_6(&raw_jpeg);
-        let page = preview_image_bytes(&oriented_jpeg, 1000, PREVIEW_MAX_PIXELS, &caps)
+        let page = preview_image_bytes(&oriented_jpeg, 1, 1000, PREVIEW_MAX_PIXELS, &caps)
             .expect("oriented jpeg preview");
         assert_eq!(page.page, 1);
         assert_eq!(page.page_count, 1);
@@ -163,29 +199,30 @@ mod tests {
         // TIFF and BMP decode cleanly too (ADR-0078).
         for fmt in [image::ImageFormat::Tiff, image::ImageFormat::Bmp] {
             let bytes = encode_rgb(10, 6, fmt);
-            let p = preview_image_bytes(&bytes, 1000, PREVIEW_MAX_PIXELS, &caps).expect("decode");
+            let p =
+                preview_image_bytes(&bytes, 1, 1000, PREVIEW_MAX_PIXELS, &caps).expect("decode");
             assert_eq!((p.width, p.height), (10, 6), "{fmt:?}");
         }
 
         // Downscales to max_width and respects decode caps.
         let wide = encode_rgb(20, 10, image::ImageFormat::Png);
-        let scaled = preview_image_bytes(&wide, 10, PREVIEW_MAX_PIXELS, &caps).expect("scaled");
+        let scaled = preview_image_bytes(&wide, 1, 10, PREVIEW_MAX_PIXELS, &caps).expect("scaled");
         assert_eq!((scaled.width, scaled.height), (10, 5));
 
         let tight_pixels = ImageDecodeCaps {
             max_pixels: 50,
             max_bytes: caps.max_bytes,
         };
-        assert!(preview_image_bytes(&wide, 1000, PREVIEW_MAX_PIXELS, &tight_pixels).is_none());
+        assert!(preview_image_bytes(&wide, 1, 1000, PREVIEW_MAX_PIXELS, &tight_pixels).is_none());
         // A JPEG tells its size only to its decoder.
         let jpeg = encode_rgb(20, 10, image::ImageFormat::Jpeg);
-        assert!(preview_image_bytes(&jpeg, 1000, PREVIEW_MAX_PIXELS, &tight_pixels).is_none());
+        assert!(preview_image_bytes(&jpeg, 1, 1000, PREVIEW_MAX_PIXELS, &tight_pixels).is_none());
 
         let tight_bytes = ImageDecodeCaps {
             max_pixels: caps.max_pixels,
             max_bytes: 16,
         };
-        assert!(preview_image_bytes(&wide, 1000, PREVIEW_MAX_PIXELS, &tight_bytes).is_none());
+        assert!(preview_image_bytes(&wide, 1, 1000, PREVIEW_MAX_PIXELS, &tight_bytes).is_none());
     }
 
     // SPEC-0002-R65
@@ -202,7 +239,7 @@ mod tests {
         ];
         for bytes in samples {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                preview_image_bytes(bytes, 800, PREVIEW_MAX_PIXELS, &caps)
+                preview_image_bytes(bytes, 1, 800, PREVIEW_MAX_PIXELS, &caps)
             }));
             assert!(result.is_ok(), "preview must not panic");
             assert!(result.expect("no panic").is_none());

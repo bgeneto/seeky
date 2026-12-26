@@ -6785,7 +6785,10 @@ impl Engine {
             }
             seeky_core::PreviewKind::Image => Some(seeky_core::PreviewInfo {
                 kind,
-                pages: Some(1),
+                pages: Some(seeky_extract::image_page_count(
+                    &path,
+                    seeky_extract::ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
+                )),
             }),
             seeky_core::PreviewKind::Pdf => {
                 let Some(pdfium) = pdfium_library(&self.inner) else {
@@ -6810,7 +6813,7 @@ impl Engine {
         Ok(info)
     }
 
-    /// Render one clamped page of a PDF or oriented standalone image for
+    /// Render one clamped page of a PDF or of an oriented standalone image for
     /// preview (SPEC-0002-R65, ADR-0084).
     pub fn preview_page(
         &self,
@@ -6832,11 +6835,12 @@ impl Engine {
             | seeky_core::PreviewKind::Document
             | seeky_core::PreviewKind::Spreadsheet
             | seeky_core::PreviewKind::Presentation => None,
-            seeky_core::PreviewKind::Image => {
-                self.inner
-                    .preview
-                    .render_image(path, clamped_width, seeky_core::PREVIEW_MAX_PIXELS)
-            }
+            seeky_core::PreviewKind::Image => self.inner.preview.render_image(
+                path,
+                page,
+                clamped_width,
+                seeky_core::PREVIEW_MAX_PIXELS,
+            ),
             seeky_core::PreviewKind::Pdf => {
                 let Some(pdfium) = pdfium_library(&self.inner) else {
                     return Ok(None);

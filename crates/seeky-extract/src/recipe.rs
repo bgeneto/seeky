@@ -26,6 +26,8 @@ const TIFF: &[Change] = &[
     // 2: a picture above the limit of the recognizer is reduced, not refused
     // (ADR-0107).
     Change::WithoutText,
+    // 3: every page is read, and Group 3 and palette pictures (ADR-0106).
+    Change::Every,
 ];
 
 /// The extraction recipe versions of a file of `format` with `extension`

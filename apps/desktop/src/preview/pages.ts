@@ -2,7 +2,6 @@
 // cache for the page preview (SPEC-0014-R116..R119, §4.14 / R54).
 import type { HitSnippet, SearchHit } from "../api/types.ts";
 import { pngDataUrl } from "../search/fileIcons.ts";
-import { previewMode } from "./adapters.ts";
 
 export type PreviewZoom = "fit" | "100" | "150";
 
@@ -97,7 +96,6 @@ export function initialPreviewPage(
   hit: SearchHit,
   snippet: HitSnippet | null,
 ): number {
-  if (previewMode(hit.ext) === "image") return 1;
   const locatorPage =
     snippet?.locator?.kind === "page" ? snippet.locator.page : null;
   return clampPage(locatorPage ?? hit.page ?? 1, null);

@@ -1,12 +1,14 @@
 //! Bounded PNG, JPEG, WebP, TIFF, and BMP decoding for OCR (SPEC-0009-R17, R38).
 //!
-//! An image file is a single-page document whose page number is 1. Decoding
-//! refuses anything past the configured pixel and byte caps with a typed
-//! error and does not panic on malformed bytes. Channel normalization stays
-//! with the OCR session: the buffer returned here is RGB8.
+//! An image file is a single-page document whose page number is 1; a TIFF has
+//! the pages of its chain of directories (SPEC-0009-R39). Decoding refuses
+//! anything past the configured pixel and byte caps with a typed error and does
+//! not panic on malformed bytes. Channel normalization stays with the OCR
+//! session: the buffer returned here is RGB8.
 
+use super::tiff;
 use crate::preview::clamp_preview_dimensions;
-use std::io::{BufReader, Cursor, Read};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek};
 use std::path::Path;
 
 /// Configured decode caps (SPEC-0009-R17, §4.5).
@@ -38,12 +40,12 @@ impl ImageDecodeCaps {
     }
 }
 
-/// A decoded image file: one page, numbered 1 (SPEC-0009-R17).
+/// One decoded page of an image file (SPEC-0009-R17, R39).
 #[derive(Clone, Eq, PartialEq)]
 pub struct ImageDocument {
-    /// One-based page number. Always 1.
+    /// One-based page number.
     pub page: u32,
-    /// Page count. Always 1.
+    /// Pages of the file; more than 1 only for a TIFF.
     pub page_count: u32,
     /// Decoded width in pixels.
     pub width: u32,
@@ -115,6 +117,10 @@ pub fn probe_image_dimensions(
             ImageDecodeError::DecodeFailed
         });
     };
+    if format == SupportedFormat::Tiff {
+        let file = std::fs::File::open(path).map_err(|_| ImageDecodeError::DecodeFailed)?;
+        return probe_tiff(&mut BufReader::new(file), caps);
+    }
     if let Some((width, height)) = declared_size(format, header) {
         if width == 0 || height == 0 {
             return Err(ImageDecodeError::DecodeFailed);
@@ -144,11 +150,66 @@ pub fn probe_image_dimensions(
     Ok((width, height))
 }
 
-/// Decode one image file into a single page numbered 1.
+/// The size of the largest page of a TIFF that the pixel cap allows, from the
+/// directories alone: a small first page says nothing about the others.
+fn probe_tiff(
+    reader: &mut BufReader<std::fs::File>,
+    caps: &ImageDecodeCaps,
+) -> Result<(u32, u32), ImageDecodeError> {
+    let offsets: Vec<u64> = tiff::pages(reader).collect();
+    let mut largest: Option<(u32, u32)> = None;
+    let mut too_large = false;
+    let area = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+    for offset in offsets {
+        let Some(size) = tiff::page_size(reader, offset).filter(|size| area(*size) > 0) else {
+            continue;
+        };
+        if exceeds_pixel_cap(size.0, size.1, caps.max_pixels) {
+            too_large = true;
+        } else if largest.is_none_or(|largest| area(size) > area(largest)) {
+            largest = Some(size);
+        }
+    }
+    largest.ok_or(if too_large {
+        ImageDecodeError::ImageTooLarge
+    } else {
+        ImageDecodeError::DecodeFailed
+    })
+}
+
+/// How many pages an image file has, without decoding a pixel: the pages of a
+/// TIFF, else 1. A file that cannot be read has one page, which then fails.
+#[must_use]
+pub fn image_page_count(path: &Path, max_bytes: u64) -> u32 {
+    let count = || {
+        let mut file = std::fs::File::open(path).ok()?;
+        if file.metadata().ok()?.len() > max_bytes {
+            return None;
+        }
+        let mut header = [0u8; 4];
+        file.read_exact(&mut header).ok()?;
+        if sniff_supported(&header) != Some(SupportedFormat::Tiff) {
+            return None;
+        }
+        u32::try_from(tiff::pages(&mut BufReader::new(file)).count()).ok()
+    };
+    count().unwrap_or(1).max(1)
+}
+
+/// Decode the first page of one image file.
 ///
 /// Malformed input returns [`ImageDecodeError`] and does not panic.
 pub fn decode_image_file(
     bytes: &[u8],
+    caps: &ImageDecodeCaps,
+) -> Result<ImageDocument, ImageDecodeError> {
+    decode_image_page(bytes, 1, caps)
+}
+
+/// Decode page `page`, counted from 1, of one image file.
+pub(crate) fn decode_image_page(
+    bytes: &[u8],
+    page: u32,
     caps: &ImageDecodeCaps,
 ) -> Result<ImageDocument, ImageDecodeError> {
     if bytes.is_empty() {
@@ -172,7 +233,22 @@ pub fn decode_image_file(
             return Err(ImageDecodeError::ImageTooLarge);
         }
     }
-    let (width, height, rgb) = decode_rgb(bytes, format, caps)?;
+    let index = page
+        .checked_sub(1)
+        .and_then(|index| usize::try_from(index).ok())
+        .ok_or(ImageDecodeError::DecodeFailed)?;
+    let (page_count, (width, height, rgb)) = if format == SupportedFormat::Tiff {
+        let offsets: Vec<u64> = tiff::pages(&mut Cursor::new(bytes)).collect();
+        let offset = *offsets.get(index).ok_or(ImageDecodeError::DecodeFailed)?;
+        let count = u32::try_from(offsets.len()).map_err(|_| ImageDecodeError::DecodeFailed)?;
+        (count, tiff::decode_page(bytes, offset, caps)?)
+    } else {
+        if index != 0 {
+            return Err(ImageDecodeError::DecodeFailed);
+        }
+        let reader = Cursor::new(bytes);
+        (1, decode_rgb(reader, to_image_format(format), caps)?)
+    };
     if width == 0 || height == 0 || exceeds_pixel_cap(width, height, caps.max_pixels) {
         return Err(if width == 0 || height == 0 {
             ImageDecodeError::DecodeFailed
@@ -187,21 +263,22 @@ pub fn decode_image_file(
         return Err(ImageDecodeError::DecodeFailed);
     }
     Ok(ImageDocument {
-        page: 1,
-        page_count: 1,
+        page,
+        page_count,
         width,
         height,
         rgb,
     })
 }
 
-/// Decode one image file for recognition (SPEC-0009-R17, ADR-0107).
+/// Decode one page of an image file for recognition (SPEC-0009-R17, ADR-0107).
 ///
 /// `caps.max_pixels` is what the recognizer gets. A picture with more pixels,
 /// and at most `max_decoded_pixels`, is decoded whole and reduced with the
 /// same proportions.
 pub fn decode_image_for_recognition(
     bytes: &[u8],
+    page: u32,
     caps: &ImageDecodeCaps,
     max_decoded_pixels: u32,
 ) -> Result<ImageDocument, ImageDecodeError> {
@@ -209,7 +286,7 @@ pub fn decode_image_for_recognition(
         max_pixels: max_decoded_pixels.max(caps.max_pixels),
         ..*caps
     };
-    let whole = decode_image_file(bytes, &decode)?;
+    let whole = decode_image_page(bytes, page, &decode)?;
     if !exceeds_pixel_cap(whole.width, whole.height, caps.max_pixels) {
         return Ok(whole);
     }
@@ -228,7 +305,7 @@ pub fn decode_image_for_recognition(
     })
 }
 
-fn exceeds_pixel_cap(width: u32, height: u32, cap: u32) -> bool {
+pub(crate) fn exceeds_pixel_cap(width: u32, height: u32, cap: u32) -> bool {
     match u64::from(width).checked_mul(u64::from(height)) {
         Some(pixels) => pixels > u64::from(cap),
         None => true,
@@ -245,7 +322,11 @@ pub(crate) fn sniff_supported(bytes: &[u8]) -> Option<SupportedFormat> {
     if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
         return Some(SupportedFormat::Jpeg);
     }
-    if bytes.starts_with(b"II*\x00") || bytes.starts_with(b"MM\x00*") {
+    // Classic and BigTIFF, in both byte orders.
+    if [b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"]
+        .iter()
+        .any(|mark| bytes.starts_with(*mark))
+    {
         return Some(SupportedFormat::Tiff);
     }
     if bytes.starts_with(b"BM") {
@@ -289,13 +370,12 @@ pub(crate) const fn to_image_format(format: SupportedFormat) -> image::ImageForm
     }
 }
 
-fn decode_rgb(
-    bytes: &[u8],
-    format: SupportedFormat,
+pub(crate) fn decode_rgb(
+    source: impl BufRead + Seek,
+    format: image::ImageFormat,
     caps: &ImageDecodeCaps,
 ) -> Result<(u32, u32, Vec<u8>), ImageDecodeError> {
-    let image_format = to_image_format(format);
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image_format);
+    let mut reader = image::ImageReader::with_format(source, format);
     let mut limits = image::Limits::default();
     let side = caps.max_pixels.max(1);
     limits.max_image_width = Some(side);
@@ -310,6 +390,8 @@ fn decode_rgb(
 fn map_decode_error(error: &image::ImageError) -> ImageDecodeError {
     match error {
         image::ImageError::Limits(_) => ImageDecodeError::ImageTooLarge,
+        // A compression or layout that this build does not decode is not damage.
+        image::ImageError::Unsupported(_) => ImageDecodeError::UnsupportedImage,
         _ => ImageDecodeError::DecodeFailed,
     }
 }
@@ -408,7 +490,8 @@ mod tests {
             cursor.into_inner()
         };
 
-        let reduced = decode_image_for_recognition(&halves(40, 20), &caps, 1_000).expect("reduced");
+        let reduced =
+            decode_image_for_recognition(&halves(40, 20), 1, &caps, 1_000).expect("reduced");
         assert_eq!((reduced.width, reduced.height), (14, 7), "the proportions");
         assert_eq!(reduced.rgb.len(), 14 * 7 * 3);
         assert_eq!(&reduced.rgb[..3], &[0; 3]);
@@ -417,11 +500,11 @@ mod tests {
         // A picture within the limit is what it always was.
         let small = halves(10, 8);
         assert_eq!(
-            decode_image_for_recognition(&small, &caps, 1_000),
+            decode_image_for_recognition(&small, 1, &caps, 1_000),
             decode_image_file(&small, &caps)
         );
         assert_eq!(
-            decode_image_for_recognition(&halves(50, 40), &caps, 1_000),
+            decode_image_for_recognition(&halves(50, 40), 1, &caps, 1_000),
             Err(ImageDecodeError::ImageTooLarge)
         );
         // The other callers refuse as before.

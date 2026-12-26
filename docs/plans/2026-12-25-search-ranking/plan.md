@@ -288,7 +288,7 @@ are equal.
 - [ ] S2.13 A result says how many copies it has and lists their folders (en, pt)
 - [ ] S2.14 The rule for repeated text counts different documents, not copies
 - [x] S2.15 RTF: a group that is not text hides nothing outside itself (SPEC-0008-R37)
-- [ ] S2.16 TIFF: every page, also of the files whose first page is recognized already (their
+- [x] S2.16 TIFF: every page, also of the files whose first page is recognized already (their
   recognition counts as unfinished until then), and fax compression and palettes (SPEC-0009-R39)
 - [x] S2.17 The versions of a format follow from one list of its changes, and a change can be
   for files without text only: so an update reads again only what was refused, and no later
@@ -1164,3 +1164,11 @@ for new indexing; a tie keeps what exists.
   folders included, counts like a text (D26). The scores as computed decide the order; the response rounds them
   afterwards (B27). `seeky-bench` stopped at such a hit as at a broken contract; it counts the document now. Order
   version 7; in the golden files one query changes: a PDF without text whose name is the query stands first.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.16: a TIFF has the pages of its chain of directories; each is recognized,
+  stored, and shown like a page of a scanned PDF. Fax pages in Group 3, pictures with a palette, and gray ones with 2 or
+  4 bits are decoded (the last kind was found with the real files, B32). Checked with the 154 real TIFF files, reading
+  only: the number of pages is right for all; all 442 pages that were tried are decoded (every page that is not Group 4,
+  and each tenth of those); of 376 pages compared with an independent decoder (Pillow with libtiff), 375 have the same
+  size and the same sum of all samples, and one CMYK page is close. The mark `unfinished` is written by the recognition
+  step, so without a model for the meaning it comes with that model's first pass. SPEC-0014-R117 opened every image on
+  page 1; it follows the hit now.

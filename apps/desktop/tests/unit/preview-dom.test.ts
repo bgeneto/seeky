@@ -352,6 +352,44 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
     });
   });
 
+  // SPEC-0009-R39
+  test("preview_turns_the_pages_of_a_picture", async () => {
+    const hit = makeHit("tif1", 0, 1, { ext: "tif", page: 2 });
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    const calls: number[] = [];
+    const { container } = renderLocalized(
+      createElement(PreviewPane, {
+        hit,
+        snippet: null,
+        document: null,
+        previewInfo: { kind: "image", pages: 3 },
+        fetchPreviewPage: async (_id, page) => {
+          calls.push(page);
+          return pngBytes;
+        },
+        onClose: () => undefined,
+        onOpen: () => undefined,
+        onReveal: () => undefined,
+      }),
+      "en",
+    );
+
+    const next = await waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="${en["preview.page.next"]}"]`,
+      );
+      assert.ok(button);
+      return button;
+    });
+    assert.match(container.textContent ?? "", /Page 2 of 3/);
+    fireEvent.click(next);
+    await waitFor(() => {
+      assert.match(container.textContent ?? "", /Page 3 of 3/);
+    });
+    assert.deepEqual(calls, [2, 3]);
+    assert.equal(next.disabled, true);
+  });
+
   test("preview_page_image_has_alt_text", async () => {
     const hit = makeHit("img1", 0, 1, {
       ext: "webp",
