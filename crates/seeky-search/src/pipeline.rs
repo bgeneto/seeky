@@ -38,6 +38,7 @@ use seeky_core::{
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::document::copies::{CopySets, by_place};
@@ -354,7 +355,8 @@ struct FirstLists {
     words: QueryWords,
     evidence: Evidence,
     score_log: ScoreLog,
-    hydrated: HashMap<UnitRef, ChunkContext>,
+    /// Each passage once: the lists and the states of the pass share it.
+    hydrated: HashMap<UnitRef, Arc<ChunkContext>>,
     /// The snippets of the last list, for the one that follows it (S3.4).
     snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>>,
     /// The `Instant` list, when the pass ends with it.
@@ -565,7 +567,7 @@ fn run_layered(
         // The contexts it hydrates and decompresses are carried into the Hybrid
         // stage, which then hydrates only the passage ids this map does not hold —
         // the dense candidates — instead of the whole pool again (S3.2).
-        let mut hydrated: HashMap<UnitRef, ChunkContext> = HashMap::new();
+        let mut hydrated: HashMap<UnitRef, Arc<ChunkContext>> = HashMap::new();
         // The snippets of the last list, for the one that follows it (S3.4).
         let mut snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>> = None;
         let mut ended = None;
@@ -844,9 +846,9 @@ fn run_layered(
     let boolean_post_filter = analysis.boolean.is_some() && strict_files.is_none();
 
     // Every candidate of the pool has its context already.
-    let mut survivors: Vec<(ChunkContext, f64)> = fused_units
+    let mut survivors: Vec<(Arc<ChunkContext>, f64)> = fused_units
         .iter()
-        .filter_map(|(unit, score)| Some((hydrated.get(unit)?.clone(), *score)))
+        .filter_map(|(unit, score)| Some((Arc::clone(hydrated.get(unit)?), *score)))
         .collect();
     survivors.retain(|(context, _)| filters.passes_after_cut(context));
     if boolean_post_filter && let Some(expr) = &analysis.boolean {
@@ -1546,7 +1548,7 @@ pub struct RefinedState {
     retrieval: retrieve::Retrieval,
     depths: RankingCandidateDepths,
     doc_sources: HashMap<DocId, u8>,
-    survivors: Vec<(ChunkContext, f64)>,
+    survivors: Vec<(Arc<ChunkContext>, f64)>,
     diverse: Vec<crate::document::DocumentGroup>,
     pre_diversity: Option<Vec<crate::document::DocumentGroup>>,
     diversity_vectors: Option<HashMap<PassageId, Vec<f32>>>,
@@ -1609,7 +1611,7 @@ impl RefinedState {
             .sum();
         let snippets: usize = self.snippet_reuse.as_ref().map_or(0, |map| {
             map.values()
-                .map(|entry| entry.text.len() + entry.snippet_text.len() + 96)
+                .map(|entry| entry.passage.text.len() + entry.snippet_text.len() + 96)
                 .sum()
         });
         let score = self.score_log.estimated_bytes() + self.keys.estimated_bytes();
@@ -2207,7 +2209,7 @@ const CHANNEL_FILENAME: u8 = 1 << 2;
 
 /// Compute the union of retrieval channels that matched each surviving document.
 fn document_channel_sources(
-    survivors: &[(ChunkContext, f64)],
+    survivors: &[(Arc<ChunkContext>, f64)],
     retrieval: &retrieve::Retrieval,
 ) -> HashMap<DocId, u8> {
     let lexical: HashSet<UnitRef> = retrieval.lexical.iter().copied().collect();
@@ -2236,7 +2238,7 @@ fn document_channel_sources(
 /// units so `outcome::build_hits` tags each document card with every
 /// channel that matched any of its chunks.
 fn hit_sources_for_hits(
-    hits: &[(ChunkContext, f64)],
+    hits: &[(Arc<ChunkContext>, f64)],
     doc_sources: &HashMap<DocId, u8>,
 ) -> (Vec<UnitRef>, Vec<UnitRef>, Vec<UnitRef>) {
     let mut lexical = Vec::new();
@@ -2313,7 +2315,7 @@ fn instant_emission(
     limit: usize,
     cancel: Option<&CancelToken>,
     ranking: &RankingConfig,
-    hydrated: &mut HashMap<UnitRef, ChunkContext>,
+    hydrated: &mut HashMap<UnitRef, Arc<ChunkContext>>,
     evidence: &mut Evidence,
     score_log: &mut ScoreLog,
     events: &mut Vec<RankingEvent>,
@@ -2363,10 +2365,10 @@ fn instant_emission(
         retrieve::elapsed_ns(started),
     );
     score_log.scored(scored.parts);
-    let mut candidates: Vec<(ChunkContext, f64)> = scored
+    let mut candidates: Vec<(Arc<ChunkContext>, f64)> = scored
         .units
         .iter()
-        .filter_map(|(unit, score)| Some((hydrated.get(unit)?.clone(), *score)))
+        .filter_map(|(unit, score)| Some((Arc::clone(hydrated.get(unit)?), *score)))
         .collect();
     let examined = candidates.len();
     candidates.retain(|(context, _)| filters.passes_after_cut(context));
@@ -2444,11 +2446,11 @@ fn instant_emission(
 fn build_first_list(
     analysis: &seeky_core::QueryAnalysis,
     words: &QueryWords,
-    top: Vec<(ChunkContext, f64)>,
+    top: Vec<(Arc<ChunkContext>, f64)>,
     doc_sources: &HashMap<DocId, u8>,
     ranking: &RankingConfig,
     reuse: Option<&HashMap<UnitRef, outcome::ReusedSnippet>>,
-    shown: Option<&HashMap<UnitRef, ChunkContext>>,
+    shown: Option<&HashMap<UnitRef, Arc<ChunkContext>>>,
     cancel: Option<&CancelToken>,
 ) -> std::result::Result<(outcome::BuiltHits, u64), RankingError> {
     let started = Instant::now();
@@ -2502,13 +2504,13 @@ fn record_first_list_snippets(
 fn build_hit_list(
     analysis: &seeky_core::QueryAnalysis,
     words: &QueryWords,
-    top: Vec<(ChunkContext, f64)>,
+    top: Vec<(Arc<ChunkContext>, f64)>,
     doc_sources: &HashMap<DocId, u8>,
     config: &SnippetConfig,
     snippets_enabled: bool,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
     reuse: Option<&HashMap<UnitRef, outcome::ReusedSnippet>>,
-    shown: Option<&HashMap<UnitRef, ChunkContext>>,
+    shown: Option<&HashMap<UnitRef, Arc<ChunkContext>>>,
     cancel: Option<&CancelToken>,
 ) -> std::result::Result<outcome::BuiltHits, RankingError> {
     let owned_clock = crate::snippet::SnippetPassClock::default();
@@ -2543,8 +2545,8 @@ fn build_hit_list(
 /// recomputes.
 fn reusable_snippets(
     built: &outcome::BuiltHits,
-    hydrated: &HashMap<UnitRef, ChunkContext>,
-    shown: Option<&HashMap<UnitRef, ChunkContext>>,
+    hydrated: &HashMap<UnitRef, Arc<ChunkContext>>,
+    shown: Option<&HashMap<UnitRef, Arc<ChunkContext>>>,
 ) -> Option<HashMap<UnitRef, outcome::ReusedSnippet>> {
     if built
         .report
@@ -2566,7 +2568,7 @@ fn reusable_snippets(
         reusable.insert(
             *unit,
             outcome::ReusedSnippet {
-                text: context.text.clone(),
+                passage: Arc::clone(context),
                 snippet_text: snippet.text.clone(),
                 detail: Some(snippet.clone()),
             },
@@ -2591,7 +2593,7 @@ pub(crate) struct EmissionOutcome {
 fn hydrate_missing<'a>(
     hydration: &dyn Hydration,
     units: impl Iterator<Item = &'a UnitRef>,
-    hydrated: &mut HashMap<UnitRef, ChunkContext>,
+    hydrated: &mut HashMap<UnitRef, Arc<ChunkContext>>,
 ) -> std::result::Result<HydrationTiming, RankingError> {
     let mut passages = Vec::new();
     let mut files = Vec::new();
@@ -2605,17 +2607,18 @@ fn hydrate_missing<'a>(
     }
     let started = Instant::now();
     let mut returned = 0;
+    let shared = |context: ChunkContext| (context.unit, Arc::new(context));
     if !passages.is_empty() {
         let contexts = hydration.hydrate(&passages).map_err(RankingError::Store)?;
         returned += contexts.len();
-        hydrated.extend(contexts.into_iter().map(|context| (context.unit, context)));
+        hydrated.extend(contexts.into_iter().map(shared));
     }
     if !files.is_empty() {
         let contexts = hydration
             .hydrate_files(&files)
             .map_err(RankingError::Store)?;
         returned += contexts.len();
-        hydrated.extend(contexts.into_iter().map(|context| (context.unit, context)));
+        hydrated.extend(contexts.into_iter().map(shared));
     }
     Ok(HydrationTiming {
         duration_ns: retrieve::elapsed_ns(started),
@@ -2649,7 +2652,7 @@ fn rerank_would_run(
     analysis: &seeky_core::QueryAnalysis,
     config: &seeky_core::RerankConfig,
     documents: &[crate::document::DocumentGroup],
-    survivors: &[(ChunkContext, f64)],
+    survivors: &[(Arc<ChunkContext>, f64)],
     wiring: &crate::rerank::RerankWiring<'_>,
     elapsed_ms: u64,
 ) -> bool {
@@ -2789,7 +2792,7 @@ fn hydrate_diversity_vectors(
 /// what it is worth.
 fn add_reranker(
     documents: &mut [crate::document::DocumentGroup],
-    survivors: &mut [(ChunkContext, f64)],
+    survivors: &mut [(Arc<ChunkContext>, f64)],
     probabilities: &BTreeMap<UnitRef, f32>,
     weight: f64,
 ) {
@@ -3019,7 +3022,7 @@ fn backends_take_files(params: &SearchParameters<'_>, depths: &RankingCandidateD
 /// does not provide native Boolean file-set resolution (ADR-0055, SPEC-0010-R61).
 fn retain_boolean_matches(
     expr: &seeky_core::BooleanExpr,
-    candidates: &mut Vec<(ChunkContext, f64)>,
+    candidates: &mut Vec<(Arc<ChunkContext>, f64)>,
 ) {
     let mut by_doc: HashMap<&str, Vec<&str>> = HashMap::new();
     for (context, _) in candidates.iter() {
@@ -3111,10 +3114,12 @@ mod tests {
         }
     }
 
-    /// Records how many times each passage id reached `hydrate`.
+    /// Records how many times each passage id reached `hydrate`, and where the
+    /// text that it gave out is in memory.
     #[derive(Default)]
     struct CountingHydration {
         calls: Mutex<HashMap<i64, usize>>,
+        texts: Mutex<HashMap<UnitRef, usize>>,
     }
 
     impl CountingHydration {
@@ -3141,7 +3146,13 @@ mod tests {
             for id in ids {
                 *calls.entry(id.0).or_insert(0) += 1;
             }
-            Ok(ids.iter().map(|id| context(id.0)).collect())
+            let contexts: Vec<ChunkContext> = ids.iter().map(|id| context(id.0)).collect();
+            self.texts.lock().unwrap().extend(
+                contexts
+                    .iter()
+                    .map(|context| (context.unit, context.text.as_ptr() as usize)),
+            );
+            Ok(contexts)
         }
 
         fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
@@ -3261,7 +3272,15 @@ mod tests {
     /// with telemetry on: one Instant emission over ten passages, no dense
     /// channel.
     fn progressive_telemetry_run() -> (Collector, super::RankingOutcome) {
-        let hydration = CountingHydration::default();
+        progressive_run(&CountingHydration::default(), None, None)
+    }
+
+    /// One pass of that fixture over `hydration`.
+    fn progressive_run(
+        hydration: &CountingHydration,
+        stop_after: Option<Emission>,
+        handoff: Option<&mut Handoff>,
+    ) -> (Collector, super::RankingOutcome) {
         let lexical = FakeLexical {
             descriptor: descriptor(IndexKind::Lexical),
         };
@@ -3283,8 +3302,8 @@ mod tests {
                 filename: IndexState::Ready(&filename),
                 vector: IndexState::Off,
             },
-            hydration: &hydration,
-            dedupe_hydration: Some(&hydration),
+            hydration,
+            dedupe_hydration: Some(hydration),
             telemetry: true,
         };
         let environment = QueryEnvironment {
@@ -3298,9 +3317,9 @@ mod tests {
         let mut options = ProgressiveOptions {
             observer: &mut observer,
             dense: &mut dense,
-            stop_after: None,
+            stop_after,
             started: std::time::Instant::now(),
-            handoff: None,
+            handoff: handoff.map(|sink| sink as _),
         };
         let outcome = crate::progressive::search_progressive(
             &params,
@@ -3429,5 +3448,33 @@ mod tests {
         // Ten candidates exist (eight lexical, two filename), all of them
         // hydrated exactly once, with no second pass over the pool.
         assert_eq!(hydration.hydrated_ids(), 10);
+    }
+
+    #[derive(Default)]
+    struct Handoff(Option<super::RefinedState>);
+
+    impl crate::progressive::RefinedHandoffSink for Handoff {
+        fn publish(&mut self, state: super::RefinedState) {
+            self.0 = Some(state);
+        }
+    }
+
+    /// S6.9: what a pass keeps for the reranked stage holds the texts that the
+    /// store gave out, not copies of them.
+    #[test]
+    fn the_refined_state_shares_the_texts_that_the_store_read() {
+        let hydration = CountingHydration::default();
+        let mut handoff = Handoff::default();
+        progressive_run(&hydration, Some(Emission::Refined), Some(&mut handoff));
+        let state = handoff.0.expect("a Refined state");
+        let read = hydration.texts.lock().unwrap();
+        assert!(!state.survivors.is_empty());
+        for (context, _) in &state.survivors {
+            assert_eq!(context.text.as_ptr() as usize, read[&context.unit]);
+        }
+        let reused = state.snippet_reuse.as_ref().expect("snippets to take over");
+        for (unit, entry) in reused {
+            assert_eq!(entry.passage.text.as_ptr() as usize, read[unit]);
+        }
     }
 }

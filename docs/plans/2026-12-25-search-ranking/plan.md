@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** S6.9, then the measurements and the report of S6.10.
+- **Next:** the measurements and the report of S6.10.
 - **Work in progress:** none on this branch. Waves 1, 2, 3, and 5 are done, each with its pull request.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0114, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
@@ -442,7 +442,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
   refused, with the numbers
 - [x] S6.7 A search for common words only, whatever their number, reads the newest 20,000 passages
 - [x] S6.8 A search with a filter reads only the best passages
-- [ ] S6.9 Measure the 40 ms outside the full text by stage, and remove the copies of texts
+- [x] S6.9 Measure the 40 ms outside the full text by stage, and remove the copies of texts
 - [ ] S6.10 Report S1 to S5 on the tier of the gates, the desk copy (median, p95, maximum), and
   the synthetic index of 4.6 million passages, by stage. If the vector scan alone breaks S2
   there, approximate search gets its own plan; if another stage does, it gets a step in this wave
@@ -1481,3 +1481,8 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S6.5 and S6.7 and S6.8. Version 17 of the order, `RankingConfig` version 4. The cut
   of a list of 400 passages takes 0.26 ms. On 100,000 made-up passages a search for one common word takes 7.2 ms instead
   of 25.9, and with a filter 13.8 instead of 26.0. No result of the golden lists moved. Q2 and Q3 are measured in S6.10.
+- 2026-12-26 — llm:claude-opus-5-6 — S6.9 (finding D10). A search keeps each passage once and its lists share it. The
+  time by stage, on `sdc-s` with a busy computer, p50: list by meaning 7.2 ms, files of the quick list 4.9, reading
+  passages 3.8, meaning of the query 2.3, snippets 1.6 (before: 2.0), the rest below 1.6 each. The whole search did not
+  get faster by more than the noise. Only the scan of the vectors takes more than a fifth of the time outside the full
+  text, and it has no small remedy, so no step is added.
