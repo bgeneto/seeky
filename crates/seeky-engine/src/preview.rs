@@ -2,7 +2,7 @@
 //! (SPEC-0002-R64, R65, ADR-0084).
 
 use crate::shutdown::join_within;
-use seeky_core::{PREVIEW_MAX_PIXELS, PreviewPage, PreviewPageHighlights};
+use seeky_core::{ImageOcrFilterConfig, PREVIEW_MAX_PIXELS, PreviewPage, PreviewPageHighlights};
 use seeky_extract::ImageDecodeCaps;
 use seeky_extract::preview::image::preview_image_file;
 use seeky_extract::preview::pdf::PdfPreviewSession;
@@ -165,7 +165,12 @@ impl Drop for PreviewWorker {
 
 fn run_worker(rx: &mpsc::Receiver<PreviewJob>) {
     let mut pdf_session = PdfPreviewSession::new();
-    let image_caps = ImageDecodeCaps::provisional();
+    // Every picture that recognition reads has a preview; what is given out
+    // keeps its own limit (ADR-0107).
+    let image_caps = ImageDecodeCaps {
+        max_pixels: ImageOcrFilterConfig::DEFAULT_MAX_DECODED_PIXELS,
+        ..ImageDecodeCaps::provisional()
+    };
     while let Ok(job) = rx.recv() {
         match job {
             PreviewJob::PdfPageCount {

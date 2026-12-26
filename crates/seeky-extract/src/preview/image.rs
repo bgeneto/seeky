@@ -63,6 +63,12 @@ pub fn preview_image_bytes(
     reader.limits(limits);
 
     let mut decoder = reader.into_decoder().ok()?;
+    // The pixel limit of the reader does not hold a decoder that is used by
+    // hand, and only a PNG was checked above.
+    let (w, h) = decoder.dimensions();
+    if u64::from(w).saturating_mul(u64::from(h)) > u64::from(caps.max_pixels) {
+        return None;
+    }
     let orientation = decoder.orientation().ok();
     let mut dynamic = image::DynamicImage::from_decoder(decoder).ok()?;
     if let Some(orientation) = orientation {
@@ -171,6 +177,9 @@ mod tests {
             max_bytes: caps.max_bytes,
         };
         assert!(preview_image_bytes(&wide, 1000, PREVIEW_MAX_PIXELS, &tight_pixels).is_none());
+        // A JPEG tells its size only to its decoder.
+        let jpeg = encode_rgb(20, 10, image::ImageFormat::Jpeg);
+        assert!(preview_image_bytes(&jpeg, 1000, PREVIEW_MAX_PIXELS, &tight_pixels).is_none());
 
         let tight_bytes = ImageDecodeCaps {
             max_pixels: caps.max_pixels,

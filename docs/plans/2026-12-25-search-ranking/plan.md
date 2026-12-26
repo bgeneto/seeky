@@ -297,7 +297,7 @@ are equal.
   a unit (`UnitRef`), not as a passage
 - [ ] S2.19 A file that is renamed or moved keeps the record of its reading: why it has no text,
   and that its pages wait for recognition (B26)
-- [ ] S2.20 A page or a picture that is too large for recognition is made smaller, not refused, and
+- [x] S2.20 A page or a picture that is too large for recognition is made smaller, not refused, and
   pages whose recognition failed are tried again once after an update that can read them (B29, B30)
 
 **Acceptance:** in the desk check, files without text and scans are found by name and by
@@ -1144,3 +1144,7 @@ for new indexing; a tie keeps what exists.
   it takes 2.9 ms to make, and a word that is in every file takes 26 ms instead of 16; names take 26 ms instead of 35.
   The promised test exists and failed before. A list that was cut before its filter can only come now from an index that
   takes no set, and none that ships is one.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.20: a page or a picture above the limit of the recognizer is made smaller, not
+  refused, and the preview shows it. A new reading forgets the pages that had failed, and a recognition that failed as a
+  whole, so both are tried once more. In the review, a file whose recognizer was only missing would have been marked as
+  unfinished; corrected, with a test.

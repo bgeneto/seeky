@@ -25,7 +25,7 @@ use seeky_core::{
 };
 use seeky_extract::{
     ImageDecodeCaps, ImageDecodeError, PageImage, PageRasterizer, PdfiumRasterizer, RasterError,
-    RasterRequest, decode_image_file,
+    RasterRequest, decode_image_for_recognition,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -134,12 +134,14 @@ impl PageRasterizer for ImagePageRasterizer {
             max_pixels: request.max_pixels,
             max_bytes: ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
         };
-        let doc = decode_image_file(&bytes, &caps).map_err(|err| match err {
-            ImageDecodeError::ImageTooLarge => RasterError::TooLarge,
-            ImageDecodeError::UnsupportedImage | ImageDecodeError::DecodeFailed => {
-                RasterError::Render
-            }
-        })?;
+        let decoded = ImageOcrFilterConfig::DEFAULT_MAX_DECODED_PIXELS;
+        let doc =
+            decode_image_for_recognition(&bytes, &caps, decoded).map_err(|err| match err {
+                ImageDecodeError::ImageTooLarge => RasterError::TooLarge,
+                ImageDecodeError::UnsupportedImage | ImageDecodeError::DecodeFailed => {
+                    RasterError::Render
+                }
+            })?;
         PageImage::new(
             1,
             doc.width,

@@ -313,6 +313,29 @@ pub fn pixels_for_points(points: f32, dpi: u16) -> Option<u32> {
     u32::try_from(pixels as u64).ok()
 }
 
+/// The scale at which a page of `width` by `height` points is drawn: `dpi`,
+/// or less when that gives more than `max_pixels` (SPEC-0009-R16, ADR-0107).
+/// `None` when the input cannot be a page.
+pub(crate) fn page_scale(width: f32, height: f32, dpi: u16, max_pixels: u32) -> Option<f32> {
+    let (full_w, full_h) = (
+        pixels_for_points(width, dpi)?,
+        pixels_for_points(height, dpi)?,
+    );
+    if !exceeds_pixel_cap(full_w, full_h, max_pixels) {
+        // Exactly this value: stored page hashes depend on the pixels.
+        return Some(f32::from(dpi) / 72.0);
+    }
+    // The positive root of (width * s + 1) * (height * s + 1) = max_pixels.
+    // The renderer rounds each side; one more pixel on each leaves room.
+    let (sum, area) = (
+        f64::from(width) + f64::from(height),
+        f64::from(width) * f64::from(height),
+    );
+    let root = (sum * sum + 4.0 * area * (f64::from(max_pixels) - 1.0)).sqrt();
+    let scale = ((root - sum) / (2.0 * area)) as f32;
+    (scale > 0.0).then_some(scale)
+}
+
 pub(crate) fn exceeds_pixel_cap(width: u32, height: u32, cap: u32) -> bool {
     match u64::from(width).checked_mul(u64::from(height)) {
         Some(pixels) => pixels > u64::from(cap),
@@ -590,5 +613,45 @@ mod tests {
         let resized = apply_spatial_recipe(image, &request).expect("resize");
         assert_eq!((resized.width, resized.height), (4, 3));
         assert_eq!(resized.rgb.len(), 36);
+    }
+
+    // SPEC-0009-R16, ADR-0107: the size of a page is no reason to refuse it.
+    #[test]
+    fn a_page_above_the_pixel_cap_is_drawn_smaller() {
+        const CAP: u32 = 16_777_216;
+        // What PDFium draws: each side scaled and rounded by itself.
+        let drawn = |points: f32, scale: f32| (points * scale).round() as u64;
+        let pages: [(f32, f32); 7] = [
+            (595.0, 842.0),       // A4
+            (842.0, 1_191.0),     // A3
+            (2_384.0, 3_370.0),   // A0
+            (14_400.0, 14_400.0), // the largest page of a PDF
+            (2_480.0, 3_508.0),   // a scan stored with one pixel per point
+            (14_400.0, 12.0),
+            (3.0, 14_400.0),
+        ];
+        let sweep = (1..=120_u16)
+            .flat_map(|w| (1..=120_u16).map(move |h| (f32::from(w) * 119.9, f32::from(h) * 120.1)));
+        for (width, height) in pages.into_iter().chain(sweep) {
+            for (dpi, cap) in [(300, CAP), (72, CAP), (600, CAP), (300, 1_000_000)] {
+                let full = f32::from(dpi) / 72.0;
+                let scale = page_scale(width, height, dpi, cap).expect("a page");
+                let pixels = drawn(width, scale) * drawn(height, scale);
+                let at_full = drawn(width, full) * drawn(height, full);
+                let case = format!("{width}x{height} at {dpi}, cap {cap}");
+                assert!(pixels <= u64::from(cap), "{case}: {pixels}");
+                if at_full <= u64::from(cap) {
+                    // The same pixels as before: stored page hashes depend on them.
+                    assert_eq!(scale, full, "{case}");
+                } else if width.min(height) * scale >= 100.0 {
+                    // As large as the cap allows, apart from the rounding room.
+                    assert!(pixels >= u64::from(cap) / 100 * 97, "{case}: {pixels}");
+                }
+            }
+        }
+        for (width, height) in [(0.0, 10.0), (10.0, -1.0), (f32::NAN, 10.0)] {
+            assert_eq!(page_scale(width, height, 300, CAP), None);
+        }
+        assert_eq!(page_scale(595.0, 842.0, 0, CAP), None);
     }
 }

@@ -16,7 +16,7 @@ use crate::lexical_merge::LexicalDeletes;
 use crate::root_removal;
 use crate::status_rows::{self, Totals};
 use crate::{
-    CountingPace, FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs,
+    CountingPace, FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs, ocr,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
@@ -2469,6 +2469,18 @@ fn commit_file(
                 .map_err(sqlite_to_store_error)?
                 .is_some();
         if preserve_ocr {
+            // Decided by the stamps and not by the file: a file that was also
+            // touched or changed gets the new stamp too (SPEC-0009-R33).
+            let replaces_stale_stamp = conn
+                .query_row(
+                    "SELECT COALESCE(extract_version, 1) < ?2 FROM files WHERE id = ?1",
+                    params![id, recipe_version(file)],
+                    |row| row.get::<_, Option<bool>>(0),
+                )
+                .map_err(sqlite_to_store_error)?;
+            if replaces_stale_stamp == Some(true) {
+                ocr::forget_failures(conn, id)?;
+            }
             conn.execute(
                 "UPDATE files
                     SET title = ?2, ext = ?3, size = ?4, modified = ?5,

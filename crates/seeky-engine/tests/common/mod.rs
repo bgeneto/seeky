@@ -699,3 +699,23 @@ pub fn write_stored_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
 
     std::fs::write(path, out).expect("write zip");
 }
+
+/// An uncompressed BMP of one bit for each pixel, every pixel of `rgb`: a
+/// large picture in a small file.
+pub fn one_color_bmp(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let pixels = width.div_ceil(32) * 4 * height;
+    let offset = 14 + 40 + 8_u32;
+    let mut out = b"BM".to_vec();
+    for field in [offset + pixels, 0, offset, 40, width, height] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    // One plane, one bit, no compression, and two colours in the palette.
+    out.extend_from_slice(&[1, 0, 1, 0]);
+    for field in [0, pixels, 0, 0, 2, 0_u32] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    let [red, green, blue] = rgb;
+    out.extend_from_slice(&[0, 0, 0, 0, blue, green, red, 0]);
+    out.resize((offset + pixels) as usize, 0xFF);
+    out
+}

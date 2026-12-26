@@ -238,6 +238,36 @@ fn search_query(engine: &Engine, query: &str) -> Vec<seeky_core::SearchHit> {
         .hits
 }
 
+// SPEC-0009-R17, ADR-0107: a picture with text and a hit has a preview, also
+// when the recognizer got it reduced.
+#[test]
+fn the_preview_shows_a_picture_above_the_limit_of_the_recognizer() {
+    let root = temp_dir("large-picture");
+    let (engine, docs_dir) = open_ocr_test_engine(&root);
+    std::fs::write(
+        docs_dir.join("plan.bmp"),
+        // 25 million pixels: more bytes than a decoder for the recognizer's
+        // limit may take.
+        common::one_color_bmp(5_000, 5_000, [220, 40, 40]),
+    )
+    .expect("write bmp");
+    engine.set_image_ocr(true).expect("enable image ocr");
+    common::settle_class_changes(&engine);
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let hits = search_query(&engine, "blueprint");
+    let id = &hits.first().expect("picture hit").doc_id;
+    let page = engine
+        .preview_page(id, 1, 100)
+        .expect("render")
+        .expect("a page");
+    assert_eq!((page.width, page.height), (100, 100));
+
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // SPEC-0002-R64
 #[test]
 fn preview_info_reports_pdf_pages_and_image_single_page() {

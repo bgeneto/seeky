@@ -22,7 +22,11 @@ enum Change {
 }
 
 /// The changes of the TIFF reader.
-const TIFF: &[Change] = &[];
+const TIFF: &[Change] = &[
+    // 2: a picture above the limit of the recognizer is reduced, not refused
+    // (ADR-0107).
+    Change::WithoutText,
+];
 
 /// The extraction recipe versions of a file of `format` with `extension`
 /// (lowercase, without a dot; empty for the format as a whole).
@@ -78,8 +82,10 @@ fn changes(format: DocumentFormat, extension: &str, tiff: &'static [Change]) -> 
         | DocumentFormat::Toml
         | DocumentFormat::Rst
         | DocumentFormat::Log
-        | DocumentFormat::CodeText
-        | DocumentFormat::Image => &[],
+        | DocumentFormat::CodeText => &[],
+        // 2: a picture above the limit of the recognizer is reduced, not
+        // refused (ADR-0107).
+        DocumentFormat::Image => &[Change::WithoutText],
     }
 }
 
@@ -96,7 +102,7 @@ mod tests {
         }
     }
 
-    // SPEC-0008-R36 and R37, ADR-0091 decision 7, ADR-0106 decision 10
+    // SPEC-0008-R36 and R37, ADR-0091 decision 7, ADR-0106 decision 10, ADR-0107
     #[test]
     fn recipe_changes_are_the_documented_ones() {
         for format in DocumentFormat::ALL {
@@ -105,7 +111,7 @@ mod tests {
                 | DocumentFormat::Pptx
                 | DocumentFormat::Odt
                 | DocumentFormat::Rtf => RecipeVersions::same(2),
-                DocumentFormat::Pdf => RecipeVersions {
+                DocumentFormat::Pdf | DocumentFormat::Image => RecipeVersions {
                     with_text: 1,
                     without_text: 2,
                 },

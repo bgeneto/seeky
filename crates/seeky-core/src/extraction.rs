@@ -1611,8 +1611,10 @@ pub struct ImageOcrFilterConfig {
     pub max_bytes: u64,
     /// `ocr.image.min_side_px`: skip images whose width or height is smaller.
     pub min_side_px: u32,
-    /// `ocr.max_pixels_per_page`: refuse images with more decoded pixels.
-    pub max_pixels: u32,
+    /// `ocr.image.max_decoded_pixels`: refuse images with more pixels. A
+    /// smaller picture that is above `ocr.max_pixels_per_page` is reduced
+    /// before recognition (ADR-0107).
+    pub max_decoded_pixels: u32,
     /// `ocr.image.min_alnum_chars`: minimum Unicode alphanumeric characters.
     pub min_alnum_chars: u32,
     /// `ocr.image.min_words`: minimum words with ≥ 2 alphanumeric chars (`3` = `> 2`).
@@ -1630,8 +1632,8 @@ impl ImageOcrFilterConfig {
     pub const DEFAULT_MAX_BYTES: u64 = 67_108_864;
     /// Provisional minimum width/height in pixels.
     pub const DEFAULT_MIN_SIDE_PX: u32 = 128;
-    /// Provisional maximum pixel count (`ocr.max_pixels_per_page`).
-    pub const DEFAULT_MAX_PIXELS: u32 = 16_777_216;
+    /// Provisional maximum of a picture that is decoded at all.
+    pub const DEFAULT_MAX_DECODED_PIXELS: u32 = 40_000_000;
     /// Provisional minimum Unicode alphanumeric characters (ADR-0078 D2).
     pub const DEFAULT_MIN_ALNUM_CHARS: u32 = 12;
     /// Provisional minimum words with ≥ 2 alnum chars (`> 2` words, ADR-0078 D2).
@@ -1648,7 +1650,7 @@ impl Default for ImageOcrFilterConfig {
             min_bytes: Self::DEFAULT_MIN_BYTES,
             max_bytes: Self::DEFAULT_MAX_BYTES,
             min_side_px: Self::DEFAULT_MIN_SIDE_PX,
-            max_pixels: Self::DEFAULT_MAX_PIXELS,
+            max_decoded_pixels: Self::DEFAULT_MAX_DECODED_PIXELS,
             min_alnum_chars: Self::DEFAULT_MIN_ALNUM_CHARS,
             min_words: Self::DEFAULT_MIN_WORDS,
             min_alnum_ratio: Self::DEFAULT_MIN_ALNUM_RATIO,

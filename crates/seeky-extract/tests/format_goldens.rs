@@ -11,7 +11,7 @@ use seeky_core::{
     BlockKind, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
     ExtractedDocument, ExtractionService, FileClass, Locator,
 };
-use seeky_extract::InProcessExtraction;
+use seeky_extract::{InProcessExtraction, OcrRasterConfig, PageRasterizer, PdfiumRasterizer};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -803,6 +803,11 @@ fn over_budget_pdf_stops_on_a_page_boundary() {
 
 /// A PDF with one line of ASCII text per page, in Helvetica.
 fn synthetic_pdf(pages: &[&str]) -> Vec<u8> {
+    synthetic_pdf_of([612, 792], pages)
+}
+
+/// [`synthetic_pdf`] with pages of `width` by `height` points.
+fn synthetic_pdf_of([width, height]: [u32; 2], pages: &[&str]) -> Vec<u8> {
     // Objects 1 to 3 are the catalog, the page tree and the font; each page then
     // takes two, itself and its content.
     let kids: String = (0..pages.len())
@@ -815,7 +820,7 @@ fn synthetic_pdf(pages: &[&str]) -> Vec<u8> {
     ];
     for (page, line) in pages.iter().enumerate() {
         objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] \
              /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
             5 + 2 * page
         ));
@@ -896,6 +901,35 @@ fn a_pdf_with_bytes_before_its_signature_gives_its_text() {
         )
         .expect("pdf");
     assert_eq!(document.text, "The contract renews.");
+}
+
+// SPEC-0009-R16, ADR-0107: at 300 dpi a page of A3 is above the cap, and a
+// page of A4 is not.
+#[test]
+#[cfg_attr(
+    not(feature = "hw-tests"),
+    ignore = "needs a local PDFium library; run with --features hw-tests"
+)]
+fn a_page_of_a3_is_drawn_within_the_pixel_cap() {
+    let scratch = Scratch::new("pdf-a3");
+    let config = OcrRasterConfig::provisional();
+    let draw = |name: &str, size: [u32; 2]| {
+        let path = scratch.write(name, &synthetic_pdf_of(size, &["A page"]));
+        PdfiumRasterizer::new(pdfium_library(), path)
+            .render(1, &config.request())
+            .expect("drawn")
+    };
+
+    let a4 = draw("a4.pdf", [595, 842]);
+    assert_eq!((a4.width, a4.height), (2_479, 3_508), "as at 300 dpi");
+
+    let a3 = draw("a3.pdf", [842, 1_191]);
+    let pixels = u64::from(a3.width) * u64::from(a3.height);
+    let cap = u64::from(config.max_pixels_per_page);
+    assert!(pixels <= cap && pixels > cap / 100 * 99, "{a3:?}");
+    let proportions = f64::from(a3.height) / f64::from(a3.width);
+    assert!((proportions - 1_191.0 / 842.0).abs() < 0.001, "{a3:?}");
+    assert!(a3.rgb.iter().any(|&value| value < 128), "the text is drawn");
 }
 
 /// The PDFium library for a PDF golden: the documented development override

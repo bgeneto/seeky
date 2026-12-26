@@ -5,6 +5,7 @@
 //! error and does not panic on malformed bytes. Channel normalization stays
 //! with the OCR session: the buffer returned here is RGB8.
 
+use crate::preview::clamp_preview_dimensions;
 use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 
@@ -194,6 +195,39 @@ pub fn decode_image_file(
     })
 }
 
+/// Decode one image file for recognition (SPEC-0009-R17, ADR-0107).
+///
+/// `caps.max_pixels` is what the recognizer gets. A picture with more pixels,
+/// and at most `max_decoded_pixels`, is decoded whole and reduced with the
+/// same proportions.
+pub fn decode_image_for_recognition(
+    bytes: &[u8],
+    caps: &ImageDecodeCaps,
+    max_decoded_pixels: u32,
+) -> Result<ImageDocument, ImageDecodeError> {
+    let decode = ImageDecodeCaps {
+        max_pixels: max_decoded_pixels.max(caps.max_pixels),
+        ..*caps
+    };
+    let whole = decode_image_file(bytes, &decode)?;
+    if !exceeds_pixel_cap(whole.width, whole.height, caps.max_pixels) {
+        return Ok(whole);
+    }
+    let (width, height) =
+        clamp_preview_dimensions(whole.width, whole.height, whole.width, caps.max_pixels)
+            .ok_or(ImageDecodeError::ImageTooLarge)?;
+    let source = image::RgbImage::from_raw(whole.width, whole.height, whole.rgb)
+        .ok_or(ImageDecodeError::DecodeFailed)?;
+    // Area averaging, and no buffer besides the result.
+    let rgb = image::imageops::thumbnail(&source, width, height).into_raw();
+    Ok(ImageDocument {
+        width,
+        height,
+        rgb,
+        ..whole
+    })
+}
+
 fn exceeds_pixel_cap(width: u32, height: u32, cap: u32) -> bool {
     match u64::from(width).checked_mul(u64::from(height)) {
         Some(pixels) => pixels > u64::from(cap),
@@ -269,7 +303,7 @@ fn decode_rgb(
     limits.max_alloc = Some(u64::from(caps.max_pixels).saturating_mul(4));
     reader.limits(limits);
     let decoded = reader.decode().map_err(|error| map_decode_error(&error))?;
-    let rgb = decoded.to_rgb8();
+    let rgb = decoded.into_rgb8();
     Ok((rgb.width(), rgb.height(), rgb.into_raw()))
 }
 
@@ -351,6 +385,48 @@ mod tests {
         };
         assert_eq!(
             decode_image_file(&png, &capped_bytes),
+            Err(ImageDecodeError::ImageTooLarge)
+        );
+    }
+
+    // SPEC-0009-R17, ADR-0107
+    #[test]
+    fn a_large_picture_is_reduced_not_refused() {
+        let caps = ImageDecodeCaps {
+            max_pixels: 100,
+            max_bytes: ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
+        };
+        // Black on the left, white on the right.
+        let halves = |width: u32, height: u32| {
+            let image = image::RgbImage::from_fn(width, height, |x, _| {
+                image::Rgb(if x < width / 2 { [0; 3] } else { [255; 3] })
+            });
+            let mut cursor = Cursor::new(Vec::new());
+            image
+                .write_to(&mut cursor, image::ImageFormat::Png)
+                .expect("encode");
+            cursor.into_inner()
+        };
+
+        let reduced = decode_image_for_recognition(&halves(40, 20), &caps, 1_000).expect("reduced");
+        assert_eq!((reduced.width, reduced.height), (14, 7), "the proportions");
+        assert_eq!(reduced.rgb.len(), 14 * 7 * 3);
+        assert_eq!(&reduced.rgb[..3], &[0; 3]);
+        assert_eq!(&reduced.rgb[13 * 3..14 * 3], &[255; 3]);
+
+        // A picture within the limit is what it always was.
+        let small = halves(10, 8);
+        assert_eq!(
+            decode_image_for_recognition(&small, &caps, 1_000),
+            decode_image_file(&small, &caps)
+        );
+        assert_eq!(
+            decode_image_for_recognition(&halves(50, 40), &caps, 1_000),
+            Err(ImageDecodeError::ImageTooLarge)
+        );
+        // The other callers refuse as before.
+        assert_eq!(
+            decode_image_file(&halves(40, 20), &caps),
             Err(ImageDecodeError::ImageTooLarge)
         );
     }

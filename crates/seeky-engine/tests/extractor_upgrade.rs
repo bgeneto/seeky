@@ -605,6 +605,7 @@ fn a_change_for_tiff_reads_no_other_image() {
     std::fs::write(root.join("photo.png"), "not an image").unwrap();
     let engine = open(&test_dir, Counting::new(&[]));
     assert!(engine.set_image_ocr(true).unwrap());
+    common::settle_class_changes(&engine);
     settle(&engine);
     engine.shutdown().unwrap();
     for name in ["scan.tif", "photo.png"] {
@@ -615,8 +616,10 @@ fn a_change_for_tiff_reads_no_other_image() {
         );
     }
 
+    let build =
+        |extension| seeky_extract::recipe_versions(DocumentFormat::Image, extension).without_text;
     let counting = Arc::new(Counting {
-        tiff: Some(second_raised(DocumentFormat::Image).1),
+        tiff: Some(RecipeVersions::same(build("tif") + 1)),
         ..Counting::with([])
     });
     let engine = open(&test_dir, counting.clone());
@@ -624,8 +627,8 @@ fn a_change_for_tiff_reads_no_other_image() {
     engine.shutdown().unwrap();
     assert_eq!(counting.total(), 1, "scan.tif only");
     let version = |name| stamp(&test_dir, &root_id, name).map(|recipe| recipe.version);
-    assert_eq!(version("scan.tif"), Some(2));
-    assert_eq!(version("photo.png"), Some(1));
+    assert_eq!(version("scan.tif"), Some(build("tif") + 1));
+    assert_eq!(version("photo.png"), Some(build("png")));
 }
 
 /// Commit `path` as 0.7.3 left it: its real signature, `text`, no stamp.

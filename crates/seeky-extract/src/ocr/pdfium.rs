@@ -12,7 +12,7 @@
 
 use crate::formats::pdf::pdfium_library;
 use crate::ocr::raster::{
-    PageImage, PageRasterizer, RasterError, RasterRequest, exceeds_pixel_cap, pixels_for_points,
+    PageImage, PageRasterizer, RasterError, RasterRequest, exceeds_pixel_cap, page_scale,
 };
 use pdfium_render::prelude::{PdfDocument, PdfRenderConfig};
 use std::cell::RefCell;
@@ -139,14 +139,13 @@ fn render_page(
             .pages()
             .get(index)
             .map_err(|_| RasterError::Render)?;
-        let width =
-            pixels_for_points(pdf_page.width().value, request.dpi).ok_or(RasterError::Render)?;
-        let height =
-            pixels_for_points(pdf_page.height().value, request.dpi).ok_or(RasterError::Render)?;
-        if exceeds_pixel_cap(width, height, request.max_pixels) {
-            return Err(RasterError::TooLarge);
-        }
-        let scale = f32::from(request.dpi) / 72.0;
+        let scale = page_scale(
+            pdf_page.width().value,
+            pdf_page.height().value,
+            request.dpi,
+            request.max_pixels,
+        )
+        .ok_or(RasterError::Render)?;
         let rendered = pdf_page
             .render_with_config(&PdfRenderConfig::new().scale_page_by_factor(scale))
             .map_err(|_| RasterError::Render)?;
