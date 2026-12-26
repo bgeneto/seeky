@@ -55,6 +55,7 @@ enum CancelPoint {
     Lexical,
     Filename,
     Hydrate,
+    Digests,
 }
 
 impl FakeStore {
@@ -349,6 +350,7 @@ impl DedupeHydration for FakeStore {
         &self,
         documents: &[String],
     ) -> std::result::Result<Vec<DocumentDigest>, StoreError> {
+        self.arms_cancel(CancelPoint::Digests);
         Ok(documents
             .iter()
             .filter_map(|document| self.digests.get(document).cloned())
@@ -1584,6 +1586,7 @@ fn cancel_is_polled_at_every_stage_boundary() {
         Some(CancelPoint::Lexical),
         Some(CancelPoint::Filename),
         Some(CancelPoint::Hydrate),
+        Some(CancelPoint::Digests),
     ] {
         let token = CancelToken::new();
         if point.is_none() {
@@ -1618,7 +1621,7 @@ fn cancel_is_polled_at_every_stage_boundary() {
                 assert_eq!((lexical, dense, filename), (1, 0, 1));
                 assert_eq!(store.hydrate_calls.load(Ordering::SeqCst), 0);
             }
-            Some(CancelPoint::Hydrate) => {
+            Some(CancelPoint::Hydrate | CancelPoint::Digests) => {
                 assert_eq!((lexical, dense, filename), (1, 1, 1));
                 assert_eq!(store.hydrate_calls.load(Ordering::SeqCst), 1);
             }
@@ -2885,58 +2888,239 @@ fn snippet_degradation_reports_the_snippets_stage() {
     )));
 }
 
+/// Each list of one progressive pass, with the calls of the scorer before it.
+struct CallsAtEmission<'a> {
+    scorer: &'a CountingScorer,
+    lists: Vec<(seeky_search::EmissionPayload, usize)>,
+}
+
+impl seeky_search::EmissionObserver for CallsAtEmission<'_> {
+    fn emit(&mut self, payload: seeky_search::EmissionPayload) -> bool {
+        self.lists.push((payload, self.scorer.calls()));
+        true
+    }
+}
+
+/// One progressive pass over the lexical and filename indexes of `store`.
+fn run_lists(
+    store: &FakeStore,
+    query: &str,
+    config: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    snippets: &seeky_search::SnippetWiring<'_>,
+    observer: &mut dyn seeky_search::EmissionObserver,
+) -> Result<RankingOutcome, RankingError> {
+    let lexical = FakeLexical { store };
+    let filename = FakeFilename { store };
+    let mut dense = seeky_search::NoDenseQuery;
+    let mut options = seeky_search::ProgressiveOptions {
+        observer,
+        dense: &mut dense,
+        stop_after: None,
+        started: std::time::Instant::now(),
+        handoff: None,
+    };
+    search_with_ranking_progressive_in(
+        &SearchParameters {
+            query,
+            typing: false,
+            query_vector: None,
+            limit: 5,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
+            },
+            hydration: store,
+            dedupe_hydration: Some(store),
+            telemetry: false,
+        },
+        config,
+        cancel,
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        snippets,
+        &mut options,
+    )
+}
+
 #[test]
-fn hybrid_emits_before_any_snippet_is_computed() {
-    // SPEC-0011-R30: the Hybrid budget of an identifier query never computes a
-    // snippet, and the Refined emission reports snippets after diversity.
-    let store = small_store();
+fn the_first_lists_ask_no_snippet_model() {
+    // SPEC-0002-R80: `Instant` and `Hybrid` use the heuristic scorer, also when
+    // a model is configured, and report no fallback for it.
+    let store = long_store();
+    let mut config = RankingConfig::default();
+    config.snippets.engine = seeky_core::SnippetEngineKind::BiEncoder;
+    let scorer = CountingScorer::new();
+    let mut observer = CallsAtEmission {
+        scorer: &scorer,
+        lists: Vec::new(),
+    };
+    let wiring = seeky_search::SnippetWiring {
+        scorer: Some(&scorer),
+        clock: None,
+        headroom_ms: None,
+    };
+    run_lists(&store, "orçamento", &config, None, &wiring, &mut observer).expect("search");
+
+    let emissions: Vec<Emission> = observer
+        .lists
+        .iter()
+        .map(|(list, _)| list.emission)
+        .collect();
+    assert_eq!(
+        emissions,
+        vec![Emission::Instant, Emission::Hybrid, Emission::Refined]
+    );
+    for (list, calls) in &observer.lists[..2] {
+        assert_eq!(*calls, 0, "{:?} asked the model", list.emission);
+        assert!(!list.hits.is_empty());
+        for (hit, snippet) in list.hits.iter().zip(&list.snippets) {
+            assert!(!hit.snippet.is_empty(), "{:?}", list.emission);
+            assert_eq!(
+                snippet.as_ref().map(|snippet| snippet.strategy),
+                Some(seeky_core::SnippetStrategy::Heuristic)
+            );
+        }
+        assert!(
+            !list
+                .events
+                .iter()
+                .any(|event| matches!(event, RankingEvent::Degraded { .. })),
+            "{:?}",
+            list.events
+        );
+    }
+    // The model is asked for each hit of the list of the settings: nothing of a
+    // heuristic list is taken over for it.
+    let (refined, calls) = &observer.lists[2];
+    assert_eq!(*calls, refined.hits.len());
+
+    // A code ends at `Hybrid`, so its blocking search asks no model either.
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    let outcome = seeky_search::search_with_ranking_layered_in(
+        &SearchParameters {
+            query: "INV20240017",
+            typing: false,
+            query_vector: None,
+            limit: 5,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
+            },
+            hydration: &store,
+            dedupe_hydration: Some(&store),
+            telemetry: false,
+        },
+        &config,
+        None,
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        &wiring,
+    )
+    .expect("search");
+    assert_eq!(
+        scorer.calls(),
+        refined.hits.len(),
+        "the blocking list asked"
+    );
+    assert!(!outcome.hits.is_empty());
+    assert!(outcome.hits.iter().all(|hit| !hit.snippet.is_empty()));
+}
+
+#[test]
+fn a_later_list_takes_over_the_snippet_of_the_same_passage() {
+    // SPEC-0002-R80, SPEC-0011-R15: the same passage and the same scorer give
+    // the same snippet, so it is not made again. The bytes are those of a
+    // search that makes each snippet once.
+    let store = long_store();
     let config = RankingConfig::default();
-    let hybrid = run_ranking_in(
+    let scorer = CountingScorer::new();
+    let mut observer = CallsAtEmission {
+        scorer: &scorer,
+        lists: Vec::new(),
+    };
+    let outcome = run_lists(
         &store,
-        "123e4567-e89b-12d3-a456-426614174000",
+        "orçamento",
+        &config,
+        None,
+        &seeky_search::SnippetWiring::none(),
+        &mut observer,
+    )
+    .expect("search");
+    assert_eq!(outcome.snippets.expect("report").computed, 0);
+    // A code ends at `Hybrid`: that list takes over from `Instant`.
+    let code = run_lists(
+        &store,
+        "INV20240017",
+        &config,
+        None,
+        &seeky_search::SnippetWiring::none(),
+        &mut EmissionCollector::default(),
+    )
+    .expect("search");
+    assert!(code.hits.iter().all(|hit| !hit.snippet.is_empty()));
+    assert_eq!(code.snippets.expect("report").computed, 0);
+
+    let fresh = run_ranking_in(
+        &store,
+        "orçamento",
         None,
         5,
         &config,
         &QueryEnvironment::default(),
     )
     .expect("search");
-    assert!(hybrid.hits.iter().all(|hit| hit.snippet.is_empty()));
-    assert!(hybrid.events.iter().any(|event| matches!(
-        event,
-        RankingEvent::Stage(seeky_core::StageEvent {
-            stage: RankingStage::Snippets,
-            switch: seeky_core::StageSwitch::SkippedByQueryClass,
-            ..
-        })
-    )));
+    assert!(!fresh.hits.is_empty());
+    for (list, _) in &observer.lists {
+        for hit in &list.hits {
+            let same = fresh
+                .hits
+                .iter()
+                .find(|other| other.chunk_id == hit.chunk_id)
+                .expect("the same passages");
+            assert_eq!(hit.snippet, same.snippet, "{:?}", list.emission);
+        }
+    }
+}
 
-    let refined = run_ranking_in(
-        &store,
-        "chunk text",
-        None,
-        5,
-        &config,
-        &seeky_search::QueryEnvironment::default(),
-    )
-    .expect("search");
-    assert!(refined.hits.iter().any(|hit| !hit.snippet.is_empty()));
-    let stages: Vec<RankingStage> = refined
-        .events
-        .iter()
-        .filter_map(|event| match event {
-            RankingEvent::Stage(stage) if stage.emission == Emission::Refined => Some(stage.stage),
-            _ => None,
-        })
-        .collect();
-    let diversify = stages
-        .iter()
-        .position(|stage| *stage == RankingStage::Diversify)
-        .expect("diversity ran");
-    let snippets = stages
-        .iter()
-        .position(|stage| *stage == RankingStage::Snippets)
-        .expect("snippets ran");
-    assert!(diversify < snippets, "snippets must follow diversity");
+#[test]
+fn a_cancelled_search_stops_in_the_snippet_stage_of_the_first_lists() {
+    // SPEC-0011-R17: the token is cancelled at the last read before the
+    // snippets of one list, and that list is not delivered.
+    for (point, delivered) in [
+        (CancelPoint::Hydrate, vec![]),
+        (CancelPoint::Digests, vec![Emission::Instant]),
+    ] {
+        let token = CancelToken::new();
+        let store = long_store().with_cancel(token.clone(), point);
+        let mut collector = EmissionCollector::default();
+        let error = run_lists(
+            &store,
+            "orçamento",
+            &RankingConfig::default(),
+            Some(&token),
+            &seeky_search::SnippetWiring::none(),
+            &mut collector,
+        )
+        .expect_err("cancelled");
+        assert!(matches!(error, RankingError::Cancelled), "{point:?}");
+        let emissions: Vec<Emission> = collector
+            .emissions
+            .iter()
+            .map(|list| list.emission)
+            .collect();
+        assert_eq!(emissions, delivered, "{point:?}");
+    }
 }
 
 #[test]

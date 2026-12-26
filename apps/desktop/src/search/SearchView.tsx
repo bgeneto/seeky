@@ -31,7 +31,7 @@ import { FilterBar } from "./FilterBar.tsx";
 import type { FileIconStore } from "./fileIcons.ts";
 import { formatBadge } from "./formatBadge.ts";
 import { HistoryDisclosure } from "./HistoryDisclosure.tsx";
-import { isFileOnly, noTextKey } from "./noText.ts";
+import { rowSentenceKey } from "./noText.ts";
 import { partialReasonKey } from "./partial.ts";
 import { ResultIcon } from "./ResultIcon.tsx";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
@@ -448,6 +448,7 @@ export function SearchView({
                   })
                 : null;
             const copies = copiesView(hit.copies);
+            const sentence = rowSentenceKey(hit);
             return (
               // The key is the row's, so a reorder moves the node
               // instead of remounting it (R20, R29).
@@ -499,7 +500,7 @@ export function SearchView({
                   {/* The engine's snippet is plain text: no markup, no
                       client-side re-slicing (WP-7.7 adds segments). */}
                   <p className="result-snippet">
-                    {isFileOnly(hit) ? t(noTextKey(hit.no_text)) : hit.snippet}
+                    {sentence === null ? hit.snippet : t(sentence)}
                   </p>
                 </div>
               </div>

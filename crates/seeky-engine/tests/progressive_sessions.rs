@@ -14,11 +14,12 @@ use proptest::test_runner::{Config as ProptestConfig, RngSeed, TestRunner};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, CrossEncoderReranker, Emission, GovernorHint, HitUnit,
     InferError, Modality, ModelRole, NoTextReason, Precision, ProviderKind, RankingConfig,
-    RerankOptions, TaggedVector, TextEmbedder,
+    RerankOptions, StageSwitch, TaggedVector, TextEmbedder,
 };
 use seeky_engine::{
-    Engine, EngineConfig, EngineError, SearchHit, SearchPoll, SearchRequest, SearchSession,
-    SearchSessionOptions, SearchUpdate, SessionId, SessionMessage, SessionOutcome, Supersession,
+    Engine, EngineConfig, EngineError, SearchHit, SearchOptions, SearchPoll, SearchRequest,
+    SearchSession, SearchSessionOptions, SearchStage, SearchUpdate, SessionId, SessionMessage,
+    SessionOutcome, Supersession,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -577,7 +578,7 @@ fn all_stage_occurrences(updates: &[SearchUpdate]) -> BTreeMap<&'static str, usi
     counts
 }
 
-/// SPEC-0002-R30: only Retrieve, Document, and Diversify repeat.
+/// SPEC-0002-R30: only Retrieve, Document, Diversify, and Snippets repeat.
 #[test]
 fn stage_repeats_only_where_spec_0010_names_them() -> TestResult {
     let test_dir = TestDir::new("stage-repeats")?;
@@ -587,10 +588,25 @@ fn stage_repeats_only_where_spec_0010_names_them() -> TestResult {
     for (label, count) in all_stage_occurrences(&updates) {
         let allowed = match label {
             "retrieve" | "document" | "diversify" => 2,
+            "snippets" => 3,
             _ => 1,
         };
         assert!(count <= allowed, "{label} ran {count} times");
     }
+    // SPEC-0002-R80: each list of this pass makes its line of text.
+    let with_snippets: Vec<Emission> = updates
+        .iter()
+        .filter(|update| {
+            event_stages(update)
+                .iter()
+                .any(|(label, _)| *label == "snippets")
+        })
+        .map(|update| update.stage)
+        .collect();
+    assert_eq!(
+        with_snippets,
+        vec![Emission::Instant, Emission::Hybrid, Emission::Refined]
+    );
     engine.shutdown()?;
     Ok(())
 }
@@ -684,10 +700,15 @@ fn stage_events_match_spec_0010_order() -> TestResult {
     let (updates, _outcome) =
         drain(&engine.start_search(&request("needle", None), &interactive())?);
     let expected = BTreeMap::from([
-        (Emission::Instant, vec!["analyze", "retrieve", "document"]),
+        (
+            Emission::Instant,
+            vec!["analyze", "retrieve", "document", "snippets"],
+        ),
         (
             Emission::Hybrid,
-            vec!["retrieve", "fuse", "document", "dedupe", "length"],
+            vec![
+                "retrieve", "fuse", "document", "dedupe", "length", "snippets",
+            ],
         ),
         (Emission::Refined, vec!["diversify", "snippets"]),
     ]);
@@ -1805,6 +1826,134 @@ fn timing_decisions_are_reported_not_implicit() -> TestResult {
         "the skipped rerank is reported: {:?}",
         last.events
     );
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// The snippet stage of one update, as its events report it.
+fn snippet_switch(update: &SearchUpdate) -> Option<StageSwitch> {
+    update.events.iter().find_map(|event| match event {
+        seeky_core::RankingEvent::Stage(stage)
+            if stage.stage == seeky_core::RankingStage::Snippets =>
+        {
+            Some(stage.switch)
+        }
+        _ => None,
+    })
+}
+
+/// SPEC-0002-R80, SPEC-0011-R30: every update has the line of text of its hits,
+/// up to `snippets.max_results`, and none with snippets switched off.
+#[test]
+fn every_emission_carries_its_snippets() -> TestResult {
+    let test_dir = TestDir::new("snippets-every-emission")?;
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("a.txt", &format!("{NEEDLE} alpha")),
+            ("b.txt", &format!("{NEEDLE} beta")),
+            ("c.txt", &format!("{NEEDLE} gamma")),
+            ("needle empty.txt", ""),
+        ],
+    )?;
+    let options = SearchSessionOptions {
+        search: SearchOptions {
+            telemetry: true,
+            ..Default::default()
+        },
+        ..SearchSessionOptions::default()
+    };
+    for (reranked, enabled, max_results) in [
+        (false, true, 50),
+        (true, true, 50),
+        (false, true, 2),
+        (true, false, 50),
+    ] {
+        let mut config = RankingConfig::default();
+        config.rerank.enabled = reranked;
+        config.snippets.enabled = enabled;
+        config.snippets.max_results = max_results;
+        engine.set_ranking_config(config)?;
+        engine.set_reranker_for_test(
+            reranked.then(|| Arc::new(RecordingReranker::new()) as Arc<dyn CrossEncoderReranker>),
+        );
+        let (updates, _) = drain(&engine.start_search(&request("needle", None), &options)?);
+        let mut expected_lists = vec![Emission::Instant, Emission::Hybrid, Emission::Refined];
+        if reranked {
+            expected_lists.push(Emission::Reranked);
+        }
+        assert_eq!(stages(&updates), expected_lists);
+        for update in &updates {
+            let case = (update.stage, reranked, enabled, max_results);
+            let hits = &update.response.hits;
+            let with_text = hits.iter().filter(|hit| hit.unit.is_none()).count();
+            assert_eq!(with_text, 3, "{case:?}");
+            let expected = if enabled {
+                with_text.min(max_results)
+            } else {
+                0
+            };
+            assert_eq!(update.snippets.len(), expected, "{case:?}");
+            let shown = hits.iter().filter(|hit| !hit.snippet.is_empty()).count();
+            assert_eq!(shown, expected, "{case:?}");
+            for snippet in &update.snippets {
+                let hit = &hits[snippet.hit_index];
+                assert!(!hit.snippet.is_empty(), "{case:?}");
+                assert!(!snippet.highlights.is_empty(), "{case:?}");
+            }
+            // The reranked list reports no snippet stage of its own.
+            if update.stage == Emission::Reranked {
+                continue;
+            }
+            assert_eq!(
+                snippet_switch(update),
+                Some(if enabled {
+                    StageSwitch::Enabled
+                } else {
+                    StageSwitch::DisabledByConfig
+                }),
+                "{case:?}"
+            );
+            let timed = update
+                .telemetry
+                .as_ref()
+                .ok_or("telemetry")?
+                .stages
+                .iter()
+                .any(|stage| stage.stage == SearchStage::Snippets);
+            if update.stage != Emission::Refined {
+                assert_eq!(timed, enabled, "{case:?}");
+            }
+        }
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R80, SPEC-0010 §5.1: a code ends at `Hybrid` and still has its
+/// line of text, the same in the session and in the blocking search.
+#[test]
+fn an_identifier_query_has_snippets_in_its_last_list() -> TestResult {
+    let test_dir = TestDir::new("snippets-identifier")?;
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("invoice.txt", "The invoice INV20240017 was paid in March."),
+            ("other.txt", &format!("{NEEDLE} alpha")),
+        ],
+    )?;
+    let query = request("INV20240017", None);
+    let (updates, _) = drain(&engine.start_search(&query, &interactive())?);
+    assert_eq!(stages(&updates), vec![Emission::Instant, Emission::Hybrid]);
+    let last = updates.last().ok_or("the final list")?;
+    assert!(last.is_final);
+    assert_eq!(last.response.hits.len(), 1);
+    assert!(last.response.hits[0].snippet.contains("INV20240017"));
+    assert_eq!(last.snippets.len(), 1);
+    assert!(!last.snippets[0].highlights.is_empty());
+
+    let blocking = engine.search(&query)?;
+    assert_eq!(blocking.hits[0].snippet, last.response.hits[0].snippet);
     engine.shutdown()?;
     Ok(())
 }

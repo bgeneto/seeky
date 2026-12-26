@@ -1829,6 +1829,7 @@ impl Emission {
                 RankingStage::Analyze,
                 RankingStage::Retrieve,
                 RankingStage::Document,
+                RankingStage::Snippets,
             ],
             Self::Hybrid => &[
                 RankingStage::Retrieve,
@@ -1836,6 +1837,7 @@ impl Emission {
                 RankingStage::Document,
                 RankingStage::Dedupe,
                 RankingStage::Length,
+                RankingStage::Snippets,
             ],
             Self::Refined => &[RankingStage::Diversify, RankingStage::Snippets],
             Self::Reranked => &[
@@ -2675,15 +2677,21 @@ mod tests {
             .map(|stage| stage.label())
             .collect();
         assert_eq!(labels.len(), RankingStage::ALL.len());
-        // Instant may only reach grouping; the reranked pass runs the
-        // reaggregation instead of a second document stage.
+        // Instant may only reach grouping and its line of text (SPEC-0002-R80);
+        // the reranked pass runs the reaggregation instead of a second document
+        // stage.
         assert_eq!(
             Emission::Instant.stages(),
             &[
                 RankingStage::Analyze,
                 RankingStage::Retrieve,
-                RankingStage::Document
+                RankingStage::Document,
+                RankingStage::Snippets
             ]
+        );
+        assert_eq!(
+            Emission::Hybrid.stages().last(),
+            Some(&RankingStage::Snippets)
         );
         assert_eq!(
             Emission::Reranked.stages(),

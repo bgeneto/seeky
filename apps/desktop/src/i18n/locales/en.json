@@ -94,6 +94,7 @@
   "search.noText.unsupported": "Seeky cannot read text from this kind of file.",
   "search.noText.notRead": "Seeky could not read this file.",
   "search.noText.general": "Seeky has no text from this file.",
+  "search.row.noPassage": "No passage of this file can be shown.",
   "search.contextMenu.label": "Result actions",
   "search.contextMenu.open": "Open",
   "search.contextMenu.reveal": "Show in folder",

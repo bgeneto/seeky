@@ -77,7 +77,7 @@ pub struct SearchUpdate {
     pub is_final: bool,
     /// The unchanged v1 response: the full, ordered list of this emission.
     pub response: SearchResponse,
-    /// One entry per hit that carries a snippet; empty before `Refined`.
+    /// One entry per hit that carries a snippet, in every update (R80).
     pub snippets: Vec<HitSnippet>,
     /// The words to mark in the texts of these results, the same for the
     /// snippet and every preview (SPEC-0002-R76).

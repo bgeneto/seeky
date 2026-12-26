@@ -497,9 +497,9 @@ engine consumes it, maps stage timings onto the frozen v1.1 `SearchStage` values
 ### 5.1 Stage order (per emission)
 
 ```text
-Instant:   analyze → retrieve(filename ∥ lexical) → document(group)
+Instant:   analyze → retrieve(filename ∥ lexical) → document(group) → snippets
 Hybrid:    retrieve(dense) → fuse → document(copies, group, passage-dedupe, aggregate,
-                                                near collapse, length)
+                                                near collapse, length) → snippets
 Refined:   diversify → snippets
 Reranked:  rerank → reaggregate → diversify
 ```
@@ -507,7 +507,7 @@ Reranked:  rerank → reaggregate → diversify
 The four names are the emission points of SPEC-0002 v2 (WP-4.3); this spec
 defines the stage outputs, not their transport. Ordering rules:
 
-- Instant includes analysis, filename, lexical, and grouping only; it applies no
+- Instant includes analysis, filename, lexical, grouping, and snippets only; it applies no
   dense retrieval, no fusion, and no document scoring.
 - Hybrid adds dense retrieval, fusion, and the full document layer (aggregation,
   exact and near-duplicate collapse, length correction). Passage dedupe runs
@@ -516,10 +516,9 @@ defines the stage outputs, not their transport. Ordering rules:
   retriever, before its ranking exists, so fusion still sees only ranks.
 - Refined adds diversity and snippets over the current ordering (ADR-0027
   decision 1 keeps reranking out of S3).
-- From step S5.6 of plan `2026-12-25-search-ranking` on (ADR-0111), `snippets` is also the last stage of `Instant` and of
-  `Hybrid`, after their final limit, with the heuristic scorer only (SPEC-0002-R80). `Refined` keeps its place in the
-  list above, and `Reranked` keeps the reuse of R68. A class whose budget ends at `Hybrid` so has snippets too. The word "only"
-  of the first rule above does not leave this stage out.
+- `snippets` is also the last stage of `Instant` and of `Hybrid` (ADR-0111), after their final limit, with the
+  heuristic scorer only (SPEC-0002-R80). `Refined` keeps its place in the list above, and `Reranked` keeps the reuse
+  of R68. A class whose budget ends at `Hybrid` so has snippets too.
 - The reranked pass is its own emission with its own canonical order:
   `Rerank`, `Reaggregate`, `Diversify`. It never runs `Document`, `Dedupe`, or
   `Length` a second time — re-aggregation is the `Reaggregate` stage over the

@@ -768,6 +768,9 @@ button {
   color: var(--color-muted);
   font-size: 13px;
   line-height: 1.45;
+  /* Both lines are reserved: a better list changes the text of a row, and the
+     rows below it must not move (SPEC-0014-R140). */
+  min-height: calc(2 * 1.45em);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;

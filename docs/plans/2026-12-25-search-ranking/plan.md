@@ -24,7 +24,8 @@
 - **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. All its steps are done:
   the words of a query are read once, with their forms, and the full text, the names, the snippet, the coverage, the
   marks, and the previews read them. Next are its gates and its pull request.
-- **Wave 5** is on `plan/2026-12-25-search-ranking-5`, which starts at the branch of Wave 3 (D33). Next in it: S5.6.
+- **Wave 5** is on `plan/2026-12-25-search-ranking-5`, which starts at the branch of Wave 3 (D33). All its steps but
+  S5.5 are done. Next are its gates and its pull request.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -417,7 +418,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
   "by meaning" (needs S4.2 to S4.5). A row found by its name shows its best passage for the query,
   or says that its text has none of the words. When no file has any of the words, the list says so
   first. The percentage leaves the screen
-- [ ] S5.6 Words with letters and digits get snippets and highlights like any other, and no row
+- [x] S5.6 Words with letters and digits get snippets and highlights like any other, and no row
   has an empty text line, also while the list is still being refined
 - [x] S5.7 A typed filter appears as a chip that one click removes; the tour says the same
 - [x] S5.8 The filter bar shows what is applied, applies it at once, explains an invalid value,
@@ -1307,3 +1308,6 @@ for new indexing; a tie keeps what exists.
   tag.
 - 2026-12-26 — llm:claude-opus-5-6 — S5.14 is done: one table of 253 names for the index and the preview. The recipes of
   HTML, EPUB, and mail have version 2.
+- 2026-12-26 — llm:claude-opus-5-6 — S5.6 is done: the first two lists make their snippets with the scorer that needs no
+  model, and a later list takes them over. In a microbenchmark on the busy computer the snippets of 20 rows take 1.5 ms
+  (median). S5.5 comes with Wave 4 (D33).

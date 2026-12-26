@@ -94,6 +94,7 @@
   "search.noText.unsupported": "O Seeky não consegue ler o texto deste tipo de arquivo.",
   "search.noText.notRead": "O Seeky não conseguiu ler este arquivo.",
   "search.noText.general": "O Seeky não tem o texto deste arquivo.",
+  "search.row.noPassage": "Não é possível mostrar um trecho deste arquivo.",
   "search.contextMenu.label": "Ações do resultado",
   "search.contextMenu.open": "Abrir",
   "search.contextMenu.reveal": "Mostrar na pasta",

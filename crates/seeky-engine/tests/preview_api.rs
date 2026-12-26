@@ -666,10 +666,7 @@ fn search_snippet_and_preview_agree_on_every_form() {
         found.sort_unstable();
         assert_eq!(found, expected, "{query}");
 
-        // A search for a code stops before the snippets.
-        if query != "XT-6578" {
-            assert_eq!(update.snippets.len(), expected.len(), "{query}");
-        }
+        assert_eq!(update.snippets.len(), expected.len(), "{query}");
         for snippet in &update.snippets {
             let text = &update.response.hits[snippet.hit_index].snippet;
             assert!(!snippet.highlights.is_empty(), "{query}: {text}");
