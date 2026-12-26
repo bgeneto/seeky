@@ -208,6 +208,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F80 | R12 of SPEC-0012 says that a change of provider keeps the variant of the model, while SPEC-0005 §5.5 chooses the variant by provider. The two agree as long as a model has one variant for all, as every shipped one has | read | nothing to do now. Whoever adds a model with two variants has to decide it |
 | F81 | Before a release becomes public, the files that GitHub gives back were compared only with the list of digests that came back with them, not with the build. An older run, whole in itself, would have passed | run | S4.2 |
 | F82 | `tools/seeky-release` has a second, weaker rule for claims: one report anywhere in the text is enough | read | not here: the plan about that tool (F11) decides |
+| F83 | The new test of S3.1 for the ranked output compared the names of the first hundred files of two indexes. Files that are equally near have another order in each index (SPEC-0002 §9.5.2), so it failed on Linux in CI. A fault of the test, not of the engine | run: CI | corrected on the branch of wave 3 |
 
 ## Approach and rejected alternatives
 
@@ -748,3 +749,8 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   the notes name both images. The tests run both scripts in a made-up repository. Twenty-one
   rules broken on purpose: all noticed, three of them only after the tests were made more
   precise
+- 2026-12-26 — llm:claude-opus-5-6 — Correction of S3.1 (F83). CI on Linux gave another order to
+  files that are equally near, which the test did not allow. It now compares how near the files
+  are, computed from whole numbers, and allows a difference of 0.001: the index keeps 16 bits
+  for each number of a vector, and three files that differ by 0.0004 are equal for it. 64 runs
+  in parallel passed, and the same five broken rules are noticed
