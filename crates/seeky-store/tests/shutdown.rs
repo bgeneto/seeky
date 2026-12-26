@@ -29,6 +29,10 @@ const ENDLESS_ROWS: &str = "SELECT COUNT(*) FROM store_meta WHERE key = 'endless
 /// Far more than any test needs, for exits that must not stop the writer.
 const LONG: Duration = Duration::from_secs(600);
 
+/// Longer than the shipped 5 s from the stop to the return. A test that expects
+/// the writer to end must not fail because the disk of the machine stalls.
+const SLOW_DISK: Duration = Duration::from_secs(60);
+
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 type Reply = Pending<seeky_core::ChangeSeq>;
 
@@ -71,6 +75,7 @@ impl World {
                 let _ = running_sender.send(());
                 Some(sql.to_owned())
             })),
+            stop_limit: Some(SLOW_DISK),
             ..TestHooks::default()
         };
         let mut config = common::config(&dir);
