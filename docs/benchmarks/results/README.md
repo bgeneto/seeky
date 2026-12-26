@@ -51,3 +51,8 @@ Removing large files and folders, and leaving the app during it, on a real index
 
 What an idle engine costs, before and after ADR-0102, is in
 [`2026-12-23-idle-wake-ups/`](2026-12-23-idle-wake-ups/report.md).
+
+How the application finds and orders before the plan `2026-12-25-search-ranking` changes it, on the judged sets, on
+`sdc-desk`, and on a copy of a real index, is in
+[`2026-12-26-search-reference/`](2026-12-26-search-reference/report.md). The later waves of that plan are compared with
+it.

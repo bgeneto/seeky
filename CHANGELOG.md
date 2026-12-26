@@ -37,6 +37,7 @@ lines, the oldest released versions move to
 - For contributors: a rule judges the public files in the pool of a question about an invented file, a model on this computer checks the rule (`pool_drafter check-others`), and a question that such a file satisfies leaves the set. No hosted model reads these files ([SPEC-0004](docs/specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.6).
 - For contributors: the summary of `seeky-bench eval` starts with the number of questions and the plain mean of nDCG@10, before the weighted one.
 - For contributors: `seeky-bench blind` makes one HTML page with two lists for each search, from two builds or two configurations. A person says which list is better without knowing which one is new, and only totals come out ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) §4.8, R47).
+- For contributors: a report says how the application finds and orders before the plan of the ranking changes it, on the judged sets, on `sdc-desk`, and on a copy of a real index ([report](docs/benchmarks/results/2026-12-26-search-reference/report.md)).
 
 ### Fixed
 

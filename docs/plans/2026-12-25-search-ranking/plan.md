@@ -12,15 +12,17 @@
 
 ## Current state
 
-- **Next:** the questions of `sdc-desk-v1` (S1.6, S1.16), then the report (S1.9), with indexes and records made by the
-  last commit of the wave: those of the days before have the faults C33 to C35.
+- **Next:** the second check of the pool, `add-pool`, and the publication of `sdc-desk-v1` (S1.6, S1.16); then its
+  numbers go into the reference report (S1.9).
 - **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and `pool_drafter
   draft-questions`, `judgments draft`, `seeky-bench blind --lists` for the three systems of the pool, `pool_drafter
   check-others` and `apply-review` of its rejections (D24, D28), `review-questions`, `apply-review`, `judgments trim`,
   `judgments freeze-split`; the lists again; then `pool_drafter draft --others-checked` and `review`, `apply-review`,
   `judgments add-pool`, `judgments publish`. Everything up to `draft` is done and kept, with the answers of the
   models, in the private repository `seeky-bench-data` (D31). `review` runs with `qwen4-35b-a3b`, the model that the
-  maintainer chose for it.
+  maintainer chose for it, and the note of D32. S1.9 has its
+  [report](../../benchmarks/results/2026-12-26-search-reference/report.md) for the old sets, `sdc-desk`, and the desk
+  check; the numbers of `sdc-desk-v1` are missing.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -225,7 +227,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
 - [x] S1.8 `seeky-bench blind`: writes one HTML file, which opens without a server, with two lists
   for each query, sides at random, "left / right / the same". The file has names of the user, so
   it follows the rules of S1.7, stays on that computer, and only totals can be exported
-- [ ] S1.16 Queries that a model writes: *conceptual* (an idea in other words), two languages,
+- [~] S1.16 Queries that a model writes: *conceptual* (an idea in other words), two languages,
   and code, with the lists of S1.8 as their pool. A second model checks every question, as
   ADR-0026 asks. A hosted model reads the synthetic files only; the local one reads the others.
   The set is published
@@ -237,7 +239,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   be judged": the same rule
 - [x] S1.18 The English texts of `sdc-desk` come from a source that its authors allow for every use
   (D23): the sources, their notice, and the rule in the spec; then the corpus is built again
-- [ ] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
+- [~] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
   It is the reference of every later wave
 
 **Acceptance:** the record of every run says what was measured; the desk check gives the
@@ -963,6 +965,18 @@ for new indexing; a tie keeps what exists.
 - What it costs: who cannot read the private repository cannot repeat a measurement on `sdc-desk`. The older sets stay
   public, and the smoke gate of CI uses one of them. SPEC-0004 gets the rule with the publication (S1.6).
 
+### D32 — The checker of the pool judges the grades, not the question (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- `qwen4-35b-a3b` checks one question with the files of its pool. The file that answers the question is already judged
+  and is not in the list, so in most lists every grade is 0. The model did not know this. Of its first 33 answers, 13
+  rejected the question because no file in the list answers it, and some replies took more than eight minutes.
+- Decision: a note goes with every question (`--rubric-note`). It says that the question and its file were judged before,
+  that a list with only the grade 0 is normal, and that the model checks each grade and names only those that it
+  changes. The 33 answers from before are not used; they are kept beside the new ones.
+- What it costs: the note tells the model to answer the checks of the question itself with "yes", so these fields say nothing here.
+  The questions had their own check by a second model (S1.16).
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1118,3 +1132,9 @@ for new indexing; a tie keeps what exists.
   every answer of the models are in the private repository `seeky-bench-data` (D31), so that this work is never paid for
   twice. A fresh copy of it has the same 24 files. The maintainer chose `qwen4-35b-a3b` in place of Gemini for the
   second check of the pool.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.9, second part: the reference report. The application finds the right file in
+  the first ten for 72.5 % of the questions on `sdc-desk` and 63.3 % on a copy of a real index, and first for 46.7 and
+  40.8 %. A full title is found as often as in `evidence.md`; questions with a detail are found two to four times more
+  often than there, so later waves are compared with this report. The lists of the application before and after the wave
+  are equal (1,679 searches without the reranker, 560 with it). The checker of the pool gets a note about its task
+  (D32).
