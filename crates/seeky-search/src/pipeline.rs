@@ -30,8 +30,8 @@ use seeky_core::{
     FilterMode, FilterReport, FilterSupport, Hydration, MaxStage, Modality, PassageId,
     QueryAnalysis, QueryEmbeddingTiming, QueryWords, RankingCandidateDepths, RankingConfig,
     RankingEvent, RankingStage, ResolvedFilter, RetrieverKind, RetrieverRank, SearchHit,
-    SearchStage, StageEvent, StageSwitch, StoreError, UnitFilter, UnitRef, WordStart,
-    document_matches,
+    SearchStage, SnippetConfig, SnippetEngineKind, StageEvent, StageSwitch, StoreError, UnitFilter,
+    UnitRef, WordStart, document_matches,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -407,6 +407,8 @@ fn run_layered(
     let mut hydrated: HashMap<UnitRef, ChunkContext> = HashMap::new();
     let mut semantic_used = false;
     let mut query_embedding: Option<QueryEmbeddingTiming> = None;
+    // The snippets of the last list, for the one that follows it (S3.4).
+    let mut snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>> = None;
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
         let started = Instant::now();
@@ -433,12 +435,14 @@ fn run_layered(
                 instant.hydration.returned,
             );
         }
+        let document_ns = retrieve::elapsed_ns(started).saturating_sub(instant.snippets_ns);
+        let built = instant.built;
         stage_log.record(
             Emission::Instant,
             SearchStage::Document,
-            retrieve::elapsed_ns(started),
+            document_ns,
             Some(instant_units),
-            instant.hits.len(),
+            built.hits.len(),
         );
         record_event(
             &mut events,
@@ -446,9 +450,18 @@ fn run_layered(
             RankingStage::Document,
             switch_for(ranking.document.enabled),
             Some(instant_units),
-            Some(instant.hits.len()),
-            retrieve::elapsed_ns(started),
+            Some(built.hits.len()),
+            document_ns,
         );
+        record_first_list_snippets(
+            &mut events,
+            &mut stage_log,
+            Emission::Instant,
+            ranking.snippets.enabled,
+            built.hits.len(),
+            instant.snippets_ns,
+        );
+        snippet_reuse = reusable_snippets(&built, &hydrated);
         let is_final = budget.max_stage < MaxStage::Hybrid;
         emit_payload(
             options,
@@ -457,8 +470,8 @@ fn run_layered(
             EmissionPayload {
                 emission: Emission::Instant,
                 is_final,
-                hits: instant.hits.clone(),
-                snippets: instant.snippets,
+                hits: built.hits.clone(),
+                snippets: built.snippets,
                 marks: words.marks().to_vec(),
                 depth: instant.depth,
                 filter: instant.filter.clone(),
@@ -470,8 +483,8 @@ fn run_layered(
         )?;
         if is_final {
             return Ok(partial_outcome(
-                instant.hits,
-                None,
+                built.hits,
+                built.report,
                 instant.depth,
                 instant.filter,
                 events,
@@ -974,17 +987,25 @@ fn run_layered(
             top.truncate(limit);
             top
         };
-        let mut built = build_hit_list(
+        let (mut built, snippets_ns) = build_first_list(
             &analysis,
             &words,
             hybrid_top,
             &retrieval,
             doc_sources.as_ref(),
-            false,
             ranking,
-            &crate::snippet::SnippetWiring::none(),
-            None,
+            snippet_reuse.as_ref(),
+            cancel,
         )?;
+        record_first_list_snippets(
+            &mut events,
+            &mut stage_log,
+            Emission::Hybrid,
+            ranking.snippets.enabled,
+            built.hits.len(),
+            snippets_ns,
+        );
+        snippet_reuse = reusable_snippets(&built, &hydrated);
         copies
             .mark(&mut built.hits, &built.units, Some(params.hydration))
             .map_err(RankingError::Store)?;
@@ -1125,9 +1146,6 @@ fn run_layered(
     // A reranked pass never delays it: when one will run, this emission is
     // delivered first and `is_final` is false (ADR-0027 decision 1,
     // SPEC-0002-R28).
-    // The snippets the Refined update extracted, for the Reranked update that
-    // follows it in this pass (S3.4).
-    let mut snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>> = None;
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
         let refined_top = refined_selection(
@@ -1140,12 +1158,11 @@ fn run_layered(
             limit,
         );
         let selected_refined = refined_top.len();
-        // S3.4: the text of each Refined hit, so the Reranked emission can tell
-        // an unchanged hit from a changed one and reuse its snippet.
-        let refined_texts: HashMap<UnitRef, String> = refined_top
-            .iter()
-            .map(|(context, _)| (context.unit, context.text.clone()))
-            .collect();
+        // The Hybrid list asked no model. Its snippets are those of this list
+        // only when the configured scorer asks none either.
+        let earlier = snippet_reuse
+            .as_ref()
+            .filter(|_| !ranking.snippets.engine.needs_model());
         let started_snippets = Instant::now();
         let mut refined = build_hit_list(
             &analysis,
@@ -1153,16 +1170,17 @@ fn run_layered(
             refined_top,
             &retrieval,
             doc_sources.as_ref(),
+            &ranking.snippets,
             refine_allowed && ranking.snippets.enabled,
-            ranking,
             snippet_wiring,
+            earlier,
             cancel,
         )?;
         let snippets_ns = retrieve::elapsed_ns(started_snippets);
         copies
             .mark(&mut refined.hits, &refined.units, Some(params.hydration))
             .map_err(RankingError::Store)?;
-        snippet_reuse = reusable_snippets(&refined, &refined_texts);
+        snippet_reuse = reusable_snippets(&refined, &hydrated);
         for reason in &refined.degraded {
             events.push(RankingEvent::Degraded {
                 emission: Emission::Refined,
@@ -1839,9 +1857,15 @@ fn run_reranked_stage(
     let selected = survivors.len();
     retrieve::poll(cancel)?;
     let started = Instant::now();
-    // Snippets run last, in the Refined emission, over the results this
-    // emission will show (SPEC-0011-R30). The class budget may stop the pass at
-    // Hybrid; the stage still reports why.
+    // Snippets run last, over the results this list will show (SPEC-0011-R30).
+    // The class budget may stop a blocking search at Hybrid; its list then has
+    // the snippets of a Hybrid list (SPEC-0002-R80).
+    let heuristic = heuristic_snippets(&ranking.snippets);
+    let snippet_config = if refine_allowed {
+        &ranking.snippets
+    } else {
+        &heuristic
+    };
     let (hits, units, computed_scores, built_snippets, snippet_report) = {
         let owned_clock = crate::snippet::SnippetPassClock::default();
         let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
@@ -1865,8 +1889,8 @@ fn run_reranked_stage(
             &analysis.semantic_text,
             &hit_sources,
             &outcome::SnippetPass {
-                enabled: refine_allowed && ranking.snippets.enabled,
-                config: &ranking.snippets,
+                enabled: ranking.snippets.enabled,
+                config: snippet_config,
                 words: &words,
                 phrases: &analysis.phrases,
                 scorer: snippet_wiring.scorer,
@@ -1892,10 +1916,18 @@ fn run_reranked_stage(
         }
         let snippets_ns = retrieve::elapsed_ns(started);
         if !progressive && selected > 0 {
-            let switch = if refine_allowed {
-                switch_for(ranking.snippets.enabled)
+            let (switch, refined_ns) = if refine_allowed {
+                (switch_for(ranking.snippets.enabled), snippets_ns)
             } else {
-                StageSwitch::SkippedByQueryClass
+                record_first_list_snippets(
+                    &mut events,
+                    &mut stage_log,
+                    Emission::Hybrid,
+                    ranking.snippets.enabled,
+                    built.hits.len(),
+                    snippets_ns,
+                );
+                (StageSwitch::SkippedByQueryClass, 0)
             };
             record_event(
                 &mut events,
@@ -1904,7 +1936,7 @@ fn run_reranked_stage(
                 switch,
                 Some(selected),
                 Some(built.hits.len()),
-                snippets_ns,
+                refined_ns,
             );
             if refine_allowed {
                 stage_log.record(
@@ -2380,6 +2412,73 @@ fn is_file_group(document: &crate::document::DocumentGroup) -> bool {
         .all(|candidate| candidate.unit.file().is_some())
 }
 
+/// The snippet configuration of a list that asks no model (SPEC-0002-R80).
+fn heuristic_snippets(config: &SnippetConfig) -> SnippetConfig {
+    SnippetConfig {
+        engine: SnippetEngineKind::Heuristic,
+        ..*config
+    }
+}
+
+/// The hit list of `Instant` or `Hybrid`, with its snippets from the heuristic
+/// scorer, and the time it took.
+#[allow(clippy::too_many_arguments)]
+fn build_first_list(
+    analysis: &seeky_core::QueryAnalysis,
+    words: &QueryWords,
+    top: Vec<(ChunkContext, f64)>,
+    retrieval: &retrieve::Retrieval,
+    doc_sources: Option<&HashMap<DocId, u8>>,
+    ranking: &RankingConfig,
+    reuse: Option<&HashMap<UnitRef, outcome::ReusedSnippet>>,
+    cancel: Option<&CancelToken>,
+) -> std::result::Result<(outcome::BuiltHits, u64), RankingError> {
+    let started = Instant::now();
+    let built = build_hit_list(
+        analysis,
+        words,
+        top,
+        retrieval,
+        doc_sources,
+        &heuristic_snippets(&ranking.snippets),
+        ranking.snippets.enabled,
+        &crate::snippet::SnippetWiring::none(),
+        reuse,
+        cancel,
+    )?;
+    Ok((built, retrieve::elapsed_ns(started)))
+}
+
+/// Report the snippet stage of an `Instant` or `Hybrid` list (SPEC-0002-R30).
+/// The heuristic scorer has no fallback, so there is none to report.
+fn record_first_list_snippets(
+    events: &mut Vec<RankingEvent>,
+    stage_log: &mut StageLog,
+    emission: Emission,
+    enabled: bool,
+    hits: usize,
+    duration_ns: u64,
+) {
+    record_event(
+        events,
+        emission,
+        RankingStage::Snippets,
+        switch_for(enabled),
+        Some(hits),
+        Some(hits),
+        duration_ns,
+    );
+    if enabled {
+        stage_log.record(
+            emission,
+            SearchStage::Snippets,
+            duration_ns,
+            Some(hits),
+            hits,
+        );
+    }
+}
+
 /// Build the v1 hit list of one emission from hydrated candidates.
 #[allow(clippy::too_many_arguments)]
 fn build_hit_list(
@@ -2388,9 +2487,10 @@ fn build_hit_list(
     top: Vec<(ChunkContext, f64)>,
     retrieval: &retrieve::Retrieval,
     doc_sources: Option<&HashMap<DocId, u8>>,
+    config: &SnippetConfig,
     snippets_enabled: bool,
-    ranking: &RankingConfig,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
+    reuse: Option<&HashMap<UnitRef, outcome::ReusedSnippet>>,
     cancel: Option<&CancelToken>,
 ) -> std::result::Result<outcome::BuiltHits, RankingError> {
     let owned_clock = crate::snippet::SnippetPassClock::default();
@@ -2414,30 +2514,29 @@ fn build_hit_list(
         &hit_sources,
         &outcome::SnippetPass {
             enabled: snippets_enabled,
-            config: &ranking.snippets,
+            config,
             words,
             phrases: &analysis.phrases,
             scorer: snippet_wiring.scorer,
             clock,
             cancel,
             headroom_ms: snippet_wiring.headroom_ms,
-            reuse: None,
+            reuse,
         },
         &[],
     )
 }
 
-/// The snippets a `Refined` emission already extracted (S3.4).
+/// The snippets a list already extracted, for the next list of the pass (S3.4).
 ///
-/// A snippet is a function of the query and the passage text (SPEC-0011 §5.4),
-/// and the rerank changes neither of them, so the `Reranked` emission of the
-/// same pass keeps the earlier snippet of a hit whose passage and text are
-/// unchanged instead of decompressing and scoring it again. A pass whose
-/// extraction degraded offers nothing: the second emission recomputes, exactly
-/// as it did before.
+/// A snippet is a function of the query, the passage text, and the scorer
+/// (SPEC-0011 §5.4), so a later list with the same scorer keeps the earlier
+/// snippet of a hit whose passage and text are unchanged instead of scoring it
+/// again. A list whose extraction degraded offers nothing: the next one
+/// recomputes.
 fn reusable_snippets(
     built: &outcome::BuiltHits,
-    texts: &HashMap<UnitRef, String>,
+    hydrated: &HashMap<UnitRef, ChunkContext>,
 ) -> Option<HashMap<UnitRef, outcome::ReusedSnippet>> {
     if built
         .report
@@ -2451,13 +2550,13 @@ fn reusable_snippets(
         let Some(snippet) = snippet else {
             continue;
         };
-        let Some(text) = texts.get(unit) else {
+        let Some(context) = hydrated.get(unit) else {
             continue;
         };
         reusable.insert(
             *unit,
             outcome::ReusedSnippet {
-                text: text.clone(),
+                text: context.text.clone(),
                 snippet_text: snippet.text.clone(),
                 detail: Some(snippet.clone()),
             },
@@ -2468,8 +2567,9 @@ fn reusable_snippets(
 
 /// One emission's list and diagnostics, before the observer wraps them.
 pub(crate) struct EmissionOutcome {
-    hits: Vec<SearchHit>,
-    snippets: Vec<Option<seeky_core::Snippet>>,
+    built: outcome::BuiltHits,
+    /// The time of the snippets, apart from the grouping.
+    snippets_ns: u64,
     depth: DepthReport,
     filter: Option<FilterReport>,
     /// The passage hydration this emission performed.
@@ -2605,15 +2705,14 @@ fn instant_emission(
         }
     }
     top.truncate(limit);
-    let built = build_hit_list(
+    let (built, snippets_ns) = build_first_list(
         analysis,
         words,
         top,
         retrieval,
         doc_sources.as_ref(),
-        false,
         ranking,
-        &crate::snippet::SnippetWiring::none(),
+        None,
         cancel,
     )?;
     let instant_depths = RankingCandidateDepths {
@@ -2634,8 +2733,8 @@ fn instant_emission(
         limit,
     );
     Ok(EmissionOutcome {
-        hits: built.hits,
-        snippets: built.snippets,
+        built,
+        snippets_ns,
         depth,
         filter: filter_report,
         hydration,

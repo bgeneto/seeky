@@ -8,7 +8,7 @@ import userEvent from "@testing-library/user-event";
 
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
-import { renderApp, resetApp, settle } from "../support/app.tsx";
+import { renderApp, resetApp, settle, submitQuery } from "../support/app.tsx";
 import { defaultCapabilities } from "./desktop-fixtures.ts";
 import { makeHit, makeUpdate } from "./search-fixtures.ts";
 import { openSettingsPage } from "../support/settings.ts";
@@ -26,9 +26,7 @@ describe("main search bar rerank switch", () => {
     const { fake } = renderApp("en", { rerankingEnabled: false });
     await settle();
 
-    const input = screen.getByLabelText(EN["search.input.label"]);
-    await user.type(input, "quantum wells{Enter}");
-    await settle();
+    await submitQuery("quantum wells");
 
     act(() => {
       fake.emitSearch(
@@ -106,7 +104,9 @@ describe("main search bar rerank switch", () => {
     await settle();
 
     const input = screen.getByLabelText(EN["search.input.label"]);
-    await user.type(input, "draft only");
+    // One letter: no live search takes it (`minAutoLength`), however slow the
+    // computer is.
+    await user.type(input, "d");
 
     const rerankSwitch = screen.getByRole("switch", {
       name: EN["search.rerank.label"],

@@ -115,7 +115,7 @@ describe("filter chips (SPEC-0014 R40, R41)", () => {
   });
 
   test("filter_errors_are_announced_and_linked", async () => {
-    const { controller } = mountFilters(
+    mountFilters(
       draftWith({
         modifiedAfter: "2026-03-10",
         modifiedBefore: "2026-03-01",
@@ -127,12 +127,6 @@ describe("filter chips (SPEC-0014 R40, R41)", () => {
     await user.click(
       screen.getByRole("button", { name: action["search.filter.action.show"] }),
     );
-    await user.click(
-      screen.getByRole("button", {
-        name: action["search.filter.action.apply"],
-      }),
-    );
-    assert.equal(controller.getState().filterErrors.length > 0, true);
 
     // Each error is an alert with a stable id ...
     for (const key of [
@@ -169,29 +163,6 @@ describe("filter chips (SPEC-0014 R40, R41)", () => {
         /search-filter-error-sizeOrder/,
       );
     }
-  });
-
-  test("empty_filter_error_is_linked_to_its_group", async () => {
-    mountFilters(draftWith({}));
-    const user = userEvent.setup();
-    await user.click(
-      screen.getByRole("button", { name: action["search.filter.action.show"] }),
-    );
-    await user.click(
-      screen.getByRole("button", {
-        name: action["search.filter.action.apply"],
-      }),
-    );
-
-    const message = screen.getByText(action["search.filter.error.empty"]);
-    assert.equal(message.getAttribute("role"), "alert");
-    const panel = document.getElementById("search-filter-panel");
-    assert.ok(panel);
-    assert.match(
-      panel.getAttribute("aria-describedby") ?? "",
-      new RegExp(message.id),
-      "the group is described by the validation message",
-    );
   });
 });
 

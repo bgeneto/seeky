@@ -194,6 +194,7 @@ fn assemble(
         filename_like,
         filters: parsed.filter,
         filter_syntax: parsed.fragments,
+        typed_filters: parsed.typed,
         class,
         stage_budget: routed.budget,
         rules,

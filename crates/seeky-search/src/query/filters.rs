@@ -17,7 +17,9 @@
 use crate::RankingError;
 use crate::query::classify::trim_token;
 use crate::query::normalize::{fold, nfc};
-use seeky_core::{DateLocale, FilterFragment, FilterKind, InlineFilter, QueryConfig, QueryRule};
+use seeky_core::{
+    DateLocale, FilterFragment, FilterKind, InlineFilter, QueryConfig, QueryRule, TypedFilter,
+};
 
 /// Nanoseconds in one UTC day.
 pub const NS_PER_DAY: i64 = 86_400_000_000_000;
@@ -102,6 +104,8 @@ pub struct ParsedFilters {
     pub phrases: Vec<String>,
     /// Removed fragments, in query order.
     pub fragments: Vec<FilterFragment>,
+    /// The same pieces as they are told to the caller (SPEC-0002-R77).
+    pub typed: Vec<TypedFilter>,
     /// The filter the fragments built, when any predicate is active.
     pub filter: Option<InlineFilter>,
     /// Filter rules that fired, in query order (diagnostics, no text).
@@ -230,6 +234,41 @@ pub fn parse_lenient(query: &str, input: &FilterInput<'_>) -> ParsedFilters {
     }
 }
 
+impl ParsedFilters {
+    /// Records one piece that is cut out of `query`: its place in characters,
+    /// for [`strip_spans`], and what the caller is told of it, with its place
+    /// in bytes (SPEC-0002-R77). Without a `value` the value is the piece.
+    fn cut(
+        &mut self,
+        query: &str,
+        kind: FilterKind,
+        span: (u32, u32),
+        value: Option<&str>,
+        (after_ns, before_ns): DateBounds,
+    ) {
+        self.fragments.push(FilterFragment {
+            kind,
+            text_span: span,
+        });
+        let byte = |character: u32| {
+            query
+                .char_indices()
+                .nth(character as usize)
+                .map_or(query.len(), |(byte, _)| byte)
+        };
+        let (start, end) = (byte(span.0), byte(span.1));
+        let offset = |byte: usize| u32::try_from(byte).unwrap_or(u32::MAX);
+        self.typed.push(TypedFilter {
+            kind,
+            value: value.unwrap_or(&query[start..end]).to_string(),
+            start_utf8: offset(start),
+            end_utf8: offset(end),
+            after_ns,
+            before_ns,
+        });
+    }
+}
+
 /// Builder of one `InlineFilter` from the removed fragments.
 #[derive(Default)]
 struct Builder {
@@ -308,10 +347,13 @@ fn walk(
                     match parse_extensions(value) {
                         Some(extensions) => {
                             builder.extensions.extend(extensions);
-                            parsed.fragments.push(FilterFragment {
-                                kind: FilterKind::Extension,
-                                text_span: (start, end),
-                            });
+                            parsed.cut(
+                                query,
+                                FilterKind::Extension,
+                                (start, end),
+                                Some(value),
+                                (None, None),
+                            );
                             parsed.rules.push(QueryRule::FilterExtension);
                         }
                         None if strict => {
@@ -351,10 +393,13 @@ fn walk(
                     match resolve_folder(&value, input.folders) {
                         Some(chain) => {
                             builder.folders.push(chain);
-                            parsed.fragments.push(FilterFragment {
-                                kind: FilterKind::Folder,
-                                text_span: (start, span_end),
-                            });
+                            parsed.cut(
+                                query,
+                                FilterKind::Folder,
+                                (start, span_end),
+                                Some(value.trim().trim_matches('"')),
+                                (None, None),
+                            );
                             parsed.rules.push(QueryRule::FilterFolder);
                         }
                         None if strict => {
@@ -371,14 +416,16 @@ fn walk(
                     match value {
                         Some((after, before)) => {
                             let offset = offset_ns(input.utc_offset_minutes);
-                            builder.narrow_modified(
-                                after.map(|local| local.saturating_sub(offset)),
-                                before.map(|local| local.saturating_sub(offset)),
+                            let after = after.map(|local| local.saturating_sub(offset));
+                            let before = before.map(|local| local.saturating_sub(offset));
+                            builder.narrow_modified(after, before);
+                            parsed.cut(
+                                query,
+                                FilterKind::Modified,
+                                (start, end),
+                                None,
+                                (after, before),
                             );
-                            parsed.fragments.push(FilterFragment {
-                                kind: FilterKind::Modified,
-                                text_span: (start, end),
-                            });
                             parsed.rules.push(QueryRule::FilterDate);
                         }
                         None if strict => {
@@ -399,15 +446,16 @@ fn walk(
                     let (after, before) =
                         relative.resolve(now, offset_ns(input.utc_offset_minutes));
                     builder.narrow_modified(Some(after), Some(before));
-                    parsed.fragments.push(FilterFragment {
-                        kind: FilterKind::Modified,
-                        text_span: (
-                            start,
-                            segments
-                                .get(index + words - 1)
-                                .map_or(end, |segment| segment.span().1),
-                        ),
-                    });
+                    let span_end = segments
+                        .get(index + words - 1)
+                        .map_or(end, |segment| segment.span().1);
+                    parsed.cut(
+                        query,
+                        FilterKind::Modified,
+                        (start, span_end),
+                        None,
+                        (Some(after), Some(before)),
+                    );
                     parsed.rules.push(match locale {
                         DateLocale::Pt => QueryRule::FilterRelativeDatePt,
                         DateLocale::En => QueryRule::FilterRelativeDateEn,
@@ -1361,6 +1409,98 @@ mod tests {
         assert_eq!(none.text, "in: annual reports budget");
         assert!(none.phrases.is_empty());
         assert!(none.filter.is_none());
+    }
+
+    // SPEC-0002-R77
+    #[test]
+    fn a_typed_filter_has_the_bytes_of_its_piece() {
+        // Accents typed as two characters, quotes, runs of spaces, the same
+        // filter twice, and a filter at the start and at the end.
+        let folders = Folders(&[&["relatorios 2024"]]);
+        let input = FilterInput {
+            folders: Some(&folders),
+            ..input_at(NOW, -180)
+        };
+        let query = "EXT:PDF,.docx  relato\u{301}rio in:\"Relato\u{301}rios 2024\" \
+                     \"a  b\" last  week? after:2024-03-01 EXT:PDF,.docx";
+        let parsed = parse(query, &input).expect("parse");
+        let typed: Vec<_> = parsed
+            .typed
+            .iter()
+            .map(|filter| {
+                (
+                    filter.kind,
+                    &query[filter.start_utf8 as usize..filter.end_utf8 as usize],
+                    filter.value.as_str(),
+                    (filter.after_ns, filter.before_ns),
+                )
+            })
+            .collect();
+        let shift = 3 * NS_PER_HOUR;
+        let none = (None, None);
+        assert_eq!(
+            typed,
+            [
+                (FilterKind::Extension, "EXT:PDF,.docx", "PDF,.docx", none),
+                (
+                    FilterKind::Folder,
+                    "in:\"Relato\u{301}rios 2024\"",
+                    "Relato\u{301}rios 2024",
+                    none
+                ),
+                (
+                    FilterKind::Modified,
+                    "last  week?",
+                    "last  week?",
+                    between(day(2026, 11, 16) + shift, day(2026, 11, 23) + shift)
+                ),
+                (
+                    FilterKind::Modified,
+                    "after:2024-03-01",
+                    "after:2024-03-01",
+                    (Some(day(2024, 3, 1) + shift), None)
+                ),
+                (FilterKind::Extension, "EXT:PDF,.docx", "PDF,.docx", none),
+            ]
+        );
+        assert_eq!(parsed.typed.len(), parsed.fragments.len());
+        // A space after `in:` belongs to the piece, and not to the value.
+        let spaced = parse("x in: \"Relato\u{301}rios 2024\"", &input).expect("parse");
+        assert_eq!(
+            (spaced.typed[0].start_utf8, spaced.typed[0].value.as_str()),
+            (2, "Relato\u{301}rios 2024")
+        );
+        // What the person typed is not for a log.
+        let shown = format!("{:?}", parsed.typed);
+        for secret in ["PDF", "2024", "week", "rios", &shift.to_string()] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        assert!(shown.contains("start_utf8"));
+    }
+
+    // SPEC-0002-R77
+    #[test]
+    fn words_that_stay_text_name_no_filter() {
+        let now = input(Some(NOW));
+        for query in [
+            "plain words",
+            "ext: in:nowhere after:soon",
+            "report 2024-03-01 2020..2024 03/04/2025",
+            "\"last week\" \"ext:pdf\"",
+            // Dates that exclude each other are all text.
+            "ontem hoje",
+        ] {
+            let parsed = parse_lenient(query, &now);
+            assert!(parsed.typed.is_empty(), "{query}");
+        }
+        assert!(parse_lenient("hoje", &input(None)).typed.is_empty());
+        // The other filters of such a query still hold, and are named.
+        let parsed = parse_lenient("ontem ext:pdf hoje", &now);
+        assert_eq!(parsed.typed.len(), 1);
+        assert_eq!(
+            (parsed.typed[0].start_utf8, parsed.typed[0].end_utf8),
+            (6, 13)
+        );
     }
 
     #[test]

@@ -15,6 +15,7 @@ mod normalize;
 mod notice;
 mod number;
 mod ocr;
+mod passage;
 mod preview;
 mod provider;
 mod provision;
@@ -74,6 +75,7 @@ pub use ocr::{
     OcrCapabilityIdentity, OcrFailure, OcrFileOutcome, OcrJobSummary, OcrPageOutcome,
     OcrUnavailableReason,
 };
+pub use passage::find_passage;
 pub use preview::{
     DEFAULT_PREVIEW_CONTEXT_MAX_BYTES, DEFAULT_PREVIEW_SOURCE_MAX_BYTES, MAX_PREVIEW_CONTEXT_BYTES,
     MAX_PREVIEW_SOURCE_BYTES, MIN_PREVIEW_CONTEXT_BYTES, MIN_PREVIEW_SOURCE_BYTES, NormalizedRect,
@@ -107,12 +109,13 @@ pub use ranking::{
     RERANK_PAIR_FLOOR, RankedHit, RankedOutcome, RankingCandidateDepths, RankingConfig,
     RankingConfigError, RankingDiagnostics, RankingEvent, RankingStage, RerankConfig,
     RerankOutcome, RetrieverEmphasis, RetrieverRank, S6_RERANK_BUDGET_MS, SimilarityFallback,
-    SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch, sha256_hex_bytes,
+    SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch, TypedFilter, sha256_hex_bytes,
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;
 pub use session::{
-    HitSnippet, QueryCacheConfig, SearchSessionOptions, SearchUpdate, SessionId, Supersession,
+    HitSnippet, MissingMeaning, QueryCacheConfig, SearchSessionOptions, SearchUpdate, SessionId,
+    Supersession,
 };
 pub use snippet::{
     Highlight, HighlightKind, PassageSpan, Snippet, SnippetEngineKind, SnippetError,

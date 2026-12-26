@@ -12,9 +12,10 @@
 
 ## Current state
 
-- **Next:** the time gates of Waves 2 and 3 on a quiet computer: S1, S2, R1, R2, and R5. O2 holds (at most 986 MB of 1,000).
-- **Work in progress:** none on this branch. Every step of Waves 1, 2, and 3 is done, and the quality gate of Wave 3
-  holds. The later waves are on branches that start from this one: `-5` (the screen), then `-4` (one score).
+- **Next:** the maintainer merges Waves 1, 2, 3, and 5 in this order. Every gate is measured. For Wave 5 p95 is 4.0 ms (S1)
+  and 16.6 ms (S2) on `sdc-s`; S5 misses (5.3 instead of 1.5) and is work of Wave 6.
+- **Work in progress:** none on this branch. Every step of Waves 1, 2, 3, and 5 is done, but S5.5: it needs the score
+  and comes with Wave 4 (D33), whose branch `-4` starts from this one.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0114, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -161,7 +162,7 @@ supersedes that decision, in part or whole, and that the index of ADRs says so.
 | 2 | [ADR-0106](../../adr/0106-every-file-can-be-found.md): every file can be found. Changes 0083 (the table of names also holds files without text), 0055 (quotes and minus read the name), 0078 (every page of a TIFF), and 0091 (a second recipe version for files without text). [ADR-0107](../../adr/0107-a-page-that-is-too-large-is-made-smaller.md), small: a page that is too large is made smaller, not refused; changes 0078 (its limit of pixels) | 0002 (R25, R41, R61, R64, R70 to R74), 0006 (R19, R57, R71, R72), 0007 (R62), 0008 (R8, R26, R27, R33, R36 to R38), 0009 (R17, R21, R38, R39), 0010 (R14, R17, R18, R28, R31 to R33, R61, R71 to R77), 0014 (R131 to R134) |
 | 3 | [ADR-0109](../../adr/0109-the-words-of-a-query-are-read-once.md): the words of a query are read once. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0046, 0055 (decision 3), 0070, 0084, and 0104 | 0001 (§5.3, `unsafe`), 0002 (R66, R67, R75, R76), 0006 (R44, R45, R57, R73, R74), 0010 (R15, R16, R19, R63, R70, R78 to R83), 0011 (R9, R11, R13), 0014 (R118, R120, R123, R135) |
 | 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
-| 5 | new, small: more rows on request. The setting of 0082 stays, for the first rows | 0014 |
+| 5 | [ADR-0111](../../adr/0111-the-screen-says-what-happened.md): the screen says what happened. Changes 0045 (when a search is recorded), 0082 (more rows on request; the setting stays, for the first rows), 0088 and 0089 (previews open at the passage) | 0002 (R30, R39, R67, R77 to R81), 0010 (§5.1), 0011 (R30), 0014 (R7, R19, R20, R22, R23, R25, R28, R37, R38, R50, R75, R113, R115, R117, R118, R120, R121, R123, R134, R136 to R147) |
 | 6 | none | 0002 and 0010 (when each stage starts) |
 | 7 | new: the reranker on or off, by gate Q6 | 0010 (R45, R49) |
 | 8 | new, only for what changes: passages (0033, 0068, 0069), model (0043, 0048), code and data (0075), context and short passages (0077, 0081, 0090) | 0008, 0010 (R32) |
@@ -398,26 +399,27 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 
 ### Wave 5 — The screen says what happened
 
-- [ ] S5.1 The records of this wave, reviewed
-- [ ] S5.2 A row is a document: selection and open preview stay when its best passage changes,
+- [x] S5.1 The records of this wave, reviewed
+- [x] S5.2 A row is a document: selection and open preview stay when its best passage changes,
   and the preview fetches the new passage
-- [ ] S5.3 A preview scrolls when it opens and when its passage changes, not by itself, and the
+- [x] S5.3 A preview scrolls when it opens and when its passage changes, not by itself, and the
   PDF preview asks for a page once
-- [ ] S5.4 Markdown, HTML, and Office open at the passage that matched
+- [x] S5.4 Markdown, HTML, and Office open at the passage that matched
 - [ ] S5.5 Each row says why it is there: which words it has, in the text, name, or folder, or
   "by meaning" (needs S4.2 to S4.5). A row found by its name shows its best passage for the query,
   or says that its text has none of the words. When no file has any of the words, the list says so
   first. The percentage leaves the screen
-- [ ] S5.6 Words with letters and digits get snippets and highlights like any other, and no row
+- [x] S5.6 Words with letters and digits get snippets and highlights like any other, and no row
   has an empty text line, also while the list is still being refined
-- [ ] S5.7 A typed filter appears as a chip that one click removes; the tour says the same
-- [ ] S5.8 The filter bar shows what is applied, applies it at once, explains an invalid value,
+- [x] S5.7 A typed filter appears as a chip that one click removes; the tour says the same
+- [x] S5.8 The filter bar shows what is applied, applies it at once, explains an invalid value,
   and uses the local day
-- [ ] S5.9 Old rows are marked as old until the new ones arrive; "No matches" leaves with the text
-- [ ] S5.10 A partial, missing, or failed search by meaning is announced also above results
-- [ ] S5.11 Enter keeps the finished list
-- [ ] S5.12 "Show more" after the rows that Settings asks for
-- [ ] S5.13 The history keeps finished searches only; an old timer cannot start a search
+- [x] S5.9 Old rows are marked as old until the new ones arrive; "No matches" leaves with the text
+- [x] S5.10 A partial, missing, or failed search by meaning is announced also above results
+- [x] S5.11 Enter keeps the finished list
+- [x] S5.12 "Show more" after the rows that Settings asks for
+- [x] S5.13 The history keeps finished searches only; an old timer cannot start a search
+- [x] S5.14 A character that a web page writes by its name (`&ccedil;`, `&mdash;`) is read as the character, in the index and in the preview (B38; added on 2026-12-26: both had a short list of their own)
 
 **Acceptance:** the view-model tests; a manual check in both themes and languages (queue).
 **Tests:** `a_better_passage_keeps_selection_and_preview`,
@@ -527,6 +529,8 @@ for new indexing; a tie keeps what exists.
 |---|---|---|
 | `SearchHit` | new fields: the hit is a passage or a file; copies; words found | old fields stay |
 | `SearchRequest` | new fields: the user is typing; offset from UTC | absent means today's behavior |
+| `SearchUpdate` | new fields: `typed_filters`, `meaning`, and for each row the words that it has and lacks | absent or empty for a caller that does not read them |
+| `get_preview_html`, `Engine::preview_html` | an optional argument: the passage | without it as before |
 | `Engine::search` | runs the pipeline of the application, not the frozen one | only the evaluator and tests call it |
 | `UnitRef`, `LexicalIndex`, `FilenameIndex` | a file as a unit; evidence per word | inside the workspace only |
 | `RankingConfig` | version 3 | not saved in any install; `seeky-bench` refuses version 2 by name, as today with an unknown version |
@@ -983,6 +987,17 @@ for new indexing; a tie keeps what exists.
   plural in `-les`.
 - Revert: an empty table of endings gives words without forms, and they are searched by their start
 
+### D33 — Wave 5 goes before Wave 4, and S5.5 goes with Wave 4 (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Options: Wave 4, then Wave 5, as numbered; both beside each other, on two branches that start at Wave 3; Wave 5 first, and
+  Wave 4 on a branch that starts at Wave 5
+- Chosen: Wave 5 first. Wave 4 waits for the finished `sdc-desk-v1` (S4.8), and at its end for the blind pairs that the maintainer
+  judges (S4.12); nothing of the screen waits for either. Two branches beside each other would change the same specs and
+  the same update of a search twice. The code of Wave 4 that stands alone (S4.3 to S4.5) is made at the same time.
+- S5.5 (each row says why it is there) needs the counts of Wave 4 and lands with it.
+- Revert: none needed; the order of the pull requests is the order of the branches
+
 ### D28 — "A little related" also takes the question out (2026-12-26)
 
 - By: llm:claude-opus-5-6
@@ -1341,6 +1356,22 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — Gate Q2 of the wave failed at first: the exact questions of the old sets lost 5.1
   points nDCG@10, all of it from queries such as `<title> em pdf` (C57). The rule that makes them *navigational* had
   been removed (ADR-0109, 9); it stays until the weights by type go away in Wave 4. Order 15.
+- 2026-12-26 — llm:claude-opus-5-6 — The records of Wave 5 are written and accepted (S5.1, ADR-0111). A reader who did
+  not write them found three contradictions between the texts of Waves 4 and 5 and 15 smaller points; all but the two
+  that belong to later commits are corrected. Wave 5 goes before Wave 4 (D33).
+- 2026-12-26 — llm:claude-opus-5-6 — S5.2 is done: a row of the list is a document, not a passage.
+- 2026-12-26 — llm:claude-opus-5-6 — S5.7 to S5.13 are done. One reading of the filter form serves the chips, the
+  search, and the question whether a list is old. Enter keeps a finished list only once: a list that every Enter kept
+  would never show a file that was indexed in the meantime (R145).
+- 2026-12-26 — llm:claude-opus-5-6 — S5.3 and S5.4 are done. Reasons to scroll or to ask again are values, not new
+  objects. The engine and the screen find the passage by the same rules and pass one file of examples, in
+  `tests/fixtures/`. The sanitizer of web pages now ends the head at `<body>`, and no `<` of a style sheet can start a
+  tag.
+- 2026-12-26 — llm:claude-opus-5-6 — S5.14 is done: one table of 253 names for the index and the preview. The recipes of
+  HTML, EPUB, and mail have version 2.
+- 2026-12-26 — llm:claude-opus-5-6 — S5.6 is done: the first two lists make their snippets with the scorer that needs no
+  model, and a later list takes them over. In a microbenchmark on the busy computer the snippets of 20 rows take 1.5 ms
+  (median). S5.5 comes with Wave 4 (D33).
 - 2026-12-26 — llm:claude-opus-5-6 — third reading of Wave 1, by the same two readers: the last amendments of SPEC-0003 and
   SPEC-0004, and the code of the last five commits. One rule was too soft (D28), the order of the work around the pool was
   not whole, `trim` could leave too small a set, and a stored judgment did not say which text its question had (C49 to C52).

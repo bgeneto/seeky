@@ -13,7 +13,6 @@ import { SearchView } from "../../src/search/SearchView.tsx";
 import {
   FILTER_ERRORS,
   emptyFilterDraft,
-  filterErrorControl,
   filterErrorKey,
   type FilterDraft,
 } from "../../src/search/filters.ts";
@@ -117,23 +116,24 @@ describe("error recovery (SPEC-0014 R59, §5.12)", () => {
   afterEach(resetDom);
 
   test("error_focus_returns_to_the_originating_control", async () => {
-    // A rejected filter draft focuses the field that caused it.
-    mountFilters({ modifiedAfter: "2026-03-10", modifiedBefore: "2026-03-01" });
+    // A refused value leaves the focus on the field that caused it (R142).
+    mountFilters({});
     const user = userEvent.setup();
     await user.click(
       screen.getByRole("button", {
         name: catalog["search.filter.action.show"],
       }),
     );
-    await user.click(
-      screen.getByRole("button", {
-        name: catalog["search.filter.action.apply"],
-      }),
+    const extension = screen.getByLabelText(
+      catalog["search.filter.extension.label"],
     );
-    assert.equal(
-      document.activeElement,
-      screen.getByLabelText(catalog["search.filter.date.afterLabel"]),
-      "focus returns to the offending date field",
+    await user.type(extension, "tar.gz{Enter}");
+    assert.ok(
+      screen.getByText(catalog["search.filter.error.extensionGrammar"]),
+    );
+    assert.ok(
+      document.activeElement === extension,
+      "focus stays on the offending field",
     );
 
     // A failed session focuses its retry button (§5.12).
@@ -159,10 +159,8 @@ describe("error recovery (SPEC-0014 R59, §5.12)", () => {
   });
 
   test("every_error_state_offers_a_next_action", async () => {
-    // Every local validation finding names a control to return to, and both
-    // catalogs carry its message.
+    // The catalogs carry the message of every local validation finding.
     for (const error of FILTER_ERRORS) {
-      assert.ok(filterErrorControl(error));
       assert.equal(typeof catalog[filterErrorKey(error)], "string");
     }
     assert.equal(

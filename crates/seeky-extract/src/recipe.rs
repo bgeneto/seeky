@@ -66,16 +66,19 @@ fn changes(format: DocumentFormat, extension: &str, tiff: &'static [Change]) -> 
         // letter and no digit goes to OCR (SPEC-0008-R37).
         DocumentFormat::Pdf => &[Change::WithoutText],
         DocumentFormat::Image if TIFF_EXTENSIONS.contains(&extension) => tiff,
+        // 2: the names of characters of HTML 4.01 are read as the characters
+        // (SPEC-0008-R2). Mail bodies and EPUB chapters go through the same
+        // reader.
+        DocumentFormat::Html
+        | DocumentFormat::Epub
+        | DocumentFormat::Eml
+        | DocumentFormat::Mbox => &[Change::Every],
         DocumentFormat::PlainText
         | DocumentFormat::Markdown
-        | DocumentFormat::Html
         | DocumentFormat::Xlsx
         | DocumentFormat::Xls
         | DocumentFormat::Ods
         | DocumentFormat::Odp
-        | DocumentFormat::Epub
-        | DocumentFormat::Eml
-        | DocumentFormat::Mbox
         | DocumentFormat::Csv
         | DocumentFormat::Json
         | DocumentFormat::Jsonl
@@ -112,7 +115,11 @@ mod tests {
                 DocumentFormat::Docx
                 | DocumentFormat::Pptx
                 | DocumentFormat::Odt
-                | DocumentFormat::Rtf => RecipeVersions::same(2),
+                | DocumentFormat::Rtf
+                | DocumentFormat::Html
+                | DocumentFormat::Epub
+                | DocumentFormat::Eml
+                | DocumentFormat::Mbox => RecipeVersions::same(2),
                 DocumentFormat::Pdf | DocumentFormat::Image => RecipeVersions {
                     with_text: 1,
                     without_text: 2,

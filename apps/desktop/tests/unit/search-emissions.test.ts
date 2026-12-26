@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import {
   applyUpdate,
   matchTags,
-  rowKey,
+  rowKeys,
   stageKey,
   stageName,
 } from "../../src/search/emissions.ts";
@@ -39,7 +39,7 @@ describe("emissions (SPEC-0014 R19, R24)", () => {
     // The list is the emission's complete list, never a merge with the last.
     assert.deepEqual(
       second.rows.map((row) => row.key),
-      ["b:2"],
+      ["b"],
     );
     assert.equal(second.stage, "hybrid");
     assert.equal(second.sequence, 1);
@@ -55,35 +55,36 @@ describe("emissions (SPEC-0014 R19, R24)", () => {
     );
     assert.deepEqual(view.rows, []);
     assert.equal(view.is_final, true);
-    void rowKey;
   });
 
-  test("hits_are_keyed_by_doc_and_chunk_id", () => {
-    assert.equal(rowKey({ doc_id: "doc-a", chunk_id: 7 }), "doc-a:7");
-    assert.notEqual(
-      rowKey({ doc_id: "doc-a", chunk_id: 7 }),
-      rowKey({ doc_id: "doc-a", chunk_id: 8 }),
-    );
-    assert.notEqual(
-      rowKey({ doc_id: "doc-a", chunk_id: 7 }),
-      rowKey({ doc_id: "doc-b", chunk_id: 7 }),
-    );
+  test("a_row_is_keyed_by_its_document", () => {
+    assert.deepEqual(rowKeys([{ doc_id: "doc-a", chunk_id: 7 }]), ["doc-a"]);
     const view = applyUpdate(
       null,
-      makeUpdate({
-        hits: [makeHit("doc-a", 7), makeHit("doc-a", 8), makeHit("doc-b", 7)],
-      }),
+      makeUpdate({ hits: [makeHit("doc-a", 7), makeHit("doc-b", 7)] }),
     );
     assert.deepEqual(
       view.rows.map((row) => row.key),
-      ["doc-a:7", "doc-a:8", "doc-b:7"],
+      ["doc-a", "doc-b"],
     );
-    // A hit repeated in a later emission keeps one identity.
+    // A better passage of the document keeps the row's identity.
     const again = applyUpdate(
       view,
-      makeUpdate({ hits: [makeHit("doc-a", 7, 0.5)] }),
+      makeUpdate({ hits: [makeHit("doc-a", 9)] }),
     );
-    assert.equal(again.rows[0].key, "doc-a:7");
+    assert.equal(again.rows[0].key, "doc-a");
+  });
+
+  test("a_second_hit_of_a_document_is_a_row_of_its_own", () => {
+    const keys = rowKeys([
+      { doc_id: "doc-a", chunk_id: 7 },
+      { doc_id: "doc-a", chunk_id: 8 },
+      { doc_id: "doc-b", chunk_id: 7 },
+      { doc_id: "doc-a", chunk_id: 9 },
+    ]);
+    assert.equal(keys[0], "doc-a");
+    assert.equal(keys[2], "doc-b");
+    assert.equal(new Set(keys).size, 4, "every row has its own key");
   });
 
   test("list_is_never_sorted_by_score", () => {
@@ -96,7 +97,7 @@ describe("emissions (SPEC-0014 R19, R24)", () => {
     const view = applyUpdate(null, makeUpdate({ hits }));
     assert.deepEqual(
       view.rows.map((row) => row.key),
-      ["low:1", "high:2", "middle:3"],
+      ["low", "high", "middle"],
     );
     assert.deepEqual(
       view.rows.map((row) => row.hit.score),

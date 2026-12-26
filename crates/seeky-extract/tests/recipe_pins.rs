@@ -35,7 +35,7 @@ const PINS: &[(DocumentFormat, u32, &str)] = &[
     ),
     (
         DocumentFormat::Html,
-        1,
+        2,
         "346e68d2e83109f050fe873907e18c9bba3db033d49f577ffcc074cea00c99d8",
     ),
     (
@@ -75,17 +75,17 @@ const PINS: &[(DocumentFormat, u32, &str)] = &[
     ),
     (
         DocumentFormat::Epub,
-        1,
+        2,
         "45931c0a3b85834d55385d4ef0adcaebda9f4c7a17bfbcf7cd1be2e1a53d73b5",
     ),
     (
         DocumentFormat::Eml,
-        1,
+        2,
         "60c4ed476314152c99758496dcbefe602c779f2f7c1bfcc4b8f453ab338ae329",
     ),
     (
         DocumentFormat::Mbox,
-        1,
+        2,
         "ce70c8cc80745af9b4e5e78aa33c082567e6a0a6dd14ee87d33cd8c307f358b0",
     ),
     (

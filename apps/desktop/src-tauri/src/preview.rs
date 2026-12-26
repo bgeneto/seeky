@@ -1,7 +1,8 @@
 //! Narrow Tauri shell commands for document preview (SPEC-0002 §13, SPEC-0014 §3.13).
 //!
-//! Every command takes only IDs and primitives — never paths, queries, or
-//! document text.
+//! Every command takes only IDs and primitives, never paths. The marks and the
+//! passage of a preview are text of the query and of a document: they are never
+//! logged.
 
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
@@ -108,11 +109,12 @@ pub(crate) async fn get_preview_html(
     id: String,
     marks: Vec<Mark>,
     max_bytes: Option<usize>,
+    passage: Option<String>,
 ) -> Result<Option<PreviewHtml>, String> {
     let engine = state.inner().clone();
     run_blocking("get_preview_html", move || {
         engine
-            .preview_html(&id, &marks, max_bytes)
+            .preview_html(&id, &marks, passage.as_deref(), max_bytes)
             .map_err(|error| error.to_string())
     })
     .await

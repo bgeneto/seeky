@@ -85,6 +85,65 @@ export function parseMarkdownBlocks(source: string): MarkdownBlockNode[] {
   return convertBlocks(tokens);
 }
 
+/**
+ * The text that the preview shows for Markdown source, without the signs of its
+ * syntax: the passage of a result is read with the reader of the file (R138).
+ */
+export function markdownText(source: string): string {
+  return blocksText(parseMarkdownBlocks(source));
+}
+
+function blocksText(blocks: readonly MarkdownBlockNode[]): string {
+  return blocks
+    .map((block) => {
+      switch (block.kind) {
+        case "heading":
+        case "paragraph":
+          return inlinesText(block.children);
+        case "code":
+        case "raw_html":
+          return block.text;
+        case "blockquote":
+          return blocksText(block.blocks);
+        case "callout":
+          return `${block.title} ${blocksText(block.blocks)}`;
+        case "list":
+          return block.items.map((item) => blocksText(item.blocks)).join(" ");
+        case "table":
+          return [block.header, ...block.rows]
+            .flat()
+            .map((cell) => inlinesText(cell.children))
+            .join(" ");
+        case "hr":
+          return "";
+      }
+    })
+    .join(" ");
+}
+
+function inlinesText(nodes: readonly MarkdownInlineNode[]): string {
+  return nodes
+    .map((node) => {
+      switch (node.kind) {
+        case "text":
+        case "codespan":
+        case "raw_html":
+          return node.text;
+        case "br":
+          return " ";
+        case "strong":
+        case "em":
+        case "del":
+        case "link":
+          return inlinesText(node.children);
+        // Its label is written by the screen, not by the file.
+        case "image_placeholder":
+          return "";
+      }
+    })
+    .join("");
+}
+
 function convertBlocks(tokens: readonly Token[]): MarkdownBlockNode[] {
   const blocks: MarkdownBlockNode[] = [];
   for (const token of tokens) {
@@ -411,7 +470,7 @@ function decodeInlineEntities(text: string): string {
  * Case and accent fold of one character, like `seeky-core::normalize::fold`:
  * only Latin letters lose their accents.
  */
-function foldChar(ch: string): string {
+export function foldChar(ch: string): string {
   const parts = ch.normalize("NFD");
   return (/^[A-Za-z]/.test(parts) ? parts : ch)
     .toLowerCase()

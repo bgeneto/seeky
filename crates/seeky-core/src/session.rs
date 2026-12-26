@@ -6,14 +6,16 @@
 //! result, and the terminal outcome live in `seeky-engine` because they
 //! reference `seeky-search`'s `RankingError`.
 //!
-//! Privacy (SPEC-0002-R36): nothing here carries query text, a query digest,
-//! document or passage text, a title, file name, path, or user identity. A hit
+//! Privacy (SPEC-0002-R36): nothing here carries the query, a query digest,
+//! document or passage text, a title, file name, path, or user identity. The
+//! words to mark and the typed filters hold pieces of the query; they go to the
+//! caller only and are never logged. A hit
 //! is the unchanged v1 `SearchHit`, and `HitSnippet` only projects offsets and
 //! flags into that hit's snippet.
 
 use crate::{
     DepthReport, Emission, FilterReport, Highlight, Locator, ProvisionCapabilities, RankingEvent,
-    SearchOptions, SearchResponse, SearchTelemetry, SnippetStrategy,
+    SearchOptions, SearchResponse, SearchTelemetry, SnippetStrategy, TypedFilter,
 };
 use serde::Serialize;
 
@@ -49,6 +51,19 @@ pub enum Supersession {
     CancelActiveInteractive,
 }
 
+/// Why the search by meaning did not cover what a person expects
+/// (SPEC-0002-R78). The first that holds, in this order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingMeaning {
+    /// The semantic capability, the vector of the query, or the vectors failed.
+    Failed,
+    /// No model can make the vector of the query yet.
+    NotReady,
+    /// Not every passage has a vector yet.
+    Partial,
+}
+
 /// One emission: the complete ordered list, its diagnostics, and its flags.
 #[derive(Clone, Debug, Serialize)]
 pub struct SearchUpdate {
@@ -62,11 +77,18 @@ pub struct SearchUpdate {
     pub is_final: bool,
     /// The unchanged v1 response: the full, ordered list of this emission.
     pub response: SearchResponse,
-    /// One entry per hit that carries a snippet; empty before `Refined`.
+    /// One entry per hit that carries a snippet, in every update (R80).
     pub snippets: Vec<HitSnippet>,
     /// The words to mark in the texts of these results, the same for the
     /// snippet and every preview (SPEC-0002-R76).
     pub marks: Vec<crate::Mark>,
+    /// The pieces of the query that were read as filters, in the order of the
+    /// query; empty without one (SPEC-0002-R77).
+    pub typed_filters: Vec<TypedFilter>,
+    /// Set in the final update when the search by meaning did not cover what
+    /// a person expects (SPEC-0002-R78).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meaning: Option<MissingMeaning>,
     /// The stages of this emission plus any degraded signal.
     pub events: Vec<RankingEvent>,
     /// Depth diagnostics of this emission.

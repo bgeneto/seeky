@@ -422,6 +422,7 @@ mod tests {
             filename_like: false,
             filters: None,
             filter_syntax: Vec::new(),
+            typed_filters: Vec::new(),
             class: seeky_core::QueryClass::Conceptual,
             stage_budget: seeky_core::StageBudget::full(),
             rules: Vec::new(),

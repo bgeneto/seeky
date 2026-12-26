@@ -5,6 +5,7 @@
 // through `DesktopApi`.
 import {
   startSearchFailure,
+  utcOffsetMinutes,
   type HistoryApi,
   type SearchApi,
   type SearchHistoryEntry,
@@ -16,35 +17,35 @@ import type {
   MetadataFilter,
   StageName,
   StartSearchRequest,
+  TypedFilter,
 } from "../api/types.ts";
 import { isSessionFailure } from "../api/types.ts";
 import type { SelectionKey } from "./selection.ts";
 import type { ResultRow } from "./emissions.ts";
 import { stageName } from "./emissions.ts";
+import { shownTypedFilters, withoutPieces } from "./typedFilters.ts";
 import {
   filterHasKind,
   fromMetadataFilter,
   hasFilterPredicates,
-  isFilterDraftEmpty,
   metadataUnavailableKind,
+  NO_DATES,
   removeChip,
   removeKind,
   removeLastChip,
   toMetadataFilter,
   type FilterChip,
   type FilterDraft,
-  type FilterError,
 } from "./filters.ts";
 import {
   applyHistoryCommit,
-  dwellDelay,
   filtersKey,
   initialHistoryCommit,
   type AdmissionMode,
   type HistoryCommitEvent,
   type HistoryRecordRequest,
+  type HistorySearch,
 } from "./historyCommit.ts";
-import { browserDwellScheduler, type DwellScheduler } from "./historyDwell.ts";
 import {
   initialLiveSubmitState,
   markLiveDispatched,
@@ -52,6 +53,7 @@ import {
   resetLiveDispatch,
   type LiveInputKind,
 } from "./liveSubmit.ts";
+import { browserScheduler, type Scheduler } from "./scheduler.ts";
 import {
   isTurnOffDialogOpen,
   knownHistoryEnabled,
@@ -64,38 +66,42 @@ import {
   dismissBusy,
   filterUnavailable as filterUnavailableState,
   initialSearchState,
+  isListFinished,
+  isListOld,
   isSearching,
+  keepList,
   leaveSearch,
   moveSearchSelection,
+  offersMore,
   resultRows,
   searchBusy,
   selectSearchRow,
   sessionFailed,
   sessionFinished,
   sessionStarted,
-  setCapabilities,
   setDraft,
   setFilterDraft as setFilterDraftState,
-  setFilterErrors,
   setHistoryEntries,
   setHistoryError,
   setHistoryOpen,
   setPageSize,
   submitSearch,
+  type SearchRun,
+  type SearchSettings,
   type SearchState,
 } from "./store.ts";
 
-import { DEFAULT_SEARCH_LIMIT } from "./resultLimit.ts";
+import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT } from "./resultLimit.ts";
 
 export { DEFAULT_SEARCH_LIMIT } from "./resultLimit.ts";
 
 export type SearchControllerOptions = {
   limit?: number;
   pageSize?: number;
-  /** Injected clock for dwell and live-submit timing (R23, R75); defaults to `Date.now`. */
+  /** Injected clock for live-submit timing (R23); defaults to `Date.now`. */
   nowMs?: () => number;
-  /** Injected timer for dwell and live-submit scheduling (R23, R75); defaults to `browserDwellScheduler`. */
-  schedule?: DwellScheduler;
+  /** Injected timer for live-submit scheduling (R23); defaults to `browserScheduler`. */
+  schedule?: Scheduler;
   /** Whether progressive reranking is currently enabled (for two-tier live gating). */
   isRerankEnabled?: () => boolean;
 };
@@ -109,10 +115,20 @@ export interface SearchController {
   inputDraft(draft: string, kind?: LiveInputKind): void;
   /** Clears live-submit deduplication memory (e.g. after toggling reranking). */
   invalidateLiveCache(): void;
-  /** An explicit submit; supersedes the previous session (R22, R23). */
+  /**
+   * Enter or the Search button: supersedes the previous session (R22, R23),
+   * or keeps, once, a finished list and only records its search (R145).
+   */
   submit(): Promise<void>;
+  /** Searches the text of the full list again, for a longer one (R146). */
+  showMore(): Promise<void>;
   /** Retries the last failed query, on the user's explicit action (R27). */
   retry(): Promise<void>;
+  /**
+   * Searches the text of this moment again: `retry` after a refused or stopped
+   * search, which records it, or `auto` after a change of a setting (R147).
+   */
+  searchAgain(mode: "retry" | "auto"): Promise<void>;
   /** Escape: cancel the active session, or clear an idle draft (§4.12). */
   escape(): Promise<void>;
   /** Cancels the active session and keeps the last list (R22). */
@@ -124,20 +140,18 @@ export interface SearchController {
   setPageSize(size: number): void;
   selectedRow(): ResultRow | null;
   rows(): ResultRow[];
-  /** Re-reads `get_capabilities` (R18, R25). */
-  refreshCapabilities(): Promise<void>;
   dismissBusy(): void;
-  /** A filter-form edit: no session starts by itself (R37). */
-  setFilterDraft(draft: FilterDraft): void;
-  /** Applies the filter form; an all-empty draft is refused (R38). */
-  applyFilters(): Promise<void>;
-  /** Removes a chip and re-runs a filtered search when one is active (R40). */
+  /** A filter-form edit; what applies of it is searched with at once (R142). */
+  setFilterDraft(draft: FilterDraft): Promise<void>;
+  /** Removes a chip and searches again (R40). */
   removeFilterChip(chip: FilterChip): Promise<void>;
+  /** Cuts a typed filter out of the words and searches again (R141). */
+  removeTypedFilter(filter: TypedFilter): Promise<void>;
   /** Removes every predicate of one kind (the R39 offer). */
   removeFilterKind(kind: FilterKind): Promise<void>;
   /** Backspace on the chip row removes the last chip (R41). */
   removeLastFilterChip(): Promise<void>;
-  /** Clear-all; keeps the query and re-runs it unfiltered (R40). */
+  /** Clear-all; the typed filters leave the words too (R40, R141). */
   clearFilters(): Promise<void>;
   /** Opens the History disclosure and loads `list_search_history` (R72). */
   openHistory(): Promise<void>;
@@ -151,24 +165,23 @@ export interface SearchController {
   deleteHistoryEntry(id: string): Promise<boolean>;
   /** Clears all history entries after confirmation (R77). */
   clearHistory(): Promise<boolean>;
-  /** Records an uncommitted session on result open/reveal (R75). */
-  recordReveal(): void;
+  /**
+   * A result was opened, previewed, revealed, or copied from: records the
+   * search that made it, if it is not recorded yet (R147).
+   */
+  recordAction(search: SearchRun | null): void;
   /** Leaving the view cancels the session and drops the slot (§5.6). */
   leave(): void;
-  /** Mounts the view: installs the capability subscription. Idempotent. */
+  /** Mounts the view: installs the history subscription. Idempotent. */
   start(): void;
   /**
-   * Teardown (§5.6 rule 6): cancels the active session, drops the capability
+   * Teardown (§5.6 rule 6): cancels the active session, drops the history
    * subscription, and ignores every later call. Reversible through `start()`,
    * because React StrictMode's development effect replay runs setup, cleanup,
    * setup without remounting the component.
    */
   stop(): void;
 }
-
-type DraftConversion =
-  | { ok: true; filter: MetadataFilter | null }
-  | { ok: false; errors: FilterError[] };
 
 /**
  * How one `start_search` call may change what the view renders (SPEC-0002-R28
@@ -181,9 +194,23 @@ type DraftConversion =
  * `typing` goes to the engine: the person is still writing the last word.
  */
 type StartSearchAdoption = {
+  /** The history's id of a search that this one only extends (R147). */
+  id?: number;
+  /** Asks for the largest list, for "Show more" (R146). */
+  more?: boolean;
   upgradeAfterMs?: number | null;
   stageFloor?: StageName | null;
   typing?: boolean;
+};
+
+/** A pass of the reranker that waits, or may wait again. */
+type OwedPass = {
+  id: number;
+  query: string;
+  filters: MetadataFilter | null;
+  delayMs: number;
+  run: number;
+  typing: boolean | undefined;
 };
 
 /**
@@ -198,16 +225,17 @@ export function createSearchController(
   let generation = 0;
   let stopped = false;
   let historyFlagRequested = false;
-  let unlisten: Unsubscribe | null = null;
   let unlistenGate: Unsubscribe | null = null;
-  let cancelDwell: (() => void) | null = null;
   let cancelLiveTimer: (() => void) | null = null;
   let cancelUpgradeTimer: (() => void) | null = null;
   const nowMs = options.nowMs ?? (() => Date.now());
-  const schedule = options.schedule ?? browserDwellScheduler;
+  const schedule = options.schedule ?? browserScheduler;
   const isRerankEnabled = options.isRerankEnabled ?? (() => false);
   let historyCommit = initialHistoryCommit();
   let liveState = initialLiveSubmitState();
+  let searches = 0;
+  /** The pass of the reranker that the newest search still owes (R28). */
+  let owedPass: OwedPass | null = null;
   const listeners = new Set<() => void>();
 
   function publish(next: SearchState) {
@@ -216,28 +244,11 @@ export function createSearchController(
     for (const listener of [...listeners]) listener();
   }
 
-  function clearDwellTimer() {
-    cancelDwell?.();
-    cancelDwell = null;
-  }
-
   function clearLiveTimers() {
     cancelLiveTimer?.();
     cancelLiveTimer = null;
     cancelUpgradeTimer?.();
     cancelUpgradeTimer = null;
-  }
-
-  function rescheduleDwell() {
-    clearDwellTimer();
-    if (stopped) return;
-    const delay = dwellDelay(historyCommit, nowMs());
-    if (delay === null) return;
-    cancelDwell = schedule(() => {
-      cancelDwell = null;
-      if (stopped) return;
-      commit({ type: "tick", nowMs: nowMs() });
-    }, delay);
   }
 
   async function refreshHistory(): Promise<void> {
@@ -277,7 +288,6 @@ export function createSearchController(
   function commit(event: HistoryCommitEvent) {
     const result = applyHistoryCommit(historyCommit, event);
     historyCommit = result.state;
-    rescheduleDwell();
     if (result.record !== null) {
       void sendRecord(result.record);
     }
@@ -294,49 +304,23 @@ export function createSearchController(
     syncFromGate();
   }
 
-  function currentDraftFilterOrNull(): MetadataFilter | null {
-    const converted = draftFilter();
-    return converted.ok ? converted.filter : null;
+  /** What applies of the filter form: the valid predicates (R142). */
+  function appliedFilter(): MetadataFilter | null {
+    return toMetadataFilter(state.filterDraft).filter;
   }
 
-  async function refreshCapabilities() {
-    try {
-      const capabilities = await api.getCapabilities();
-      if (!stopped) publish(setCapabilities(state, capabilities));
-    } catch {
-      // The command may not exist yet (WP-4.3). Search stays usable; the
-      // semantic explanation is simply not claimed (R25).
-    }
-  }
-
-  // A capability transition re-reads the state instead of trusting a payload
-  // (SPEC-0014 §4.8.2). `start()` re-installs it after a `stop()`.
-  function listenCapabilities() {
-    unlisten?.();
-    unlisten = null;
-    void api
-      .onCapabilitiesChanged(() => {
-        void refreshCapabilities();
-      })
-      .then((off) => {
-        if (stopped) off();
-        else unlisten = off;
-      })
-      .catch(() => undefined);
-  }
-
-  listenCapabilities();
   listenGate();
 
-  /**
-   * The draft as an engine filter. An untouched form is "no filters", not an
-   * empty filter the engine would reject (R38); an explicit apply uses
-   * `toMetadataFilter` directly and therefore refuses an all-empty draft.
-   */
-  function draftFilter(): DraftConversion {
-    if (isFilterDraftEmpty(state.filterDraft))
-      return { ok: true, filter: null };
-    return toMetadataFilter(state.filterDraft);
+  function settingsNow(): SearchSettings {
+    return {
+      limit: options.limit ?? DEFAULT_SEARCH_LIMIT,
+      reranking: isRerankEnabled(),
+      utcOffsetMinutes: utcOffsetMinutes(new Date(nowMs())),
+    };
+  }
+
+  function historySearch({ id, text, filters }: SearchRun): HistorySearch {
+    return { id, query: text, filters };
   }
 
   /** Starts one session over `start_search`, the only filtered path (R39). */
@@ -352,6 +336,19 @@ export function createSearchController(
     if (text === "") return;
     const previousRun = state.status === "streaming" ? generation : null;
     const run = ++generation;
+    owedPass = null;
+    const settings = settingsNow();
+    const asked: SearchRun = {
+      ...settings,
+      id: adoption.id ?? ++searches,
+      text,
+      filters,
+      more: adoption.more === true,
+      typing: adoption.typing === true,
+      capped: stopAfter !== null,
+      keepable: mode === "auto",
+    };
+    const search = historySearch(asked);
     liveState = markLiveDispatched(
       liveState,
       text,
@@ -362,12 +359,12 @@ export function createSearchController(
     publish(
       submitSearch(state, text, filters, {
         stageFloor: adoption.stageFloor ?? null,
+        run: asked,
       }),
     );
-    commit({ type: "admitted", mode, sessionId: null, query: text, filters });
     const args: StartSearchRequest = {
       query: text,
-      limit: options.limit ?? DEFAULT_SEARCH_LIMIT,
+      limit: asked.more ? MAX_SEARCH_LIMIT : settings.limit,
       filters,
       ...(stopAfter !== null ? { stopAfter } : {}),
       ...(adoption.typing === true ? { typing: true } : {}),
@@ -398,18 +395,21 @@ export function createSearchController(
           stageName(message.stage) === "refined" &&
           isRerankEnabled()
         ) {
-          armUpgrade(text, filters, upgradeAfterMs, run, adoption.typing);
+          owedPass = {
+            id: search.id,
+            query: text,
+            filters,
+            delayMs: upgradeAfterMs,
+            run,
+            typing: adoption.typing,
+          };
+          waitForPass();
         }
-        commit({
-          type: "emission",
-          final: message.is_final === true,
-          query: state.draft.trim(),
-          filters: currentDraftFilterOrNull(),
-          nowMs: nowMs(),
-        });
       });
       // `start_search` returns on admission; updates may already have been
       // applied. Adopting the id lets Escape cancel before the first update.
+      // An admitted search counts, also when a newer one has replaced it.
+      if (!stopped) commit({ type: "admitted", mode, search });
       if (run !== generation || stopped) {
         // Cancelled, superseded, left, or stopped while `start_search` was in
         // flight: cancel the backend session so it does not keep running.
@@ -417,10 +417,8 @@ export function createSearchController(
         return;
       }
       publish(sessionStarted(state, admitted));
-      commit({ type: "confirmed", sessionId: admitted });
     } catch (error) {
       if (run !== generation || stopped) return;
-      commit({ type: "rejected" });
       const unavailable = metadataUnavailableKind(error);
       if (unavailable !== null && filterHasKind(filters, unavailable)) {
         // R39: keep the previous list, name only the predicate kind, and
@@ -445,42 +443,46 @@ export function createSearchController(
     }
   }
 
+  /** Whether the text and the filters are those of the pass. */
+  function isOfPass(pass: OwedPass): boolean {
+    return (
+      state.draft.trim() === pass.query &&
+      filtersKey(appliedFilter()) === filtersKey(pass.filters)
+    );
+  }
+
   /**
-   * Arms the Tier-2 rerank upgrade of `dispatchLive` (SPEC-0002-R28).
+   * Lets the Tier-2 rerank upgrade of `dispatchLive` wait for its delay
+   * (SPEC-0002-R28).
    *
-   * Called once Tier 1 has delivered its `Refined` emission — never at
-   * dispatch — so the upgrade can neither cancel a slow Tier 1 nor make it run
-   * its retrieval a second time. The upgrade keeps the rendered `Refined` list
-   * (`stageFloor`) until its own `Reranked` emission replaces it.
+   * It is owed only once Tier 1 has delivered its `Refined` emission — never
+   * at dispatch — so it can neither cancel a slow Tier 1 nor make it run its
+   * retrieval a second time. It keeps the rendered `Refined` list
+   * (`stageFloor`) until its own `Reranked` emission replaces it. A change of
+   * the text stops the wait, and the same text starts it again (R147).
    */
-  function armUpgrade(
-    query: string,
-    filters: MetadataFilter | null,
-    delayMs: number,
-    run: number,
-    typing: boolean | undefined,
-  ): void {
-    const targetQuery = query;
-    const targetFilterKey = filtersKey(filters);
+  function waitForPass(): void {
     cancelUpgradeTimer?.();
+    cancelUpgradeTimer = null;
+    const pass = owedPass;
+    if (pass === null || pass.run !== generation || !isOfPass(pass)) return;
     cancelUpgradeTimer = schedule(() => {
       cancelUpgradeTimer = null;
-      if (stopped || run !== generation || !isRerankEnabled()) return;
-      const latestQuery = state.draft.trim();
-      const latestFilter = draftFilter();
-      if (
-        latestQuery !== targetQuery ||
-        !latestFilter.ok ||
-        filtersKey(latestFilter.filter) !== targetFilterKey
-      ) {
-        return;
-      }
+      if (stopped || pass.run !== generation || !isRerankEnabled()) return;
+      if (!isOfPass(pass)) return;
       // The same word as the pass it upgrades (R135).
-      void startSearch(latestQuery, latestFilter.filter, "auto", null, {
+      void startSearch(pass.query, pass.filters, "auto", null, {
+        id: pass.id,
         stageFloor: "refined",
-        typing,
+        typing: pass.typing,
       });
-    }, delayMs);
+    }, pass.delayMs);
+  }
+
+  /** Forgets the last search, so that nothing of it starts later. */
+  function forgetDispatch(): void {
+    liveState = resetLiveDispatch(liveState);
+    owedPass = null;
   }
 
   function dispatchLive(
@@ -491,9 +493,7 @@ export function createSearchController(
     if (stopped) return;
     const query = state.draft.trim();
     if (query === "") return;
-    const converted = draftFilter();
-    if (!converted.ok) return;
-    const filters = converted.filter;
+    const filters = appliedFilter();
     const upgrade =
       stopAfter !== null && upgradeAfterMs !== null && isRerankEnabled()
         ? upgradeAfterMs
@@ -505,28 +505,38 @@ export function createSearchController(
     });
   }
 
-  async function submit(): Promise<void> {
+  /** Searches the text of this moment at once, without `typing`. */
+  async function searchNow(mode: AdmissionMode): Promise<void> {
     if (stopped) return;
     clearLiveTimers();
     const query = state.draft.trim();
     if (query === "") return;
-    const converted = draftFilter();
-    if (!converted.ok) {
-      publish(setFilterErrors(state, converted.errors));
-      return;
-    }
-    await startSearch(query, converted.filter, "submit", null);
+    await startSearch(query, appliedFilter(), mode, null);
   }
 
-  async function applyFilters(): Promise<void> {
+  async function submit(): Promise<void> {
     if (stopped) return;
-    clearLiveTimers();
-    const converted = toMetadataFilter(state.filterDraft);
-    if (!converted.ok) {
-      publish(setFilterErrors(state, converted.errors));
+    const { shown } = state;
+    if (shown !== null && isListFinished(state, settingsNow())) {
+      clearLiveTimers();
+      commit({ type: "kept", search: historySearch(shown) });
+      publish(keepList(state));
       return;
     }
-    await startSearch(state.draft, converted.filter, "filters", null);
+    await searchNow("submit");
+  }
+
+  async function showMore(): Promise<void> {
+    const { shown, view } = state;
+    if (stopped || shown === null || view === null || !offersMore(state))
+      return;
+    clearLiveTimers();
+    // The rows on screen stay until the longer list has come as far as they.
+    await startSearch(shown.text, shown.filters, "auto", null, {
+      id: shown.id,
+      more: true,
+      stageFloor: view.stage,
+    });
   }
 
   async function openHistory(): Promise<void> {
@@ -591,18 +601,44 @@ export function createSearchController(
     }
   }
 
-  function recordReveal(): void {
-    if (stopped) return;
-    commit({ type: "reveal" });
+  function recordAction(search: SearchRun | null): void {
+    if (stopped || search === null) return;
+    commit({ type: "action", search: historySearch(search) });
   }
 
-  /** Whether a chip edit should re-run the current query (R40, R39). */
-  function shouldRerun(): boolean {
-    return (
-      state.lastQuery !== null &&
-      state.draft.trim() !== "" &&
-      (state.filters !== null || !isFilterDraftEmpty(state.filterDraft))
-    );
+  /**
+   * Takes a changed filter form and searches with what applies of it, when
+   * that changed (R142).
+   */
+  async function changeFilters(draft: FilterDraft): Promise<void> {
+    if (stopped) return;
+    const previous = filtersKey(appliedFilter());
+    publish(setFilterDraftState(state, draft));
+    if (filtersKey(appliedFilter()) === previous) return;
+    await searchNow("auto");
+  }
+
+  /**
+   * Cuts typed filters out of the text of the list on screen, puts the rest in
+   * the field, and searches again (R141). The callers see that the list is not
+   * old: the pieces are bytes of its text.
+   */
+  async function removeTypedFilters(
+    pieces: readonly TypedFilter[],
+  ): Promise<void> {
+    if (stopped || state.shown === null) return;
+    const text = withoutPieces(state.shown.text, pieces);
+    if (text === "") return clear();
+    publish(setDraft(state, text));
+    await searchNow("auto");
+  }
+
+  async function clear(): Promise<void> {
+    if (stopped) return;
+    clearLiveTimers();
+    forgetDispatch();
+    await cancel();
+    publish(setDraft(state, ""));
   }
 
   async function cancel(): Promise<void> {
@@ -633,21 +669,14 @@ export function createSearchController(
       if (stopped) return;
       clearLiveTimers();
       publish(setDraft(state, draft));
-      commit({
-        type: "draft",
-        query: draft.trim(),
-        filters: currentDraftFilterOrNull(),
-      });
+      waitForPass();
     },
     inputDraft(draft, kind = "typing") {
       if (stopped) return;
+      // Every change of the text cancels what waits for its delay (R147).
+      clearLiveTimers();
       publish(setDraft(state, draft));
-      const filter = currentDraftFilterOrNull();
-      commit({
-        type: "draft",
-        query: draft.trim(),
-        filters: filter,
-      });
+      const filter = appliedFilter();
       const planned = planLiveSubmit(liveState, {
         draft,
         kind,
@@ -656,12 +685,15 @@ export function createSearchController(
         nowMs: nowMs(),
       });
       liveState = planned.state;
-      if (planned.intent.kind === "none") return;
-      clearLiveTimers();
       // A pasted or dropped text is complete; nobody is writing its last word.
       const written = kind === "typing" || kind === "delete";
       switch (planned.intent.kind) {
+        case "none":
+          // The text of the last search again, or a text that is held back.
+          waitForPass();
+          return;
         case "cancel":
+          owedPass = null;
           void cancel();
           return;
         case "run":
@@ -681,16 +713,21 @@ export function createSearchController(
         }
       }
     },
-    invalidateLiveCache() {
-      liveState = resetLiveDispatch(liveState);
-    },
+    invalidateLiveCache: forgetDispatch,
     submit,
+    searchAgain: searchNow,
+    showMore,
     async retry() {
       if (stopped || state.retry === null) return;
       clearLiveTimers();
       const { query, filters } = state.retry;
       // The stored filter was already validated when it was sent.
-      await startSearch(query, filters, "retry", null);
+      const more = state.asked?.more === true;
+      const sameList = more && state.shown?.id === state.asked?.id;
+      await startSearch(query, filters, "retry", null, {
+        more,
+        stageFloor: sameList ? state.view?.stage : null,
+      });
     },
     async escape() {
       if (stopped) return;
@@ -705,18 +742,14 @@ export function createSearchController(
         return;
       }
       if (state.draft !== "") {
-        liveState = resetLiveDispatch(liveState);
+        forgetDispatch();
         publish(setDraft(state, ""));
       }
     },
     cancel,
-    async clear() {
-      if (stopped) return;
-      clearLiveTimers();
-      liveState = resetLiveDispatch(liveState);
-      await cancel();
-      publish(setDraft(state, ""));
-      commit({ type: "draft", query: "", filters: currentDraftFilterOrNull() });
+    clear,
+    async removeTypedFilter(filter) {
+      if (!isListOld(state)) await removeTypedFilters([filter]);
     },
     move(key) {
       if (!stopped) publish(moveSearchSelection(state, key));
@@ -729,74 +762,38 @@ export function createSearchController(
     },
     selectedRow: () => currentRow(state),
     rows: () => resultRows(state),
-    refreshCapabilities,
     dismissBusy() {
       if (!stopped) publish(dismissBusy(state));
     },
-    setFilterDraft(draft) {
-      if (stopped) return;
+    setFilterDraft: changeFilters,
+    removeFilterChip: (chip) =>
+      changeFilters(removeChip(state.filterDraft, chip)),
+    removeFilterKind: (kind) =>
+      changeFilters(removeKind(state.filterDraft, kind)),
+    removeLastFilterChip() {
+      // The typed chips are shown after those of the bar (R41, R141).
+      const typed = shownTypedFilters(state).at(-1);
+      return typed === undefined
+        ? changeFilters(removeLastChip(state.filterDraft))
+        : removeTypedFilters([typed]);
+    },
+    clearFilters() {
+      const draft = {
+        ...state.filterDraft,
+        ...NO_DATES,
+        extensions: [],
+        folderRootId: "",
+        folderPrefix: "",
+        minSize: { ...state.filterDraft.minSize, value: "" },
+        maxSize: { ...state.filterDraft.maxSize, value: "" },
+      };
+      const typed = shownTypedFilters(state);
+      if (typed.length === 0) {
+        return changeFilters(draft);
+      }
+      // One search, without the typed pieces and the choices of the bar.
       publish(setFilterDraftState(state, draft));
-      commit({
-        type: "draft",
-        query: state.draft.trim(),
-        filters: currentDraftFilterOrNull(),
-      });
-    },
-    applyFilters,
-    async removeFilterChip(chip) {
-      if (stopped) return;
-      const rerun = shouldRerun();
-      publish(setFilterDraftState(state, removeChip(state.filterDraft, chip)));
-      commit({
-        type: "draft",
-        query: state.draft.trim(),
-        filters: currentDraftFilterOrNull(),
-      });
-      if (rerun) await submit();
-    },
-    async removeFilterKind(kind) {
-      if (stopped) return;
-      const rerun = shouldRerun();
-      publish(setFilterDraftState(state, removeKind(state.filterDraft, kind)));
-      commit({
-        type: "draft",
-        query: state.draft.trim(),
-        filters: currentDraftFilterOrNull(),
-      });
-      if (rerun) await submit();
-    },
-    async removeLastFilterChip() {
-      if (stopped) return;
-      const rerun = shouldRerun();
-      publish(setFilterDraftState(state, removeLastChip(state.filterDraft)));
-      commit({
-        type: "draft",
-        query: state.draft.trim(),
-        filters: currentDraftFilterOrNull(),
-      });
-      if (rerun) await submit();
-    },
-    async clearFilters() {
-      if (stopped) return;
-      const rerun = shouldRerun();
-      publish(
-        setFilterDraftState(state, {
-          ...state.filterDraft,
-          extensions: [],
-          modifiedAfter: "",
-          modifiedBefore: "",
-          folderRootId: "",
-          folderPrefix: "",
-          minSize: { ...state.filterDraft.minSize, value: "" },
-          maxSize: { ...state.filterDraft.maxSize, value: "" },
-        }),
-      );
-      commit({
-        type: "draft",
-        query: state.draft.trim(),
-        filters: currentDraftFilterOrNull(),
-      });
-      if (rerun) await submit();
+      return removeTypedFilters(typed);
     },
     openHistory,
     closeHistory,
@@ -804,12 +801,11 @@ export function createSearchController(
     activateHistory,
     deleteHistoryEntry,
     clearHistory,
-    recordReveal,
+    recordAction,
     leave() {
       if (stopped) return;
-      clearDwellTimer();
       clearLiveTimers();
-      liveState = resetLiveDispatch(liveState);
+      forgetDispatch();
       void cancel();
       publish(leaveSearch(state));
       generation += 1;
@@ -818,7 +814,6 @@ export function createSearchController(
       const wasStopped = stopped;
       stopped = false;
       if (wasStopped) {
-        listenCapabilities();
         listenGate();
       }
       if (!historyFlagRequested) {
@@ -829,12 +824,9 @@ export function createSearchController(
     stop() {
       if (stopped) return;
       stopped = true;
-      clearDwellTimer();
       clearLiveTimers();
       // A session admitted before the teardown is no longer ours (R21).
       generation += 1;
-      unlisten?.();
-      unlisten = null;
       unlistenGate?.();
       unlistenGate = null;
       const id = state.slot?.id ?? null;

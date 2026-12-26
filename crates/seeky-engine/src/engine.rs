@@ -11,6 +11,7 @@ use crate::indexing::{
     FileLaneExecutor, Governor, IndexControl, IndexerError, InstanceLock, InstanceLockError,
     Scheduler, SchedulerConfig,
 };
+use crate::meaning::{Meaning, QueryVector};
 use crate::provider::{
     ComponentWorkloads, ProviderEvents, ProviderRuntime, ProviderSettings, SessionDecision,
     backend_policy, cpu_only_availability, parse_policy_or_error, policy_setting, refusal_events,
@@ -30,13 +31,14 @@ use seeky_core::{
     DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FileClass,
     FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, HitUnit, IndexHealth,
     IndexProgress, IndexSummary, JobErrorKind, Lane, LaneStatus, MAX_MARKS, Mark, MeasurementTable,
-    MetadataFilter, NoTextReason, PlatformArch, PlatformOs, ProviderAvailability,
+    MetadataFilter, MissingMeaning, NoTextReason, PlatformArch, PlatformOs, ProviderAvailability,
     ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
     ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
     QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
     RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
     SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
-    SequencedProviderEventSink, SessionConfig, SessionId, Supersession, TextEmbedder, Workload,
+    SequencedProviderEventSink, SessionConfig, SessionId, Supersession, TextEmbedder, TypedFilter,
+    Workload,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
@@ -52,6 +54,7 @@ use seeky_store::{
     AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, NoTextRecord, ReadSnapshot,
     Store, StoreConfig, VectorChoice, VolumeDiskSpace, WriteCommand,
 };
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -6172,6 +6175,7 @@ impl Engine {
             telemetry: options.telemetry,
             // An evaluation reads the time of the embedding, not of the cache.
             cached: false,
+            found: &Cell::default(),
         }
         .dense_query();
         let (query_vector, query_embedding) = match dense {
@@ -6922,12 +6926,13 @@ impl Engine {
     }
 
     /// Read, sanitize, and highlight one bounded HTML document for locked-down
-    /// iframe preview without logging paths, terms, or content
-    /// (SPEC-0002-R67, ADR-0088).
+    /// iframe preview without logging paths, terms, passage, or content
+    /// (SPEC-0002-R67 and R81, ADR-0088).
     pub fn preview_html(
         &self,
         id: &DocId,
         marks: &[Mark],
+        passage: Option<&str>,
         max_bytes: Option<usize>,
     ) -> Result<Option<seeky_core::PreviewHtml>> {
         let started = Instant::now();
@@ -6939,7 +6944,8 @@ impl Engine {
         }
         let marks = &marks[..marks.len().min(MAX_MARKS)];
         let mark_count = marks.len();
-        let html = seeky_extract::preview::html::read_html_preview(&path, marks, max_bytes);
+        let html =
+            seeky_extract::preview::html::read_html_preview(&path, marks, passage, max_bytes);
         tracing::debug!(
             target: "seeky::preview",
             available = html.is_some(),
@@ -6948,6 +6954,7 @@ impl Engine {
             mark_count,
             match_count = html.as_ref().map_or(0, |h| h.match_count),
             has_first_hit = html.as_ref().is_some_and(|h| h.has_first_hit),
+            has_passage = html.as_ref().is_some_and(|h| h.has_passage),
             elapsed_ms = started.elapsed().as_millis() as u64,
             "preview html resolved"
         );
@@ -7186,20 +7193,35 @@ impl RefinedHandoffKey {
 struct RefinedHandoffSlot {
     key: RefinedHandoffKey,
     state: seeky_search::RefinedState,
+    /// Of the pass that made `state`.
+    read: ReadOfQuery,
     stored_at_ms: i64,
 }
 
-/// Publishes a pass's `Refined` state into the engine's single slot.
-struct SessionHandoffSink {
-    inner: Arc<Inner>,
-    key: RefinedHandoffKey,
+/// What a pass read in its query and found for it. The upgrade reads no query
+/// of its own and says the same (SPEC-0002-R77, R78).
+struct ReadOfQuery {
+    typed_filters: Vec<TypedFilter>,
+    query_vector: QueryVector,
 }
 
-impl seeky_search::RefinedHandoffSink for SessionHandoffSink {
+/// Publishes a pass's `Refined` state into the engine's single slot.
+struct SessionHandoffSink<'a> {
+    inner: Arc<Inner>,
+    key: RefinedHandoffKey,
+    typed_filters: Vec<TypedFilter>,
+    query_vector: &'a Cell<QueryVector>,
+}
+
+impl seeky_search::RefinedHandoffSink for SessionHandoffSink<'_> {
     fn publish(&mut self, state: seeky_search::RefinedState) {
         let mut key = self.key.clone();
         key.semantic_available = semantic_available(&self.inner);
-        store_refined_handoff(&self.inner, key, state);
+        let read = ReadOfQuery {
+            typed_filters: self.typed_filters.clone(),
+            query_vector: self.query_vector.get(),
+        };
+        store_refined_handoff(&self.inner, key, state, read);
     }
 }
 
@@ -7289,7 +7311,7 @@ fn push_digest_field(canonical: &mut String, name: &str, value: &str) {
 fn take_refined_handoff(
     inner: &Inner,
     key: &RefinedHandoffKey,
-) -> Option<seeky_search::RefinedState> {
+) -> Option<(seeky_search::RefinedState, ReadOfQuery)> {
     let now_ms = inner.clock.read().map(|clock| clock.now_ms()).unwrap_or(0);
     let mut slot = inner.refined_handoff.lock().ok()?;
     let matches = slot.as_ref().is_some_and(|entry| {
@@ -7300,11 +7322,16 @@ fn take_refined_handoff(
         *slot = None;
         return None;
     }
-    slot.take().map(|entry| entry.state)
+    slot.take().map(|entry| (entry.state, entry.read))
 }
 
 /// Retains one `Refined` state, unless it is larger than the slot bound.
-fn store_refined_handoff(inner: &Inner, key: RefinedHandoffKey, state: seeky_search::RefinedState) {
+fn store_refined_handoff(
+    inner: &Inner,
+    key: RefinedHandoffKey,
+    state: seeky_search::RefinedState,
+    read: ReadOfQuery,
+) {
     if state.estimated_bytes() > REFINED_HANDOFF_MAX_BYTES {
         clear_refined_handoff(inner);
         return;
@@ -7314,6 +7341,7 @@ fn store_refined_handoff(inner: &Inner, key: RefinedHandoffKey, state: seeky_sea
         *slot = Some(RefinedHandoffSlot {
             key,
             state,
+            read,
             stored_at_ms,
         });
     }
@@ -7735,13 +7763,13 @@ fn run_session_pass(
     // snapshot at all, so no read transaction exists while it runs (R31).
     if job.options.stop_after.is_none()
         && let Some(reranker) = installed_reranker(inner)
-        && let Some(refined) = take_refined_handoff(inner, &handoff_key)
+        && let Some((refined, read)) = take_refined_handoff(inner, &handoff_key)
     {
         // Release the outer guard before `run_rerank_only_pass` acquires its
         // own inside `SessionObserver`, so `SessionObserver::emit` actually
         // drops `control.queries` to 0 across `state.push(update)`.
         drop(query_guard);
-        return run_rerank_only_pass(inner, job, state, refined, &reranker);
+        return run_rerank_only_pass(inner, job, state, refined, read, &reranker);
     }
     // Open one short-lived snapshot to capture the filter file set and backend
     // metadata, then drop it immediately before any inference can run (R31).
@@ -7838,14 +7866,18 @@ fn run_session_pass(
             _ => SessionError::Internal("query environment unavailable"),
         })?;
     let environment = environment_sources.environment();
-    let semantic_query = seeky_search::semantic_query(&job.query, &job.ranking.query, &environment);
+    // One reading of the query, for the text that the model reads and for the
+    // filters that the updates name (SPEC-0002-R77).
+    let analysis = seeky_search::analyze(&job.query, &job.ranking.query, &environment);
+    let query_vector = Cell::default();
     let mut dense = PassDense {
         inner,
         lease: &lease,
         cancel: Some(state.cancel_token()),
-        query: &semantic_query,
+        query: &analysis.semantic_text,
         telemetry: job.options.search.telemetry,
         cached: true,
+        found: &query_vector,
     };
     let release_phase = || reader.release_phase();
     let mut observer = SessionObserver {
@@ -7856,6 +7888,8 @@ fn run_session_pass(
         sequence: 0,
         query_guard: Some(query_guard),
         release_phase: Some(&release_phase),
+        typed_filters: analysis.typed_filters.clone(),
+        query_vector: &query_vector,
     };
     let started = observer.started;
     // Only a pass that can end at `Refined` while a model is installed offers
@@ -7863,6 +7897,8 @@ fn run_session_pass(
     let mut handoff = SessionHandoffSink {
         inner: Arc::clone(inner),
         key: handoff_key,
+        typed_filters: analysis.typed_filters,
+        query_vector: &query_vector,
     };
     let handoff_enabled = job.options.stop_after == Some(seeky_core::Emission::Refined)
         && job.ranking.rerank.enabled
@@ -7905,6 +7941,7 @@ fn run_rerank_only_pass(
     job: &SessionJob,
     state: &Arc<SessionState>,
     refined: seeky_search::RefinedState,
+    read: ReadOfQuery,
     reranker: &Arc<dyn seeky_core::CrossEncoderReranker>,
 ) -> std::result::Result<(), SessionError> {
     let _span = tracing::info_span!(
@@ -7928,6 +7965,7 @@ fn run_rerank_only_pass(
         clock: rerank_clock.as_deref(),
         cost_sink: Some(&cost_sink),
     };
+    let query_vector = Cell::new(read.query_vector);
     let mut observer = SessionObserver {
         state: Arc::clone(state),
         job,
@@ -7936,6 +7974,8 @@ fn run_rerank_only_pass(
         sequence: 0,
         query_guard: Some(query_guard),
         release_phase: None,
+        typed_filters: read.typed_filters,
+        query_vector: &query_vector,
     };
     let started = observer.started;
     let mut dense = seeky_search::NoDenseQuery;
@@ -7969,6 +8009,9 @@ struct PassDense<'a> {
     /// Whether the pass reads and fills the query-embedding cache
     /// (SPEC-0002-R44).
     cached: bool,
+    /// Takes what keeps the pass from a query vector, for the update to say
+    /// (SPEC-0002-R78).
+    found: &'a Cell<QueryVector>,
 }
 
 impl PassDense<'_> {
@@ -7995,6 +8038,10 @@ impl DenseQuerySource for PassDense<'_> {
             }
         }
         if ensure_engine(self.inner).is_err() {
+            // Without a model there was nothing to load: that is not a failure.
+            if has_query_model(self.inner) {
+                self.found.set(QueryVector::Failed);
+            }
             return None;
         }
         if !semantic_ready(self.inner) || self.is_cancelled() {
@@ -8002,7 +8049,11 @@ impl DenseQuerySource for PassDense<'_> {
         }
         self.inner.session_reads.fetch_add(1, Ordering::Relaxed);
         let snapshot = self.inner.store.read_leased(self.lease).ok()?;
-        if !(snapshot.dense_available() && dense_space_matches(self.inner, &snapshot)) {
+        if !dense_space_matches(self.inner, &snapshot) {
+            self.found.set(QueryVector::OtherModel);
+            return None;
+        }
+        if !snapshot.dense_available() {
             return None;
         }
         drop(snapshot);
@@ -8025,7 +8076,11 @@ impl DenseQuerySource for PassDense<'_> {
             });
         }
         let started = Instant::now();
-        let vector = embedder.embed_query(self.query).ok()?.values;
+        let Ok(embedded) = embedder.embed_query(self.query) else {
+            self.found.set(QueryVector::Failed);
+            return None;
+        };
+        let vector = embedded.values;
         let duration_ns = elapsed_ns(started);
         if let Some(key) = key
             && let Ok(mut cache) = self.inner.query_cache.lock()
@@ -8071,6 +8126,40 @@ struct SessionObserver<'a> {
     /// read transaction is open across the next inference call or while this
     /// update is undelivered (SPEC-0002-R31).
     release_phase: Option<&'a dyn Fn()>,
+    /// The filters read in this query; every update names them.
+    typed_filters: Vec<TypedFilter>,
+    query_vector: &'a Cell<QueryVector>,
+}
+
+impl SessionObserver<'_> {
+    /// What the final list `payload` says of the search by meaning
+    /// (SPEC-0002-R78). The counts of the store are kept, not made here.
+    fn missing_meaning(&self, payload: &EmissionPayload) -> Option<MissingMeaning> {
+        // A budget that ends before `Hybrid` ends with `Instant`.
+        if payload.emission == seeky_core::Emission::Instant
+            || self.job.ranking.candidate.dense == 0
+        {
+            return None;
+        }
+        let capability = provisioning(self.inner)
+            .map(|link| link.capabilities().state(CapabilityKind::Semantic).clone());
+        let vectors_unanswered = payload.events.iter().any(|event| {
+            matches!(
+                event,
+                seeky_core::RankingEvent::Degraded {
+                    reason: seeky_core::DegradeReason::NoVectors,
+                    ..
+                }
+            )
+        });
+        Meaning {
+            capability: capability.as_ref(),
+            query: self.query_vector.get(),
+            vectors_unanswered,
+            has_model: has_query_model(self.inner),
+        }
+        .missing(|| self.inner.store.root_coverage().unwrap_or_default())
+    }
 }
 
 impl EmissionObserver for SessionObserver<'_> {
@@ -8081,6 +8170,10 @@ impl EmissionObserver for SessionObserver<'_> {
             release();
         }
         fill_no_text_reasons(&self.inner.store, &mut payload.hits);
+        let meaning = payload
+            .is_final
+            .then(|| self.missing_meaning(&payload))
+            .flatten();
         let elapsed_ns = self.started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         let snippets: Vec<HitSnippet> = payload
             .hits
@@ -8126,6 +8219,8 @@ impl EmissionObserver for SessionObserver<'_> {
             },
             snippets,
             marks: payload.marks,
+            typed_filters: self.typed_filters.clone(),
+            meaning,
             events: payload.events,
             depth: payload.depth,
             filter: payload.filter,

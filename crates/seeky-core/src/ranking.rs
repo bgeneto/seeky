@@ -1525,6 +1525,8 @@ pub struct QueryAnalysis {
     pub filters: Option<crate::InlineFilter>,
     /// Removed filter fragments, for diagnostics.
     pub filter_syntax: Vec<FilterFragment>,
+    /// The same pieces as a search update names them (SPEC-0002-R77).
+    pub typed_filters: Vec<TypedFilter>,
     /// Deterministic query class.
     pub class: QueryClass,
     /// Work the class allows.
@@ -1543,6 +1545,56 @@ pub struct FilterFragment {
     pub kind: crate::FilterKind,
     /// Character span in the original query.
     pub text_span: (u32, u32),
+}
+
+/// One piece of a query that the analyzer read as a filter (SPEC-0002-R77).
+///
+/// The offsets are bytes of the query that the caller sent, not of the
+/// normalized text. `value` and the bounds say what the person typed: `Debug`
+/// leaves them out, and they are never logged.
+#[derive(Clone, Eq, PartialEq, serde::Serialize)]
+pub struct TypedFilter {
+    /// `extension`, `folder`, or `modified` on the wire.
+    #[serde(serialize_with = "lowercase_kind")]
+    pub kind: crate::FilterKind,
+    /// The extensions as typed after `ext:`, the folder as typed after `in:`
+    /// without quotes, or, for a date, the whole piece.
+    pub value: String,
+    /// Inclusive byte offset of the whole piece.
+    pub start_utf8: u32,
+    /// Exclusive byte offset of the whole piece.
+    pub end_utf8: u32,
+    /// Lower bound of a date piece alone, UTC nanoseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_ns: Option<i64>,
+    /// Upper bound of a date piece alone, exclusive, UTC nanoseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_ns: Option<i64>,
+}
+
+impl std::fmt::Debug for TypedFilter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TypedFilter")
+            .field("kind", &self.kind)
+            .field("start_utf8", &self.start_utf8)
+            .field("end_utf8", &self.end_utf8)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The v1 filter report writes the kinds capitalized; this form is not that.
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.
+fn lowercase_kind<S: serde::Serializer>(
+    kind: &crate::FilterKind,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(match kind {
+        crate::FilterKind::Extension => "extension",
+        crate::FilterKind::Modified => "modified",
+        crate::FilterKind::Folder => "folder",
+        crate::FilterKind::Size => "size",
+    })
 }
 
 /// One analyzer rule that fired for a query (SPEC-0010 §5.2, WP-4.2).
@@ -1777,6 +1829,7 @@ impl Emission {
                 RankingStage::Analyze,
                 RankingStage::Retrieve,
                 RankingStage::Document,
+                RankingStage::Snippets,
             ],
             Self::Hybrid => &[
                 RankingStage::Retrieve,
@@ -1784,6 +1837,7 @@ impl Emission {
                 RankingStage::Document,
                 RankingStage::Dedupe,
                 RankingStage::Length,
+                RankingStage::Snippets,
             ],
             Self::Refined => &[RankingStage::Diversify, RankingStage::Snippets],
             Self::Reranked => &[
@@ -2623,15 +2677,21 @@ mod tests {
             .map(|stage| stage.label())
             .collect();
         assert_eq!(labels.len(), RankingStage::ALL.len());
-        // Instant may only reach grouping; the reranked pass runs the
-        // reaggregation instead of a second document stage.
+        // Instant may only reach grouping and its line of text (SPEC-0002-R80);
+        // the reranked pass runs the reaggregation instead of a second document
+        // stage.
         assert_eq!(
             Emission::Instant.stages(),
             &[
                 RankingStage::Analyze,
                 RankingStage::Retrieve,
-                RankingStage::Document
+                RankingStage::Document,
+                RankingStage::Snippets
             ]
+        );
+        assert_eq!(
+            Emission::Hybrid.stages().last(),
+            Some(&RankingStage::Snippets)
         );
         assert_eq!(
             Emission::Reranked.stages(),

@@ -14,9 +14,12 @@
 //! - Injects strict inner `<meta http-equiv="Content-Security-Policy" ...>`
 //!   and wraps matched folded terms in text nodes with
 //!   `<mark class="seeky-hit">` (`id="seeky-first-hit"` on the first match).
+//! - Puts one empty `<span id="seeky-passage">` where the passage begins in
+//!   the visible text, and drops that name from the document itself.
 
 use crate::preview::markdown::read_bounded_source;
-use seeky_core::{Mark, Marker, PreviewHtml};
+use crate::xml::decode_entities;
+use seeky_core::{Mark, Marker, PreviewHtml, find_passage};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -31,6 +34,10 @@ pub const PREVIEW_HTML_META_CSP: &str =
 const BASE_TYPOGRAPHY_STYLE_TAG: &str = "<style data-seeky-base>:where(html,body){font-family:system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif;line-height:1.5;}</style>";
 
 const HIGHLIGHT_STYLE_TAG: &str = "<style data-seeky-highlight>mark.seeky-hit{background-color:#facc15;color:#111827;border-radius:2px;padding:0 1px;}</style>";
+
+/// The name of the anchor where the passage begins (SPEC-0002-R81). Only the
+/// sanitizer may use it.
+const PASSAGE_ID: &str = "seeky-passage";
 
 /// Cap total `<mark>` injections per HTML preview to keep huge files fast.
 const MAX_HTML_HIGHLIGHTS: usize = 512;
@@ -53,24 +60,28 @@ pub struct SanitizedHtml {
     pub html: String,
     pub match_count: u32,
     pub has_first_hit: bool,
+    pub has_passage: bool,
     pub external_resources_blocked: bool,
 }
 
-/// Read, sanitize, and highlight one HTML file for preview (SPEC-0002-R67).
+/// Read, sanitize, and highlight one HTML file for preview (SPEC-0002-R67),
+/// with an anchor where `passage` begins (R81).
 #[must_use]
 pub fn read_html_preview(
     path: &Path,
     marks: &[Mark],
+    passage: Option<&str>,
     max_bytes: Option<usize>,
 ) -> Option<PreviewHtml> {
     let (raw_html, truncated, bytes_read) = read_bounded_source(path, max_bytes)?;
-    let sanitized = sanitize_and_highlight_html_with_base(&raw_html, marks, path.parent());
+    let sanitized = sanitize_and_highlight_html_with_base(&raw_html, marks, passage, path.parent());
     Some(PreviewHtml {
         html: sanitized.html,
         truncated,
         bytes_read,
         match_count: sanitized.match_count,
         has_first_hit: sanitized.has_first_hit,
+        has_passage: sanitized.has_passage,
         external_resources_blocked: sanitized.external_resources_blocked,
     })
 }
@@ -78,7 +89,7 @@ pub fn read_html_preview(
 /// Sanitize raw HTML and wrap the matches of `marks` in text nodes.
 #[must_use]
 pub fn sanitize_and_highlight_html(raw_html: &str, marks: &[Mark]) -> (String, u32, bool) {
-    let result = sanitize_and_highlight_html_with_base(raw_html, marks, None);
+    let result = sanitize_and_highlight_html_with_base(raw_html, marks, None, None);
     (result.html, result.match_count, result.has_first_hit)
 }
 
@@ -89,6 +100,7 @@ pub fn sanitize_and_highlight_html(raw_html: &str, marks: &[Mark]) -> (String, u
 pub fn sanitize_and_highlight_html_with_base(
     raw_html: &str,
     marks: &[Mark],
+    passage: Option<&str>,
     base_dir: Option<&Path>,
 ) -> SanitizedHtml {
     let marker = Marker::new(marks);
@@ -103,6 +115,7 @@ pub fn sanitize_and_highlight_html_with_base(
     let mut in_title = false;
     let mut in_style = false;
     let mut dropped_tag: Option<String> = None;
+    let mut visible = passage.map(|_| VisibleText::default());
 
     let bytes = raw_html.as_bytes();
     let len = bytes.len();
@@ -121,9 +134,12 @@ pub fn sanitize_and_highlight_html_with_base(
                 external_resources_blocked |= blocked;
                 out.push_str(&cleaned);
             } else if in_title || in_head {
-                out.push_str(&escape_html_text(&decode_html_entities(text_chunk)));
+                out.push_str(&escape_html_text(&decode_entities(text_chunk)));
             } else {
-                let decoded = decode_html_entities(text_chunk);
+                let decoded = decode_entities(text_chunk);
+                if let Some(visible) = visible.as_mut() {
+                    visible.push(&decoded, out.len());
+                }
                 emit_highlighted_text(
                     &decoded,
                     &marker,
@@ -219,6 +235,12 @@ pub fn sanitize_and_highlight_html_with_base(
         // Parse a normal opening or closing tag.
         let Some(parsed) = parse_tag(raw_html, i) else {
             // Stray '<' that does not form a valid tag: emit escaped '&lt;'.
+            if !in_title
+                && !in_head
+                && let Some(visible) = visible.as_mut()
+            {
+                visible.push("<", out.len());
+            }
             out.push_str("&lt;");
             i += 1;
             continue;
@@ -226,6 +248,9 @@ pub fn sanitize_and_highlight_html_with_base(
         i = parsed.end_index;
 
         let tag = parsed.name.as_str();
+        if let Some(visible) = visible.as_mut() {
+            visible.tag(tag, parsed.is_closing, parsed.self_closing);
+        }
 
         if parsed.is_closing {
             if is_dropped_content_tag(tag) || is_dropped_void_tag(tag) {
@@ -286,6 +311,11 @@ pub fn sanitize_and_highlight_html_with_base(
             continue;
         }
 
+        if tag == "body" {
+            // `</head>` may be left out.
+            in_head = false;
+        }
+
         if tag == "body" && !head_injected {
             out.push_str("<head>");
             inject_security_head(&mut out);
@@ -327,6 +357,12 @@ pub fn sanitize_and_highlight_html_with_base(
         }
     }
 
+    let has_passage = visible
+        .zip(passage)
+        .and_then(|(visible, passage)| visible.place(&out, passage))
+        .map(|at| out.insert_str(at, &format!("<span id=\"{PASSAGE_ID}\"></span>")))
+        .is_some();
+
     if !head_injected {
         let mut wrapped = String::with_capacity(out.len() + 384);
         wrapped.push_str("<!DOCTYPE html><html><head>");
@@ -338,6 +374,7 @@ pub fn sanitize_and_highlight_html_with_base(
             html: wrapped,
             match_count,
             has_first_hit,
+            has_passage,
             external_resources_blocked,
         };
     }
@@ -346,8 +383,129 @@ pub fn sanitize_and_highlight_html_with_base(
         html: out,
         match_count,
         has_first_hit,
+        has_passage,
         external_resources_blocked,
     }
+}
+
+/// The text that the browser shows, and where each run of it was written.
+#[derive(Default)]
+struct VisibleText {
+    text: String,
+    /// Byte offset of a run in `text`, and in the output.
+    runs: Vec<(usize, usize)>,
+    /// Elements around the parser whose text is not shown as text.
+    hidden: usize,
+}
+
+impl VisibleText {
+    fn push(&mut self, decoded: &str, out_at: usize) {
+        if self.hidden == 0 {
+            self.runs.push((self.text.len(), out_at));
+            self.text.push_str(decoded);
+        }
+    }
+
+    fn tag(&mut self, tag: &str, closing: bool, self_closing: bool) {
+        // An anchor inside these would be shown as text, or break them.
+        if matches!(
+            tag,
+            "template" | "textarea" | "select" | "xmp" | "noembed" | "noframes" | "svg" | "math"
+        ) {
+            if closing {
+                self.hidden = self.hidden.saturating_sub(1);
+            } else if !self_closing {
+                self.hidden += 1;
+            }
+        }
+        // The end of a block, a list item, or a table cell is white space.
+        if is_block_tag(tag) {
+            self.text.push(' ');
+        }
+    }
+
+    /// The place in `out` where `passage` begins.
+    fn place(&self, out: &str, passage: &str) -> Option<usize> {
+        let at = find_passage(&self.text, passage)?;
+        let run = self.runs.partition_point(|&(from, _)| from <= at);
+        let &(from, out_at) = self.runs.get(run.checked_sub(1)?)?;
+        let before = self.text.get(from..at)?.chars().count();
+        Some(out_at + emitted_offset(out.get(out_at..)?, before))
+    }
+}
+
+/// The byte offset in `emitted`, which is escaped text and `<mark>` tags, of
+/// the character that follows `chars` characters of text.
+fn emitted_offset(emitted: &str, mut chars: usize) -> usize {
+    let mut at = 0;
+    while let Some(next) = emitted[at..].chars().next() {
+        let skip_to = |end: char| {
+            emitted[at..]
+                .find(end)
+                .map_or(emitted.len() - at, |found| found + 1)
+        };
+        at += match next {
+            '<' => skip_to('>'),
+            _ if chars == 0 => break,
+            '&' => {
+                chars -= 1;
+                skip_to(';')
+            }
+            _ => {
+                chars -= 1;
+                next.len_utf8()
+            }
+        };
+    }
+    at
+}
+
+fn is_block_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "body"
+            | "br"
+            | "caption"
+            | "dd"
+            | "details"
+            | "dialog"
+            | "div"
+            | "dl"
+            | "dt"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "form"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hr"
+            | "li"
+            | "main"
+            | "nav"
+            | "ol"
+            | "p"
+            | "pre"
+            | "section"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "tr"
+            | "ul"
+    )
 }
 
 fn inject_security_head(out: &mut String) {
@@ -424,8 +582,12 @@ fn sanitize_attribute(
 
     let raw_val = match value {
         None => return Some(None),
-        Some(v) => decode_html_entities(v),
+        Some(v) => decode_entities(v).into_owned(),
     };
+    // A fragment leads to an `id` or a `name`: the anchor's name is ours.
+    if matches!(attr_name, "id" | "name") && raw_val == PASSAGE_ID {
+        return None;
+    }
 
     if attr_name == "style" {
         let (cleaned, blocked) = sanitize_css_with_inliner(&raw_val, base_dir, inliner);
@@ -481,13 +643,13 @@ fn handle_link_tag(
         if name == "rel"
             && let Some(v) = val
         {
-            for tok in decode_html_entities(v).split_whitespace() {
+            for tok in decode_entities(v).split_whitespace() {
                 rel_tokens.push(tok.to_ascii_lowercase());
             }
         } else if name == "href"
             && let Some(v) = val
         {
-            href = Some(decode_html_entities(v));
+            href = Some(decode_entities(v).into_owned());
         }
     }
     let Some(href_val) = href else {
@@ -614,6 +776,19 @@ fn sanitize_css_with_inliner(
         if css[i..].starts_with("</") {
             out.push_str("<\\/");
             i += 2;
+            continue;
+        }
+
+        // Inside `<svg>` a browser reads markup inside `<style>`, so no other
+        // `<` may start a tag either. `width<600px` stays as it is.
+        if css.as_bytes()[i] == b'<'
+            && css
+                .as_bytes()
+                .get(i + 1)
+                .is_some_and(|&next| next.is_ascii_alphabetic() || next == b'!' || next == b'?')
+        {
+            out.push_str("\\3C ");
+            i += 1;
             continue;
         }
 
@@ -1077,72 +1252,13 @@ fn escape_attr_value(text: &str) -> String {
     out
 }
 
-fn decode_html_entities(input: &str) -> String {
-    if !input.contains('&') {
-        return input.to_string();
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0usize;
-    while i < input.len() {
-        let ch = input[i..].chars().next().unwrap_or(' ');
-        if ch == '&'
-            && let Some(semi_rel) = input[i + 1..].find(';')
-            && semi_rel > 0
-            && semi_rel <= 12
-        {
-            let entity = &input[i + 1..i + 1 + semi_rel];
-            if let Some(decoded) = decode_entity(entity) {
-                out.push(decoded);
-                i += semi_rel + 2;
-                continue;
-            }
-        }
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn decode_entity(entity: &str) -> Option<char> {
-    if let Some(rest) = entity.strip_prefix('#') {
-        let code = if let Some(hex) = rest.strip_prefix('x').or_else(|| rest.strip_prefix('X')) {
-            u32::from_str_radix(hex, 16).ok()?
-        } else {
-            rest.parse::<u32>().ok()?
-        };
-        return char::from_u32(code);
-    }
-    match entity {
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "quot" => Some('"'),
-        "apos" => Some('\''),
-        "nbsp" => Some('\u{00A0}'),
-        "aacute" => Some('á'),
-        "agrave" => Some('à'),
-        "acirc" => Some('â'),
-        "atilde" => Some('ã'),
-        "ccedil" => Some('ç'),
-        "eacute" => Some('é'),
-        "ecirc" => Some('ê'),
-        "iacute" => Some('í'),
-        "oacute" => Some('ó'),
-        "ocirc" => Some('ô'),
-        "otilde" => Some('õ'),
-        "uacute" => Some('ú'),
-        "Aacute" => Some('Á'),
-        "Ccedil" => Some('Ç'),
-        "Eacute" => Some('É'),
-        "Oacute" => Some('Ó'),
-        "Uacute" => Some('Ú'),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blocks::Builder;
+    use crate::formats::html::build_html;
+    use crate::xml::NAMED_CHARACTERS;
+    use seeky_core::DocumentFormat;
 
     // SPEC-0002-R67
     #[test]
@@ -1296,6 +1412,158 @@ mod tests {
         );
     }
 
+    fn anchored(html: &str, marks: &[Mark], passage: &str) -> SanitizedHtml {
+        sanitize_and_highlight_html_with_base(html, marks, Some(passage), None)
+    }
+
+    const ANCHOR: &str = "<span id=\"seeky-passage\"></span>";
+
+    /// What follows the one anchor, without tags.
+    fn text_after_the_anchor(clean: &str) -> String {
+        assert_eq!(clean.matches(ANCHOR).count(), 1, "{clean}");
+        let after = clean.split_once(ANCHOR).expect("anchor").1;
+        after
+            .split('<')
+            .enumerate()
+            .map(|(n, piece)| {
+                if n == 0 {
+                    piece
+                } else {
+                    piece.split_once('>').map_or("", |(_, text)| text)
+                }
+            })
+            .collect()
+    }
+
+    // SPEC-0002-R81
+    #[test]
+    fn the_html_preview_anchors_the_passage() {
+        // Only the visible text counts: the title, a style, and a template say
+        // the same words earlier. The passage crosses blocks and tags, has an
+        // entity and a mark, and `</head>` is left out.
+        let html = "<html><head><title>Goods arrive in May</title><style>p::after{content:'goods arrive'}</style><body>\
+            <template>the goods arrive in may &lt;soon&gt;</template>\
+            <p>Intro &amp; more.</p><ul><li>The <b>goods</b> arrive</li><li>in M&aacute;y &lt;soon&gt;</li></ul></body></html>";
+        let passage = "the goods arrive in may <soon>";
+
+        let plain = anchored(html, &[], passage);
+        assert!(plain.has_passage);
+        assert_eq!(
+            text_after_the_anchor(&plain.html),
+            "The goods arrivein Máy &lt;soon&gt;"
+        );
+
+        // Inside a mark, and after other marks of the same run of text.
+        let marked = anchored(
+            "<p>needle before needle after</p>",
+            &[mark("needle")],
+            "before",
+        );
+        assert!(marked.has_passage);
+        assert!(
+            marked
+                .html
+                .contains(&format!("needle</mark> {ANCHOR}before <mark")),
+            "{}",
+            marked.html
+        );
+        let inside = anchored("<p>a &lt; b needle</p>", &[mark("needle")], "needle");
+        assert!(
+            inside.html.contains(&format!("{ANCHOR}needle</mark>")),
+            "{}",
+            inside.html
+        );
+
+        // A stray `<` is visible text.
+        let stray = anchored("<p>if a < b then stop</p>", &[], "a < b then");
+        assert!(stray.has_passage);
+        assert!(text_after_the_anchor(&stray.html).starts_with("a &lt; b then"));
+
+        // An anchor of the document itself does not survive, in any form.
+        let own = "<p id=\"seeky-passage\">top</p><a name='seeky-passage'>x</a>\
+            <div id=seeky&#45;passage>y</div>\
+            <svg><style><i id=\"seeky-passage\">z</i></style></svg><p>the goods</p>";
+        let clean = anchored(own, &[], "the goods");
+        assert!(
+            clean.html.contains("<a>x</a><div>y</div>"),
+            "{}",
+            clean.html
+        );
+        // Inside `<svg>` a browser would read the style as markup.
+        assert!(!clean.html.contains("<i "), "{}", clean.html);
+        assert_eq!(text_after_the_anchor(&clean.html), "the goods");
+    }
+
+    // SPEC-0002-R81
+    #[test]
+    fn a_passage_that_is_not_found_leaves_the_first_mark() {
+        let html = "<html><head><title>T</title></head><body><p>a needle here</p></body></html>";
+        let marks = [mark("needle")];
+        let without = sanitize_and_highlight_html_with_base(html, &marks, None, None);
+        for passage in ["words that are not there", "", "  "] {
+            let result = anchored(html, &marks, passage);
+            assert_eq!(result, without, "{passage:?}");
+            assert!(!result.has_passage);
+            assert!(result.has_first_hit);
+        }
+    }
+
+    // SPEC-0002-R81, SPEC-0014-R138: the screen passes the same file.
+    #[test]
+    fn the_passage_is_found_by_the_shared_examples() {
+        let examples: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/preview-passage/examples.json"
+        ))
+        .expect("examples");
+        let examples = examples.as_array().expect("a list");
+        assert!(!examples.is_empty());
+        for example in examples {
+            let name = example["name"].as_str().expect("name");
+            let body: String = example["blocks"]
+                .as_array()
+                .expect("blocks")
+                .iter()
+                .map(|block| format!("<p>{}</p>", block.as_str().expect("block")))
+                .collect();
+            let passage = example["passage"].as_str().expect("passage");
+            let result = anchored(&body, &[], passage);
+            match example["found"].as_str() {
+                Some(found) => {
+                    assert!(result.has_passage, "{name}");
+                    let after = text_after_the_anchor(&result.html);
+                    assert!(after.starts_with(found), "{name}: {after}");
+                }
+                None => {
+                    assert!(!result.has_passage, "{name}");
+                    assert!(!result.html.contains(ANCHOR), "{name}");
+                }
+            }
+        }
+    }
+
+    // SPEC-0008-R2, SPEC-0002-R67: a result found by a word must show that word.
+    #[test]
+    fn the_preview_and_the_index_read_the_same_names() {
+        let named = NAMED_CHARACTERS
+            .iter()
+            .map(|&(name, read)| (format!("&{name};"), read.to_string()));
+        // Neither reads a number this long, or a name that is not one.
+        let as_written =
+            ["&#x000000e9;", "&foo;"].map(|written| (written.to_owned(), written.to_owned()));
+        for (written, read) in named.chain(as_written) {
+            let page = format!("<p>a{written}b</p>");
+            let expected = format!("a{read}b");
+
+            let mut builder = Builder::new(DocumentFormat::Html, 1_000);
+            build_html(&mut builder, &page).expect("html");
+            assert_eq!(builder.finish().expect("raw").text, expected, "{written}");
+
+            let (shown, _, _) = sanitize_and_highlight_html(&page, &[]);
+            let paragraph = format!("<p>{}</p>", escape_html_text(&expected));
+            assert!(shown.contains(&paragraph), "{written}: {shown}");
+        }
+    }
+
     // SPEC-0002-R67
     #[test]
     fn html_sanitizer_never_panics_on_malformed_or_truncated_markup() {
@@ -1316,6 +1584,11 @@ mod tests {
         for sample in cases {
             let (clean, _, _) = sanitize_and_highlight_html(sample, &[mark("hello")]);
             assert!(clean.contains(PREVIEW_HTML_META_CSP));
+            assert!(
+                anchored(sample, &[], "hello")
+                    .html
+                    .contains(PREVIEW_HTML_META_CSP)
+            );
         }
     }
 
@@ -1383,7 +1656,7 @@ mod tests {
         )
         .expect("write page.html");
 
-        let preview = read_html_preview(&html_path, &[mark("local")], None)
+        let preview = read_html_preview(&html_path, &[mark("local")], None, None)
             .expect("html preview must succeed");
         assert!(preview.html.contains("<style data-seeky-inlined-css>"));
         assert!(preview.html.contains(".hero { color: #b45309;"));
@@ -1443,7 +1716,7 @@ mod tests {
         )
         .expect("write index.html");
 
-        let preview = read_html_preview(&html_path, &[], None).expect("preview");
+        let preview = read_html_preview(&html_path, &[], None, None).expect("preview");
         assert!(!preview.html.contains("color: red"));
         assert!(!preview.html.contains("data:image/png"));
         assert!(!preview.html.contains("data:image/svg"));
@@ -1457,7 +1730,7 @@ mod tests {
         // Plain local HTML with an outbound `<a href>` link must NOT set the flag.
         let plain_with_link = r#"<html><head><link rel="canonical" href="https://example.com/page"></head>
             <body><p>Read <a href="https://example.com">docs</a>.</p></body></html>"#;
-        let plain = sanitize_and_highlight_html_with_base(plain_with_link, &[], None);
+        let plain = sanitize_and_highlight_html_with_base(plain_with_link, &[], None, None);
         assert!(
             !plain.external_resources_blocked,
             "plain outbound <a href> and rel=canonical must not flip external_resources_blocked"
@@ -1466,28 +1739,28 @@ mod tests {
         // External CDN script (e.g. Tailwind Play CDN) sets the flag.
         let with_script = r#"<html><head><script src="https://cdn.example/tw.js"></script></head><body>Hi</body></html>"#;
         assert!(
-            sanitize_and_highlight_html_with_base(with_script, &[], None)
+            sanitize_and_highlight_html_with_base(with_script, &[], None, None)
                 .external_resources_blocked
         );
 
         // External stylesheet sets the flag.
         let with_remote_css = r#"<html><head><link rel="stylesheet" href="https://fonts.example/css"></head><body>Hi</body></html>"#;
         assert!(
-            sanitize_and_highlight_html_with_base(with_remote_css, &[], None)
+            sanitize_and_highlight_html_with_base(with_remote_css, &[], None, None)
                 .external_resources_blocked
         );
 
         // Remote CSS url(...) sets the flag.
         let with_remote_bg = r#"<html><body><div style="background-image: url('https://cdn.example/bg.png')">Hi</div></body></html>"#;
         assert!(
-            sanitize_and_highlight_html_with_base(with_remote_bg, &[], None)
+            sanitize_and_highlight_html_with_base(with_remote_bg, &[], None, None)
                 .external_resources_blocked
         );
 
         // Remote <img src> sets the flag.
         let with_remote_img = r#"<html><body><img src="https://cdn.example/a.png"></body></html>"#;
         assert!(
-            sanitize_and_highlight_html_with_base(with_remote_img, &[], None)
+            sanitize_and_highlight_html_with_base(with_remote_img, &[], None, None)
                 .external_resources_blocked
         );
     }
@@ -1496,7 +1769,7 @@ mod tests {
     #[test]
     fn html_sanitizer_injects_low_specificity_typographic_fallback() {
         let html = r#"<html><head><style>body { font-family: Georgia, serif; }</style></head><body><p>Text</p></body></html>"#;
-        let result = sanitize_and_highlight_html_with_base(html, &[], None);
+        let result = sanitize_and_highlight_html_with_base(html, &[], None, None);
         let base_pos = result
             .html
             .find("<style data-seeky-base>:where(html,body){")

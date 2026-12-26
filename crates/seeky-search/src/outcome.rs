@@ -146,7 +146,7 @@ pub struct ReusedSnippet {
 
 /// Snippet inputs of one hit list (SPEC-0011-R30).
 pub struct SnippetPass<'a> {
-    /// Whether snippets are computed at all (Refined emission and the switch).
+    /// Whether snippets are computed at all (`snippets.enabled`).
     pub enabled: bool,
     /// Validated snippet configuration.
     pub config: &'a SnippetConfig,
@@ -291,6 +291,10 @@ pub fn build_hits(
         let mut items: Vec<PassageInput<'_>> = Vec::with_capacity(budget);
         let mut fresh: Vec<usize> = Vec::with_capacity(budget);
         for (rank, (context, _)) in top.iter().enumerate() {
+            // R17: before each result, also one whose snippet is taken over.
+            if snippets.cancel.is_some_and(CancelToken::is_cancelled) {
+                return Err(RankingError::Cancelled);
+            }
             // A file without text has nothing to quote, and takes no place in
             // the budget.
             if context.unit.file().is_some() || dressed == budget {
@@ -596,6 +600,62 @@ mod tests {
             lexical: &[],
             dense: &[],
             filename: &[],
+        }
+    }
+
+    /// SPEC-0002-R80: the cost of the snippets of a first list.
+    /// `cargo test -p seeky-search --release --lib first_list_snippet -- --ignored --nocapture`
+    #[test]
+    #[ignore = "release microbenchmark; run explicitly with --release --ignored"]
+    #[allow(clippy::print_stdout)]
+    fn first_list_snippet_microbenchmark() {
+        const RUNS: usize = 400;
+        const PASSAGE_CHARS: usize = 1_800;
+        let sentences = [
+            "A renovação do contrato de aluguel foi aprovada pelo conselho em março. ",
+            "O relatório descreve as despesas, os prazos e as equipas envolvidas no projeto. ",
+            "Os orçamentos anuais seguem o plano aprovado na reunião anterior. ",
+            "The committee reviewed the schedule and asked for a second estimate. ",
+        ];
+        let query = "renovação contrato aluguel orçamento";
+        let analysis = crate::query::analyze(
+            query,
+            &seeky_core::QueryConfig::default(),
+            &crate::query::QueryEnvironment::default(),
+        );
+        let mut pass = Pass::new(true, &[]);
+        pass.words = QueryWords::new(&analysis.concepts, &[]);
+        for hits in [10, 20, 50] {
+            let top: Vec<(ChunkContext, f64)> = (0..hits)
+                .map(|hit| {
+                    let mut chunk = context(hit as i64 + 1, &format!("doc-{hit:02}"), 0);
+                    chunk.text = sentences
+                        .iter()
+                        .cycle()
+                        .skip(hit)
+                        .flat_map(|sentence| sentence.chars())
+                        .take(PASSAGE_CHARS)
+                        .collect();
+                    (chunk, 1.0 / (hit as f64 + 1.0))
+                })
+                .collect();
+            let mut millis: Vec<f64> = (0..RUNS)
+                .map(|_| {
+                    let top = top.clone();
+                    let started = std::time::Instant::now();
+                    let built =
+                        build_hits(top, query, &sources(), &pass.pass(), &[]).expect("hits");
+                    let elapsed = started.elapsed().as_secs_f64() * 1e3;
+                    assert_eq!(built.report.expect("report").computed, hits);
+                    elapsed
+                })
+                .collect();
+            millis.sort_by(f64::total_cmp);
+            println!(
+                "first list snippets, {hits} hits: p50 {:.2} ms, p95 {:.2} ms",
+                millis[RUNS / 2],
+                millis[RUNS * 95 / 100]
+            );
         }
     }
 

@@ -1,6 +1,6 @@
-// A result that is a file without text (SPEC-0014-R131, SPEC-0002-R71). It has
-// no passage: nothing asks the engine for one, and a sentence takes the place
-// of the snippet.
+// The sentences that a row shows in place of a snippet (SPEC-0014-R131, R140).
+// A file without text (SPEC-0002-R71) has no passage: nothing asks the engine
+// for one.
 import type { MessageKey } from "../i18n/messages.ts";
 import type { NoTextReason, SearchHit } from "../types.ts";
 
@@ -28,4 +28,16 @@ export function noTextKey(reason: string | null | undefined): MessageKey {
     return REASON_KEYS[reason as NoTextReason];
   }
   return "search.noText.general";
+}
+
+/**
+ * The sentence that a row shows in place of its snippet, so that no row has an
+ * empty line of text (R140); `null` when it shows the snippet.
+ */
+export function rowSentenceKey(
+  hit: Pick<SearchHit, "unit" | "no_text" | "snippet">,
+): MessageKey | null {
+  if (isFileOnly(hit)) return noTextKey(hit.no_text);
+  // The sentences of R139 that take this place come with step S5.5.
+  return hit.snippet.trim() === "" ? "search.row.noPassage" : null;
 }

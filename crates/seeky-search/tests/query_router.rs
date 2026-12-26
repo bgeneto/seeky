@@ -678,8 +678,10 @@ fn identifier_class_stops_before_refined_and_never_reranks() {
             .any(|(emission, stage, _)| *emission == "reranked"
                 && matches!(stage, RankingStage::Reaggregate | RankingStage::Diversify))
     );
-    // The Hybrid budget stops before snippets, so no hit carries one.
-    assert!(outcome.hits.iter().all(|hit| hit.snippet.is_empty()));
+    // SPEC-0002-R80: the list of this class has its line of text, made as the
+    // Hybrid list makes it.
+    assert!(events.contains(&("hybrid", RankingStage::Snippets, StageSwitch::Enabled)));
+    assert!(outcome.hits.iter().all(|hit| !hit.snippet.is_empty()));
 }
 
 #[test]

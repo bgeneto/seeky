@@ -31,19 +31,24 @@ import { FilterBar } from "./FilterBar.tsx";
 import type { FileIconStore } from "./fileIcons.ts";
 import { formatBadge } from "./formatBadge.ts";
 import { HistoryDisclosure } from "./HistoryDisclosure.tsx";
-import { isFileOnly, noTextKey } from "./noText.ts";
+import { rowSentenceKey } from "./noText.ts";
 import { partialReasonKey } from "./partial.ts";
 import { ResultIcon } from "./ResultIcon.tsx";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
 import {
   isEmptyResult,
+  isListOld,
   isSearching,
+  isStopped,
+  meaningNotice,
   noticeKeys,
   notSearchedParts,
+  offersMore,
   resultRows,
-  showSemanticNotice,
+  searchOfResult,
   statusLine,
   textWasNotSearched,
+  type SearchRun,
   type SearchState,
 } from "./store.ts";
 import { useSearchState } from "./useSearchState.ts";
@@ -126,6 +131,11 @@ function statusText(i18n: I18n, state: SearchState) {
   }
 }
 
+function meaningText(i18n: I18n, state: SearchState): string | null {
+  const key = meaningNotice(state);
+  return key === null ? null : i18n.t(key);
+}
+
 function notSearchedText(i18n: I18n, state: SearchState): string | null {
   const parts = notSearchedParts(state);
   if (parts.length === 0) return null;
@@ -148,6 +158,7 @@ export function SearchView({
   const state = useSearchState(controller);
   const rows = resultRows(state);
   const searching = isSearching(state);
+  const old = isListOld(state);
   const empty = isEmptyResult(state);
   const notices = noticeKeys(state);
   const selectedIndex = rows.findIndex(
@@ -160,6 +171,8 @@ export function SearchView({
     row: ResultRow;
     x: number;
     y: number;
+    /** The search that made the row when the menu opened (R147). */
+    search: SearchRun | null;
   } | null>(null);
 
   useEffect(() => {
@@ -183,12 +196,19 @@ export function SearchView({
       return;
     }
     const stage = state.stage;
-    if (stage === null) return;
-    const key = `${stage.stage}:${stage.is_final ? "final" : "live"}`;
+    // Nothing describes an old list (R143).
+    if (stage === null || isListOld(state)) return;
+    // "Show more" ends at the same stage with another count.
+    const more = state.shown?.more === true ? ":more" : "";
+    const key = `${stage.stage}:${stage.is_final ? "final" : "live"}${more}`;
     if (lastAnnounced.current === key) return;
     lastAnnounced.current = key;
     setAnnouncement(
-      [statusText(i18n, state), notSearchedText(i18n, state)]
+      [
+        statusText(i18n, state),
+        notSearchedText(i18n, state),
+        meaningText(i18n, state),
+      ]
         .filter((text) => text !== null)
         .join(". "),
     );
@@ -222,7 +242,7 @@ export function SearchView({
       if (row !== null) {
         event.preventDefault();
         controller.select(row.key);
-        controller.recordReveal();
+        controller.recordAction(controller.getState().shown);
         onOpenPreview(row);
       }
       return;
@@ -241,7 +261,7 @@ export function SearchView({
     setContextMenu(null);
     listRef.current?.focus();
     controller.select(rowKey);
-    controller.recordReveal();
+    controller.recordAction(controller.getState().shown);
     onOpenPreview(row);
   }
 
@@ -253,15 +273,26 @@ export function SearchView({
     event.stopPropagation();
     controller.select(row.key);
     if (onResultAction !== undefined) {
-      setContextMenu({ row, x: event.clientX, y: event.clientY });
+      const { shown: search } = controller.getState();
+      setContextMenu({ row, x: event.clientX, y: event.clientY, search });
     }
   }
 
   const line = statusText(i18n, state);
   const notSearched = notSearchedText(i18n, state);
+  const meaning = meaningText(i18n, state);
   const textUnavailable = textWasNotSearched(state);
   const hasQuery = state.draft.trim() !== "";
-  const activeContextMenu = hasQuery && rows.length > 0 ? contextMenu : null;
+  const openMenu = hasQuery && rows.length > 0 ? contextMenu : null;
+  // The menu acts on its row as the list now shows it (R136).
+  const activeContextMenu =
+    openMenu === null
+      ? null
+      : {
+          ...openMenu,
+          row: rows.find((row) => row.key === openMenu.row.key) ?? openMenu.row,
+          search: searchOfResult(state, openMenu.row.key, openMenu.search),
+        };
   const menuEntries: readonly ContextMenuEntry<ResultMenuAction>[] =
     activeContextMenu === null
       ? []
@@ -290,7 +321,10 @@ export function SearchView({
         <div className="banner notice" role="status">
           <span>{t(notices.busy)}</span>
           {/* R59/§5.12: the visible next action for a busy engine. */}
-          <button type="button" onClick={() => void controller.submit()}>
+          <button
+            type="button"
+            onClick={() => void controller.searchAgain("retry")}
+          >
             {t("search.action.retry")}
           </button>
           <button type="button" onClick={() => controller.dismissBusy()}>
@@ -316,7 +350,7 @@ export function SearchView({
       {/* R58: the live region announces a stage change and the final count,
           never every intermediate emission of the same stage. */}
       <span className="sr-only" role="status" aria-live="polite">
-        {announcement}
+        {old ? null : announcement}
       </span>
 
       {hasQuery && (
@@ -326,6 +360,9 @@ export function SearchView({
             <span>{line}</span>
             {notSearched !== null && (
               <span className="result-notice">{notSearched}</span>
+            )}
+            {meaning !== null && (
+              <span className="result-notice">{meaning}</span>
             )}
             {searching && <span className="spinner" aria-hidden="true" />}
             {searching && (
@@ -365,45 +402,40 @@ export function SearchView({
                 : "search.empty.body",
             )}
           </p>
-          {showSemanticNotice(state) && (
-            <p>{t("search.status.semanticPending")}</p>
-          )}
         </div>
       )}
 
       {/* A cancelled session is a terminal state with a next action, never a
           blank pane (F2 of the 2026-12-03 critique). */}
-      {hasQuery &&
-        !searching &&
-        rows.length === 0 &&
-        state.outcome === "cancelled" && (
-          <div className="empty-state">
-            <Icon name="search" />
-            <h3>{t("search.stopped.title")}</h3>
-            <p>{t("search.stopped.body")}</p>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => void controller.submit()}
-            >
-              {t("search.action.retry")}
-            </button>
-          </div>
-        )}
+      {isStopped(state) && (
+        <div className="empty-state">
+          <Icon name="search" />
+          <h3>{t("search.stopped.title")}</h3>
+          <p>{t("search.stopped.body")}</p>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => void controller.searchAgain("retry")}
+          >
+            {t("search.action.retry")}
+          </button>
+        </div>
+      )}
 
       {hasQuery && rows.length > 0 && (
         <div
           ref={listRef}
           id="search-results"
-          className="result-list"
+          className={old ? "result-list old" : "result-list"}
           role="listbox"
           aria-label={t("search.results.label")}
-          aria-busy={searching}
+          aria-busy={old || searching}
           aria-activedescendant={
             selectedIndex >= 0 ? `search-row-${selectedIndex}` : undefined
           }
           tabIndex={0}
           onKeyDown={onListKeyDown}
+          onCopy={() => controller.recordAction(controller.getState().shown)}
         >
           {rows.map((row, index) => {
             const hit = row.hit;
@@ -416,8 +448,9 @@ export function SearchView({
                   })
                 : null;
             const copies = copiesView(hit.copies);
+            const sentence = rowSentenceKey(hit);
             return (
-              // The key is the hit identity, so a reorder moves the node
+              // The key is the row's, so a reorder moves the node
               // instead of remounting it (R20, R29).
               <div
                 key={row.key}
@@ -467,7 +500,7 @@ export function SearchView({
                   {/* The engine's snippet is plain text: no markup, no
                       client-side re-slicing (WP-7.7 adds segments). */}
                   <p className="result-snippet">
-                    {isFileOnly(hit) ? t(noTextKey(hit.no_text)) : hit.snippet}
+                    {sentence === null ? hit.snippet : t(sentence)}
                   </p>
                 </div>
               </div>
@@ -475,13 +508,28 @@ export function SearchView({
           })}
         </div>
       )}
+      {offersMore(state) && (
+        <button
+          type="button"
+          className="secondary show-more"
+          onClick={() => {
+            listRef.current?.focus();
+            void controller.showMore();
+          }}
+        >
+          {t("search.results.action.showMore")}
+        </button>
+      )}
       {activeContextMenu !== null && onResultAction !== undefined && (
         <ContextMenu
           x={activeContextMenu.x}
           y={activeContextMenu.y}
           ariaLabel={t("search.contextMenu.label")}
           entries={menuEntries}
-          onSelect={(action) => onResultAction(action, activeContextMenu.row)}
+          onSelect={(action) => {
+            controller.recordAction(activeContextMenu.search);
+            onResultAction(action, activeContextMenu.row);
+          }}
           onClose={() => setContextMenu(null)}
         />
       )}

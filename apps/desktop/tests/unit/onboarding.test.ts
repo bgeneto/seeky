@@ -270,6 +270,7 @@ describe("welcome tour", () => {
       screen.getByRole("button", { name: catalog["search.tour.action.next"] }),
     );
     assert.ok(screen.getByText(catalog["search.tour.tips.ext.example"]));
+    assert.ok(screen.getByText(catalog["search.tour.tips.chips"]));
     await user.click(
       screen.getByRole("button", { name: catalog["search.tour.action.next"] }),
     );

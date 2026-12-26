@@ -205,6 +205,22 @@ export type SearchTelemetry = {
   schema_version: number;
 } & Record<string, unknown>;
 
+/** One piece of a query that the engine read as a filter (SPEC-0002-R77). */
+export type TypedFilter = {
+  kind: "extension" | "folder" | "modified";
+  /** What was typed: the extensions, the folder, or the whole date piece. */
+  value: string;
+  /** The bytes of the whole piece in the query as it was sent, in UTF-8. */
+  start_utf8: number;
+  end_utf8: number;
+  /** The bounds of a date piece alone, UTC nanoseconds, `before` exclusive. */
+  after_ns?: number;
+  before_ns?: number;
+};
+
+/** Why the search by meaning did not cover what a person expects (R78). */
+export type MissingMeaning = "failed" | "not_ready" | "partial";
+
 /** One emission: the complete ordered list, its diagnostics, and its flags. */
 export type SearchUpdate = {
   session_id: SessionId;
@@ -216,6 +232,10 @@ export type SearchUpdate = {
   snippets: HitSnippet[];
   /** The words to mark in the texts of these results (SPEC-0002-R76). */
   marks: Mark[];
+  /** The pieces of the query read as filters, in its order (R77). */
+  typed_filters: TypedFilter[];
+  /** Only in a final update, and only when something is missing (R78). */
+  meaning?: MissingMeaning;
   events: RankingEvent[];
   depth: DepthReport;
   filter: FilterReport | null;
@@ -860,6 +880,8 @@ export type PreviewHtml = {
   bytes_read: number;
   match_count: number;
   has_first_hit: boolean;
+  /** `id="seeky-passage"` marks where the passage begins (SPEC-0002-R81). */
+  has_passage: boolean;
   external_resources_blocked: boolean;
 };
 

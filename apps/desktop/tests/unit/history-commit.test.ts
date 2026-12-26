@@ -1,6 +1,6 @@
-// The commit policy of WP-7.10 (SPEC-0014-R74, R75, R76, §5.14). Every test
-// drives the pure reducer with its own `nowMs`: no test waits 2 seconds, none
-// starts a search, and none reads a wall clock.
+// The commit policy of WP-7.10 (SPEC-0014-R74, R75, R76, R147, §5.14). Every
+// test drives the pure reducer or the controller over a fake transport: none
+// waits for a time and none reads a wall clock.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -9,9 +9,7 @@ import { describe, test } from "node:test";
 
 import type { MetadataFilter } from "../../src/api/types.ts";
 import {
-  SEARCH_HISTORY_DWELL_MS,
   applyHistoryCommit,
-  dwellDelay,
   filtersEqual,
   initialHistoryCommit,
   mayRecord,
@@ -19,7 +17,13 @@ import {
   type HistoryCommitEvent,
   type HistoryCommitResult,
   type HistoryCommitState,
+  type HistorySearch,
 } from "../../src/search/historyCommit.ts";
+import {
+  resetHistoryGate,
+  setKnownHistoryEnabled,
+} from "../../src/search/historyGate.ts";
+import { fakeSearch } from "./desktop-fixtures.ts";
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MODULE = join(desktop, "src", "search", "historyCommit.ts");
@@ -45,28 +49,24 @@ function policy(enabled: boolean | null = true): HistoryCommitState {
     .state;
 }
 
-/** The two events of one submission: registered, then admitted by the shell. */
+let searches = 0;
+
+/** A new search, as the controller hands it to the policy. */
+function search(
+  query: string,
+  at: MetadataFilter | null = null,
+): HistorySearch {
+  searches += 1;
+  return { id: searches, query, filters: at };
+}
+
+/** The event of one submission that the shell admitted. */
 function submitted(
   mode: AdmissionMode,
   query: string,
   at: MetadataFilter | null = null,
-): HistoryCommitEvent[] {
-  return [
-    { type: "admitted", mode, sessionId: null, query, filters: at },
-    { type: "confirmed", sessionId: 1 },
-  ];
-}
-
-/** The two events of a submission the shell refused. */
-function refused(
-  mode: AdmissionMode,
-  query: string,
-  at: MetadataFilter | null = null,
-): HistoryCommitEvent[] {
-  return [
-    { type: "admitted", mode, sessionId: null, query, filters: at },
-    { type: "rejected" },
-  ];
+): HistoryCommitEvent {
+  return { type: "admitted", mode, search: search(query, at) };
 }
 
 /** Applies steps in order, collecting every query the policy asks to record. */
@@ -104,14 +104,9 @@ describe("the commit rule (SPEC-0014-R75)", () => {
   test("retry_records_on_admission", () => {
     const { records } = run(policy(), [
       submitted("submit", "flaky query"),
-      refused("retry", "flaky query"),
       submitted("retry", "flaky query"),
     ]);
-    assert.deepEqual(
-      records,
-      ["flaky query", "flaky query"],
-      "the refused retry records nothing; the admitted one does",
-    );
+    assert.deepEqual(records, ["flaky query", "flaky query"]);
   });
 
   test("whitespace_submit_records_nothing", () => {
@@ -122,154 +117,90 @@ describe("the commit rule (SPEC-0014-R75)", () => {
   });
 
   test("typing_without_submit_records_nothing", () => {
+    // A search that starts by itself is told to the policy and is not kept.
     const { records } = run(policy(), [
-      { type: "draft", query: "b", filters: null },
-      { type: "draft", query: "bu", filters: null },
-      { type: "draft", query: "bud", filters: null },
+      submitted("auto", "b"),
+      submitted("auto", "bu"),
+      submitted("auto", "bud"),
     ]);
     assert.deepEqual(records, []);
   });
 
-  test("edit_before_dwell_records_nothing", () => {
+  test("filter_apply_records_only_on_an_action", () => {
     const filter = filters();
+    const applied = search("budget", filter);
     const { records, state } = run(policy(), [
-      submitted("filters", "budget", filter),
-      {
-        type: "emission",
-        final: true,
-        query: "budget",
-        filters: filter,
-        nowMs: 1000,
-      },
-      { type: "draft", query: "budget 2026", filters: filter },
-      { type: "tick", nowMs: 1000 + SEARCH_HISTORY_DWELL_MS },
+      { type: "admitted", mode: "auto", search: applied },
     ]);
-    assert.deepEqual(records, [], "the edit cancelled the dwell");
-    assert.equal(state.pending?.deadline, null);
-  });
-
-  test("filter_apply_records_only_after_dwell", () => {
-    const filter = filters();
-    const { records, state } = run(policy(), [
-      submitted("filters", "budget", filter),
-      {
-        type: "emission",
-        final: true,
-        query: "budget",
-        filters: filter,
-        nowMs: 5000,
-      },
-    ]);
-    assert.deepEqual(records, [], "a filter apply waits for the dwell");
-    assert.equal(dwellDelay(state, 5000), SEARCH_HISTORY_DWELL_MS);
-    const fired = applyHistoryCommit(state, { type: "tick", nowMs: 7000 });
-    assert.equal(fired.record?.query, "budget");
-    assert.deepEqual(fired.record?.filters, filter);
-  });
-
-  test("dwell_records_once_when_the_final_emission_stays", () => {
-    const filter = filters();
-    let state = policy();
-    const events: HistoryCommitEvent[] = [
-      ...submitted("filters", "budget", filter),
-      {
-        type: "emission",
-        final: false,
-        query: "budget",
-        filters: filter,
-        nowMs: 100,
-      },
-      {
-        type: "emission",
-        final: true,
-        query: "budget",
-        filters: filter,
-        nowMs: 900,
-      },
-    ];
-    for (const event of events) {
-      const result = applyHistoryCommit(state, event);
-      state = result.state;
-      assert.equal(result.record, null);
-    }
-    const first = applyHistoryCommit(state, { type: "tick", nowMs: 2900 });
-    assert.equal(first.record?.query, "budget", "records exactly at the dwell");
-    const second = applyHistoryCommit(first.state, {
-      type: "tick",
-      nowMs: 9000,
+    assert.deepEqual(records, []);
+    const opened = applyHistoryCommit(state, {
+      type: "action",
+      search: applied,
     });
-    assert.equal(second.record, null, "and only once");
+    assert.equal(opened.record?.query, "budget");
+    assert.deepEqual(opened.record?.filters, filter);
   });
 
   test("open_or_reveal_records_an_uncommitted_submission", () => {
-    const filter = filters();
-    const { records, state } = run(policy(), [
-      submitted("filters", "budget", filter),
-      {
-        type: "emission",
-        final: true,
-        query: "budget",
-        filters: filter,
-        nowMs: 0,
-      },
-      { type: "reveal" },
+    const found = search("budget", filters());
+    const { records } = run(policy(), [
+      { type: "admitted", mode: "auto", search: found },
+      { type: "action", search: found },
+      { type: "action", search: found },
     ]);
-    assert.deepEqual(records, ["budget"]);
-    assert.equal(state.pending?.recorded, true);
-    const later = applyHistoryCommit(state, { type: "reveal" });
-    assert.equal(later.record, null, "a second reveal records nothing");
+    assert.deepEqual(records, ["budget"], "a second action records nothing");
+  });
+
+  test("an_action_records_the_search_that_made_the_result", () => {
+    // Recorded by Enter, another search after it, then an old result again.
+    const first = search("alpha");
+    const { records } = run(policy(), [
+      { type: "admitted", mode: "submit", search: first },
+      submitted("auto", "beta"),
+      { type: "action", search: first },
+    ]);
+    assert.deepEqual(records, ["alpha"]);
   });
 
   test("second_submit_of_the_same_query_records_again", () => {
-    const filter = filters();
     const { records } = run(policy(), [
       submitted("submit", "budget"),
-      {
-        type: "emission",
-        final: true,
-        query: "budget",
-        filters: null,
-        nowMs: 0,
-      },
-      { type: "tick", nowMs: 2000 },
       submitted("submit", "budget"),
     ]);
     assert.deepEqual(records, ["budget", "budget"], "a log, not a set");
-  });
-
-  test("failed_start_does_not_record", () => {
-    // A submission never admitted by the shell leaves no row behind.
-    const { records, state } = run(policy(), [refused("submit", "budget")]);
-    assert.deepEqual(records, []);
-    assert.equal(state.pending, null, "the refused session is dropped");
-  });
-
-  test("busy_start_does_not_record", () => {
-    // `SearchBusy` is the same pre-admission failure path.
-    const { records, state } = run(policy(), [
-      submitted("filters", "budget", null),
-      {
-        type: "emission",
-        final: true,
-        query: "budget",
-        filters: null,
-        nowMs: 0,
-      },
-      { type: "rejected" },
-      { type: "tick", nowMs: 2000 },
+    // So does Enter on a list that is kept (R145).
+    const kept = search("budget");
+    const again = run(policy(), [
+      { type: "admitted", mode: "submit", search: kept },
+      { type: "kept", search: kept },
     ]);
-    assert.deepEqual(records, []);
-    assert.equal(state.pending, null);
+    assert.deepEqual(again.records, ["budget", "budget"]);
+  });
+
+  test("failed_start_does_not_record", async () => {
+    // A submission never admitted by the shell leaves no row behind.
+    for (const error of [new Error("no"), { kind: "busy" }]) {
+      const { fake, controller } = fakeSearch();
+      setKnownHistoryEnabled(true);
+      controller.start();
+      fake.failNext("start_search", error);
+      controller.setDraft("budget");
+      await controller.submit();
+      assert.equal(fake.commands().includes("record_search"), false);
+      controller.stop();
+      resetHistoryGate();
+    }
   });
 
   test("unknown_or_disabled_flag_does_not_record", () => {
     for (const enabled of [null, false]) {
+      const kept = search("budget");
       const { records } = run(policy(enabled), [
         submitted("submit", "budget"),
         submitted("replay", "budget"),
-        submitted("filters", "budget"),
-        { type: "reveal" },
-        { type: "tick", nowMs: 99_999 },
+        submitted("auto", "budget"),
+        { type: "kept", search: kept },
+        { type: "action", search: kept },
       ]);
       assert.deepEqual(
         records,
@@ -283,25 +214,18 @@ describe("the commit rule (SPEC-0014-R75)", () => {
   test("turn_off_dialog_suppresses_recording_until_cancel", () => {
     // R76: opening the dialog stops recording immediately and deletes nothing;
     // cancelling resumes recording.
-    const filter = filters();
     let state = policy();
     state = applyHistoryCommit(state, {
       type: "turnOffDialog",
       open: true,
     }).state;
+    const open = search("while open", filters());
     const during = run(state, [
       submitted("submit", "while open"),
       submitted("replay", "while open"),
-      submitted("filters", "while open", filter),
-      {
-        type: "emission",
-        final: true,
-        query: "while open",
-        filters: filter,
-        nowMs: 0,
-      },
-      { type: "reveal" },
-      { type: "tick", nowMs: 99_999 },
+      { type: "admitted", mode: "auto", search: open },
+      { type: "kept", search: open },
+      { type: "action", search: open },
     ]);
     assert.deepEqual(
       during.records,
@@ -314,25 +238,16 @@ describe("the commit rule (SPEC-0014-R75)", () => {
       open: false,
     }).state;
     assert.equal(mayRecord(cancelled), true);
-    const after = run(cancelled, [
-      submitted("filters", "resumed", filter),
-      {
-        type: "emission",
-        final: true,
-        query: "resumed",
-        filters: filter,
-        nowMs: 0,
-      },
-      { type: "tick", nowMs: SEARCH_HISTORY_DWELL_MS },
-    ]);
+    // What was not recorded then is recorded by the next action.
+    const after = run(cancelled, [{ type: "action", search: open }]);
     assert.deepEqual(
       after.records,
-      ["resumed"],
+      ["while open"],
       "cancelling resumes recording",
     );
   });
 
-  test("dwell_does_not_start_a_search", async () => {
+  test("the_policy_starts_no_search_and_reads_no_clock", async () => {
     // The module owns no timer, no transport, and no session: it can only ask
     // for `record_search`. Comments are stripped so the prose above does not
     // count as code.
@@ -351,64 +266,20 @@ describe("the commit rule (SPEC-0014-R75)", () => {
     ]) {
       assert.equal(source.includes(forbidden), false, `${forbidden} is absent`);
     }
-    const { records, state } = run(policy(), [
-      submitted("filters", "budget", null),
-      {
-        type: "emission",
-        final: true,
-        query: "budget",
-        filters: null,
-        nowMs: 0,
-      },
-      { type: "tick", nowMs: SEARCH_HISTORY_DWELL_MS },
-    ]);
-    assert.deepEqual(records, ["budget"]);
-    assert.equal(state.pending?.recorded, true);
   });
 });
 
 describe("history entries as committed searches (SPEC-0014-R74)", () => {
   test("selecting_history_records_a_new_entry", () => {
-    const filter = filters();
-    const { records, state } = run(policy(), [
-      // A replay of a stored entry is a new committed search (R74, R75).
-      submitted("replay", "budget 2026", filter),
+    // A replay of a stored entry is a new committed search (R74, R75).
+    const { records } = run(policy(), [
+      submitted("replay", "budget 2026", filters()),
     ]);
     assert.deepEqual(records, ["budget 2026"]);
-    assert.deepEqual(
-      state.pending,
-      {
-        mode: "replay",
-        sessionId: 1,
-        query: "budget 2026",
-        filters: filter,
-        confirmed: true,
-        recorded: true,
-        deadline: null,
-      },
-      "a new session, not the old row",
-    );
   });
 });
 
-describe("the dwell arithmetic", () => {
-  test("dwell_delay_is_zero_at_the_deadline", () => {
-    const state = run(policy(), [
-      submitted("filters", "budget", null),
-      {
-        type: "emission",
-        final: true,
-        query: "budget",
-        filters: null,
-        nowMs: 250,
-      },
-    ]).state;
-    assert.equal(dwellDelay(state, 250), SEARCH_HISTORY_DWELL_MS);
-    assert.equal(dwellDelay(state, 2250), 0);
-    assert.equal(dwellDelay(state, 9000), 0);
-    assert.equal(dwellDelay(policy(), 0), null, "nothing pending, no timer");
-  });
-
+describe("filter comparison", () => {
   test("filters_equal_compares_predicates_not_objects", () => {
     assert.equal(filtersEqual(null, null), true);
     assert.equal(filtersEqual(null, filters()), false);

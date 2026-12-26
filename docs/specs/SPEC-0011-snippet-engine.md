@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.3 (plan `2026-12-25-search-ranking`, step S3.1, [ADR-0109](../adr/0109-the-words-of-a-query-are-read-once.md)), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); 0.2 |
+| Version | 0.4 (plan `2026-12-25-search-ranking`, step S5.1, [ADR-0111](../adr/0111-the-screen-says-what-happened.md): R30, snippets in every emission), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); 0.3 (plan `2026-12-25-search-ranking`, step S3.1, [ADR-0109](../adr/0109-the-words-of-a-query-are-read-once.md)), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); 0.2 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 4 — WP-4.10 (snippet engine and the snippet-scorer bake-off) |
 | Crates touched | `seeky-search` (`snippet/`: offset conversion, segmentation, windowing, highlighting, heuristic scorer; the engine-side call site); `seeky-core` (`SnippetScorer` trait slot and snippet types); `seeky-engine` (wiring and config projection); `seeky-infer` (model-backed scorers only, after the bake-off); `seeky-eval`/`tools/seeky-bench` (the two §6.2 metrics, report only) |
@@ -133,7 +133,7 @@ default changes without that report and, where a rule is set, an ADR
 | SPEC-0011-R28 | The bake-off shall compare the heuristic, bi-encoder, and cross-encoder scorers on the two metrics defined in §6.2 (snippet evidence-hit rate and span F1), each with 95 % CIs and a paired test, plus S3 latency, on the same frozen inputs; the report shall preregister the minimum effect before the run, and adoption shall require that effect with a CI excluding zero on at least one metric, no significant regression on the other, and S3 met; the outcome shall be a committed report and an ADR. | `seeky-bench` snippet-scorer mode; unit `snippet_metrics_match_reference_values` (hand-computed fixtures); gate/report row (§6.2); review of the pre-registration, report, and ADR | Open |
 | SPEC-0011-R29 | Where snippet scoring is cached, the key shall be `(query hash, sentence content hash, scorer variant)`, the cache shall be bounded by `snippets.cache_capacity`, entries shall be process-local and never persisted, and the key material shall never appear in a log, span, or event. | unit `scorer_cache_hit_avoids_model_call` (counting fake); unit `scorer_cache_is_bounded_and_not_persisted`; unit `scorer_cache_key_never_appears_in_logs` | Open |
 | | **Integration and compatibility (WP-4.10)** | | |
-| SPEC-0011-R30 | The engine shall compute snippets only in the Refined emission of SPEC-0010 §5.1, after diversity and final limits, for the results that emission will show, and shall report the `Snippets` stage and any `Degraded` event under `RankingStage::Snippets`; a snippet shall never delay the Instant or Hybrid emission. | integration `hybrid_emits_before_any_snippet_is_computed` (instrumented engine, barrier-synchronized); unit `snippet_degradation_reports_the_snippets_stage`; inspection of the pipeline call site | Implemented (WP-4.10) |
+| SPEC-0011-R30 | The engine shall compute snippets in every emission of SPEC-0010 §5.1, after its final limit, for the results that it shows (SPEC-0002-R80): `Instant` and `Hybrid` with the heuristic scorer only, which asks no model, so that no inference delays them; their cost counts within S1 and S2. `Refined` computes them after diversity. The engine shall report the `Snippets` stage and any `Degraded` event under `RankingStage::Snippets`. | integration `every_emission_carries_its_snippets`; unit `snippet_degradation_reports_the_snippets_stage`; inspection of the pipeline call site | Implemented (WP-4.10; ADR-0111, plan `2026-12-25-search-ranking`) |
 | SPEC-0011-R31 | `SearchHit.snippet` shall remain a single plain-text string in the v1 JSON payload and shall be exactly the snippet's `text`; structured fields (`start_utf8`, `end_utf8`, highlights, truncation flags, locator, strategy) shall travel only in the v2 result payload that SPEC-0002 v2 defines, never by changing a v1 field. | `v1_search_results_and_payload_are_unchanged` (SPEC-0002), `golden_lexical`, `golden_hybrid_cpu`; unit `search_hit_snippet_is_the_snippet_text` | Implemented (WP-4.10) |
 | SPEC-0011-R32 | The snippet engine's output shall be usable by the preview UI without parsing: a highlight is a byte range into the snippet `text`, and the shell alone escapes text for rendering. | unit `highlight_ranges_are_valid_into_the_snippet_text`; inspection of the payload contract (no markup, no HTML field) | Implemented (WP-4.10) |
 
@@ -453,7 +453,7 @@ fakes of the SPEC-0005 traits.
 | `challengers_run_behind_the_scorer_trait` + `cargo deny check bans` | unit / inspection | R27 |
 | `snippet_metrics_match_reference_values` + WP-4.10 pre-registration, report, and ADR | unit (`seeky-eval`) / benchmark / review | R28 |
 | `scorer_cache_hit_avoids_model_call`, `scorer_cache_is_bounded_and_not_persisted`, `scorer_cache_key_never_appears_in_logs` | unit | R29 |
-| `hybrid_emits_before_any_snippet_is_computed`, `snippet_degradation_reports_the_snippets_stage` + inspection | integration / unit | R30 |
+| `every_emission_carries_its_snippets`, `snippet_degradation_reports_the_snippets_stage` + inspection | integration / unit | R30 |
 | `v1_search_results_and_payload_are_unchanged`, `golden_lexical`, `golden_hybrid_cpu`, `search_hit_snippet_is_the_snippet_text` | integration (`seeky-engine`) / unit | R31 |
 | `highlight_ranges_are_valid_into_the_hit_snippet` (engine, `tests/progressive_sessions.rs`) + inspection | unit / inspection | R32 |
 
@@ -511,7 +511,7 @@ so gold spans and snippets are compared inside one passage.
 | S3 (Refined with snippets over the Hybrid ordering; reranking excluded per ADR-0027) | `sdc-m` | T1 CPU-only | ≤ 400 ms p95 | B0, B3 |
 | S4 (cancellation of a snippet pass, stale query) | `sdc-m` | T1 CPU-only | ≤ 5 ms | B0 |
 | Snippet evidence-hit rate and span F1 (heuristic vs bi-encoder vs cross-encoder, frozen inputs) | annotated subset of `sdc-test` (the pairs defined above) | T1 CPU-only | preregistered minimum effect with a CI excluding zero on ≥ 1 metric, no significant regression on the other, S3 met | WP-4.10 report |
-| S2 unchanged (snippets never run in Hybrid) | `sdc-m` | T1 CPU-only | ≤ 120 ms p95 | B0 |
+| S1 and S2 with the heuristic snippets of the first lists (R30) | `sdc-m` | T1 CPU-only | ≤ 30 ms and ≤ 120 ms p95 | the same build without snippets |
 
 A scorer that wins on quality but misses S3 is ineligible; a scorer that ties
 keeps the heuristic (methodology §6, §7).
@@ -582,6 +582,7 @@ needed, and §7 Q5 records the user-visible snippet-string change.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.4 | 2026-12-26 | [ADR-0111](../adr/0111-the-screen-says-what-happened.md), plan `2026-12-25-search-ranking`, step S5.1: R30. From step S5.6 on, every emission carries snippets; the first two use the heuristic scorer |
 | 0.3 | 2026-12-26 | R9, R11, and R13 change, since step S3.9, because the words of a query are read once ([ADR-0109](../adr/0109-the-words-of-a-query-are-read-once.md), plan `2026-12-25-search-ranking`): the terms are the concepts of SPEC-0010-R78, and the snippet has no list of stopwords of its own |
 | 0.1 | 2026-12-01 | Records only: section 6.1 now names the test that exists for R32 (`highlight_ranges_are_valid_into_the_hit_snippet`), as `tools/spec-tests` reports it; no requirement text changed. |
 | 0.1 | 2026-11-29 | Initial Draft for WP-4.10 |
