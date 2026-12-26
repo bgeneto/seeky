@@ -2,9 +2,10 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-26
-- **Amends:** [ADR-0078](0078-opt-in-standalone-image-ocr.md) decision 4 (the largest picture that is recognized)
+- **Amends:** [ADR-0078](0078-opt-in-standalone-image-ocr.md) decision 4 (the largest picture that is recognized), and
+  [ADR-0106](0106-every-file-can-be-found.md) decision 10 (after the update, pictures without text are read again once, too)
 - **Related:** [ADR-0058](0058-large-document-work-budgets.md), [ADR-0064](0064-memory-pressure-relief.md),
-  [ADR-0091](0091-extractor-recipe-versions.md), [ADR-0106](0106-every-file-can-be-found.md),
+  [ADR-0091](0091-extractor-recipe-versions.md), [SPEC-0008](../specs/SPEC-0008-document-extraction.md),
   [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md)
 
 ## Context
@@ -26,12 +27,15 @@ again while the file and the engine stay the same.
    `ocr.max_pixels_per_page` pixels, the page is drawn smaller, with the same proportions, so that it has no more than that. The size of a
    page is no reason to refuse it.
 2. **A picture above the limit is decoded and reduced.** A picture, or a page of a TIFF, with at most `ocr.image.max_decoded_pixels` pixels
-   (new, provisional 40,000,000) is decoded whole and reduced to `ocr.max_pixels_per_page`. Only a larger one is `ImageTooLarge`. The
-   limit on the size of the file stays.
-3. **An update tries again what had failed.** When a file is read again because its reader has a newer version (ADR-0091), the
-   transaction that stores this reading forgets the failed pages. The recognition of the file then counts as unfinished, as for the other
-   pages of a TIFF (ADR-0106, decision 10), so these pages are tried once more, also when recognition is switched on later. Pages that
-   have a result, or that hold no text, are not recognized again.
+   (new, provisional 40,000,000) is decoded whole and reduced to `ocr.max_pixels_per_page`. Only a larger one is `ImageTooLarge`. These
+   are two numbers: what may be decoded, and what the recognizer gets. The filter that looks at a picture before its recognition
+   (ADR-0078, decision 4) uses the first one, and so does the preview. The limit on the size of the file stays.
+3. **An update tries again what had failed.** The reader of pictures gets a new version for files without text (SPEC-0008-R38), so
+   the refused pictures come back; the readers of PDF and TIFF have theirs from ADR-0106. When a reading is stored with a higher version
+   than the one it replaces, whether or not the file changed too, the same transaction forgets the failed pages of the file, and a
+   recognition that failed as a whole. The recognition of the file then counts as unfinished, as for the other pages of a TIFF
+   (ADR-0106, decision 10), so these pages are tried once more, also when recognition is switched on later. Pages that have a result, or
+   that hold no text, are not recognized again.
 4. The version of the preprocessing does not rise, because pages within the limit are drawn as before.
 
 ## Consequences
@@ -42,8 +46,8 @@ again while the file and the engine stay the same.
   time. The step measures the peak. When recognition would pass O2 (1.0 GB), the new number becomes what fits.
 - After the update, pictures without text are read again once. This reads their header, not their pixels, and only the 14 refused
   ones and the failed ones are recognized.
-- A document that has text, and in which a single large page failed, is not read again by the update; its page is recognized when the
-  file changes. The real copy has no such document.
+- A document that has text, also recognized text, is not read again for this: a change for files without text does not reach it. When a
+  single page of it had failed, that page is tried when the file changes. The real copy has no such document.
 
 ## Alternatives considered
 
@@ -57,4 +61,7 @@ again while the file and the engine stay the same.
 ## Evidence / Revert
 
 - Counts of the real copy: plan `2026-12-25-search-ranking`, evidence, section 5, and findings B29 and B30.
+- Read by an independent reviewer on 2026-12-26: nothing brought the refused pictures back, a file that was touched at the update
+  kept its failure, a recognition that failed as a whole was never tried again, and the preview kept the old limit. Decisions 2 and 3
+  say so now.
 - To revert: refuse again above the limit. Texts that were recognized meanwhile stay.
