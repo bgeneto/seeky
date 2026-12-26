@@ -16,8 +16,8 @@ use seeky_core::{
     StoreError, TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
-    FirstStage, QueryEnvironment, RankingError, RankingOutcome, RerankCache, RerankWiring,
-    SearchParameters, SearchResult, search_with_ranking, search_with_ranking_in,
+    FirstStage, IndexState, QueryEnvironment, RankingError, RankingOutcome, RerankCache,
+    RerankWiring, SearchParameters, SearchResult, search_with_ranking, search_with_ranking_in,
     search_with_ranking_progressive_in, search_with_ranking_reranked,
 };
 use std::sync::Mutex;
@@ -382,9 +382,9 @@ fn run(
         None
     };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking(
         &SearchParameters {
@@ -430,9 +430,9 @@ fn run_ranking(
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking(
         &SearchParameters {
@@ -472,9 +472,9 @@ fn run_ranking_filtered(
             .collect(),
     );
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking(
         &SearchParameters {
@@ -507,9 +507,9 @@ fn run_ranking_in(
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking_in(
         &SearchParameters {
@@ -896,9 +896,9 @@ fn missing_indexes_leave_the_other_channels_serving() {
             filter_support: FilterSupport::FULL,
             allowed_files: None,
             first_stage: FirstStage {
-                lexical: None,
-                filename: Some(&filename),
-                vector: None,
+                lexical: IndexState::Off,
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
             },
             hydration: &store,
             dedupe_hydration: None,
@@ -2224,9 +2224,9 @@ fn run_ranking_reranked(
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking_reranked(
         &SearchParameters {
@@ -3192,9 +3192,9 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
     let vector_index = FakeVector { store: &store };
     let filename = FakeFilename { store: &store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        vector: Some(&vector_index),
-        filename: Some(&filename),
+        lexical: IndexState::Ready(&lexical),
+        vector: IndexState::Ready(&vector_index),
+        filename: IndexState::Ready(&filename),
     };
     let params = SearchParameters {
         query: "build log",
@@ -3376,9 +3376,9 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
         filter_support: FilterSupport::FULL,
         allowed_files: None,
         first_stage: FirstStage {
-            lexical: Some(&lexical),
-            filename: Some(&filename),
-            vector: Some(&vector),
+            lexical: IndexState::Ready(&lexical),
+            filename: IndexState::Ready(&filename),
+            vector: IndexState::Ready(&vector),
         },
         hydration: &store,
         dedupe_hydration: None,
@@ -3575,9 +3575,9 @@ fn reranked_emission_reuses_refined_snippets_for_unchanged_hits() {
     let lexical = FakeLexical { store: &store };
     let filename = FakeFilename { store: &store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: None,
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Off,
     };
     let params = SearchParameters {
         query: "chunk",
@@ -3670,9 +3670,9 @@ fn reranked_emission_reports_its_own_stages_in_telemetry() {
     let lexical = FakeLexical { store: &store };
     let filename = FakeFilename { store: &store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: None,
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Off,
     };
     let params = SearchParameters {
         query: "chunk",
@@ -3790,9 +3790,9 @@ fn reranker_receives_doc_context_without_leaking_into_snippets() {
         filter_support: FilterSupport::FULL,
         allowed_files: None,
         first_stage: FirstStage {
-            lexical: Some(&lexical),
-            vector: Some(&vector_index),
-            filename: Some(&filename),
+            lexical: IndexState::Ready(&lexical),
+            vector: IndexState::Ready(&vector_index),
+            filename: IndexState::Ready(&filename),
         },
         hydration: &store,
         dedupe_hydration: Some(&store),

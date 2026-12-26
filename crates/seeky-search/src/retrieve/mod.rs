@@ -5,29 +5,33 @@
 //! stamp its own duration, and it polls cancellation between retriever calls
 //! (R11).
 
+mod availability;
 pub mod dense;
 pub mod filename;
 pub mod lexical;
 
+pub use availability::{IndexState, Unanswered};
+
 use crate::RankingError;
 use seeky_core::{
     CancelToken, ChannelId, LengthConfig, Modality, NameHit, PassageId, RankingCandidateDepths,
-    RankingTag, RetrieverKind, UnitRef,
+    RankingTag, RetrieverKind, StoreError, UnitRef,
 };
 use std::time::Instant;
 
 /// The first-stage backends of one read snapshot (SPEC-0006 §4.4).
 ///
-/// A missing component is `None`: the channel is absent from the generation, not
-/// failing. `seeky-search` never names a store type for retrieval (R20).
+/// An index that the channel does not have is [`IndexState::Off`], and one that
+/// is there and cannot serve is [`IndexState::Unavailable`]. `seeky-search`
+/// never names a store type for retrieval (R20).
 #[derive(Clone, Copy)]
 pub struct FirstStage<'a> {
     /// Lexical backend.
-    pub lexical: Option<&'a dyn seeky_core::LexicalIndex>,
+    pub lexical: IndexState<'a, dyn seeky_core::LexicalIndex + 'a>,
     /// Filename backend.
-    pub filename: Option<&'a dyn seeky_core::FilenameIndex>,
+    pub filename: IndexState<'a, dyn seeky_core::FilenameIndex + 'a>,
     /// Dense backend of the query vector's modality.
-    pub vector: Option<&'a dyn seeky_core::VectorIndex>,
+    pub vector: IndexState<'a, dyn seeky_core::VectorIndex + 'a>,
 }
 
 /// One tagged first-stage ranking plus the raw scores needed by the challenger
@@ -97,6 +101,10 @@ pub struct Retrieval {
     pub candidate_cap_reached: bool,
     /// Stage durations for the v1.1 telemetry records.
     pub timings: RetrievalTimings,
+    /// The enabled indexes that did not answer (R77). Their rankings are empty.
+    pub unanswered: Unanswered,
+    /// Whether any enabled retriever answered.
+    pub answered: bool,
 }
 
 /// Inputs of one retrieval pass.
@@ -140,8 +148,8 @@ pub fn retrieve(
     cancel: Option<&CancelToken>,
 ) -> Result<Retrieval, RankingError> {
     poll(cancel)?;
-    let lexical_index = request.first_stage.lexical;
-    let filename_index = request.first_stage.filename;
+    let lexical_index = request.first_stage.lexical.ready();
+    let filename_index = request.first_stage.filename.ready();
     let analysis = request.analysis;
     let unit_filter = request.unit_filter;
     let length = request.length;
@@ -207,27 +215,71 @@ pub fn retrieve(
             }),
         )
     };
-    // The lexical failure keeps its v1 precedence over a filename one.
     let (lexical, lexical_ns) = lexical_run;
-    let lexical = lexical?;
     let (filename_hits, filename_ns) = filename_run;
-    let mut filename = filename_hits?;
     // A file without a passage is not shown yet.
-    filename.retain(|hit| hit.unit.passage().is_some());
+    let filename = filename_hits.map(|mut hits| {
+        hits.retain(|hit| hit.unit.passage().is_some());
+        hits
+    });
 
     poll(cancel)?;
     let started = Instant::now();
     let dense_ran = request.query_vector.is_some();
     let dense = dense::retrieve(
-        request.first_stage.vector,
+        request.first_stage.vector.ready(),
         request.query_vector,
         request.depths.dense,
         request.unit_filter,
         request.hydration,
         request.length,
-    )?;
+    );
     let dense_ns = dense_ran.then(|| elapsed_ns(started));
+    // A cancelled search stops here, before anything is said of its indexes.
     poll(cancel)?;
+
+    let mut unanswered = Unanswered::default();
+    let first_stage = request.first_stage;
+    let depths = request.depths;
+    let states = [
+        (
+            RetrieverKind::Lexical,
+            depths.lexical,
+            unavailable(first_stage.lexical),
+        ),
+        (
+            RetrieverKind::Filename,
+            depths.filename,
+            unavailable(first_stage.filename),
+        ),
+        (
+            RetrieverKind::Dense,
+            depths.dense,
+            unavailable(first_stage.vector),
+        ),
+    ];
+    for (retriever, depth, cause) in states {
+        if let Some(cause) = cause
+            && depth > 0
+        {
+            unanswered.record(retriever, cause);
+        }
+    }
+    // The lexical failure keeps its v1 precedence over a filename one.
+    let lexical = unanswered.settle(RetrieverKind::Lexical, lexical)?;
+    let filename = unanswered.settle(RetrieverKind::Filename, filename)?;
+    let dense = unanswered.settle(RetrieverKind::Dense, dense)?;
+
+    let answered = (lexical_index.is_some()
+        && depths.lexical > 0
+        && !unanswered.contains(RetrieverKind::Lexical))
+        || (filename_index.is_some()
+            && depths.filename > 0
+            && !unanswered.contains(RetrieverKind::Filename))
+        || (first_stage.vector.ready().is_some()
+            && dense_ran
+            && depths.dense > 0
+            && !unanswered.contains(RetrieverKind::Dense));
 
     let candidate_cap_reached = cap_reached(
         &request.depths,
@@ -264,7 +316,17 @@ pub fn retrieve(
             dense_ns,
             filename_ns,
         },
+        unanswered,
+        answered,
     })
+}
+
+/// The cause of an index that has to answer and cannot.
+fn unavailable<'a, I: ?Sized>(index: IndexState<'a, I>) -> Option<&'a StoreError> {
+    match index {
+        IndexState::Unavailable(cause) => Some(cause),
+        IndexState::Off | IndexState::Ready(_) => None,
+    }
 }
 
 /// One retriever's result with its own wall-clock duration.
@@ -550,9 +612,9 @@ mod tests {
                 visual: 0,
             },
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: Some(&vector),
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Ready(&vector),
             },
             hydration: &hydration,
             length: &length,
@@ -649,9 +711,9 @@ mod tests {
                 visual: 0,
             },
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: Some(&vector),
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Ready(&vector),
             },
             hydration: &hydration,
             length: &length,
@@ -864,9 +926,9 @@ mod tests {
             query_vector: None,
             depths,
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: None,
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
             },
             hydration: &hydration,
             length: &length,

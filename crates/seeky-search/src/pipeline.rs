@@ -23,7 +23,7 @@ use crate::outcome::{self, HitSources, RankingOutcome};
 use crate::progressive::{EmissionPayload, StageLog};
 use crate::query;
 use crate::rerank;
-use crate::retrieve::{self, FirstStage, RetrievalRequest};
+use crate::retrieve::{self, FirstStage, IndexState, RetrievalRequest};
 use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DedupeHydration, DedupeReport,
     DepthReport, DocId, DocumentMetadata, Emission, FileSet, FilterApplication, FilterKind,
@@ -251,7 +251,12 @@ fn run_layered(
     let progressive = progress.is_some();
     let limit = params.limit.max(1);
     let mut depths = ranking.candidate;
-    if params.query_vector.is_none() && !progressive {
+    // Without a query vector no dense retrieval runs. An index that cannot
+    // serve keeps its depth, so that it is said (R77).
+    if params.query_vector.is_none()
+        && !progressive
+        && !matches!(params.first_stage.vector, IndexState::Unavailable(_))
+    {
         depths.dense = 0;
     }
 
@@ -293,10 +298,22 @@ fn run_layered(
     // ADR-0055 / SPEC-0010-R61: when a strict Boolean or quoted-phrase
     // constraint is present, resolve the exact matching document set once and
     // push it down to every retriever (lexical, filename, dense).
-    let strict_files: Option<FileSet> = match (&analysis.boolean, params.first_stage.lexical) {
-        (Some(expr), Some(lexical)) => lexical
-            .matching_files(expr, base_unit_filter)
-            .map_err(RankingError::Index)?,
+    // Without the full text nothing can be checked, so the exact set is empty:
+    // no list holds a document that was not checked (R77).
+    let unreadable: StoreError;
+    let mut first_stage = params.first_stage;
+    let strict_files: Option<FileSet> = match (&analysis.boolean, first_stage.lexical) {
+        (Some(expr), IndexState::Ready(lexical)) => {
+            match lexical.matching_files(expr, base_unit_filter) {
+                Ok(files) => files,
+                Err(error) => {
+                    unreadable = StoreError::from(error);
+                    first_stage.lexical = IndexState::Unavailable(&unreadable);
+                    Some(FileSet::default())
+                }
+            }
+        }
+        (Some(_), IndexState::Unavailable(_)) => Some(FileSet::default()),
         _ => None,
     };
     let unit_filter = match &strict_files {
@@ -325,7 +342,7 @@ fn run_layered(
             analysis: &analysis,
             query_vector: query_vector.as_deref(),
             depths: instant_depths,
-            first_stage: params.first_stage,
+            first_stage,
             hydration: params.hydration,
             length: &ranking.length,
             filename_scoring: ranking.filename_scoring,
@@ -334,6 +351,22 @@ fn run_layered(
         },
         cancel,
     )?;
+    // An index that can serve has answered when no file is left to rank.
+    retrieval.answered |= no_file_passes
+        && ((depths.lexical > 0 && first_stage.lexical.ready().is_some())
+            || (depths.filename > 0 && first_stage.filename.ready().is_some())
+            || (depths.dense > 0 && first_stage.vector.ready().is_some()));
+    // The exact set needs the full text also when its depth is zero.
+    if analysis.boolean.is_some()
+        && let IndexState::Unavailable(cause) = first_stage.lexical
+    {
+        retrieval.unanswered.record(RetrieverKind::Lexical, cause);
+    }
+    // When no index can answer any more, fail before the first list.
+    if !(progressive && depths.dense > 0 && first_stage.vector.ready().is_some()) {
+        retrieval.unanswered.require_an_answer(retrieval.answered)?;
+    }
+    retrieval.unanswered.report(Emission::Instant, &mut events);
     let instant_units = retrieval.filename.len() + retrieval.lexical.len();
     record_event(
         &mut events,
@@ -446,21 +479,29 @@ fn run_layered(
     // Hybrid's own Retrieve stage: the dense channel, embedded lazily so the
     // Instant emission is never delayed by the model (SPEC-0002-R28).
     retrieve::poll(cancel)?;
+    if depths.dense > 0
+        && !no_file_passes
+        && let IndexState::Unavailable(cause) = first_stage.vector
+    {
+        retrieval.unanswered.record(RetrieverKind::Dense, cause);
+    }
     if let Some(options) = progress.as_mut()
         && depths.dense > 0
         && !no_file_passes
+        && !retrieval.unanswered.contains(RetrieverKind::Dense)
         && let Some(query) = options.dense.dense_query()
     {
         retrieve::poll(cancel)?;
         let started = Instant::now();
         let dense = retrieve::dense::retrieve(
-            params.first_stage.vector,
+            first_stage.vector.ready(),
             Some(&query.vector),
             depths.dense,
             unit_filter,
             params.hydration,
             &ranking.length,
-        )?;
+        );
+        let dense = retrieval.unanswered.settle(RetrieverKind::Dense, dense)?;
         let dense_ns = retrieve::elapsed_ns(started);
         retrieval.dense = dense.iter().map(|hit| hit.unit).collect();
         retrieval.rankings[2] = retrieve::FusionRanking {
@@ -474,7 +515,8 @@ fn run_layered(
         };
         retrieval.candidate_cap_reached |= retrieval.dense.len() == depths.dense;
         retrieval.timings.dense_ns = Some(dense_ns);
-        semantic_used = true;
+        semantic_used = !retrieval.unanswered.contains(RetrieverKind::Dense);
+        retrieval.answered |= semantic_used && first_stage.vector.ready().is_some();
         query_vector = Some(query.vector);
         query_embedding = query.timing;
         stage_log.record(
@@ -485,6 +527,10 @@ fn run_layered(
             retrieval.dense.len(),
         );
     }
+    retrieval.unanswered.require_an_answer(retrieval.answered)?;
+    retrieval.unanswered.report(Emission::Hybrid, &mut events);
+    let semantic_ran =
+        query_vector.is_some() && !retrieval.unanswered.contains(RetrieverKind::Dense);
     let dense_executed = query_vector.is_some() && depths.dense > 0;
     if !progressive && dense_executed {
         stage_log.record(
@@ -778,7 +824,7 @@ fn run_layered(
             .unwrap_or(&ranking.document),
         &ranking.length,
         &analysis,
-        &retrieval.rankings,
+        &retrieval,
         &survivors,
         &depths,
     );
@@ -978,6 +1024,7 @@ fn run_layered(
 
     // Refined: diversity, then snippets over the returned candidates. The class
     // budget may stop the pass at Hybrid (R19); the stages still report why.
+    retrieval.unanswered.report(Emission::Refined, &mut events);
     let dropped_by_cap = grouping.dropped_by_cap;
     // The reranked emission needs the pre-diversity groups for its
     // re-aggregation (R49) and pair selection (R44); only clone when a model may
@@ -1160,7 +1207,6 @@ fn run_layered(
                 wiring,
                 u64::try_from(options.started.elapsed().as_millis()).unwrap_or(u64::MAX),
             );
-        let semantic = query_vector.is_some();
         let timing = if params.telemetry {
             query_embedding.clone()
         } else {
@@ -1171,7 +1217,11 @@ fn run_layered(
             // single-slot cache so a Tier-2 upgrade of the same normalized
             // request re-runs only the reranked stage (SPEC-0002-R28). The copy
             // holds computed data only, never a lease or a snapshot (R31).
-            if let Some(sink) = options.handoff.as_deref_mut() {
+            // A list that lacks an index is not kept: the next search tries
+            // again (R77).
+            if retrieval.unanswered.is_empty()
+                && let Some(sink) = options.handoff.as_deref_mut()
+            {
                 sink.publish(RefinedState {
                     analysis: analysis.clone(),
                     retrieval: retrieval.clone(),
@@ -1201,7 +1251,7 @@ fn run_layered(
                     // one: the upgrade that reuses this state runs with the
                     // full budget (SPEC-0002-R28).
                     rerank_allowed: analysis.stage_budget.rerank_allowed,
-                    semantic_ran: semantic,
+                    semantic_ran,
                     query_embedding: timing.clone(),
                     snippet_reuse: snippet_reuse.clone(),
                 });
@@ -1219,7 +1269,7 @@ fn run_layered(
                     filter: refined_filter.clone(),
                     events: Vec::new(),
                     stages: Vec::new(),
-                    semantic_used: semantic,
+                    semantic_used: semantic_ran,
                     query_embedding: timing,
                 },
             )?;
@@ -1249,7 +1299,7 @@ fn run_layered(
                 filter: refined_filter,
                 events: Vec::new(),
                 stages: Vec::new(),
-                semantic_used: semantic,
+                semantic_used: semantic_ran,
                 query_embedding: timing,
             },
         )?;
@@ -1285,7 +1335,7 @@ fn run_layered(
         limit,
         refine_allowed,
         rerank_allowed,
-        semantic_ran: query_vector.is_some(),
+        semantic_ran,
         query_embedding: if params.telemetry {
             query_embedding
         } else {
@@ -1594,7 +1644,7 @@ fn run_reranked_stage(
                 &rerank_doc_config,
                 &ranking.length,
                 &analysis,
-                &retrieval.rankings,
+                &retrieval,
                 &survivors,
                 &depths,
                 reranked_units.as_ref(),
@@ -1841,6 +1891,9 @@ fn run_reranked_stage(
     let shortfall = limit.saturating_sub(hits.len());
     let ranked_hits = outcome::ranked_hits(&hits, &units, &ranks_by_unit);
     let length_report = document.as_ref().map(|report| report.length.clone());
+    if rerank_ran {
+        retrieval.unanswered.report(Emission::Reranked, &mut events);
+    }
     // The Reranked emission closes a progressive pass whose Refined update was
     // already delivered (and marked non-final). A rerank that failed open keeps
     // the Refined ordering and reports why; it is never fabricated without a
@@ -2603,12 +2656,12 @@ fn aggregate_documents(
     config: &seeky_core::DocumentConfig,
     length: &seeky_core::LengthConfig,
     analysis: &QueryAnalysis,
-    rankings: &[retrieve::FusionRanking],
+    retrieval: &retrieve::Retrieval,
     survivors: &[(ChunkContext, f64)],
     depths: &RankingCandidateDepths,
 ) -> Option<DocumentLayerReport> {
     aggregate_documents_scoped(
-        grouping, config, length, analysis, rankings, survivors, depths, None,
+        grouping, config, length, analysis, retrieval, survivors, depths, None,
     )
 }
 
@@ -2618,7 +2671,7 @@ fn aggregate_documents_scoped(
     config: &seeky_core::DocumentConfig,
     length: &seeky_core::LengthConfig,
     analysis: &QueryAnalysis,
-    rankings: &[retrieve::FusionRanking],
+    retrieval: &retrieve::Retrieval,
     survivors: &[(ChunkContext, f64)],
     depths: &RankingCandidateDepths,
     scored_units: Option<&HashSet<UnitRef>>,
@@ -2641,7 +2694,8 @@ fn aggregate_documents_scoped(
     }
     // `title` reads the raw filename score of the ordinal-0 passage the
     // retriever surfaced (§5.4); those are exactly the filename ranking's units.
-    let filename_scores: BTreeMap<UnitRef, f32> = rankings
+    let filename_scores: BTreeMap<UnitRef, f32> = retrieval
+        .rankings
         .iter()
         .find(|ranking| ranking.tag.retriever == RetrieverKind::Filename)
         .map(|ranking| {
@@ -2658,12 +2712,16 @@ fn aggregate_documents_scoped(
             evidence.filename_score = Some(*score);
         }
     }
-    // `consensus` counts only the rankings the pass enabled (R25); the
-    // denominator is the configured count, so an enabled but empty ranking still
-    // lowers consensus rather than disappearing from it.
-    let enabled_rankings: Vec<RankingEvidence> = rankings
+    // `consensus` counts only the rankings the pass enabled (R25) whose index
+    // answered (R77); an enabled but empty ranking still lowers consensus
+    // rather than disappearing from it.
+    let enabled_rankings: Vec<RankingEvidence> = retrieval
+        .rankings
         .iter()
-        .filter(|ranking| ranking_enabled(ranking.tag.retriever, depths))
+        .filter(|ranking| {
+            ranking_enabled(ranking.tag.retriever, depths)
+                && !retrieval.unanswered.contains(ranking.tag.retriever)
+        })
         .map(|ranking| RankingEvidence {
             tag: ranking.tag.clone(),
             units: ranking.units.clone(),
@@ -2878,9 +2936,10 @@ impl<'a> SearchFilters<'a> {
 /// SPEC-0002-R22: a backend that does not declare `supports_pushdown` makes the
 /// caller post-filter and report `Post`, never `Pushdown`.
 fn backends_take_files(params: &SearchParameters<'_>, depths: &RankingCandidateDepths) -> bool {
-    let lexical = params.first_stage.lexical.filter(|_| depths.lexical > 0);
-    let filename = params.first_stage.filename.filter(|_| depths.filename > 0);
-    let vector = params.first_stage.vector.filter(|_| depths.dense > 0);
+    let first_stage = params.first_stage;
+    let lexical = first_stage.lexical.ready().filter(|_| depths.lexical > 0);
+    let filename = first_stage.filename.ready().filter(|_| depths.filename > 0);
+    let vector = first_stage.vector.ready().filter(|_| depths.dense > 0);
     let declared = |descriptor: &BackendDescriptor| descriptor.supports_pushdown;
     lexical.is_none_or(|index| declared(index.descriptor()))
         && filename.is_none_or(|index| declared(index.descriptor()))
@@ -2970,7 +3029,7 @@ mod tests {
     use crate::progressive::{EmissionObserver, EmissionPayload, ProgressiveOptions};
     use crate::query::QueryEnvironment;
     use crate::rerank::RerankWiring;
-    use crate::retrieve::FirstStage;
+    use crate::retrieve::{FirstStage, IndexState};
     use crate::snippet::SnippetWiring;
     use seeky_core::{
         BackendDescriptor, ChunkContext, DedupeHydration, DocumentDigest, Emission, FileId,
@@ -3174,9 +3233,9 @@ mod tests {
             filter_support: FilterSupport::FULL,
             allowed_files: None,
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: None,
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
             },
             hydration: &hydration,
             dedupe_hydration: Some(&hydration),
@@ -3270,9 +3329,9 @@ mod tests {
             filter_support: FilterSupport::FULL,
             allowed_files: None,
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: None,
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
             },
             hydration: &hydration,
             dedupe_hydration: Some(&hydration),

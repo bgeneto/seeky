@@ -1396,6 +1396,22 @@ fn semantic_ready(state: &Inner) -> bool {
     provisioning(state).is_none_or(|link| link.capabilities().is_ready(CapabilityKind::Semantic))
 }
 
+/// Whether a model makes the query vector of a search: semantic search is
+/// neither unavailable nor failed, and a model is loaded or installed. Without
+/// one the vectors are not asked, and a missing vector index is not said
+/// (SPEC-0010-R77).
+fn has_query_model(state: &Inner) -> bool {
+    if let Some(link) = provisioning(state)
+        && matches!(
+            link.capabilities().state(CapabilityKind::Semantic),
+            CapabilityState::Unavailable | CapabilityState::Failed(_)
+        )
+    {
+        return false;
+    }
+    state.engine.lock().is_ok_and(|slot| slot.is_some()) || text_model_dir(state).is_ok()
+}
+
 /// Whether the loaded model is the one the active generation's recipe names
 /// (SPEC-0013-R20). A different model, variant, or embedding space never
 /// serves a dense query.
@@ -6117,6 +6133,13 @@ impl Engine {
                 .as_ref()
                 .map(|filter| snapshot.filter_file_set(filter))
                 .transpose()?;
+            let lexical = snapshot.lexical();
+            let filename = snapshot.filename();
+            let vector = if has_query_model(&self.inner) {
+                snapshot.vector(seeky_core::Modality::Text)
+            } else {
+                Ok(None)
+            };
             // S3.4: the pass predicts with the rolling measured cost and
             // reports the cost it measured back to it.
             let rerank_clock = self
@@ -6142,9 +6165,9 @@ impl Engine {
                     filter_support: FilterSupport::FULL,
                     allowed_files: allowed.as_ref(),
                     first_stage: seeky_search::FirstStage {
-                        lexical: snapshot.lexical()?,
-                        filename: snapshot.filename()?,
-                        vector: snapshot.vector(seeky_core::Modality::Text)?,
+                        lexical: lexical.as_ref().copied().into(),
+                        filename: filename.as_ref().copied().into(),
+                        vector: vector.as_ref().copied().into(),
                     },
                     hydration: &snapshot,
                     dedupe_hydration: Some(&snapshot),
@@ -6162,6 +6185,15 @@ impl Engine {
         // document groups, duplicate clusters, and every path. Build it before
         // the outcome's fields are moved into the v1 shape.
         let ranking_diagnostics = outcome.diagnostics();
+        let vectors_missing = outcome.events.iter().any(|event| {
+            matches!(
+                event,
+                seeky_core::RankingEvent::Degraded {
+                    reason: seeky_core::DegradeReason::NoVectors,
+                    ..
+                }
+            )
+        });
         let result = outcome.into_result();
         let backend = self
             .inner
@@ -6174,7 +6206,7 @@ impl Engine {
         let response = SearchResponse {
             hits: result.hits,
             backend,
-            semantic_used: query_vector.is_some(),
+            semantic_used: query_vector.is_some() && !vectors_missing,
             took_ms: started.elapsed().as_millis() as u64,
         };
         let telemetry = if options.telemetry {
@@ -7320,9 +7352,13 @@ fn run_session_worker(inner: &Arc<Inner>, job: &SessionJob, state: &Arc<SessionS
 struct LeasedReader<'a> {
     store: &'a Store,
     lease: &'a Arc<seeky_store::GenerationLease>,
-    lexical: Option<seeky_core::BackendDescriptor>,
-    filename: Option<seeky_core::BackendDescriptor>,
-    vector: Option<(seeky_core::BackendDescriptor, seeky_core::VectorSpace)>,
+    // What the first snapshot of the pass said of each index.
+    lexical: std::result::Result<Option<seeky_core::BackendDescriptor>, seeky_core::StoreError>,
+    filename: std::result::Result<Option<seeky_core::BackendDescriptor>, seeky_core::StoreError>,
+    vector: std::result::Result<
+        Option<(seeky_core::BackendDescriptor, seeky_core::VectorSpace)>,
+        seeky_core::StoreError,
+    >,
     /// Snapshots this pass opened; the two-tier test reads it through
     /// `Engine::session_store_reads_for_test` to prove an upgrade reads none.
     reads: &'a AtomicUsize,
@@ -7401,28 +7437,35 @@ impl LeasedReader<'_> {
             .map_err(|_| seeky_core::IndexError::Unavailable { kind })
     }
 
-    fn lexical_adapter(&self) -> Option<LeasedLexical<'_>> {
-        self.lexical.as_ref().map(|descriptor| LeasedLexical {
+    fn lexical_adapter(
+        &self,
+    ) -> std::result::Result<Option<LeasedLexical<'_>>, &seeky_core::StoreError> {
+        let descriptor = self.lexical.as_ref()?;
+        Ok(descriptor.as_ref().map(|descriptor| LeasedLexical {
             reader: self,
             descriptor,
-        })
+        }))
     }
 
-    fn filename_adapter(&self) -> Option<LeasedFilename<'_>> {
-        self.filename.as_ref().map(|descriptor| LeasedFilename {
+    fn filename_adapter(
+        &self,
+    ) -> std::result::Result<Option<LeasedFilename<'_>>, &seeky_core::StoreError> {
+        let descriptor = self.filename.as_ref()?;
+        Ok(descriptor.as_ref().map(|descriptor| LeasedFilename {
             reader: self,
             descriptor,
-        })
+        }))
     }
 
-    fn vector_adapter(&self) -> Option<LeasedVector<'_>> {
-        self.vector
-            .as_ref()
-            .map(|(descriptor, space)| LeasedVector {
-                reader: self,
-                descriptor,
-                space,
-            })
+    fn vector_adapter(
+        &self,
+    ) -> std::result::Result<Option<LeasedVector<'_>>, &seeky_core::StoreError> {
+        let instance = self.vector.as_ref()?;
+        Ok(instance.as_ref().map(|(descriptor, space)| LeasedVector {
+            reader: self,
+            descriptor,
+            space,
+        }))
     }
 }
 
@@ -7648,16 +7691,13 @@ fn run_session_pass(
         };
         let lexical = snapshot
             .lexical()
-            .map_err(|error| SessionError::from_store(&error))?
-            .map(|index| index.descriptor().clone());
+            .map(|index| index.map(|index| index.descriptor().clone()));
         let filename = snapshot
             .filename()
-            .map_err(|error| SessionError::from_store(&error))?
-            .map(|index| index.descriptor().clone());
+            .map(|index| index.map(|index| index.descriptor().clone()));
         let vector = snapshot
             .vector(seeky_core::Modality::Text)
-            .map_err(|error| SessionError::from_store(&error))?
-            .map(|index| (index.descriptor().clone(), index.space().clone()));
+            .map(|index| index.map(|index| (index.descriptor().clone(), index.space().clone())));
         (
             allowed,
             LeasedReader {
@@ -7673,7 +7713,26 @@ fn run_session_pass(
     };
     let lexical_adapter = reader.lexical_adapter();
     let filename_adapter = reader.filename_adapter();
-    let vector_adapter = reader.vector_adapter();
+    let vector_adapter = if has_query_model(inner) {
+        reader.vector_adapter()
+    } else {
+        Ok(None)
+    };
+    let lexical = lexical_adapter.as_ref().map(|adapter| {
+        adapter
+            .as_ref()
+            .map(|adapter| adapter as &dyn seeky_core::LexicalIndex)
+    });
+    let filename = filename_adapter.as_ref().map(|adapter| {
+        adapter
+            .as_ref()
+            .map(|adapter| adapter as &dyn seeky_core::FilenameIndex)
+    });
+    let vector = vector_adapter.as_ref().map(|adapter| {
+        adapter
+            .as_ref()
+            .map(|adapter| adapter as &dyn seeky_core::VectorIndex)
+    });
     let params = seeky_search::SearchParameters {
         query: &job.query,
         query_vector: None,
@@ -7682,15 +7741,9 @@ fn run_session_pass(
         filter_support: FilterSupport::FULL,
         allowed_files: allowed.as_ref(),
         first_stage: seeky_search::FirstStage {
-            lexical: lexical_adapter
-                .as_ref()
-                .map(|adapter| adapter as &dyn seeky_core::LexicalIndex),
-            filename: filename_adapter
-                .as_ref()
-                .map(|adapter| adapter as &dyn seeky_core::FilenameIndex),
-            vector: vector_adapter
-                .as_ref()
-                .map(|adapter| adapter as &dyn seeky_core::VectorIndex),
+            lexical: lexical.map_err(|cause| *cause).into(),
+            filename: filename.map_err(|cause| *cause).into(),
+            vector: vector.map_err(|cause| *cause).into(),
         },
         hydration: &reader,
         dedupe_hydration: Some(&reader),
@@ -7744,6 +7797,12 @@ fn run_session_pass(
     let handoff_enabled = job.options.stop_after == Some(seeky_core::Emission::Refined)
         && job.ranking.rerank.enabled
         && reranker.is_some();
+    // The record of an earlier pass ends here. This pass stores its own, and
+    // none when an index did not answer, so that the upgrade never replaces its
+    // list and what it lacks with an older one (SPEC-0010-R77).
+    if handoff_enabled {
+        clear_refined_handoff(inner);
+    }
     let mut options = ProgressiveOptions {
         observer: &mut observer,
         dense: &mut dense,

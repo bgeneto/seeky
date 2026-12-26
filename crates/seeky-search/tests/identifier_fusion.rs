@@ -28,7 +28,8 @@ use seeky_core::{
     StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
-    FirstStage, QueryEnvironment, RankingOutcome, SearchParameters, search_with_ranking_in,
+    FirstStage, IndexState, QueryEnvironment, RankingOutcome, SearchParameters,
+    search_with_ranking_in,
 };
 use std::sync::Mutex;
 
@@ -387,9 +388,9 @@ impl Fixture {
                 filter_support: seeky_core::FilterSupport::FULL,
                 allowed_files: None,
                 first_stage: FirstStage {
-                    lexical: Some(&self.lexical),
-                    filename: Some(&self.filename),
-                    vector,
+                    lexical: IndexState::Ready(&self.lexical),
+                    filename: IndexState::Ready(&self.filename),
+                    vector: vector.map_or(IndexState::Off, IndexState::Ready),
                 },
                 hydration: &self.hydration,
                 dedupe_hydration: None,

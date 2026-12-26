@@ -1914,8 +1914,12 @@ pub enum DegradeReason {
     RerankerBudget,
     /// The request was cancelled.
     Cancelled,
-    /// The active generation cannot hydrate vectors.
+    /// The vector index did not answer (SPEC-0010-R77).
     NoVectors,
+    /// The full-text index did not answer (SPEC-0010-R77).
+    NoLexical,
+    /// The index of names did not answer (SPEC-0010-R77).
+    NoNames,
     /// The index recorded no digest.
     MissingDigest,
     /// No snippet scorer is provisioned.

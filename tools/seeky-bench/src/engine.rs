@@ -6,10 +6,10 @@ use crate::environment::{self, EvaluationSettings, RunConfig};
 use crate::{Failure, Result, ranking};
 use seeky_engine::indexing::{FileClass, class_of_ext};
 use seeky_engine::{
-    Backend, ComponentRole, ComponentStatus, DepthReport, DerivedSet, Engine, EngineConfig,
-    EngineEvents, FilterReport, FolderFilter, IndexHealth, IndexProgress, MetadataFilter,
-    RankingConfig, Root, SearchOptions, SearchOutcome, SearchPoll, SearchRequest,
-    SearchSessionOptions, SearchUpdate, SessionOutcome,
+    Backend, ComponentRole, ComponentStatus, DegradeReason, DepthReport, DerivedSet, Engine,
+    EngineConfig, EngineEvents, FilterReport, FolderFilter, IndexHealth, IndexProgress,
+    MetadataFilter, RankingConfig, RankingEvent, Root, SearchOptions, SearchOutcome, SearchPoll,
+    SearchRequest, SearchSessionOptions, SearchUpdate, SessionOutcome,
 };
 use seeky_eval::{
     DerivedSetInfo, IndexReaders, ModelInfo, PipelineInfo, RankingOrigin, SystemInfo,
@@ -26,6 +26,9 @@ pub const SIDECAR_NAME: &str = "index.metadata.json";
 pub(crate) const SIDECAR_SCHEMA: u32 = 2;
 /// How long a run waits until the derived sets of its index are current.
 const DERIVED_SETS_LIMIT: Duration = Duration::from_secs(600);
+/// Starts the refusal of a run in which an index did not answer. The commands on
+/// a private index show these words, which name no file.
+pub(crate) const INDEX_UNANSWERED: &str = "INDEX_UNANSWERED";
 
 /// A documented development path (`SEEKY_MODEL_DIR`, `SEEKY_ORT_LIB`), read by
 /// the harness and passed to the engine because a release build of the engine
@@ -319,7 +322,7 @@ impl EngineAdapter {
     /// # Errors
     ///
     /// A search that fails or stops, a list of another ranking than that of the
-    /// run, and an error of `each`.
+    /// run, a list that lacks an index, and an error of `each`.
     pub fn run_session(
         &self,
         request: &SearchRequest,
@@ -338,6 +341,7 @@ impl EngineAdapter {
                             "a list does not have the ranking of the run",
                         ));
                     }
+                    refuse_unanswered(&update.events)?;
                     each(update)?;
                 }
                 SearchPoll::Timeout => {}
@@ -1065,9 +1069,30 @@ pub fn aggregate_filter_mode(saw_filter: bool, saw_post: bool) -> &'static str {
     }
 }
 
+/// A list that lacks an index does not measure the search, so it ends the run
+/// with the reason (SPEC-0010-R77).
+fn refuse_unanswered(events: &[RankingEvent]) -> Result<()> {
+    let index = events.iter().find_map(|event| match event {
+        RankingEvent::Degraded { reason, .. } => match reason {
+            DegradeReason::NoLexical => Some("the full text"),
+            DegradeReason::NoNames => Some("the index of names"),
+            DegradeReason::NoVectors => Some("the vector index"),
+            _ => None,
+        },
+        RankingEvent::Stage(_) => None,
+    });
+    match index {
+        Some(index) => Err(Failure::engine(format!(
+            "{INDEX_UNANSWERED}: {index} did not answer a search, so the run gives no numbers"
+        ))),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seeky_engine::{Emission, RankingStage};
 
     /// Records the registration order of [`register_then_measure`].
     #[derive(Default)]
@@ -1104,6 +1129,29 @@ mod tests {
             self.push("benchmark");
             Ok(())
         }
+    }
+
+    // SPEC-0010-R77
+    #[test]
+    fn a_run_in_which_an_index_did_not_answer_fails_with_the_reason() {
+        let degraded = |reason| RankingEvent::Degraded {
+            emission: Emission::Hybrid,
+            stage: RankingStage::Retrieve,
+            reason,
+        };
+        for (reason, index) in [
+            (DegradeReason::NoLexical, "the full text"),
+            (DegradeReason::NoNames, "the index of names"),
+            (DegradeReason::NoVectors, "the vector index"),
+        ] {
+            let failure = refuse_unanswered(&[degraded(reason)]).expect_err("no numbers");
+            assert!(failure.message.contains(index), "{}", failure.message);
+            // The commands on a private index hide the words of the engine.
+            let shown = crate::private_index::unsaid("a search failed", failure);
+            assert!(shown.message.contains(index), "{}", shown.message);
+        }
+        // Another stage that fails open leaves the list a measure.
+        refuse_unanswered(&[degraded(DegradeReason::RerankerError)]).expect("a measure");
     }
 
     // SPEC-0003-R43

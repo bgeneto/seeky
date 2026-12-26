@@ -136,7 +136,7 @@ pub use rerank::{
     Pair, PassClock, RerankCache, RerankReport, RerankRequest, RerankTime, RerankWiring,
     confident_filename_skip, run as run_rerank, select_pairs,
 };
-pub use retrieve::FirstStage;
+pub use retrieve::{FirstStage, IndexState, Unanswered};
 pub use seeky_core::SearchHit;
 pub use snippet::{
     BatchOutcome, ExtractOptions, ExtractOutcome, HEURISTIC_VERSION, HeuristicScorer, PassageInput,

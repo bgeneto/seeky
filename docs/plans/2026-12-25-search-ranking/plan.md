@@ -274,7 +274,7 @@ are equal.
 - [x] S2.6 Find out why 148 PDFs larger than 1 KB have no text, record the exact reason, and
   repair what is ours: a signature that does not stand first, and pages whose text has no
   letter (SPEC-0008-R37)
-- [ ] S2.7 When one index is not available, the search answers with the others and says so
+- [x] S2.7 When one index is not available, the search answers with the others and says so
 - [x] S2.8 Typed filters act before the cut, in text, names, and meaning
 - [x] S2.9 "Today" is the day of the user: the shell sends its offset from UTC
 - [~] S2.10 (two commits: the dates with S2.9, and `in:`, which needs S2.8) `in:` takes the
@@ -1148,3 +1148,8 @@ for new indexing; a tie keeps what exists.
   refused, and the preview shows it. A new reading forgets the pages that had failed, and a recognition that failed as a
   whole, so both are tried once more. In the review, a file whose recognizer was only missing would have been marked as
   unfinished; corrected, with a test.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.7: a search ranks with the indexes that answer and says which one did not. It
+  fails only when none can answer. An exact query without the full text is empty, because nothing could be checked.
+  `seeky-bench` refuses a run in which an index did not answer. An upgrade by the reranker could have replaced a list
+  that lacks an index with an older one; corrected, with a test. 23 errors put back on purpose were found by the tests.
+  Next to the filters of S2.8: when no file passes, no index is asked and none is missing.

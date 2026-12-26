@@ -31,8 +31,8 @@ use seeky_core::{
     StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
-    FirstStage, RankingOutcome, RerankCache, SearchParameters, length_bias, search_with_ranking_in,
-    search_with_ranking_reranked_in,
+    FirstStage, IndexState, RankingOutcome, RerankCache, SearchParameters, length_bias,
+    search_with_ranking_in, search_with_ranking_reranked_in,
 };
 
 /// Embedding dimension of the synthetic vectors.
@@ -432,9 +432,9 @@ fn run(
         filter_support: seeky_core::FilterSupport::FULL,
         allowed_files: None,
         first_stage: FirstStage {
-            lexical: Some(&lexical),
-            filename: Some(&filename),
-            vector: Some(&vector),
+            lexical: IndexState::Ready(&lexical),
+            filename: IndexState::Ready(&filename),
+            vector: IndexState::Ready(&vector),
         },
         hydration: &hydration,
         dedupe_hydration: None,

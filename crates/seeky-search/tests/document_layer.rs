@@ -22,7 +22,8 @@ use seeky_core::{
     RankingConfig, Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
-    DocumentSignal, FirstStage, RankingOutcome, SearchParameters, search_with_ranking_in,
+    DocumentSignal, FirstStage, IndexState, RankingOutcome, SearchParameters,
+    search_with_ranking_in,
 };
 
 /// Embedding dimension of the synthetic vectors.
@@ -404,9 +405,9 @@ fn run(corpus: &Corpus, query: &str, config: &RankingConfig) -> RankingOutcome {
             filter_support: seeky_core::FilterSupport::FULL,
             allowed_files: None,
             first_stage: FirstStage {
-                lexical: Some(&lexical),
-                filename: Some(&filename),
-                vector: Some(&vector),
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Ready(&vector),
             },
             hydration: &hydration,
             dedupe_hydration: None,
