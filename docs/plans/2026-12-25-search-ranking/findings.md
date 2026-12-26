@@ -147,6 +147,12 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C55 | The optional full-text engine behind the feature `lexical-challenger` fails at random when it commits on Windows. No check of the CI builds it | E | S10.2: repair it, or remove the engine that nothing uses |
 | C56 | Two engine tests fail at times when many run at once: `companions_commit_in_single_transaction_and_emit_job_finished` counts one commit too many, and `no_update_after_shutdown_begins` | M | S10.1 |
 | C57 | Without the rule "a word followed by an extension", a query such as `Contrato de Prestação de Serviços em pdf` was of the type *conceptual*, where a name counts a tenth: files with one word of the name came before the file with all of them. The exact questions lost 5.1 points | M | S3.5 (the rule stays for now), S4.11 (the types go) |
+| C49 | A public file that the checking model calls "a little related" got the grade 0 of the rule, with that model as its checker. Recall and MRR count such a file as relevant | W | S1.16 (D28) |
+| C50 | The lists of the pool name questions that `trim` removes later, and `draft` refuses such lists: the order of the work was not written down whole | W | S1.16 |
+| C51 | `trim` could cut a set below 50 questions of a kind; only the next command refused it, after the questions were gone | W | S1.6 |
+| C52 | The stored answers of `pool_drafter draft` had the number of a question and not its text. A new draft of the set gives the number to another question | W | S1.16 |
+| C53 | A run without the text model cannot open an index when `SEEKY_OCR_DIR` names a pack, and `blind` does not say why | W | S1.9 |
+| C58 | `qrels-drafter apply-review` leaves a passage as the evidence of a file when a checker gives the passage the grade 0 and keeps that of the file; `judgments add-pool` then refuses the pool. It happened once in 11,126 pairs, and the evidence was taken out by hand. (C54 to C57 are findings of the later waves) | M | S10.1 |
 
 ## D. Speed and wasted work
 

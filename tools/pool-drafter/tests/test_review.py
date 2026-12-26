@@ -453,6 +453,19 @@ class ReplyTests(ReviewFixture):
         reply = " thinkingchecking</think>Here it is: " + accept_reply("q1")
         self.assertEqual(parse_review_reply(reply, self.evidence("q1"))["verdict"], "accept")
 
+    def test_an_accept_that_lists_the_grades_of_the_draft_changes_nothing(self):
+        evidence = self.evidence("q1")
+        document = {"document_id": "doc-a", "draft_grade": 2, "grade": 2,
+                    "evidence_passage_ids": ["doc-a:p:b-0001"], "subtopic_labels": [], "reason": "covers it"}
+        passage = {"passage_id": "doc-a:p:b-0001", "draft_grade": 2, "grade": 2, "reason": "the answer"}
+        reply = {**json.loads(accept_reply("q1")), "document_grades": [document], "passage_grades": [passage]}
+        row = parse_review_reply(json.dumps(reply), evidence)
+        self.assertEqual((row["verdict"], row["document_grades"], row["passage_grades"]), ("accept", [], []))
+        # One other grade among them is a change, and an accept has none.
+        for changed in ({"passage_grades": [dict(passage, grade=1)]}, {"document_grades": [dict(document, grade=1)]}):
+            with self.subTest(changed), self.assertRaises(ReviewError):
+                parse_review_reply(json.dumps({**reply, **changed}), evidence)
+
     def test_json_inside_a_think_block_is_parsed(self):
         # A reasoning endpoint can leave the answer inside the think block;
         # stripping the block first used to delete the only object.

@@ -2120,9 +2120,11 @@ def trim(draft_dir: Path, *, per_kind: int | None = None) -> dict[str, Any]:
     for question in [*queries.values(), *negatives.values()]:
         if question["provenance"]["state"] in ("verified", "adjudicated"):
             accepted.setdefault((question["kind"], question["split"]), []).append(question["_id"])
-    # A kind without an accepted question would make the number 0 and remove
-    # every question, so it is refused like a number that is too high.
-    number = per_kind or max(1, min(len(accepted[kind, split]) for kind in KINDS for split in SPLITS))
+    # A number below the smallest group of such a set would cut every kind to a
+    # set that no `freeze-split` accepts. A smaller one, for a trial, is asked for.
+    number = per_kind or max(
+        FAMILY_SET_MINIMUM, min(len(accepted[kind, split]) for kind in KINDS for split in SPLITS)
+    )
     for kind in KINDS:
         for split in SPLITS:
             if len(accepted[kind, split]) < number:

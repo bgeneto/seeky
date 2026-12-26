@@ -12,19 +12,11 @@
 
 ## Current state
 
-- **Next:** the questions of `sdc-desk-v1` (S1.6, S1.16), then the report (S1.9), with indexes and records made by the
-  last commit of the wave: those of the days before have the faults C33 to C35.
-- **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
-  `pool_drafter draft-questions`, `judgments draft`, `seeky-bench blind --lists` for the three systems of the pool,
-  `pool_drafter check-others` and `apply-review` of its rejections (D24), `review-questions`, `apply-review`,
-  `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
-  `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
-- **Wave 2** is on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1 (D25). Its
-  steps are done and its records accepted (D26). Open are the gates, which wait for the report of S1.9.
-- **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. All its steps are done:
-  the words of a query are read once, with their forms, and the full text, the names, the snippet, the coverage, the
-  marks, and the previews read them. Next are its gates and its pull request.
-- **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
+- **Next:** the time gates of Waves 2 and 3 on a quiet computer: S1, S2, R1, R2, R5, and O2 with large pictures.
+- **Work in progress:** none on this branch. Every step of Waves 1, 2, and 3 is done, and the quality gate of Wave 3
+  holds. The later waves are on branches that start from this one: `-5` (the screen), then `-4` (one score).
+- **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
+  maintainer (D16) does no more work; its 9,203 answers stay.
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -214,7 +206,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
 - [x] S1.15 Corpus, second half: the profile `sdc-desk`, built on demand and not committed. It
   puts these parts together with long files, copies, source code, scans, and texts of public
   datasets, with their pins and notices; a test checks the proportions of a real desk
-- [~] S1.6 Queries of `sdc-desk` that are made from their target, at least 50 distinct ones of
+- [x] S1.6 Queries of `sdc-desk` that are made from their target, at least 50 distinct ones of
   each kind in `dev` and in `test`, split by document, with the lengths of real use: name; name
   and detail; title; title and detail; content; number swapped; function words; folder; file
   without text; scan; copies; data file; code number, also in lower case; quotes and minus; typed
@@ -227,7 +219,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
 - [x] S1.8 `seeky-bench blind`: writes one HTML file, which opens without a server, with two lists
   for each query, sides at random, "left / right / the same". The file has names of the user, so
   it follows the rules of S1.7, stays on that computer, and only totals can be exported
-- [ ] S1.16 Queries that a model writes: *conceptual* (an idea in other words), two languages,
+- [x] S1.16 Queries that a model writes: *conceptual* (an idea in other words), two languages,
   and code, with the lists of S1.8 as their pool. A second model checks every question, as
   ADR-0026 asks. A hosted model reads the synthetic files only; the local one reads the others.
   The set is published
@@ -239,7 +231,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   be judged": the same rule
 - [x] S1.18 The English texts of `sdc-desk` come from a source that its authors allow for every use
   (D23): the sources, their notice, and the rule in the spec; then the corpus is built again
-- [ ] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
+- [x] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
   It is the reference of every later wave
 
 **Acceptance:** the record of every run says what was measured; the desk check gives the
@@ -991,6 +983,68 @@ for new indexing; a tie keeps what exists.
   plural in `-les`.
 - Revert: an empty table of endings gives words without forms, and they are searched by their start
 
+### D28 — "A little related" also takes the question out (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The delegated reader did not accept D24 as it was written. A pair to which the local model gives grade 1 got the
+  grade 0 of the rule, with that model as its checker, although it had given another grade. Recall and MRR count
+  grade 1 as relevant. In the table of D24, the published grade is 1 or more for 46 of the 53 pairs to which the
+  model gives 1.
+- Decision: the question leaves the set at any grade above 0. So each published 0 of a public file is one that the
+  rule and the model both gave.
+- Cost, counted on the first 328 questions of the check: 40 instead of 25 of 111 *conceptual* questions leave, and 25
+  instead of 18 of 217 *code* ones. Enough stay for 50 of each kind in each split.
+- What stays true, and belongs in every report on the set: the model misses 48 of 242 files that do satisfy (D24),
+  and it sees only parts of a long file.
+- (D25 to D27 are decisions of Wave 2.)
+
+### D29 — A hosted model checks the rest of the public files (2026-12-26)
+
+- By: the maintainer, for the endpoint; llm:claude-opus-5-6, for the limits
+- The model of D16 had worked for more than three hours on the graphics card of the maintainer, who was using the
+  computer, and nobody had asked them. It had done 9,203 of 18,332 pairs. They want the remote endpoint for this work.
+- Decision: the public texts of `sdc-desk` may go to a hosted model (ADR-0108). This takes back what D16 and D24 refused.
+  The files of a person stay on their computer. No model runs for hours on a computer in use without a question first.
+- What is done stays: the kinds *code* and *conceptual* are checked. Only *two languages* is left, and only as many of its
+  questions as the set needs.
+- How good the hosted model is, on the same 571 published pairs as in D24 (rows: published grade; columns: its grade):
+
+  | | 0 | 1 | 2 | 3 |
+  |---|---:|---:|---:|---:|
+  | 0 | 192 | 7 | 6 | 8 |
+  | 1 | 66 | 29 | 20 | 1 |
+  | 2 | 12 | 3 | 10 | 48 |
+  | 3 | 6 | 15 | 34 | 114 |
+
+  By the rule of D28 it misses 18 of 242 files that satisfy, where the local model misses 48. The same model took part in
+  the published grades, so part of this is agreement with itself.
+- Result: 3,503 pairs of 142 questions; 31 questions leave. With the reviews of the questions, 96 (dev) and 99 (test)
+  *code* questions are left, 60 and 52 *conceptual* ones, and 52 and 56 in *two languages*. Each kind was checked in the
+  order of its numbers until it had enough; the questions after that leave with `trim`, unchecked.
+
+### D31 — The answer key of `sdc-desk-v1` lives in a private repository (2026-12-26)
+
+- By: the maintainer
+- The questions, the grades, and the answers of the models are 33 MB, and the finished set adds to that. The maintainer
+  does not want them in the public repository. They were on the branch of Wave 1 for about ten minutes.
+- Decision: the private repository `seeky-bench-data` of the maintainer keeps them under the same paths, and the finished
+  set too. The public repository has the tools, the recipe of the corpus, the reports, and the hashes of the set, and
+  its `.gitignore` keeps the files out.
+- What it costs: who cannot read the private repository cannot repeat a measurement on `sdc-desk`. The older sets stay
+  public, and the smoke gate of CI uses one of them. SPEC-0004 gets the rule with the publication (S1.6).
+
+### D32 — The checker of the pool judges the grades, not the question (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- `qwen4-35b-a3b` checks one question with the files of its pool. The file that answers the question is already judged
+  and is not in the list, so in most lists every grade is 0. The model did not know this. Of its first 33 answers, 13
+  rejected the question because no file in the list answers it, and some replies took more than eight minutes.
+- Decision: a note goes with every question (`--rubric-note`). It says that the question and its file were judged before,
+  that a list with only the grade 0 is normal, and that the model checks each grade and names only those that it
+  changes. The 33 answers from before are not used; they are kept beside the new ones.
+- What it costs: the note tells the model to answer the checks of the question itself with "yes", so these fields say nothing here.
+  The questions had their own check by a second model (S1.16).
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1279,3 +1333,32 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — Gate Q2 of the wave failed at first: the exact questions of the old sets lost 5.1
   points nDCG@10, all of it from queries such as `<title> em pdf` (C57). The rule that makes them *navigational* had
   been removed (ADR-0109, 9); it stays until the weights by type go away in Wave 4. Order 15.
+- 2026-12-26 — llm:claude-opus-5-6 — third reading of Wave 1, by the same two readers: the last amendments of SPEC-0003 and
+  SPEC-0004, and the code of the last five commits. One rule was too soft (D28), the order of the work around the pool was
+  not whole, `trim` could leave too small a set, and a stored judgment did not say which text its question had (C49 to C52).
+  The new test for the last one failed before. The readers accept SPEC-0003 0.18 to 0.20 and SPEC-0004 0.22 to 0.26.
+  Next: the reviews of the questions.
+- 2026-12-26 — llm:claude-opus-5-6 — the remote endpoint checks the rest of the public files (ADR-0108, D29, SPEC-0004
+  v0.27, `check-others   --all-sources`): 3,503 pairs in the time in which the maintainer could use the computer again.
+  Every kind has 52 or more   usable questions in each split. Next: apply the checks and the reviews, `trim`,
+  `freeze-split`, the pool.
+- 2026-12-26 — llm:claude-opus-5-6 — ADR-0108 and SPEC-0004 v0.27 accepted by the delegated reader after corrections:
+  what the tools do without the flag was   said wrongly, and five texts of `pool_drafter` still had the old rule. S1.6:
+  the checks and the reviews are applied, the   set has 52 questions of each kind in each split (1,976, and 104 without
+  an answer), its splits are frozen, and the pool   is being graded.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.6, S1.16: the questions of `sdc-desk-v1`, the first grades of their pool, and
+  every answer of the models are in the private repository `seeky-bench-data` (D31), so that this work is never paid for
+  twice. A fresh copy of it has the same 24 files. The maintainer chose `qwen4-35b-a3b` in place of Gemini for the
+  second check of the pool.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.9, second part: the reference report. The application finds the right file in
+  the first ten for 72.5 % of the questions on `sdc-desk` and 63.3 % on a copy of a real index, and first for 46.7 and
+  40.8 %. A full title is found as often as in `evidence.md`; questions with a detail are found two to four times more
+  often than there, so later waves are compared with this report. The lists of the application before and after the wave
+  are equal (1,679 searches without the reranker, 560 with it). The checker of the pool gets a note about its task
+  (D32).
+- 2026-12-26 — llm:claude-opus-5-6 — S1.6, S1.9, S1.16: `sdc-desk-v1` is published in the private repository: 1,976
+  questions and 104 without an answer, 13,509 graded pairs of a question and a file. `qwen4-35b-a3b` checked 306
+  questions of the pool and changed 235 grades, 218 of them from 1 to 0; `mistral-5-0-flash` read the 93 questions with
+  a changed grade and accepted 88; the last 9 files were read by the owner of this plan, who agrees with the third
+  model. The application of before the plan has a mean nDCG@10 of 55.8 on `dev`. The reference report has the numbers by
+  kind.

@@ -703,6 +703,13 @@ def _validate_review(data: dict, evidence: QueryEvidence) -> dict:
             }
         )
 
+    # A model that accepts often lists the grades that it confirms. When each of
+    # them is the grade of the draft, the reply changes nothing.
+    if verdict == "accept" and all(
+        item["grade"] == item["draft_grade"] for item in (*document_grades, *passage_grades)
+    ):
+        document_grades, passage_grades = [], []
+
     # A grade 2 or 3 document needs one of its evidence passages graded positive
     # in the same reply (prompt v1, relevance rubric).
     positive = {item["passage_id"] for item in passage_grades if item["grade"] >= 1}

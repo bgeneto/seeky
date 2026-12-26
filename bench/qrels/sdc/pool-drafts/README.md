@@ -8,8 +8,14 @@ until a reviewer of a different model family verifies it (ADR-0026, ADR-0028).
 | Directory | Judgment set | Split | Drafter | Status |
 |---|---|---|---|---|
 | `sdc-v2/dev/` | `sdc-v2` (supersedes `sdc-v1`) | dev | `llm:thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`, brief v1 | draft complete 2026-11-30: 9,288 pairs, 0 missing, grades 0:4143 1:4406 2:448 3:291; review stopped at 109/302 on HTTP 402 (D-0115), rejects not applied (D-0116) |
+| in the private repository `seeky-bench-data` | `sdc-desk-v1` | dev and test | `llm:deepseek-v4.1-flash@2026-12-26`, brief v2 | draft complete 2026-12-26: 11,126 pairs, 0 missing, grades 0:10623 1:484 2:8 3:11; the second check by `llm:qwen4-35b-a3b@2026-12-26` is not finished |
 
 Decision and system choice: [decision log D-0104](../../../../docs/archive/plans/decision-log.md).
+
+The questions, the pool, and every answer of the models for `sdc-desk-v1` are in the
+private repository `seeky-bench-data` of the maintainer, under the paths of this one
+(plan `2026-12-25-search-ranking`, D31). Its `README.md` says how to go on without
+asking a model again.
 
 Each directory holds:
 

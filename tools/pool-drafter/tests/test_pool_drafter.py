@@ -231,6 +231,17 @@ class DraftTests(unittest.TestCase):
         self.assertEqual((second["cached"], second["requested"]), (1, 1))
         self.assertEqual(second_client.calls, 1)
 
+    def test_another_question_with_the_same_id_is_asked_again(self):
+        # A new draft of a set gives the number of a question to another one.
+        run_drafts(self.context(FakeClient([])), self.pool.targets, self.out, workers=1, progress=None)
+        client = FakeClient([])
+        context = self.context(client)
+        query_id = self.pool.targets[0][0]
+        context.queries = {**context.queries, query_id: {**context.queries[query_id], "text": "another one"}}
+        second = run_drafts(context, self.pool.targets, self.out, workers=1, progress=None)
+        asked = sum(target[0] == query_id for target in self.pool.targets)
+        self.assertEqual((second["requested"], client.calls), (asked, asked))
+
     def test_partial_cache_emits_an_incomplete_summary(self):
         run_drafts(self.context(FakeClient([])), self.pool.targets[:1], self.out, workers=1, progress=None)
         with self.assertRaisesRegex(DraftError, "1 of 2 replies are missing"):

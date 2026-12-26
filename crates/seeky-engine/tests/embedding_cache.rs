@@ -1128,13 +1128,15 @@ fn a_folder_rename_told_twice_keeps_every_file_id() -> common::TestResult {
 
     rename_on_disk(&docs, &papers)?;
     watch_rename(&engine, &root_id, &docs, &papers)?;
+    // The rows move before the files are looked at: wait for all of it.
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(60)));
     assert!(wait_for_row(&engine, &root_id, "papers/deep/b.txt"));
     let events = engine.index_control().subscribe();
     let embedded = embedder.passages();
     write(&papers.join("a.txt"), &paragraph(77))?;
     watch_rename(&engine, &root_id, &docs, &papers)?;
 
-    // The changed file is read, so the second message was worked off.
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(60)));
     assert!(wait_until(
         || lanes_idle(&engine) && embedder.passages() > embedded
     ));
