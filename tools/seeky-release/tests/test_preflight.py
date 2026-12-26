@@ -116,6 +116,13 @@ class PreflightTest(unittest.TestCase):
             self.assertIsNone(failure)
             self.assertEqual(outputs, built)
 
+        # Runs that failed after the green one do not hide it.
+        repository.runs()
+        green = repository.github.read()["runs"]
+        red = [{**run, "conclusion": "failure"} for run in green]
+        repository.github.change(runs=red * 60 + green)
+        self.assertIsNone(repository.preflight()[0])
+
         # Both run for each commit of `main`, and nothing of what the spec names is passed over
         # there. A step that a pull request leaves out runs on `main`.
         for runs in (CI, SMOKE):
@@ -129,6 +136,7 @@ class PreflightTest(unittest.TestCase):
             "test": ("cargo test --workspace",),
             "deny": ("cargo deny check bans licenses advisories sources",),
             "web": ("npm run build", "npm run i18n:check"),
+            "spec-tests": ("python -m unittest discover -s tools/seeky-release/tests",),
         }
         for name, expected in commands.items():
             job = CI["jobs"][name]
@@ -139,6 +147,26 @@ class PreflightTest(unittest.TestCase):
                 self.assertNotIn("if", steps[command])
             for part in (job, *job["steps"]):
                 self.assertNotIn("continue-on-error", part)
+        test = CI["jobs"]["test"]
+        self.assertEqual(test["runs-on"], "${{ matrix.os }}")
+        systems = {image.split("-")[0] for image in test["strategy"]["matrix"]["os"]}
+        self.assertEqual(systems, {"windows", "ubuntu"})
+
+        # No step of the smoke gate is passed over, which would leave its run green.
+        gate = SMOKE["jobs"]["smoke-gate"]
+        conditions = {step.get("name"): step["if"] for step in gate["steps"] if "if" in step}
+        self.assertEqual(
+            conditions,
+            {
+                "Fetch and verify pinned PDFium Linux x64 runtime": (
+                    "steps.pdfium-cache.outputs.cache-hit != 'true'"
+                ),
+                "Upload the smoke-gate artifacts": "always()",
+            },
+        )
+        self.assertNotIn("if", gate)
+        for part in (gate, *gate["steps"]):
+            self.assertNotIn("continue-on-error", part)
 
     def test_tag_workflow_blocks_on_red_ci(self) -> None:
         """R34: without those runs the first job fails, and all others wait for it."""
@@ -210,10 +238,35 @@ class PreflightTest(unittest.TestCase):
             repository.write_version(cargo, frontend)
             self.assertIn("disagrees", repository.preflight()[0] or "")
         repository.write_version(VERSION)
-        repository.github.change(release={"tag": TAG, "draft": False, "notes": ""})
-        self.assertIn("already has a public release", repository.preflight()[0] or "")
-        repository.github.change(release={"tag": TAG, "draft": True, "notes": ""})
+
+        def releases(*tags: str, draft: bool = False) -> None:
+            listed = {tag: {"draft": draft, "notes": ""} for tag in tags}
+            repository.github.change(releases=listed)
+
+        # More releases than `gh release list` gives when nobody says how many.
+        assets = [f"assets-stable-2026.12.11.{number}" for number in range(40)]
+        releases(TAG)
+        same = f"the public release {TAG} has the same version as {TAG}"
+        self.assertIn(same, repository.preflight()[0] or "")
+        releases(*assets, "v1.2.4")
+        newer = f"the public release v1.2.4 is a newer version than {TAG}"
+        self.assertIn(newer, repository.preflight()[0] or "")
+        releases(TAG, draft=True)
         self.assertIsNone(repository.preflight()[0])
+        releases("v1.2.2", *assets)
+        self.assertIsNone(repository.preflight()[0])
+        repository.github.change(fault="release list")
+        self.assertIn("made-up failure", repository.preflight()[0] or "")
+        repository.github.change(fault=None)
+
+        repository.write_version("1.10.0")
+        releases("v1.9.0")
+        self.assertIsNone(repository.preflight("v1.10.0")[0])
+        repository.write_version("1.9.0")
+        releases("v1.10.0")
+        self.assertIn("is a newer version", repository.preflight("v1.9.0")[0] or "")
+        repository.write_version(VERSION)
+        releases()
 
         repository.commit = repository.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "aside")
         repository.git("checkout", "--quiet", repository.commit)
@@ -238,6 +291,16 @@ class PreflightTest(unittest.TestCase):
         self.assertIn("only a tag", repository.by_hand("", "true")[0] or "")
         repository.write_version(VERSION, "1.2.2")
         self.assertIn("disagrees", repository.by_hand("", "false")[0] or "")
+
+        # Nothing is published unless somebody asks for it, and two runs for one tag or branch do
+        # not work at the same time; the one that is under way goes on.
+        publish = RELEASE["on"]["workflow_dispatch"]["inputs"]["publish"]
+        self.assertEqual((publish["type"], publish["default"]), ("boolean", "false"))
+        group = "release-${{ inputs.tag || github.ref_name }}"
+        self.assertEqual(RELEASE["concurrency"], {"group": group, "cancel-in-progress": "false"})
+        # Two versions are published one after the other, so that the second sees the first.
+        alone = {"group": "release-publish", "cancel-in-progress": "false"}
+        self.assertEqual(RELEASE["jobs"]["publish"]["concurrency"], alone)
 
     def test_builder_images_are_pinned_and_recorded(self) -> None:
         """R34: no image that changes its name's meaning, and the notes say which ones it were."""
@@ -284,7 +347,9 @@ class PreflightTest(unittest.TestCase):
         allowed = {"labels": ["smoke-rebaseline"], "body": "Text\nsmoke-rebaseline: ADR-0123\n"}
         asked = {**allowed, "labels": []}
 
-        def resolve(event: str, adr: str = "") -> tuple[str | None, dict[str, str]]:
+        def resolve(
+            event: str, adr: str = "", smoke_set: str = "Cargo.toml"
+        ) -> tuple[str | None, dict[str, str]]:
             values = {
                 "github.event_name": event,
                 "github.token": "made-up",
@@ -292,7 +357,7 @@ class PreflightTest(unittest.TestCase):
                 "contains(github.event.pull_request.labels.*.name, 'smoke-rebaseline')": "false",
                 "github.event.pull_request.body": "",
             }
-            environment = {"SMOKE_SET": "Cargo.toml"}
+            environment = {"SMOKE_SET": smoke_set}
             return repository.github.run_job(job, repository.work.parent, values, environment)
 
         second = repository.commit
@@ -315,6 +380,22 @@ class PreflightTest(unittest.TestCase):
                 found = (outputs["main_sha"], outputs["allow_config_change"])
                 self.assertEqual(found, expected)
 
+        # The last one that passed is found behind many failures, and behind green runs that do
+        # not count.
+        repository.runs(ci=None, **passed)
+        [green] = repository.github.read()["runs"]
+        failed = {**green, "headSha": second, "conclusion": "failure"}
+        forked = {**green, "headSha": second, "event": "pull_request"}
+        repository.github.change(runs=[forked] * 60 + [failed] * 1000 + [green], pulls={})
+        failure, outputs = resolve("push")
+        self.assertIsNone(failure)
+        self.assertEqual(outputs["main_sha"], repository.first)
+
+        # Without the set of questions nothing is compared, so the run is not green.
+        missing = f"no-such-set.json is not at {repository.first}"
+        failure, _ = resolve("push", smoke_set="no-such-set.json")
+        self.assertIn(f"::error title=WP-1.8 smoke gate::{missing}", failure or "")
+
         # A pull request, and a run by hand on its branch, are compared with `main` as it is.
         aside = repository.git("commit-tree", "HEAD^{tree}", "-p", second, "-m", "beside main")
         repository.git("checkout", "--quiet", aside)
@@ -323,6 +404,45 @@ class PreflightTest(unittest.TestCase):
             self.assertIsNone(failure)
             self.assertEqual(outputs["main_sha"], third)
         self.assertEqual(outputs["allow_config_change"], "ADR-0456")
+
+    def test_smoke_gate_fails_when_the_comparison_fails(self) -> None:
+        """R34: the run is as green as `seeky-bench compare`, which is asked for this gate."""
+
+        name = "Run compare --gate wp1.8"
+        [step] = [s for s in SMOKE["jobs"]["smoke-gate"]["steps"] if s.get("name") == name]
+        job = {**SMOKE["jobs"]["smoke-gate"], "steps": [step]}
+        temporary = tempfile.TemporaryDirectory(prefix="seeky-compare-")
+        self.addCleanup(temporary.cleanup)
+        folder = Path(temporary.name)
+        github = workflow.GitHub(folder / "github")
+        bench = folder / "candidate" / "target" / "release" / "seeky-bench"
+        bench.parent.mkdir(parents=True)
+        script = '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > arguments\nexit "$BENCH_CODE"\n'
+        bench.write_text(script, encoding="utf-8", newline="\n")
+        bench.chmod(0o755)
+        commit = "a" * 40
+        for code, adr in ((0, ""), (1, ""), (0, "ADR-0123"), (2, "ADR-0123")):
+            with self.subTest(code=code, adr=adr):
+                values = {
+                    "github.workspace": folder.as_posix(),
+                    "steps.state.outputs.main_sha": commit,
+                    "steps.state.outputs.allow_config_change": adr,
+                }
+                environment = {
+                    "GITHUB_WORKSPACE": folder.as_posix(),
+                    "RUNNER_TEMP": folder.as_posix(),
+                    "BENCH_CODE": str(code),
+                }
+                failure, _ = github.run_job(job, folder, values, environment)
+                self.assertEqual(failure is None, code == 0, failure)
+                given = (folder / "arguments").read_text(encoding="utf-8").splitlines()
+                self.assertEqual(given[0], "compare")
+                pairs = list(zip(given, given[1:]))
+                self.assertIn(("--gate", "wp1.8"), pairs)
+                self.assertIn(("--baseline-commit", commit), pairs)
+                self.assertEqual("--allow-config-change" in given, bool(adr))
+                if adr:
+                    self.assertIn(("--allow-config-change", adr), pairs)
 
 
 if __name__ == "__main__":

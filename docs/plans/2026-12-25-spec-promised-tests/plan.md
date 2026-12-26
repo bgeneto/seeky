@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S4.10: an agent that wrote none of this wave read it and reported twelve findings. Check each one in the code, write it into the table of findings, and correct it with a test or give the reason why not. Then S4.11
+- **Next:** S4.11: start the release workflow by hand on this branch, without a tag and with `publish=false`. It has to be green. Then look at the notes that the job `assemble` writes, and open the pull request of this wave
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -219,6 +219,16 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F91 | A reindex by hand can report its end while the second run of a file still waits. That happens when the check of the folder works on the same file at that moment: the end of its run counts for the reindex, too. The first test of S2.1 took the folder away in that gap and failed at times | run: 16 of 1,000 runs, 12 at once | S2.21, the test. The engine, not here: [D14](#decisions). The file is in the index, and the second run finds nothing new |
 | F92 | Tests with a made-up model looked at the real memory of the computer. When other programs leave little of it free, the index of meaning waits, as it should, and a new test took that for a fault | run: 1 of 4,400 runs of the new tests, 12 at once | S2.21 |
 | F93 | On Windows, `seeky-bench` can fail with "cannot publish the artifact directory: Access is denied". It renames a folder that it has just written, and another program can still hold a file in it. The older test `wp18_gate_fails_above_threshold` then fails | run: 1 of 60 runs, 12 at once. Two runs of the whole suite in a row failed in tests of `seeky-bench` that take this step. Who holds the file was not looked at | not here: [D14](#decisions). This plan does not change `seeky-bench`, and the search plan works on it |
+| F94 | The look into the installers passes over an address with a name before the host, the form that Sentry uses, over one in capitals, and over an update check at our own addresses | run, by the review of S4.10 | S4.10 |
+| F95 | When the folder of the pages is not there, the look reads no page and says nothing | run, by the review | S4.10 |
+| F96 | The look can refuse a good program by chance. Nothing in a program separates two texts, and `http://` from `manifest.rs` stood once right before `hardware.vendor` | run, on release 0.7.9 | S4.10: the code of the program has no scheme alone any more |
+| F97 | The look also passes over a private key with `\n` written out, a folder of the builder with doubled backslashes, and every text with two bytes for each character | run, by the review | S4.10 |
+| F98 | One of our own files in an installer can be empty or a link, and nobody looks at scripts that run at the installation | run, by the review, with a `.deb` | S4.10: an empty file and a link are refused. A script can only come from the settings of the bundle, and a test now fixes them. Not done: to compare each file with the one that was packed. The digest of PDFium is checked before that, and no packer was seen to damage a file |
+| F99 | When somebody moves the tag while the builds run, the files of the old commit become public under it | run, by the review | S4.10 |
+| F100 | An error of GitHub counts as "there is no public release". And a release that is started again after a newer one became public is shown as the newest | run and read, by the review | S4.10 |
+| F101 | The smoke gate can be green without having compared anything. And after 50 runs without a green one it forgets the last commit that passed | run, by the review | S4.10 |
+| F102 | Since S4.2, a file that is damaged on its way to the last job becomes public with a digest that does not fit. Before, it was compared with `SHA256SUMS.txt` | run, by the review | S4.10 |
+| F103 | Some rules of the workflows could be broken without a failing test, such as the one that a problem in an installer stops the release | run, by the review | S4.10 |
 
 ## Approach and rejected alternatives
 
@@ -348,7 +358,7 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
   that a release can be tried before its tag exists. Only a tag can publish, as today
 - [x] S4.9 A first such run on this branch. The lists of S4.5 get what the packers of the real
   installers add (F85, F87)
-- [ ] S4.10 What an independent review of this wave found
+- [x] S4.10 What an independent review of this wave found (F94 to F103)
 - [ ] S4.11 A second run is green, with every check on real installers
 
 **Acceptance:** SPEC-0015 has no line left. The run of S4.11 is green, with the checks of S4.5 on
@@ -824,3 +834,10 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   and 1,000 runs passed. Then every test that this branch adds ran 40 times in the same way. One
   of 4,400 runs failed, because the computer had little free memory. A test with a made-up model
   does not look at that any more. Then 4,400 runs with 20 at once passed.
+- 2026-12-26 — llm:claude-opus-5-6 — S4.10 done. An agent that wrote none of this wave read it
+  and reported twelve findings; each was checked in the code and most were tried. All are
+  corrected with a test (F94 to F103), but for one part of F98, with its reason. The review is
+  not an approval: that is the pull request. The corrections were made by two other agents and
+  reviewed here. The rules of the new parts were broken one by one, 65 in all; each break is
+  noticed, the one about a link only on Linux. The old way to find a folder of the builder
+  failed its test on Linux, which CI had not run yet, and is corrected too

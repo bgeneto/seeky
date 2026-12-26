@@ -115,8 +115,8 @@ jobs:
               exit 1
             fi
             for workflow in ci.yml smoke-gate.yml; do
-              passed="$(gh run list --commit "$sha" --workflow "$workflow" --limit 50 \
-                --json headSha,event,conclusion |
+              passed="$(gh run list --commit "$sha" --workflow "$workflow" --status success \
+                --limit 50 --json headSha,event,conclusion |
                 python tools/seeky-release/tag_release.py last-green)"
               if [ "$passed" != "$sha" ]; then
                 echo "release: $workflow has no green run for $sha. If none failed," \
@@ -126,11 +126,8 @@ jobs:
             done
           fi
           if [ "$publish" = "true" ]; then
-            state="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)"
-            if [ "$state" = "false" ]; then
-              echo "release: $tag already has a public release" >&2
-              exit 1
-            fi
+            gh release list --limit 1000 --json tagName,isDraft |
+              python tools/seeky-release/tag_release.py state --tag "$tag"
           fi
           {
             echo "tag=$tag"
@@ -493,6 +490,10 @@ jobs:
     if: needs.preflight.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # One release at a time, so that the look for a newer one holds until the end.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     permissions:
       contents: write
     outputs:
@@ -520,12 +521,9 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
-          state="$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || true)"
-          if [ "$state" = "false" ]; then
-            echo "release: $TAG is already public" >&2
-            exit 1
-          fi
-          if [ "$state" = "true" ]; then
+          state="$(gh release list --limit 1000 --json tagName,isDraft |
+            python tools/seeky-release/tag_release.py state --tag "$TAG")"
+          if [ "$state" = "draft" ]; then
             gh release edit "$TAG" --title "Seeky $VERSION" --notes-file dist/release-notes.md
           else
             gh release create "$TAG" --verify-tag --draft \
@@ -553,7 +551,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}
+          BUILT: ${{ needs.preflight.outputs.sha }}
         run: |
+          set -euo pipefail
+          # The builds take long: a tag that was moved meanwhile would get the old files.
+          tagged="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)" || {
+            echo "release: the commit of $TAG cannot be read; was the tag deleted?" >&2
+            exit 1
+          }
+          if [ "$tagged" != "$BUILT" ]; then
+            echo "release: $TAG now points at $tagged, not at the built $BUILT" >&2
+            exit 1
+          fi
           gh release edit "$TAG" --draft=false --latest
           echo "published=true" >> "$GITHUB_OUTPUT"
 

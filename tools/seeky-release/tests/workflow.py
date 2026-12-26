@@ -95,8 +95,8 @@ def _long_text(lines: list[str], at: int, parent: int, style: str) -> tuple[str,
 
 
 class GitHub:
-    """A made-up GitHub in a folder: runs of workflows, pull requests, at most one release, and
-    what was asked."""
+    """A made-up GitHub in a folder: runs of workflows, pull requests, tags, releases, and what
+    was asked."""
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
@@ -105,7 +105,8 @@ class GitHub:
         script = Path(__file__).with_name("stand_in_gh.py").read_text(encoding="utf-8")
         program.write_text("#!/usr/bin/env python\n" + script, encoding="utf-8", newline="\n")
         program.chmod(0o755)
-        self.write({"runs": [], "pulls": {}, "release": None, "calls": [], "fault": None})
+        empty = {"runs": [], "pulls": {}, "tags": {}, "releases": {}}
+        self.write({**empty, "calls": [], "fault": None})
 
     @property
     def _state(self) -> Path:

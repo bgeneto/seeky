@@ -43,6 +43,9 @@ VALUES = {
     "needs.preflight.outputs.sha": support.COMMIT,
     "github.token": "made-up",
 }
+PUBLIC = {"draft": False, "notes": "from before"}
+# More releases than `gh release list` gives when nobody says how many.
+ASSET_RELEASES = {f"assets-stable-2026.12.11.{number}": PUBLIC for number in range(40)}
 
 
 class Release:
@@ -55,6 +58,7 @@ class Release:
         tools = self.work / "tools" / "seeky-release"
         shutil.copytree(support.TOOL_DIR, tools, ignore=shutil.ignore_patterns("tests", "__pycache__"))
         (self.work / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
+        self.github.change(tags={TAG: support.COMMIT})
 
     def assemble(self, **values: str) -> str | None:
         failure, _ = self.github.run_job(ASSEMBLE, self.work, {**VALUES, **values})
@@ -86,14 +90,14 @@ class Release:
         assets.mkdir()
         for name, content in files.items():
             (assets / name).write_bytes(content)
-        self.github.change(release={"tag": TAG, "draft": draft, "notes": "from before"})
+        self.github.change(releases={TAG: {"draft": draft, "notes": "from before"}})
 
     def files(self) -> dict[str, bytes]:
         assets = self.github.folder / "assets"
         return {path.name: path.read_bytes() for path in assets.glob("*")}
 
     def is_public(self) -> bool:
-        release = self.github.read()["release"]
+        release = self.github.read()["releases"].get(TAG)
         return release is not None and not release["draft"]
 
 
@@ -148,16 +152,19 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 self.assertEqual(
                     [call[0] for call in calls],
                     [
-                        "release view",
+                        "release list",
                         "release create" if left is None else "release edit",
                         "release upload",
                         "release download",
+                        "api",
                         "release edit",
                     ],
                 )
                 self.assertNotIn("--draft=false", calls[1])
+                asked = f"repos/made-up/seeky/commits/tags/{TAG}"
+                self.assertEqual(calls[-2][1:], [asked, "--jq", ".sha"])
                 self.assertEqual(calls[-1][1:], [TAG, "--draft=false", "--latest"])
-                notes = release.github.read()["release"]["notes"]
+                notes = release.github.read()["releases"][TAG]["notes"]
                 for part in (*INSTALLERS.values(), "## Install\n", "## Instalação\n", "A change."):
                     self.assertIn(part, notes)
 
@@ -207,6 +214,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
             "a file of another run in the draft": lambda release: release.on_github(
                 draft=True, files={"Seeky_1.2.2_x64-setup.exe": b"older"}
             ),
+            "the list of releases cannot be read": fault("release list"),
             "no draft": fault("release create"),
             "the upload fails": fault("release upload"),
             "the files cannot be read back": fault("release download"),
@@ -222,9 +230,44 @@ class ReleaseWorkflowTest(unittest.TestCase):
 
         release = self.release()
         release.on_github(draft=False, files={"SHA256SUMS.txt": b"as published"})
-        self.assertIsNotNone(release.publish())
+        self.assertIn(f"the public release {TAG} has the same version", release.publish() or "")
         self.assertEqual(release.files(), {"SHA256SUMS.txt": b"as published"})
-        self.assertEqual(release.github.read()["release"]["notes"], "from before")
+        self.assertEqual(release.github.read()["releases"][TAG]["notes"], "from before")
+
+        # A newer version stays the newest one. Its numbers count, not its letters.
+        for newer in ("v1.2.4", "v1.10.0"):
+            with self.subTest(newer=newer):
+                release = self.release()
+                release.github.change(releases={**ASSET_RELEASES, newer: PUBLIC})
+                failure = release.publish() or ""
+                self.assertIn(f"the public release {newer} is a newer version than {TAG}", failure)
+                asked = [call[0] for call in release.github.read()["calls"]]
+                self.assertEqual(asked, ["release list"])
+
+        # An older version, assets, and a draft of another version do not stand in the way.
+        release = self.release()
+        draft = {"draft": True, "notes": ""}
+        others = {"v1.2.2": PUBLIC, **ASSET_RELEASES, "v1.3.0": draft}
+        release.github.change(releases=others)
+        self.assertIsNone(release.publish())
+        self.assertTrue(release.is_public())
+
+        # The builds take long. The tag is read again right before the release becomes public.
+        for tags, message in (({TAG: "f" * 40}, "now points at"), ({}, "cannot be read")):
+            with self.subTest(tags=tags):
+                release = self.release()
+                release.github.change(tags=tags)
+                self.assertIn(message, release.publish() or "")
+                self.assertTrue(release.github.read()["releases"][TAG]["draft"])
+
+        # A file that is damaged on the way from the job that checked it to the one that publishes.
+        release = self.release()
+        self.assertIsNone(release.assemble())
+        damaged = release.work / "dist" / INSTALLERS["deb"]
+        damaged.write_bytes(damaged.read_bytes()[::-1])
+        failure, _ = release.github.run_job(PUBLISH, release.work, VALUES)
+        self.assertIn("digest mismatch", failure or "")
+        self.assertFalse(release.is_public())
 
         # A job runs only after all jobs before it, and no failure is passed over.
         self.assertEqual(JOBS["plan"]["needs"], ["preflight"])

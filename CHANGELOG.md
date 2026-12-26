@@ -27,7 +27,7 @@ lines, the oldest released versions move to
 - For contributors: each exception of `deny.toml` has a last day, 2027-03-31 for the present ones. After it, no release is built.
 - For contributors: the Release workflow, started by hand without a tag, builds and checks the installers of a branch and publishes nothing.
 - For contributors: a release looks inside each installer before anybody can download it, and refuses an unexpected file, an unknown address, a secret, or a trace of the builder. The Windows program no longer carries the time of its build.
-- For contributors: the smoke gate also runs for each commit of `main`, compared with the last one that passed there. A release needs a green run of CI and of the smoke gate for its own commit; the run of a pull request does not count.
+- For contributors: the smoke gate also runs for each commit of `main`, compared with the last one that passed there. A release needs a green run of CI and of the smoke gate for its own commit; the run of a pull request does not count. A version older than the public one, or a tag that was moved during the build, is not published.
 - For contributors: an entry of this file that claims speed or quality needs a link to a committed report. CI and the release refuse it without one.
 - For contributors: the check of the tests that the specs promise (`tools/spec-tests`) also reads the Verification column of each requirement and the test tables of an extension. A test name that stands only there must exist too.
 

@@ -31,10 +31,9 @@
 #   What the merged pull request was allowed to change stays allowed.
 # - A release needs a green run of its own commit.
 #
-# Dormant until bench/qrels/sdc/sdc-smoke-v1 is published on main (H6,
-# SPEC-0004 R26): until then the job prints a notice and succeeds without
-# running the gate. It is a separate workflow so that no existing CI job
-# depends on it until the maintainer makes it a required check.
+# A run whose commit to compare with lacks bench/qrels/sdc/sdc-smoke-v1 fails:
+# it would be green without a comparison. It is a separate workflow so that no
+# existing CI job depends on it until the maintainer makes it a required check.
 
 name: Smoke gate (WP-1.8)
 
@@ -102,8 +101,8 @@ jobs:
           if [ "$EVENT_NAME" != "pull_request" ] &&
               git merge-base --is-ancestor "$candidate" "$main_sha"; then
             # main already has this commit.
-            passed="$(gh run list --workflow smoke-gate.yml --branch main --limit 50 \
-              --json headSha,event,conclusion |
+            passed="$(gh run list --workflow smoke-gate.yml --branch main --status success \
+              --limit 1000 --json headSha,event,conclusion |
               python tools/seeky-release/tag_release.py last-green)"
             main_sha="${passed:-$(git rev-parse "$candidate^")}"
             pulls="repos/$GITHUB_REPOSITORY/commits/$candidate/pulls"
@@ -128,24 +127,13 @@ jobs:
           fi
           echo "allow_config_change=${allow_adr}" >> "$GITHUB_OUTPUT"
 
-          if git cat-file -e "${main_sha}:${SMOKE_SET}" 2>/dev/null; then
-            echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "sdc-smoke-v1 is published on main ${main_sha}; running the gate."
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=WP-1.8 smoke gate::sdc-smoke-v1 not published (H6); the gate is dormant and this job succeeds without running it."
-            {
-              echo "### WP-1.8 smoke gate: dormant"
-              echo
-              echo "sdc-smoke-v1 not published (H6). The gate runs once the verified set is on main."
-              echo
-              echo "- Runner PDFium: pinned \`${PDFIUM_TAG}\` Linux x64 (Apache-2.0, SHA-256 verified)"
-              echo "- Runner OCR: absent until WP-3.8 (scanned pages skipped equally on baseline and candidate)"
-            } >> "$GITHUB_STEP_SUMMARY"
+          if ! git cat-file -e "${main_sha}:${SMOKE_SET}" 2>/dev/null; then
+            missing="${SMOKE_SET} is not at ${main_sha}: nothing to compare with."
+            echo "::error title=WP-1.8 smoke gate::${missing}"
+            exit 1
           fi
 
       - name: Check out the baseline (current main)
-        if: steps.state.outputs.published == 'true'
         uses: actions/checkout@v5
         with:
           ref: ${{ steps.state.outputs.main_sha }}
@@ -153,7 +141,6 @@ jobs:
           path: baseline
 
       - name: Cache pinned PDFium Linux x64 runtime
-        if: steps.state.outputs.published == 'true'
         id: pdfium-cache
         uses: actions/cache@v4
         with:
@@ -161,7 +148,7 @@ jobs:
           key: pdfium-linux-x64-${{ env.PDFIUM_TAG }}-${{ env.PDFIUM_SHA256 }}
 
       - name: Fetch and verify pinned PDFium Linux x64 runtime
-        if: steps.state.outputs.published == 'true' && steps.pdfium-cache.outputs.cache-hit != 'true'
+        if: steps.pdfium-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -176,13 +163,11 @@ jobs:
           test -f "$dest/lib/libpdfium.so"
 
       - name: Install Linux build dependencies
-        if: steps.state.outputs.published == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y build-essential libssl-dev
 
       - name: Install the pinned Rust toolchains (rust-toolchain.toml)
-        if: steps.state.outputs.published == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -190,14 +175,12 @@ jobs:
           (cd baseline && rustup toolchain install)
 
       - uses: Swatinem/rust-cache@v2
-        if: steps.state.outputs.published == 'true'
         with:
           workspaces: |
             candidate -> target
             baseline -> target
 
       - name: Build seeky-bench (baseline and candidate)
-        if: steps.state.outputs.published == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -214,7 +197,6 @@ jobs:
       # one instant so the baseline and the candidate index identical
       # signatures and the comparison measures code, not checkout timing.
       - name: Pin corpus mtimes (baseline and candidate)
-        if: steps.state.outputs.published == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -236,7 +218,6 @@ jobs:
       # neither does. The generator is standard library only (Python >= 3.12,
       # the runner's python3) and runs from the repository via PYTHONPATH.
       - name: Stamp declared SDC mtimes (baseline and candidate)
-        if: steps.state.outputs.published == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -259,7 +240,6 @@ jobs:
           done
 
       - name: Evaluate the baseline at main
-        if: steps.state.outputs.published == 'true'
         shell: bash
         env:
           SEEKY_BENCH_ROOT: ${{ github.workspace }}/baseline
@@ -276,7 +256,6 @@ jobs:
             --require-clean --work-package WP-1.8 --spec SPEC-0003
 
       - name: Evaluate the candidate twice from fresh indexes
-        if: steps.state.outputs.published == 'true'
         shell: bash
         env:
           SEEKY_BENCH_ROOT: ${{ github.workspace }}/candidate
@@ -295,7 +274,6 @@ jobs:
           done
 
       - name: Run compare --gate wp1.8
-        if: steps.state.outputs.published == 'true'
         shell: bash
         env:
           SEEKY_BENCH_ROOT: ${{ github.workspace }}/candidate
@@ -327,7 +305,7 @@ jobs:
           exit "$status"
 
       - name: Upload the smoke-gate artifacts
-        if: always() && steps.state.outputs.published == 'true'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: smoke-gate

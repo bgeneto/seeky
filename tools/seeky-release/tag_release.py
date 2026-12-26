@@ -4,6 +4,9 @@
 
   python tools/seeky-release/tag_release.py last-green < runs.json
       prints the commit of the newest green run, read from `gh run list`
+  python tools/seeky-release/tag_release.py state --tag v1.2.3 < releases.json
+      reads `gh release list`; prints `draft` when a draft of this tag is there; refuses when the
+      public release of the same or of a newer version is there
   python tools/seeky-release/tag_release.py exceptions
       refuses an exception of `deny.toml` that is over, or does not say until when
   python tools/seeky-release/tag_release.py assemble --version 1.2.3 --commit <sha>
@@ -11,7 +14,7 @@
       `release-notes.md`, in English and Portuguese; with `--trial`, the changes of the version
       can still stand under Unreleased
   python tools/seeky-release/tag_release.py verify
-      compares the files in `verify`, which GitHub gave back, with those in `dist`
+      compares the files in `verify`, which GitHub gave back, with `SHA256SUMS.txt` in `dist`
 
 It needs only Python. Whatever is wrong ends the run with `release: <reason>`.
 """
@@ -106,6 +109,7 @@ CLAIM = re.compile(
 )
 REPORT = re.compile(r"docs/benchmarks/results/[\w./-]*\w")
 SUMS = "SHA256SUMS.txt"
+VERSION_TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 EXCEPTION = re.compile(r"Approved by \S.* until (\d{4}-\d{2}-\d{2}); remove after \S")
 
 
@@ -128,6 +132,36 @@ def last_green(runs: Sequence[Mapping[str, str]]) -> str:
         if run["conclusion"] == "success" and run["event"] in ("push", "workflow_dispatch"):
             return run["headSha"]
     return ""
+
+
+def version_of(tag: str) -> tuple[int, ...] | None:
+    """The numbers of a version tag; another tag, such as one of assets, has none."""
+
+    found = VERSION_TAG.fullmatch(tag)
+    return tuple(map(int, found.groups())) if found else None
+
+
+def release_state(releases: Sequence[Mapping[str, Any]], tag: str) -> str:
+    """`draft` when a draft of this very tag is there, or nothing.
+
+    Refuses when a public release has this version or a higher one: publishing would change it,
+    or make an older version the newest one.
+    """
+
+    version = version_of(tag)
+    state = ""
+    for release in releases:
+        name = release["tagName"]
+        if release["isDraft"]:
+            if name == tag:
+                state = "draft"
+            continue
+        public = version_of(name)
+        if public is None or public < version:
+            continue
+        kind = "has the same version as" if public == version else "is a newer version than"
+        refuse(f"the public release {name} {kind} {tag}")
+    return state
 
 
 def refuse_exceptions(deny: str, today: date) -> None:
@@ -237,7 +271,11 @@ def notes(version: str, commit: str, artifacts: Sequence[Mapping[str, Any]], cha
 def verify(returned: Path, dist: Path) -> None:
     """Refuse when GitHub gives back anything else than what was built."""
 
-    expected = {path.name: digest(path) for path in dist.iterdir() if path.name != "release-notes.md"}
+    # The list was written where the installers were checked against their builds. A file of
+    # `dist` itself may have been damaged on its way here.
+    lines = (dist / SUMS).read_text(encoding="utf-8").splitlines()
+    expected = {name: sha for sha, name in (line.split("  ", 1) for line in lines)}
+    expected[SUMS] = digest(dist / SUMS)
     actual = {path.name: digest(path) for path in returned.iterdir()}
     if set(actual) != set(expected):
         missing, extra = sorted(set(expected) - set(actual)), sorted(set(actual) - set(expected))
@@ -257,10 +295,14 @@ def main(arguments: Sequence[str] | None = None) -> None:
     assembling.add_argument("--trial", action="store_true")
     commands.add_parser("verify")
     commands.add_parser("last-green")
+    commands.add_parser("state").add_argument("--tag", required=True)
     commands.add_parser("exceptions")
     given = parser.parse_args(arguments)
     if given.command == "last-green":
         print(last_green(json.load(sys.stdin)))
+        return
+    if given.command == "state":
+        print(release_state(json.load(sys.stdin), given.tag))
         return
     if given.command == "exceptions":
         refuse_exceptions(Path("deny.toml").read_text(encoding="utf-8"), date.today())

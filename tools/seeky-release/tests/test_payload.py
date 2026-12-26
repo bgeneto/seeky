@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import os
 import re
+import shutil
 import struct
 import tempfile
 import time
@@ -54,6 +57,12 @@ def windows_program(stamp: int, texts: bytes) -> bytes:
 
     header = b"PE" + bytes(6) + struct.pack("<I", stamp)
     return b"MZ" + bytes(58) + struct.pack("<I", 64) + header + texts
+
+
+def wide(text: bytes) -> bytes:
+    """A text as Windows has it, with two bytes for each character."""
+
+    return text.decode().encode("utf-16-le")
 
 
 BUILDER_FILES = (
@@ -194,21 +203,42 @@ class PayloadTest(unittest.TestCase):
                     installer = Installer(self, kind)
                     (installer.folder / "unpacked" / package.folder / name).unlink()
                     self.assertIn(f"{name} is missing", installer.problems())
+                    installer = Installer(self, kind)
+                    installer.put(name, b"")
+                    self.assertIn(f"{name} is empty or a link", installer.problems())
+                    # Windows asks for a special right to make a link.
+                    for target in ("pages/index.html", "nowhere") if os.name == "posix" else ():
+                        installer = Installer(self, kind)
+                        path = installer.folder / "unpacked" / package.folder / name
+                        path.unlink()
+                        path.symlink_to(installer.folder / target)
+                        self.assertIn(f"{name} is empty or a link", installer.problems())
         without_page = Installer(self, "msi")
         without_page.write("pages/assets/index-2.js", b"")
         self.assert_refused(without_page, "the program has no /assets/index-2.js")
+        # Without the folder of the pages, or with an empty one, no page is read.
+        for empty in (False, True):
+            without_pages = Installer(self, "msi")
+            shutil.rmtree(without_pages.folder / "pages")
+            if empty:
+                (without_pages.folder / "pages").mkdir()
+            self.assert_refused(without_pages, "the folder of pages has no index.html")
 
     def test_artifacts_contain_no_build_paths_or_wall_clock_timestamps(self) -> None:
         """R11: the program does not say where and when it was built."""
 
         for kind in payload.PACKAGES:
             for folder in ("Checkout/target/release", "home/.cargo/registry"):
-                for slash in ("/", "\\"):
+                # The last one is how Rust and JSON print a folder of Windows.
+                for slash in ("/", "\\", "\\\\"):
                     with self.subTest(kind=kind, folder=folder, slash=slash):
                         installer = Installer(self, kind)
                         path = f"{installer.folder.as_posix()}/{folder}".replace("/", slash)
                         installer.add_to_program(path.encode())
                         self.assert_refused(installer, "a folder of the builder")
+            in_wide = Installer(self, kind)
+            in_wide.add_to_program(wide(str(in_wide.builder[0]).encode()))
+            self.assert_refused(in_wide, "a folder of the builder")
             in_notices = Installer(self, kind)
             notices = next(name for name in in_notices.package.files if "notices" in name)
             in_notices.put(notices, f"from {in_notices.builder[0]}".encode())
@@ -234,20 +264,38 @@ class PayloadTest(unittest.TestCase):
         """R30: no address that nobody decided on, and no secret."""
 
         for text, problem in (
-            (b"https://o1.ingest.sentry.io/1", "the address"),
+            # An address of Sentry has a key before the host, an older one a password too.
+            (b"https://0123456789abcdef@o1.ingest.sentry.io/1", "the address"),
+            (b"https://0123456789:abcdef@sentry.example.org/1", "the address"),
+            (b"HTTPS://Telemetry.Example.ORG/collect", "the address"),
+            (b"https://my_collector.example.org", "the address"),
             (b"https://www.google-analytics.com/collect", "the address"),
             (b"http://192.0.2.1:4318/v1/traces", "the address"),
             (b"wss://telemetry.example.org", "the address"),
             (b"-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0000", "a secret"),
             (b"ghp_" + b"0" * 36, "a secret"),
+            # As in the file of a service account of Google: `\n` is written out.
+            (b"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEF", "a secret"),
+            (b"-----BEGIN PRIVATE KEY-----\\r\\nMIIEvQIBADANBgkqhkiG9w0BAQEF", "a secret"),
         ):
             with self.subTest(text=text):
                 in_program = Installer(self, "nsis")
                 in_program.add_to_program(text)
                 self.assert_refused(in_program, problem)
+                in_wide = Installer(self, "nsis")
+                in_wide.add_to_program(wide(text))
+                self.assert_refused(in_wide, problem)
                 in_page = Installer(self, "nsis")
                 in_page.write("pages/index.html", text)
                 self.assert_refused(in_page, f"/index.html has {problem}")
+        # Two texts with two bytes for each character are not one.
+        apart = Installer(self, "nsis")
+        apart.add_to_program(wide(b"open http://") + bytes(4) + wide(b"hardware.vendor"))
+        self.assertEqual(apart.problems(), [])
+        # In the program nothing separates a scheme alone from the next text, and the two can
+        # look like an address.
+        alone = re.compile(r'"(?:https?|wss?|ftps?)://["{]', re.IGNORECASE)
+        self.assertEqual([name for name, code in shipped_code() if alone.search(code)], [])
 
     def test_built_artifact_has_no_update_or_release_manifest_fetch(self) -> None:
         """R20: nothing in the program asks for a newer one."""
@@ -258,6 +306,12 @@ class PayloadTest(unittest.TestCase):
             b"https://api.github.com/repos/bgeneto/seeky/releases",
             b"plugin:updater|check",
             b"tauri-plugin-updater-2.9.0",
+            # Below our own addresses, which the program may name.
+            b"https://github.com/bgeneto/seeky/releases.atom",
+            b"https://bgeneto.github.io/seeky/version.json",
+            b"https://bgeneto.github.io/seeky/update.json",
+            b"https://bgeneto.github.io/seeky/appcast.xml",
+            wide(b"https://github.com/bgeneto/seeky/releases/latest"),
         ):
             with self.subTest(text=text):
                 installer = Installer(self, "deb")
@@ -303,6 +357,39 @@ class PayloadTest(unittest.TestCase):
                     ):
                         self.assertEqual(payload.main(given), 1 if wrong else 0)
 
+        # The step itself, with a `python` that notes what it was asked for and fails.
+        github = workflow.GitHub(self.folder() / "github")
+        failure, outputs = github.run_job(RELEASE["jobs"]["plan"], support.REPO_ROOT, {})
+        self.assertIsNone(failure)
+        builds = json.loads(outputs["matrix"])["include"]
+        python = github.folder / "bin" / "python"
+        script = '#!/bin/sh\nprintf "%s\\n" "$@" > "$STAND_IN_GITHUB/asked.txt"\nexit 1\n'
+        python.write_text(script, encoding="utf-8", newline="\n")
+        python.chmod(0o755)
+        for build in builds:
+            values = {f"matrix.{key}": value for key, value in build.items()}
+            failure, _ = github.run_job({"steps": [look]}, support.REPO_ROOT, values)
+            self.assertIsNotNone(failure, build["id"])
+            asked = (github.folder / "asked.txt").read_text(encoding="utf-8").splitlines()
+            expected = ["tools/seeky-release/payload.py"]
+            expected += ["--bundles", f"target/{build['target']}/release/bundle"]
+            expected += ["--formats", build["bundles"], "--pages", "apps/desktop/dist"]
+            self.assertEqual(asked, expected)
+        kinds = {kind for build in builds for kind in build["bundles"].split(",")}
+        self.assertEqual(kinds, set(payload.PACKAGES))
+        tauri = support.REPO_ROOT / "apps" / "desktop" / "src-tauri"
+        config = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))
+        built = (tauri / config["build"]["frontendDist"]).resolve()
+        self.assertEqual(built, (support.REPO_ROOT / "apps" / "desktop" / "dist").resolve())
+
+        # Only what the step after the look copied is uploaded, and it needs a look that passed.
+        uploads = [s for s in BUNDLE["steps"] if "upload-artifact" in s.get("uses", "")]
+        folders = [step["with"]["path"] for step in uploads]
+        self.assertEqual(folders, ["target/release-bundles/${{ matrix.id }}/"])
+        self.assertNotIn("if", steps[copied])
+        for step in BUNDLE["steps"][: BUNDLE["steps"].index(steps[copied])]:
+            self.assertNotIn("release-bundles", step.get("run", ""))
+
     def test_dev_overrides_absent_from_release(self) -> None:
         """R30: no variable for developers in the program file, and one place that reads them."""
 
@@ -310,17 +397,24 @@ class PayloadTest(unittest.TestCase):
             installer = Installer(self, "rpm")
             installer.add_to_program(b"open" + name.encode() + b"close")
             self.assert_refused(installer, f"a variable for developers: {name}")
+            installer = Installer(self, "rpm")
+            installer.add_to_program(wide(name.encode()))
+            self.assert_refused(installer, f"a variable for developers: {name}")
 
         readers = {
             ("crates/seeky-core/src/environment.rs", "name"),
             ("apps/desktop/src-tauri/src/logging.rs", "LOG_ENV"),
             ("apps/desktop/src-tauri/src/logging.rs", '"SEEKY_STARTUP_LOG"'),
         }
+        # What the system tells every program. Any other name may be one for developers.
+        system = ("APPDATA", "HOME", "LOCALAPPDATA", "WAYLAND_DISPLAY")
+        system += ("XDG_DATA_HOME", "XDG_SESSION_TYPE")
+        known = {f'"{name}"' for name in system}
         found = set()
         for path, code in shipped_code():
             code = re.sub(r"#\[cfg\(debug_assertions\)\]\n[^\n]*\n", "", code)
             for name in re.findall(r"\benv::vars?(?:_os)?\b(?:\(([^)]*)\))?", code):
-                if not re.fullmatch(r'"(?!SEEKY_)\w+"', name):
+                if name not in known:
                     found.add((path, name))
         # The language of the computer: `LC_ALL`, `LC_MESSAGES`, `LANG`.
         readers.add(("apps/desktop/src-tauri/src/tray.rs", "key"))

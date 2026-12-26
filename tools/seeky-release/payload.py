@@ -144,13 +144,22 @@ ADDRESSES = (
     b"https://github.com/whatwg/",
     b"https://react.dev/errors/",
 )
-# In the program nothing separates a text from the next one.
-ADDRESS = re.compile(rb"(?:https?|wss?|ftps?)://(?:[a-z0-9-]+\.)+[a-z0-9]")
-UPDATE = re.compile(rb"plugin[-_:]updater|latest\.json|releases/latest")
+# In the program nothing separates a text from the next one. A name and a password can stand
+# before the host, as in an address of Sentry.
+ADDRESS = re.compile(
+    rb"(?:https?|wss?|ftps?)://(?:[\w.~!$&()*+,;=:%-]+@)?(?:[a-z0-9_-]+\.)+[a-z0-9]", re.IGNORECASE
+)
+# Also below our own addresses, which `ADDRESSES` allows.
+UPDATE = re.compile(
+    rb"plugin[-_:]updater|releases/latest|releases\.atom|appcast|(?:latest|version|update)\.json"
+)
+# Windows has texts with two bytes for each character.
+WIDE = re.compile(rb"(?:[ -~]\0){6,}")
 # `SEEKY_LOG` and `SEEKY_STARTUP_LOG` are for everybody.
 DEVELOPMENT_VARIABLE = re.compile(rb"SEEKY_(?!LOG|STARTUP_LOG)[A-Z0-9_]*")
 SECRET = re.compile(
-    rb"-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/]{16}"
+    # A JSON file writes the line break of a key as `\n`.
+    rb"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\s|\\[nr])+[A-Za-z0-9+/]{16}"
     rb"|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}"
     rb"|GITHUB_TOKEN|SEEKY_ASSET_WRITE_TOKEN"
 )
@@ -175,6 +184,9 @@ def look_inside(package: Package, folder: Path, pages: Path, builder: Iterable[P
         path = names.pop(package.folder + name, None)
         if path is None:
             problems.append(f"{name} is missing")
+        # The link first: one that leads nowhere cannot be opened.
+        elif path.is_symlink() or not path.stat().st_size:
+            problems.append(f"{name} is empty or a link")
         elif path.name not in PDFIUM:
             ours[name] = path.read_bytes()
     for name in sorted(names):
@@ -185,12 +197,18 @@ def look_inside(package: Package, folder: Path, pages: Path, builder: Iterable[P
     program = without_words_of_brotli(ours.get(package.files[0], b""))
     if is_stamped_with_its_build(program):
         problems.append("the program has the time of its build")
+    # Without it no page would be read, and nobody would notice.
+    if not (pages / "index.html").is_file():
+        problems.append("the folder of pages has no index.html")
     in_window = {package.files[0]: program}
     for path in sorted(path for path in pages.rglob("*") if path.is_file()):
         page = "/" + path.relative_to(pages).as_posix()
         if page.encode() not in program:
             problems.append(f"the program has no {page}")
         in_window[page] = ours[page] = path.read_bytes()
+    wide = wide_texts(program)
+    for texts in (in_window, ours):
+        texts[package.files[0]] = texts.get(package.files[0], b"") + wide
     for name, content in in_window.items():
         problems.extend(f"{name} has {text}" for text in sorted(set(foreign_texts(content))))
     for name, content in ours.items():
@@ -200,6 +218,13 @@ def look_inside(package: Package, folder: Path, pages: Path, builder: Iterable[P
 
 def matches(name: str, pattern: str) -> bool:
     return re.fullmatch("[^/]*".join(map(re.escape, pattern.split("*"))), name) is not None
+
+
+def wide_texts(program: bytes) -> bytes:
+    """The texts with two bytes for each character, as texts with one. Each starts a line, so
+    that two of them are not read as one."""
+
+    return b"".join(b"\n" + text[::2] for text in WIDE.findall(program))
 
 
 def foreign_texts(content: bytes) -> Iterator[str]:
@@ -219,8 +244,10 @@ def traces_of_the_builder(content: bytes, builder: Iterable[Path]) -> Iterator[s
         yield "a secret"
     content = content.lower()
     for folder in builder:
-        path = str(folder).lower()
-        if any(form.encode() in content for form in (path, path.replace("\\", "/"))):
+        # As Linux, a program of Windows, and Rust or JSON print it.
+        path = str(folder).lower().replace("\\", "/")
+        forms = (path.replace("/", slash) for slash in ("/", "\\", "\\\\"))
+        if any(form.encode() in content for form in forms):
             yield f"a folder of the builder: {folder}"
 
 
