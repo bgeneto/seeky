@@ -5,11 +5,11 @@ use super::*;
 use crate::indexing::{JobHandle, ReconcileScope};
 use seeky_core::GovernorMode;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+pub(super) type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// A harness with files on disk, whose first job is done and whose lanes pause: a
 /// lane that is choosing a job when the pause comes would still take it.
-fn paused(name: &str, files: &[&str]) -> Result<Harness, Box<dyn std::error::Error>> {
+pub(super) fn paused(name: &str, files: &[&str]) -> Result<Harness, Box<dyn std::error::Error>> {
     let harness = Harness::new(
         name,
         SchedulerConfig::default(),
@@ -50,7 +50,7 @@ fn answer(handle: JobHandle) -> IndexSummary {
         .expect("the scope ends")
 }
 
-fn job(harness: &Harness, name: &str, lane: Lane, generation: GenerationId) -> NewJob {
+pub(super) fn job(harness: &Harness, name: &str, lane: Lane, generation: GenerationId) -> NewJob {
     NewJob {
         root_id: harness.root.clone(),
         rel_path: RelPath(name.into()),
@@ -87,7 +87,7 @@ fn park_next(harness: &Harness, reply: Reply) -> Arc<Gate> {
 }
 
 /// Add a folder with one file, and give the id of the folder.
-fn add_folder(
+pub(super) fn add_folder(
     harness: &Harness,
     name: &str,
     file: &str,

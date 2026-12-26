@@ -13,7 +13,7 @@
 
 ## Current state
 
-- **Next:** S2.4
+- **Next:** S2.5
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -235,7 +235,7 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
   of R12 looks at the pending jobs (F14, F33)
 - [x] S2.13 A cancel reaches all that it covers and nothing else, and a reindex ends when its jobs
   are gone, whatever ended them. Then it gives its memory back (F22, F34 to F41, F43)
-- [ ] S2.4 Removal: lines 17, 18, and 19; R42 describes the commands of today (F16)
+- [x] S2.4 Removal: lines 17, 18, and 19; R42 describes the commands of today (F16)
 - [ ] S2.5 Status and writes: lines 6 and 7; the two tests of R45 prove their own names (F14)
 - [ ] S2.6 Limits: line 8. The step also measures the memory of a walk (F15), and the result
   becomes a fix with its own step or a clearer R20
@@ -334,6 +334,15 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 | 3 | What happens to `tools/seeky-release`, which no release uses (F11)? | (a) a plan of its own: connect it or remove it, and correct the status of its requirements; (b) leave it | (a), after this plan. The 18 tests of this plan check the real workflow and do not need the answer | nothing here |
 
 ## Decisions
+
+### D8 — A renamed file that cannot be looked at leaves the index (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Options: (1) keep the entry of the old name until the new name can be looked at; (2) take the
+  old entry out, and leave the new name to the next check
+- Chosen: (2), as the code does today. The old name exists no more, so a result with it would
+  open nothing. A new file that cannot be looked at waits for the next check in the same way
+- Revert: `rename_path` in `crates/seeky-engine/src/indexing/scheduler.rs`
 
 ### D7 — What S2.3 and S2.13 leave as it is (2026-12-26)
 
@@ -467,3 +476,10 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   more on a busy machine without a failure. Measured in release mode with 20,000 small files,
   old and new code in turns, on a machine that was also doing other work: a reindex without
   changes takes 0.83 s (0.86 s before). 76 lines left.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.4: the three tests of R42 exist and pass with the code
+  of S2.3; they found no defect in it. Each rule was broken on purpose once, and each time a new
+  test failed. A fourth test covers a file that changes while a lane reads it (F42). R42 and
+  §5.2 now describe a removal and such a change as the engine handles them. Reading that code
+  raised one doubt, whether a file that is saved again while its vectors are computed can stay
+  without vectors. It cannot: the engine queues it when the fast lane has no more work, and an
+  older test proves that. 73 lines left.

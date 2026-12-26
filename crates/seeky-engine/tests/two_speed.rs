@@ -17,7 +17,7 @@ use seeky_core::{
     Modality, ModelRole, Precision, ProviderKind, ReindexScope, RelPath, TaggedVector,
     TextEmbedder, UnitRef,
 };
-use seeky_engine::indexing::{ChangeKind, FileChangeEvent};
+use seeky_engine::indexing::{ChangeKind, FileChangeEvent, ReconcileScope};
 use seeky_engine::{Engine, EngineConfig, SearchRequest};
 use seeky_store::{
     BackendDefaults, EmbedRequest, GenerationRecipe, Store, StoreConfig, TEXT_CHUNKING_KEY,
@@ -2176,6 +2176,60 @@ fn mode_change_keeps_model_and_generation() -> common::TestResult {
     assert_eq!(recorder.passages.load(Ordering::SeqCst), embedded + 1);
     assert_eq!(served()?, before.0);
     assert_eq!(engine.reconcile_runs_for_test(), before.2, "no new check");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R42: a removed file leaves every index at once
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R42: as soon as the change is applied, no search and no count sees
+// the file any more, and a later check has nothing left to do.
+#[test]
+fn deleted_file_is_absent_from_the_next_snapshot() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-deleted")?;
+    let corpus = two_file_corpus(&test_dir)?;
+    let engine = fake_engine(&test_dir, Arc::new(FakeEmbedder::new(Arc::default())))?;
+    let root = engine.add_root(&corpus)?;
+    // Only this test reports changes.
+    engine.set_root_watching(&root.id, false)?;
+    engine.index_path(&corpus)?;
+    assert!(wait_until(|| coverage_complete(&engine, 2)));
+    let coverage = || {
+        let status = engine.index_control().status();
+        let active = status.coverage.into_iter().find(|coverage| coverage.active);
+        active.expect("a generation answers queries")
+    };
+    let found = |query: &str| -> Result<bool, Box<dyn std::error::Error>> {
+        let request = SearchRequest {
+            query: query.into(),
+            limit: Some(20),
+        };
+        let hits = engine.search(&request)?.hits;
+        Ok(hits.iter().any(|hit| hit.path.ends_with("beta.txt")))
+    };
+    // By name, and by words that only this file has.
+    for query in ["beta", "rescisão"] {
+        assert!(found(query)?, "{query}");
+    }
+    let before = coverage();
+
+    std::fs::remove_file(corpus.join("beta.txt"))?;
+    submit(&engine, &root.id, "beta.txt", ChangeKind::Removed);
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(60)));
+    for query in ["beta", "rescisão"] {
+        assert!(!found(query)?, "{query}");
+    }
+    let after = coverage();
+    assert_eq!((after.files_total, after.files_complete), (1, 1));
+    assert!(after.passages_total < before.passages_total, "{after:?}");
+    assert_eq!(after.passages_embedded, after.passages_total);
+    assert_eq!(engine.known_paths_for_test(&root.id)?, ["alpha.txt"]);
+
+    let check = engine.index_control().reconcile(ReconcileScope::All);
+    assert!(check.is_noop(), "{check:?}");
+    assert_eq!(check.unchanged, 1, "{check:?}");
     engine.shutdown()?;
     Ok(())
 }

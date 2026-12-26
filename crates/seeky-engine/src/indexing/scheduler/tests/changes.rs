@@ -1,0 +1,151 @@
+//! What a reported change does to the queue and to the index (SPEC-0007-R42,
+//! §5.2).
+
+use super::scopes::{TestResult, add_folder, job, paused};
+use super::*;
+
+/// Hand a change over as the watcher does, and wait until it is applied.
+fn report(harness: &Harness, name: &str, kind: ChangeKind) {
+    harness.scheduler.submit(FileChangeEvent {
+        root_id: harness.root.clone(),
+        rel_path: RelPath(name.into()),
+        kind,
+        observed_at_ms: harness.clock.now_ms(),
+        file_key: None,
+    });
+    let applied = harness.scheduler.wait_for_intake(Duration::from_secs(60));
+    assert!(applied, "the change is applied");
+}
+
+/// Put a file into the index, whatever the index would take in.
+fn commit(harness: &Harness, name: &str) -> TestResult {
+    let path = harness._dir.join("corpus").join(name);
+    let ext = path.extension().expect("an extension");
+    let file = FileRecord {
+        root_id: harness.root.clone(),
+        title: name.into(),
+        ext: ext.to_string_lossy().into_owned(),
+        path,
+        size: 4,
+        modified: 1,
+        modified_ns: 1,
+        file_key: None,
+        language: None,
+        doc_context: None,
+        lossy_replacements: 0,
+        extract_recipe: None,
+        content: "text".into(),
+    };
+    let commit = WriteCommand::CommitFile {
+        file,
+        passages: Vec::new(),
+        jobs_done: Vec::new(),
+    };
+    harness.store.writer().submit(commit)?.wait()?;
+    Ok(())
+}
+
+// SPEC-0007-R42: what the index would not take in leaves it all the same: a code
+// file while code is off, a kind of file that Seeky does not read, and a file in
+// an excluded folder.
+#[test]
+fn removal_bypasses_the_ingress_gate() -> TestResult {
+    let harness = paused("removal-gate", &[])?;
+    let patterns = (
+        crate::exclusions::PATTERNS_KEY.to_owned(),
+        r#"["private/"]"#.to_owned(),
+    );
+    let save = WriteCommand::Settings(vec![patterns]);
+    harness.store.writer().submit(save)?.wait()?;
+    let exclusions = harness.scheduler.live_exclusions();
+    exclusions.reload(&harness.store)?;
+    let known = || harness.store.read()?.known_rel_paths(&harness.root);
+    for name in ["tool.rs", "old.unknown", "private/note.txt"] {
+        commit(&harness, name)?;
+        report(&harness, name, ChangeKind::Modified);
+        assert_eq!(known()?, [name], "the gate keeps a change out");
+        assert_eq!(harness.counts()?[0].pending, 0, "{name}");
+
+        report(&harness, name, ChangeKind::Removed);
+        assert_eq!(known()?, [""; 0], "{name}");
+        assert_eq!(harness.counts()?[0].pending, 0, "{name}");
+    }
+    harness.finish();
+    Ok(())
+}
+
+// SPEC-0007-R42: the jobs of a removed path end with it, in every lane and for
+// every index, and so do those of the files below it. No other job does.
+#[test]
+fn removal_finishes_pending_jobs_as_vanished() -> TestResult {
+    let harness = paused("removal-jobs", &[])?;
+    let write = |command| harness.store.writer().submit(command)?.wait();
+    let none = GenerationId(0);
+    let active = harness.store.ensure_text_generation(space_recipe("one"))?;
+    write(WriteCommand::BeginGeneration(space_recipe("two")))?;
+    let building = harness.store.read()?.building_generations()?[0];
+    let other = add_folder(&harness, "other", "a.txt")?;
+
+    let gone = [
+        job(&harness, "folder/a.txt", Lane::Fast, none),
+        job(&harness, "folder/a.txt", Lane::Semantic, active),
+        job(&harness, "folder/a.txt", Lane::Semantic, building),
+        job(&harness, "folder/a.txt", Lane::Visual, none),
+        job(&harness, "folder/in/b.txt", Lane::Fast, none),
+        job(&harness, "file.txt", Lane::Fast, none),
+    ];
+    let mut kept = [
+        job(&harness, "folder.txt", Lane::Fast, none),
+        job(&harness, "folder-2/a.txt", Lane::Fast, none),
+        job(&harness, "my/folder/a.txt", Lane::Fast, none),
+        job(&harness, "file.txt.md", Lane::Fast, none),
+        job(&harness, "folder/a.txt", Lane::Fast, none),
+    ];
+    kept[4].root_id = other;
+    let jobs = gone.iter().chain(&kept).cloned().collect();
+    write(WriteCommand::EnqueueJobs(jobs))?;
+
+    report(&harness, "folder", ChangeKind::Removed);
+    report(&harness, "file.txt", ChangeKind::Removed);
+    let snapshot = harness.store.read()?;
+    let state = |job: &NewJob| -> Result<_, Box<dyn std::error::Error>> {
+        let row = snapshot.job_row(&job.root_id, &job.rel_path.0, job.lane, job.generation)?;
+        let row = row.expect("the row of a job stays");
+        Ok((row.state, row.last_error))
+    };
+    for job in &gone {
+        let vanished = (JobState::Skipped, Some(JobErrorKind::Vanished));
+        assert_eq!(state(job)?, vanished, "{job:?}");
+    }
+    for job in &kept {
+        assert_eq!(state(job)?, (JobState::Pending, None), "{job:?}");
+    }
+    drop(snapshot);
+    harness.finish();
+    Ok(())
+}
+
+// SPEC-0007 §5.2, "Latest change wins": a file that changed while a lane read it
+// stays in the queue. That is no failure, so it counts no attempt.
+#[test]
+fn an_interrupted_job_stays_in_the_queue_and_runs_again() -> TestResult {
+    let harness = Harness::new(
+        "interrupted",
+        retry_config(1),
+        vec![Reply::Stop],
+        Reply::Done,
+        None,
+        false,
+    )?;
+    let ended = || {
+        harness
+            .row()
+            .is_ok_and(|row| row.state != JobState::Pending)
+    };
+    assert!(wait_until(ended), "the job runs again");
+    let row = harness.row()?;
+    assert_eq!((row.state, row.attempts), (JobState::Done, 0));
+    assert_eq!(harness.executor.calls(), 2);
+    harness.finish();
+    Ok(())
+}

@@ -3709,6 +3709,7 @@ mod tests {
     }
     use std::time::{Duration, Instant};
 
+    mod changes;
     mod idle;
     mod scopes;
 

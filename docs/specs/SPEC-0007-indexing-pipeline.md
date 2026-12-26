@@ -131,7 +131,7 @@ SPEC-0007-R7. New requirements continue from R9.
 | SPEC-0007-R40 | A filesystem change shall be *accepted* only when the path's extension is in SPEC-0008 Appendix A and its file class is enabled — always for `Document`, for `Code` only while `index.code_indexing` is on (SPEC-0008-R6, ADR-0024), and for `Image` only while `index.image_ocr` is on (SPEC-0008-R33, ADR-0078); a change that is not accepted shall create no job, no file row, and no filename entry, and a path whose extension changes to one that is not accepted shall be treated as a removal of the old entry in the same commit. | unit `unsupported_extension_change_is_not_accepted_and_removes_the_old_entry`; unit `code_file_change_is_not_accepted_while_code_indexing_is_off`; unit `document_change_is_accepted_with_code_indexing_off` | Implemented (WP-3.1; `Image` class gated by `index.image_ocr` per ADR-0078) |
 | | **v1 API compatibility (WP-3.1)** | | |
 | SPEC-0007-R41 | The v1 `Engine::index_path` and `Engine::cancel_indexing` shall be façades over the scheduler: `index_path` shall add or reuse the root, start watching it when the root's watch setting is enabled (SPEC-0002 §4.2), submit a `Root` reindex scope, and block the calling thread until that scope's job handle resolves (never starting a second pipeline), and `cancel_indexing` shall cancel the `All` scope immediately so a blocked `index_path` returns with `cancelled` set, also one that still waits for its turn; the v1 signatures and payloads shall not change. A job handle shall resolve as soon as no job of its scope is left, whatever ended them, and at an exit (§5.2). | integration `index_path_runs_through_the_scheduler_and_is_single_flight`; integration `cancel_indexing_cancels_the_scope_and_unblocks_index_path`; unit `index_path_starts_watching_when_enabled`; unit `v1_index_path_payload_is_unchanged`; unit `a_scope_that_ended_is_forgotten`; unit `a_folder_removed_during_a_reindex_does_not_stop_the_others`; unit `a_scope_ends_when_its_generation_does`; unit `an_exit_answers_who_waits_for_a_scope` | Implemented (WP-3.1; amended v0.31) |
-| SPEC-0007-R42 | When the watcher reports that a path was removed, the engine shall bypass the ingress gate of R40, finish each of that path's pending jobs as `Skipped { Vanished }` through a per-job `FinishJob` (the path-scoped mechanism; `PruneJobs` stays root-scoped), delete its file row, passages, filename entry, and vector entries through one `DeleteFile` command (never a `CommitFile`), and treat the deletion as committed once the writer resolves, so the file is absent from every snapshot taken afterwards and needs no further reconciliation. | integration `removed_file_is_deleted_from_every_index`; unit `removal_bypasses_the_ingress_gate`; unit `removal_finishes_pending_jobs_as_vanished`; integration `deleted_file_is_absent_from_the_next_snapshot` | Implemented (WP-3.1) |
+| SPEC-0007-R42 | When the watcher reports that a path was removed, the engine shall bypass the ingress gate of R40 and, in one writer transaction, finish each pending job of that path and of every path below it as `Skipped { Vanished }`, in every lane and generation, and delete their file rows, passages, filename entries, and vector entries. Once the writer resolves, the files shall be absent from every snapshot taken afterwards and need no further reconciliation. While the added folder is out of reach, nothing shall leave (R73). | integration `removed_file_is_deleted_from_every_index`; unit `removal_bypasses_the_ingress_gate`; unit `removal_finishes_pending_jobs_as_vanished`; integration `deleted_file_is_absent_from_the_next_snapshot` | Implemented (WP-3.1) |
 | | **Lane rate and estimate (maintainer direction, 2026-12-02)** | | |
 | SPEC-0007-R43 | The lane status shall report `throughput_per_s` as the jobs that left the queue (done, skipped, or failed for good; a transient failure deferred to a retry has not left) per wall-clock second over a 10-second sliding window, in the same unit as `pending`, divided by at least one second so a burst never overstates it, and shall report `0` while the lane is idle (nothing pending and nothing in flight), is paused, or has settled nothing in the window; a clock that moves backwards shall not inflate it. | unit `fast_jobs_with_stalls_report_wall_clock_rate_not_per_job_speed`; unit `short_bursts_never_overstate_the_rate`; unit `rate_decays_to_zero_when_nothing_settles`; unit `the_window_forgets_old_settlements`; unit `a_backwards_clock_never_inflates_the_rate`; unit `lane_throughput_counts_jobs_that_left_the_queue_not_deferred_retries`; unit `paused_lane_reports_zero_throughput`; unit `drained_lane_reports_zero_throughput` | Implemented (D-0186) |
 | SPEC-0007-R44 | The lane status shall report `eta_s`, the jobs ready now (pending minus those in backoff) divided by the measured rate and rounded up to whole seconds, only while all of these hold, and `None` otherwise: the lane has been busy for at least 5 s with at least 5 jobs settled in that span; the older and the newer half of that span each settled jobs and neither settled more than twice the other's; the lane is not paused; the reconcile state is `Idle`, so no walk or journal replay can still add jobs; for the semantic lane, the fast lane has no ready jobs; and the result is at most 24 h. | unit `steady_lane_offers_its_rate`; unit `eta_needs_five_seconds_of_observation`; unit `eta_needs_at_least_five_settled_jobs`; unit `eta_is_withheld_when_the_lane_changed_speed`; unit `eta_is_withheld_when_the_lane_just_stalled`; unit `idle_or_clock_skewed_meter_offers_no_steady_rate`; unit `eta_rounds_up_and_needs_a_rate_and_ready_jobs`; unit `eta_beyond_a_day_is_withheld`; unit `steady_lane_reports_jobs_ready_over_its_measured_rate`; unit `thin_evidence_offers_no_estimate`; unit `estimate_is_offered_only_while_the_backlog_is_final` | Implemented (D-0187) |
@@ -274,11 +274,12 @@ impl InstanceLock {
 pub enum InstanceLockError { Held, Io(std::io::ErrorKind) } // no free text
 ```
 
-`Scheduler::submit` is the pipeline's only ingress: the watcher (ADR-0005),
-startup reconcile, a user `reindex`, and the generation manager all submit
-changes; nothing writes a job row directly. Ingress is filtered before a job
-exists (R40): the extension must be in SPEC-0008 Appendix A and the file class
-enabled.
+`Scheduler::submit` is the only ingress of a change that the watcher reports
+(ADR-0005). The reconcile, a user `reindex`, the sweeps and one-time repairs, and
+the generation manager compare the files with the index themselves and queue their
+jobs in batches. Every job goes through the store writer, which coalesces by
+identity (§5.2). Ingress is filtered before a job exists (R40): the extension must
+be in SPEC-0008 Appendix A and the file class enabled.
 
 The lock is a small audited wrapper over an OS advisory lock. The crate (or the
 `create_new` + process-liveness fallback) is chosen in the WP-3.1 brief with its
@@ -540,6 +541,11 @@ pub enum WriteCommand {
     FinishJob { id: JobId, outcome: JobOutcome },   // failures, skips, shutdown
     PruneJobs { root_id: RootId },
 
+    // A path leaves with everything below it: its jobs end and its files are
+    // deleted in ONE transaction (R42).
+    RemovePath { root_id: RootId, rel_path: String },
+    RemovePaths { root_id: RootId, rel_paths: Vec<String> },
+
     // Retained unchanged from SPEC-0006 §4.5 and used as it specifies:
     DeleteFile(FileId), RenameFile { id: FileId, rel_path: String, path: String },
     BeginGeneration(GenerationRecipe), Promote(GenerationId), Abandon(GenerationId),
@@ -659,10 +665,11 @@ persisted as a boolean user setting, not as a governor mode string.
 in SPEC-0008 Appendix A and its class is enabled. A rejected change creates no
 row; a path that changes to an unaccepted extension commits a removal of the old
 entry. A `Removed` event is not a job at all: it bypasses the class gate and the
-signature comparison, finishes every pending job for the path as
-`Skipped { Vanished }` through a per-job `FinishJob`, and issues one
-`DeleteFile` (R42). If the path reappears before the delete commits, the create
-re-arms from scratch. The watcher owns debounce and path dedupe (ADR-0005); the
+signature comparison, and one `RemovePath` ends the pending jobs of the path and of
+the paths below it as `Skipped { Vanished }` and deletes their files, in one
+transaction (R42). A lane that still works on such a job finds it ended and records
+nothing, so it cannot bring the file back. If the path appears again, that change
+arms its jobs again. The watcher owns debounce and path dedupe (ADR-0005); the
 scheduler owns coalescing by job identity only.
 
 **Identity and coalescing.** One row per `(root, rel_path, lane, generation)`,
@@ -671,9 +678,9 @@ already has a `pending` row updates it: the trigger escalates (a watcher change
 becomes a user-triggered job if the user opened the file), the priority is
 recomputed, `attempts` resets to 0 (the file version changed, so the previous
 failure may be gone), and `not_before_ms` clears. A change whose key has a `done`
-row **re-arms that same row in place** (an `INSERT OR REPLACE` on the identical
-logical key, which the `UNIQUE (root_id, rel_path, lane, generation_id)` index
-requires — two rows for one key cannot coexist) only if the new observed signature
+row **re-arms that same row in place** (an update that keeps its ID; the
+`UNIQUE (root_id, rel_path, lane, generation_id)` index allows no second row for
+one key) only if the new observed signature
 differs from the committed one; otherwise it is a no-op and the `done` row is left
 untouched. The fast-lane key (`generation = 0`)
 and each generation's semantic key are independent rows, which is what lets the
@@ -710,12 +717,19 @@ because a replay is harmless:
   passages are all cached or already mapped embeds nothing.
 - Reconcile: job enqueuing is idempotent per `(root, rel_path, lane, generation)`.
 
-**Latest change wins.** While a job for version *v1* is in flight, a change
-observed as *v2* updates the row. When the in-flight result returns, the
-scheduler compares the result's observed signature with the row's: if they
-differ, the result is committed (it is still a consistent older version, never
-torn) and the job is re-armed for *v2*; if they match, the job finishes
-normally. Nothing older than the committed version is ever written.
+**Latest change wins.** A file that changes while a lane works on it is not lost:
+
+- The fast lane looks at the file again after it has read it. If the size or the
+  modification time differs, it records nothing, and the job stays pending with its
+  attempts as they were.
+- A change after that second look is reported after the lane has handed over its
+  commit. The writer works in order: the commit ends the job, and the change arms
+  the same row again.
+- The semantic lane records vectors for passage IDs, and no ID is used twice. When
+  the file was committed again meanwhile, those passages are gone: their vectors are
+  dropped, and the job stays pending. When the job had already ended, the file lacks
+  vectors and has no job; the engine queues such files when the fast lane has no more
+  work.
 
 **Priority.** Effective priority is an integer; lower runs first:
 
@@ -1089,7 +1103,8 @@ CPU meters, and the `TextEmbedder` are injected fakes; no test sleeps.
 | `unsupported_extension_change_is_not_accepted_and_removes_the_old_entry`, `code_file_change_is_not_accepted_while_code_indexing_is_off`, `document_change_is_accepted_with_code_indexing_off` | unit | R40 |
 | `index_path_runs_through_the_scheduler_and_is_single_flight`, `cancel_indexing_cancels_the_scope_and_unblocks_index_path`, `index_path_starts_watching_when_enabled`, `v1_index_path_payload_is_unchanged` | integration / unit | R41 |
 | `a_scope_that_ended_is_forgotten`, `a_folder_removed_during_a_reindex_does_not_stop_the_others`, `a_scope_does_not_wait_for_files_below_a_removed_folder`, `a_scope_ends_when_its_generation_does`, `an_exit_answers_who_waits_for_a_scope` | unit (`seeky-engine` scheduler) | R41 (v0.31) |
-| `removed_file_is_deleted_from_every_index`, `removal_bypasses_the_ingress_gate`, `removal_finishes_pending_jobs_as_vanished`, `deleted_file_is_absent_from_the_next_snapshot` | integration / unit | R42 |
+| `removed_file_is_deleted_from_every_index`, `removal_bypasses_the_ingress_gate`, `removal_finishes_pending_jobs_as_vanished`, `deleted_file_is_absent_from_the_next_snapshot`, `removing_a_directory_drops_child_files_and_pending_jobs`, `removed_path_cannot_be_restored_by_partial_extraction` | integration / unit | R42 |
+| `file_changed_during_extraction_stays_pending_without_stale_passages`, `an_interrupted_job_stays_in_the_queue_and_runs_again`, `a_superseded_batch_leaves_its_job_pending`, `superseded_embedding_commit_does_not_finalize_settled_jobs`, `fast_lane_drain_backfills_files_committed_without_semantic_job` | unit / integration | R10, R16, R17 (§5.2, latest change wins; v0.31) |
 | `fast_jobs_with_stalls_report_wall_clock_rate_not_per_job_speed`, `short_bursts_never_overstate_the_rate`, `rate_decays_to_zero_when_nothing_settles`, `the_window_forgets_old_settlements`, `a_backwards_clock_never_inflates_the_rate`, `lane_throughput_counts_jobs_that_left_the_queue_not_deferred_retries`, `paused_lane_reports_zero_throughput`, `drained_lane_reports_zero_throughput` | unit | R43 |
 | `steady_lane_offers_its_rate`, `eta_needs_five_seconds_of_observation`, `eta_needs_at_least_five_settled_jobs`, `eta_is_withheld_when_the_lane_changed_speed`, `eta_is_withheld_when_the_lane_just_stalled`, `idle_or_clock_skewed_meter_offers_no_steady_rate`, `eta_rounds_up_and_needs_a_rate_and_ready_jobs`, `eta_beyond_a_day_is_withheld`, `steady_lane_reports_jobs_ready_over_its_measured_rate`, `thin_evidence_offers_no_estimate`, `estimate_is_offered_only_while_the_backlog_is_final` | unit | R44 |
 | `paused_to_default_rebuilds_indexing_session_for_auto_gpu` | integration (`seeky-engine`) | R56 (v0.20) |
@@ -1282,7 +1297,7 @@ confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
-| 0.31 | 2026-12-26 | **The tests that the spec promised (plan `2026-12-25-spec-promised-tests`).** R9 and R22 name the tests that prove them today. Adds R73: a manual reindex walks a root as the reconcile does, so that a folder out of reach keeps its entries (it lost them before). Adds R74: a file that a walk did not find is looked at once more right before it leaves. Files leave in short transactions that grow while they stay short (R70). `PruneMissing` leaves §4.6. R21: the build of a new generation ends without a restart, and a model computes nothing for the generation of another one. R12 and R41: what a cancel reaches and what it leaves alone, and a scope ends when its jobs are gone (§5.2). |
+| 0.31 | 2026-12-26 | **The tests that the spec promised (plan `2026-12-25-spec-promised-tests`).** R9 and R22 name the tests that prove them today. Adds R73: a manual reindex walks a root as the reconcile does, so that a folder out of reach keeps its entries (it lost them before). Adds R74: a file that a walk did not find is looked at once more right before it leaves. Files leave in short transactions that grow while they stay short (R70). `PruneMissing` leaves §4.6. R21: the build of a new generation ends without a restart, and a model computes nothing for the generation of another one. R12 and R41: what a cancel reaches and what it leaves alone, and a scope ends when its jobs are gone (§5.2). R42 and §5.2 describe a removal, and a file that changes while a lane works on it, as the engine handles them. |
 | 0.30 | 2026-12-24 | ADR-0103, plan `2026-12-24-busy-gpu`: R68 also drops the whole text model when the card lacked memory at its load, and an accelerator that was slower than the CPU counts as a failed one. |
 | 0.29 | 2026-12-23 | **Idle lanes sleep (ADR-0102, plan `2026-12-23-event-driven-lanes`).** Adds R72: an idle lane waits for an announcement or a deadline instead of a 50 ms poll. R5, R50, R51, R54, R55, R59, R65 and R68 keep their text; what they do in an idle engine happens at its deadline. |
 | 0.28 | 2026-12-23 | **User exclusions (ADR-0101, plan `2026-12-23-user-exclusions`).** Adds R69 (subfolders and patterns, one decision point), R70 (a change applies in the background; preview; unreadable lists), and R71 (`Temp` and `tmp` directly under a drive are excluded). |
