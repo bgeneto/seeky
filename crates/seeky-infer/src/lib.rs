@@ -25,6 +25,8 @@ mod webgpu_adapter;
 
 #[cfg(test)]
 mod fake;
+#[cfg(feature = "made-up-sessions")]
+pub mod made_up;
 #[cfg(test)]
 mod test_support;
 

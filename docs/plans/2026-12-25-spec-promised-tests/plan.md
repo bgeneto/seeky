@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S3.1
+- **Next:** S4.1
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -205,10 +205,13 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F77 | A command that finds the disk full in the middle of a transaction tells nobody by itself, against SPEC-0006-R15 | read | not needed: after such an error SQLite refuses the whole transaction, and that refusal pauses the writes and is told |
 | F78 | A kind of files that is switched off, when an exit or a crash interrupts the removal and the disk of a folder is away, stays in the search for that folder until the disk is back | read | not done: rare, and it ends by itself when the disk is back |
 | F79 | Many older tests leave their folders in the temporary folder of the system. On this machine there were about 24,000 of them, with 2 GB | run: counted | not here: [D14](#decisions) |
+| F80 | R12 of SPEC-0012 says that a change of provider keeps the variant of the model, while SPEC-0005 §5.5 chooses the variant by provider. The two agree as long as a model has one variant for all, as every shipped one has | read | nothing to do now. Whoever adds a model with two variants has to decide it |
+| F83 | The new test of S3.1 for the ranked output compared the names of the first hundred files of two indexes. Files that are equally near have another order in each index (SPEC-0002 §9.5.2), so it failed on Linux in CI. A fault of the test, not of the engine | run: CI | corrected on the branch of wave 3 |
 | F89 | Since S2.1 (`7a62eb43`) a reindex walks a folder with several threads, and the files entered the index in the order in which the threads ended. Passages that match equally well are ranked in that order, so two indexes of one folder could give two lists. The check of a folder at the start did the same before this plan | run: the smoke gate of pull request 238, which indexes one folder twice | S2.20 |
 | F90 | The smoke gate compares `main` with a branch in two folders named `baseline` and `candidate`. Its old way to match file names looks at the whole path, and `and` is inside `candidate`: 8 of its 40 questions find other files because of the folder. A pull request without any code shows 0.56 points of gain | run, on pull request 235 | not here: the search plan, S1.3, lets the gate measure the app, which reads only the path below the folder. Its session has a note |
 | F91 | A reindex by hand can report its end while the second run of a file still waits. That happens when the check of the folder works on the same file at that moment: the end of its run counts for the reindex, too. The first test of S2.1 took the folder away in that gap and failed at times | run: 16 of 1,000 runs, 12 at once | S2.21, the test. The engine, not here: [D14](#decisions). The file is in the index, and the second run finds nothing new |
 | F92 | Tests with a made-up model looked at the real memory of the computer. When other programs leave little of it free, the index of meaning waits, as it should, and a new test took that for a fault | run: 1 of 4,400 runs of the new tests, 12 at once | S2.21 |
+| F93 | On Windows, `seeky-bench` can fail with "cannot publish the artifact directory: Access is denied". It renames a folder that it has just written, and another program can still hold a file in it. The older test `wp18_gate_fails_above_threshold` then fails | run: 1 of 60 runs, 12 at once. Two runs of the whole suite in a row failed in tests of `seeky-bench` that take this step. Who holds the file was not looked at | not here: [D14](#decisions). This plan does not change `seeky-bench`, and the search plan works on it |
 
 ## Approach and rejected alternatives
 
@@ -314,8 +317,8 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 
 ### Wave 3 — Providers and installation (SPEC-0012, SPEC-0013)
 
-- [ ] S3.1 Providers: lines 24, 25, and 26, with models and sessions made for tests
-- [ ] S3.2 Installation: lines 27, 28, and 29, in `repository_hygiene.rs`
+- [x] S3.1 Providers: lines 24, 25, and 26, with models and sessions made for tests
+- [x] S3.2 Installation: lines 27, 28, and 29, in `repository_hygiene.rs`
 
 **Acceptance:** SPEC-0013 has no line left, and SPEC-0012 only line 23, with its new reason.
 **Tests:** the names of the table.
@@ -717,6 +720,22 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   test used it for its events, which the watcher never does. Corrected. Repeated here with a
   temporary folder behind a link: 2,945 tests pass and only this one failed, before its
   correction
+- 2026-12-26 — llm:claude-opus-5-6 — S3.1 done: lines 24, 25, and 26. A small text model with
+  made-up sessions goes through the real loader, the comparison with the CPU, the fallback, the
+  index, and both ways to search, with each of the five accelerators. No defect found: what an
+  accelerator cannot do is done on the CPU in the same call, and a change of provider keeps the
+  model, the generation, and the vectors. Five rules broken on purpose were noticed, and 60 runs
+  in parallel passed
+- 2026-12-26 — llm:claude-opus-5-6 — S3.2 done, and with it Wave 3: lines 27, 28, and 29, in
+  `repository_hygiene.rs`. ADR-0007 is marked in both places. No text of the screens in English
+  or Portuguese, no field, and no download asks for an account or a key; three texts say that
+  there is none. Nothing in the packages, the settings, or the code replaces the program. No
+  defect found. Nine rules broken on purpose were noticed
+- 2026-12-26 — llm:claude-opus-5-6 — Correction of S3.1 (F83). CI on Linux gave another order to
+  files that are equally near, which the test did not allow. It now compares how near the files
+  are, computed from whole numbers, and allows a difference of 0.001: the index keeps 16 bits
+  for each number of a vector, and three files that differ by 0.0004 are equal for it. 64 runs
+  in parallel passed, and the same five broken rules are noticed
 - 2026-12-26 — llm:claude-opus-5-6 — S2.20 done (F89). The smoke gate of pull request 238
   failed: it indexes one folder twice, and the second time one question had another order. The
   cause is S2.1, which gave the reindex the walk with several threads. A walk now gives its
