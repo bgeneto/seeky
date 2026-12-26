@@ -51,6 +51,8 @@ class Release:
         self.github = workflow.GitHub(folder / "github")
         self.work = folder / "work"
         shutil.copytree(builds, self.work / "incoming")
+        tools = self.work / "tools" / "seeky-release"
+        shutil.copytree(support.TOOL_DIR, tools, ignore=shutil.ignore_patterns("tests", "__pycache__"))
         (self.work / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
 
     def publish(self) -> str | None:

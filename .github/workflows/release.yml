@@ -437,102 +437,11 @@ jobs:
       - name: Assemble, measure, and write release notes
         shell: bash
         env:
-          TAG: ${{ needs.preflight.outputs.tag }}
           VERSION: ${{ needs.preflight.outputs.version }}
           RELEASE_SHA: ${{ needs.preflight.outputs.sha }}
         run: |
-          python - <<'PY'
-          import hashlib, json, os, re, shutil, sys
-          from pathlib import Path
-
-          expected = {
-              ("windows-x86_64", "msi"),
-              ("windows-x86_64", "nsis"),
-              ("linux-x86_64", "appimage"),
-              ("linux-x86_64", "deb"),
-              ("linux-x86_64", "rpm"),
-          }
-          incoming = Path("incoming")
-          dist = Path("dist")
-          dist.mkdir(exist_ok=True)
-          found = set()
-          measures = list(incoming.rglob("measure.json"))
-          if not measures:
-              sys.exit("release: no build measurements were downloaded")
-          for measure_path in measures:
-              measure = json.loads(measure_path.read_text(encoding="utf-8"))
-              if measure.get("commit") != os.environ["RELEASE_SHA"]:
-                  sys.exit("release: a build measures a different commit")
-              for artifact in measure.get("artifacts", []):
-                  key = (artifact["build"], artifact["format"])
-                  if key in found:
-                      sys.exit(f"release: duplicate artifact {key}")
-                  found.add(key)
-                  source = measure_path.parent / artifact["file"]
-                  try:
-                      data = source.read_bytes()
-                  except OSError:
-                      sys.exit(f"release: missing artifact {artifact['file']}")
-                  if len(data) != artifact["bytes"]:
-                      sys.exit(f"release: byte count mismatch for {artifact['file']}")
-                  if hashlib.sha256(data).hexdigest() != artifact["sha256"]:
-                      sys.exit(f"release: digest mismatch for {artifact['file']}")
-                  if artifact.get("d1") != "pass":
-                      sys.exit(f"release: D1 failed for {artifact['file']}")
-                  shutil.copy2(source, dist / artifact["file"])
-          if found != expected:
-              missing = expected - found
-              extra = found - expected
-              sys.exit(f"release: matrix mismatch; missing={sorted(missing)} extra={sorted(extra)}")
-
-          installers = sorted(
-              path for path in dist.iterdir()
-              if path.is_file() and path.name != "SHA256SUMS.txt"
-          )
-          if len(installers) != len(expected):
-              sys.exit("release: unexpected installer count")
-          lines = [
-              f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}"
-              for path in installers
-          ]
-          (dist / "SHA256SUMS.txt").write_text(
-              "\n".join(lines) + "\n", encoding="utf-8", newline="\n"
-          )
-
-          version = os.environ["VERSION"]
-          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
-          heading = re.search(r"^##\s+" + re.escape(version) + r"\b.*$", changelog, re.M)
-          if heading is None:
-              sys.exit(f"release: CHANGELOG.md has no section for {version}")
-          rest = changelog[heading.end():]
-          next_heading = re.search(r"^##\s+", rest, re.M)
-          changes = (rest[:next_heading.start()] if next_heading else rest).strip()
-          body = (
-              f"Seeky {version} is available for Windows 10/11 x64 and Linux x86_64.\n\n"
-              "## Install\n\n"
-              "### Windows 10/11 x64\n\n"
-              f"- **`Seeky_{version}_x64-setup.exe`**: per-user install, no administrator rights needed (recommended).\n"
-              f"- **`Seeky_{version}_x64_en-US.msi`**: standard Windows Installer package.\n\n"
-              "The Windows installers are **not code-signed**. Windows SmartScreen may show "
-              "\"Windows protected your PC\": choose **More info -> Run anyway**.\n\n"
-              "### Linux x86_64 (Ubuntu 24.04 or newer; glibc 2.39)\n\n"
-              f"- **`Seeky_{version}_amd64.AppImage`**: run directly, no installation.\n"
-              f"- **`Seeky_{version}_amd64.deb`**: `sudo apt install ./Seeky_{version}_amd64.deb`.\n"
-              f"- **`Seeky-{version}-1.x86_64.rpm`**: `sudo dnf install ./Seeky-{version}-1.x86_64.rpm` "
-              "on Fedora/RHEL-family systems; package names may differ.\n\n"
-              "The Linux packages are **not code-signed**. Verify every download against "
-              "`SHA256SUMS.txt`. The Linux minimum is declared and not clean-machine verified.\n\n"
-              "No account, license key, telemetry, analytics, or document upload is involved. "
-              "Your files, file names, and queries stay on this machine.\n\n"
-              "## Changes\n\n"
-              f"{changes}\n\n"
-              "Full changelog: https://github.com/bgeneto/seeky/blob/main/CHANGELOG.md\n"
-          )
-          (dist / "release-notes.md").write_text(
-              body, encoding="utf-8", newline="\n"
-          )
-          print("\n".join(lines))
-          PY
+          python tools/seeky-release/tag_release.py assemble \
+            --version "$VERSION" --commit "$RELEASE_SHA"
 
       - name: Create or reuse the draft release and upload assets
         shell: bash
@@ -567,27 +476,7 @@ jobs:
           rm -rf verify
           mkdir verify
           gh release download "$TAG" -D verify
-          python - <<'PY'
-          import hashlib, sys
-          from pathlib import Path
-
-          expected = {}
-          for line in Path("verify/SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
-              digest, name = line.split("  ", 1)
-              expected[name] = digest
-          actual = {
-              path.name
-              for path in Path("verify").iterdir()
-              if path.is_file() and path.name != "SHA256SUMS.txt"
-          }
-          if actual != set(expected):
-              sys.exit(f"release: asset set mismatch; missing={sorted(set(expected)-actual)} extra={sorted(actual-set(expected))}")
-          for name, digest in expected.items():
-              data = (Path("verify") / name).read_bytes()
-              if hashlib.sha256(data).hexdigest() != digest:
-                  sys.exit(f"release: re-downloaded digest mismatch for {name}")
-          print(f"verified {len(expected)} assets")
-          PY
+          python tools/seeky-release/tag_release.py verify
 
       - name: Publish the verified release
         id: publish
