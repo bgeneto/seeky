@@ -547,7 +547,7 @@ for new indexing; a tie keeps what exists.
   1 point of the best; 410 respect every guard).
 - **The guard for conceptual questions is weak today**: the old sets have only 37 of them. S1.6
   brings at least 50 to each split. If S4.8 finds no setting that respects every guard, the plan
-  does not trade one kind of question for another: Wave 9 then comes before S4.11.
+  does not trade one kind of question for another: Wave 9 then comes before S4.11. (The first run found none; D35.)
 - **People know the order of today**: 50 % of the first ten results of the history stay. This
   is why the blind pairs come before the default changes.
 - **`unsafe` code inside FTS5.** One small module, a comment for each block, a reference
@@ -1067,6 +1067,24 @@ for new indexing; a tie keeps what exists.
 - Decision: the 149 questions in Spanish, French, and German of four sets of this repository take its place in the
   comparison of the waves. They are few, so a loss is only seen when it is large.
 
+### D35 — The fit runs again after a rule was corrected (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The first run of S4.8 found no setting that keeps every guard. By ADR-0110 decision 13 the new default would then wait for
+  Wave 9.
+- Chosen: correct the rule that caused it (A38, ADR-0115) and run the same grid with the same guards again. The limit of the
+  guard and the grid did not move. Wave 9 is about questions in another language, which passed, so it could not have helped.
+- Not chosen: a wider grid, or a fixed share for meaning (both in ADR-0115, with their numbers).
+- What this costs: the rule was found by looking at `dev` questions. The half `test` stays closed until S4.12.
+
+### D36 — The new default waits for the blind pairs, not the code (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- ADR-0110 decision 14 wants 30 blind pairs, judged by the maintainer, before the default changes. The maintainer asked for
+  work without questions.
+- Chosen: S4.11 is built on the branch of Wave 4, the pairs are prepared, and its pull request says that it must not be merged
+  before they are judged. The queue has the item.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1440,3 +1458,7 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — Two tests of the engine that failed once under load. One showed a defect of the
   program: a scan removed files that were indexed while it ran (B40), corrected with a test. The waits of the tests have
   one helper with a limit of 120 s.
+- 2026-12-26 — llm:claude-opus-5-6 — S4.8, the fit. No setting of the written grid kept every guard: *conceptual*
+  questions lost 2.8 points at best. The cause was a rule and not a value: a word that no file has counted as found
+  (A38). With ADR-0115 and the same grid, 3,088 settings pass and 2,291 lie within 1 point of the best. The chosen one
+  takes the mean of the kinds from 65.7 to 87.4 points on `dev`.

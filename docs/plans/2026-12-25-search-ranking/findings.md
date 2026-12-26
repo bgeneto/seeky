@@ -49,6 +49,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | A35 | A typed filter such as `ext:pdf` acts before the lists are cut since step S2.10, so more files compete. In 200 public searches of two words the right file is first in 105 (139 before) and found in 198 (192 before). Of 368 rows above the right file, 367 show at most one of the two words: the positions of the lists win against the words | M | S4.6, checked in S4.8 by the kind `typed_filter` |
 | A36 | Questions in another language than the file lost 2.2 points of nDCG@10 with Wave 2 on `sdc-desk-v1` (the limit is 2.0); Wave 3 does not change it. In 7 of 52 questions the right file goes down one or two places behind a file that was already close | M | S4.6, checked in S4.8 by the kind `two_languages` |
 | A37 | Data files (`json`, `xml`, `log`, `csv`, and others) hold 308,243 of the 597,600 vectors of the private index, 52 %. Without the test files of this project it is 48 %. 128 files with more than 100 passages hold 41 % of all vectors. Minified code holds 0.14 % | E | S8.4; S8.3 for the minified code |
+| A38 | A query with a word that no file has, such as `ratear gastos conforme ganho`, counted as one whose words were all found, so meaning got the smallest share: the right file, first by meaning, came 47th. Without a change of this rule none of the 27,648 settings of the fit kept the guard of *conceptual* questions | M | S4.8 (ADR-0115) |
 
 ## B. Files that no search shows
 

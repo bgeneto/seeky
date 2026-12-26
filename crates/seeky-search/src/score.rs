@@ -15,7 +15,7 @@
 //! x       = p / L_passage + 40 · n_name / L_name + 3 · n_folder + 0.1 · y
 //! has     = 1 when p + n_name + n_folder > 0, else y / (y + 1.2)
 //! text    = ( Σ w · x / (x + 0.3)  /  Σ w )²                       0 when Σ w = 0
-//! cover   = largest Σ w · has / Σ w among the candidates           0 when Σ w = 0
+//! cover   = largest Σ w · has / (Σ w + m) among the candidates     0 when Σ w = 0
 //! a       = the smaller of 0.8 and 0.1 + 3 · (1 − cover)
 //! meaning = 0.5 · (cosine − lowest) / the larger of (highest − lowest) and u
 //! score   = a · meaning + (1 − a) · text
@@ -24,7 +24,8 @@
 //! `40`, `3`, `0.1` are `name_weight`, `folder_weight`, `document_weight`;
 //! `0.3` is `saturation`; the power `2` is `text_power`; `0.5` is
 //! `meaning_height`; `0.8`, `0.1`, `3` are `share_max`, `share_min`,
-//! `share_slope`; `1.2` is `cover_saturation`.
+//! `share_slope`; `1.2` is `cover_saturation`. `m` is the weight of the words
+//! that no file has, each as rare as a word can be (ADR-0115).
 
 pub(crate) mod evidence;
 pub mod measure;
@@ -46,8 +47,9 @@ pub enum Rarity {
     /// A limit left it out of the search (SPEC-0010-R63), so nobody counted
     /// it: `n` is the share of that limit times the passages.
     LeftOut { share: f64, of: u64 },
-    /// No file has it. It takes part in no sum and not in the cover, so that a
-    /// word which tells nothing about any file cannot move the balance.
+    /// No file has it. It takes part in no sum of the text, because it cannot
+    /// tell one file from another; in the cover it is a word that is missing
+    /// (ADR-0115).
     Nowhere,
 }
 
@@ -202,6 +204,20 @@ pub fn text_parts(input: &TextInput<'_>) -> TextParts {
         .collect();
     terms.sort_by_key(|&(column, _)| concepts[column].first_form);
     let total: f64 = terms.iter().map(|&(_, w)| w).sum();
+    // A word that no file has takes no part in the text, but the words of the
+    // query are then not all found: it counts as a word that is missing.
+    let nowhere = concepts.len() - terms.len();
+    let of = concepts
+        .iter()
+        .filter_map(|concept| match concept.rarity {
+            Rarity::Passages { of, .. } | Rarity::Files { of, .. } | Rarity::LeftOut { of, .. } => {
+                Some(of)
+            }
+            Rarity::Nowhere => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let missing = nowhere as f64 * weight(Rarity::Passages { with: 0, of }).unwrap_or(0.0);
 
     let mut cover = 0.0_f64;
     let text = lengths
@@ -233,7 +249,7 @@ pub fn text_parts(input: &TextInput<'_>) -> TextParts {
                     saturate(elsewhere, config.cover_saturation)
                 };
             }
-            cover = cover.max(had / total);
+            cover = cover.max(had / (total + missing));
             (matched / total).powf(config.text_power)
         })
         .collect();
@@ -599,6 +615,18 @@ mod tests {
                 Some((1.0 + (big_n - n + 0.5) / (n + 0.5)).ln())
             })
             .collect();
+        // Each word that no file has is as rare as a word can be here.
+        let mut most = 0;
+        let mut nowhere = 0.0;
+        for rarity in &case.rarity {
+            match *rarity {
+                Rarity::Passages { of, .. }
+                | Rarity::Files { of, .. }
+                | Rarity::LeftOut { of, .. } => most = most.max(of),
+                Rarity::Nowhere => nowhere += 1.0,
+            }
+        }
+        let sum_missing = nowhere * (1.0 + (most as f64 + 0.5) / 0.5).ln();
         let length_divisor = |length: f64, average: f64| {
             if average == 0.0 {
                 1.0
@@ -645,7 +673,7 @@ mod tests {
             }
             if sum_w > 0.0 {
                 texts.push((sum_text / sum_w).powf(cfg.text_power));
-                cover = cover.max(sum_has / sum_w);
+                cover = cover.max(sum_has / (sum_w + sum_missing));
             } else {
                 texts.push(0.0);
             }
@@ -1144,7 +1172,7 @@ mod tests {
 
     // SPEC-0010-R86
     #[test]
-    fn a_word_that_no_file_has_does_not_move_the_balance() {
+    fn a_word_that_no_file_has_counts_as_missing() {
         let without = Case::new(
             &[RARE, RARE],
             &[(&[counts(1, 0, 0, 1), counts(1, 0, 0, 1)], AVERAGE)],
@@ -1160,9 +1188,12 @@ mod tests {
         )
         .with_list(0.1, 0.9, None, &[Meaning::InList(0.5)])
         .run();
-        assert_eq!(with, without);
-        close(with.cover, 1.0);
-        close(with.meaning_share, 0.1);
+        // The other words are worth the same, and meaning weighs more.
+        close(with.candidates[0].text, without.candidates[0].text);
+        close(without.cover, 1.0);
+        close(without.meaning_share, 0.1);
+        assert!(with.cover < 2.0 / 3.0, "it is the rarest word of the three");
+        close(with.meaning_share, 0.8);
     }
 
     // SPEC-0010-R86
