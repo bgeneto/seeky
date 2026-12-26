@@ -206,6 +206,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F78 | A kind of files that is switched off, when an exit or a crash interrupts the removal and the disk of a folder is away, stays in the search for that folder until the disk is back | read | not done: rare, and it ends by itself when the disk is back |
 | F79 | Many older tests leave their folders in the temporary folder of the system. On this machine there were about 24,000 of them, with 2 GB | run: counted | not here: [D14](#decisions) |
 | F80 | R12 of SPEC-0012 says that a change of provider keeps the variant of the model, while SPEC-0005 §5.5 chooses the variant by provider. The two agree as long as a model has one variant for all, as every shipped one has | read | nothing to do now. Whoever adds a model with two variants has to decide it |
+| F83 | The new test of S3.1 for the ranked output compared the names of the first hundred files of two indexes. Files that are equally near have another order in each index (SPEC-0002 §9.5.2), so it failed on Linux in CI. A fault of the test, not of the engine | run: CI | corrected on the branch of wave 3 |
 
 ## Approach and rejected alternatives
 
@@ -723,3 +724,8 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   or Portuguese, no field, and no download asks for an account or a key; three texts say that
   there is none. Nothing in the packages, the settings, or the code replaces the program. No
   defect found. Nine rules broken on purpose were noticed
+- 2026-12-26 — llm:claude-opus-5-6 — Correction of S3.1 (F83). CI on Linux gave another order to
+  files that are equally near, which the test did not allow. It now compares how near the files
+  are, computed from whole numbers, and allows a difference of 0.001: the index keeps 16 bits
+  for each number of a vector, and three files that differ by 0.0004 are equal for it. 64 runs
+  in parallel passed, and the same five broken rules are noticed

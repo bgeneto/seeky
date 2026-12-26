@@ -22,6 +22,10 @@ type Mixture = [usize; TOPICS.len()];
 
 const DEADLINE: Duration = Duration::from_secs(60);
 
+/// The index keeps 16 bits for each number of a vector (SPEC-0006-R43). Files that are equal for
+/// it have another order in each index (SPEC-0002 §9.5.2).
+const EQUALLY_NEAR: f64 = 0.001;
+
 fn open(dir: &TestDir, model: &Model) -> Result<Engine, Box<dyn Error>> {
     let engine =
         Engine::open_with_stand_ins_for_test(config(dir), Arc::new(NoopEvents), model.stand_ins())?;
@@ -252,7 +256,7 @@ fn provider_change_keeps_ranked_output_within_parity_tolerance() -> TestResult {
             engine.set_provider_policy(ProviderPolicy::Explicit(ProviderKind::WebGpu))?;
         }
         index(&engine, &dir, second)?;
-        answers.push(ranked(&engine)?);
+        answers.push(ranked(&engine, &files)?);
         let used = accelerators == Some(Accelerators::Work);
         let texts = model.texts(ProviderKind::WebGpu, Workload::Indexing);
         assert_eq!(texts, if used { second.len() } else { 0 });
@@ -261,12 +265,19 @@ fn provider_change_keeps_ranked_output_within_parity_tolerance() -> TestResult {
     let [cpu, accelerated, refused] = answers.try_into().unwrap();
     for (cpu, accelerated) in cpu.iter().zip(&accelerated) {
         assert_eq!((cpu.len(), accelerated.len()), (100, 100));
-        let same = accelerated.iter().filter(|name| cpu.contains(name)).count();
+        assert!(cpu.is_sorted_by(|nearer, farther| nearer + EQUALLY_NEAR >= *farther));
+        let last = cpu[99] - EQUALLY_NEAR;
+        let near = accelerated.iter().filter(|file| **file >= last).count();
         // `min_neighbor_recall_at_100` of the manifest.
-        assert!(same >= 98, "{same} of 100");
+        assert!(near >= 98, "{near} of 100");
     }
     // An accelerator outside the tolerance has no part in the output.
-    assert_eq!(refused, cpu);
+    for (cpu, refused) in cpu.iter().flatten().zip(refused.iter().flatten()) {
+        assert!(
+            (cpu - refused).abs() <= EQUALLY_NEAR,
+            "{refused}, not {cpu}"
+        );
+    }
     Ok(())
 }
 
@@ -285,8 +296,8 @@ fn many_files() -> Vec<(String, Mixture)> {
         .collect()
 }
 
-/// The first hundred files for some questions.
-fn ranked(engine: &Engine) -> Result<Vec<Vec<String>>, Box<dyn Error>> {
+/// How near the first hundred files are to some questions.
+fn ranked(engine: &Engine, files: &[(String, Mixture)]) -> Result<Vec<Vec<f64>>, Box<dyn Error>> {
     let options = SearchOptions {
         mode: SearchMode::Evaluation,
         ..SearchOptions::default()
@@ -303,7 +314,21 @@ fn ranked(engine: &Engine) -> Result<Vec<Vec<String>>, Box<dyn Error>> {
             query: words(question, 0),
             limit: Some(100),
         };
-        Ok(names(&engine.search_with(&request, &options)?.response))
+        let answer = names(&engine.search_with(&request, &options)?.response);
+        let mixtures = answer.iter().map(|name| {
+            let file = files.iter().find(|(file, _)| file == name);
+            &file.expect("a file of this index").1
+        });
+        Ok(mixtures
+            .map(|mixture| nearness(question, mixture))
+            .collect())
     });
     answers.collect()
+}
+
+/// The cosine, from whole numbers.
+fn nearness(question: &Mixture, file: &Mixture) -> f64 {
+    let product = |a: &Mixture, b: &Mixture| -> usize { a.iter().zip(b).map(|(a, b)| a * b).sum() };
+    let lengths = product(question, question) * product(file, file);
+    product(question, file) as f64 / (lengths as f64).sqrt()
 }
