@@ -316,7 +316,7 @@ of names grows by a third.
 
 ### Wave 3 — The query is read once
 
-- [ ] S3.1 The records of this wave, reviewed
+- [x] S3.1 The records of this wave, reviewed
 - [ ] S3.2 `QueryAnalysis` holds the concepts; nothing changes yet (characterization tests first)
 - [ ] S3.3 Singular and plural in Portuguese and English: rules, exceptions, accents. A form
   matches only when it is identical, never as the start of a word
@@ -1219,3 +1219,10 @@ for new indexing; a tie keeps what exists.
   up after 2 s and keeps the lock on purpose (ADR-0099). The measuring tool opens or deletes the folder next, so it
   waits for the end of the store now (`shutdown_and_wait`, at most five minutes, then an error). The exit of the
   application is as before.
+- 2026-12-26 — llm:claude-opus-5-6 — S3.1: ADR-0109 and the amendments of SPEC-0001, 0002, 0006, 0010, 0011, and 0014
+  are accepted by the delegated reader after two readings. The first found seven rules that could not be built as
+  written (glued names read as codes, the order of the forms of a code, a joined spelling that made two words one,
+  single capital letters, function words before joining, paths in names, and how the index says which words it has). The
+  second asked for six sentences: punctuation around a word is taken off before a code is looked for, `1°` keeps its
+  sign, a path needs a separator, the function words inside quotes count, the first 64 words count, and a path in a name
+  scores like a title.

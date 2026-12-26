@@ -1,6 +1,7 @@
 # ADR-0109 — The words of a query are read once
 
-- **Status:** Proposed (2026-12-26; plan `2026-12-25-search-ranking`, step S3.1; corrected after its first reading)
+- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation;
+  plan `2026-12-25-search-ranking`, step S3.1; corrected after two readings)
 - **Date:** 2026-12-26
 - **Amends / Supersedes:** changes
   [ADR-0046](0046-bm25-parameters-with-the-query.md) (`k1` and `b` still travel with the query; one scorer reads them, in

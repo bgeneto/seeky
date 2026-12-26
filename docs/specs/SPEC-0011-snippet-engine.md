@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.3 (plan `2026-12-25-search-ranking`, step S3.1, [ADR-0109](../adr/0109-the-words-of-a-query-are-read-once.md)), REVIEW; 0.2 |
+| Version | 0.3 (plan `2026-12-25-search-ranking`, step S3.1, [ADR-0109](../adr/0109-the-words-of-a-query-are-read-once.md)), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); 0.2 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 4 — WP-4.10 (snippet engine and the snippet-scorer bake-off) |
 | Crates touched | `seeky-search` (`snippet/`: offset conversion, segmentation, windowing, highlighting, heuristic scorer; the engine-side call site); `seeky-core` (`SnippetScorer` trait slot and snippet types); `seeky-engine` (wiring and config projection); `seeky-infer` (model-backed scorers only, after the bake-off); `seeky-eval`/`tools/seeky-bench` (the two §6.2 metrics, report only) |
