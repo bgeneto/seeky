@@ -6,7 +6,8 @@
       prints the commit of the newest green run, read from `gh run list`
   python tools/seeky-release/tag_release.py assemble --version 1.2.3 --commit <sha>
       checks the builds in `incoming` and fills `dist` with the installers, `SHA256SUMS.txt`, and
-      `release-notes.md`, in English and Portuguese
+      `release-notes.md`, in English and Portuguese; with `--trial`, the changes of the version
+      can still stand under Unreleased
   python tools/seeky-release/tag_release.py verify
       compares the files in `verify`, which GitHub gave back, with those in `dist`
 
@@ -164,15 +165,16 @@ def assemble(incoming: Path, dist: Path, commit: str) -> list[dict[str, Any]]:
     return [found[key] for key in INSTALLERS]
 
 
-def changes(changelog: str, version: str) -> str:
-    """The section of a version in the changelog."""
+def changes(changelog: str, *names: str) -> str:
+    """The first of these sections that the changelog has."""
 
-    heading = re.search(r"^##\s+" + re.escape(version) + r"\b.*$", changelog, re.M)
-    if heading is None:
-        refuse(f"CHANGELOG.md has no section for {version}")
-    rest = changelog[heading.end() :]
-    following = re.search(r"^##\s+", rest, re.M)
-    return (rest[: following.start()] if following else rest).strip()
+    for name in names:
+        heading = re.search(r"^##\s+" + re.escape(name) + r"\b.*$", changelog, re.M)
+        if heading:
+            rest = changelog[heading.end() :]
+            following = re.search(r"^##\s+", rest, re.M)
+            return (rest[: following.start()] if following else rest).strip()
+    refuse(f"CHANGELOG.md has no section for {names[0]}")
 
 
 def refuse_claims_without_report(changed: str, root: Path) -> None:
@@ -228,6 +230,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
     assembling = commands.add_parser("assemble")
     assembling.add_argument("--version", required=True)
     assembling.add_argument("--commit", required=True)
+    assembling.add_argument("--trial", action="store_true")
     commands.add_parser("verify")
     commands.add_parser("last-green")
     given = parser.parse_args(arguments)
@@ -239,7 +242,8 @@ def main(arguments: Sequence[str] | None = None) -> None:
         verify(Path("verify"), dist)
         return
     artifacts = assemble(Path("incoming"), dist, given.commit)
-    changed = changes(Path("CHANGELOG.md").read_text(encoding="utf-8"), given.version)
+    sections = (given.version, "Unreleased") if given.trial else (given.version,)
+    changed = changes(Path("CHANGELOG.md").read_text(encoding="utf-8"), *sections)
     refuse_claims_without_report(changed, Path("."))
     text = notes(given.version, given.commit, artifacts, changed)
     (dist / "release-notes.md").write_text(text, encoding="utf-8", newline="\n")

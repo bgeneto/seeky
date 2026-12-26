@@ -74,10 +74,23 @@ class Repository:
         self.github.change(runs=runs)
 
     def preflight(self, tag: str = TAG) -> tuple[str | None, dict[str, str]]:
-        values = {"github.token": "made-up", "github.event_name": "push"}
-        values.update({"inputs.tag": "", "inputs.publish": ""})
+        """The first job, as a tag starts it."""
+
+        return self._preflight("push", {"inputs.tag": "", "inputs.publish": ""}, tag)
+
+    def by_hand(self, tag: str, publish: str) -> tuple[str | None, dict[str, str]]:
+        """The first job, as somebody starts it on a branch."""
+
+        return self._preflight(
+            "workflow_dispatch", {"inputs.tag": tag, "inputs.publish": publish}, "a-branch"
+        )
+
+    def _preflight(
+        self, event: str, inputs: dict[str, str], name: str
+    ) -> tuple[str | None, dict[str, str]]:
+        values = {"github.token": "made-up", "github.event_name": event, **inputs}
         job = RELEASE["jobs"]["preflight"]
-        return self.github.run_job(job, self.work, values, {"GITHUB_REF_NAME": tag})
+        return self.github.run_job(job, self.work, values, {"GITHUB_REF_NAME": name})
 
 
 class PreflightTest(unittest.TestCase):
@@ -169,6 +182,25 @@ class PreflightTest(unittest.TestCase):
         repository.git("checkout", "--quiet", repository.commit)
         repository.runs()
         self.assertIn("commit on main", repository.preflight()[0] or "")
+
+    def test_a_trial_needs_no_tag_and_only_a_tag_can_be_published(self) -> None:
+        """R33: a release can be tried before its tag exists, from any branch."""
+
+        repository = self.repository()
+        for tag, publish in ((TAG, "false"), (TAG, "true")):
+            failure, outputs = repository.by_hand(tag, publish)
+            self.assertIsNone(failure)
+            self.assertEqual((outputs["tag"], outputs["publish"]), (tag, publish))
+
+        aside = repository.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "beside main")
+        repository.git("checkout", "--quiet", aside)
+        repository.runs(ci=None, smoke=None)
+        failure, outputs = repository.by_hand("", "false")
+        self.assertIsNone(failure)
+        self.assertEqual(outputs, {"tag": "", "version": VERSION, "sha": aside, "publish": "false"})
+        self.assertIn("only a tag", repository.by_hand("", "true")[0] or "")
+        repository.write_version(VERSION, "1.2.2")
+        self.assertIn("disagrees", repository.by_hand("", "false")[0] or "")
 
     def test_builder_images_are_pinned_and_recorded(self) -> None:
         """R34: no image that changes its name's meaning, and the notes say which ones it were."""

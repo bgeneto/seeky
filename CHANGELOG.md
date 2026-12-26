@@ -24,6 +24,7 @@ lines, the oldest released versions move to
 - The notes of a release are in English and Portuguese. They say which system each file needs and that no file is signed.
 - Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
 - For contributors: the environment variables of measurements, such as `SEEKY_CHUNK_PROFILE`, work only in `seeky-bench` now, no longer in the released program. `OCR_REC_MAX_BATCH` is now `SEEKY_OCR_REC_MAX_BATCH`.
+- For contributors: the Release workflow, started by hand without a tag, builds and checks the installers of a branch and publishes nothing.
 - For contributors: a release looks inside each installer before anybody can download it, and refuses an unexpected file, an unknown address, a secret, or a trace of the builder. The Windows program no longer carries the time of its build.
 - For contributors: the smoke gate also runs for each commit of `main`, compared with the last one that passed there. A release needs a green run of CI and of the smoke gate for its own commit; the run of a pull request does not count.
 - For contributors: an entry of this file that claims speed or quality needs a link to a committed report. CI and the release refuse it without one.

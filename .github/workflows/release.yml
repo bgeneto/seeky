@@ -6,8 +6,11 @@ name: Release
 # deliberate maintainer action: push the tag (ADR-0072). The workflow fails
 # closed on a bad tag, a version mismatch, red CI, a red smoke gate, a missing
 # artifact, a D1 miss, or a digest mismatch. Its tests are in
-# tools/seeky-release/tests. workflow_dispatch is a dry run unless publish=true
-# and an existing tag is supplied.
+# tools/seeky-release/tests.
+#
+# Started by hand it builds and checks, and publishes only an existing tag with
+# publish=true. Without a tag it tries the release of the newest commit of the
+# branch, which needs no green CI and need not be on main.
 
 on:
   push:
@@ -15,8 +18,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing v<major>.<minor>.<patch> tag to build"
-        required: true
+        description: "Existing v<major>.<minor>.<patch> tag to build; empty to try a commit"
+        required: false
         type: string
       publish:
         description: "Publish the release after verification"
@@ -54,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
       - uses: actions/setup-python@v6
@@ -78,42 +81,50 @@ jobs:
             tag="$INPUT_TAG"
             publish="$INPUT_PUBLISH"
           fi
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [ -z "$tag" ]; then
+            if [ "$publish" = "true" ]; then
+              echo "release: only a tag can be published" >&2
+              exit 1
+            fi
+          elif [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "release: tag '$tag' is not v<major>.<minor>.<patch>" >&2
             exit 1
           fi
-          version="${tag#v}"
-          python - "$version" <<'PY'
+          version="$(python - "${tag#v}" <<'PY'
           import json, sys, tomllib
           from pathlib import Path
-          version = sys.argv[1]
           cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
           workspace = cargo["workspace"]["package"]["version"]
           frontend = json.loads(
               Path("apps/desktop/package.json").read_text(encoding="utf-8")
           )["version"]
+          version = sys.argv[1] or workspace
           if workspace != version or frontend != version:
               sys.exit(
-                  f"release: tag {version} disagrees with Cargo.toml {workspace} "
+                  f"release: {version} disagrees with Cargo.toml {workspace} "
                   f"and package.json {frontend}"
               )
+          print(version)
           PY
+          )"
           sha="$(git rev-parse HEAD)"
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor "$sha" origin/main; then
-            echo "release: $tag does not point at a commit on main" >&2
-            exit 1
-          fi
-          for workflow in ci.yml smoke-gate.yml; do
-            passed="$(gh run list --commit "$sha" --workflow "$workflow" --limit 50 \
-              --json headSha,event,conclusion |
-              python tools/seeky-release/tag_release.py last-green)"
-            if [ "$passed" != "$sha" ]; then
-              echo "release: $workflow has no green run for $sha. If none failed," \
-                "start one: gh workflow run $workflow --ref $tag" >&2
+          if [ -n "$tag" ]; then
+            git fetch --no-tags origin main
+            if ! git merge-base --is-ancestor "$sha" origin/main; then
+              echo "release: $tag does not point at a commit on main" >&2
               exit 1
             fi
-          done
+            for workflow in ci.yml smoke-gate.yml; do
+              passed="$(gh run list --commit "$sha" --workflow "$workflow" --limit 50 \
+                --json headSha,event,conclusion |
+                python tools/seeky-release/tag_release.py last-green)"
+              if [ "$passed" != "$sha" ]; then
+                echo "release: $workflow has no green run for $sha. If none failed," \
+                  "start one: gh workflow run $workflow --ref $tag" >&2
+                exit 1
+              fi
+            done
+          fi
           if [ "$publish" = "true" ]; then
             state="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)"
             if [ "$state" = "false" ]; then
@@ -182,7 +193,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.preflight.outputs.tag }}
+          ref: ${{ needs.preflight.outputs.sha }}
 
       - name: Pin SOURCE_DATE_EPOCH to the commit time (SPEC-0015-R11)
         shell: bash
@@ -428,20 +439,15 @@ jobs:
           retention-days: 14
           compression-level: 0
 
-  publish:
-    name: Publish the verified release
+  assemble:
+    name: Gather the files and write the notes
     needs: [preflight, plan, bundle]
-    if: needs.preflight.outputs.publish == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    outputs:
-      published: ${{ steps.publish.outputs.published }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.preflight.outputs.tag }}
+          ref: ${{ needs.preflight.outputs.sha }}
 
       - uses: actions/setup-python@v6
         with:
@@ -456,11 +462,51 @@ jobs:
       - name: Assemble, measure, and write release notes
         shell: bash
         env:
+          TAG: ${{ needs.preflight.outputs.tag }}
           VERSION: ${{ needs.preflight.outputs.version }}
           RELEASE_SHA: ${{ needs.preflight.outputs.sha }}
         run: |
+          trial=()
+          if [ -z "$TAG" ]; then
+            trial=(--trial)
+          fi
           python tools/seeky-release/tag_release.py assemble \
-            --version "$VERSION" --commit "$RELEASE_SHA"
+            --version "$VERSION" --commit "$RELEASE_SHA" "${trial[@]}"
+          cat dist/release-notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the files of the release
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  publish:
+    name: Publish the verified release
+    needs: [preflight, assemble]
+    if: needs.preflight.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Download the files of the release
+        uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: dist/
 
       - name: Create or reuse the draft release and upload assets
         shell: bash

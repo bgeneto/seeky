@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S4.8 before S4.6 and S4.7, because only its run shows what the packers of the real installers add; then the lists in `payload.py` get these names
+- **Next:** S4.9: `gh workflow run release.yml --ref plan/2026-12-25-spec-promised-tests-release`, read the names and addresses that the checks of S4.5 refuse, decide on each, and correct the lists in `payload.py`. S4.6 and S4.7 do not wait for it
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -333,11 +333,12 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 - [ ] S4.6 Each exception of `deny.toml` has an expiry date. A release refuses an expired one;
   the daily CI only asks for a date, so no build turns red by the calendar (line 40)
 - [ ] S4.7 The second build, as question 1 decides (line 34)
-- [ ] S4.8 A run of the release workflow with `publish=false` accepts a commit without a tag, so
-  that a release can be tried before its tag exists. One such run on this branch. Only a tag
-  can publish, as today
+- [x] S4.8 A run of the release workflow with `publish=false` accepts a commit without a tag, so
+  that a release can be tried before its tag exists. Only a tag can publish, as today
+- [ ] S4.9 One such run on this branch. The lists of S4.5 get what the packers of the real
+  installers add
 
-**Acceptance:** SPEC-0015 has no line left. The run of S4.8 is green, with the checks of S4.5 on
+**Acceptance:** SPEC-0015 has no line left. The run of S4.9 is green, with the checks of S4.5 on
 real installers of Windows and Linux. Nothing is published.
 **Tests:** the names of the table, and a made-up bad package for each rule of S4.5.
 
@@ -373,7 +374,7 @@ of that plan.
 
 ## Risks and rollback
 
-- **A release check that is too strict blocks a release.** This is why S4.8 comes before the
+- **A release check that is too strict blocks a release.** This is why S4.9 comes before the
   merge, and why Wave 4 is a pull request of its own.
 - **The variables of S4.4 could come back** if the application and `seeky-bench` were built by
   one command, because Cargo then joins their features. A release builds the application
@@ -770,4 +771,10 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   number made from the content in place of the time (`/Brepro`): linked twice here, the two
   programs were the same to the last byte. Tried on that program, the checks found nothing after
   two rules were made precise. Twenty-nine rules broken on purpose were all noticed. Not seen
-  yet: real installers (S4.8)
+  yet: real installers (S4.9)
+- 2026-12-26 — llm:claude-opus-5-6 — S4.8 done: a run that somebody starts without a tag builds
+  and checks the installers of a branch. It needs no green CI, and its commit need not be on
+  `main`. A new job, `assemble`, gathers the files and writes the notes in every run, so that a
+  trial sees them too; the job that publishes only sends those files. Only a tag can be
+  published. In a trial the changes of the version can still stand under Unreleased. Of thirteen
+  rules broken on purpose, twelve were noticed; for the last one the test became stricter

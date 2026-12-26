@@ -147,6 +147,7 @@ class GitHub:
                 "GITHUB_ENV": str(self.folder / "environment.txt"),
                 "GITHUB_OUTPUT": str(outputs),
                 "GITHUB_REPOSITORY": "made-up/seeky",
+                "GITHUB_STEP_SUMMARY": str(self.folder / "summary.md"),
                 "STAND_IN_GITHUB": str(self.folder),
                 "PYTHONIOENCODING": "utf-8",
             }

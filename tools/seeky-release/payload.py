@@ -201,6 +201,14 @@ def without_words_of_brotli(program: bytes) -> bytes:
     return program[:start] + program[end:] if known else program
 
 
+def dates_of_files(folder: Path) -> str:
+    """For the log only: the tools that pack an installer write dates of their own."""
+
+    dates = [path.stat().st_mtime for path in folder.rglob("*") if path.is_file()]
+    first, last = (time.strftime("%Y-%m-%d %H:%M", time.gmtime(f(dates))) for f in (min, max))
+    return f"{len(dates)} files from {first} to {last} UTC"
+
+
 def unpack(package: Package, file: Path, folder: Path) -> None:
     command = [part.format(file=file, folder=folder) for part in package.unpack]
     subprocess.run(command, cwd=folder, check=True, stdout=subprocess.DEVNULL)
@@ -221,8 +229,8 @@ def main(arguments: list[str]) -> int:
                 folder = Path(temporary).resolve()
                 unpack(package, file, folder)
                 found = look_inside(package, folder, given.pages, [Path.cwd(), Path.home()])
+                print(f"{file.name}: {len(found)} problems, {dates_of_files(folder)}")
             problems += [f"{file.name}: {problem}" for problem in found]
-            print(f"{file.name}: {len(found)} problems")
         if not files:
             problems.append(f"{kind}: no installer")
     print("\n".join(problems))

@@ -20,6 +20,7 @@ import workflow
 RELEASE = workflow.read("release.yml")
 CI = workflow.read("ci.yml")
 JOBS = RELEASE["jobs"]
+ASSEMBLE = JOBS["assemble"]
 PUBLISH = JOBS["publish"]
 
 VERSION = "1.2.3"
@@ -45,7 +46,7 @@ VALUES = {
 
 
 class Release:
-    """The folder of the job that publishes, after good builds, and a made-up GitHub."""
+    """The folder of the jobs that gather and publish, after good builds, and a made-up GitHub."""
 
     def __init__(self, folder: Path, builds: Path) -> None:
         self.github = workflow.GitHub(folder / "github")
@@ -55,8 +56,14 @@ class Release:
         shutil.copytree(support.TOOL_DIR, tools, ignore=shutil.ignore_patterns("tests", "__pycache__"))
         (self.work / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
 
+    def assemble(self, **values: str) -> str | None:
+        failure, _ = self.github.run_job(ASSEMBLE, self.work, {**VALUES, **values})
+        return failure
+
     def publish(self) -> str | None:
-        failure, _ = self.github.run_job(PUBLISH, self.work, VALUES)
+        failure = self.assemble()
+        if failure is None:
+            failure, _ = self.github.run_job(PUBLISH, self.work, VALUES)
         return failure
 
     def installer(self, kind: str) -> Path:
@@ -222,11 +229,45 @@ class ReleaseWorkflowTest(unittest.TestCase):
         # A job runs only after all jobs before it, and no failure is passed over.
         self.assertEqual(JOBS["plan"]["needs"], ["preflight"])
         self.assertEqual(JOBS["bundle"]["needs"], ["preflight", "plan"])
-        self.assertEqual(PUBLISH["needs"], ["preflight", "plan", "bundle"])
+        self.assertEqual(ASSEMBLE["needs"], ["preflight", "plan", "bundle"])
+        self.assertEqual(PUBLISH["needs"], ["preflight", "assemble"])
+        # Every job takes the commit that the first one looked at, and what was gathered is what
+        # is published.
+        for job in (JOBS["bundle"], ASSEMBLE, PUBLISH):
+            checkout = next(step for step in job["steps"] if "actions/checkout" in step.get("uses", ""))
+            self.assertEqual(checkout["with"]["ref"], "${{ needs.preflight.outputs.sha }}")
+        kept, taken = (
+            next(step["with"] for step in job["steps"] if f"{action}-artifact" in step.get("uses", ""))
+            for job, action in ((ASSEMBLE, "upload"), (PUBLISH, "download"))
+        )
+        self.assertEqual((kept["name"], kept["path"]), (taken["name"], taken["path"]))
         for name, job in JOBS.items():
             for part in (job, *job["steps"]):
                 self.assertNotIn("continue-on-error", part)
             self.assertNotRegex(job.get("if", ""), r"always|failure|cancelled")
+
+    def test_a_trial_gathers_the_files_and_publishes_nothing(self) -> None:
+        """R33: without a tag. The changes of the version can still stand under Unreleased."""
+
+        self.assertEqual(PUBLISH["if"], "needs.preflight.outputs.publish == 'true'")
+        no_tag = {"needs.preflight.outputs.tag": ""}
+        for changelog, expected in (
+            (CHANGELOG, "- A change."),
+            ("# Changelog\n\n## Unreleased\n\n- A new one.\n\n## 1.2.2\n\n- Old.\n", "- A new one."),
+        ):
+            release = self.release()
+            (release.work / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+            self.assertIsNone(release.assemble(**no_tag))
+            files = {path.name for path in (release.work / "dist").iterdir()}
+            self.assertEqual(files, {*CONTENTS, "SHA256SUMS.txt", "release-notes.md"})
+            summary = (release.github.folder / "summary.md").read_text(encoding="utf-8")
+            self.assertIn(f"## Changes\n\n{expected}\n\nFull changelog", summary)
+            self.assertEqual(release.github.read()["calls"], [])
+
+        # The version of a tag needs a section of its own.
+        release = self.release()
+        (release.work / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+        self.assertIn("has no section for 1.2.3", release.assemble() or "")
 
     def test_a_bundle_over_the_budget_fails_its_build(self) -> None:
         """R5, R33: the size is looked at where the installer is made."""
