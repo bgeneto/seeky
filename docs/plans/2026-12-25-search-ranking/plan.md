@@ -352,7 +352,7 @@ above today's.
 hard ones, with and without accents; section 8 of `evidence.md`), `no_form_is_a_prefix_match`,
 `function_words_are_never_a_concept`, `a_query_of_function_words_only_keeps_them`,
 `glued_names_split_at_case_and_digits`, `a_glued_word_still_finds_itself_in_the_text`,
-`an_extension_word_does_not_change_the_order_rule`, `an_extension_word_is_evidence_for_files_of_that_type`,
+`an_extension_word_changes_the_type_only_after_another_word`, `an_extension_word_is_evidence_for_files_of_that_type`,
 `a_memo_of_other_rules_is_rebuilt` (S1.12),
 `search_snippet_and_preview_agree_on_every_form`, `quotes_stay_exact`,
 `half_a_word_still_finds_after_enter`, `a_word_without_forms_keeps_its_prefix_search`,
@@ -1273,3 +1273,9 @@ for new indexing; a tie keeps what exists.
   word was not found; now the word as typed is searched too, and a test asks every letter of Unicode. The searches with
   quotation marks, AND, OR, and NOT have the same fault since before this plan (finding B37); their repair is a commit
   of its own.
+- 2026-12-26 — llm:claude-opus-5-6 — The unsteady `readers` tests are steady: an idle release could take a text
+  recognition engine that was just installed. The idle time now starts before the engine is visible, and the release
+  asks and drops under one lock. B37 is not severe (0.7.9 has it too) and moves to the list of S10.1, with B39 and C56.
+- 2026-12-26 — llm:claude-opus-5-6 — Gate Q2 of the wave failed at first: the exact questions of the old sets lost 5.1
+  points nDCG@10, all of it from queries such as `<title> em pdf` (C57). The rule that makes them *navigational* had
+  been removed (ADR-0109, 9); it stays until the weights by type go away in Wave 4. Order 15.

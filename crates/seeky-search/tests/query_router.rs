@@ -509,7 +509,6 @@ fn an_extension_word_is_evidence_for_files_of_that_type() {
 
     assert!(outcome.analysis.filters.is_none());
     assert!(!outcome.analysis.filename_like);
-    assert_ne!(outcome.analysis.class, QueryClass::Navigational);
     let asked = filename.asked.lock().unwrap();
     let words: Vec<&str> = asked[0]
         .concepts

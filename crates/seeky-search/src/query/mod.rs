@@ -161,6 +161,9 @@ fn assemble(
     }
     rules.extend(filename_rules);
     rules.extend(identifier_rules.iter().copied());
+    let known_item_shape = words
+        .windows(2)
+        .any(|pair| classify::is_known_item_pair(pair[0], pair[1], extensions));
 
     let phrase_term_counts: Vec<usize> = phrases.iter().map(|phrase| term_count(phrase)).collect();
     let reading = concepts::read(
@@ -173,6 +176,7 @@ fn assemble(
         &classify::ClassInput {
             identifiers: &identifier_rules,
             filename_like,
+            known_item_shape,
             phrase_term_counts: &phrase_term_counts,
             content_terms: reading.content_terms,
         },
@@ -439,9 +443,11 @@ mod tests {
     }
 
     #[test]
-    fn an_extension_word_does_not_change_the_order_rule() {
-        // SPEC-0010-R16: the type chooses the weights of the order, and it is
-        // the one of the same query with an ordinary word.
+    fn an_extension_word_changes_the_type_only_after_another_word() {
+        // SPEC-0010-R16, R19: an extension typed as a word is no name of a
+        // file. After another word it still makes the type navigational, until
+        // the weights by type go away. Alone, with a dot, or in
+        // `ext:`, the type is the one of the same query with an ordinary word.
         let extensions = ["java", "json", "c", "pdf"].map(String::from);
         let environment = QueryEnvironment {
             extensions: &extensions,
@@ -449,16 +455,26 @@ mod tests {
         };
         for (query, same) in [
             ("java", "casa"),
-            ("curso java", "curso casa"),
-            ("contrato pdf", "contrato casa"),
+            ("java curso", "casa curso"),
             ("contrato .pdf", "contrato casa"),
             ("contrato ext:pdf", "contrato"),
             ("GitHub contrato", "casa contrato"),
-            ("curso java basico escola", "curso casa basico escola"),
         ] {
             let analysis = analyze(query, &QueryConfig::default(), &environment);
             let ordinary = analyze(same, &QueryConfig::default(), &environment);
             assert_eq!(analysis.class, ordinary.class, "{query}");
+            assert!(!analysis.filename_like, "{query}");
+        }
+        for query in [
+            "curso java",
+            "contrato pdf",
+            "(contrato) PDF?",
+            "contrato de serviços em pdf",
+            "curso java basico escola",
+            "contrato \"de casa\" pdf",
+        ] {
+            let analysis = analyze(query, &QueryConfig::default(), &environment);
+            assert_eq!(analysis.class, QueryClass::Navigational, "{query}");
             assert!(!analysis.filename_like, "{query}");
         }
     }
@@ -715,7 +731,13 @@ mod tests {
             ),
             ("docs/plans", &["docs", "plans"], &[], Mixed, &[ClassMixed]),
             ("java", &["java"], &[], Mixed, &[ClassMixed]),
-            ("report pdf", &["report", "pdf"], &[], Mixed, &[ClassMixed]),
+            (
+                "report pdf",
+                &["report", "pdf"],
+                &[],
+                Navigational,
+                &[ClassNavigational],
+            ),
             (
                 "ext:pdf budget",
                 &["budget"],

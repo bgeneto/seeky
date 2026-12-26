@@ -90,6 +90,7 @@ longer say how fast Seeky is. S6.10 of the plan measures S1 to S5 again.
 | 12 | The text of files is searched for the words of the query with their forms (singular and plural in Portuguese and English, pieces, joined spellings) as whole words, and a word counts once however it is spelled. The start of a word is searched only while it is typed, and for a word that the index does not have, or has in one form only. Until now every word also matched every longer one, and `contratos` did not find `contrato` | [0109](../adr/0109-the-words-of-a-query-are-read-once.md), decisions 2, 3, 5, 6, and 7 |
 | 13 | The text of a result, its marks, the coverage of a document, and the choice of further passages read the same words as the full text: singular and plural are one word, a function word is none, a repeated word counts once, and a code counts. Until now each of them split the query again, with rules and lists of its own | [0109](../adr/0109-the-words-of-a-query-are-read-once.md), decisions 1, 2, 6, and 10 |
 | 14 | The names are searched by the words of the query with their forms: singular and plural, the pieces of a glued name, codes in every spelling, and the extension as a word. A word is no longer found in the middle or at the start of a longer one, except while it is typed or when no name has it | [0109](../adr/0109-the-words-of-a-query-are-read-once.md), decisions 1 to 9 |
+| 15 | A word followed by an extension of the index makes the type *navigational* again, as before version 11 | ADR-0109, decision 9; finding C57 |
 
 ## How to keep this table
 

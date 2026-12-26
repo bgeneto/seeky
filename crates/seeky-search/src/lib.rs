@@ -97,7 +97,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Version 3 is the first order of the application in the golden files. The
 /// numbers before it belong to the pipeline of the prototype. What each version
 /// changed stands in `docs/benchmarks/decisions.md`.
-pub const PIPELINE_VERSION: u32 = 14;
+pub const PIPELINE_VERSION: u32 = 15;
 
 mod diversity;
 mod document;

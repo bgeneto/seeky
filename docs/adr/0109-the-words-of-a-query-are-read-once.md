@@ -100,7 +100,8 @@ Vision: P5 (Portuguese and English first, no other language gets worse silently)
 9. **What makes a query a search for names**: the name of a file with its extension (`report.pdf`), a path that ends in one, or
    `snake_case`. An extension typed as a word (`java`, `pdf`), `ext:`, and a capital inside a word do not. An extension
    typed as a word is a word like the others, and the extension of a file is a word of its name, so the word is evidence
-   for the files of that type.
+   for the files of that type. Until the weights by type go away (Wave 4 of the plan), a word followed by an extension of the index
+   still makes the type `navigational`; measured on 2026-12-26: without it the exact questions lose 5.1 points.
 
 10. **What is found in a text is what is marked.** The updates of a search carry the words to mark: folded text, whether its last
     word is the start of a word, and words in a row, at most 64, as the full text searched them. The snippet and all

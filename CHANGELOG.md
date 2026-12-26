@@ -37,7 +37,7 @@ lines, the oldest released versions move to
 - Files with the same text are one result: the one whose name you searched for, else the newest. The result says how many copies there are, and the preview lists them with their folders. Two different documents that share a page now both stay in the list; until now one of them was hidden.
 - A search while Seeky is indexing no longer fails when the vector files are replaced at the same moment.
 - Ordinary words no longer turn a search into a search for a code or for a file
-  name: `aula10`, `covid-19`, `e/ou`, `java`, or `GitHub`. A code such as
+  name: `aula10`, `covid-19`, `e/ou`, or `GitHub`. A code such as
   `XT-6578` is now recognized in lower case too.
 - Previews (PDF, HTML, Markdown, Office) mark the words of the search as whole words and in singular and plural: `contratos` also marks `contrato`, and `ata` no longer marks a part of `data`.
 - The text of files is searched for whole words, in singular and plural, in Portuguese and English: `contratos` also finds `contrato`, and `ata` no longer finds `atacado`. A word that you are still typing, or that no file has, is found by its start as before.

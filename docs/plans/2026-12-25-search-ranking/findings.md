@@ -87,7 +87,8 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | B34 | While Seeky indexes, a search can fail (since S2.7: lose its part by meaning): it reads the list of the vector files, a commit replaces them and deletes the old ones, and the search misses a file. In a measurement that searched while files were read again, 6 of 6 runs met it | E | S2.7 |
 | B35 | `seeky-bench` closes an index as the application does at its exit: after 2 seconds it leaves the store behind and keeps the lock. On a slow disk the next command in the same process is refused, and the private copy of `desk-check` cannot be deleted | E | S1.7 |
 | B36 | After every commit the first search opens all vector files again (31 segments of three files, about 60 ms in one log), although the files of a segment never change | E | S6.6 |
-| B37 | A search with quotation marks, AND, OR, or NOT does not find a text that writes the asked word with `ß`, `ø`, `đ`, or `ł`: the analyzer writes these letters out, and the full text keeps them. Version 0.7.9 has it too | E | S3.8, in a commit of its own |
+| B37 | A search with quotation marks, AND, OR, or NOT does not find a text that writes the asked word with `ß`, `ø`, `đ`, or `ł`: the analyzer writes these letters out, and the full text keeps them. Version 0.7.9 has it too | E | S10.1, for a later fix |
+| B39 | When a text recognition engine was released and cannot be loaded again, the pictures of an index run stay unread and `seeky-bench index --with-images` still ends well. From reading the code, not tried | E | S10.1, for a later fix |
 | B22 | A page that is recognized again goes to the end of the file: the preview shows it after the last page, and the file has no first passage (the cause of B4). No file of the real copy has it yet | E | S2.2 |
 
 ## C. How we measure
@@ -144,6 +145,8 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C48 | The English articles of `sdc-desk` had their whole first paragraph as title, and the text without it | W | S1.18 |
 | C54 | Searched as separate words, the forms of a word lose 4.7 points in the full text, because each form brings its own credit | M | S4.2, now in Wave 3 (D30) |
 | C55 | The optional full-text engine behind the feature `lexical-challenger` fails at random when it commits on Windows. No check of the CI builds it | E | S10.2: repair it, or remove the engine that nothing uses |
+| C56 | Two engine tests fail at times when many run at once: `companions_commit_in_single_transaction_and_emit_job_finished` counts one commit too many, and `no_update_after_shutdown_begins` | M | S10.1 |
+| C57 | Without the rule "a word followed by an extension", a query such as `Contrato de Prestação de Serviços em pdf` was of the type *conceptual*, where a name counts a tenth: files with one word of the name came before the file with all of them. The exact questions lost 5.1 points | M | S3.5 (the rule stays for now), S4.11 (the types go) |
 
 ## D. Speed and wasted work
 

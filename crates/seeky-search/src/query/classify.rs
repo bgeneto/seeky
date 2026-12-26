@@ -131,6 +131,20 @@ pub fn filename_rule(token: &str, extensions: &[String]) -> Option<QueryRule> {
     None
 }
 
+/// Whether two adjacent tokens are a word and then an extension of the index
+/// (`contrato pdf`).
+///
+/// It changes the class only, not `filename_like`. It goes away with the
+/// weights by class (Wave 4 of the plan); until then the exact questions lose without it.
+#[must_use]
+pub fn is_known_item_pair(name: &str, extension: &str, extensions: &[String]) -> bool {
+    !name.is_empty()
+        && !extension.contains('.')
+        && extensions
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(extension))
+}
+
 /// Everything the class table reads; all of it is analysis output, never text
 /// at report time.
 #[derive(Clone, Copy, Debug)]
@@ -139,6 +153,8 @@ pub struct ClassInput<'a> {
     pub identifiers: &'a [QueryRule],
     /// Whether a filename-like rule matched.
     pub filename_like: bool,
+    /// Whether a `<name> <ext>` pair matched.
+    pub known_item_shape: bool,
     /// Analysis term count per quoted phrase.
     pub phrase_term_counts: &'a [usize],
     /// The different words of the person: the parts of the query that gave a
@@ -155,10 +171,10 @@ pub fn classify(input: &ClassInput<'_>, rules: &QueryClassRules) -> (QueryClass,
     {
         return (QueryClass::Identifier, QueryRule::ClassIdentifier);
     }
-    // Row 2: filename-like, or one short quoted phrase.
+    // Row 2: known-item shape, filename-like, or one short quoted phrase.
     let single_short_phrase = input.phrase_term_counts.len() == 1
         && input.phrase_term_counts[0] <= rules.navigational_max_phrase_terms;
-    if input.filename_like || single_short_phrase {
+    if input.filename_like || input.known_item_shape || single_short_phrase {
         return (QueryClass::Navigational, QueryRule::ClassNavigational);
     }
     // Row 3: broad topical query.
@@ -510,6 +526,9 @@ mod tests {
             filename_rule("report.pdf", &["pdf".to_string()]),
             Some(QueryRule::FilenameExtension)
         );
+        assert!(is_known_item_pair("report", "pdf", &extensions()));
+        assert!(!is_known_item_pair("report", "pdf", &[]));
+        assert!(!is_known_item_pair("report", "pdf.", &extensions()));
     }
 
     #[test]
@@ -523,6 +542,7 @@ mod tests {
             class(ClassInput {
                 identifiers: &identifier,
                 filename_like: false,
+                known_item_shape: false,
                 phrase_term_counts: &[],
                 content_terms: 0,
             }),
@@ -533,8 +553,20 @@ mod tests {
             class(ClassInput {
                 identifiers: &[],
                 filename_like: true,
+                known_item_shape: false,
                 phrase_term_counts: &[3],
                 content_terms: 1,
+            }),
+            QueryClass::Navigational
+        );
+        // A word before an extension reads navigational, even with four words.
+        assert_eq!(
+            class(ClassInput {
+                identifiers: &[],
+                filename_like: false,
+                known_item_shape: true,
+                phrase_term_counts: &[],
+                content_terms: 4,
             }),
             QueryClass::Navigational
         );
@@ -543,6 +575,7 @@ mod tests {
             class(ClassInput {
                 identifiers: &[],
                 filename_like: false,
+                known_item_shape: false,
                 phrase_term_counts: &[3],
                 content_terms: 0,
             }),
@@ -553,6 +586,7 @@ mod tests {
             class(ClassInput {
                 identifiers: &[],
                 filename_like: false,
+                known_item_shape: false,
                 phrase_term_counts: &[],
                 content_terms: 4,
             }),
@@ -563,6 +597,7 @@ mod tests {
             class(ClassInput {
                 identifiers: &[],
                 filename_like: false,
+                known_item_shape: false,
                 phrase_term_counts: &[],
                 content_terms: 3,
             }),
@@ -574,6 +609,7 @@ mod tests {
             class(ClassInput {
                 identifiers: &identifier,
                 filename_like: false,
+                known_item_shape: false,
                 phrase_term_counts: &[5],
                 content_terms: 9,
             }),
@@ -589,6 +625,7 @@ mod tests {
                 &ClassInput {
                     identifiers: &[],
                     filename_like: false,
+                    known_item_shape: false,
                     phrase_term_counts: &[],
                     content_terms: 2,
                 },
@@ -606,6 +643,7 @@ mod tests {
             &ClassInput {
                 identifiers: &[],
                 filename_like: false,
+                known_item_shape: false,
                 phrase_term_counts: &[],
                 content_terms: 1,
             },
@@ -639,6 +677,7 @@ mod tests {
         for token in hostile {
             let _ = identifier_rule(token, &extensions);
             let _ = filename_rule(token, &extensions);
+            let _ = is_known_item_pair(token, token, &extensions);
         }
     }
 }
