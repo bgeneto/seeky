@@ -31,6 +31,7 @@ mod index;
 pub mod jobs;
 mod lexical_merge;
 mod mmap;
+mod names;
 mod ocr;
 mod page_check;
 mod reader;
@@ -643,7 +644,7 @@ pub(crate) struct StoreInner {
     pub(crate) high_df: high_df::HighDfCache,
     /// Snapshot-pinned folded filename table for `FilenameScoring::Scored`
     /// (ADR-0083 Decision 5).
-    pub(crate) folded_filenames: db::FoldedFilenameCache,
+    pub(crate) folded_filenames: names::NameTableCache,
     pub(crate) hooks: TestHooks,
     /// Checks this open still owes (ADR-0096).
     pub(crate) checks: checks::Checks,
@@ -1086,7 +1087,7 @@ impl Store {
             external: hooks.external.clone(),
             backend_counts,
             high_df,
-            folded_filenames: db::FoldedFilenameCache::default(),
+            folded_filenames: names::NameTableCache::default(),
             hooks,
             checks: checks::Checks::new(pages_deferred, lexical_deferred),
             history_deleted: Arc::new(AtomicBool::new(history_deleted_on_open)),

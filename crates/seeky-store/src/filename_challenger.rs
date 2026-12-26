@@ -116,7 +116,7 @@ pub fn fold(text: &str) -> String {
 
 /// The folded terms of one query, in first-seen order.
 ///
-/// Same split rule as [`crate::db::filename_terms`]: non-alphanumeric runs
+/// Same split rule as [`crate::names::filename_terms`]: non-alphanumeric runs
 /// separate terms, a term needs at least two characters, and duplicates are
 /// dropped. Folding happens before the length test so an accented two-letter
 /// term is not lost.
@@ -1406,7 +1406,7 @@ mod tests {
 
     #[test]
     fn query_terms_follow_the_as_built_split_rule() {
-        // Same rule as `db::filename_terms`: >= 2 chars, deduplicated.
+        // Same rule as `names::filename_terms`: >= 2 chars, deduplicated.
         assert_eq!(
             filename_query_terms("Service Agreement - Client Alpha.epub"),
             vec!["service", "agreement", "client", "alpha", "epub"]

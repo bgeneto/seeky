@@ -10,6 +10,7 @@
 use crate::db::{self, FileView, PassageView};
 use crate::error::sqlite_to_store_error;
 use crate::index::{BackendOpenCounts, GenerationIndexes, SharedConnection};
+use crate::names;
 use crate::{PublishedSnapshots, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use seeky_core::{
@@ -243,7 +244,7 @@ impl ReadSnapshot {
         counts: Option<std::sync::Arc<BackendOpenCounts>>,
         high_df: &crate::high_df::HighDfCache,
         commit_seq: u64,
-        folded_filenames: &db::FoldedFilenameCache,
+        folded_filenames: &names::NameTableCache,
     ) -> Self {
         let connection = SharedConnection::new(connection);
         let indexes = GenerationIndexes::open(

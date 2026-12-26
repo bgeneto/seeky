@@ -14,6 +14,7 @@
 
 use crate::db;
 use crate::flat_vector::{FLAT_INT8_MMAP, FlatInt8MmapIndex};
+use crate::names;
 use crate::reader::InstanceRef;
 use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
@@ -367,7 +368,7 @@ pub struct SqlFilenameIndex {
     connection: SharedConnection,
     descriptor: BackendDescriptor,
     commit_seq: u64,
-    folded_cache: db::FoldedFilenameCache,
+    folded_cache: names::NameTableCache,
 }
 
 impl SqlFilenameIndex {
@@ -375,7 +376,7 @@ impl SqlFilenameIndex {
         connection: SharedConnection,
         instance: &InstanceRef,
         commit_seq: u64,
-        folded_cache: db::FoldedFilenameCache,
+        folded_cache: names::NameTableCache,
     ) -> Self {
         Self {
             connection,
@@ -408,7 +409,7 @@ impl FilenameIndex for SqlFilenameIndex {
             FilenameScoring::Substring => {
                 let ids = self
                     .connection
-                    .with(|connection| db::filename_files(connection, &query.text, limit, files))
+                    .with(|connection| names::filename_files(connection, &query.text, limit, files))
                     .map_err(|error| {
                         index_error(self.descriptor.backend, IndexKind::Filename, error)
                     })?;
@@ -439,9 +440,8 @@ impl FilenameIndex for SqlFilenameIndex {
                 let table = self
                     .folded_cache
                     .get_or_load(self.commit_seq, || {
-                        self.connection.with(|connection| {
-                            db::FoldedFilenameTable::load(connection, self.commit_seq)
-                        })
+                        self.connection
+                            .with(|connection| names::NameTable::load(connection, self.commit_seq))
                     })
                     .map_err(|error| {
                         index_error(self.descriptor.backend, IndexKind::Filename, error)
@@ -680,7 +680,7 @@ impl IndexBackends {
         connection: SharedConnection,
         instance: &InstanceRef,
         commit_seq: u64,
-        folded_cache: &db::FoldedFilenameCache,
+        folded_cache: &names::NameTableCache,
     ) -> Opened<SqlFilenameIndex> {
         if instance.external || instance.backend != "sql-filename" {
             return Opened::Unavailable;
@@ -844,7 +844,7 @@ impl GenerationIndexes {
         counts: Option<Arc<BackendOpenCounts>>,
         high_df: &crate::high_df::HighDfCache,
         commit_seq: u64,
-        folded_cache: &db::FoldedFilenameCache,
+        folded_cache: &names::NameTableCache,
     ) -> Self {
         let backends = IndexBackends::as_built();
         let Some(generation) = generation else {
