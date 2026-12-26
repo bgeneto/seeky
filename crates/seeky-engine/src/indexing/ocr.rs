@@ -34,6 +34,7 @@ use seeky_extract::{
     fold_page_outcomes, is_relevant_image_ocr_text, scan_candidates,
 };
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -932,10 +933,9 @@ impl OcrPass {
             self.touch_last_used();
         }
         let active = OcrActiveIdentity::of(engine.as_ref(), self.config.preprocessing_version);
-        let recorded = decode_provenance(
-            request.store.read_file_row(request.file_id),
-            request.store.read_page_rows(request.file_id),
-        );
+        let mut rows = request.store.read_page_rows(request.file_id);
+        let stored_texts = take_stored_texts(&mut rows);
+        let recorded = decode_provenance(request.store.read_file_row(request.file_id), rows);
         let reuse = match &recorded {
             Some(provenance) if !provenance.requires_reocr(&active) => Some(provenance),
             // An absent, malformed, or stale record makes every candidate a
@@ -1190,7 +1190,7 @@ impl OcrPass {
                 pages_total: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
                 pages_ocred: file_outcome.transcribed_pages(),
             };
-            let doc_context = ocr_doc_context(&passages);
+            let doc_context = dates_after_commit(stored_texts, &passages, &replaced_pages);
             let write = OcrWrite {
                 file_id: request.file_id,
                 file,
@@ -1333,6 +1333,35 @@ pub fn decode_provenance(
         },
         pages,
     })
+}
+
+/// The stored OCR text of each page that has one, taken out of its row.
+pub(super) fn take_stored_texts(rows: &mut [RawOcrPageRow]) -> BTreeMap<u32, String> {
+    rows.iter_mut()
+        .filter_map(|row| Some((u32::try_from(row.page).ok()?, row.stored_text.take()?)))
+        .collect()
+}
+
+/// The dates of all pages that the file has after a commit of `new` and
+/// `replaced`: the text of the new passages and the stored text of the pages
+/// that stay (SPEC-0006-R56).
+pub(super) fn dates_after_commit(
+    mut texts: BTreeMap<u32, String>,
+    new: &[OcrPassage],
+    replaced: &[u32],
+) -> Option<String> {
+    for page in replaced {
+        texts.remove(page);
+    }
+    texts.extend(
+        new.iter()
+            .map(|passage| (passage.page, passage.text.clone())),
+    );
+    let passages: Vec<OcrPassage> = texts
+        .into_iter()
+        .map(|(page, text)| OcrPassage { page, text })
+        .collect();
+    ocr_doc_context(&passages)
 }
 
 /// The stored outcome label of a typed file outcome (SPEC-0006 §4.2's 1:1

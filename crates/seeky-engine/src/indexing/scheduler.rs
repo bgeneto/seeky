@@ -2099,10 +2099,13 @@ fn finalize_settled_jobs(
     let companions = companions
         .iter()
         .map(|(job, outcome)| (job, *outcome, None));
-    let settled: Vec<_> = std::iter::once((job, outcome, ocr))
+    let (again, settled): (Vec<_>, Vec<_>) = std::iter::once((job, outcome, ocr))
         .chain(companions)
         .filter(|(job, outcome, _)| left_queue(inner, job, *outcome))
-        .collect();
+        .partition(|(job, _, _)| renewed(inner, job));
+    for (job, _, _) in again {
+        give_back(inner, job);
+    }
     // Throughput is in wall-clock time, so the figure divides into `pending`
     // (SPEC-0007-R43).
     if !settled.is_empty()
@@ -2119,6 +2122,21 @@ fn finalize_settled_jobs(
             .emit(IndexerEvent::JobFinished { lane, outcome, ocr });
         inner.job_ended(job, outcome);
     }
+}
+
+/// Whether the job of this run waits again under another number, because its
+/// file was committed again (SPEC-0009-R40). The run then ends nothing.
+fn renewed(inner: &Inner, job: &seeky_core::IndexJob) -> bool {
+    job.lane == Lane::Semantic
+        && inner.store.read().is_ok_and(|snapshot| {
+            matches!(
+                snapshot
+                    .job_row(&job.root_id, job.rel_path.as_str(), job.lane, job.generation)
+                    .ok()
+                    .flatten(),
+                Some(row) if row.id != job.id && row.state == seeky_core::JobState::Pending
+            )
+        })
 }
 
 fn job_still_pending(snapshot: &seeky_store::ReadSnapshot, job: &seeky_core::IndexJob) -> bool {
@@ -2272,9 +2290,13 @@ fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit
                 let stale_outcome = JobOutcome::Skipped {
                     reason: seeky_core::JobErrorKind::Vanished,
                 };
-                inner.job_ended(&commit.job, stale_outcome);
-                for (comp, _) in &commit.companions {
-                    inner.job_ended(comp, stale_outcome);
+                let jobs = std::iter::once(&commit.job);
+                for job in jobs.chain(commit.companions.iter().map(|(job, _)| job)) {
+                    if renewed(inner, job) {
+                        give_back(inner, job);
+                    } else {
+                        inner.job_ended(job, stale_outcome);
+                    }
                 }
                 return;
             }
@@ -5587,6 +5609,132 @@ mod tests {
             .job_row(&root_id, "doc.txt", Lane::Semantic, GenerationId(1))?
             .expect("job row");
         assert_eq!(row.state, JobState::Pending);
+
+        store.shutdown()?;
+        Ok(())
+    }
+
+    // SPEC-0009-R40: the commit of a changed file gives its semantic job a new
+    // number. The old run, whose commit is taken or refused, ends nothing.
+    #[test]
+    fn an_old_run_of_a_renumbered_job_ends_nothing() -> seeky_store::Result<()> {
+        let dir = TestDir::new("renumbered-job").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("corpus");
+        std::fs::create_dir_all(&root_path).unwrap();
+        let submit = |command| store.writer().submit(command)?.wait();
+        submit(WriteCommand::AddRoot {
+            path: root_path.to_string_lossy().into_owned(),
+        })?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        let path = root_path.join("doc.txt");
+        std::fs::write(&path, "hello").unwrap();
+        let mut file = crate::indexer::file_row(&path, &std::fs::metadata(&path).unwrap());
+        file.content = "hello".into();
+        let commit_file = || {
+            submit(WriteCommand::CommitFile {
+                file: crate::indexing::lanes::file_record_of(&root_id, &file),
+                passages: Vec::new(),
+                jobs_done: Vec::new(),
+            })
+        };
+        commit_file()?;
+        submit(WriteCommand::EnqueueJobs(vec![NewJob {
+            root_id: root_id.clone(),
+            rel_path: RelPath("doc.txt".into()),
+            lane: Lane::Semantic,
+            trigger: JobTrigger::Watcher,
+            priority: 1,
+            generation: GenerationId(0),
+            enqueued_at_ms: 1_000,
+        }]))?;
+        let row = || {
+            store
+                .read()?
+                .job_row(&root_id, "doc.txt", Lane::Semantic, GenerationId(0))
+        };
+        let old = row()?.expect("job enqueued");
+        commit_file()?;
+        let new = row()?.expect("job row");
+        assert_ne!(new.id, old.id);
+
+        let events = Arc::new(EventBus::default());
+        let event_rx = events.subscribe();
+        let control = Control::new();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None)),
+            events,
+            control,
+            clock,
+            SchedulerConfig::default(),
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+        let (tracker, _summary_rx) = ScopeTracker::new(ReindexScope::All);
+        assert!(tracker.add(&scheduler.inner.control, [JobKey::of(&old)]));
+        tracker.finish_walk();
+        scheduler.inner.control.scopes.add(tracker.clone());
+
+        let done = JobOutcome::Done {
+            passages: 0,
+            embedded: 0,
+            cached: 0,
+        };
+        let finish = WriteCommand::FinishJob {
+            id: old.id,
+            outcome: done,
+        };
+        let refused = WriteCommand::CommitEmbeddings {
+            generation: GenerationId(1),
+            entries: Vec::new(),
+            jobs_done: vec![old.id],
+        };
+        for command in [finish, refused] {
+            let mut slot = Some(InFlightCommit {
+                pending: store.writer().submit(command)?,
+                job: old.clone(),
+                outcome: done,
+                ocr: None,
+                companions: Vec::new(),
+                partial: false,
+            });
+            flush_commit(&scheduler.inner, Lane::Semantic, &mut slot);
+
+            assert!(
+                !event_rx
+                    .try_iter()
+                    .any(|e| matches!(e, IndexerEvent::JobFinished { .. })),
+                "the job of the new number has not run"
+            );
+            assert!(tracker.unless_ended(|_| ()));
+        }
+        assert_eq!(row()?.expect("job row").state, JobState::Pending);
 
         store.shutdown()?;
         Ok(())

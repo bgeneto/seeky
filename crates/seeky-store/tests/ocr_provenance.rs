@@ -5,7 +5,11 @@
 mod common;
 
 use common::*;
-use seeky_core::{Coverage, FileId, PartialReason};
+use rusqlite::OptionalExtension;
+use seeky_core::{
+    Coverage, FileId, FileSignature, GenerationId, JobErrorKind, JobId, JobOutcome, JobTrigger,
+    Lane, NewJob, PartialReason, RelPath,
+};
 use seeky_store::{
     OcrCommit, OcrPageRecord, OcrPassageRecord, Store, StoreConfig, StoreError, VolumeDiskSpace,
     WriteCommand,
@@ -328,6 +332,12 @@ fn ocr_commit(
         pages_ocred: u32::try_from(passages.len()).unwrap_or(u32::MAX),
         pages,
         passages,
+        version: FileSignature {
+            size: 0,
+            modified_ns: 0,
+        },
+        confirmed_pages: Vec::new(),
+        expected_row: None,
         replaced_pages: Vec::new(),
         doc_context: None,
     }
@@ -968,4 +978,563 @@ fn ocr_doc_context_backfill_is_idempotent_across_reopens() {
             .unwrap(),
         "backfill completion marker must persist across store reopens"
     );
+}
+
+/// The version the row of every scan of these tests has.
+fn version(size: i64) -> FileSignature {
+    FileSignature {
+        size,
+        modified_ns: 1_700_000_000_000_000_000,
+    }
+}
+
+/// Recognized pages of `file_id` with these texts, every one read.
+fn pages_commit(file_id: i64, pages: &[(u32, &str)]) -> OcrCommit {
+    ocr_commit(
+        file_id,
+        pages
+            .iter()
+            .map(|(page, text)| page_record(*page, u32::try_from(text.len()).unwrap(), 1))
+            .collect(),
+        pages
+            .iter()
+            .map(|(page, text)| OcrPassageRecord {
+                page: *page,
+                text: (*text).to_string(),
+            })
+            .collect(),
+    )
+}
+
+fn try_commit(store: &Store, commit: OcrCommit) -> Result<(), StoreError> {
+    store
+        .writer()
+        .submit(WriteCommand::CommitOcr(commit))?
+        .wait()
+        .map(|_| ())
+}
+
+/// The reading of a file that found pictures only, or that was read before:
+/// no text, and a row of this `size`.
+fn commit_scan(store: &Store, root_id: &str, path: &std::path::Path, size: i64) {
+    let mut file = file_record(root_id, path, "scan", "");
+    file.size = size;
+    store
+        .writer()
+        .submit(WriteCommand::CommitFileWithCoverage {
+            file,
+            passages: Vec::new(),
+            coverage: Coverage::partial(PartialReason::HardSkip),
+            pending_job: None,
+            jobs_done: Vec::new(),
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+}
+
+fn file_id_of(test_dir: &TestDir, rel_path: &str) -> i64 {
+    raw(test_dir)
+        .query_row(
+            "SELECT id FROM files WHERE rel_path = ?1",
+            [rel_path],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn root_of(test_dir: &TestDir, file_id: i64) -> String {
+    raw(test_dir)
+        .query_row(
+            "SELECT root_id FROM files WHERE id = ?1",
+            [file_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// A store with one root and one file without text for each name and size.
+fn scans(test_dir: &TestDir, files: &[(&str, i64)]) -> (Store, Vec<i64>) {
+    let store = open(test_dir).unwrap();
+    let root = test_dir.path().join("docs");
+    std::fs::create_dir_all(&root).unwrap();
+    let root_id = add_root(&store, &root).unwrap();
+    let ids = files
+        .iter()
+        .map(|(name, size)| {
+            commit_scan(&store, &root_id, &root.join(name), *size);
+            file_id_of(test_dir, name)
+        })
+        .collect();
+    (store, ids)
+}
+
+/// `(ordinal, page, id)` of the passages of a file, in order.
+fn places(test_dir: &TestDir, file_id: i64) -> Vec<(i64, i64, i64)> {
+    let connection = raw(test_dir);
+    let mut statement = connection
+        .prepare("SELECT ordinal, page, id FROM passages WHERE file_id = ?1 ORDER BY ordinal")
+        .unwrap();
+    statement
+        .query_map([file_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+/// The passages that a search for `word` finds, by id.
+fn full_text(store: &Store, word: &str) -> Vec<i64> {
+    let query = seeky_core::LexicalQuery {
+        text: word.to_string(),
+    };
+    let mut found: Vec<i64> = store
+        .read()
+        .unwrap()
+        .lexical()
+        .unwrap()
+        .unwrap()
+        .search(&query, seeky_core::UnitFilter::All, 10)
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.unit.0)
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+/// Give every passage of a file that has no vector one.
+fn embed_missing(store: &Store, test_dir: &TestDir, file_id: i64) {
+    let generation = store.read().unwrap().text().unwrap().generation;
+    let has = with_vector(store, file_id);
+    let entries: Vec<_> = places(test_dir, file_id)
+        .into_iter()
+        .map(|(_, _, id)| id)
+        .filter(|id| !has.contains(id))
+        .map(|id| {
+            embedded(
+                seeky_core::UnitRef::Passage(seeky_core::PassageId(id)),
+                &format!("passage {id}"),
+                vec![1.0, 0.0, 0.0, 0.0],
+            )
+        })
+        .collect();
+    store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries,
+            jobs_done: Vec::new(),
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+}
+
+/// The passages of a file that have a vector, by id.
+fn with_vector(store: &Store, file_id: i64) -> Vec<i64> {
+    let snapshot = store.read().unwrap();
+    let generation = snapshot.text().unwrap().generation;
+    let mut ids: Vec<i64> = snapshot
+        .indexed_passage_ids_for_file(generation, FileId(file_id))
+        .unwrap()
+        .into_iter()
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn page_rows(store: &Store, file_id: i64) -> Vec<seeky_store::OcrPageRow> {
+    store
+        .read()
+        .unwrap()
+        .ocr_provenance(FileId(file_id))
+        .unwrap()
+        .1
+}
+
+// SPEC-0009-R40: a page that the file no longer has goes with its text, its
+// row in the full text, its vector, and its page row.
+#[test]
+fn a_commit_removes_pages_that_are_gone() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    store.ensure_text_generation(semantic_recipe(4)).unwrap();
+    commit_ocr(
+        &store,
+        pages_commit(file_id, &[(1, "capa"), (2, "clausula"), (3, "anexo")]),
+    );
+    embed_missing(&store, &test_dir, file_id);
+    let before = places(&test_dir, file_id);
+
+    let mut commit = pages_commit(file_id, &[]);
+    commit.replaced_pages = vec![3];
+    commit_ocr(&store, commit);
+
+    assert_eq!(places(&test_dir, file_id), before[..2].to_vec());
+    assert_eq!(with_vector(&store, file_id), vec![before[0].2, before[1].2]);
+    assert!(full_text(&store, "anexo").is_empty());
+    let pages: Vec<i64> = page_rows(&store, file_id).iter().map(|p| p.page).collect();
+    assert_eq!(pages, vec![1, 2]);
+}
+
+// SPEC-0009-R40: a page that was compared keeps its text and engine, takes the
+// version of this file, and counts for the coverage; a page of another version
+// does not count.
+#[test]
+fn a_confirmed_page_keeps_its_text_and_gets_the_new_version() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    let mut first = pages_commit(file_id, &[(1, "capa"), (2, "clausula"), (3, "anexo")]);
+    first.version = version(900);
+    first.outcome = "partial_ocred".to_string();
+    first.pages_total = 5;
+    commit_ocr(&store, first);
+    let passages = places(&test_dir, file_id);
+
+    let mut second = pages_commit(file_id, &[(4, "verso")]);
+    second.version = version(901);
+    second.confirmed_pages = vec![1];
+    second.outcome = "partial_ocred".to_string();
+    second.pages_total = 5;
+    commit_ocr(&store, second);
+
+    let rows = page_rows(&store, file_id);
+    let sources: Vec<_> = rows.iter().map(|row| row.source).collect();
+    assert_eq!(
+        sources,
+        [901, 900, 900, 901].map(|size| Some(version(size)))
+    );
+    assert_eq!(rows[0].stored_text.as_deref(), Some("capa"));
+    assert_eq!(rows[0].engine_id, "ocr/ppocrv6-tiny");
+    assert_eq!(rows[0].engine_revision, "2ba1506");
+    assert_eq!(rows[0].preprocessing_version, 1);
+    assert_eq!(places(&test_dir, file_id)[..3], passages[..]);
+    // The stored row: a read takes its page count from `ocr_files`.
+    assert_eq!(
+        dump(
+            &raw(&test_dir),
+            "SELECT pages_indexed, chars_indexed, next_page FROM file_coverage"
+        ),
+        vec!["Integer(2)|Integer(9)|Integer(3)".to_string()],
+        "`capa` and `verso`"
+    );
+}
+
+// SPEC-0009-R40 (F116, F117): a result read from a file that the index has
+// since replaced, or dropped, is written nowhere.
+#[test]
+fn an_ocr_result_of_an_older_file_is_refused() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    let root = test_dir.path().join("docs");
+    let root_id = root_of(&test_dir, file_id);
+    let result_of = |size: i64| {
+        let mut commit = pages_commit(file_id, &[(1, "capa")]);
+        commit.expected_row = Some(version(size));
+        commit
+    };
+    try_commit(&store, result_of(900)).unwrap();
+    let written = || {
+        let connection = raw(&test_dir);
+        [
+            "SELECT id, file_id, ordinal, text_zstd FROM passages ORDER BY id",
+            "SELECT * FROM ocr_pages ORDER BY file_id, page",
+            "SELECT id, doc_context FROM files ORDER BY id",
+        ]
+        .map(|query| dump(&connection, query))
+    };
+
+    // The same file, changed.
+    commit_scan(&store, &root_id, &root.join("contrato.pdf"), 901);
+    let before = written();
+    let refused = try_commit(&store, result_of(900));
+    assert!(matches!(refused, Err(StoreError::StaleJob)), "{refused:?}");
+    assert_eq!(written(), before);
+
+    // The number of the file belongs to another one.
+    store
+        .writer()
+        .submit(WriteCommand::DeleteFile(FileId(file_id)))
+        .unwrap()
+        .wait()
+        .unwrap();
+    let gone = try_commit(&store, result_of(901));
+    assert!(matches!(gone, Err(StoreError::StaleJob)), "{gone:?}");
+    write_file(
+        &store,
+        &root_id,
+        &root.join("note.txt"),
+        "note",
+        "other text",
+    )
+    .unwrap();
+    assert_eq!(file_id_of(&test_dir, "note.txt"), file_id, "the number");
+    let before = written();
+    let refused = try_commit(&store, result_of(901));
+    assert!(matches!(refused, Err(StoreError::StaleJob)), "{refused:?}");
+    assert_eq!(written(), before);
+}
+
+#[derive(Debug, PartialEq)]
+struct SemanticJob {
+    id: i64,
+    state: String,
+    attempts: i64,
+    not_before: Option<i64>,
+    error: Option<String>,
+}
+
+fn semantic_job(test_dir: &TestDir, rel_path: &str) -> Option<SemanticJob> {
+    raw(test_dir)
+        .query_row(
+            "SELECT id, state, attempts, not_before, last_error_kind FROM jobs
+              WHERE rel_path = ?1 AND lane = 'semantic'",
+            [rel_path],
+            |row| {
+                Ok(SemanticJob {
+                    id: row.get(0)?,
+                    state: row.get(1)?,
+                    attempts: row.get(2)?,
+                    not_before: row.get(3)?,
+                    error: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .unwrap()
+}
+
+fn submit(store: &Store, command: WriteCommand) -> Result<(), StoreError> {
+    store.writer().submit(command)?.wait().map(|_| ())
+}
+
+fn enqueue_semantic(store: &Store, root_id: &str, rel_path: &str, generation: GenerationId) {
+    let job = NewJob {
+        root_id: root_id.to_string(),
+        rel_path: RelPath::from(rel_path),
+        lane: Lane::Semantic,
+        trigger: JobTrigger::Watcher,
+        priority: 2,
+        generation,
+        enqueued_at_ms: 1,
+    };
+    submit(store, WriteCommand::EnqueueJobs(vec![job])).unwrap();
+}
+
+// SPEC-0009-R40 (F116): the commit of a changed file, a scan or a text, gives
+// its semantic jobs a new number and sets them waiting, whether an old run has
+// them or has ended them. The old run then finds no job of its own.
+#[test]
+fn a_changed_file_gets_new_semantic_jobs() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, _) = scans(&test_dir, &[("scan.pdf", 900)]);
+    let generation = store.ensure_text_generation(semantic_recipe(4)).unwrap();
+    let root = test_dir.path().join("docs");
+    let root_id = root_of(&test_dir, file_id_of(&test_dir, "scan.pdf"));
+    let text = root.join("note.txt");
+    write_file(&store, &root_id, &text, "note", "first text").unwrap();
+    enqueue_semantic(&store, &root_id, "scan.pdf", generation);
+    enqueue_semantic(&store, &root_id, "note.txt", generation);
+    let commit_both = || {
+        commit_scan(&store, &root_id, &root.join("scan.pdf"), 901);
+        write_file(&store, &root_id, &text, "note", "second text").unwrap();
+    };
+    let ids = || ["scan.pdf", "note.txt"].map(|name| semantic_job(&test_dir, name).unwrap().id);
+
+    // The old run is running: its job waits.
+    let old = ids();
+    let seq = store.job_queue_seq();
+    commit_both();
+    let new = ids();
+    assert!(
+        new[0] > old[0].max(old[1]) && new[1] > new[0],
+        "{old:?} {new:?}"
+    );
+    assert!(store.job_queue_seq() > seq);
+    // It ends, or is put off: the job of the new number stays as it is.
+    let waiting = SemanticJob {
+        id: new[0],
+        state: "pending".to_string(),
+        attempts: 0,
+        not_before: None,
+        error: None,
+    };
+    let done = JobOutcome::Done {
+        passages: 0,
+        embedded: 0,
+        cached: 0,
+    };
+    let old_job = JobId(old[0]);
+    submit(
+        &store,
+        WriteCommand::FinishJob {
+            id: old_job,
+            outcome: done,
+        },
+    )
+    .unwrap();
+    let put_off = WriteCommand::DeferJob {
+        id: old_job,
+        attempts: 3,
+        not_before_ms: 99,
+        reason: JobErrorKind::Store,
+    };
+    submit(&store, put_off).unwrap();
+    assert_eq!(semantic_job(&test_dir, "scan.pdf"), Some(waiting));
+    let embedded_by_old = WriteCommand::CommitEmbeddings {
+        generation,
+        entries: Vec::new(),
+        jobs_done: vec![old_job],
+    };
+    let refused = submit(&store, embedded_by_old);
+    assert!(matches!(refused, Err(StoreError::StaleJob)), "{refused:?}");
+
+    // The old run ended before the file was read: done, or failed for good.
+    let [scan, note] = ids();
+    let finished = WriteCommand::FinishJob {
+        id: JobId(scan),
+        outcome: done,
+    };
+    submit(&store, finished).unwrap();
+    let put_off = WriteCommand::DeferJob {
+        id: JobId(note),
+        attempts: 2,
+        not_before_ms: 99,
+        reason: JobErrorKind::Store,
+    };
+    submit(&store, put_off).unwrap();
+    commit_both();
+    for (name, old) in [("scan.pdf", scan), ("note.txt", note)] {
+        let job = semantic_job(&test_dir, name).unwrap();
+        assert!(job.id > old, "{name}: {job:?}");
+        assert_eq!(
+            (job.state.as_str(), job.attempts, job.not_before, job.error),
+            ("pending", 0, None, None),
+            "{name}"
+        );
+    }
+
+    // A file without a semantic job gets none.
+    let other = root.join("other.txt");
+    write_file(&store, &root_id, &other, "other", "first text").unwrap();
+    write_file(&store, &root_id, &other, "other", "second text").unwrap();
+    assert_eq!(semantic_job(&test_dir, "other.txt"), None);
+}
+
+// SPEC-0006-R56 (F113): a scan has the dates of the text that it has now.
+#[test]
+fn the_dates_of_a_replaced_text_leave_with_it() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    store.ensure_text_generation(semantic_recipe(4)).unwrap();
+    let dated = |text: &str, date: Option<&str>| {
+        let mut commit = pages_commit(file_id, &[(1, text)]);
+        commit.doc_context = date.map(str::to_string);
+        commit
+    };
+    let stored = || {
+        store
+            .read()
+            .unwrap()
+            .file_doc_context(FileId(file_id))
+            .unwrap()
+    };
+    commit_ocr(&store, dated("capa", Some("outubro")));
+    embed_missing(&store, &test_dir, file_id);
+
+    commit_ocr(&store, dated("capa nova", Some("maio")));
+    let passage = places(&test_dir, file_id)[0].2;
+    assert_eq!(stored().as_deref(), Some("maio"));
+    assert!(full_text(&store, "outubro").is_empty());
+    assert_eq!(full_text(&store, "maio"), vec![passage]);
+
+    // A commit that only compares pages: the same dates, and nothing is made
+    // again; then no date at all.
+    embed_missing(&store, &test_dir, file_id);
+    let mut confirm = pages_commit(file_id, &[]);
+    confirm.confirmed_pages = vec![1];
+    confirm.doc_context = Some("maio".to_string());
+    commit_ocr(&store, confirm.clone());
+    assert_eq!(with_vector(&store, file_id), vec![passage]);
+    confirm.doc_context = None;
+    commit_ocr(&store, confirm);
+    assert_eq!(stored(), None);
+    assert!(full_text(&store, "maio").is_empty());
+    assert!(with_vector(&store, file_id).is_empty());
+}
+
+// SPEC-0006-R72: a page that is recognized again keeps its place, and the
+// first passage keeps the context of its document.
+#[test]
+fn a_page_recognized_again_keeps_its_place() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    let mut first = pages_commit(file_id, &[(1, "capa"), (2, "clausula"), (3, "anexo")]);
+    first.doc_context = Some("outubro".to_string());
+    commit_ocr(&store, first);
+    let before = places(&test_dir, file_id);
+
+    let mut again = pages_commit(file_id, &[(1, "capa")]);
+    again.doc_context = Some("outubro".to_string());
+    commit_ocr(&store, again);
+
+    let after = places(&test_dir, file_id);
+    assert_eq!(
+        after.iter().map(|(o, p, _)| (*o, *p)).collect::<Vec<_>>(),
+        vec![(0, 1), (1, 2), (2, 3)]
+    );
+    assert_eq!(
+        &after[1..],
+        &before[1..],
+        "the other passages are as they were"
+    );
+    assert_eq!(full_text(&store, "outubro"), vec![after[0].2]);
+    assert_eq!(full_text(&store, "clausula"), vec![after[1].2]);
+}
+
+// SPEC-0006-R56, R72: when a commit makes another passage the first one, the
+// full text and the vector of the two are made again, and of no other.
+#[test]
+fn a_new_first_page_makes_only_the_first_passages_again() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    store.ensure_text_generation(semantic_recipe(4)).unwrap();
+    let dated = |pages: &[(u32, &str)]| {
+        let mut commit = pages_commit(file_id, pages);
+        commit.doc_context = Some("outubro".to_string());
+        commit
+    };
+    commit_ocr(&store, dated(&[(2, "clausula"), (3, "anexo")]));
+    embed_missing(&store, &test_dir, file_id);
+    let [(_, _, page_2), (_, _, page_3)] = places(&test_dir, file_id)[..] else {
+        panic!("two passages");
+    };
+    assert_eq!(full_text(&store, "outubro"), vec![page_2]);
+
+    commit_ocr(&store, dated(&[(1, "capa")]));
+    let page_1 = places(&test_dir, file_id)[0].2;
+    assert_eq!(
+        places(&test_dir, file_id),
+        vec![(0, 1, page_1), (1, 2, page_2), (2, 3, page_3)]
+    );
+    assert_eq!(with_vector(&store, file_id), vec![page_3]);
+    assert_eq!(full_text(&store, "outubro"), vec![page_1]);
+    assert_eq!(full_text(&store, "clausula"), vec![page_2]);
+
+    embed_missing(&store, &test_dir, file_id);
+    let mut gone = dated(&[]);
+    gone.replaced_pages = vec![1];
+    commit_ocr(&store, gone);
+    assert_eq!(
+        places(&test_dir, file_id),
+        vec![(0, 2, page_2), (1, 3, page_3)]
+    );
+    assert_eq!(with_vector(&store, file_id), vec![page_3]);
+    assert_eq!(full_text(&store, "outubro"), vec![page_2]);
 }

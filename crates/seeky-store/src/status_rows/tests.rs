@@ -775,6 +775,12 @@ fn ocr(file_id: i64, outcome: usize, pages: usize, texts: usize) -> OcrCommit {
                 text: "scan".into(),
             })
             .collect(),
+        version: seeky_core::FileSignature {
+            size: 0,
+            modified_ns: 0,
+        },
+        confirmed_pages: Vec::new(),
+        expected_row: None,
         replaced_pages: vec![1],
         doc_context: None,
     }

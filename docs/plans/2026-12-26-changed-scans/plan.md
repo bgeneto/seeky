@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.2, the store
+- **Next:** S1.3, the pass
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test --workspace --test ocr_provenance --test ocr_integration --test ocr_scheduling`
 - **Notes for the next agent:** the plan `2026-12-25-search-ranking` changes `crates/seeky-store/src/ocr.rs`, `ocr_lane.rs`, and SPEC-0009 on its own branches; keep the change small
@@ -171,7 +171,7 @@ Rejected:
 ### Wave 1 — No old text of a scan in the search
 
 - [x] S1.1 Schema 16 and its upgrade; ADR-0117; SPEC-0006-R61, R63, R80
-- [ ] S1.2 The store: a page is written, confirmed, removed, and read with its version; page order
+- [x] S1.2 The store: a page is written, confirmed, removed, and read with its version; page order
   and dates; the version of the file at `CommitOcr`; the new number of the job; the search for files
   that need OCR; SPEC-0006-R56 and R72 (page order)
 - [ ] S1.3 The pass: the rule above, also without an engine; which files get it; the guesses go;
@@ -281,3 +281,9 @@ None for the maintainer.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.1: schema 16. The store tells with
   `StorageEvent::PageVersionsReady` when an upgrade that waited is done; S1.3 needs it. Next:
   S1.2.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.2: the store writes, confirms, removes, and reads pages
+  with their version, refuses a result of an older file, renumbers the semantic jobs of a file
+  that is committed again, replaces the dates of a scan, and keeps pages in order. Until S1.3
+  the pass confirms no page, so a page of unknown version can be searched for again, and OCR in
+  a store below schema 16 fails when it commits. One existing test now expects `StaleJob`,
+  because the commit gives the job a new number. Next: S1.3.

@@ -10,8 +10,8 @@ mod common;
 
 use common::{TestDir, config};
 use seeky_core::{
-    CancelToken, FileId, GovernorMode, ImageInput, InferError, OcrCapabilityIdentity, OcrEngine,
-    OcrLine, OcrPageText,
+    CancelToken, FileId, FileSignature, GovernorMode, ImageInput, InferError,
+    OcrCapabilityIdentity, OcrEngine, OcrLine, OcrPageText,
 };
 use seeky_engine::indexing::{
     Clock, FakeClock, OcrAvailability, OcrEngineSlot, OcrMemorySignal, OcrPageSource, OcrPass,
@@ -21,6 +21,12 @@ use seeky_extract::PageImage;
 use seeky_store::{FileRecord, PassageRecord, Store, WriteCommand};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// The version of the file that these passes say they read.
+const VERSION: FileSignature = FileSignature {
+    size: 1,
+    modified_ns: 1,
+};
 
 /// A page source that renders synthetic pages: `rgb[0]` is the page number.
 struct FakePages;
@@ -182,7 +188,7 @@ fn ocr_pass_persists_source_ocr_passages_with_provenance() {
         },
         calls: Mutex::new(Vec::new()),
     });
-    let adapter = StoreOcrProvenance::new(store.clone());
+    let adapter = StoreOcrProvenance::new(store.clone(), VERSION, None);
     let outcome = pass(Arc::clone(&engine)).run(OcrPassRequest {
         file_id,
         pages: &[1, 2],
@@ -230,7 +236,7 @@ fn ocr_second_pass_over_an_unchanged_file_calls_no_engine() {
         },
         calls: Mutex::new(Vec::new()),
     });
-    let adapter = StoreOcrProvenance::new(store.clone());
+    let adapter = StoreOcrProvenance::new(store.clone(), VERSION, None);
     let cancel = CancelToken::new();
     let request = || OcrPassRequest {
         file_id,
@@ -291,4 +297,114 @@ fn ocr_second_pass_over_an_unchanged_file_calls_no_engine() {
     let snapshot = store.read().unwrap();
     let (file, _) = snapshot.ocr_provenance(FileId(file_id)).unwrap();
     assert_eq!(file.expect("a file row").engine_revision, "next-revision");
+}
+
+/// An engine whose text of a page carries a date of its own.
+struct DatedEngine(OcrCapabilityIdentity);
+
+impl OcrEngine for DatedEngine {
+    fn identity(&self) -> &OcrCapabilityIdentity {
+        &self.0
+    }
+
+    fn supported_languages(&self) -> &[String] {
+        &[]
+    }
+
+    fn recognize_page_detailed(
+        &self,
+        image: ImageInput<'_>,
+        _cancel: &CancelToken,
+    ) -> Result<OcrPageText, InferError> {
+        let ImageInput::Rgb8 { bytes, .. } = image else {
+            return Err(InferError::Cancelled);
+        };
+        let month = if bytes.first() == Some(&1) {
+            "10/2025"
+        } else {
+            "05/2026"
+        };
+        Ok(OcrPageText {
+            text: format!("Invoice {month}"),
+            lines: Vec::new(),
+            mean_confidence: Some(0.8),
+            stage_timings: None,
+        })
+    }
+}
+
+// SPEC-0006-R56: a scan that takes two passes has the dates of all its pages,
+// not only of those of the last one.
+#[test]
+fn the_dates_of_a_scan_are_those_of_every_page() {
+    let (dir, store, _) = seeded("ocr-store-dates");
+    let root = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: FileRecord {
+                root_id: root.clone(),
+                path: dir.join("corpus").join("paper.pdf"),
+                title: "paper".into(),
+                ext: "pdf".into(),
+                size: 10,
+                modified: 1_700_000_000,
+                modified_ns: 1_700_000_000_000_000_000,
+                file_key: None,
+                language: None,
+                doc_context: None,
+                lossy_replacements: 0,
+                extract_recipe: None,
+                content: String::new(),
+            },
+            passages: Vec::new(),
+            jobs_done: Vec::new(),
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+    let file_id = store
+        .read()
+        .unwrap()
+        .file_id_by_rel_path(&root, "paper.pdf")
+        .unwrap()
+        .unwrap();
+    let identity = OcrCapabilityIdentity::Asset {
+        asset_id: "ocr/ppocrv6-tiny".into(),
+        revision: "2ba1506".into(),
+    };
+    let one_page_a_pass = OcrPass::new(
+        OcrRunConfig {
+            max_pages_per_pass: 1,
+            ..OcrRunConfig::default()
+        },
+        OcrAvailability::Ready,
+        Vec::new(),
+        steady(),
+        Arc::new(FakeClock::new(0)) as Arc<dyn Clock>,
+        Arc::new(NoPressure(AtomicBool::new(false))) as Arc<dyn OcrMemorySignal>,
+        Arc::new(OcrEngineSlot::fixed(
+            Arc::new(DatedEngine(identity)) as Arc<dyn OcrEngine>
+        )),
+    );
+    let adapter = StoreOcrProvenance::new(store.clone(), VERSION, None);
+    let cancel = CancelToken::new();
+    for _pass in 0..2 {
+        one_page_a_pass.run(OcrPassRequest {
+            file_id: file_id.0,
+            pages: &[1, 2],
+            chars_per_page: &[0, 0],
+            language: None,
+            source: &FakePages,
+            store: &adapter,
+            cancel: &cancel,
+        });
+    }
+
+    let dates = store.read().unwrap().file_doc_context(file_id).unwrap();
+    let dates = dates.expect("the scan has dates");
+    assert!(
+        dates.contains("2025-10") && dates.contains("2026-05"),
+        "{dates}"
+    );
 }

@@ -7,8 +7,10 @@
 mod common;
 
 use common::*;
-use seeky_core::{BAND_OCR_BACKFILL, GenerationId, JobTrigger, Lane, NewJob, RelPath};
-use seeky_store::{Store, WriteCommand};
+use seeky_core::{
+    BAND_OCR_BACKFILL, FileSignature, GenerationId, JobTrigger, Lane, NewJob, RelPath,
+};
+use seeky_store::{OcrCommit, OcrPageRecord, Store, WriteCommand};
 
 const ACTIVE: GenerationId = GenerationId(7);
 const OTHER: GenerationId = GenerationId(8);
@@ -247,8 +249,10 @@ fn partial_ocred_only_reenqueues_when_unattempted_pages_remain() {
                 .execute(
                     "INSERT INTO ocr_pages (
                         file_id, page, engine_id, engine_revision, preprocessing_version,
-                        mean_confidence, raster_sha256, text_sha256, characters, updated_at
-                     ) VALUES (?1, ?2, 'eng', 'rev1', 1, NULL, X'01', X'02', 0, 0)",
+                        mean_confidence, raster_sha256, text_sha256, characters, updated_at,
+                        source_size, source_modified_ns
+                     ) SELECT id, ?2, 'eng', 'rev1', 1, NULL, X'01', X'02', 0, 0,
+                              size, modified_ns FROM files WHERE id = ?1",
                     rusqlite::params![file_id, page],
                 )
                 .unwrap();
@@ -332,4 +336,219 @@ fn extractor_upgrade_leaves_pending_rows_and_rearms_done_rows() {
         (state.as_str(), trigger.as_str(), priority),
         ("pending", "ExtractorUpgrade", i64::from(BAND_OCR_BACKFILL))
     );
+}
+
+/// One stored page of the scans of the next test.
+#[derive(Clone, Copy)]
+struct Page {
+    engine: &'static str,
+    /// What the size and the second of the file have beyond those of the page;
+    /// `None`: the page does not say which version it was read from.
+    version: Option<(i64, i64)>,
+    failed: bool,
+    /// Seconds after the last reading of the file at which the page was read.
+    read_after: i64,
+}
+
+const GOOD: Page = Page {
+    engine: "eng",
+    version: Some((0, 0)),
+    failed: false,
+    read_after: 5,
+};
+
+fn insert_scan(connection: &rusqlite::Connection, name: &str, page: Page) {
+    connection
+        .execute(
+            "INSERT INTO ocr_files (
+                file_id, engine_id, engine_revision, preprocessing_version,
+                outcome, pages_total, pages_ocred, updated_at
+             ) SELECT id, 'eng', 'rev1', 1, 'ocred', 1, 1, 0 FROM files WHERE rel_path = ?1",
+            rusqlite::params![name],
+        )
+        .unwrap();
+    let (size, seconds) = page.version.unzip();
+    let text_sha256 = if page.failed { [0_u8; 32] } else { [2_u8; 32] };
+    let nanos = seconds.map(|seconds| seconds * 1_000_000_000 + 1);
+    connection
+        .execute(
+            "INSERT INTO ocr_pages (
+                file_id, page, engine_id, engine_revision, preprocessing_version,
+                mean_confidence, raster_sha256, text_sha256, characters, updated_at,
+                source_size, source_modified_ns
+             ) SELECT id, 1, ?2, 'rev1', 1, NULL, X'01', ?3, 0, indexed_at + ?4,
+                      size + ?5, modified_ns + ?6 FROM files WHERE rel_path = ?1",
+            rusqlite::params![name, page.engine, text_sha256, page.read_after, size, nanos],
+        )
+        .unwrap();
+}
+
+fn found(store: &Store) -> Vec<String> {
+    store
+        .read()
+        .unwrap()
+        .ocr_reocr_candidates(Some(("eng", "rev1", 1)), ACTIVE)
+        .unwrap()
+        .into_iter()
+        .map(|(_, rel_path)| rel_path)
+        .collect()
+}
+
+/// What a pass does with the only page of a scan: a page that is as it was
+/// keeps its text and takes the version of the file, any other is read again.
+fn compare(store: &Store, connection: &rusqlite::Connection, name: &str) {
+    let (file_id, version) = connection
+        .query_row(
+            "SELECT id, size, modified_ns FROM files WHERE rel_path = ?1",
+            [name],
+            |row| {
+                let version = FileSignature {
+                    size: row.get(1)?,
+                    modified_ns: row.get(2)?,
+                };
+                Ok((row.get::<_, i64>(0)?, version))
+            },
+        )
+        .unwrap();
+    let read_again = name == "other-engine.pdf";
+    let page = OcrPageRecord {
+        page: 1,
+        mean_confidence: None,
+        raster_sha256: [1; 32],
+        text_sha256: [2; 32],
+        characters: 0,
+    };
+    let commit = OcrCommit {
+        file_id,
+        engine_id: "eng".to_string(),
+        engine_revision: "rev1".to_string(),
+        preprocessing_version: 1,
+        outcome: "ocred".to_string(),
+        pages_total: 1,
+        pages_ocred: 1,
+        version,
+        pages: read_again.then_some(page).into_iter().collect(),
+        confirmed_pages: (!read_again).then_some(1).into_iter().collect(),
+        expected_row: Some(version),
+        passages: Vec::new(),
+        replaced_pages: Vec::new(),
+        doc_context: None,
+    };
+    store
+        .writer()
+        .submit(WriteCommand::CommitOcr(commit))
+        .unwrap()
+        .wait()
+        .unwrap();
+}
+
+// SPEC-0009-R41 (F65) with R40: a scan is searched for when a page of it was
+// read by another engine, from another version of the file, or from a version
+// that is not known and that may be another one. Once compared, it is not found
+// again.
+#[test]
+fn pages_of_an_unknown_version_are_compared_once() {
+    let unknown = Page {
+        version: None,
+        ..GOOD
+    };
+    let other_size = Page {
+        version: Some((1, 0)),
+        ..GOOD
+    };
+    let cases = [
+        ("good.pdf", GOOD, false),
+        (
+            "failed.pdf",
+            Page {
+                failed: true,
+                ..unknown
+            },
+            true,
+        ),
+        (
+            "same-second.pdf",
+            Page {
+                read_after: 0,
+                ..unknown
+            },
+            true,
+        ),
+        (
+            "read-before.pdf",
+            Page {
+                read_after: -5,
+                ..unknown
+            },
+            true,
+        ),
+        ("read-after.pdf", unknown, false),
+        ("other-size.pdf", other_size, true),
+        (
+            "other-time.pdf",
+            Page {
+                version: Some((0, 1)),
+                ..GOOD
+            },
+            true,
+        ),
+        (
+            "other-engine.pdf",
+            Page {
+                engine: "old",
+                ..GOOD
+            },
+            true,
+        ),
+        ("empty.pdf", other_size, true),
+        ("renamed.pdf", other_size, true),
+        ("damaged.pdf", other_size, false),
+    ];
+    let test_dir = TestDir::new().unwrap();
+    let names: Vec<&str> = cases.iter().map(|(name, ..)| *name).collect();
+    let (store, _) = image_only_store(&test_dir, &names);
+    let connection = raw(&test_dir);
+    for (name, page, _) in cases {
+        insert_scan(&connection, name, page);
+    }
+    // Which reading a file had: without a text, none at all, or a failed one.
+    connection
+        .execute_batch(
+            "UPDATE jobs SET last_error_kind = 'empty' WHERE rel_path = 'empty.pdf';
+             DELETE FROM jobs WHERE rel_path = 'renamed.pdf';
+             UPDATE jobs SET last_error_kind = 'damaged' WHERE rel_path = 'damaged.pdf';",
+        )
+        .unwrap();
+
+    let mut expected: Vec<String> = cases
+        .iter()
+        .filter(|(.., wanted)| *wanted)
+        .map(|(name, ..)| (*name).to_string())
+        .collect();
+    expected.sort();
+    assert_eq!(found(&store), expected);
+
+    for name in &expected {
+        compare(&store, &connection, name);
+    }
+    assert_eq!(found(&store), Vec::<String>::new());
+    store.shutdown().unwrap();
+}
+
+// SPEC-0006-R80: before schema 16 no page has a version, and the search for
+// files that need OCR waits.
+#[test]
+fn the_search_for_files_waits_for_schema_16() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, _) = image_only_store(&test_dir, &["scan.pdf"]);
+    assert_eq!(candidates(&store), vec!["scan.pdf".to_string()]);
+    raw(&test_dir)
+        .execute_batch(
+            "ALTER TABLE ocr_pages DROP COLUMN source_size;
+             ALTER TABLE ocr_pages DROP COLUMN source_modified_ns;
+             PRAGMA user_version = 15;",
+        )
+        .unwrap();
+    assert_eq!(candidates(&store), Vec::<String>::new());
+    store.shutdown().unwrap();
 }

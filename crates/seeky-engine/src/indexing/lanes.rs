@@ -654,10 +654,12 @@ impl FileLaneExecutor {
                 return Ok(None);
             }
             let id = snapshot.file_id_by_rel_path(&job.root_id, job.rel_path.as_str())?;
-            let gone = seeky_store::StoreError::NotFound(seeky_core::EntityKind::File);
-            Ok(Some((id.ok_or(gone)?.0, JobFile::of(&snapshot, job)?)))
+            let gone = || seeky_store::StoreError::NotFound(seeky_core::EntityKind::File);
+            let id = id.ok_or_else(gone)?;
+            let row = snapshot.file_signature(id)?.ok_or_else(gone)?;
+            Ok(Some((id.0, row, JobFile::of(&snapshot, job)?)))
         });
-        let (file_id, file) = match candidate {
+        let (file_id, row, file) = match candidate {
             Ok(Some(candidate)) => candidate,
             Ok(None) => return Ok(None),
             Err(error) => return Err(store_failure(&error, job.attempts)),
@@ -665,9 +667,10 @@ impl FileLaneExecutor {
         let metadata = file
             .metadata()
             .map_err(|reason| not_indexed(reason, job.attempts))?;
-        let store = super::StoreOcrProvenance::new(self.store.clone());
+        let signature = FileSignature::from_metadata(&metadata);
+        let store = super::StoreOcrProvenance::new(self.store.clone(), signature, Some(row));
         let (cancel, _guard) = self.control.cancel_token(job);
-        let version = (job.enqueued_at_ms, FileSignature::from_metadata(&metadata));
+        let version = (job.enqueued_at_ms, signature);
         let already_revalidated = self
             .ocr_revalidated
             .lock()

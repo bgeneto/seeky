@@ -17,7 +17,7 @@ use super::Clock;
 use super::ocr::{
     OcrActiveIdentity, OcrAvailability, OcrAvailabilitySignal, OcrEngineSlot, OcrFileProvenance,
     OcrInterrupt, OcrMemorySignal, OcrOutcome, OcrPass, OcrPassHooks, OcrPassRequest,
-    OcrProvenanceStore, OcrRunConfig, OcrWrite, RasterPages,
+    OcrProvenanceStore, OcrRunConfig, OcrWrite, RasterPages, dates_after_commit, take_stored_texts,
 };
 use seeky_core::{
     CancelToken, GovernorMode, ImageOcrFilterConfig, OcrEngine, OcrFailure, OcrFileOutcome,
@@ -580,6 +580,10 @@ impl OcrLane {
         }) else {
             return OcrStep::NotRun;
         };
+        // No page is stored or removed here, so the dates stay those of the
+        // stored pages.
+        let mut stored = store.read_page_rows(file_id);
+        let doc_context = dates_after_commit(take_stored_texts(&mut stored), &[], &[]);
         let write = OcrWrite {
             file_id,
             file: OcrFileProvenance {
@@ -593,7 +597,7 @@ impl OcrLane {
             pages: Vec::new(),
             passages: Vec::new(),
             replaced_pages: Vec::new(),
-            doc_context: None,
+            doc_context,
         };
         if store.commit_ocr(write).is_err() {
             return OcrStep::StoreFailed;
@@ -1036,6 +1040,59 @@ mod tests {
             writes[0].file.outcome,
             Some(OcrFileOutcome::Ocred { pages: 0 })
         );
+    }
+
+    // SPEC-0006-R56: a commit that stores no page keeps the dates of the pages
+    // that the file has.
+    #[test]
+    fn a_terminal_outcome_keeps_the_dates_of_the_stored_pages() {
+        struct DatedPages(Mutex<Vec<OcrWrite>>);
+        impl OcrProvenanceStore for DatedPages {
+            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
+                None
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
+                vec![RawOcrPageRow {
+                    page: 1,
+                    mean_confidence: None,
+                    raster_sha256: vec![1; 32],
+                    text_sha256: vec![2; 32],
+                    characters: 15,
+                    stored_text: Some("Invoice 10/2025".into()),
+                }]
+            }
+            fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+                self.0.lock().expect("writes").push(write);
+                Ok(())
+            }
+        }
+        struct NoPages;
+        impl OcrRasterizers for NoPages {
+            fn rasterizer(
+                &self,
+                _path: &Path,
+            ) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+                Err(RasterError::Render)
+            }
+        }
+        let lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(NoPages),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        lane.install(Arc::new(FixedOcrEngine(OcrCapabilityIdentity::Asset {
+            asset_id: "fake".into(),
+            revision: "r1".into(),
+        })));
+        let store = DatedPages(Mutex::new(Vec::new()));
+        lane.step(1, Path::new("scan.pdf"), &store, &CancelToken::new(), false);
+
+        let writes = store.0.lock().expect("writes");
+        let dates = writes[0].doc_context.as_deref().unwrap_or_default();
+        assert!(dates.contains("2025-10"), "{dates:?}");
     }
 
     /// An engine whose drop is observable, so "the last reference went away" is

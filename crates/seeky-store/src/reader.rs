@@ -632,6 +632,16 @@ impl ReadSnapshot {
         self.with(|connection| db::document_signature(connection, path))
     }
 
+    /// Size and time in the row of `file`, which an OCR pass compares when it
+    /// commits (SPEC-0009-R40).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn file_signature(&self, file: FileId) -> Result<Option<seeky_core::FileSignature>> {
+        self.with(|connection| db::file_signature(connection, file.0))
+    }
+
     /// Committed file signatures of one root, for the startup reconcile
     /// (SPEC-0007 §5.6, R27-R28).
     ///

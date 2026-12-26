@@ -145,6 +145,49 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
     Ok(rearmed)
 }
 
+/// Give the semantic jobs of a file whose content was committed again a new
+/// number, greater than every other, and set them waiting, whatever their state
+/// (SPEC-0009-R40). An old run then finds no job of its own, and one that ended
+/// before the commit runs again. Returns whether the file had one.
+///
+/// A job that was waiting keeps its age; one that had ended waits from `now_ms`.
+pub(crate) fn renew_semantic(
+    conn: &Connection,
+    root_id: &str,
+    rel_path: &str,
+    now_ms: i64,
+) -> Result<bool> {
+    let ids = conn
+        .prepare_cached(
+            "SELECT id FROM jobs
+             WHERE root_id = ?1 AND rel_path = ?2 AND lane = 'semantic'
+               AND (generation_id = 0 OR generation_id IN
+                    (SELECT id FROM generations WHERE state IN ('active', 'building')))
+             ORDER BY id",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![root_id, rel_path], |row| row.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(sqlite_to_store_error)?;
+    let seq = next_seq_sql();
+    for id in &ids {
+        conn.execute(
+            &format!(
+                "UPDATE jobs SET id = (SELECT MAX(id) FROM jobs) + 1,
+                   enqueued_at = CASE state WHEN 'pending' THEN enqueued_at ELSE ?2 END,
+                   state = 'pending', attempts = 0, not_before = NULL,
+                   last_error_kind = NULL, updated_seq = {seq}
+                 WHERE id = ?1"
+            ),
+            params![id, now_ms],
+        )
+        .map_err(sqlite_to_store_error)?;
+    }
+    Ok(!ids.is_empty())
+}
+
 /// Record one job's terminal outcome (SPEC-0007-R10).
 pub(crate) fn finish(conn: &Connection, id: JobId, outcome: &JobOutcome) -> Result<()> {
     let seq = next_seq_sql();

@@ -8,7 +8,7 @@
 use super::ocr::{
     OcrProvenanceStore, OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow, outcome_label,
 };
-use seeky_core::FileId;
+use seeky_core::{FileId, FileSignature};
 use seeky_extract::OcrFileOutcome;
 use seeky_store::{OcrCommit, OcrPageRecord, OcrPassageRecord, Pending, Store, WriteCommand};
 
@@ -16,13 +16,22 @@ use seeky_store::{OcrCommit, OcrPageRecord, OcrPassageRecord, Pending, Store, Wr
 #[derive(Clone)]
 pub struct StoreOcrProvenance {
     store: Store,
+    /// The version of the file that the pass reads (SPEC-0009-R40).
+    version: FileSignature,
+    /// What the row of the file said when the pass started.
+    expected_row: Option<FileSignature>,
 }
 
 impl StoreOcrProvenance {
-    /// Adapt one store.
+    /// Adapt one store for a pass over one file: `version` is the file on the
+    /// disk before the pass opens it, `expected_row` what its row says then.
     #[must_use]
-    pub fn new(store: Store) -> Self {
-        Self { store }
+    pub fn new(store: Store, version: FileSignature, expected_row: Option<FileSignature>) -> Self {
+        Self {
+            store,
+            version,
+            expected_row,
+        }
     }
 }
 
@@ -91,6 +100,9 @@ impl OcrProvenanceStore for StoreOcrProvenance {
                     text: passage.text,
                 })
                 .collect(),
+            version: self.version,
+            confirmed_pages: Vec::new(),
+            expected_row: self.expected_row,
             replaced_pages: write.replaced_pages,
             doc_context: write.doc_context,
         };

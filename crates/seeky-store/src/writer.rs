@@ -2431,6 +2431,8 @@ fn commit_file(
         .optional()
         .map_err(sqlite_to_store_error)?;
     if let Some(id) = existing {
+        delta.queue_changed |=
+            jobs::renew_semantic(conn, &file.root_id, &rel_path, crate::schema::now_ms())?;
         // SPEC-0009-R20: a metadata-only fast-lane update for an image-only
         // document that already carries OCR provenance must preserve its
         // `files.id`, `ocr_files`, `ocr_pages`, and `source = 'ocr'` passages
