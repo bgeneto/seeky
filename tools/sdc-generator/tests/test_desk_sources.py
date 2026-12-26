@@ -339,7 +339,7 @@ class DesksManifestTests(unittest.TestCase):
         items = load_source_sets(SOURCES_DIR)["desk-public-v1"].items
         self.assertEqual(
             [(item.dataset_id, item.language) for item in items],
-            [("mldr-pt", "pt"), ("beir-scifact", "en"), ("beir-nfcorpus", "en"), ("beir-fiqa", "en")],
+            [("mldr-pt", "pt"), ("mldr-en", "en")],
         )
         for item in items:
             folder = DATASETS_DIR / item.dataset_id
@@ -350,6 +350,14 @@ class DesksManifestTests(unittest.TestCase):
             self.assertEqual(item.license.text_url, manifest["license"]["terms_url"])
             self.assertEqual(item.license.text_sha256, manifest["terms_sha256"])
             self.assertEqual(item.license.id, "CC-BY-SA-4.0")
+
+    def test_a_dataset_source_names_the_terms_of_its_authors(self) -> None:
+        # The card of a copy can state a wider license than the authors do.
+        for item in load_source_sets(SOURCES_DIR)["desk-public-v1"].items:
+            notice = (SOURCES_DIR / item.license.notice_path).read_text(encoding="utf-8")
+            _, found, section = notice.partition(f"\n{item.source_item_id} (")
+            self.assertTrue(found, item.source_item_id)
+            self.assertRegex(section.partition("\n\n")[0], r"(?m)^Terms of the authors: https://\S+$")
 
     def test_the_desk_sources_add_no_template_to_the_other_profiles(self) -> None:
         sets = load_source_sets(SOURCES_DIR)

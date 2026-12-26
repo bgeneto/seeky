@@ -73,11 +73,12 @@ and files without text. It is the deciding corpus of the ranking (ADR-0105).
 Its sources are public datasets, files of this repository at a pinned commit,
 and committed templates. Nothing is downloaded by the build.
 
-Prepare the four datasets once, and keep the pinned commit in the clone:
+Prepare the two datasets once (96 MB and 1.1 GB to download), and keep the pinned
+commit in the clone:
 
 ```powershell
 $env:PYTHONPATH = "tools/dataset-fetch"
-foreach ($id in "mldr-pt", "beir-scifact", "beir-nfcorpus", "beir-fiqa") {
+foreach ($id in "mldr-pt", "mldr-en") {
   python -m dataset_fetch prepare --dataset $id
 }
 ```
@@ -109,7 +110,8 @@ pictures in the index; without it they are left out.
 `bench/datasets`). The counts of the corpus are the `desk` part of its profile.
 The build stops when a proportion is more than 2 points away from the profile.
 
-The public texts are CC BY-SA 4.0 (`sources/notices/desk-public-v1.txt`). A copy
+The public texts are articles of the Portuguese and the English Wikipedia,
+CC BY-SA 4.0 (`sources/notices/desk-public-v1.txt`). A copy
 of the corpus that leaves the machine must keep that notice and its terms.
 
 ## Sources and licensing

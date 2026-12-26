@@ -19,10 +19,13 @@
 - **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
   `pool_drafter draft-questions`, `judgments draft`, `review-questions`, `apply-review`, `judgments trim`,
   `judgments freeze-split`; then `seeky-bench blind --lists`, `pool_drafter draft` and `review`,
-  `apply-review`, `judgments add-pool`, `judgments publish`. The questions are missing, for two reasons:
+  `apply-review`, `judgments add-pool`, `judgments publish`. The questions are missing, for three reasons:
   - *Words.* Corrected. A second model accepts 103 of 117 questions that the rule makes about synthetic
-    files (88 %), and accepted 72 (62 %) before. What it refuses stays out of the set. The corpus is
-    being changed (see below), so the questions have to be made again.
+    files (88 %), and accepted 72 (62 %) before. What it refuses stays out of the set. The questions
+    have to be made again for the new corpus.
+  - *The corpus.* Its English texts changed (S1.18, D23). It can be built when the English part of MLDR may
+    be downloaded (1.09 GB, [maintainer queue](../maintainer-queue.md)). The model questions are about
+    synthetic files, and stay.
   - *A decision.* The questions about texts of public datasets, and every pool, need a model that ADR-0026 and
     ADR-0028 allow to read them (D16). It is in the [maintainer queue](../maintainer-queue.md). The
     questions about synthetic files are too few of each kind to publish the set without it.
@@ -238,6 +241,8 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   cut list": written, or the requirement is amended with the reason
 - [x] S1.17 The promised tests of SPEC-0004 (the test data), such as "a document with copies can
   be judged": the same rule
+- [~] S1.18 The English texts of `sdc-desk` come from a source that its authors allow for every use
+  (D23): the sources, their notice, and the rule in the spec; then the corpus is built again
 - [ ] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
   It is the reference of every later wave
 
@@ -780,8 +785,7 @@ for new indexing; a tie keeps what exists.
   - **The very longest files.** The spec allows 100,000 passages, so the longest file here has 6,700.
   - **Size.** 6,000 files in place of 40,000. A search has fewer wrong files to choose from, so every number
     is better here than on a real desk. Only differences between two builds count (ADR-0105).
-- Its public texts are encyclopedia articles in Portuguese, and abstracts and posts about science,
-  health, and money in English. No report, contract, or e-mail of a real person is in it: those of the
+- Its public texts are encyclopedia articles, in Portuguese and in English. No report, contract, or e-mail of a real person is in it: those of the
   corpus are written for it.
 
 ### D19 — The desk check asks some kinds in an easier way than the evidence did (2026-12-26)
@@ -841,6 +845,25 @@ for new indexing; a tie keeps what exists.
 - SPEC-0008-R8 is open again until S2.3, because its test fails today.
 - One of the agents counted the lines and categories of three `test` files of questions with a script. It saw and
   printed no question and no judgment, and no search ran on them.
+
+### D23 — Where the public texts of `sdc-desk` come from (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The English texts came from the copies that BEIR made of SciFact, NFCorpus, and FiQA. The cards of the copies say
+  CC BY-SA 4.0. The authors say something narrower for two of them:
+  [FiQA](https://sites.google.com/view/fiqa/home) is for non-commercial use, and
+  [NFCorpus](https://www.cl.uni-heidelberg.de/statnlpgroup/nfcorpus/) for academic use. SPEC-0004 §4.2 allows no such
+  source. S1.15 had taken the license of the copy.
+- Options: (a) loosen the rule for a corpus that is never committed, since ADR-0022 lets an evaluation use such texts
+  when nothing is redistributed; (b) the free English text that is at hand, SciFact and the documents of this
+  repository; (c) the English part of MLDR, long articles of Wikipedia, like the Portuguese texts
+- Chosen: (c). (a) would publish questions with words of texts that may not be used freely. (b) has 14.7 million
+  characters where the corpus needs 29.6, so at most 28 % of the text of the documents would be English. In the copy of the
+  real index, 47 % of the passages of documents are English and 49 % Portuguese. With (c) both languages have
+  texts of one kind, one license, and the hashes were pinned already (`bench/datasets/mldr-en`).
+- SPEC-0004 §4.2 now says that the license of the authors counts, and the notice names their page.
+- Cost: 1.09 GB to download, which waits for the word of the maintainer. The corpus with the old texts stays on the
+  computer that built it, and no number of it enters a report.
 
 ## Log
 
@@ -952,3 +975,6 @@ for new indexing; a tie keeps what exists.
   `adjudicate` could have sent files that are not synthetic without a word; now they stop before the first
   request, unless `--all-sources` is given. Nothing was sent this way. `emit` no longer writes over judgments when replies are
   missing. Two reviewers who disagree leave a mark in the draft, and a third one decides.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.18, first part: FiQA and NFCorpus leave `sdc-desk`, because their authors do not
+  allow every use (C44, D23), and the English part of MLDR takes their place in the pinned sources. Nine tenths of the English
+  text came from them. Next: the build, when the download is allowed.

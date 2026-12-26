@@ -114,6 +114,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C41 | `blind` does not check that the index has all its vectors, asks for more results than the application, and takes a double click as two answers | W | S1.9 |
 | C42 | Two tools could send the text of files that are not synthetic to a hosted model without asking. Nothing was sent that way | W | S1.16 |
 | C43 | When a second reviewer refuses a question that is already accepted, nothing in the set says so | W | S1.16 |
+| C44 | The authors of two public datasets of `sdc-desk` do not allow every use; the license had been taken from the card of a copy. 634 of the 6,000 files | W | S1.18 |
 
 ## D. Speed and wasted work
 
