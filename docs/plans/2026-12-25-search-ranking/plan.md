@@ -494,9 +494,9 @@ for new indexing; a tie keeps what exists.
 
 - [x] S9.1 On half A of `sdc-xlang-dev-v1`: why meaning alone reaches 34.9 and the whole search
   27.0 (today 19.8)
-- [ ] S9.2 At most three candidates, written down first; for example, more weight for meaning
+- [x] S9.2 At most three candidates, written down first; for example, more weight for meaning
   when the best results by meaning are in another language than the question
-- [ ] S9.3 Half B, once. Adopt, with an ADR, only if nothing else falls beyond Q2
+- [x] S9.3 (closed, half B not read: D39) Half B, once. Adopt, with an ADR, only if nothing else falls beyond Q2
 
 **Acceptance:** better on half B outside the interval, or closed with the reason written down.
 **Gates:** Q2.
@@ -1120,6 +1120,27 @@ for new indexing; a tie keeps what exists.
     than the one that most of the first 10 files by text have; 0.6 when no language has at least 6 of these.
 - The choice is made as D37 says, and within 1 point: (e), then (f), then (d).
 
+### D39 — Wave 9 is closed without a change (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The replay of D38 with the three last candidates, nDCG@10, change and 95 % interval:
+
+  | | (d) limit 0.8 | (e) two languages, limit 1.0 | (f) limit by the part |
+  |---|---:|---:|---:|
+  | Half A of `sdc-xlang-dev-v1` (86; 19.8 today) | +8.4 [6.0, 11.1] | +6.6 [3.5, 10.0] | +7.7 [5.0, 11.0] |
+  | `sdc-desk-v1` `dev` (988) | −0.3 [−0.5, 0.0] | −0.1 [−0.2, 0.1] | −0.2 [−0.4, 0.0] |
+  | its kind `scan` (52) | −2.3 | −0.7 | −2.4 |
+  | its kind `two_languages` (52) | +0.9 [−1.0, 3.2] | +0.3 [−1.2, 2.1] | +1.1 [−0.7, 3.3] |
+  | `sdc-v1` (322) | −0.2 | −0.6 | −0.3 |
+
+- (d) and (f) break Q2 on `scan`. (e) holds Q2 as D37 counts it, but it is **not** adopted:
+  - on the set that looks like a desk its gain is inside the interval;
+  - in `sdc-v1`, `conceptual` and `exploratory` have 37 and 35 questions, too few each for the gate. Together (72) they lose 4.6
+    points [1.7, 8.3]. Most of that are files in the other language that nobody judged, but in `sdc-v2`, where more are
+    judged, the loss stays. A person who asks in English and has good English files would get Portuguese ones first.
+- So this is stricter than the rule of D37, never looser. Half B was not read and stays good for a later try. What is left
+  as a limit of the product: a question in one language, with the answer only in the other, among many alike files.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1526,3 +1547,5 @@ for new indexing; a tie keeps what exists.
   alone. The three candidates of S9.2 are written down; none was tried yet.
 - 2026-12-26 — llm:claude-opus-5-6 — The three candidates of D37 change nothing on half A, because its cause was wrong.
   D38 has the true one and the second and last three.
+- 2026-12-26 — llm:claude-opus-5-6 — Wave 9 is closed (D39): no candidate helps on the desk set, and the only one that
+  holds Q2 costs conceptual questions. Half B was not read.
