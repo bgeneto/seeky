@@ -1,6 +1,6 @@
 # A scan that changes is recognized again
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** delegated reviewer, a separate agent that wrote none of it (llm:claude-opus-5-6, ADR-0029), 2026-12-26, after two rounds, with the changes in [D2](#decisions) and [D3](#decisions)
 - **Updated:** 2026-12-26
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.5, the rows of the older plan, `CHANGELOG.md`, the whole suite, and CI
+- **Next:** nothing in this plan; the pull request waits for the maintainer
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test --workspace --test ocr_provenance --test ocr_integration --test ocr_scheduling`
 - **Notes for the next agent:** the plan `2026-12-25-search-ranking` changes `crates/seeky-store/src/ocr.rs`, `ocr_lane.rs`, and SPEC-0009 on its own branches; keep the change small
@@ -185,7 +185,7 @@ Rejected:
   SPEC-0009 v0.14
 - [x] S1.4 The one repair of old dates
 - [x] S1.6 What the review of the code found: F121 to F125
-- [ ] S1.5 The rows F65 to F68 and D12 of the older plan, `CHANGELOG.md`, the whole suite, and CI
+- [x] S1.5 The rows F65 to F68 and D12 of the older plan, `CHANGELOG.md`, the whole suite, and CI
 
 **Acceptance:** F65 to F68 and F112 to F125 each have a test that failed before; no code of the
 engine asks for the reason of a job to decide about a stored page; every check of AGENTS.md §5
@@ -272,6 +272,10 @@ None for the maintainer.
   one now, on purpose, and the test counts the rows instead.
   `companions_commit_in_single_transaction_and_emit_job_finished` counted two transactions, but the
   lane hands over the second commit while the first is on its way, and a slow writer joins them
+- Two more tests failed once each, on a busy computer, and passed in every later run.
+  `cancelled_reconcile_resumes_without_duplicate_jobs` went over its limit of 60 s; the program takes
+  about as long as before this plan. `a_job_that_finds_no_room_has_not_failed` could not remove its
+  folder, because a file was in use; 48 more runs passed, and the cause is not known
 - Revert: —
 
 ### D4 — What the pass showed (2026-12-26)
@@ -342,3 +346,6 @@ None for the maintainer.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.6: the reviewer looked at the step again, accepted it,
   and found F125, which is solved too. The whole suite passed before this last correction (2,986
   tests). Next: S1.5.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.5: every check passed at 63a5b80c, here (2,987 tests)
+  and in the full CI run 52022283379 on Windows, Linux, and macOS. The rows of the older plan
+  and `CHANGELOG.md` are written. Not tried in the installed app with a real scan. Done.
