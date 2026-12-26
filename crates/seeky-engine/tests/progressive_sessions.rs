@@ -23,7 +23,8 @@ use seeky_engine::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2822,6 +2823,118 @@ impl CrossEncoderReranker for RecordingReranker {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(passages.iter().map(|_| 0.5).collect())
     }
+}
+
+/// A reranker that holds its first call until the test releases it.
+struct HoldingReranker {
+    descriptor: ActiveModelDescriptor,
+    calls: AtomicUsize,
+    holding: AtomicBool,
+    entered: Sender<()>,
+    release: Mutex<Receiver<()>>,
+}
+
+impl CrossEncoderReranker for HoldingReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.holding.store(true, Ordering::SeqCst);
+            let _ = self.entered.send(());
+            // The test sends, or drops its sender when it fails. The limit
+            // only guards against a hang.
+            let _ = self.release.lock().unwrap().recv_timeout(DEADLINE * 3);
+            self.holding.store(false, Ordering::SeqCst);
+        }
+        Ok(passages.iter().map(|_| 0.5).collect())
+    }
+}
+
+/// SPEC-0010-R45: the reranker call of a session holds no lock or read
+/// snapshot that another search or a store write needs.
+#[test]
+fn search_completes_while_reranker_holds_a_barrier() -> TestResult {
+    let test_dir = TestDir::new("rerank-barrier")?;
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("a.txt", NEEDLE),
+            ("b.txt", &format!("{NEEDLE} b")),
+            ("c.txt", &format!("{NEEDLE} c")),
+        ],
+    )?;
+    let mut config = passage_rows();
+    config.rerank.enabled = true;
+    engine.set_ranking_config(config)?;
+    let (entered, has_entered) = channel();
+    let (release, released) = channel();
+    let reranker = Arc::new(HoldingReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "holding-reranker"),
+        calls: AtomicUsize::new(0),
+        holding: AtomicBool::new(false),
+        entered,
+        release: Mutex::new(released),
+    });
+    engine.set_reranker_for_test(Some(Arc::clone(&reranker) as Arc<dyn CrossEncoderReranker>));
+
+    let held = engine.start_search(&request("needle", None), &interactive())?;
+    // Take every update before the reranked one, so that the session does not
+    // wait at delivery instead of in the reranker.
+    loop {
+        let SearchPoll::Update(update) = held.next_timeout(DEADLINE) else {
+            panic!("an update before the reranked one");
+        };
+        if update.stage == Emission::Refined {
+            break;
+        }
+    }
+    has_entered.recv_timeout(DEADLINE)?;
+
+    let (done, searched) = channel();
+    let other = engine.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(other.search(&request("needle", None)));
+    });
+    let response = searched.recv_timeout(DEADLINE)??;
+    let mut names: Vec<&str> = response
+        .hits
+        .iter()
+        .filter_map(|hit| Path::new(&hit.path).file_name()?.to_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a.txt", "b.txt", "c.txt"]);
+
+    // The write is the history of a search. Its deletion truncates the log,
+    // which also waits for every read snapshot. Indexing a file would show no
+    // lock: the indexing lanes park while a query runs (SPEC-0007-R6).
+    let (done, written) = channel();
+    let writer = engine.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(
+            writer
+                .record_search("needle", None)
+                .and_then(|_| writer.clear_search_history()),
+        );
+    });
+    written.recv_timeout(DEADLINE)??;
+    assert!(
+        reranker.holding.load(Ordering::SeqCst),
+        "the first call was still held while the search and the write ran"
+    );
+
+    release.send(())?;
+    let (updates, outcome) = drain(&held);
+    assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
+    assert_eq!(updates.last().expect("final").stage, Emission::Reranked);
+    engine.shutdown()?;
+    Ok(())
 }
 
 /// Regression: `LeasedLexical` must forward `matching_files` so progressive

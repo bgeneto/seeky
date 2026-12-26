@@ -7,9 +7,9 @@ Reads docs/specs/SPEC-*.md (stdlib only, offline, read-only):
 - section 3 gives each requirement's status.
 
 A test name is *enforced* when at least one requirement it verifies is
-Implemented. The name must then appear as code: a Rust `fn name`, or a named
-test (a quoted title, a call, or a definition) in TypeScript, JavaScript, or
-Python.
+Implemented. The name must then appear as code: a Rust `fn name`, a fuzz target
+(`fuzz/fuzz_targets/name.rs` with its `[[bin]]`), or a named test (a quoted
+title, a call, or a definition) in TypeScript, JavaScript, or Python.
 
 Two failures are reported, and both are errors:
 
@@ -30,6 +30,7 @@ import argparse
 import json
 import re
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -179,6 +180,15 @@ def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
     return cases
 
 
+def fuzz_bins(manifest: Path) -> set[str]:
+    """The binary targets of a fuzz folder, or none without a readable manifest."""
+    try:
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return set()
+    return {entry["name"] for entry in data.get("bin", []) if "name" in entry}
+
+
 def source_index(root: Path = ROOT) -> dict[str, str]:
     """Map a test name to the first file that defines or names it."""
     found: dict[str, str] = {}
@@ -205,6 +215,15 @@ def source_index(root: Path = ROOT) -> dict[str, str]:
         if path.suffix == ".rs" and path.parent.name == "tests":
             # A Rust integration test target is named by its file stem
             # (`cargo test --test format_goldens`).
+            found.setdefault(path.stem, relative)
+        if (
+            path.suffix == ".rs"
+            and path.parent.name == "fuzz_targets"
+            and path.parent.parent.name == "fuzz"
+            and path.stem in fuzz_bins(path.parent.parent / "Cargo.toml")
+        ):
+            # A fuzz target has no `fn` of its name; `cargo fuzz` runs it by the
+            # `[[bin]]`, so a file without one never runs.
             found.setdefault(path.stem, relative)
         if path.suffix == ".py":
             # unittest and pytest only collect `test_`-prefixed methods, so a

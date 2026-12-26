@@ -26,6 +26,7 @@ lines, the oldest released versions move to
 - For contributors: `compare --pair` joins several judgment sets and counts each question once, with its newest judgments. Gate Q2 is read on groups with at least 50 distinct questions, and a smaller group with a larger one. A set can say how each question was asked, and that an exact copy counts as the file it copies ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) R44, R45, R49).
 
 - For contributors: a record of `seeky-bench eval` says in how many questions a typed filter (`ext:pdf`) acted after the candidates were cut. A question that declares its filters fails the run in that case; it passed for a complete list.
+- For contributors: the check of the tests that specs promise knows fuzz targets, and the promised tests of the reranker exist.
 - For contributors: CI runs the tests of the tools that make corpora, datasets, and judgments. The 22 tests that SPEC-0004 promised for them exist now.
 
 ### Fixed

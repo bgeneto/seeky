@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** S1.3 and S1.10 are being written, each in a worktree of its own; then S1.5.
+- **Next:** S1.3 is written and gets its amendment of the spec; S1.5 and S1.15 are being written.
 - **Work in progress:** none is pushed. A step that stays `[~]` without a commit starts again.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
@@ -219,7 +219,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   and code, with the lists of S1.8 as their pool. A second model checks every question, as
   ADR-0026 asks. A hosted model reads the synthetic files only; the local one reads the others.
   The set is published
-- [~] S1.10 The eight tests of search, extraction, text recognition, and reranker that specs
+- [x] S1.10 The eight tests of search, extraction, text recognition, and reranker that specs
   promise and nobody wrote. One that fails today goes to its step in Wave 2 or 7
 - [x] S1.11 The promised tests of SPEC-0003 (the evaluation), such as "a filter does not hide a
   cut list": written, or the requirement is amended with the reason
@@ -284,7 +284,8 @@ names grows by a third.
 `today_is_the_local_day_late_in_the_evening`, `a_bare_date_is_text`,
 `after_and_before_filter_by_date`, `a_minus_word_in_the_name_excludes_the_file`,
 `the_newest_copy_is_shown` (SPEC-0010-R28), `two_documents_with_one_equal_page_are_two_results`,
-`copies_do_not_make_a_text_repeated`.
+`copies_do_not_make_a_text_repeated`. Two of them are written and fail today: they wait in
+[`failing-tests/`](failing-tests/) for S2.3 and S2.8.
 
 ### Wave 3 — The query is read once
 
@@ -430,13 +431,15 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 
 - [ ] S7.1 Compare, within S6: 10, 20, 30 documents; one or two passages; with and without the
   name and folder in what it reads
-- [ ] S7.2 The promised tests of SPEC-0010-R45 and R49, for the new rule
+- [ ] S7.2 The promised tests of SPEC-0010-R45 and R49, for the new rule. The blocking search
+  gives its snapshot back before the reranker, as a session does
 - [ ] S7.3 ADR: on or off by default, by gate Q6 (at least 3.0 points, significant, within S6)
 
 **Acceptance:** with the reranker on, no kind of query is worse than without it, beyond Q2.
 The first numbers (−1.2 points on average) say that it stays off by default.
 **Gates:** Q2, Q6, S6.
-**Tests:** `rerank_call_uses_configured_options`, `search_completes_while_reranker_holds_a_barrier`.
+**Tests:** `rerank_call_uses_configured_options`, `search_completes_while_reranker_holds_a_barrier`,
+`search_completes_while_reranker_holds_a_barrier_blocking` (in [`failing-tests/`](failing-tests/)).
 
 ### Wave 8 — What goes into the index
 
@@ -661,6 +664,25 @@ for new indexing; a tie keeps what exists.
   repairs. The record counts the questions. For filters that a question declares the run stops, as R32
   says.
 
+### D12 — Promised tests that fail (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Found in S1.10: of the eight tests, two fail, and a variant of a third one:
+  - a filter that is typed (`ext:pdf`, `in:`, `hoje`) reaches none of the three retrievers before
+    their lists are cut (finding B7);
+  - a PDF without text has its row, its entry, and its reason, and its name does not find it (B3);
+  - the blocking `search` keeps its read snapshot while the reranker works, so another call that
+    clears the history waits for the reranker (E9). A session, which the application uses, does not.
+- Options: `#[ignore]` in the tree; a branch; a patch file with the plan.
+- Chosen: patch files in [`failing-tests/`](failing-tests/). The step that repairs the cause applies
+  its file with `git apply`, and the test goes to the tree with the repair, as section 6 of `AGENTS.md`
+  asks. The list of excused names says where they are. The status of the requirements says what is open.
+- `os_component_tier_loads_no_graph_and_no_session` had nothing to test: no code has a component of
+  the operating system as the default recognizer. SPEC-0009-R2 loses that clause, and says when it
+  comes back.
+- The write in the test of the barrier is the deletion of the history. To index a file would prove
+  nothing, because indexing pauses while a query runs (SPEC-0007-R6).
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -699,3 +721,7 @@ for new indexing; a tie keeps what exists.
   five were there under other names. One of them found that a list cut before a filter passed for a
   complete one (D11). Errors put back on purpose were found by the tests that name them. Next: S1.3 and
   S1.10.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.10: of the eight promised tests, four exist now in the tree, one was
+  a fuzz target that the check did not know, one had nothing to test (SPEC-0009-R2 amended), and two
+  fail today and wait for S2.3 and S2.8 (D12). They show a third defect, in the blocking search (S7.2).
+  Errors put back on purpose were found by the tests that name them. Next: S1.3.

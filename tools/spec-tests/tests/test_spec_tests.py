@@ -118,6 +118,22 @@ class SpecTests(unittest.TestCase):
         self.assertIn("missing_test", index)
         self.assertNotIn("unimplemented_test", index)
 
+    def _fuzz_folder(self, bins):
+        targets = self.root / "crates" / "fuzz" / "fuzz_targets"
+        targets.mkdir(parents=True)
+        (targets / "missing_test.rs").write_text("fuzz_target!(|data: &[u8]| {});\n", encoding="utf-8")
+        manifest = "".join(f'[[bin]]\nname = "{name}"\n' for name in bins)
+        (targets.parent / "Cargo.toml").write_text(manifest, encoding="utf-8")
+
+    def test_a_fuzz_target_with_its_bin_counts(self):
+        self._fuzz_folder(["missing_test"])
+        self.assertEqual(self._result()["missing"], [])
+
+    def test_a_fuzz_target_without_its_bin_does_not_count(self):
+        self._fuzz_folder(["another_target"])
+        missing = [entry["name"] for entry in self._result()["missing"]]
+        self.assertEqual(missing, ["missing_test"])
+
     def test_check_fails_on_a_missing_test(self):
         code = spec_tests.main([
             "--specs", str(self.root / "docs" / "specs"),

@@ -129,6 +129,8 @@ independent review of this plan.
 | E6 | It gets worse when singular and plural are swapped (first place 47 → 33 %) | M | S4.10, S7.1 (kind of query "number swapped") |
 | E7 | On the emulated weak machine its p95 was 593 ms, above S6 (500 ms) | M | S7.1, S7.3 |
 | E8 | It helped today's order (words of the content in first place: 21 → 39 %). On the new score it takes away 1.2 points on average when it is added, and 9.7 when it replaces the order | M | S4.10, S7.3 |
+| E9 | The blocking search keeps its read snapshot while the reranker works; whoever clears the history waits. The screen uses sessions, which do not | M | S7.2 |
+| E10 | On WebGPU a call of the reranker takes at least 10 pairs, whatever the configuration says, and no spec said so | M | S1.10: SPEC-0010-R45 says it |
 
 ## F. What goes into the index
 

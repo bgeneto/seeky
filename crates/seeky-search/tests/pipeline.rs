@@ -8,12 +8,12 @@
 use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChannelId,
     ChunkContext, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
-    DocumentConfig, DocumentDigest, Emission, FileId, FileSet, FilenameIndex, FilterKind,
-    FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalIndex, LexicalQuery,
-    Metric, Modality, ModelRole, PassageId, Precision, ProviderKind, QueryVector, RankingConfig,
-    RankingEvent, RankingStage, RankingTag, RerankConfig, RerankOptions, RerankOutcome,
-    ResolvedFilter, RetrieverKind, Scored, SkipReason, StoreError, TaggedRanking, UnitFilter,
-    UnitRef, VectorIndex, VectorSpace,
+    DocumentConfig, DocumentDigest, DocumentWeights, Emission, FileId, FileSet, FilenameIndex,
+    FilterKind, FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalIndex,
+    LexicalQuery, Metric, Modality, ModelRole, PassageId, Precision, ProviderKind, QueryVector,
+    RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig, RerankOptions,
+    RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason, StageSwitch, StoreError,
+    TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, QueryEnvironment, RankingError, RankingOutcome, RerankCache, RerankWiring,
@@ -2332,6 +2332,177 @@ fn reranked_order_replaces_refined_order() {
         ]
     );
     assert!(!stages.contains(&RankingStage::Document));
+}
+
+/// Three one-passage documents. The names of `first` and `last` match; the
+/// cross-encoder double scores `middle` highest.
+fn three_document_store() -> FakeStore {
+    FakeStore::new(
+        vec![
+            context(1, "first", 0, 40, "pdf"),
+            context(2, "middle", 0, 40, "pdf"),
+            context(3, "last", 0, 40, "pdf"),
+        ],
+        vec![(1, 3.0), (2, 2.0), (3, 1.0)],
+        vec![(1, 1), (3, 3)],
+        vec![],
+        true,
+    )
+}
+
+/// Run the three documents with the reranker on and no diversity selection.
+fn rerank_three_documents(config: &RankingConfig) -> RankingOutcome {
+    let reranker = OrdinalReranker::new();
+    let outcome = run_ranking_reranked(
+        &three_document_store(),
+        "chunk",
+        None,
+        10,
+        config,
+        &RerankWiring {
+            reranker: Some(&reranker),
+            cache: None,
+            per_pair_ms: None,
+            clock: None,
+            cost_sink: None,
+        },
+    )
+    .expect("reranked");
+    assert!(outcome.rerank.is_applied());
+    outcome
+}
+
+fn reranking_config() -> RankingConfig {
+    let mut config = RankingConfig::default();
+    config.rerank.enabled = true;
+    config.diversity.enabled = false;
+    config
+}
+
+#[test]
+fn reaggregation_uses_same_signals_and_weights() {
+    // SPEC-0010-R49: the second aggregation keeps what the configuration names
+    // of `p_max`, `title`, and `length`, weighs the cross-encoder `p_max` 10:1
+    // over the filename `title`, and leaves out the lexical signals (ADR-0081).
+    // A configured value only switches `p_max` and `title` on or off.
+    let weights = |p_max, p_topk, coverage, title, consensus, length| DocumentWeights {
+        p_max,
+        p_topk,
+        coverage,
+        title,
+        consensus,
+        length,
+    };
+    // (configured weights, signals that stay, weights of p_max, title, length)
+    let cases: [(DocumentWeights, &[&str], [f64; 3]); 5] = [
+        (
+            DocumentWeights::default(),
+            &["p_max", "title"],
+            [10.0, 1.0, 0.0],
+        ),
+        (
+            weights(0.2, 3.0, 5.0, 7.0, 9.0, 0.0),
+            &["p_max", "title"],
+            [10.0, 1.0, 0.0],
+        ),
+        (
+            weights(1.0, 1.0, 1.0, 0.0, 1.0, 0.0),
+            &["p_max"],
+            [10.0, 0.0, 0.0],
+        ),
+        (
+            weights(0.0, 1.0, 1.0, 1.0, 1.0, 0.0),
+            &["title"],
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            weights(1.0, 1.0, 1.0, 1.0, 1.0, 0.5),
+            &["p_max", "title", "length_prior"],
+            [10.0, 1.0, 0.5],
+        ),
+    ];
+    for (configured, stays, [p_max, title, length]) in cases {
+        let mut config = reranking_config();
+        config.document.weights = configured;
+        let outcome = rerank_three_documents(&config);
+        let report = outcome.document.as_ref().expect("document report");
+        assert_eq!(
+            report.enabled_signals.enabled_labels(),
+            stays,
+            "signals for {configured:?}"
+        );
+        assert_eq!(outcome.documents.len(), 3);
+        for document in &outcome.documents {
+            let signals = document.signals;
+            assert_eq!(
+                (signals.p_topk, signals.coverage, signals.consensus),
+                (0.0, 0.0, 0.0),
+                "lexical signals for {configured:?}"
+            );
+            let doc = document.doc_id.as_str();
+            // The double's logits are 0.1, 0.8, and 0.2, min-max normalized.
+            let logit = match doc {
+                "middle" => 1.0,
+                "last" => 1.0 / 7.0,
+                _ => 0.0,
+            };
+            let expected_p_max = if p_max > 0.0 { logit } else { 0.0 };
+            assert!(
+                (f64::from(signals.p_max) - expected_p_max).abs() < 1e-6,
+                "p_max of {doc} for {configured:?}: {signals:?}"
+            );
+            let expected_title = if title > 0.0 && doc == "first" {
+                1.0
+            } else {
+                0.0
+            };
+            assert_eq!(signals.title, expected_title, "title of {doc}");
+            assert_eq!(signals.length_prior > 0.0, length > 0.0);
+            let expected_score = p_max * f64::from(signals.p_max)
+                + title * f64::from(signals.title)
+                + length * f64::from(signals.length_prior);
+            assert!(
+                (document.score - expected_score).abs() < 1e-5,
+                "score of {doc} for {configured:?}: {} != {expected_score}",
+                document.score
+            );
+        }
+    }
+}
+
+#[test]
+fn reranked_pass_reports_reaggregate_not_document() {
+    // SPEC-0010-R49, R5: the second aggregation is the `Reaggregate` stage of
+    // the `Reranked` emission. The `Document` stage does not run again, also
+    // when the document layer is off.
+    for (enabled, switch) in [
+        (true, StageSwitch::Enabled),
+        (false, StageSwitch::DisabledByConfig),
+    ] {
+        let mut config = reranking_config();
+        config.document.enabled = enabled;
+        let outcome = rerank_three_documents(&config);
+        let runs = |wanted: RankingStage| -> Vec<(Emission, StageSwitch)> {
+            outcome
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    RankingEvent::Stage(stage) if stage.stage == wanted => {
+                        Some((stage.emission, stage.switch))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            runs(RankingStage::Reaggregate),
+            vec![(Emission::Reranked, switch)]
+        );
+        assert_eq!(
+            runs(RankingStage::Document),
+            vec![(Emission::Hybrid, switch)]
+        );
+    }
 }
 
 #[test]

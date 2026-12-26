@@ -22,12 +22,12 @@ SPEC-0007-R9 done_job_rearms_on_a_signature_change  # not written yet
 SPEC-0007-R16 fast_commit_uses_one_writer_transaction_per_batch  # not written yet
 SPEC-0012-R3 gate_r3_peak_rss_with_accelerator  # not written yet
 SPEC-0012-R6 gate_r6_warm_start_with_compiled_cache  # not written yet
-SPEC-0008-R8 image_only_pdf_keeps_its_filename_entry_with_a_typed_reason  # not written yet
+SPEC-0008-R8 image_only_pdf_keeps_its_filename_entry_with_a_typed_reason  # written, and fails until S2.3 of plan 2026-12-25-search-ranking (failing-tests/ there)
 SPEC-0007-R41 index_path_runs_through_the_scheduler_and_is_single_flight  # not written yet
 SPEC-0007-R14 index_status_reads_no_user_files  # not written yet
 SPEC-0007-R35 indexer_progress_events_carry_ids_and_counts_only  # not written yet
 SPEC-0007-R39 indexer_spans_contain_no_sentinels  # likely renamed: closest existing test infer_spans_contain_no_sentinels
-SPEC-0010-R17 inline_filter_reaches_every_retriever_before_cap  # not written yet
+SPEC-0010-R17 inline_filter_reaches_every_retriever_before_cap  # written, and fails until S2.8 of plan 2026-12-25-search-ranking (failing-tests/ there)
 SPEC-0015-R12 installer_and_asset_signatures_are_distinct  # not written yet
 SPEC-0015-R2 installer_contains_no_model_weights_or_ir  # not written yet
 SPEC-0015-R2 installer_excludes_development_tooling  # not written yet
@@ -36,13 +36,10 @@ SPEC-0007-R7 mode_change_keeps_model_and_generation  # not written yet
 SPEC-0013-R27 no_account_or_key_prompt_in_provisioning  # not written yet
 SPEC-0013-R29 no_self_update_of_app_binary  # not written yet
 SPEC-0012-R6 npu_parity_gate_on_real_device  # not written yet
-SPEC-0009-R17 ocr_image_decode_never_panics  # not written yet
-SPEC-0009-R2 os_component_tier_loads_no_graph_and_no_session  # not written yet
 SPEC-0007-R20 pipeline_backpressure_is_bounded  # not written yet
 SPEC-0007-R36 pipeline_errors_are_typed_without_free_text  # not written yet
 SPEC-0012-R12 provider_change_does_not_change_space_recipe  # not written yet
 SPEC-0012-R12 provider_change_keeps_ranked_output_within_parity_tolerance  # not written yet
-SPEC-0010-R49 reaggregation_uses_same_signals_and_weights  # not written yet
 SPEC-0015-R24 release_notes_claims_match_reports  # not written yet
 SPEC-0015-R14 release_notes_state_signature_status  # not written yet
 SPEC-0015-R6 release_notes_state_system_requirements  # not written yet
@@ -54,9 +51,6 @@ SPEC-0015-R34 tag_workflow_blocks_on_red_ci  # inspection, not a code test
 SPEC-0015-R11 release_workflow_builds_twice_for_comparison  # not written yet
 SPEC-0007-R42 removal_bypasses_the_ingress_gate  # not written yet
 SPEC-0007-R42 removal_finishes_pending_jobs_as_vanished  # not written yet
-SPEC-0010-R45 rerank_call_uses_configured_options  # not written yet
-SPEC-0010-R49 reranked_pass_reports_reaggregate_not_document  # not written yet
-SPEC-0010-R45 search_completes_while_reranker_holds_a_barrier  # not written yet
 SPEC-0012-R7 search_succeeds_when_every_accelerator_fails  # not written yet
 SPEC-0007-R36 unreadable_and_vanished_files_yield_typed_outcomes  # not written yet
 SPEC-0007-R39 v1_index_progress_payload_is_the_only_path_bearing_event  # not written yet
