@@ -19,6 +19,7 @@ mod db;
 mod derived_sets;
 mod error;
 mod exit;
+mod file_texts;
 #[cfg(feature = "filename-challenger")]
 mod filename_challenger;
 mod flat_vector;
@@ -63,6 +64,7 @@ pub use db::{
 };
 pub use derived_sets::DerivedSet;
 pub use exit::StoreShutdown;
+pub use file_texts::FileText;
 
 /// Fold a filename or filename query term with the store's shared R45 fold
 /// (NFC, Unicode lowercase, Latin diacritics stripped, non-Latin scripts

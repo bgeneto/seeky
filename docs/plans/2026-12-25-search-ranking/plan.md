@@ -12,9 +12,11 @@
 
 ## Current state
 
-- **Next:** S1.15 (the texts and the plan of the corpus) and S1.7 are being written, at the same
-  time; then S1.8 and S1.6.
-- **Work in progress:** none is pushed. A step that stays `[~]` without a commit starts again.
+- **Next:** S1.15 (the texts and the plan of the corpus) and the rest of S1.7 are being written, at
+  the same time, with the tools of S1.6; then S1.8.
+- **Work in progress:** S1.7 has its first part on this branch: a private copy of an index is opened,
+  searched, and deleted (`tools/seeky-bench/src/private_index.rs`). Missing: the maker of questions
+  and the command `desk-check`. Nothing of the other steps is pushed.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** [`findings.md`](findings.md) ties every finding to a step;
@@ -509,6 +511,7 @@ for new indexing; a tie keeps what exists.
 | `store_meta` | version of derived sets; mark of the identity backfill | computed once, in the background |
 | `files.content_hash` of files with recognized text | the identity of the recognized text | written once; an older version reads it |
 | `seeky-bench` | `eval` without `ranking` measures the application; two new commands | records say which pipeline ran |
+| `Engine::open_for_measurement`, `open_for_measurement_without_model`, `visit_indexed_files` | new, for `seeky-bench` only, never a Tauri command (D15) | nothing that exists changes |
 
 ## Risks and rollback
 
@@ -716,6 +719,28 @@ for new indexing; a tie keeps what exists.
 - A judgment of a file without text cites no passage. The tools know such a file by its format, or by
   the hash of the empty text where they have no corpus.
 
+### D15 — An engine for a measurement starts nothing by itself (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The folders of a copied index are the real folders of a person. `Engine::open_for_measurement` does not
+  list, read, or watch them: no lane, no watcher, no check of the folders, no backfill, no resumed build.
+  One value decides this, at the one place where an engine starts its work.
+- For the later waves: what a wave adds to existing indexes in a backfill (S2.2, S8.6) is missing in such
+  an engine. `wait_for_derived_sets` has to make it, or `desk-check` measures the new build with old
+  data.
+
+### D16 — Which model is a local one (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- `sdc-desk` has public text that is not synthetic, and only a local model may read it (D5, ADR-0026,
+  ADR-0028). The model that was planned for this has a local name, but the proxy passes it to a server
+  with a public address. A question with one invented sentence showed it, before any text of the corpus
+  was sent.
+- Decision: a name proves nothing. Local means that the program that runs the model is on the machine of
+  the maintainer, and answers at its own address (127.0.0.1). Such a model is there: an open one of 35
+  billion parameters, from a file, on the graphics card. Its identity in the records is the revision of
+  that file. The model of the proxy counts as hosted, and reads synthetic files only.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -765,3 +790,7 @@ for new indexing; a tie keeps what exists.
   pictures, and PDF files without text, all from synthetic words, and the tools that read a corpus accept a
   file without text, judged by its name (D14). `sdc-smoke` is byte for byte the same. Errors put back on
   purpose, one at a time, were found by the tests that name them. Next: S1.15 and S1.7.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.7, first part: `seeky-bench` can search a private copy of an index
+  and deletes it, also after an error or a panic; it refuses the data folder of the application and any
+  path in a repository (D15). The engine for it leaves the folders of the person alone. Errors put back on
+  purpose were found by the tests that name them. Next: the maker of questions and `desk-check`.

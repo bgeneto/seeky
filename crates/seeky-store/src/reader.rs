@@ -266,7 +266,7 @@ impl ReadSnapshot {
     }
 
     /// Run one query on this snapshot's transaction.
-    fn with<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub(crate) fn with<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.connection.with(run)
     }
 

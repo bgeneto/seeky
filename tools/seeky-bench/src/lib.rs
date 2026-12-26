@@ -15,6 +15,7 @@ pub mod gate;
 pub mod idle;
 pub mod ocr;
 pub mod perf;
+pub mod private_index;
 pub mod ranking;
 pub mod smoke_gate;
 

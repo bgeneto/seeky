@@ -254,16 +254,36 @@ impl EngineAdapter {
             Engine::open_without_model(engine_config, events)
         }
         .map_err(|error| Failure::engine(error.to_string()))?;
-        if config.backend != "auto" {
-            let backend = Backend::parse(&config.backend)
-                .map_err(|error| Failure::usage(error.to_string()))?;
-            engine
-                .set_backend(backend)
-                .map_err(|error| Failure::engine(error.to_string()))?;
-        }
-        register_then_measure(&BenchInputs { engine: &engine }, config)?;
-        let ranking = engine.ranking_config().sha256();
+        let ranking = configure(&engine, config)?;
         Ok(Self { engine, ranking })
+    }
+
+    /// The engine of the copy of a private index, which
+    /// [`crate::private_index::ScratchIndex`] owns: it searches, and starts no
+    /// background work (SPEC-0003-R48).
+    pub(crate) fn open_for_measurement(data_dir: &Path, config: &RunConfig) -> Result<Self> {
+        let engine_config = engine_config(data_dir);
+        let events = Arc::new(NoopEvents);
+        let engine = if config.semantic {
+            Engine::open_for_measurement(
+                engine_config,
+                events,
+                dev_path("SEEKY_MODEL_DIR"),
+                dev_path("SEEKY_ORT_LIB"),
+                dev_path("SEEKY_WEBGPU_LIB"),
+            )
+        } else {
+            Engine::open_for_measurement_without_model(engine_config, events)
+        }
+        .map_err(engine_failure)?;
+        match configure(&engine, config) {
+            Ok(ranking) => Ok(Self { engine, ranking }),
+            Err(failure) => {
+                // The files of the copy have to be closed before it is deleted.
+                let _ = engine.shutdown();
+                Err(failure)
+            }
+        }
     }
 
     /// The underlying engine.
@@ -495,6 +515,20 @@ impl EngineAdapter {
             .shutdown()
             .map_err(|error| Failure::engine(error.to_string()))
     }
+}
+
+/// Give an open engine the backend and the components of the run, and return
+/// the hash of its ranking.
+fn configure(engine: &Engine, config: &RunConfig) -> Result<String> {
+    if config.backend != "auto" {
+        let backend =
+            Backend::parse(&config.backend).map_err(|error| Failure::usage(error.to_string()))?;
+        engine
+            .set_backend(backend)
+            .map_err(|error| Failure::engine(error.to_string()))?;
+    }
+    register_then_measure(&BenchInputs { engine }, config)?;
+    Ok(engine.ranking_config().sha256())
 }
 
 /// The paths of the engine of a run.

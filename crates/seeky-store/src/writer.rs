@@ -2113,7 +2113,7 @@ fn building_generation_low_disk(
     Ok((free < inner.config.min_free_bytes).then_some(free))
 }
 
-fn active_text_chunking(conn: &Connection) -> Result<i64> {
+pub(crate) fn active_text_chunking(conn: &Connection) -> Result<i64> {
     let id: Option<i64> = conn
         .query_row(
             "SELECT chunking_id FROM generations

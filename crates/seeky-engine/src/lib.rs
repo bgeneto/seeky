@@ -18,6 +18,7 @@ mod health;
 mod history;
 mod indexer;
 pub mod indexing;
+mod measurement;
 mod preview;
 mod provider;
 pub mod rerank;
@@ -45,6 +46,7 @@ pub use exclusions::{
     FolderExclusions, RefusedExclusion,
 };
 pub use history::{SearchHistoryEntry, SearchHistoryId};
+pub use measurement::IndexedFile;
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
 pub use rerank::{
     PackLoad, RegistryRerankLoader, RerankAbsence, RerankFailure, RerankPackConfig,

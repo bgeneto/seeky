@@ -220,6 +220,17 @@ pub struct EngineConfig {
     pub resource_dir: Option<PathBuf>,
 }
 
+/// What an engine does by itself from its open on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Background {
+    /// As in the application: it indexes, watches, reconciles, checks,
+    /// backfills, and resumes builds.
+    Run,
+    /// Nothing, for a measurement: no folder of the index is read, listed, or
+    /// watched, because the folders are the real folders of a person.
+    Off,
+}
+
 #[derive(Clone, Debug)]
 pub struct ResolvedEngineConfig {
     pub data_dir: PathBuf,
@@ -247,6 +258,8 @@ pub struct ResolvedEngineConfig {
     /// (SPEC-0013-R22). `None` is the delivered default: no cross-encoder, and
     /// every pass reports `Skipped { reason: NoModel }` (SPEC-0010-R48).
     pub rerank_dir: Option<PathBuf>,
+    /// Only the two opens for a measurement change it.
+    background: Background,
 }
 
 impl EngineConfig {
@@ -292,6 +305,7 @@ impl EngineConfig {
             rerank_dir: dev_path_override(std::env::var_os("SEEKY_RERANK_DIR"), allow_overrides)
                 .or_else(|| installed.rerank_model_dir()),
             data_dir: self.data_dir.clone(),
+            background: Background::Run,
         })
     }
 }
@@ -3124,6 +3138,43 @@ impl Engine {
         Self::open_resolved(resolved, events, false, None)
     }
 
+    /// Open the copy of an index to measure it. It takes the paths of
+    /// [`Engine::open_with_provider_paths_for_test`], and searches as that
+    /// engine does, but starts no background work: no indexing lane, no
+    /// watcher, no reconcile, no backfill, no resumed build, and no removal
+    /// that an exit stopped. So it reads no file of the indexed folders.
+    ///
+    /// The open checks the pages of the database itself. It does not defer
+    /// that check.
+    ///
+    /// For a measurement, never a Tauri command.
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_for_measurement(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        model_dir: Option<PathBuf>,
+        ort_lib: Option<PathBuf>,
+        webgpu_lib: Option<PathBuf>,
+    ) -> Result<Engine> {
+        let mut resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
+        resolved.background = Background::Off;
+        Self::open_resolved(resolved, events, false, None)
+    }
+
+    /// [`Engine::open_for_measurement`] without a model, as
+    /// [`Engine::open_without_model`] is to [`Engine::open`].
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_for_measurement_without_model(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+    ) -> Result<Engine> {
+        let mut resolved = resolve_without_model(&config)?;
+        resolved.background = Background::Off;
+        Self::open_resolved(resolved, events, true, None)
+    }
+
     fn open_resolved(
         config: ResolvedEngineConfig,
         events: Arc<dyn EngineEvents>,
@@ -3149,10 +3200,11 @@ impl Engine {
         let instance_lock =
             InstanceLock::acquire(&config.data_dir).map_err(|error| map_lock_error(&error))?;
         phases.end("engine.instance_lock");
+        let background = config.background;
         // ADR-0096: the checks that read the whole index run after the open.
         let store = Store::open(
             StoreConfig {
-                defer_checks: true,
+                defer_checks: background == Background::Run,
                 ..StoreConfig::new(config.data_dir.clone())
             },
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
@@ -3171,16 +3223,19 @@ impl Engine {
                 .ok()
                 .as_deref(),
         )?;
-        if !unchecked {
+        // What the open may start to change. A measurement reads the index as it
+        // is.
+        let may_write = background == Background::Run && !unchecked;
+        if may_write {
             crate::analyzer::apply(&store, analyzer_policy)?;
         }
         phases.end("engine.analyzer_apply");
         // A test-injected embedder and its semantic generation are in place
         // before the lanes start, so no pending job is claimed against an empty
         // slot (which would defer it with `ModelUnavailable`).
-        let resume_on_ingest = injected_embedder.is_none() && !unchecked;
+        let resume_on_ingest = injected_embedder.is_none() && may_write;
         if let Some(embedder) = &injected_embedder
-            && !unchecked
+            && may_write
         {
             ensure_semantic_generation(&store, embedder.descriptor(), analyzer_policy)?;
             crate::generations::resume_build(&store)?;
@@ -3527,24 +3582,6 @@ impl Engine {
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
         phases.end("engine.build_pipeline");
-        // Start scheduler lanes only after `engine_state` is bound so the
-        // semantic lane can never race ahead of initialization and fail with
-        // `ModelUnavailable`.
-        let startup_store = inner.store.clone();
-        inner.scheduler.start_threads(move || {
-            if resume_on_ingest {
-                let step = Instant::now();
-                match crate::generations::resume_build(&startup_store) {
-                    Ok(building) => tracing::info!(
-                        target: "seeky::startup",
-                        step = "engine.resume_build",
-                        building = building.map(|generation| generation.0),
-                        elapsed_ms = step.elapsed().as_millis() as u64,
-                    ),
-                    Err(error) => tracing::warn!(error = %error, "semantic build resume/backfill failed at open"),
-                }
-            }
-        });
         let engine = Engine {
             inner,
             lock: Arc::new(Mutex::new(Some(instance_lock))),
@@ -3559,8 +3596,55 @@ impl Engine {
                 }
             }));
         }
-        let worker = spawn_watch_worker(engine.inner.clone(), watch_rx)?;
-        *engine
+        match background {
+            Background::Run => engine.start_background_work(
+                watch_rx,
+                roots,
+                &saved_exclusions,
+                store_checks_control,
+                resume_on_ingest,
+                &mut phases,
+            )?,
+            Background::Off => {}
+        }
+        phases.finish();
+        Ok(engine)
+    }
+
+    /// Everything that an open engine does by itself: the lanes, the watchers,
+    /// the reconcile, the sweeps, the removals and backfills that are left, and
+    /// the deferred checks. An engine for a measurement never gets here.
+    fn start_background_work(
+        &self,
+        watch_rx: Receiver<WatchMessage>,
+        roots: Vec<Root>,
+        saved_exclusions: &SavedExclusions,
+        store_checks_control: Control,
+        resume_on_ingest: bool,
+        phases: &mut OpenPhases,
+    ) -> Result<()> {
+        // No check has run since the open, so the pages are as it left them.
+        let unchecked = self.inner.store.page_check_pending();
+        // Start scheduler lanes only after `engine_state` is bound so the
+        // semantic lane can never race ahead of initialization and fail with
+        // `ModelUnavailable`.
+        let startup_store = self.inner.store.clone();
+        self.inner.scheduler.start_threads(move || {
+            if resume_on_ingest {
+                let step = Instant::now();
+                match crate::generations::resume_build(&startup_store) {
+                    Ok(building) => tracing::info!(
+                        target: "seeky::startup",
+                        step = "engine.resume_build",
+                        building = building.map(|generation| generation.0),
+                        elapsed_ms = step.elapsed().as_millis() as u64,
+                    ),
+                    Err(error) => tracing::warn!(error = %error, "semantic build resume/backfill failed at open"),
+                }
+            }
+        });
+        let worker = spawn_watch_worker(self.inner.clone(), watch_rx)?;
+        *self
             .inner
             .watch_worker
             .lock()
@@ -3580,38 +3664,37 @@ impl Engine {
             // ADR-0092 §3: a failure leaves the preference alone; the root
             // retries on its backoff and is reconciled meanwhile.
             if root.watch_enabled
-                && let Err(failure) = engine
+                && let Err(failure) = self
                     .inner
                     .watcher
-                    .start(&root, &engine.inner.scheduler.exclusions().root(&root.id))
+                    .start(&root, &self.inner.scheduler.exclusions().root(&root.id))
             {
-                note_watch_failure(&engine.inner, &root.id, &root.path, failure.class);
+                note_watch_failure(&self.inner, &root.id, &root.path, failure.class);
             }
         }
         phases.end("engine.start_watchers");
-        update_health(&engine.inner, |_| {});
-        show_unreadable_exclusions(&engine.inner, &saved_exclusions);
+        update_health(&self.inner, |_| {});
+        show_unreadable_exclusions(&self.inner, saved_exclusions);
         phases.end("engine.first_health");
         // SPEC-0007-R27: reconcile the filesystem against the committed
         // signatures on every open; the walk runs off the caller's thread so
         // `Engine::open` stays cheap. A paused governor defers it to resume, and
         // unchecked pages defer it to the end of their check.
         if has_roots {
-            engine
-                .inner
+            self.inner
                 .scheduler
                 .start_reconcile(crate::indexing::ReconcileScope::All);
         }
-        engine.inner.class_changes.resume_exclusions()?;
+        self.inner.class_changes.resume_exclusions()?;
         if !unchecked {
-            finish_root_removals(&engine.inner);
-            start_backfills(&engine.inner);
+            finish_root_removals(&self.inner);
+            start_backfills(&self.inner);
         }
         let store_checks = {
-            let sound = Arc::downgrade(&engine.inner);
+            let sound = Arc::downgrade(&self.inner);
             let damaged = sound.clone();
             crate::store_checks::spawn(
-                engine.inner.store.clone(),
+                self.inner.store.clone(),
                 store_checks_control,
                 move || {
                     if unchecked && let Some(state) = sound.upgrade() {
@@ -3625,12 +3708,11 @@ impl Engine {
                 },
             )?
         };
-        if let Ok(mut slot) = engine.inner.store_checks.lock() {
+        if let Ok(mut slot) = self.inner.store_checks.lock() {
             *slot = Some(store_checks);
         }
         phases.end("engine.start_background_work");
-        phases.finish();
-        Ok(engine)
+        Ok(())
     }
 
     /// One-shot background backfill of `files.doc_context` and ordinal-0 FTS5 for
@@ -4874,6 +4956,10 @@ impl Engine {
     #[must_use]
     pub fn wait_for_class_changes(&self, timeout: Duration) -> bool {
         self.inner.class_changes.wait(timeout)
+    }
+
+    pub(crate) fn store(&self) -> &Store {
+        &self.inner.store
     }
 
     #[cfg(test)]
@@ -8693,6 +8779,9 @@ fn attach_benchmark_context(
 
 #[cfg(test)]
 mod exit_tests;
+
+#[cfg(test)]
+mod measurement_tests;
 
 #[cfg(test)]
 mod tests {
