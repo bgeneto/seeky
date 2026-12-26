@@ -277,6 +277,45 @@ fn a_code_enabled_run_asks_every_question() {
     assert_eq!(asked, judged, "every question that counts was asked");
 }
 
+/// SPEC-0003-R32: the index lists its roots by path, so with source code the
+/// code root comes first. A folder of a question is still looked up in the root
+/// that holds it.
+#[test]
+fn a_code_enabled_run_looks_up_a_folder_in_the_root_that_holds_it() {
+    let fixture = sdc::build_with_folder();
+    let question = sdc::query_id(sdc::FOLDER_CATEGORY, 0);
+    sdc::edit_jsonl(
+        &fixture,
+        "queries.dev.jsonl",
+        sdc::FOLDER_CATEGORY * sdc::PER_CATEGORY,
+        |row| {
+            assert_eq!(row["_id"], json!(question));
+            row["filters"] = json!({ "folder_prefix": sdc::FOLDER });
+        },
+    );
+    sdc::commit(&fixture, "a question with a folder");
+    let shipped = config(&fixture, "shipped", None);
+    let data = index(&fixture, "sdc-smoke", &shipped, &["--code-enabled"]);
+    let record = eval(
+        &fixture,
+        "sdc-smoke",
+        &shipped,
+        &data,
+        "eval",
+        &["--code-enabled"],
+    )
+    .expect("eval");
+    let list = std::fs::read_to_string(record.join("run.trec")).unwrap();
+    let found: Vec<&str> = list
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .filter(|fields| fields[0] == question)
+        .map(|fields| fields[2])
+        .collect();
+    // Every document has the word `notes`: only the filter leaves one.
+    assert_eq!(found, [sdc::document_id(sdc::FOLDER_CATEGORY)]);
+}
+
 /// SPEC-0003-R17: the ranking changes no index, so one index serves every
 /// variant of it.
 #[test]

@@ -902,3 +902,7 @@ for new indexing; a tie keeps what exists.
   a pool, a long file is sent in part, one copy is judged for its family, and `judgments add-pool` puts the
   reviewed pool into the set. One test goes from the lists to the published set with replies made up for it.
   When the reviewer of a pool rejects a verified question, the log no longer fails: a third one decides.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.9, the first full run found a fault of the harness: with source code,
+  each question that declares a folder had an empty list, because the folder was looked up in the first root
+  of the index. It counted as a miss of the search. In `sdc-smoke-v1` the category
+  `mixed_semantic_metadata` had 0.000 with source code, and 1.000 without.

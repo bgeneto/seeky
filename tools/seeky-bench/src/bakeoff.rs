@@ -704,19 +704,7 @@ fn run_engine_system(
         exposure_started = Some(began);
     }
 
-    let roots = root_prefixes(corpus);
-    let root_id = adapter
-        .engine()
-        .list_roots()
-        .map_err(|error| Failure::engine(error.to_string()))?
-        .first()
-        .map(|root| root.id.clone())
-        .ok_or_else(|| Failure::engine("the data directory has no indexed root"))?;
-    let root_label = corpus
-        .root_labels
-        .first()
-        .cloned()
-        .ok_or_else(|| Failure::engine("the corpus declares no indexed root"))?;
+    let roots = adapter.corpus_roots(corpus)?;
     let selection = crate::selection()?;
     let max_cutoff = selection.max_cutoff() as usize;
     let query_filters = corpus::query_filters(corpus, dataset.split)?;
@@ -730,7 +718,7 @@ fn run_engine_system(
             .or_else(|| query_filters.get(&query.id))
         {
             Some(value) => Some(
-                engine::parse_query_filter(value, &root_id, &root_label)
+                engine::parse_query_filter(value, &roots.ids)
                     .map_err(|error| Failure::dataset(error.to_string()))?,
             ),
             None => None,
@@ -762,7 +750,7 @@ fn run_engine_system(
         }
         let mut seen = BTreeSet::new();
         for (index, hit) in outcome.response.hits.iter().enumerate() {
-            let document_id = engine::hit_document(dataset, hit, &roots)
+            let document_id = engine::hit_document(dataset, hit, &roots.prefixes)
                 .map_err(|error| Failure::dataset(error.to_string()))?;
             if seen.insert(document_id.clone()) {
                 document_rows
@@ -810,25 +798,6 @@ fn run_engine_system(
         system,
         exposure,
     })
-}
-
-fn root_prefixes(corpus: &corpus::Corpus) -> Vec<(String, String)> {
-    let mut prefixes: Vec<(String, String)> = corpus
-        .roots
-        .iter()
-        .zip(&corpus.root_labels)
-        .map(|(root, label)| {
-            let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
-            let prefix = canonical
-                .to_string_lossy()
-                .replace('\\', "/")
-                .trim_end_matches('/')
-                .to_string();
-            (prefix, label.clone())
-        })
-        .collect();
-    prefixes.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
-    prefixes
 }
 
 fn percentile95(samples: &[f64]) -> Option<f64> {

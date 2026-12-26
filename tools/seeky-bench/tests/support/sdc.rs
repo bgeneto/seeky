@@ -39,6 +39,11 @@ pub fn document_id(category: usize) -> String {
 
 pub const CODE_DOCUMENT: &str = "code-1";
 
+/// The category whose document `build_with_folder` puts in `FOLDER`.
+pub const FOLDER_CATEGORY: usize = 6;
+/// A folder below the document root.
+pub const FOLDER: &str = "files/documents/reports/";
+
 pub fn corpus_dir(fixture: &Fixture) -> PathBuf {
     fixture.root.join("bench/corpora/sdc/sdc-smoke")
 }
@@ -96,17 +101,23 @@ pub fn build() -> Fixture {
 
 /// Build the fixture with `per_category(index)` default queries per category.
 pub fn build_with(per_category: impl Fn(usize) -> usize) -> Fixture {
-    build_inner(&per_category, false)
+    build_inner(&per_category, false, false)
 }
 
 /// Build the fixture with rendered HTML files: each file adds a `<title>` the
 /// canonical corpus text does not contain, like the real SDC renderers, so
 /// engine chunk offsets do not address the canonical text (SPEC-0003 §5.1).
 pub fn build_rendered() -> Fixture {
-    build_inner(&|_| PER_CATEGORY, true)
+    build_inner(&|_| PER_CATEGORY, true, false)
 }
 
-fn build_inner(per_category: &dyn Fn(usize) -> usize, rendered: bool) -> Fixture {
+/// Build the fixture with the document of `FOLDER_CATEGORY` in `FOLDER`, for a
+/// question that declares a folder.
+pub fn build_with_folder() -> Fixture {
+    build_inner(&|_| PER_CATEGORY, false, true)
+}
+
+fn build_inner(per_category: &dyn Fn(usize) -> usize, rendered: bool, in_folder: bool) -> Fixture {
     let dir = tempfile::tempdir().expect("temporary directory");
     let root = dir.path().join("repo");
     let work = dir.path().join("work");
@@ -114,7 +125,7 @@ fn build_inner(per_category: &dyn Fn(usize) -> usize, rendered: bool) -> Fixture
     std::fs::create_dir_all(&work).unwrap();
     let fixture = Fixture { dir, root, work };
 
-    write_corpus(&corpus_dir(&fixture), rendered);
+    write_corpus(&corpus_dir(&fixture), rendered, in_folder);
     write_judgments(&fixture, per_category);
     write(
         &fixture.root.join("bench/configs/default.json"),
@@ -144,8 +155,12 @@ fn stamp_declared_mtime(path: &Path) {
         .expect("stamp the declared mtime");
 }
 
-fn write_corpus(corpus: &Path, rendered: bool) {
+fn write_corpus(corpus: &Path, rendered: bool, in_folder: bool) {
     let mut docs = documents();
+    if in_folder {
+        let doc = &mut docs[FOLDER_CATEGORY];
+        doc.path = doc.path.replace("files/documents/", FOLDER);
+    }
     if rendered {
         for doc in &mut docs {
             doc.path = doc.path.replace(".txt", ".html");

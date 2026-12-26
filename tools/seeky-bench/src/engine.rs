@@ -7,8 +7,8 @@ use crate::{Failure, Result, ranking};
 use seeky_engine::{
     Backend, ComponentRole, ComponentStatus, DepthReport, DerivedSet, Engine, EngineConfig,
     EngineEvents, FilterReport, FolderFilter, IndexHealth, IndexProgress, MetadataFilter,
-    RankingConfig, SearchOptions, SearchOutcome, SearchPoll, SearchRequest, SearchSessionOptions,
-    SearchUpdate, SessionOutcome,
+    RankingConfig, Root, SearchOptions, SearchOutcome, SearchPoll, SearchRequest,
+    SearchSessionOptions, SearchUpdate, SessionOutcome,
 };
 use seeky_eval::{
     DerivedSetInfo, IndexReaders, ModelInfo, PipelineInfo, RankingOrigin, SystemInfo,
@@ -518,6 +518,15 @@ impl EngineAdapter {
         Ok(labels)
     }
 
+    /// The roots of the corpus in the open index.
+    pub fn corpus_roots(&self, corpus: &Corpus) -> Result<CorpusRoots> {
+        let indexed = self
+            .engine
+            .list_roots()
+            .map_err(|error| Failure::engine(error.to_string()))?;
+        match_roots(&indexed, corpus)
+    }
+
     /// Shut the engine down.
     pub fn shutdown(self) -> Result<()> {
         self.engine
@@ -743,14 +752,51 @@ pub fn verify_index(
     Ok(metadata)
 }
 
+/// The roots of a corpus, as the index of a run has them.
+pub struct CorpusRoots {
+    /// The ID of each root and its corpus-relative label.
+    pub ids: Vec<(String, String)>,
+    /// The path of each root and its label, the longest path first.
+    pub prefixes: Vec<(String, String)>,
+}
+
+/// Match each root of the corpus with the root of the index at the same path.
+/// Positions say nothing: the index lists its roots by path, and the corpus in
+/// the order that it declares.
+fn match_roots(indexed: &[Root], corpus: &Corpus) -> Result<CorpusRoots> {
+    let slashed = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_string();
+    let mut roots = CorpusRoots {
+        ids: Vec::new(),
+        prefixes: Vec::new(),
+    };
+    for (root, label) in corpus.roots.iter().zip(&corpus.root_labels) {
+        let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        let prefix = slashed(&canonical.to_string_lossy());
+        let found = indexed
+            .iter()
+            .find(|other| slashed(&other.path) == prefix)
+            .ok_or_else(|| {
+                Failure::engine(format!(
+                    "INDEX_INCOMPATIBLE: the index does not have the corpus root {label}"
+                ))
+            })?;
+        roots.ids.push((found.id.clone(), label.clone()));
+        roots.prefixes.push((prefix, label.clone()));
+    }
+    roots
+        .prefixes
+        .sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+    Ok(roots)
+}
+
 /// Parse a SPEC-0004 query filter object into an engine filter.
 ///
-/// `root_label` is the corpus-relative label of the engine root used for folder
-/// filters; the dataset-relative prefix is converted to be root-relative.
+/// `roots` pairs the ID of each root of the index with its corpus-relative
+/// label. A folder filter names a dataset-relative folder: it goes to the root
+/// whose label holds it, and is converted to be relative to that root.
 pub fn parse_query_filter(
     value: &serde_json::Value,
-    root_id: &str,
-    root_label: &str,
+    roots: &[(String, String)],
 ) -> Result<MetadataFilter> {
     let object = value
         .as_object()
@@ -795,25 +841,23 @@ pub fn parse_query_filter(
                 if !prefix.ends_with('/') {
                     prefix.push('/');
                 }
-                let label = root_label.trim_end_matches('/');
-                let label_prefix = format!("{label}/");
-                let relative = if let Some(rest) = prefix.strip_prefix(&label_prefix) {
-                    rest.to_string()
-                } else if prefix.trim_end_matches('/') == label {
-                    String::new()
-                } else {
-                    return Err(filter_error(
-                        "filters.folder_prefix is outside the configured corpus root",
-                    ));
-                };
+                let (root_id, relative) = roots
+                    .iter()
+                    .find_map(|(id, label)| {
+                        let below = prefix.strip_prefix(label.trim_end_matches('/'))?;
+                        Some((id, below.strip_prefix('/')?))
+                    })
+                    .ok_or_else(|| {
+                        filter_error("filters.folder_prefix is outside the configured corpus root")
+                    })?;
                 if relative.is_empty() {
                     return Err(filter_error(
                         "filters.folder_prefix cannot be the root itself",
                     ));
                 }
                 filter.folder = Some(FolderFilter {
-                    root_id: root_id.to_string(),
-                    relative_prefix: relative,
+                    root_id: root_id.clone(),
+                    relative_prefix: relative.to_string(),
                 });
             }
             "min_bytes" => {
@@ -1120,12 +1164,104 @@ mod tests {
     #[test]
     fn query_filter_parser_rejects_unknown_keys() {
         // SPEC-0003-R32
+        let roots = roots(&[("root", "data/files")]);
         let value = serde_json::json!({"min_size": 10});
-        assert!(parse_query_filter(&value, "root", "data/files").is_err());
+        assert!(parse_query_filter(&value, &roots).is_err());
         let value = serde_json::json!({"modified_after": "not-a-date"});
-        assert!(parse_query_filter(&value, "root", "data/files").is_err());
+        assert!(parse_query_filter(&value, &roots).is_err());
         let value = serde_json::json!({"folder_prefix": "data/files/sub"});
-        let filter = parse_query_filter(&value, "root", "data/files").expect("valid filter");
+        let filter = parse_query_filter(&value, &roots).expect("valid filter");
         assert_eq!(filter.folder.expect("folder").relative_prefix, "sub/");
+    }
+
+    fn roots(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(id, label)| ((*id).to_string(), (*label).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_goes_to_the_root_that_holds_it() {
+        // SPEC-0003-R32
+        let mut roots = roots(&[("documents", "files/documents"), ("code", "files/code")]);
+        for _order in 0..2 {
+            for (declared, root_id, below) in [
+                ("files/documents/reports/", "documents", "reports/"),
+                ("files/code/tools", "code", "tools/"),
+            ] {
+                let value = serde_json::json!({ "folder_prefix": declared });
+                let filter = parse_query_filter(&value, &roots).expect("a folder of a root");
+                let folder = filter.folder.expect("folder");
+                assert_eq!(
+                    (folder.root_id.as_str(), folder.relative_prefix.as_str()),
+                    (root_id, below)
+                );
+            }
+            roots.reverse();
+        }
+    }
+
+    #[test]
+    fn a_folder_outside_every_root_or_a_root_itself_is_an_error() {
+        // SPEC-0003-R32. `files/doc` is only the beginning of the name of
+        // `files/documents`.
+        let roots = roots(&[("doc", "files/doc"), ("code", "files/code")]);
+        for (declared, message) in [
+            ("files/documents/x", "outside the configured corpus root"),
+            ("files/other", "outside the configured corpus root"),
+            ("files/code", "cannot be the root itself"),
+        ] {
+            let value = serde_json::json!({ "folder_prefix": declared });
+            let failure = parse_query_filter(&value, &roots).expect_err(declared);
+            assert!(failure.message.contains(message), "{}", failure.message);
+        }
+    }
+
+    #[test]
+    fn corpus_roots_are_matched_by_path_and_a_missing_one_is_named_by_its_label() {
+        // SPEC-0003-R32
+        let folder = tempfile::tempdir().expect("folder");
+        let labels = ["files/documents", "files/code"].map(str::to_string);
+        let paths = labels.clone().map(|label| folder.path().join(label));
+        for path in &paths {
+            std::fs::create_dir_all(path).expect("a root");
+        }
+        let indexed = |id: &str, path: &Path| Root {
+            id: id.to_string(),
+            path: std::fs::canonicalize(path)
+                .expect("canonical")
+                .to_string_lossy()
+                .into_owned(),
+            documents: 0,
+            watch_enabled: false,
+        };
+        let corpus = Corpus {
+            id: "two-roots".to_string(),
+            kind: crate::corpus::CorpusKind::Sdc,
+            root: folder.path().to_path_buf(),
+            manifest_path: folder.path().join("manifest.json"),
+            roots: paths.to_vec(),
+            root_labels: labels.to_vec(),
+            code_enabled: true,
+            visibility: "public".to_string(),
+            judgment_dir: None,
+        };
+
+        // As the store lists them: by path.
+        let listed = [indexed("2", &paths[1]), indexed("1", &paths[0])];
+        let matched = match_roots(&listed, &corpus).expect("both roots");
+        assert_eq!(
+            matched.ids,
+            roots(&[("1", "files/documents"), ("2", "files/code")])
+        );
+
+        let failure = match_roots(&listed[..1], &corpus)
+            .err()
+            .expect("a root is missing");
+        assert_eq!(
+            failure.message,
+            "INDEX_INCOMPATIBLE: the index does not have the corpus root files/documents"
+        );
     }
 }
