@@ -1,0 +1,168 @@
+# Every finding and where it goes
+
+This table exists so that nothing found is forgotten. Each line ends in a step of
+[`plan.md`](plan.md), or in **No** with the reason. A step may not be dropped without
+changing its line here. The numbers behind the lines are in [`evidence.md`](evidence.md).
+
+Where a line comes from: **U** a report of the maintainer, **M** a measurement, **E** the
+audit of the engine, **S** the audit of the screen, **P** pull request 233, **R** the
+independent review of this plan.
+
+## A. The order of the results
+
+| # | Finding | From | Step |
+|---|---|---|---|
+| A1 | The right document is among the candidates and ends low: lists are joined by position, with weights by type of query | U M | S4.5, S4.6 |
+| A2 | The type of query changes with trifles: function words and repeated words count toward the limit of four words | U M E | S3.5, S4.6 |
+| A3 | A word equal to a known extension (`java`, `json`, `c`), a typed `ext:`, or a word with inner capitals (`GitHub`, `LaTeX`) turns the query into a search for names | E S | S3.7, S4.6 |
+| A4 | The weights make a name win everything (×4) or vanish (×0.1) | E | S4.3, S4.6 |
+| A5 | With 4 or more words, 122 results by meaning alone stay above the best result by text; files without vectors yet almost vanish | E S | S4.5, S4.6 |
+| A6 | A result that repeats one word beats one that has more of the words | U M | S4.5 |
+| A7 | Source code appears for words that it does not have (`classe` is read as `class`) | U M | S4.5, S8.3 |
+| A8 | Singular and plural are different words, in text and in names | U M | S3.3, S3.8, S4.3 |
+| A9 | Name and content of the same document rarely add up, because the lists are joined per passage | E | S4.3, S4.5 |
+| A10 | Words spread over a long document count only when they are in one passage | M | S4.4 |
+| A11 | A folder typed in the query does not help | M | S4.3 |
+| A12 | One weak word of a name takes a place with full credit; function words match names and folders | E S | S3.5, S4.3 |
+| A13 | Glued names (`NotaFiscal123`) match only the first word. The text index holds `getUserName` as one word, so the whole word has to stay as well | E M R | S3.6 |
+| A14 | `covid-19` and `covid19`, `1º`, `1°` and `1o` are different; `vitamina c`, `C#` and `aula 5` lose the last character in the text | E S | S3.6 |
+| A15 | Every word is searched as the start of a word, not only the one being typed | E S M | S3.8 |
+| A16 | The quick list has another order (names first) and is replaced a moment later | E S | S4.9 |
+| A17 | Equal scores are decided by a hash of the path, after rounding | E | S4.7 |
+| A18 | A scale tied to one embedding model would break P8 | M R | S4.5: meaning is scaled inside the query; the one value of the model lives in its manifest |
+| A19 | Codes lose when they are ordinary words. Today only the full text asks for them; names and meaning do not | M R | S4.6: files with the code come first, the others stay below |
+| A20 | Three decisions (ADR-0054, 0083, 0086) adjusted the same table of weights one after another, and a fourth tried (0085), instead of asking whether the table is right | U R | S4.1, S4.11 |
+| A21 | Document signals are computed and not used without the reranker | E | S4.11 |
+| A22 | Questions in one language for documents in the other are weak | M | S4.8, S9.1, S9.2, S9.3 |
+| A23 | Typing errors find nothing | M | **No**: 1 of 205 words of the history |
+| A24 | Full lemmatization (verbs, word families) | U M | **No**: a tie, and it needs a large dictionary with a license to verify |
+| A25 | Ordinary words with a digit or a slash (`aula10`, `e/ou`, `covid-19`) are treated as codes, and a file must have them exactly | E S M | S3.11 |
+| A26 | A query that matches nothing still fills the screen with unrelated files: meaning has no minimum | E R | S4.8 (reported), S5.5 (the list says so first). It is not cut: a question in other words, or in another language, also shares no word with its document |
+| A27 | The limits for common words (50 % in ADR-0070, 1 and 10 % in ADR-0104) were measured with the old order | M R | S3.5 (they stay until then), S4.8 (compared) |
+| A28 | Only Portuguese and English get word forms; in other languages the plural is found today because every word is searched as the start of a word | M R | S3.8: a word without another form in the index keeps that search, in any language; guard `miracl-es` |
+| A29 | The first form of the new score lost 6.7 points on questions that tell an idea in other words: with few matching words it trusted meaning alone | M | S4.5 (meaning never decides alone), S4.8 (guard) |
+| A30 | A list cut short by a filter would stretch small differences of meaning into large ones | M | S4.5 |
+| A31 | The second form of the new score still let repetition win: one word 13 times was worth more than both words once | R M | S4.5 (faster saturation), with a property test |
+| A32 | The score had no rule for a file without a vector, a query without any match, or a missing list; a wrong rule costs up to 9.5 points | R M | S4.5 |
+| A33 | A stray word in a long document must not count as "this file has the word" | M | S4.4, S4.5 (divided by the length of the document) |
+| A34 | A bonus for coverage, a penalty for code, less weight for names | M | **No**: patches for symptoms; S4.5 replaces them |
+
+## B. Files that no search shows
+
+| # | Finding | From | Step |
+|---|---|---|---|
+| B1 | Files with recognized text hide each other: at most one per list | M | S2.2 |
+| B2 | The identity of a scan would be lost again when only its date changes | E | S2.2 |
+| B3 | Files without text are never found, not even by their exact name | M E S | S2.3, S2.4, S2.5 |
+| B4 | Recognizing page 1 again can remove the name of the file from the search | E | S2.3 |
+| B5 | 148 PDFs larger than 1 KB have no text, and nothing says why | M | S2.6 |
+| B6 | If the vector or the full-text index is not available, every search fails | E | S2.7 |
+| B7 | Filters that are typed (`ext:`, `in:`, dates, "ontem") act after the cut to 440 candidates | E S | S2.8 |
+| B8 | The day of a filter is the day in UTC: after 21:00 in Brazil "hoje" is wrong | E S | S2.9 |
+| B9 | `in:` never works with two or more folders, and minds case and accents with one | E S | S2.10 |
+| B10 | A date typed as part of a name (`2024-03-15 ata`) becomes a filter and hides the file. The screen waits for `after:` and `before:`, which do not exist yet, and for `size:`, which does not exist | S R | S2.10 |
+| B11 | Quotes, minus, and AND/OR do not read the name; `-word` even favors names with the word | E | S2.11 |
+| B12 | The copy shown is the first one indexed, not the newest | E M | S2.12 |
+| B13 | Different documents with one equal page: one of them disappears | E S | S2.12 |
+| B14 | Nothing says that a result has copies | S | S2.13 |
+| B15 | A document kept in eight folders loses half of its score, as if it were a standard text | E S | S2.14 |
+
+## C. How we measure
+
+| # | Finding | From | Step |
+|---|---|---|---|
+| C1 | Without a `ranking` section the evaluator measures the frozen pipeline; written down on 2026-12-07 and not fixed | M | S1.2 |
+| C2 | The quality gate of the CI and eight more configurations measure the frozen pipeline | M | S1.3 |
+| C3 | The frozen pipeline is not frozen: it runs the shared code of the application with old weights, so each change of the application changes it as well | R | S1.2 |
+| C4 | An index used for a test can carry a list of common words computed by another version (it happened on 2026-12-25) | M | S1.2, S3.4 |
+| C5 | Decisions rest on measurements of a pipeline and a corpus that no longer exist | U M | S1.1, S1.4 |
+| C6 | Gate Q2 is decided by groups of 13 to 37 questions | M | S1.1, S1.6 |
+| C7 | `sdc-v1`, `sdc-v2` and `sdc-v3` ask the same questions; counted three times, their intervals are too narrow | R M | S1.1 |
+| C8 | The test sets do not look like a real desk | U M | S1.5, S1.6 |
+| C9 | There is no safe way to measure on the maintainer's own index | U | S1.7 |
+| C10 | Searches made from the documents favor text; a person must judge | M | S1.8, S4.12 |
+| C11 | The history does not know which result was opened | M R | **No** for now: ADR-0045 forbids it, to protect the user. S1.7 and S1.8 give the evidence without it (open question 1) |
+| C12 | 84 tests that specs promise do not exist; two of the defects above are in that list | M | S1.10 for the eight of search, S1.11 for the 29 of the evaluation. The other 47 are of other areas: **No** here, they need their own plan |
+| C13 | No comparison with other products, so "the best" is not shown | M | **No** here: a person must install and run them. Maintainer queue, after Wave 4 |
+| C14 | The report of PR 233 measured the frozen pipeline | P | Corrected in PR 233 |
+
+## D. Speed and wasted work
+
+| # | Finding | From | Step |
+|---|---|---|---|
+| D1 | Embedding the query and reading the vectors start only after the quick list is delivered | E | S6.2 |
+| D2 | Names wait for the full text and for up to 240 passages to be unpacked | E | S6.2 |
+| D3 | The table of names and the list of extensions are read again after every commit | E S M | S6.3 |
+| D4 | A search that was replaced goes on inside SQLite and the vector scan | E | S6.4 |
+| D5 | Each pause in typing runs the whole search, vectors included | S R | S6.4: a pause is what starts a live search, and it stays so; a replaced one stops at once |
+| D6 | Equal passages, copies, and long files use up the places of the candidates | E M | S6.5 |
+| D7 | Equal vectors are read once per copy (19 %) | E M | S6.6 |
+| D8 | A search for one function word alone takes about 400 ms | P E | S6.7 |
+| D9 | Searches with a filter read the text of every match | P E | S6.8 |
+| D10 | About 40 ms outside the full text; texts are cloned several times for 24 rows | E | S6.9 |
+| D11 | The slowest searches: p95 166 ms, worst 450 ms | M | S6.10 |
+| D12 | A synthetic index of 4.6 million passages needs 2.2 to 2.8 s for a search, up to 6.1 s with a cold cache. The report of 2026-12-23 left this to a plan that has no step for it | M | S6.10 |
+| D13 | Setting the BM25 parameters reads the whole table of lengths and unpacks passages | E | S4.2: the path is removed |
+| D14 | After an update, the first searches run before the list of common words exists | P | **No**: a few seconds, once per version |
+| D15 | Approximate vector search (ANN) | U | **No**: the scan takes 24 to 55 ms with 0.6 million vectors. S6.10 measures the large index; if the scan alone breaks S2 there, ANN gets its own plan |
+
+## E. Reranker
+
+| # | Finding | From | Step |
+|---|---|---|---|
+| E1 | It reorders the first ten documents and can bring none into them | U M | S7.1 |
+| E2 | It replaces the order, and loses what the score knew about names, folders, and other word forms | M | S4.10 |
+| E3 | It reads one passage per document, without name or folder. On the new score it helps with content and titles, and hurts names and folders | M | S7.1 |
+| E4 | The decision "off by default" came from a set on which it was a tie | M | S7.3 |
+| E5 | Four promised tests of the reranker do not exist | M | S1.10, S7.2 |
+| E6 | It gets worse when singular and plural are swapped (first place 47 → 33 %) | M | S4.10, S7.1 (kind of query "number swapped") |
+| E7 | On the emulated weak machine its p95 was 593 ms, above S6 (500 ms) | M | S7.1, S7.3 |
+| E8 | It helped today's order (words of the content in first place: 21 → 39 %). On the new score it takes away 1.2 points on average when it is added, and 9.7 when it replaces the order | M | S4.10, S7.3 |
+
+## F. What goes into the index
+
+| # | Finding | From | Step |
+|---|---|---|---|
+| F1 | The size of the passages was decided on the frozen pipeline, with full text only | M | S8.1 |
+| F2 | ADR-0048 made the embedding model final without running the two other finalists again | M R | S8.2 |
+| F3 | Minified code gets vectors | M | S8.3 |
+| F4 | 41 to 46 % of the passages are data and configuration files | M | S8.4 |
+| F5 | Hidden document context, context of recognized text, diversity, very short passages, and the factor for repeated text were measured on sets that do not look like a desk | M | S8.5 |
+| F6 | The recipe that turns code into comments and declarations was never judged with vectors (maintainer queue) | M | S8.4 |
+| F7 | Take all source code out of the vectors | U M | **No**: code search falls from 95 to 65 |
+| F8 | A separate model for source code | U | **No**: more memory and CPU, and the order was the problem |
+
+## G. The screen
+
+| # | Finding | From | Step |
+|---|---|---|---|
+| G1 | The preview closes, or the selection jumps to another file, when the best passage changes | S | S5.2 |
+| G2 | A preview opened early never fetches its text again around the match | S | S5.2 |
+| G3 | The Markdown preview scrolls back to the first mark by itself; the PDF preview repeats its requests | S | S5.3 |
+| G4 | Markdown, HTML, and Office previews open at the first mark, not at the passage | S | S5.4 |
+| G5 | "Relevance 95 %" is the position in the list, and it is hidden in the details | U E S | S5.5 |
+| G6 | A row never says why it is there | S | S5.5 |
+| G7 | A word with letters and digits, or a version number, leaves every row without a snippet | E S | S5.6 |
+| G8 | What the search finds is not what is highlighted, in the snippet and in the preview; `sobre` and `como` are highlighted | S | S3.9, S3.10 |
+| G9 | Previews mark pieces of words (`ata` in `data`) | S | S3.10 |
+| G10 | Typed filters act without a sign; the tour teaches them | S | S5.7 |
+| G11 | The filter bar shows what was typed, not what was applied; an invalid filter makes typing do nothing | S | S5.8 |
+| G12 | Old results and their count stay under the new query; "No matches" stays over an empty box | S | S5.9 |
+| G13 | A partial, missing, or failed search by meaning is announced only when the list is empty | E S | S5.10 |
+| G14 | Enter after a live search starts everything again | S | S5.11 |
+| G15 | 24 rows, or the 10 to 50 that Settings allows, and no way to see more | S R | S5.12 |
+| G16 | The history keeps half-typed queries | S | S5.13 |
+| G17 | An old timer can search for text that was held back | S | S5.13 |
+| G18 | The text line of a row is empty until the last stage | S | S5.6 |
+| G19 | The preview gets at most eight spellings to mark, and each form takes one | S | S3.10 |
+| G20 | Without a reranker, eight searches that were replaced can make the engine answer "busy" | E | S6.4 |
+| G21 | The history keeps the same query twice when only case or accents differ | S R | **No**: ADR-0080 compares the text as it was typed, on purpose |
+
+## H. Pull request 233
+
+| # | Finding | From | Step |
+|---|---|---|---|
+| H1 | Its code does what it says: same results, median 171 → 70 ms | M | Lands as it is, before this plan |
+| H2 | The list of function words serves the full text only | P E | S3.4, S3.5 |
+| H3 | Its evidence came from the frozen pipeline | P | Corrected there (C14) |
+| H4 | Its full run in the CI failed once, in a test of the exit that has nothing to do with it: the disk of the runner stood still for 35 s, and seven tests waited 5 s | M | Corrected on `main` (`aa8f6479`) |

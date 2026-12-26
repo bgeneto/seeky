@@ -1,0 +1,538 @@
+# Search that finds and orders like a person expects
+
+- **Status:** draft
+- **Owner:** llm:claude-opus-5-6
+- **Approved:**
+- **Updated:** 2026-12-25
+- **Branch:** plan/2026-12-25-search-ranking (each wave lands by its own pull request)
+- **Records:** see the table [Records](#records). New ADRs: measurements expire (Wave 1); one
+  relevance score (Wave 4, supersedes ADR-0054 and decision 2 of ADR-0086); reranker (Wave 7);
+  what goes into the index, only for what changes (Wave 8)
+
+## Current state
+
+- **Next:** approval by the maintainer. Then S1.1.
+- **Work in progress:** none
+- **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
+- **Notes for the next agent:** [`findings.md`](findings.md) ties every finding to a step;
+  a step may not be dropped without changing its line there. [`evidence.md`](evidence.md)
+  holds the measurements. Pull request 233 lands first: this plan uses its list of function
+  words. Measure on a copy of an index, never on the data folder of the maintainer.
+
+## Context and goal
+
+The maintainer searches with two to four words, in an index where documents, code, data
+files, images, copies, and scans live together. In that index the application finds the
+right document and orders it badly:
+
+| Search in a copy of the real index, without the reranker | In the first 10, today | with the new score |
+|---|---:|---:|
+| 3 or 4 words of the content | 59 % | 85 % |
+| the same, singular and plural swapped | 29 % | 86 % |
+| words of the file name | 82 % | 98 % |
+| file name and one detail of the content | 32 % | 87 % |
+| title and one detail of the content | 14 % | 64 % |
+| a file without text, by its name | 0 % | 100 %¹ |
+
+¹ In the lab, because the engine cannot show such files yet. Full tables:
+[`evidence.md`](evidence.md).
+
+Four causes, all read in the code:
+
+1. **The order comes from positions, not from evidence.** Three lists are joined by position,
+   with weights from a table that depends on the "type" of the query
+   (`crates/seeky-core/src/ranking.rs:151`). A fourth word, even `de`, changes the type.
+   Three ADRs adjusted that table one after another (0054, 0083, 0086), and a fourth tried (0085).
+2. **Each part of the application reads the query in its own way.** Full text, names, class,
+   snippet, highlight, and preview disagree about function words, word forms, and prefixes.
+3. **Some files cannot appear.** All files with recognized text share one identity, so a list
+   shows one of them. Files without text are not in the table of names.
+4. **The measurements do not see this.** The main test set has only documents, no copies, and
+   queries of seven words, and the evaluator measures an old pipeline unless told otherwise.
+
+**Done when** the search without the reranker passes the gates of Wave 4 on the new public
+set and on the maintainer's index, no file is hidden for a technical reason, and every line
+of [`findings.md`](findings.md) is done or refused with evidence.
+
+## Scope and non-scope
+
+- In scope: evaluation; which files can appear; reading the query; the order; the search
+  screen and the preview; the speed of a search; the reranker; passages, embedding model, and
+  vectors for data files; questions in one language for documents in another.
+- Not in scope, each with its reason in [`findings.md`](findings.md): approximate vector
+  search, typing errors, full lemmatization, a model for code, code out of the vectors, the
+  opened result in the history, the 47 promised tests of other areas, a comparison with other
+  products.
+- Waves 1 to 7 and 9 need **no new indexing** of the user's files and no change of the
+  database schema: almost everything happens when a query runs. Only Wave 8 can ask for new
+  indexing, with its own ADR.
+
+## Approach and rejected alternatives
+
+### One reading of the query
+
+`QueryAnalysis` gets a list of **concepts**. A concept is one content word with its other
+forms (`animal`, `animais`), and it knows whether it is a code, or the word that is still
+being typed. Function words and repetitions are not concepts. Text, names, folders, snippet,
+highlight, and preview all use this list. Quotes, `+` and `-` stay exact.
+
+### One score
+
+For each candidate (a passage, or a file without text) and each concept *k* with weight
+*w* (its rarity in the index):
+
+```text
+y_k     = tf in the whole document, for the length of the document
+x_k     = tf in the passage + 40 · in the name + 3 · in the folder + 0.1 · y_k
+          (passage and name are also divided by their length, as BM25F does)
+text    = ( Σ w_k · x_k / (x_k + 0.3)  /  Σ w_k )²
+meaning = 0.5 · (cosine − lowest cosine of the list) / (highest − lowest)
+
+has_k   = 1 when the word is in the passage, the name, or the folder; else y_k / (y_k + 1.2)
+cover   = best Σ w_k · has_k that one candidate reaches, over the words that some file has
+a       = 0.1 + 3 · (1 − cover), at most 0.8
+score   = a · meaning + (1 − a) · text
+```
+
+In words:
+
+- **More of the words beats more of one word.** With 0.3 in the second line of `text`, a
+  passage that has one more of the words is worth more than any repetition of the others, for
+  up to four words of the same rarity. With 1.2, the usual value of BM25, thirteen repetitions
+  of one word are worth as much as two words.
+- **Text decides when some file has the words** (90 %). When none has them, meaning weighs up
+  to 80 %, and never decides alone. A word that no file has is not counted against the files.
+- **The type of the query is not used.** Files that have a code of the query (`XT-6578`) come
+  first, and the others stay below.
+- A document is worth its best candidate.
+
+The cases without a value have a rule, because a wrong one costs up to 9.5 points:
+
+| Case | Rule |
+|---|---|
+| The candidate has no vector: a file without text, or a passage that still waits | `score = text` |
+| It has a vector and is not in the list by meaning | `meaning = 0`: it is below the lowest |
+| No candidate has any of the words | `cover = 0`, `text = 0`: meaning orders |
+| There is no list by meaning (no model, or the quick list) | `score = text` |
+| A filter or a small index cuts the list by meaning short | the difference `highest − lowest` is never taken as smaller than the usual one of the model, which its manifest says (P8). Without that field the rule is off |
+
+The numbers are starting values from the lab; S4.8 fits them. The parts are known ones: BM25F
+adds the fields of a document before it saturates; Lucene scores synonyms as
+[one term](https://lucene.apache.org/core/10_3_2/core/org/apache/lucene/search/SynonymQuery.html);
+joining by score instead of position is measured in [Bruch et al.](https://arxiv.org/abs/2210.11934).
+The share that moves with the cover is ours, and has to prove itself in Wave 4. The optional
+image pack (ADR-0023) would enter scaled inside its own list, never with raw scores.
+
+What this replaces: the four fusion strategies, the table of weights by type, the limit of
+four words, the weight of names, the title bonus, and the signals of the document layer.
+
+### Rejected
+
+| Alternative | Why not |
+|---|---|
+| Repair the table (do not count `de`, other weights) | The case of `de` recovers (30 → 65 % in the first 10), four real words do not (44 %, against 75 % with equal weights). Every set asks for other weights |
+| A fixed share for meaning | With 0.3, questions in another language lose 12.1 points; with 0.5, the average falls from +28.1 to +23.1 |
+| Trust meaning alone when few words match (the first form of this score) | Lost 6.7 points on questions that tell an idea in other words, and none of 720 settings repaired it |
+| The usual saturation of BM25 (1.2) | Repetition wins again; conceptual questions lose 2.5 points and the average 1.4 |
+| Join by position with equal weights | Loses the strength of a hit: a file with all words is worth as much as one with a weak word |
+| Let the reranker decide | It sees ten documents, and neither name nor folder. On top of the new score the average falls from 65.9 to 64.7 when it is added, and to 56.2 when it replaces the order |
+| A ranking model learned from data | Needs judged searches from real use, which do not exist; cannot explain a row |
+| Another full-text engine | A function inside FTS5 gives the evidence per word in 5 ms (median); a second index costs disk and a rebuild (ADR-0030) |
+| Word stems in the index | A rebuild, wrong unions, and quotes stop being exact. Forms at query time need none of this |
+| More candidates | The right document is already there; the candidates only miss word forms and names |
+| Bonus for coverage, penalty for code, lower weight for names | Patches for symptoms of the first cause |
+
+## Records
+
+Each wave begins with its decisions and amendments, reviewed before the code that needs them
+(AGENTS §4.4).
+
+| Wave | ADR | Specs |
+|---|---|---|
+| 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (§10.5.5), 0003 (R18, R29), 0004, 0006 (R23, R30), 0010 (R1, R42) |
+| 2 | amend 0083 (the table of names also holds files without text) and 0055 (quotes and minus read the name) | 0002, 0006 (R19, R57), 0008 (R8, R26), 0009 (R21), 0010 (R14, R17, R18, R28, R31 to R33, R61), 0014 |
+| 3 | amend 0083 and 0086 (names match whole words and their forms), 0070, 0084, and 0104 | 0006 (R44, R57), 0010 (R14 to R16, R19, R63), 0014 |
+| 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; amends 0035, 0046, 0081, 0083 | 0001 (§5.3, `unsafe`), 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
+| 5 | amend 0082 (more rows on request) | 0014 |
+| 6 | none | 0002 and 0010 (when each stage starts) |
+| 7 | new: the reranker on or off, by gate Q6 | 0010 (R45, R49) |
+| 8 | new, only for what changes: passages (0033, 0068, 0069), model (0043, 0048), code and data (0075), context and short passages (0077, 0081, 0090) | 0008, 0010 (R32) |
+| 9 | new, if adopted | 0010 |
+
+## Waves
+
+Order: 1, 2, 3, 4, 5. They share files in `seeky-search`, `seeky-store`, and the screen, so
+one agent at a time works on them; Wave 5 can start beside Wave 4, except S5.5. Waves 6 to 9
+come after Wave 4. A bug fix carries a test that fails before it. The first commit of a wave
+splits the steps that are still too big for one sitting (AGENTS §4.7).
+
+### Wave 1 — A ruler that looks like a real desk
+
+- [ ] S1.1 The ADR of this wave (Records). A measurement names its pipeline, its corpus, and
+  its kinds of queries, and expires when one of them changes. A question that is in several
+  sets counts once. A group with fewer than 50 distinct questions is reported and joined with
+  its parent, and does not decide Q2 alone
+- [ ] S1.2 `seeky-bench eval` and `bakeoff` run the pipeline of the application, always. The
+  "frozen" pipeline shares its code with the application, so every wave of this plan would
+  change it as well; it is removed, and the golden files are made again, once. The record names
+  the pipeline and the version of each derived set. `compare` refuses two different ones,
+  unless an ADR is named. "Today" is a build of the last commit before Wave 2
+- [ ] S1.3 The nine configurations that measure the frozen pipeline by accident are repaired or
+  deleted, and the quality gate of the CI measures the application. This moves its baseline:
+  the pull request names the ADR of S1.1, and the maintainer applies the label (queue)
+- [ ] S1.4 A table under `docs/benchmarks/` lists the decisions that rest on measurements and
+  says which have expired (ADR-0030, 0035, 0043, 0048, 0051, 0054, 0069, 0070, 0077, 0081, 0083)
+- [ ] S1.5 Corpus: a profile `sdc-desk` of `tools/sdc-generator`, with the proportions of a
+  real desk (kinds of files, copies, scans, files without text, long files, glued names,
+  dates in names). Only sources that the project already accepted; built on demand, not committed
+- [ ] S1.6 Queries of `sdc-desk`, at least 50 distinct ones of each kind in `dev` and in `test`,
+  split by document, with the lengths of real use, and verified as ADR-0026 asks: name; name
+  and detail; title; title and detail; content; number swapped; function words; folder; file
+  without text; scan; copies; code; data file; code number, also in lower case; quotes and
+  minus; typed filter; *conceptual* (an idea in other words); two languages; other languages;
+  without an answer
+- [ ] S1.7 `seeky-bench desk-check`: the same kinds of queries, made from a copy of the user's
+  own index. It opens the copy read-only, prints totals only, and refuses to write into a
+  repository. It also prints the proportions of that index beside those of `sdc-desk`, so that
+  a set that no longer looks like real use is noticed
+- [ ] S1.8 `seeky-bench blind`: writes one HTML file, which opens without a server, with two lists
+  for each query, sides at random, "left / right / the same". The file has names of the user, so
+  it follows the rules of S1.7: never inside a repository, and only totals can be exported
+- [ ] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
+  It is the reference of every later wave
+- [ ] S1.10 The eight tests of search, extraction, text recognition, and reranker that specs
+  promise and nobody wrote. One that fails today goes to its step in Wave 2 or 7
+- [ ] S1.11 The 29 promised tests of the evaluation itself (SPEC-0003 and SPEC-0004), such as
+  "a document with copies can be judged" and "a filter does not hide a cut list": written, or
+  the requirement is amended with the reason
+
+**Acceptance:** the record of every run says what was measured; the desk check gives the
+order of size of [`evidence.md`](evidence.md) section 2; no private text in any output.
+**Gates:** the search does not change: the lists of the application before and after this wave
+are equal.
+**Tests:** `eval_and_bakeoff_run_the_app_pipeline`, `compare_refuses_two_pipelines_without_an_adr`,
+`a_question_in_two_sets_counts_once`, `the_desk_profile_is_deterministic`,
+`desk_check_prints_totals_only`, `desk_check_does_not_write_to_the_index`,
+`desk_check_and_blind_refuse_a_repository_as_output`, `blind_pairs_hide_which_side_is_new`.
+
+### Wave 2 — No file is hidden
+
+- [ ] S2.1 The records of this wave, reviewed
+- [ ] S2.2 Recognized text gives a file its own identity, also in existing indexes: computed
+  from the stored passages, without recognizing again. The identity of an empty text is never
+  a reason to join two files. When only the date of a scan changes, the identity stays: today
+  that update writes the one of the empty text (`crates/seeky-store/src/writer.rs`, the branch
+  that keeps the recognized pages)
+- [ ] S2.3 The name search returns files, with or without passages (`UnitRef::File`; the table
+  of names reads `files` only)
+- [ ] S2.4 A hit that is a file goes through the whole pipeline: order, copies, limits; no
+  snippet; not sent to the reranker
+- [ ] S2.5 The screen shows it with name, folder, and why there is no text; the preview opens
+  the file (en, pt)
+- [ ] S2.6 Find out why 148 PDFs larger than 1 KB have no text, record the exact reason, and
+  repair what is ours
+- [ ] S2.7 When one index is not available, the search answers with the others and says so
+- [ ] S2.8 Typed filters act before the cut, in text, names, and meaning
+- [ ] S2.9 "Today" is the day of the user: the shell sends its offset from UTC
+- [ ] S2.10 `in:` takes the name of a folder, without regard to case and accents, with any
+  number of folders. A bare date (`2024-03-15`) is text; `after:`, `before:`, and `date:` make
+  it a filter (the screen already waits for the first two, and also for a `size:` that does not
+  exist and leaves). `hoje`, `ontem`, `last week`, and the like stay filters, and appear as a
+  chip (S5.7)
+- [ ] S2.11 Quotes, `-`, `+`, AND and OR read the name as well as the text
+- [ ] S2.12 Copies: documents are compared before passages, so the newest copy is shown and
+  two documents with one equal page both stay
+- [ ] S2.13 A result says how many copies it has and lists their folders (en, pt)
+- [ ] S2.14 The rule for repeated text counts different documents, not copies
+
+**Acceptance:** in the desk check, files without text and scans are found by name and by
+content like any other; two scans appear in one list.
+**Gates:** Q2, Q3, and Q4 (copies) on the old sets; S1; R1, R2, and R5, because the table of
+names grows by a third.
+**Tests:** `two_scans_with_different_text_are_two_results`,
+`the_empty_text_is_no_identity`, `an_older_index_gets_the_identity_of_its_scans_once`,
+`a_new_date_keeps_the_identity_of_a_scan`,
+`image_only_pdf_keeps_its_filename_entry_with_a_typed_reason` (SPEC-0008-R8),
+`a_file_without_text_is_found_by_its_name`, `recognizing_page_one_again_keeps_the_name`,
+`a_search_answers_without_the_vector_index`, `a_search_answers_without_the_full_text_index`
+(SPEC-0006-R19), `inline_filter_reaches_every_retriever_before_cap` (SPEC-0010-R17),
+`today_is_the_local_day_late_in_the_evening`, `a_bare_date_is_text`,
+`after_and_before_filter_by_date`, `a_minus_word_in_the_name_excludes_the_file`,
+`the_newest_copy_is_shown` (SPEC-0010-R28), `two_documents_with_one_equal_page_are_two_results`,
+`copies_do_not_make_a_text_repeated`.
+
+### Wave 3 — The query is read once
+
+- [ ] S3.1 The records of this wave, reviewed
+- [ ] S3.2 `QueryAnalysis` holds the concepts; nothing changes yet (characterization tests first)
+- [ ] S3.3 Singular and plural in Portuguese and English: rules, exceptions, accents. A form
+  matches only when it is identical, never as the start of a word
+- [ ] S3.4 The list of function words moves to `seeky-core`; a derived set stores the version
+  of the rule that made it, and is made again when that changes
+- [ ] S3.5 Function words and repetitions count for nothing in names, class, snippet, and
+  highlight. The full text keeps the limits of ADR-0070 and ADR-0104 until S4.8 compares them
+- [ ] S3.6 Pieces: `NotaFiscal123` is three words, `covid-19` is `covid19`, `1º` is `1o`; in
+  `vitamina c`, `C#` and `aula 5` the last character counts. A glued word also stays whole,
+  because the text index holds `getUserName` as one word
+- [ ] S3.7 A word equal to an extension is a word, and also evidence for files of that type
+- [ ] S3.8 The full text and the names search whole words and their forms. The start of a word
+  is still searched for the word being typed (the request says whether the user is typing), for
+  a word that the index does not have, and for a word without another form in the index. The
+  last two need no guess about the language, and keep the plurals of every other language
+- [ ] S3.9 Snippet and highlight use the concepts
+- [ ] S3.10 The previews (PDF, HTML, Markdown, Office) mark whole words and their forms, with no
+  limit of eight spellings
+- [ ] S3.11 What a code is, in upper or lower case: letters together with at least three digits
+  (`xt-6578`), a UUID, a hash, a version, an e-mail, a path that ends in a file name. A year glued
+  to a word does not count as digits. `aula10`, `e/ou` and `covid-19` are ordinary words, and no
+  file must have them exactly
+
+**Acceptance:** what is found is what is highlighted; full text p95 on the desk copy is not
+above today's.
+**Gates:** Q2 in every language (P5), with `miracl-es` for a language without rules; Q3; S1.
+**Tests:** `the_plural_table_of_the_plan_holds_both_ways` (11 pairs of a grammar table and 27
+hard ones, with and without accents), `no_form_is_a_prefix_match`,
+`function_words_are_never_a_concept`, `a_query_of_function_words_only_keeps_them`,
+`glued_names_split_at_case_and_digits`, `a_glued_word_still_finds_itself_in_the_text`,
+`an_extension_word_does_not_change_the_order_rule`,
+`a_derived_set_of_another_rule_version_is_rebuilt`,
+`search_snippet_and_preview_agree_on_every_form`, `quotes_stay_exact`,
+`half_a_word_still_finds_after_enter`, `a_word_without_forms_keeps_its_prefix_search`,
+`a_code_needs_three_digits`, `a_code_in_lower_case_is_a_code`.
+
+### Wave 4 — One score
+
+- [ ] S4.1 The records of this wave, reviewed, with the grid of S4.8 written down before it runs
+- [ ] S4.2 Full-text evidence per word in one pass: a function inside FTS5, in one audited
+  `unsafe` module; the old path for BM25 parameters is removed
+- [ ] S4.3 Evidence per word from the name and the folder, for every file
+- [ ] S4.4 Evidence per word from the whole document, from the pass of S4.2
+- [ ] S4.5 The score as one pure function, with the rules for the cases without a value. The
+  model manifest gets the optional field for the usual difference of meaning, measured by
+  `seeky-bench` for each model
+- [ ] S4.6 The pipeline uses it behind a switch, for every query. The type of a query only
+  decides how long a search may take
+- [ ] S4.7 Equal scores: newer first, then the better path; never a hash
+- [ ] S4.8 Fit on the `dev` split of `sdc-desk`; the full-text query with the limits of ADR-0070
+  and ADR-0104 and without them. Guards, on groups with at least 50 distinct questions: no kind
+  of query beyond Q2; *conceptual* questions within 2 points; questions in another language not
+  below today. The old sets are reported beside them, and so are questions without an answer.
+  Among the settings that pass, take the middle, not the peak
+- [ ] S4.9 The quick list uses the same score without meaning
+- [ ] S4.10 With the reranker on, its result is added to the score and does not replace it; the
+  weight comes from `dev`. This comes before the new default: the rule of today would throw the
+  new order away, and it uses the name signal that S4.11 removes
+- [ ] S4.11 The new score is the default and the old path leaves the application: strategies,
+  weights by type, unused signals. The baseline of the CI moves as in S1.3
+- [ ] S4.12 Report: `sdc-desk` (`test`, once), the old sets, the desk check, 30 blind pairs
+  judged by the maintainer, and the gates
+
+**Acceptance:** on `sdc-desk` better than today outside the interval, and no kind of query
+beyond Q2; the desk check agrees; in the blind pairs the new list is not preferred less often
+than the old one. If the blind pairs disagree with the numbers, the default does not change
+and the plan returns to the maintainer.
+**Gates:** Q1 to Q4 and Q7; S1, S2, S3, and S6 (with the reranker) as the methodology measures
+them; on the desk copy, p95 not above today's; R1 and R2.
+**Tests:** `fts_evidence_equals_the_reference`, `one_offset_counts_once_per_concept`,
+`the_evidence_function_survives_any_match_expression`; properties
+`one_more_word_beats_repetition_up_to_four_words`, `more_evidence_never_lowers_a_text_score`,
+`the_score_does_not_depend_on_the_order_of_words`, `the_score_stays_between_zero_and_one`;
+`a_file_without_a_vector_is_worth_its_text`, `a_word_that_no_file_has_does_not_move_the_balance`,
+`a_stray_word_of_a_long_document_does_not_move_the_balance`,
+`a_short_list_does_not_stretch_meaning`, `without_vectors_the_order_is_the_text_order`,
+`one_more_function_word_changes_nothing`, `files_with_the_code_come_first`,
+`ties_prefer_the_newer_file`, `the_reranker_adds_to_the_score`,
+`a_document_outside_the_reranked_ones_can_stay_above`,
+`an_old_ranking_config_is_refused_by_name`.
+
+### Wave 5 — The screen says what happened
+
+- [ ] S5.1 The records of this wave, reviewed
+- [ ] S5.2 A row is a document: selection and open preview stay when its best passage changes,
+  and the preview fetches the new passage
+- [ ] S5.3 A preview scrolls when it opens and when its passage changes, not by itself
+- [ ] S5.4 Markdown, HTML, and Office open at the passage that matched
+- [ ] S5.5 Each row says why it is there: which words it has, in the text, name, or folder, or
+  "by meaning" (needs S4.2 to S4.5). When no file has any of the words, the list says so first.
+  The percentage leaves the screen
+- [ ] S5.6 Words with letters and digits get snippets and highlights like any other, and no row
+  of a final list has an empty text line
+- [ ] S5.7 A typed filter appears as a chip that one click removes; the tour says the same
+- [ ] S5.8 The filter bar shows what is applied, applies it at once, explains an invalid value,
+  and uses the local day
+- [ ] S5.9 Old rows are marked as old until the new ones arrive; "No matches" leaves with the text
+- [ ] S5.10 A partial, missing, or failed search by meaning is announced also above results
+- [ ] S5.11 Enter keeps the finished list
+- [ ] S5.12 "Show more" after the rows that Settings asks for
+- [ ] S5.13 The history keeps finished searches only; an old timer cannot start a search
+
+**Acceptance:** the view-model tests; a manual check in both themes and languages (queue).
+**Tests:** `a_better_passage_keeps_selection_and_preview`,
+`a_status_poll_does_not_scroll_the_preview`, `a_row_names_the_words_it_lacks`,
+`a_list_without_any_word_says_so_first`, `a_version_number_keeps_the_snippets`,
+`a_typed_filter_becomes_a_chip`, `an_invalid_filter_says_so`,
+`old_rows_are_marked_until_the_first_new_emission`, `a_partial_index_is_announced_with_results`,
+`enter_keeps_a_finished_list`, `half_typed_queries_stay_out_of_the_history`.
+
+### Wave 6 — Faster, and no room wasted
+
+- [ ] S6.1 The records of this wave, reviewed
+- [ ] S6.2 Names, full text, and the embedding of the query start together; none waits for another
+- [ ] S6.3 The table of names and the list of extensions follow a commit by its difference
+- [ ] S6.4 A replaced search stops inside SQLite and inside the vector scan; the same text is
+  not searched twice; replaced searches never make the engine "busy"
+- [ ] S6.5 Equal passages take one place among the candidates, and one document only some
+- [ ] S6.6 Equal vectors are read once
+- [ ] S6.7 A search for one function word alone has a limit of rows
+- [ ] S6.8 A search with a filter reads only the best passages
+- [ ] S6.9 Measure the 40 ms outside the full text by stage, and remove the copies of texts
+- [ ] S6.10 Report S1 to S5 on the tier of the gates, the desk copy (median, p95, maximum), and
+  the synthetic index of 4.6 million passages, by stage. If the vector scan alone breaks S2
+  there, approximate search gets its own plan
+
+**Acceptance:** on the desk copy p95 and maximum are below those of
+[`evidence.md`](evidence.md) section 6; the results do not change, except in S6.5.
+**Gates:** S1 to S5; Q2 and Q3 for S6.5; R1 and R2.
+**Tests:** `the_dense_stage_starts_before_the_quick_list_is_sent`,
+`a_vector_commit_does_not_reload_names`, `names_after_a_commit_equal_a_full_reload`,
+`a_cancelled_search_leaves_sqlite_within_the_budget`,
+`equal_passages_take_one_candidate_slot`, `distinct_scan_equals_the_full_scan`.
+
+### Wave 7 — A reranker that adds
+
+- [ ] S7.1 Compare, within S6: 10, 20, 30 documents; one or two passages; with and without the
+  name and folder in what it reads
+- [ ] S7.2 The promised tests of SPEC-0010-R45 and R49, for the new rule
+- [ ] S7.3 ADR: on or off by default, by gate Q6 (at least 3.0 points, significant, within S6)
+
+**Acceptance:** with the reranker on, no kind of query is worse than without it, beyond Q2.
+The first numbers (−1.2 points on average) say that it stays off by default.
+**Gates:** Q2, Q6, S6.
+**Tests:** `rerank_call_uses_configured_options`, `search_completes_while_reranker_holds_a_barrier`.
+
+### Wave 8 — What goes into the index
+
+Each step is a comparison on the ruler of Wave 1. A change needs its own ADR, because it asks
+for new indexing; a tie keeps what exists.
+
+- [ ] S8.1 Size of the passages: the window of today, `structure-384-48`, `structure-256-32`.
+  This does S5.2 to S5.4 of `2026-12-05-sota-vector-and-storage-engine`
+- [ ] S8.2 Embedding model: ADR-0048 made today's model final without running the two other
+  finalists again. Run the three as they would be delivered (license first, ADR-0022). Another
+  winner supersedes ADR-0043 and ADR-0048
+- [ ] S8.3 No vectors for minified and generated code
+- [ ] S8.4 Data and configuration files with and without vectors, and the recipe that turns code
+  into comments and declarations: quality, size, indexing time
+- [ ] S8.5 Hidden context of documents and of recognized text, diversity, very short passages,
+  and the factor for repeated text: keep, change, or remove each
+- [ ] S8.6 The ADRs, and how an existing index changes in the background without a gap
+
+**Acceptance:** one report with every comparison and its interval.
+**Gates:** Q1 to Q3; I3, R3, R4, and D2.
+**Tests:** `minified_code_gets_no_vectors`, `a_new_recipe_keeps_the_old_one_serving`.
+
+### Wave 9 — A question in one language, a document in the other
+
+- [ ] S9.1 On half A of `sdc-xlang-dev-v1`: why meaning alone reaches 34.9 and the whole search
+  27.0 (today 19.8)
+- [ ] S9.2 At most three candidates, written down first; for example, more weight for meaning
+  when the best results by meaning are in another language than the question
+- [ ] S9.3 Half B, once. Adopt, with an ADR, only if nothing else falls beyond Q2
+
+**Acceptance:** better on half B outside the interval, or closed with the reason written down.
+**Gates:** Q2.
+**Tests:** `a_question_in_another_language_raises_the_share_of_meaning` (if adopted).
+
+### Wave 10 — Close
+
+- [ ] S10.1 Table of expired decisions, indexes of ADRs and specs, architecture text, changelog,
+  and the items of the maintainer queue that this plan answers (S4.8, S8.1, S8.4) or makes
+  obsolete (the check of ADR-0083 on a real weak machine)
+- [ ] S10.2 Final report: application of today against the end of the plan, on every set, and
+  each line of [`findings.md`](findings.md) checked
+
+**Acceptance:** the "Done when" above. **Tests:** the whole suite of AGENTS §5.
+
+## Affected files and modules
+
+- `crates/seeky-core` (`ranking.rs`, `storage.rs`, `snippet.rs`, `normalize.rs`, a module for
+  word forms and function words), `crates/seeky-search` (all of it), `crates/seeky-store`
+  (`db.rs`, `bm25.rs`, `high_df.rs`, `function_words.rs`, `ocr.rs`, `writer.rs`, `index.rs`,
+  `flat_vector.rs`, `history.rs`), `crates/seeky-engine` (`engine.rs`, `session.rs`),
+  `crates/seeky-infer` (the manifest), `crates/seeky-extract` (previews), `crates/seeky-eval`,
+  `tools/seeky-bench`, `tools/sdc-generator`
+- `apps/desktop/src/search`, `preview`, `api`, `i18n`; `apps/desktop/src-tauri/src`
+- `bench/`, `.github/workflows/smoke-gate.yml`, `docs/`
+
+| Public contract | Change | An existing install or caller |
+|---|---|---|
+| `SearchHit` | new fields: the hit is a passage or a file; copies; words found | old fields stay |
+| `SearchRequest` | new fields: the user is typing; offset from UTC | absent means today's behavior |
+| `Engine::search` | runs the pipeline of the application, not the frozen one | only the evaluator and tests call it |
+| `UnitRef`, `LexicalIndex`, `FilenameIndex` | a file as a unit; evidence per word | inside the workspace only |
+| `RankingConfig` | version 3 | not saved in any install; `seeky-bench` refuses version 2 by name, as today with an unknown version |
+| Query language | a bare date is text; `after:`, `before:`, `date:` are new; `in:` takes a folder name | in the notes of the release |
+| Model manifest | an optional field: the usual difference of meaning | absent means that the rule is off |
+| `store_meta` | version of derived sets; mark of the identity backfill | computed once, in the background |
+| `files.content_hash` of files with recognized text | the identity of the recognized text | written once; an older version reads it |
+| `seeky-bench` | `eval` without `ranking` measures the application; two new commands | records say which pipeline ran |
+
+## Risks and rollback
+
+- **A score fitted to searches made from the documents.** Counterweights: judged questions,
+  guards in the fit, the blind pairs, and a flat optimum (911 of 1,296 settings are within
+  1 point of the best; 410 respect every guard).
+- **The guard for conceptual questions is weak today**: the old sets have only 37 of them. S1.6
+  brings at least 50 to each split. If S4.8 finds no setting that respects every guard, the plan
+  does not trade one kind of question for another: Wave 9 then comes before S4.11.
+- **People know the order of today**: 50 % of the first ten results of the history stay. This
+  is why the blind pairs come before the default changes.
+- **`unsafe` code inside FTS5.** One small module, a comment for each block, a reference
+  implementation, and tests with random expressions. Without it the evidence is computed from
+  the stored passages, which is slower.
+- **Files without text add noise.** They only enter with words of the name or folder.
+- **Rollback.** Waves 1 to 7 and 9 change neither the schema nor the index: reverting the pull
+  request is enough. The new score has a switch until S4.11. The identity of scans can stay
+  after a revert.
+
+## Open questions
+
+| # | Question | Options | Recommendation | Blocks |
+|---|---|---|---|---|
+| 1 | May the history remember which result was opened? ADR-0045 forbids it today: no result, no identifier, no path | no; yes, with a new ADR, a step of the database schema (older versions cannot open the index afterwards), and its own pull request | no: the desk check and the blind pairs give what this plan needs without keeping more about the user | nothing |
+| 2 | Who judges the 30 blind pairs? | the maintainer; a second person as well | the maintainer | S4.12 |
+| 3 | When does a release go out? | after Wave 4; after Wave 5; at the end | after Waves 2, 4 and 5: that is what a user notices | nothing |
+
+## Decisions
+
+### D1 — One plan or several? (2026-12-25)
+
+- By: llm:claude-opus-5-6
+- Options: one plan for each subject; one plan with a table of all findings
+- Chosen: one plan, because the maintainer asked that nothing be left behind, and the parts
+  share the ruler of Wave 1. Each wave is a pull request that can land and stop on its own.
+- Revert: split the waves that are not started into plans, and move their lines of `findings.md`
+
+### D2 — Is the reranker on by default? (2026-12-25)
+
+- By: llm:claude-opus-5-6
+- Options: on, as proposed to the maintainer before this plan; off until measured again
+- Chosen: off until S7.3. For words of the content it raised the first place from 21 to 39 %
+  on top of today's order. On top of the new score it takes away 1.2 points on average when it
+  is added, and more when it replaces the order.
+- Revert: S7.3 decides with the new sets
+
+### D3 — What the review of this plan changed (2026-12-25)
+
+- By: llm:claude-opus-5-6, after a read-only review by an agent that did not write the plan.
+  It is not an approval.
+- All of its 20 points were checked in the code and accepted. The main ones: the frozen pipeline
+  goes first and not last; the old sets repeat their questions, so intervals are now counted by
+  distinct question; repetition still won over a second word, so the score saturates faster; the
+  cases without a value have rules; the opened result leaves the plan because of ADR-0045; the
+  reranker adds to the score before the new default; every wave names its records and gates.
+
+## Log
+
+- 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
+  screen, and changed after an independent review (D3); waits for approval.
