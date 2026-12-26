@@ -295,7 +295,7 @@ are equal.
   change is lost (SPEC-0008-R38)
 - [x] S2.18 Before S2.3, and without a change of behavior: the pipeline names what it ranks as
   a unit (`UnitRef`), not as a passage
-- [ ] S2.19 A file that is renamed or moved keeps the record of its reading: why it has no text,
+- [x] S2.19 A file that is renamed or moved keeps the record of its reading: why it has no text,
   and that its pages wait for recognition (B26)
 - [x] S2.20 A page or a picture that is too large for recognition is made smaller, not refused, and
   pages whose recognition failed are tried again once after an update that can read them (B29, B30)
@@ -1153,3 +1153,9 @@ for new indexing; a tie keeps what exists.
   `seeky-bench` refuses a run in which an index did not answer. An upgrade by the reranker could have replaced a list
   that lacks an index with an older one; corrected, with a test. 23 errors put back on purpose were found by the tests.
   Next to the filters of S2.8: when no file passes, no index is asked and none is missing.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.19: a rename or a move takes the ended jobs of a file along, and arms only those
+  that still waited or that ended because the file had left. Corrected while it was built: a file that was left out was
+  read again at its new place and got its record back at that price; the record was lost for good only where the text
+  was complete (a scan that waits for recognition). Found beside it and fixed: B31. Two tests that count jobs no longer
+  depend on when the system tells the same change, and the unit tests of the engine no longer depend on the free memory
+  of the computer.

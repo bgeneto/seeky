@@ -252,10 +252,7 @@ fn rename_detected_by_file_identity_keeps_file_id() -> common::TestResult {
     assert_eq!(report.renamed, 1, "{report:?}");
     assert_eq!(report.created, 0, "{report:?}");
     assert_eq!(report.removed, 0, "{report:?}");
-    assert!(
-        report.enqueued >= 1,
-        "the renamed path's jobs re-arm: {report:?}"
-    );
+    assert_eq!(report.enqueued, 0, "no job waited: {report:?}");
 
     let document = engine.document(&doc_id)?;
     assert!(

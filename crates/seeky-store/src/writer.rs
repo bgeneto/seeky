@@ -2000,6 +2000,10 @@ fn rename_prefix(
     }
     let root_path = db::root_path(conn, root_id)?;
     let moving = files_under_rel_path(conn, root_id, from)?;
+    if moving.is_empty() {
+        // A rename told twice: the rows are at the destination already.
+        return Ok(());
+    }
     let moving_ids: BTreeSet<i64> = moving.iter().map(|(id, _)| *id).collect();
     for (id, _) in files_under_rel_path(conn, root_id, to)? {
         if !moving_ids.contains(&id) {
@@ -2045,11 +2049,11 @@ fn rename_prefix(
 }
 
 /// Point one file row at a new path, keeping its `FileId`, passages, vectors,
-/// and OCR rows (SPEC-0007-R23, R28, R52). A row already at the destination
-/// (a rename over an indexed file) is deleted first, releasing its cache keys
-/// as orphans; `doc_id` follows the path hash so a new file at the old path
-/// never collides on `files.doc_id`. `root_id`, when given, moves the row to
-/// another root (SPEC-0007-R52 cross-root move).
+/// OCR rows, and ended jobs (SPEC-0007-R23, R28, R52). A row already at the
+/// destination (a rename over an indexed file) is deleted first, releasing its
+/// cache keys as orphans; `doc_id` follows the path hash so a new file at the
+/// old path never collides on `files.doc_id`. `root_id`, when given, moves the
+/// row to another root (SPEC-0007-R52 cross-root move).
 #[allow(clippy::too_many_arguments)]
 fn rename_file(
     conn: &Connection,
@@ -2090,17 +2094,29 @@ fn rename_file(
         // The row is kept under the root's id.
         status_rows::forget_file(conn, id.0)?;
     }
-    let changed = conn
-        .execute(
-            "UPDATE files SET root_id = COALESCE(?1, root_id), rel_path = ?2, path = ?3,
+    let old: Option<(String, String)> = conn
+        .prepare_cached("SELECT root_id, rel_path FROM files WHERE id = ?1")
+        .and_then(|mut statement| {
+            statement
+                .query_row([id.0], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
+        .map_err(sqlite_to_store_error)?;
+    let Some((old_root, old_rel_path)) = old else {
+        return Err(StoreError::NotFound(EntityKind::File));
+    };
+    jobs::take_ended_along(
+        conn,
+        (&old_root, &old_rel_path),
+        (root_id.unwrap_or(&old_root), rel_path),
+    )?;
+    conn.execute(
+        "UPDATE files SET root_id = COALESCE(?1, root_id), rel_path = ?2, path = ?3,
                     doc_id = ?4, title = ?5, ext = ?6
              WHERE id = ?7",
-            params![root_id, rel_path, path, doc_id, title, ext, id.0],
-        )
-        .map_err(sqlite_to_store_error)?;
-    if changed == 0 {
-        return Err(StoreError::NotFound(EntityKind::File));
-    }
+        params![root_id, rel_path, path, doc_id, title, ext, id.0],
+    )
+    .map_err(sqlite_to_store_error)?;
     touched.insert(id.0);
     delta.status.refresh(id.0);
     Ok(())

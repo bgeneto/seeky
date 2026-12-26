@@ -12,19 +12,20 @@ mod common;
 use common::{RecordingEvents, TestDir, TestResult, config};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GenerationId, GovernorHint, GovernorMode, ImageInput,
-    IndexerEvent, InferError, JobErrorKind, JobOutcome, JobState, JobTrigger, Lane, Modality,
-    ModelRole, NewJob, OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrLine, OcrPageText,
-    Precision, ProviderKind, RelPath, TaggedVector, TextEmbedder, band_for_change,
+    IndexerEvent, IndexerEventReceiver, InferError, JobErrorKind, JobOutcome, JobState, JobTrigger,
+    Lane, Modality, ModelRole, NewJob, OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrLine,
+    OcrPageText, Precision, ProviderKind, RelPath, Root, TaggedVector, TextEmbedder,
+    band_for_change,
 };
 use seeky_engine::indexing::{
     FakeClock, OcrLane, OcrMemorySignal, OcrPassHooks, OcrRasterizers, OcrRunConfig, now_ms,
 };
-use seeky_engine::{Engine, SearchRequest};
+use seeky_engine::{Engine, SearchRequest, TestWatchEvent};
 use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
 use seeky_store::{Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const DIMENSION: usize = 8;
@@ -566,6 +567,252 @@ fn capability_becoming_ready_reenqueues_candidates_without_reextraction() -> Tes
         JobTrigger::OcrBackfill,
         "re-enqueue used JobTrigger::OcrBackfill"
     );
+    Ok(())
+}
+
+// SPEC-0002-R71, SPEC-0007-R52: a scan that is renamed before recognition is
+// there still waits for it, and is recognized once.
+#[test]
+fn a_renamed_scan_still_waits_for_its_recognition() -> TestResult {
+    let test_dir = TestDir::new("ocr-renamed-scan")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(
+        corpus.join("scanned.html"),
+        "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+    )?;
+
+    let engine = Engine::open_with_ocr_for_test(
+        config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::new(CountingEmbedder::new()),
+        ocr_lane(OcrRunConfig::default()),
+    )?;
+    engine.index_path(&corpus)?;
+    wait_for_idle(&engine);
+
+    let root = engine.list_roots()?.into_iter().next().unwrap();
+    engine.set_root_watching(&root.id, false)?;
+    let folder = Path::new(&root.path);
+    let (old, new) = (folder.join("scanned.html"), folder.join("sub/renamed.html"));
+    std::fs::create_dir_all(folder.join("sub"))?;
+    std::fs::rename(&old, &new)?;
+    engine.submit_watch_events_for_test(
+        &root.id,
+        vec![
+            TestWatchEvent::RenameFrom(old),
+            TestWatchEvent::RenameTo(new),
+        ],
+    )?;
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(10)));
+    wait_for_idle(&engine);
+
+    let ocr_engine = Arc::new(CountingOcrEngine::new("recovered scan text"));
+    let reenqueued = engine.install_ocr_engine(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>)?;
+    assert_eq!(reenqueued, 1, "the renamed scan still waits");
+    wait_for_idle(&engine);
+    assert_eq!(ocr_engine.calls(), vec![1]);
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir);
+    let snapshot = store.read()?;
+    let file = snapshot
+        .file_id_by_rel_path(&root.id, "sub/renamed.html")?
+        .expect("the renamed row");
+    assert!(!snapshot.passages_for_file(file)?.is_empty());
+    Ok(())
+}
+
+/// An embedder that stays in its call while the test holds `gate`. The
+/// semantic lane takes one job at a time, so every later semantic job waits.
+struct GatedEmbedder {
+    inner: CountingEmbedder,
+    gate: Mutex<()>,
+    entered: AtomicUsize,
+}
+
+impl GatedEmbedder {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: CountingEmbedder::new(),
+            gate: Mutex::new(()),
+            entered: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl TextEmbedder for GatedEmbedder {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn dimension(&self) -> u32 {
+        self.inner.dimension()
+    }
+
+    fn embed_query(&self, text: &str) -> Result<TaggedVector, InferError> {
+        self.inner.embed_query(text)
+    }
+
+    fn embed_passages(
+        &self,
+        passages: &[&str],
+        cancel: &CancelToken,
+    ) -> Result<Vec<TaggedVector>, InferError> {
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        drop(self.gate.lock());
+        self.inner.embed_passages(passages, cancel)
+    }
+
+    fn apply_governor_hint(&self, _hint: GovernorHint) -> Result<(), InferError> {
+        Ok(())
+    }
+}
+
+/// What [`engine_in_its_first_embedding`] gives. The guard comes last, so that
+/// it is dropped before the engine, whose shutdown waits for the lane.
+type BusyEngine<'a> = (Engine, Root, IndexerEventReceiver, MutexGuard<'a, ()>);
+
+/// An engine on a folder of one note, whose semantic lane is in the job of
+/// that note. The receiver has the events from before that note.
+fn engine_in_its_first_embedding<'a>(
+    test_dir: &TestDir,
+    embedder: &'a Arc<GatedEmbedder>,
+) -> Result<BusyEngine<'a>, Box<dyn std::error::Error>> {
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let engine = Engine::open_with_ocr_for_test(
+        config(test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::clone(embedder) as Arc<dyn TextEmbedder>,
+        ocr_lane(OcrRunConfig::default()),
+    )?;
+    // The folder is still empty: this call waits for the jobs it makes.
+    engine.index_path(&corpus)?;
+    let root = engine.list_roots()?.into_iter().next().unwrap();
+    // The test hands in the changes itself. The watcher would report them a
+    // second time, at any moment.
+    engine.set_root_watching(&root.id, false)?;
+    let events = engine.index_control().subscribe();
+    let held = embedder.gate.lock().unwrap();
+    let note = Path::new(&root.path).join("notes.txt");
+    std::fs::write(
+        &note,
+        "Plain text document that keeps the semantic lane busy.\n",
+    )?;
+    engine.submit_watch_events_for_test(&root.id, vec![TestWatchEvent::Create(note)])?;
+    assert!(wait_until(|| embedder.entered.load(Ordering::SeqCst) == 1));
+    Ok((engine, root, events, held))
+}
+
+/// Wait until the watched changes are taken in and the fast lane is done.
+fn wait_for_fast_lane(engine: &Engine) {
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(10)));
+    let control = engine.index_control();
+    assert!(wait_until(|| {
+        control
+            .status()
+            .lanes
+            .iter()
+            .any(|lane| lane.lane == Lane::Fast && lane.pending == 0 && lane.in_flight == 0)
+    }));
+}
+
+/// Rename on disk and tell the watcher.
+fn rename_watched(engine: &Engine, root: &Root, from: &str, to: &str) -> TestResult {
+    let folder = Path::new(&root.path);
+    let (from, to) = (folder.join(from), folder.join(to));
+    std::fs::rename(&from, &to)?;
+    engine.submit_watch_events_for_test(
+        &root.id,
+        vec![
+            TestWatchEvent::RenameFrom(from),
+            TestWatchEvent::RenameTo(to),
+        ],
+    )?;
+    Ok(())
+}
+
+// SPEC-0002-R71, SPEC-0007-R52: a rename while the semantic job of a scan still
+// waits arms that job only. The reading had ended, so it keeps its record and
+// does not run again.
+#[test]
+fn a_scan_renamed_before_its_semantic_job_keeps_its_record() -> TestResult {
+    let test_dir = TestDir::new("ocr-renamed-while-waiting")?;
+    let embedder = GatedEmbedder::new();
+    let (engine, root, events, held) = engine_in_its_first_embedding(&test_dir, &embedder)?;
+    let scan = Path::new(&root.path).join("scanned.html");
+    std::fs::write(
+        &scan,
+        "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+    )?;
+    engine.submit_watch_events_for_test(&root.id, vec![TestWatchEvent::Create(scan)])?;
+    wait_for_fast_lane(&engine);
+
+    rename_watched(&engine, &root, "scanned.html", "renamed.html")?;
+    wait_for_fast_lane(&engine);
+    drop(held);
+    wait_for_idle(&engine);
+    let readings = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| {
+            matches!(
+                event,
+                IndexerEvent::JobFinished {
+                    lane: Lane::Fast,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(readings, 2, "the note and the scan, each read once");
+
+    let ocr_engine = Arc::new(CountingOcrEngine::new("recovered scan text"));
+    let reenqueued = engine.install_ocr_engine(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>)?;
+    assert_eq!(reenqueued, 1, "the renamed scan still waits");
+    wait_for_idle(&engine);
+    assert_eq!(ocr_engine.calls(), vec![1]);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R52: a file that changed before its folder was renamed is read
+// again, although only its semantic job still waited.
+#[test]
+fn a_changed_file_in_a_renamed_folder_is_read_again() -> TestResult {
+    let test_dir = TestDir::new("ocr-renamed-changed")?;
+    let embedder = GatedEmbedder::new();
+    let (engine, root, _events, held) = engine_in_its_first_embedding(&test_dir, &embedder)?;
+    let folder = Path::new(&root.path).join("inbox");
+    std::fs::create_dir_all(&folder)?;
+    let note = folder.join("changed.txt");
+    std::fs::write(
+        &note,
+        "The first wording of this note, long enough to keep.\n",
+    )?;
+    engine.submit_watch_events_for_test(&root.id, vec![TestWatchEvent::Create(note.clone())])?;
+    wait_for_fast_lane(&engine);
+
+    std::fs::write(
+        &note,
+        "The second wording of this note, which is a longer one.\n",
+    )?;
+    rename_watched(&engine, &root, "inbox", "archive")?;
+    wait_for_fast_lane(&engine);
+    drop(held);
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir);
+    let snapshot = store.read()?;
+    let file = snapshot
+        .file_id_by_rel_path(&root.id, "archive/changed.txt")?
+        .expect("the renamed row");
+    let text: Vec<String> = snapshot
+        .passages_for_file(file)?
+        .into_iter()
+        .map(|passage| passage.text)
+        .collect();
+    assert!(text.concat().contains("second wording"), "{text:?}");
     Ok(())
 }
 

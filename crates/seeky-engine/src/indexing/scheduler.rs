@@ -1505,14 +1505,21 @@ fn rename_path(
     }
     let observed = FileSignature::from_metadata(&metadata);
     let from_path = absolute_path(&root.path, from.as_str());
-    let (file, had_pending) = {
+    let (file, waiting) = {
         let snapshot = inner.store.read()?;
         let unchanged = snapshot.document_signature(&from_path)? == Some(observed);
         let file = snapshot
             .file_id_by_rel_path(&root.id, from.as_str())?
             .filter(|_| unchanged && same_extension(from, to));
-        let pending = snapshot.pending_job_paths_under(&root.id, from.as_str())?;
-        (file, pending.iter().any(|path| path == from.as_str()))
+        let waiting = waiting_jobs(
+            inner,
+            &snapshot,
+            (&root.id, from),
+            (root, to),
+            observed_at_ms,
+            Some(observed),
+        )?;
+        (file, waiting)
     };
     let Some(id) = file else {
         remove_path(inner, root, from)?;
@@ -1527,12 +1534,9 @@ fn rename_path(
             path: to_path.to_string_lossy().to_string(),
         })?
         .wait()?;
-    // The old path's jobs end as vanished; its row has already moved.
+    // The old path's waiting jobs end as vanished; its row has already moved.
     remove_path(inner, root, from)?;
-    if had_pending {
-        rearm_path(inner, root, to, observed_at_ms, Some(observed))?;
-    }
-    Ok(())
+    arm_again(inner, waiting)
 }
 
 /// R52: a file moved between two indexed roots. An unchanged file with the
@@ -1559,7 +1563,7 @@ fn move_path(inner: &Arc<Inner>, change: &CrossRootMove) -> Result<(), IndexerEr
         .ok()
         .filter(std::fs::Metadata::is_file);
     let observed = metadata.as_ref().map(FileSignature::from_metadata);
-    let (file, had_pending) = match observed {
+    let (file, waiting) = match observed {
         Some(observed) if path_accepted(inner, &to_root, to) && same_extension(from, to) => {
             let snapshot = inner.store.read()?;
             let from_path = absolute_path(&from_root.path, from.as_str());
@@ -1567,10 +1571,11 @@ fn move_path(inner: &Arc<Inner>, change: &CrossRootMove) -> Result<(), IndexerEr
             let file = snapshot
                 .file_id_by_rel_path(&from_root.id, from.as_str())?
                 .filter(|_| unchanged);
-            let pending = snapshot.pending_job_paths_under(&from_root.id, from.as_str())?;
-            (file, pending.iter().any(|path| path == from.as_str()))
+            let old = (from_root.id.as_str(), from);
+            let waiting = waiting_jobs(inner, &snapshot, old, (&to_root, to), at, Some(observed))?;
+            (file, waiting)
         }
-        _ => (None, false),
+        _ => (None, Vec::new()),
     };
     let Some(id) = file else {
         remove_path(inner, &from_root, from)?;
@@ -1586,17 +1591,15 @@ fn move_path(inner: &Arc<Inner>, change: &CrossRootMove) -> Result<(), IndexerEr
             path: to_path.to_string_lossy().to_string(),
         })?
         .wait()?;
-    // The old root's jobs for the path end as vanished; the row has moved.
+    // The old root's waiting jobs for the path end as vanished; the row has
+    // moved.
     remove_path(inner, &from_root, from)?;
-    if had_pending {
-        rearm_path(inner, &to_root, to, at, observed)?;
-    }
-    Ok(())
+    arm_again(inner, waiting)
 }
 
 /// R52: a watched folder rename inside one root. Every file row under the
 /// folder moves with it; files whose signature changed get a modify job, and
-/// files that still had work pending get it back at the new path.
+/// jobs that still waited are armed at the new path.
 fn rename_folder(
     inner: &Arc<Inner>,
     root: &seeky_core::Root,
@@ -1604,11 +1607,25 @@ fn rename_folder(
     to: &RelPath,
     observed_at_ms: i64,
 ) -> Result<(), IndexerError> {
-    let (moved, pending) = {
+    let (moved, mut waiting) = {
         let snapshot = inner.store.read()?;
+        let mut waiting = std::collections::HashMap::new();
+        for old in snapshot.pending_job_paths_under(&root.id, from.as_str())? {
+            if let Some(new) = rebase_rel_path(&old, from.as_str(), to.as_str()) {
+                let jobs = waiting_jobs(
+                    inner,
+                    &snapshot,
+                    (&root.id, &RelPath(old.clone())),
+                    (root, &RelPath(new)),
+                    observed_at_ms,
+                    None,
+                )?;
+                waiting.insert(old, jobs);
+            }
+        }
         (
             snapshot.file_rel_paths_under(&root.id, from.as_str())?,
-            snapshot.pending_job_paths_under(&root.id, from.as_str())?,
+            waiting,
         )
     };
     inner
@@ -1625,32 +1642,29 @@ fn rename_folder(
     if exclusions.excludes(to.as_str(), true) {
         return remove_path(inner, root, to);
     }
-    let pending: std::collections::HashSet<String> = pending.into_iter().collect();
+    let mut settled = std::collections::HashSet::with_capacity(moved.len());
     for old in moved {
         let Some(new) = rebase_rel_path(&old, from.as_str(), to.as_str()) else {
             continue;
         };
+        settled.insert(new.clone());
         let new = RelPath(new);
         if exclusions.excludes(new.as_str(), false) {
             // A rule names the new place, and the row has already moved there.
             remove_path(inner, root, &new)?;
-        } else if pending.contains(&old) {
-            rearm_path(inner, root, &new, observed_at_ms, None)?;
         } else {
+            arm_again(inner, waiting.remove(&old).unwrap_or_default())?;
+            // A changed file is read again, whatever still waited.
             accept_path(inner, root, &new, JobTrigger::Watcher, observed_at_ms, None)?;
         }
     }
-    // Files the store did not hold yet (a new file in the moved folder).
+    // Files that no row brought along: new ones, and rows that were at the
+    // destination before.
     let to_path = absolute_path(&root.path, to.as_str());
     let root_path = std::path::Path::new(&root.path);
     for file in crate::indexer::scan_root(root_path, &to_path, &exclusions) {
         let rel = rel_path_of(root_path, &file);
-        let known = inner
-            .store
-            .read()?
-            .file_id_by_rel_path(&root.id, rel.as_str())?
-            .is_some();
-        if !known {
+        if !settled.contains(rel.as_str()) {
             accept_path(inner, root, &rel, JobTrigger::Watcher, observed_at_ms, None)?;
         }
     }
@@ -1691,36 +1705,35 @@ fn same_extension(from: &RelPath, to: &RelPath) -> bool {
     ext(from) == ext(to)
 }
 
-/// Enqueue one path's jobs again after a rename moved its pending work: the
-/// fast lane's signature guard makes its job a no-op, and the semantic lane
-/// embeds only what the cache misses.
-fn rearm_path(
+/// The jobs of a renamed file that still waited under its old path, made for
+/// the new one. Read them before the rename: it takes the ended jobs away.
+fn waiting_jobs(
     inner: &Arc<Inner>,
-    root: &seeky_core::Root,
-    rel_path: &RelPath,
+    snapshot: &seeky_store::ReadSnapshot,
+    (from_root, from): (&str, &RelPath),
+    (to_root, to): (&seeky_core::Root, &RelPath),
     observed_at_ms: i64,
     observed: Option<FileSignature>,
-) -> Result<(), IndexerError> {
-    if !path_accepted(inner, root, rel_path) {
-        return Ok(());
+) -> Result<Vec<NewJob>, IndexerError> {
+    if !path_accepted(inner, to_root, to) {
+        return Ok(Vec::new());
     }
-    let jobs = {
-        let snapshot = inner.store.read()?;
-        let band = band_for_change(
-            JobTrigger::Watcher,
-            observed_at_ms,
-            observed.map(|signature| signature.modified_ns / 1_000_000),
-            observed.map(|signature| signature.size),
-        );
-        new_jobs(
-            inner,
-            &snapshot,
-            &root.id,
-            rel_path,
-            JobTrigger::Watcher,
-            band,
-        )?
-    };
+    let band = band_for_change(
+        JobTrigger::Watcher,
+        observed_at_ms,
+        observed.map(|signature| signature.modified_ns / 1_000_000),
+        observed.map(|signature| signature.size),
+    );
+    let jobs = new_jobs(inner, snapshot, &to_root.id, to, JobTrigger::Watcher, band)?;
+    Ok(super::reconcile::jobs_to_arm_again(
+        snapshot,
+        (from_root, from.as_str()),
+        jobs,
+    )?)
+}
+
+/// Enqueue the jobs that a rename took from their old path.
+fn arm_again(inner: &Arc<Inner>, jobs: Vec<NewJob>) -> Result<(), IndexerError> {
     if jobs.is_empty() {
         return Ok(());
     }

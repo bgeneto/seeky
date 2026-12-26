@@ -1108,6 +1108,44 @@ fn watched_folder_rename_keeps_every_file_id() -> common::TestResult {
     Ok(())
 }
 
+// SPEC-0007-R52: a folder rename that the system tells twice leaves the rows
+// that the first message moved; a file that changed since is read again.
+#[test]
+fn a_folder_rename_told_twice_keeps_every_file_id() -> common::TestResult {
+    let test_dir = TestDir::new("folder-rename-twice")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus.join("docs/a.txt"), &long_document(3))?;
+    write(&corpus.join("docs/deep/b.txt"), &long_document(4))?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/folder-rename-twice")?;
+    index_and_wait(&engine, &corpus, 2)?;
+    let (root_id, root) = only_root(&engine)?;
+    let b = engine.file_id_for_test(&root_id, "docs/deep/b.txt")?;
+    let (docs, papers) = (root.join("docs"), root.join("papers"));
+    // The system tells the same changes at a time of its own.
+    engine.set_root_watching(&root_id, false)?;
+
+    rename_on_disk(&docs, &papers)?;
+    watch_rename(&engine, &root_id, &docs, &papers)?;
+    assert!(wait_for_row(&engine, &root_id, "papers/deep/b.txt"));
+    let events = engine.index_control().subscribe();
+    let embedded = embedder.passages();
+    write(&papers.join("a.txt"), &paragraph(77))?;
+    watch_rename(&engine, &root_id, &docs, &papers)?;
+
+    // The changed file is read, so the second message was worked off.
+    assert!(wait_until(
+        || lanes_idle(&engine) && embedder.passages() > embedded
+    ));
+    assert_eq!(engine.file_id_for_test(&root_id, "papers/deep/b.txt")?, b);
+    let fast = finished_jobs(&events)
+        .into_iter()
+        .filter(|(lane, _)| *lane == seeky_core::Lane::Fast)
+        .count();
+    assert_eq!(fast, 1, "only the changed file is read");
+    engine.shutdown()?;
+    Ok(())
+}
+
 // SPEC-0007-R52: the rename updates `doc_id`, so a new file at the old path
 // indexes without a collision.
 #[test]
@@ -1157,6 +1195,8 @@ fn renamed_with_changed_signature_gets_one_modify_job() -> common::TestResult {
     let (engine, _embedder) = fake_engine(&test_dir, "fake/rename-changed")?;
     index_and_wait(&engine, &corpus, 1)?;
     let (root_id, root) = only_root(&engine)?;
+    // The system tells the same change at a time of its own.
+    engine.set_root_watching(&root_id, false)?;
     let events = engine.index_control().subscribe();
 
     std::fs::rename(root.join("renewal.txt"), root.join("edited.txt"))?;

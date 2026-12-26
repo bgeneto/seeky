@@ -80,6 +80,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | B28 | When a recognized page brings a new date to a scan, the text index gets it, and the vector of the first passage keeps the old context | E | S2.2 |
 | B29 | A scanned page of A3, or a scan that was stored at 72 dots per inch, is never recognized: drawn at 300 dots per inch it is above the limit of pixels, and Seeky refuses it instead of drawing it smaller. This is the reason of all five PDFs whose recognition failed. Pictures have the same limit: 14 of 11,388 are refused | S | S2.20 |
 | B30 | A page whose recognition failed once is never tried again, also not after an update that can read it | E | S2.20 |
+| B31 | When the system tells the rename of a folder twice, the second message deletes the rows that the first one moved, and all files of the folder are read again | E | S2.19 |
 | B22 | A page that is recognized again goes to the end of the file: the preview shows it after the last page, and the file has no first passage (the cause of B4). No file of the real copy has it yet | E | S2.2 |
 
 ## C. How we measure

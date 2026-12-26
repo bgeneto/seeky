@@ -10,15 +10,16 @@ mod common;
 
 use common::{NoopEvents, TestDir, TestResult, config};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, DocumentFormat, ExtractRecipe, FileSignature, GovernorHint,
-    GovernorMode, ImageInput, InferError, Modality, ModelRole, OcrCapabilityIdentity, OcrEngine,
-    OcrPageText, Precision, ProviderKind, SearchRequest, TaggedVector, TextEmbedder,
+    ActiveModelDescriptor, CancelToken, DocumentFormat, ExtractRecipe, FileSignature, GenerationId,
+    GovernorHint, GovernorMode, ImageInput, InferError, JobErrorKind, JobState, Lane, Modality,
+    ModelRole, OcrCapabilityIdentity, OcrEngine, OcrPageText, Precision, ProviderKind,
+    SearchRequest, TaggedVector, TextEmbedder,
 };
-use seeky_engine::Engine;
 use seeky_engine::indexing::{
     DocumentRasterizers, NoMemoryPressure, OcrLane, OcrPassHooks, OcrRasterizers, OcrRunConfig,
     SystemClock,
 };
+use seeky_engine::{Engine, TestWatchEvent};
 use seeky_extract::PageRasterizer;
 use seeky_store::{FileRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::{Path, PathBuf};
@@ -677,5 +678,113 @@ fn standalone_image_ocr_end_to_end_filters_small_and_irrelevant() -> TestResult 
     );
 
     engine.shutdown()?;
+    Ok(())
+}
+
+/// The state and the typed reason of the fast and the semantic job of a path.
+type Record = [Option<(JobState, Option<JobErrorKind>)>; 2];
+
+fn record_of(snapshot: &seeky_store::ReadSnapshot, root: &str, rel_path: &str) -> Record {
+    let generation = snapshot.text().unwrap().generation;
+    [(Lane::Fast, GenerationId(0)), (Lane::Semantic, generation)].map(|(lane, generation)| {
+        snapshot
+            .job_row(root, rel_path, lane, generation)
+            .unwrap()
+            .map(|job| (job.state, job.last_error))
+    })
+}
+
+// SPEC-0002-R71, SPEC-0007-R52: a renamed or moved file takes along why its
+// reading gave no text.
+#[test]
+fn a_renamed_file_keeps_the_record_of_its_reading() -> TestResult {
+    let test_dir = TestDir::new("img-ocr-renamed-record")?;
+    let (first, second) = (test_dir.join("first"), test_dir.join("second"));
+    std::fs::create_dir_all(&first)?;
+    std::fs::create_dir_all(&second)?;
+    let picture = make_bmp(160, 160, 220, 40, 40);
+    for name in ["stays.txt", "renamed.txt", "moved.txt"] {
+        std::fs::write(first.join(name), "")?;
+    }
+    for name in ["stays.bmp", "renamed.bmp", "moved.bmp"] {
+        std::fs::write(first.join(name), &picture)?;
+    }
+    std::fs::write(
+        second.join("note.txt"),
+        "A note about the quarterly review.\n",
+    )?;
+
+    // No recognition engine: the pictures wait for one.
+    let engine = Engine::open_with_embedder_for_test(
+        config(&test_dir),
+        Arc::new(NoopEvents),
+        Arc::new(DeterministicEmbedder::new()),
+    )?;
+    engine.set_image_ocr(true)?;
+    engine.index_path(&first)?;
+    engine.index_path(&second)?;
+    wait_for_idle(&engine);
+    let root = |name: &str| {
+        engine
+            .list_roots()
+            .unwrap()
+            .into_iter()
+            .find(|root| Path::new(&root.path).ends_with(name))
+            .unwrap()
+    };
+    let (first, second) = (root("first"), root("second"));
+    // The test hands in the changes itself.
+    for root in [&first, &second] {
+        engine.set_root_watching(&root.id, false)?;
+    }
+    let (from, to) = (Path::new(&first.path), Path::new(&second.path));
+
+    let renames = [
+        (from, "renamed.txt", &first, "sub/blank.txt"),
+        (from, "renamed.bmp", &first, "sub/holiday.bmp"),
+        (from, "moved.txt", &second, "moved.txt"),
+        (from, "moved.bmp", &second, "moved.bmp"),
+    ];
+    std::fs::create_dir_all(from.join("sub"))?;
+    for (old_root, old, new_root, new) in renames {
+        let (old, new) = (old_root.join(old), Path::new(&new_root.path).join(new));
+        std::fs::rename(&old, &new)?;
+        engine.submit_watch_batch_for_test(vec![
+            (first.id.clone(), TestWatchEvent::RenameFrom(old)),
+            (new_root.id.clone(), TestWatchEvent::RenameTo(new)),
+        ])?;
+    }
+    assert!(to.join("moved.txt").exists());
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(10)));
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+
+    let data = config(&test_dir).data_dir;
+    let store = Store::open(
+        StoreConfig::new(data.clone()),
+        Arc::new(VolumeDiskSpace::new(data)),
+    )?;
+    let snapshot = store.read()?;
+    for (_, old, new_root, new) in renames {
+        let twin = if old.ends_with("txt") {
+            "stays.txt"
+        } else {
+            "stays.bmp"
+        };
+        let expected = record_of(&snapshot, &first.id, twin);
+        assert!(expected.iter().all(Option::is_some), "{twin}: {expected:?}");
+        assert_eq!(record_of(&snapshot, &new_root.id, new), expected, "{new}");
+        assert_eq!(record_of(&snapshot, &first.id, old), [None, None], "{old}");
+    }
+    for (name, reason) in [
+        ("stays.txt", JobErrorKind::Empty),
+        ("stays.bmp", JobErrorKind::ImageOnly),
+    ] {
+        assert_eq!(
+            record_of(&snapshot, &first.id, name)[0],
+            Some((JobState::Skipped, Some(reason))),
+            "{name}"
+        );
+    }
     Ok(())
 }
