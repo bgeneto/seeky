@@ -1407,3 +1407,7 @@ for new indexing; a tie keeps what exists.
   model manifest may name the usual range of the cosine. Nothing uses it yet.
 - 2026-12-26 — llm:claude-opus-5-6 — S4.3: the table of names says for every candidate which words of the query its name
   and its folders have, and how many words the name has.
+- 2026-12-26 — llm:claude-opus-5-6 — The gate O2 with large pictures: the tool counts the decoding now (C60). Before:
+  802 MB for an A4 page, 904 to 956 MB for RGB pictures of 16.7 and 40 million pixels, and above the limit for
+  transparency (1,067) and progressive JPEG (1,021 and 1,140). After: at most 986 MB; progressive JPEG and 16-bit
+  pictures that need more than 200 MB are refused (ADR-0113).

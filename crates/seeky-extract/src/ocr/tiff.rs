@@ -5,7 +5,7 @@
 //! Group 3. This module walks the chain of directories, hands the decoders the
 //! file with the wanted directory first, and decodes those pictures.
 
-use super::image::{ImageDecodeCaps, ImageDecodeError, decode_rgb, exceeds_pixel_cap};
+use super::image::{ImageDecodeCaps, ImageDecodeError, MemoryLimit, decode_rgb, exceeds_pixel_cap};
 use fax::maps::{Mode, black, mode, white};
 use fax::{BitReader, ByteReader};
 use std::collections::HashSet;
@@ -289,6 +289,7 @@ pub(crate) fn decode_page(
     bytes: &[u8],
     offset: u64,
     caps: &ImageDecodeCaps,
+    limit: Option<MemoryLimit>,
 ) -> Result<(u32, u32, Vec<u8>), ImageDecodeError> {
     let mut reader = Cursor::new(bytes);
     let (layout, _) = header(&mut reader).ok_or(ImageDecodeError::DecodeFailed)?;
@@ -317,7 +318,7 @@ pub(crate) fn decode_page(
         indexed(&page, caps)
     } else {
         let reader = BufReader::new(page.alone());
-        decode_rgb(reader, image::ImageFormat::Tiff, caps)
+        decode_rgb(reader, image::ImageFormat::Tiff, caps, limit)
     }
 }
 
