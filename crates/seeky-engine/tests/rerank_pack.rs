@@ -328,6 +328,36 @@ fn idle_reranker_unloads_after_120s_inactivity() -> TestResult {
     Ok(())
 }
 
+// SPEC-0002-R69, SPEC-0007-R59: a blocking search runs the reranker as a
+// session does, so it is a use, and the idle tick leaves the model alone.
+#[test]
+fn a_blocking_search_is_a_use_of_the_reranker() -> TestResult {
+    let test_dir = TestDir::new("rerank-blocking-use")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus, "doc-0.txt", &format!("{NEEDLE} body"))?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let clock = Arc::new(seeky_engine::indexing::FakeClock::new(1_000));
+    engine.set_clock_for_test(Arc::clone(&clock) as Arc<dyn seeky_engine::indexing::Clock>);
+    engine.set_reranking_enabled(true)?;
+    engine.index_path(&corpus)?;
+    let mut cache = RerankerCache::new(RerankPackConfig::new(test_dir.join("pack")));
+    let status = cache.ensure(true, &FailingPackLoader);
+    engine.set_reranker_for_test(status.instance());
+
+    clock.advance(119_000);
+    assert_eq!(engine.search(&request("needle", 3))?.hits.len(), 1);
+    clock.advance(119_000);
+    assert!(
+        !engine.idle_tick_for_test(),
+        "the search restarted the window"
+    );
+    clock.advance(1_000);
+    assert!(engine.idle_tick_for_test(), "120 s after the search");
+
+    engine.shutdown()?;
+    Ok(())
+}
+
 // S6.4, SPEC-0007-R50, ADR-0071: installing a model is a use, not idleness.
 //
 // The measured-Auto harness registers the reranker pack and then measures and

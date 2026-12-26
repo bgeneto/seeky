@@ -5,8 +5,7 @@
 //! prior's reference and curve, and the BM25 parameters the lexical backend
 //! consumes. Nothing here defaults to a constant, and a neutral configuration
 //! (all bucket factors `1.0`, `dense_min_tokens` unset, `document.weights.length`
-//! at `0`) is the identity, which is why the as-built v1 path does not change
-//! (R38).
+//! at `0`) is the identity (R38).
 //!
 //! The rules of §5.4/§5.1:
 //!

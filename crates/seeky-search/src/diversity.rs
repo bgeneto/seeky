@@ -9,8 +9,7 @@
 //! selected MMR prefix and each document's shown passages.
 //!
 //! With `diversity.enabled = false` the stage is the identity of its input, so
-//! the final ordering equals the previous stage exactly (R12, R54) and the v1
-//! golden hits are unchanged.
+//! the final ordering equals the previous stage exactly (R12, R54).
 
 use crate::document::{Candidate, DocumentGroup};
 use crate::query::normalize;

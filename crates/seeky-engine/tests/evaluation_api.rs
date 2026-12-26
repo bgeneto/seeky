@@ -216,11 +216,13 @@ fn eval_depth_accepts_1000_and_rejects_1001() -> TestResult {
     Ok(())
 }
 
-/// SPEC-0002-R17
+/// SPEC-0002-R17: the requested quantity cuts the list. It never makes the
+/// search read deeper, so a measurement with 100 results shows the first ten
+/// that a user sees.
 #[test]
-fn eval_depth_fills_requested_hits_when_matches_exist() -> TestResult {
-    let test_dir = TestDir::new("eval-depth-fill")?;
-    let files: Vec<(String, String)> = (0..120)
+fn the_first_results_do_not_depend_on_the_requested_quantity() -> TestResult {
+    let test_dir = TestDir::new("eval-depth-fixed")?;
+    let files: Vec<(String, String)> = (0..260)
         .map(|index| {
             (
                 format!("doc-{index:03}.txt"),
@@ -233,13 +235,25 @@ fn eval_depth_fills_requested_hits_when_matches_exist() -> TestResult {
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect();
     let (engine, _corpus) = index_corpus(&test_dir, &refs)?;
-    let outcome = engine.search_with(&eval_request("needle", 100), &eval_options())?;
-    assert_eq!(outcome.response.hits.len(), 100);
-    assert_eq!(outcome.depth.requested_hits, 100);
-    assert_eq!(outcome.depth.returned_hits, 100);
-    assert_eq!(outcome.depth.candidate_depths.lexical, 100);
-    assert_eq!(outcome.depth.candidate_depths.dense, 0);
-    assert!(outcome.depth.candidate_cap_reached);
+    let configured = engine.ranking_config().candidate;
+    let all = engine.search_with(&eval_request("needle", 1_000), &eval_options())?;
+    assert_eq!(all.response.hits.len(), configured.lexical);
+    for limit in [1, 10, 50, 100] {
+        let outcome = engine.search_with(&eval_request("needle", limit), &eval_options())?;
+        assert_eq!(outcome.depth.requested_hits, limit);
+        assert_eq!(outcome.depth.returned_hits, limit);
+        assert_eq!(outcome.depth.candidate_depths.lexical, configured.lexical);
+        assert_eq!(outcome.depth.candidate_depths.filename, configured.filename);
+        assert_eq!(
+            outcome.depth.candidate_depths.dense, 0,
+            "no model is installed"
+        );
+        assert!(outcome.depth.candidate_cap_reached);
+        let ids = |hits: &[seeky_engine::SearchHit]| -> Vec<i64> {
+            hits.iter().take(limit).map(|hit| hit.chunk_id).collect()
+        };
+        assert_eq!(ids(&outcome.response.hits), ids(&all.response.hits));
+    }
     engine.shutdown()?;
     Ok(())
 }
@@ -253,13 +267,24 @@ fn depth_report_counts_distinct_documents_and_cap() -> TestResult {
         &test_dir,
         &[
             ("one.txt", long.as_str()),
-            ("two.txt", NEEDLE),
-            ("three.txt", NEEDLE),
+            ("two.txt", &format!("{NEEDLE} two")),
+            ("three.txt", &format!("{NEEDLE} three")),
         ],
     )?;
+    // The application gives one row for each document.
+    let rows = engine.search_with(&eval_request("needle", 20), &eval_options())?;
+    assert_eq!(rows.depth.distinct_documents, 3);
+    assert_eq!(rows.depth.returned_hits, rows.response.hits.len());
+    assert_eq!(rows.response.hits.len(), 3);
+    assert!(!rows.depth.candidate_cap_reached);
+    // The report counts documents, not rows: a variant that gives one row for
+    // each passage has more rows than documents.
+    let mut passages = engine.ranking_config();
+    passages.document.enabled = false;
+    engine.set_ranking_config(passages)?;
     let outcome = engine.search_with(&eval_request("needle", 20), &eval_options())?;
-    assert!(outcome.response.hits.len() >= 3);
-    assert!(outcome.depth.distinct_documents < outcome.response.hits.len());
+    assert!(outcome.response.hits.len() > 3);
+    assert_eq!(outcome.depth.distinct_documents, 3);
     assert!(!outcome.depth.candidate_cap_reached);
     engine.shutdown()?;
     Ok(())

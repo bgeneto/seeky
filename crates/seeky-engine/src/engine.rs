@@ -26,16 +26,16 @@ use crate::watcher::{
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
-    AssetClass, AssetEntry, Backend, CandidateDepths, CapabilityFailure, CapabilityKind,
-    CapabilityState, DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService,
-    FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
-    IndexSummary, Lane, LaneStatus, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
-    ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
-    ProviderKind, ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig,
-    QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope,
-    ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome,
-    SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
-    SequencedProviderEventSink, SessionConfig, SessionId, Supersession, TextEmbedder, Workload,
+    AssetClass, AssetEntry, Backend, CapabilityFailure, CapabilityKind, CapabilityState,
+    DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
+    GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary, Lane,
+    LaneStatus, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs, ProviderAvailability,
+    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
+    ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
+    QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
+    RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
+    SearchSessionOptions, SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionConfig,
+    SessionId, Supersession, TextEmbedder, Workload,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
@@ -454,8 +454,8 @@ struct Inner {
     /// [`Engine::detect_hardware`] (SPEC-0012-R3, §5.2).
     provider_profile: RwLock<Option<HardwareProfile>>,
 
-    /// The authoritative ranking configuration sessions run with
-    /// (SPEC-0002-R42, R43). `search_with` keeps the frozen v1.1 path.
+    /// The ranking configuration that every search runs with
+    /// (SPEC-0002-R42, R43, R69).
     ranking_config: RwLock<RankingConfig>,
     /// Process-local query-embedding LRU (SPEC-0002-R44).
     query_cache: Mutex<QueryCache>,
@@ -5769,203 +5769,49 @@ impl Engine {
     }
 
     /// Evaluation and perf entry point; never exposed as a shell command.
+    ///
+    /// The pass of [`Self::search_ranked`] without its diagnostics.
     pub fn search_with(
         &self,
         request: &SearchRequest,
         options: &SearchOptions,
     ) -> Result<SearchOutcome> {
-        if options.filters.is_some() && options.mode != SearchMode::Evaluation {
-            return Err(EngineError::InvalidInput(
-                "metadata filters require evaluation mode".into(),
-            ));
-        }
-        let limit = match options.mode {
-            SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
-            SearchMode::Evaluation => {
-                let Some(limit) = request.limit else {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation search requires an explicit limit".into(),
-                    ));
-                };
-                if !(1..=1000).contains(&limit) {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation limit must be in 1..=1000".into(),
-                    ));
-                }
-                limit
-            }
-        };
-        let started = Instant::now();
-        let _span = tracing::info_span!("search", limit).entered();
-        // R6/R18: the query counts as interactive work, so the lanes yield at
-        // their next batch window. The guard is an atomic, never a lock: search
-        // does not wait for indexing and indexing does not hold search back.
-        let _query = self.inner.scheduler.query_guard();
-
-        let semantic_used = ensure_engine(&self.inner).is_ok()
-            && semantic_ready(&self.inner)
-            && self
-                .inner
-                .store
-                .read()
-                .map(|snapshot| {
-                    snapshot.dense_available() && dense_space_matches(&self.inner, &snapshot)
-                })
-                .unwrap_or(false);
-        let mut query_embedding = None;
-        let query_vector = if semantic_used {
-            let embed_started = Instant::now();
-            let embedded = {
-                let embedder = self
-                    .inner
-                    .engine
-                    .lock()
-                    .map_err(|_| internal!("engine lock poisoned"))?
-                    .clone();
-                match embedder {
-                    Some(embedder) => {
-                        let semantic = seeky_search::semantic_query(
-                            &request.query,
-                            &seeky_core::QueryConfig::default(),
-                            &seeky_search::QueryEnvironment::default(),
-                        );
-                        if semantic.trim().is_empty() {
-                            Ok((None, None))
-                        } else {
-                            let identity = embedder.descriptor().model_identity();
-                            embedder
-                                .embed_query(&semantic)
-                                .map(|vector| (Some(vector.values), Some(identity)))
-                        }
-                    }
-                    None => Ok((None, None)),
-                }
-            };
-            match embedded {
-                Ok((vector, identity)) => {
-                    if options.telemetry && vector.is_some() {
-                        query_embedding = Some(QueryEmbeddingTiming {
-                            duration_ns: elapsed_ns(embed_started),
-                            cache_hit: false,
-                            model: identity,
-                        });
-                    }
-                    vector
-                }
-                // v1 behavior: an embedding failure degrades to lexical search.
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-
-        let filter = match &options.filters {
-            Some(filter) => Some(self.resolve_filter(filter)?),
-            None => None,
-        };
-
-        let candidate_depths = match options.mode {
-            SearchMode::Interactive => CandidateDepths {
-                filename: 40,
-                lexical: 80,
-                dense: if query_vector.is_some() { 80 } else { 0 },
-            },
-            SearchMode::Evaluation => CandidateDepths {
-                filename: limit.max(40),
-                lexical: limit.max(80),
-                dense: if query_vector.is_some() {
-                    limit.max(80)
-                } else {
-                    0
-                },
-            },
-        };
-
-        let result = {
-            let snapshot = self.inner.store.read()?;
-            let allowed = filter
-                .as_ref()
-                .map(|filter| snapshot.filter_file_set(filter))
-                .transpose()?;
-            let lexical = snapshot.lexical()?;
-            let filename = snapshot.filename()?;
-            let vector = snapshot.vector(seeky_core::Modality::Text)?;
-            seeky_search::search_first_stage(&seeky_search::SearchParameters {
-                query: &request.query,
-                query_vector: query_vector.as_deref(),
-                limit,
-                candidate_depths,
-                filter: filter.as_ref(),
-                filter_support: FilterSupport::FULL,
-                allowed_files: allowed.as_ref(),
-                first_stage: seeky_search::FirstStage {
-                    lexical,
-                    filename,
-                    vector,
-                },
-                hydration: &snapshot,
-                dedupe_hydration: Some(&snapshot),
-                telemetry: options.telemetry,
-            })
-            .map_err(map_search_error)?
-        };
-
-        let backend = self
-            .inner
-            .engine
-            .lock()
-            .map_err(|_| internal!("engine lock poisoned"))?
-            .as_ref()
-            .map(|engine| engine.descriptor().provider.label().to_ascii_uppercase())
-            .unwrap_or_else(|| "BM25".to_string());
-        let response = SearchResponse {
-            hits: result.hits,
-            backend,
-            semantic_used: query_vector.is_some(),
-            took_ms: started.elapsed().as_millis() as u64,
-        };
-        let telemetry = if options.telemetry {
-            Some(SearchTelemetry {
-                schema_version: SearchTelemetry::SCHEMA_VERSION,
-                delivery_stage: DeliveryStage::Single,
-                total_ns: elapsed_ns(started),
-                query_embedding,
-                stages: result.stages,
-                results_requested: limit,
-                results_returned: response.hits.len(),
-            })
-        } else {
-            None
-        };
-        Ok(SearchOutcome {
-            response,
-            depth: result.depth,
-            filter: result.filter,
-            telemetry,
-        })
+        Ok(self.search_ranked(request, options)?.outcome)
     }
 
-    /// Evaluation-only ablation entry point (SPEC-0010-R58; additive v1.2).
+    /// One blocking pass of the engine's only ranking (SPEC-0002-R69), with the
+    /// diagnostics that an evaluation reads (SPEC-0010-R58).
     ///
-    /// Returns the frozen [`SearchOutcome`] of [`Self::search_with`] plus a
-    /// [`seeky_core::RankingDiagnostics`] assembled from the same pass, so
-    /// `seeky-bench` can read the ablation signals, the dedupe report, the
-    /// rerank outcome, the stage events, and the shortfall without calling a
-    /// stage module. The pass runs the engine's authoritative
-    /// [`RankingConfig`] (the one `set_ranking_config` writes and the session
-    /// path uses); the v1.1 `search`/`search_with` as-built configuration is
-    /// untouched.
+    /// The pass runs what a session runs: the [`RankingConfig`] that the engine
+    /// holds, the same query environment, the same text for the query
+    /// embedding, and the installed models. The requested quantity only cuts
+    /// the list; the candidate depths are those of the configuration (R17).
+    /// `seeky-bench` reads the ablation signals, the dedupe report, the rerank
+    /// outcome, the stage events, and the shortfall here without calling a
+    /// stage module.
     ///
-    /// This is never a Tauri command and it changes no v1 response shape or
-    /// score. The diagnostics carry IDs, scores, counts, and rule identities
-    /// only — never query text, a title, a file name, or a path (R55, R58).
+    /// This is never a Tauri command. The diagnostics carry IDs, scores,
+    /// counts, and rule identities only — never query text, a title, a file
+    /// name, or a path (R55, R58).
     ///
     /// # Errors
     ///
-    /// The same typed errors as [`Self::search_with`], plus the typed ranking
-    /// failures of SPEC-0010 §4.4 (invalid config, non-finite backend score,
-    /// cancellation) mapped onto [`EngineError`].
+    /// `InvalidInput` for a quantity or a filter that the mode refuses, plus
+    /// the typed ranking failures of SPEC-0010 §4.4 (invalid config, non-finite
+    /// backend score, cancellation) mapped onto [`EngineError`]. A stage that
+    /// panics is `Internal`, as in a session (SPEC-0002-R35).
     pub fn search_ranked(
+        &self,
+        request: &SearchRequest,
+        options: &SearchOptions,
+    ) -> Result<RankedOutcome> {
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.run_blocking_pass(request, options)
+        }))
+        .unwrap_or_else(|_| Err(internal!("stage panic")))
+    }
+
+    fn run_blocking_pass(
         &self,
         request: &SearchRequest,
         options: &SearchOptions,
@@ -5975,85 +5821,39 @@ impl Engine {
                 "metadata filters require evaluation mode".into(),
             ));
         }
-        let limit = match options.mode {
-            SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
-            SearchMode::Evaluation => {
-                let Some(limit) = request.limit else {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation search requires an explicit limit".into(),
-                    ));
-                };
-                if !(1..=1000).contains(&limit) {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation limit must be in 1..=1000".into(),
-                    ));
-                }
-                limit
-            }
-        };
+        let limit = requested_limit(request, options.mode)?;
         let started = Instant::now();
-        let _span = tracing::info_span!("search.ranked", limit).entered();
-        // R6/R18: the query counts as interactive work, so indexing never holds
-        // it back and no lock spans a stage.
+        let _span = tracing::info_span!("search", limit).entered();
+        // R6/R18: the query counts as interactive work, so the lanes yield at
+        // their next batch window. The guard is an atomic, never a lock: search
+        // does not wait for indexing and indexing does not hold search back.
         let _query = self.inner.scheduler.query_guard();
         let ranking = self.ranking_config();
+        // WP-4.2: the analyzer's instant, extension registry, and roots come
+        // from the engine, so `ext:`, `in:`, and relative dates resolve instead
+        // of staying literal text (SPEC-0010-R16, R17, R18), here and in the
+        // text that the model reads (SPEC-0002-R69).
+        let environment_sources = query_environment(&self.inner)?;
+        let environment_roots = environment_sources.query_roots();
+        let environment = environment_sources.environment(&environment_roots);
 
-        let semantic_used = ensure_engine(&self.inner).is_ok()
-            && semantic_ready(&self.inner)
-            && self
-                .inner
-                .store
-                .read()
-                .map(|snapshot| {
-                    snapshot.dense_available() && dense_space_matches(&self.inner, &snapshot)
-                })
-                .unwrap_or(false);
-        let mut query_embedding = None;
-        let query_vector = if semantic_used {
-            let embed_started = Instant::now();
-            let embedded = {
-                let embedder = self
-                    .inner
-                    .engine
-                    .lock()
-                    .map_err(|_| internal!("engine lock poisoned"))?
-                    .clone();
-                match embedder {
-                    Some(embedder) => {
-                        let semantic = seeky_search::semantic_query(
-                            &request.query,
-                            &seeky_core::QueryConfig::default(),
-                            &seeky_search::QueryEnvironment::default(),
-                        );
-                        if semantic.trim().is_empty() {
-                            Ok((None, None))
-                        } else {
-                            let identity = embedder.descriptor().model_identity();
-                            embedder
-                                .embed_query(&semantic)
-                                .map(|vector| (Some(vector.values), Some(identity)))
-                        }
-                    }
-                    None => Ok((None, None)),
-                }
-            };
-            match embedded {
-                Ok((vector, identity)) => {
-                    if options.telemetry && vector.is_some() {
-                        query_embedding = Some(QueryEmbeddingTiming {
-                            duration_ns: elapsed_ns(embed_started),
-                            cache_hit: false,
-                            model: identity,
-                        });
-                    }
-                    vector
-                }
-                // The v1 fail-open rule: an embedding failure degrades to
-                // lexical-only, it never fails the pass.
-                Err(_) => None,
-            }
-        } else {
-            None
+        // An embedding failure degrades to lexical search; it never fails the
+        // pass (SPEC-0002-R35).
+        let semantic = seeky_search::semantic_query(&request.query, &ranking.query, &environment);
+        let lease = self.inner.store.lease()?;
+        let dense = PassDense {
+            inner: &self.inner,
+            lease: &lease,
+            cancel: None,
+            query: &semantic,
+            telemetry: options.telemetry,
+            // An evaluation reads the time of the embedding, not of the cache.
+            cached: false,
+        }
+        .dense_query();
+        let (query_vector, query_embedding) = match dense {
+            Some(query) => (Some(query.vector), query.timing),
+            None => (None, None),
         };
 
         let filter = match &options.filters {
@@ -6063,20 +5863,10 @@ impl Engine {
 
         // The engine owns the reranker and the process-local score cache (WP-4.8
         // wiring); the default build has no model and reports `NoModel`.
-        let reranker = self
-            .inner
-            .reranker
-            .read()
-            .ok()
-            .and_then(|slot| slot.clone());
-        // WP-4.2: the analyzer's instant, extension registry, and roots come
-        // from the engine, so `ext:`, `in:`, and relative dates resolve instead
-        // of staying literal text (SPEC-0010-R16, R17, R18).
-        let environment_sources = query_environment(&self.inner)?;
-        let environment_roots = environment_sources.query_roots();
-        let environment = environment_sources.environment(&environment_roots);
+        let reranker = reranker_for_pass(&self.inner, &ranking);
         let outcome = {
-            let snapshot = self.inner.store.read()?;
+            // The generation that the vector was made for.
+            let snapshot = self.inner.store.read_leased(&lease)?;
             let allowed = filter
                 .as_ref()
                 .map(|filter| snapshot.filter_file_set(filter))
@@ -6102,11 +5892,6 @@ impl Engine {
                     query: &request.query,
                     query_vector: query_vector.as_deref(),
                     limit,
-                    candidate_depths: CandidateDepths {
-                        filename: ranking.candidate.filename,
-                        lexical: ranking.candidate.lexical,
-                        dense: ranking.candidate.dense,
-                    },
                     filter: filter.as_ref(),
                     filter_support: FilterSupport::FULL,
                     allowed_files: allowed.as_ref(),
@@ -6255,11 +6040,8 @@ impl Engine {
         )
     }
 
-    /// The authoritative ranking configuration sessions run with
-    /// (SPEC-0002-R42, R43).
-    ///
-    /// `search`/`search_with` keep the frozen v1.1 as-built configuration; this
-    /// is the v2 path's configuration and the value the snapshot renders.
+    /// The ranking configuration that every search runs with, and the value
+    /// that the snapshot renders (SPEC-0002-R42, R43, R69).
     #[must_use]
     pub fn ranking_config(&self) -> RankingConfig {
         self.inner
@@ -7150,6 +6932,46 @@ fn installed_reranker(inner: &Inner) -> Option<Arc<dyn seeky_core::CrossEncoderR
     inner.reranker.read().ok().and_then(|slot| slot.clone())
 }
 
+/// The reranker that a pass runs with, the same for a session and for a
+/// blocking call (SPEC-0002-R69).
+///
+/// An installed model is marked as used, so that the idle release leaves it
+/// alone. A model that was released starts to load for the next pass; this one
+/// does not wait for it.
+fn reranker_for_pass(
+    inner: &Arc<Inner>,
+    ranking: &RankingConfig,
+) -> Option<Arc<dyn seeky_core::CrossEncoderReranker>> {
+    let reranker = installed_reranker(inner);
+    if reranker.is_some() {
+        stamp_reranker_served(inner);
+    } else if ranking.rerank.enabled {
+        spawn_lazy_reranker_warmup(inner);
+    }
+    reranker
+}
+
+/// How many results a request asks for: 1 to 50 for a user, 20 when it does not
+/// say, and 1 to 1000 for an evaluation, which has to say (SPEC-0002-R17).
+fn requested_limit(request: &SearchRequest, mode: SearchMode) -> Result<usize> {
+    match mode {
+        SearchMode::Interactive => Ok(request.limit.unwrap_or(20).clamp(1, 50)),
+        SearchMode::Evaluation => {
+            let Some(limit) = request.limit else {
+                return Err(EngineError::InvalidInput(
+                    "evaluation search requires an explicit limit".into(),
+                ));
+            };
+            if !(1..=1000).contains(&limit) {
+                return Err(EngineError::InvalidInput(
+                    "evaluation limit must be in 1..=1000".into(),
+                ));
+            }
+            Ok(limit)
+        }
+    }
+}
+
 /// Validate a start request without touching any session (SPEC-0002-R27).
 fn validate_session_request(
     engine: &Engine,
@@ -7163,22 +6985,7 @@ fn validate_session_request(
             "evaluation sessions cannot supersede".into(),
         ));
     }
-    let limit = match options.search.mode {
-        SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
-        SearchMode::Evaluation => {
-            let Some(limit) = request.limit else {
-                return Err(EngineError::InvalidInput(
-                    "evaluation search requires an explicit limit".into(),
-                ));
-            };
-            if !(1..=1000).contains(&limit) {
-                return Err(EngineError::InvalidInput(
-                    "evaluation limit must be in 1..=1000".into(),
-                ));
-            }
-            limit
-        }
-    };
+    let limit = requested_limit(request, options.search.mode)?;
     // A filter's root must exist before a session is created, in either
     // mode (SPEC-0002-R27, R45). Return it directly so `start_search` does not
     // resolve the same filter twice.
@@ -7561,16 +7368,10 @@ fn run_session_pass(
     let lexical_adapter = reader.lexical_adapter();
     let filename_adapter = reader.filename_adapter();
     let vector_adapter = reader.vector_adapter();
-    let depths = CandidateDepths {
-        filename: job.ranking.candidate.filename,
-        lexical: job.ranking.candidate.lexical,
-        dense: job.ranking.candidate.dense,
-    };
     let params = seeky_search::SearchParameters {
         query: &job.query,
         query_vector: None,
         limit: job.limit,
-        candidate_depths: depths,
         filter: job.filter.as_ref(),
         filter_support: FilterSupport::FULL,
         allowed_files: allowed.as_ref(),
@@ -7589,12 +7390,7 @@ fn run_session_pass(
         dedupe_hydration: Some(&reader),
         telemetry: job.options.search.telemetry,
     };
-    let reranker = inner.reranker.read().ok().and_then(|slot| slot.clone());
-    if reranker.is_none() && job.ranking.rerank.enabled {
-        spawn_lazy_reranker_warmup(inner);
-    } else if reranker.is_some() {
-        stamp_reranker_served(inner);
-    }
+    let reranker = reranker_for_pass(inner, &job.ranking);
     let rerank_clock = inner.rerank_clock.read().ok().and_then(|slot| slot.clone());
     let cost_sink = |per_pair_ms: f64| inner.rerank_cost.record(per_pair_ms);
     let wiring = RerankWiring {
@@ -7613,12 +7409,13 @@ fn run_session_pass(
     let environment_roots = environment_sources.query_roots();
     let environment = environment_sources.environment(&environment_roots);
     let semantic_query = seeky_search::semantic_query(&job.query, &job.ranking.query, &environment);
-    let mut dense = SessionDense {
+    let mut dense = PassDense {
         inner,
         lease: &lease,
-        cancel: state.cancel_token(),
+        cancel: Some(state.cancel_token()),
         query: &semantic_query,
         telemetry: job.options.search.telemetry,
+        cached: true,
     };
     let release_phase = || reader.release_phase();
     let mut observer = SessionObserver {
@@ -7725,18 +7522,29 @@ fn run_rerank_only_pass(
     Ok(())
 }
 
-/// The engine's lazy dense-query source, backed by the query-embedding LRU.
-struct SessionDense<'a> {
+/// The query vector of one pass, for a session and for a blocking call
+/// (SPEC-0002-R69). `None` means a search without the semantic channel.
+struct PassDense<'a> {
     inner: &'a Arc<Inner>,
     lease: &'a Arc<seeky_store::GenerationLease>,
-    cancel: &'a seeky_core::CancelToken,
+    cancel: Option<&'a seeky_core::CancelToken>,
     query: &'a str,
     telemetry: bool,
+    /// Whether the pass reads and fills the query-embedding cache
+    /// (SPEC-0002-R44).
+    cached: bool,
 }
 
-impl DenseQuerySource for SessionDense<'_> {
+impl PassDense<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.cancel
+            .is_some_and(seeky_core::CancelToken::is_cancelled)
+    }
+}
+
+impl DenseQuerySource for PassDense<'_> {
     fn dense_query(&mut self) -> Option<DenseQuery> {
-        if self.cancel.is_cancelled() || self.query.trim().is_empty() {
+        if self.is_cancelled() || self.query.trim().is_empty() {
             return None;
         }
         // A missing capability, model, space, or generation is the documented
@@ -7753,7 +7561,7 @@ impl DenseQuerySource for SessionDense<'_> {
         if ensure_engine(self.inner).is_err() {
             return None;
         }
-        if !semantic_ready(self.inner) || self.cancel.is_cancelled() {
+        if !semantic_ready(self.inner) || self.is_cancelled() {
             return None;
         }
         self.inner.session_reads.fetch_add(1, Ordering::Relaxed);
@@ -7764,13 +7572,12 @@ impl DenseQuerySource for SessionDense<'_> {
         drop(snapshot);
         let embedder = self.inner.engine.lock().ok()?.clone()?;
         let identity = embedder.descriptor().model_identity();
-        let key = query_cache_key(embedder.descriptor(), self.query);
-        if let Some(vector) = self
-            .inner
-            .query_cache
-            .lock()
-            .ok()
-            .and_then(|mut cache| cache.get(&key))
+        let key = self
+            .cached
+            .then(|| query_cache_key(embedder.descriptor(), self.query));
+        if let Some(vector) = key
+            .as_deref()
+            .and_then(|key| self.inner.query_cache.lock().ok()?.get(key))
         {
             return Some(DenseQuery {
                 vector,
@@ -7784,7 +7591,9 @@ impl DenseQuerySource for SessionDense<'_> {
         let started = Instant::now();
         let vector = embedder.embed_query(self.query).ok()?.values;
         let duration_ns = elapsed_ns(started);
-        if let Ok(mut cache) = self.inner.query_cache.lock() {
+        if let Some(key) = key
+            && let Ok(mut cache) = self.inner.query_cache.lock()
+        {
             cache.insert(key, vector.clone());
         }
         Some(DenseQuery {

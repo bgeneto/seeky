@@ -1,7 +1,10 @@
 #![allow(dead_code)]
 #![allow(clippy::unwrap_used)]
 
-use seeky_engine::{Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress, SearchRequest};
+use seeky_engine::{
+    Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress, PIPELINE_VERSION,
+    QueryEmbeddingProbe, SearchRequest,
+};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fs::FileTimes;
@@ -13,12 +16,6 @@ use std::time::{Duration, UNIX_EPOCH};
 pub type TestResult = Result<(), Box<dyn Error>>;
 
 const POC_COMMIT: &str = "5943bc61a3354978fe93750af71c1a3a3d16eb44";
-/// Versioned-baseline header (SPEC-0002 §5.5 v1.2, D-0015). The extraction
-/// switch of WP-3.4 re-captured the lexical snapshot as baseline 2; the
-/// `hybrid-cpu` snapshot still carries baseline 1 because its capture needs a
-/// local embedder, ONNX Runtime, and PDFium.
-const LEXICAL_BASELINE_VERSION: u32 = 2;
-const HYBRID_BASELINE_VERSION: u32 = 1;
 const QUERIES: &[&str] = &[
     "renewal",
     "written notice",
@@ -61,40 +58,36 @@ impl Mode {
             Self::HybridCpu => 1e-6,
         }
     }
-
-    fn baseline_version(self) -> u32 {
-        match self {
-            Self::Lexical => LEXICAL_BASELINE_VERSION,
-            Self::HybridCpu => HYBRID_BASELINE_VERSION,
-        }
-    }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct Snapshot {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Snapshot {
     poc_commit: String,
     backend: String,
-    seeky_version: String,
-    /// SPEC-0002 §5.5 v1.2 / D-0015: a snapshot is a versioned baseline.
-    golden_baseline_version: u32,
-    queries: Vec<QuerySnapshot>,
+    /// The embedding model of a hybrid file: another model gives another order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    pub seeky_version: String,
+    /// The `PIPELINE_VERSION` whose order the file holds (SPEC-0002-R4, §5.5).
+    pub golden_baseline_version: u32,
+    pub queries: Vec<QuerySnapshot>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct QuerySnapshot {
-    query: String,
-    hits: Vec<HitSnapshot>,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QuerySnapshot {
+    pub query: String,
+    pub hits: Vec<HitSnapshot>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct HitSnapshot {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HitSnapshot {
     rank: usize,
     path: String,
     start: i64,
     end: i64,
     page: Option<i64>,
     matched: Vec<String>,
-    score: f64,
+    pub score: f64,
 }
 
 pub struct NoopEvents;
@@ -372,10 +365,13 @@ pub fn run_golden(mode: Mode) -> TestResult {
         Mode::Lexical => lexical_engine(&test_dir, events)?,
         #[cfg(feature = "hw-tests")]
         Mode::HybridCpu => {
-            // SPEC-0005-R19: a test-only manifest wraps the local artifact.
-            let manifest = seeky_engine::test_model::manifest_dir()?;
+            // SPEC-0005-R19: the pack that the application installs, from the
+            // directory that the developer names.
+            let manifest = std::env::var_os("SEEKY_MODEL_DIR")
+                .map(PathBuf::from)
+                .ok_or("set SEEKY_MODEL_DIR to the pack of the default embedding model")?;
             let ort_library = seeky_engine::test_model::ort_library()
-                .ok_or("ONNX Runtime library not found; run with --features hw-tests")?;
+                .ok_or("set SEEKY_ORT_LIB to the ONNX Runtime library")?;
             let engine = Engine::open_with_paths_for_test(
                 config(&test_dir),
                 events,
@@ -391,6 +387,12 @@ pub fn run_golden(mode: Mode) -> TestResult {
         }
     };
     engine.index_path(&demo)?;
+    let model = match engine.probe_query_embedding("golden")? {
+        QueryEmbeddingProbe::Available { model, .. } => {
+            Some(format!("{} {}", model.id, model.variant))
+        }
+        QueryEmbeddingProbe::Unavailable => None,
+    };
 
     let mut queries = Vec::with_capacity(QUERIES.len());
     for query in QUERIES {
@@ -429,20 +431,18 @@ pub fn run_golden(mode: Mode) -> TestResult {
     let actual = Snapshot {
         poc_commit: POC_COMMIT.to_string(),
         backend: mode.backend().to_string(),
+        model,
         seeky_version: env!("CARGO_PKG_VERSION").to_string(),
-        golden_baseline_version: mode.baseline_version(),
+        golden_baseline_version: PIPELINE_VERSION,
         queries,
     };
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("golden")
-        .join(format!("{}.json", mode.name()));
-    // An authorizing spec re-captures a baseline explicitly (SPEC-0002 §5.5
-    // v1.2, D-0015): `SEEKY_GOLDEN_CAPTURE=1` writes the snapshot this run
-    // produced instead of comparing. It is never set by CI.
+    let expected = committed_snapshot(mode)?;
+    // `SEEKY_GOLDEN_CAPTURE=1` writes the snapshot of this run instead of
+    // comparing (SPEC-0002 §5.5). It is never set by CI.
     if std::env::var_os("SEEKY_GOLDEN_CAPTURE").is_some_and(|value| value == "1") {
+        check_capture(mode, &expected, &actual)?;
         std::fs::write(
-            &path,
+            golden_path(mode),
             format!(
                 "{pretty}\n",
                 pretty = serde_json::to_string_pretty(&actual)?
@@ -450,28 +450,83 @@ pub fn run_golden(mode: Mode) -> TestResult {
         )?;
         return Ok(());
     }
-    let json = std::fs::read_to_string(path)?;
-    let expected: Snapshot = serde_json::from_str(&json)?;
     compare(mode, &expected, &actual)
+}
+
+fn golden_path(mode: Mode) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join(format!("{}.json", mode.name()))
+}
+
+/// The golden file of `mode`, as committed.
+pub fn committed_snapshot(mode: Mode) -> Result<Snapshot, Box<dyn Error>> {
+    Ok(serde_json::from_str(&std::fs::read_to_string(
+        golden_path(mode),
+    )?)?)
+}
+
+/// SPEC-0002-R4: a golden file with another order needs a higher
+/// [`PIPELINE_VERSION`]. The same order may be captured again under its number,
+/// as each release does.
+pub fn check_capture(mode: Mode, previous: &Snapshot, next: &Snapshot) -> TestResult {
+    let (old, new) = (
+        previous.golden_baseline_version,
+        next.golden_baseline_version,
+    );
+    if new < old {
+        return Err(format!("PIPELINE_VERSION went back from {old} to {new}").into());
+    }
+    if new == old {
+        compare_order(mode, previous, next).map_err(|error| {
+            format!("another order needs a PIPELINE_VERSION above {old}: {error}")
+        })?;
+    }
+    Ok(())
 }
 
 fn compare(mode: Mode, expected: &Snapshot, actual: &Snapshot) -> TestResult {
     assert_eq!(expected.poc_commit, actual.poc_commit);
     assert_eq!(expected.backend, actual.backend);
+    assert_eq!(
+        expected.model, actual.model,
+        "a hybrid file belongs to one model"
+    );
     assert_eq!(expected.seeky_version, actual.seeky_version);
     assert_eq!(
         expected.golden_baseline_version, actual.golden_baseline_version,
         "a snapshot is compared within one versioned baseline"
     );
-    assert_eq!(expected.queries.len(), actual.queries.len());
-    for (expected_query, actual_query) in expected.queries.iter().zip(&actual.queries) {
-        assert_eq!(expected_query.query, actual_query.query);
-        assert_eq!(
-            expected_query.hits.len(),
-            actual_query.hits.len(),
-            "result count changed for {:?}",
-            expected_query.query
-        );
+    let asked = |snapshot: &Snapshot| -> Vec<String> {
+        snapshot
+            .queries
+            .iter()
+            .map(|query| query.query.clone())
+            .collect()
+    };
+    assert_eq!(asked(expected), asked(actual));
+    compare_order(mode, expected, actual)
+}
+
+/// Compare the lists of the queries that both snapshots have.
+fn compare_order(mode: Mode, expected: &Snapshot, actual: &Snapshot) -> TestResult {
+    for expected_query in &expected.queries {
+        let Some(actual_query) = actual
+            .queries
+            .iter()
+            .find(|query| query.query == expected_query.query)
+        else {
+            continue;
+        };
+        let (before, now) = (expected_query.hits.len(), actual_query.hits.len());
+        if before != now {
+            return Err(format!(
+                "result count changed for {:?}: {before} before, {now} now",
+                expected_query.query
+            )
+            .into());
+        }
         compare_hits(mode, expected_query, actual_query)?;
     }
     Ok(())

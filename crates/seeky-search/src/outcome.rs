@@ -42,7 +42,7 @@ pub struct HitSources<'a> {
 /// R55/R58 forbids.
 #[derive(Clone, Debug)]
 pub struct RankingOutcome {
-    /// Final hits in the frozen v1 order (SPEC-0002-R18).
+    /// Final hits in the total order of SPEC-0002-R18.
     pub hits: Vec<SearchHit>,
     /// Depth diagnostics.
     pub depth: DepthReport,

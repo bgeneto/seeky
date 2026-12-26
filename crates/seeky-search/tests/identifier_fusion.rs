@@ -380,21 +380,12 @@ impl Fixture {
         vector: Option<&dyn VectorIndex>,
     ) -> RankingOutcome {
         let query_vec = [1.0_f32, 0.0];
-        let (query_vector, dense_depth) = if vector.is_some() {
-            (Some(query_vec.as_slice()), 200)
-        } else {
-            (None, 0)
-        };
+        let query_vector = vector.is_some().then_some(query_vec.as_slice());
         search_with_ranking_in(
             &SearchParameters {
                 query,
                 query_vector,
                 limit: 10,
-                candidate_depths: seeky_core::CandidateDepths {
-                    filename: 40,
-                    lexical: 80,
-                    dense: dense_depth,
-                },
                 filter: None,
                 filter_support: seeky_core::FilterSupport::FULL,
                 allowed_files: None,

@@ -17,8 +17,8 @@ use seeky_core::{
 };
 use seeky_search::{
     FirstStage, QueryEnvironment, RankingError, RankingOutcome, RerankCache, RerankWiring,
-    SearchParameters, SearchResult, search_first_stage, search_with_ranking,
-    search_with_ranking_in, search_with_ranking_progressive_in, search_with_ranking_reranked,
+    SearchParameters, SearchResult, search_with_ranking, search_with_ranking_in,
+    search_with_ranking_progressive_in, search_with_ranking_reranked,
 };
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -346,7 +346,7 @@ fn context(chunk_id: i64, doc: &str, start: i64, end: i64, ext: &str) -> ChunkCo
     }
 }
 
-/// Run the as-built pipeline over a fake corpus.
+/// Run the default ranking over a fake corpus, with the depths of the case.
 #[allow(clippy::too_many_arguments)]
 fn run(
     store: &FakeStore,
@@ -357,7 +357,11 @@ fn run(
     filter: Option<&ResolvedFilter>,
     filter_support: FilterSupport,
     telemetry: bool,
-) -> Result<SearchResult, seeky_search::Error> {
+) -> Result<SearchResult, RankingError> {
+    let mut config = RankingConfig::default();
+    config.candidate.filename = depths.filename;
+    config.candidate.lexical = depths.lexical;
+    config.candidate.dense = depths.dense;
     let lexical = FakeLexical { store };
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
@@ -378,19 +382,23 @@ fn run(
         filename: Some(&filename),
         vector: Some(&vector),
     };
-    search_first_stage(&SearchParameters {
-        query,
-        query_vector,
-        limit,
-        candidate_depths: depths,
-        filter,
-        filter_support,
-        allowed_files: allowed_files.as_ref(),
-        first_stage,
-        hydration: store,
-        dedupe_hydration: None,
-        telemetry,
-    })
+    search_with_ranking(
+        &SearchParameters {
+            query,
+            query_vector,
+            limit,
+            filter,
+            filter_support,
+            allowed_files: allowed_files.as_ref(),
+            first_stage,
+            hydration: store,
+            dedupe_hydration: None,
+            telemetry,
+        },
+        &config,
+        None,
+    )
+    .map(RankingOutcome::into_result)
 }
 
 fn context_matches(filter: &ResolvedFilter, context: &ChunkContext) -> bool {
@@ -427,11 +435,6 @@ fn run_ranking(
             query,
             query_vector,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: None,
             filter_support: FilterSupport::FULL,
             allowed_files: None,
@@ -474,11 +477,6 @@ fn run_ranking_filtered(
             query,
             query_vector: None,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: Some(filter),
             filter_support: FilterSupport::NONE,
             allowed_files: Some(&allowed),
@@ -514,11 +512,6 @@ fn run_ranking_in(
             query,
             query_vector,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: None,
             filter_support: FilterSupport::FULL,
             allowed_files: None,
@@ -603,7 +596,7 @@ fn length_probe_store() -> FakeStore {
 }
 
 // ---------------------------------------------------------------------------
-// The v1 behavior must not change behind the refactor (SPEC-0010-R1)
+// Order, filters, and missing indexes under the default ranking
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -623,22 +616,14 @@ fn equal_scores_order_by_document_then_offsets() {
         true,
     );
     let query_vector = vec![1.0_f32; TEST_DIM];
-    let result = run(
-        &store,
-        "same",
-        Some(&query_vector),
-        10,
-        CandidateDepths {
-            filename: 40,
-            lexical: 80,
-            dense: 80,
-        },
-        None,
-        FilterSupport::FULL,
-        false,
-    )
-    .expect("search");
-    let order: Vec<(&str, i64)> = result
+    // Equal weights and one row for each passage: the configuration in which
+    // two passages of one document can tie in a list.
+    let mut config = RankingConfig::default();
+    config.fusion.kind = seeky_core::FusionKind::Rrf;
+    config.document.enabled = false;
+    let outcome =
+        run_ranking(&store, "same", Some(&query_vector), 10, &config, None).expect("search");
+    let order: Vec<(&str, i64)> = outcome
         .hits
         .iter()
         .map(|hit| (hit.doc_id.as_str(), hit.start))
@@ -898,27 +883,26 @@ fn missing_indexes_leave_the_other_channels_serving() {
         true,
     );
     let filename = FakeFilename { store: &store };
-    let result = search_first_stage(&SearchParameters {
-        query: "a",
-        query_vector: None,
-        limit: 10,
-        candidate_depths: CandidateDepths {
-            filename: 40,
-            lexical: 80,
-            dense: 0,
+    let result = search_with_ranking(
+        &SearchParameters {
+            query: "a",
+            query_vector: None,
+            limit: 10,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: None,
+                filename: Some(&filename),
+                vector: None,
+            },
+            hydration: &store,
+            dedupe_hydration: None,
+            telemetry: false,
         },
-        filter: None,
-        filter_support: FilterSupport::FULL,
-        allowed_files: None,
-        first_stage: FirstStage {
-            lexical: None,
-            filename: Some(&filename),
-            vector: None,
-        },
-        hydration: &store,
-        dedupe_hydration: None,
-        telemetry: false,
-    })
+        &RankingConfig::default(),
+        None,
+    )
     .expect("search");
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].matched, vec!["filename".to_string()]);
@@ -2244,11 +2228,6 @@ fn run_ranking_reranked(
             query,
             query_vector,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: None,
             filter_support: FilterSupport::FULL,
             allowed_files: None,
@@ -3045,11 +3024,6 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
         query: "build log",
         query_vector: None,
         limit: 4,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
@@ -3222,11 +3196,6 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
         query: "chunk text",
         query_vector: None,
         limit: 5,
-        candidate_depths: CandidateDepths {
-            filename: 10,
-            lexical: 10,
-            dense: 10,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
@@ -3438,11 +3407,6 @@ fn reranked_emission_reuses_refined_snippets_for_unchanged_hits() {
         query: "chunk",
         query_vector: None,
         limit: 4,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
@@ -3538,11 +3502,6 @@ fn reranked_emission_reports_its_own_stages_in_telemetry() {
         query: "chunk",
         query_vector: None,
         limit: 4,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
@@ -3651,11 +3610,6 @@ fn reranker_receives_doc_context_without_leaking_into_snippets() {
         query: "luznorte march 2026",
         query_vector: Some(&[1.0, 0.0, 0.0, 0.0]),
         limit: 5,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,

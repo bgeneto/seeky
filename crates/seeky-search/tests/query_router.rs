@@ -332,11 +332,6 @@ impl Fixture {
                 query,
                 query_vector: None,
                 limit,
-                candidate_depths: seeky_core::CandidateDepths {
-                    filename: 40,
-                    lexical: 80,
-                    dense: 0,
-                },
                 filter: None,
                 filter_support: seeky_core::FilterSupport::FULL,
                 allowed_files: None,
@@ -633,11 +628,6 @@ fn filters_are_honored_by_every_stage() {
             query: "alpha beta",
             query_vector: None,
             limit: 10,
-            candidate_depths: seeky_core::CandidateDepths {
-                filename: 40,
-                lexical: 80,
-                dense: 0,
-            },
             filter: Some(&filter),
             filter_support: seeky_core::FilterSupport::FULL,
             allowed_files: Some(&allowed),

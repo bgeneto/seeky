@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** S1.2, the engine has one search: tests first, then the golden files again, once.
+- **Next:** S1.12, a derived set stores the version of its rules, and a caller can wait for it.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
@@ -177,7 +177,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   its kinds of queries, and expires when one of them changes. A question that is in several
   sets counts once. A group with fewer than 50 distinct questions is reported and joined with
   its parent, and does not decide Q2 alone
-- [~] S1.2 The engine has one search. The "frozen" pipeline shares its code with the
+- [x] S1.2 The engine has one search. The "frozen" pipeline shares its code with the
   application, so every wave of this plan would change it as well; it is removed, and the golden
   files are made again, once. Every entry point gives the same list as a session. The pipeline
   gets a version number, which the golden files carry and which rises whenever the order
@@ -585,6 +585,18 @@ for new indexing; a tie keeps what exists.
   maintainer should loosen a limit of this kind.
 - S1.16 comes after S1.8, because its pool is made with the lists of `blind`.
 
+### D6 — The hybrid golden file runs the default model (2026-12-25)
+
+- By: llm:claude-opus-5-6
+- Found in S1.2: the file was last captured on the prototype, on 2026-11-27, with the model of another
+  product. Seeky may not distribute that model, so nobody else could capture the file, and it had
+  not followed the order of the application (C25). From now on each change of the order must capture it.
+- Decision: the test opens the pack of the default model (ADR-0043) from `SEEKY_MODEL_DIR`, and
+  the file names the model. SPEC-0005-R19 and SPEC-0002 §5.5 say so. A test that needs no model
+  compares the numbers of the two files, so CI fails when one of them is forgotten. Accepted by
+  an independent reviewer (ADR-0029).
+- Not changed: `two_speed_gates` can still take the old model as a fallback when no other is named.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -594,3 +606,8 @@ for new indexing; a tie keeps what exists.
 - 2026-12-25 — llm:claude-opus-5-6 — S1.1 and S1.4: ADR-0105, the amendments of five specs, and
   the table of decisions, accepted after two readings by an independent reviewer (D5). Nearly
   every decision about the order of results rests on an expired number. Next: S1.2.
+- 2026-12-25 — llm:claude-opus-5-6 — S1.2: one search. `search`, `search_with`, `search_ranked`, and a
+  session give one list; the frozen pipeline and its configuration are gone; `PIPELINE_VERSION` is 3,
+  and both golden files were captured again (D6). Three new tests failed before the change. An
+  independent review found that a blocking search did not keep the reranker loaded, and let a panic
+  of a stage reach its caller; both entries now share this code. Next: S1.12.

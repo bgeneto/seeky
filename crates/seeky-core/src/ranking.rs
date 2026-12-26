@@ -45,9 +45,8 @@ pub const S6_RERANK_BUDGET_MS: u64 = 500;
 ///
 /// The defaults are the "Initial value" column of SPEC-0010 §4.2 and are owned
 /// by the reports named there; no default changes without that report (R57).
-/// The v1 pipeline reaches its as-built depths through
-/// `seeky_search::config::baseline_config`, which also disables the optional
-/// stages the as-built path does not run.
+/// Every search runs with one of these; there is no ranking without it
+/// (SPEC-0010-R1, ADR-0105).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RankingConfig {
     /// JSON shape version; [`RANKING_CONFIG_VERSION`] at this spec version.
@@ -597,8 +596,8 @@ impl Default for SnippetConfig {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IdentifierContext {
-    /// As-built `({context}) AND ({identifier})` clause; kept by
-    /// `baseline_config` so the v1 path and goldens never move.
+    /// The first `({context}) AND ({identifier})` clause: a knob for variants,
+    /// no longer the default of any search (ADR-0083, ADR-0105).
     #[default]
     Required,
     /// Only the identifier group(s) enter the FTS5 `MATCH`; context words

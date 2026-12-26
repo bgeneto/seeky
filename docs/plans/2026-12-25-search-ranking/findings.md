@@ -95,6 +95,7 @@ independent review of this plan.
 | C22 | When the code changes the order and the configuration stays, nothing in a record says so: two builds look like one | R | S1.2, S1.13 |
 | C23 | The sets of one line judge the same question differently: 206 of the 264 questions of `sdc-v2` have other judgments than in `sdc-v1` | M R | S1.14 |
 | C24 | The index of ADRs had no line for four accepted ones (0082, 0085, 0086, 0092) | R | Corrected with S1.1 |
+| C25 | The hybrid golden file was last captured on the prototype (2026-11-27), with a model that Seeky may not distribute; no later change of the order could move it, and no check said so | R | S1.2: it runs the default model, and a test without a model compares the numbers of the two files |
 
 ## D. Speed and wasted work
 

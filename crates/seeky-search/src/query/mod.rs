@@ -247,7 +247,7 @@ pub fn lexical_query(keys: &[String]) -> Option<String> {
 /// The emphasis the router records ([`Route`]) stays diagnostics data; this
 /// query rule is the lexical half of the same §5.2 emphasis and changes no
 /// fusion default (R42).
-/// The lexical backend query of one analyzed pass using the as-built
+/// The lexical backend query of one analyzed pass in the
 /// [`IdentifierContext::Required`] mode (R13, R15).
 #[cfg(test)]
 #[must_use]
@@ -258,8 +258,8 @@ pub fn lexical_query_for(analysis: &QueryAnalysis) -> Option<String> {
 /// The lexical backend query of one analyzed pass under the configured
 /// [`IdentifierContext`] mode (R13, R15, R70).
 ///
-/// - [`IdentifierContext::Required`] keeps the as-built
-///   `({optional}) AND ({exact})` clause (`baseline_config`, v1 freeze).
+/// - [`IdentifierContext::Required`] asks for both groups,
+///   `({optional}) AND ({exact})`; only a variant selects it.
 /// - [`IdentifierContext::Dropped`] keeps only the identifier group(s) so
 ///   surrounding label words never filter out an exact identifier hit.
 /// - [`IdentifierContext::Scored`] emits `({exact}) AND ({optional} OR {exact})`
@@ -547,10 +547,32 @@ mod tests {
     }
 
     #[test]
+    fn required_identifier_context_needs_every_part() {
+        // SPEC-0010-R70: `Required` is a knob for variants. A document needs one
+        // of the words and the whole identifier; the default needs only the
+        // identifier.
+        let analysis = analyze(
+            "nota fiscal FR-2024-1242",
+            &QueryConfig::default(),
+            &empty_environment(),
+        );
+        assert_eq!(
+            lexical_query_for_mode(&analysis, IdentifierContext::Required),
+            Some("(\"nota\"* OR \"fiscal\"*) AND (\"fr\" AND \"2024\" AND \"1242\")".to_string())
+        );
+        assert_eq!(
+            seeky_core::RankingConfig::default()
+                .query
+                .identifier_context,
+            IdentifierContext::Scored
+        );
+    }
+
+    #[test]
     fn identifier_query_with_unmatched_context_word_keeps_exact_identifier_match() {
         // SPEC-0010-R15, R70: in `Dropped` and `Scored`, a foreign or unmatched
         // context word never filters out an exact identifier match, while
-        // `Required` keeps the as-built conjunction unchanged.
+        // `Required` asks for it.
         let analysis = analyze(
             "αριθμός FR-2024-1242",
             &QueryConfig::default(),
