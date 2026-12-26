@@ -2,7 +2,7 @@
 # define. Every line is `<SPEC>-R<n> <test name>  # reason` and the reason is
 # mandatory. tools/spec-tests/spec_tests.py --check fails on a missing test that
 # is not listed here and on a listed test that now exists, so this file can only
-# shrink: write the test, correct the spec's §6.1 row, or point the spec at the
+# shrink: write the test, correct the row of the spec, or point the spec at the
 # real name when a test was renamed. C-S4 in the 2026-12-01 audit owns the sweep.
 
 SPEC-0007-R9 active_and_building_generations_hold_separate_jobs  # not written yet
@@ -10,6 +10,7 @@ SPEC-0004-R20 adjudication_requires_distinct_humans_and_adjudicator  # not writt
 SPEC-0013-R23 adr_0007_is_marked_deprecated  # not written yet
 SPEC-0015-R11 artifacts_contain_no_build_paths_or_wall_clock_timestamps  # not written yet
 SPEC-0015-R34 builder_images_are_pinned_and_recorded  # not written yet
+SPEC-0015-R30 built_artifact_has_no_telemetry_or_update_endpoint  # not written yet; S4.5 of docs/plans/2026-12-25-spec-promised-tests
 SPEC-0015-R20 built_artifact_has_no_update_or_release_manifest_fetch  # not written yet
 SPEC-0007-R11 bulk_jobs_run_between_user_work  # not written yet
 SPEC-0007-R41 cancel_indexing_cancels_the_scope_and_unblocks_index_path  # not written yet
@@ -38,6 +39,7 @@ SPEC-0015-R2 installer_contains_no_model_weights_or_ir  # not written yet
 SPEC-0015-R2 installer_excludes_development_tooling  # not written yet
 SPEC-0004-R18 known_item_duplicates_and_multiple_relevant_docs_are_representable  # not written yet
 SPEC-0004-R21 llm_draft_cannot_be_promoted_without_human_verification  # not written yet
+SPEC-0008-R4 malformed_pdf_keeps_readable_pages_and_lists_failed_ones  # not written yet; needs a small PDF with one damaged page, and PDFium
 SPEC-0003-R24 manifest_splits_categories_and_languages_validate  # not written yet
 SPEC-0004-R24 medium_test_freeze_requires_scale_specific_pool_topup  # not written yet
 SPEC-0004-R15 mixed_metadata_queries_have_structured_filters  # not written yet
@@ -55,6 +57,7 @@ SPEC-0007-R36 pipeline_errors_are_typed_without_free_text  # not written yet
 SPEC-0003-R32 post_filtering_does_not_hide_truncated_depth  # not written yet
 SPEC-0004-R20 promotion_rejects_missing_provenance  # not written yet
 SPEC-0004-R20 provenance_is_complete_for_human_and_llm_drafts  # not written yet
+SPEC-0004-R20 provenance_is_complete_for_human_llm_and_tool_drafts  # the same test as provenance_is_complete_for_human_and_llm_drafts, which the spec also calls by this name
 SPEC-0012-R12 provider_change_does_not_change_space_recipe  # not written yet
 SPEC-0012-R12 provider_change_keeps_ranked_output_within_parity_tolerance  # not written yet
 SPEC-0003-R24 public_dataset_transform_is_byte_deterministic  # not written yet

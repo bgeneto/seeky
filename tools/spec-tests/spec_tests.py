@@ -2,9 +2,10 @@
 
 Reads docs/specs/SPEC-*.md (stdlib only, offline, read-only):
 
-- section 6.1 lists, per spec, a table of test names and the requirement IDs
-  each one verifies;
-- section 3 gives each requirement's status.
+- section 6.1, and its copy in an extension of the spec (`9.6.1`), list test
+  names and the requirement IDs each one verifies;
+- the requirement rows of section 3 give each requirement's status, and their
+  Verification column names tests too.
 
 A test name is *enforced* when at least one requirement it verifies is
 Implemented. The name must then appear as code: a Rust `fn name`, or a named
@@ -52,6 +53,12 @@ _CELL_WORDS = {
 }
 _RESIDUAL = re.compile(r"[`,;/()\[\]\s+&-]+")
 _HEADING = re.compile(r"^(#{1,6}) ")
+# Section 6.1, or the 6.1 of an extension: `### 6.1`, `#### 9.6.1`.
+_TESTS_HEADING = re.compile(r"^#{3,4} (?:\d+\.)?6\.1\b")
+# The end of a table cell; `\|` is a pipe inside one.
+_CELL_END = re.compile(r"(?<!\\)\|")
+# A part of a Verification cell that says what a person checks.
+_BY_A_PERSON = re.compile(r"\s*(?:manual\b|inspection:)", re.IGNORECASE)
 # Annotations around the names in a §6.1 cell (see `cell_test_names`).
 _PAREN_NOTE = re.compile(r"\([^()]*\)")
 _TAIL_NOTE = re.compile(r";|:\s")
@@ -71,26 +78,28 @@ class TestCase:
         return self.enforced and not self.found_in
 
 
-def _sections(text: str, max_level: int = 3) -> list[tuple[str, str]]:
-    """Split a markdown document into (heading, body) pairs.
+def _cells(line: str) -> list[str]:
+    """The cells of a table row."""
+    return [cell.strip() for cell in _CELL_END.split(line.strip().strip("|"))]
 
-    Only headings of level `max_level` or higher (fewer `#`) start a section;
-    deeper subheadings stay in their parent's body, so the `#### ...` tables
-    inside section 6.1 belong to 6.1.
+
+def _test_sections(text: str) -> list[str]:
+    """The bodies of section 6.1 and of the 6.1 of each extension.
+
+    A section ends at the next heading of its own level or higher, so the
+    `####` tables under `### 6.1` belong to it.
     """
-    parts: list[tuple[str, str]] = []
-    heading = ""
-    body: list[str] = []
+    bodies: list[str] = []
+    level = 0
     for line in text.splitlines():
         match = _HEADING.match(line)
-        if match and len(match.group(1)) <= max_level:
-            parts.append((heading, "\n".join(body)))
-            heading = line
-            body = []
-        else:
-            body.append(line)
-    parts.append((heading, "\n".join(body)))
-    return parts
+        if match and (not level or len(match.group(1)) <= level):
+            level = len(match.group(1)) if _TESTS_HEADING.match(line) else 0
+            if level:
+                bodies.append("")
+        elif level:
+            bodies[-1] += line + "\n"
+    return bodies
 
 
 def requirement_status(text: str) -> dict[str, str]:
@@ -100,8 +109,7 @@ def requirement_status(text: str) -> dict[str, str]:
         match = _REQ_ROW.match(line)
         if not match:
             continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        status[match.group(1)] = cells[-1]
+        status[match.group(1)] = _cells(line)[-1]
     return status
 
 
@@ -109,33 +117,52 @@ def is_implemented(status: str) -> bool:
     return status.startswith("Implemented")
 
 
-def cell_test_names(cell: str) -> list[str]:
-    """The test names a §6.1 first cell lists, or none when the cell is prose.
-
-    Annotations are dropped first: a `†` marker, parenthesised notes (and any
-    backticked token inside them), and everything after a `;` or a `: `. The
-    rest is split at ` + `; each segment that holds only backticked names and
-    the words in `_CELL_WORDS` contributes its names, so
-    `` `name` + `cargo tree` + public API inspection `` still yields `name`.
-    """
+def _without_notes(cell: str) -> str:
+    """The cell without its `†` markers and its notes in parentheses."""
     cell = cell.replace("†", " ")
     previous = None
     while previous != cell:
         previous = cell
         cell = _PAREN_NOTE.sub(" ", cell)
-    cell = _TAIL_NOTE.split(cell, maxsplit=1)[0]
+    return cell
+
+
+def _long_names(text: str) -> list[str]:
+    """The backticked names of three or more words. In these cells they are
+    always tests; a shorter one can be a crate, a key, or a value."""
+    return [name for name in _BACKTICKED.findall(text) if name.count("_") >= 2]
+
+
+def cell_test_names(cell: str) -> list[str]:
+    """The test names of a §6.1 first cell.
+
+    Annotations are dropped first: a `†` marker and parenthesised notes (and any
+    backticked token inside them). A name of three or more words then counts
+    wherever it stands. A shorter one counts only before a `;` or a `: `, in a
+    part between ` + ` that holds nothing but backticked names and the words in
+    `_CELL_WORDS`, so `` `name` + `cargo tree` + public API inspection `` yields
+    `name`.
+    """
+    cell = _without_notes(cell)
     names: list[str] = []
-    for segment in _PLUS.split(cell):
+    for segment in _PLUS.split(_TAIL_NOTE.split(cell, maxsplit=1)[0]):
         found = _BACKTICKED.findall(segment)
-        if not found:
-            continue
         residual = _BACKTICKED.sub(" ", segment)
         words = {word for word in _RESIDUAL.split(residual.lower()) if word}
-        if words - _CELL_WORDS:
-            # Prose, not a list of test names.
-            continue
-        names.extend(found)
-    return names
+        if not words - _CELL_WORDS:
+            names.extend(found)
+    return names + [name for name in _long_names(cell) if name not in names]
+
+
+def verification_test_names(cell: str) -> list[str]:
+    """The test names of a requirement's Verification cell.
+
+    Kinds and prose stand around the names (`unit with fake clock`, `stays
+    green`), so only a name of three or more words counts, in the parts that do
+    not start with `manual` or `inspection:`.
+    """
+    parts = [part for part in _without_notes(cell).split(";") if not _BY_A_PERSON.match(part)]
+    return _long_names(";".join(parts))
 
 
 def _requirement_columns(header: list[str]) -> list[int]:
@@ -154,13 +181,16 @@ def _requirement_columns(header: list[str]) -> list[int]:
 
 
 def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
-    """Every backticked test name in section 6.1, with the requirements it verifies."""
-    spec = path.name.split("-")[0] + "-" + path.name.split("-")[1]
+    """Every test name of the spec, with the requirements it verifies."""
     text = path.read_text(encoding="utf-8")
+    spec = "-".join(path.name.split("-")[:2])
+    return _table_cases(spec, text, status) + _verification_cases(spec, text, status)
+
+
+def _table_cases(spec: str, text: str, status: dict[str, str]) -> list[TestCase]:
+    """The names in the tables of section 6.1."""
     cases: list[TestCase] = []
-    for heading, body in _sections(text):
-        if not heading.startswith("### 6.1"):
-            continue
+    for body in _test_sections(text):
         in_table = False
         manual_table = False
         requirement_columns: list[int] = []
@@ -168,7 +198,7 @@ def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
             if not line.startswith("|"):
                 in_table = False
                 continue
-            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            cells = _cells(line)
             if not in_table:
                 # The header row. A "Manual check" table lists checks a person
                 # performs, not code, so its names are never enforced.
@@ -198,6 +228,34 @@ def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
     return cases
 
 
+def _verification_cases(spec: str, text: str, status: dict[str, str]) -> list[TestCase]:
+    """The names in the Verification column of the requirement rows."""
+    cases: list[TestCase] = []
+    header: list[str] = []
+    for line in text.splitlines():
+        if not line.startswith("|"):
+            header = []
+            continue
+        cells = _cells(line)
+        if not header:
+            header = cells
+            continue
+        match = _REQ_ROW.match(line)
+        if not match or len(cells) < len(header):
+            continue
+        ref = match.group(1)
+        for index, title in enumerate(header):
+            if not title.lower().startswith(("verification", "acceptance", "test")):
+                continue
+            # Counted from the end: a pipe in the requirement's text moves the
+            # cells that follow it.
+            for name in verification_test_names(cells[index - len(header)]):
+                case = TestCase(name=name, spec=spec, requirements=[ref])
+                case.enforced = is_implemented(status.get(ref, ""))
+                cases.append(case)
+    return cases
+
+
 def source_index(root: Path = ROOT) -> dict[str, str]:
     """Map a test name to the first file that defines or names it."""
     found: dict[str, str] = {}
@@ -218,7 +276,7 @@ def source_index(root: Path = ROOT) -> dict[str, str]:
         except OSError:
             continue
         relative = relative.as_posix()
-        for regex in (_RUST_FN, _PY_FN, _TEST_TITLE):
+        for regex in (_RUST_FN, _PY_FN, _TEST_TITLE, _TEMPLATE_TITLE):
             for match in regex.finditer(text):
                 found.setdefault(match.group("name"), relative)
         if path.suffix == ".rs" and path.parent.name == "tests":
@@ -233,6 +291,16 @@ def source_index(root: Path = ROOT) -> dict[str, str]:
     return found
 
 
+def defined_in(name: str, index: dict[str, str]) -> str | None:
+    """The file that defines a test, or the title with a variable that covers it."""
+    if name in index:
+        return index[name]
+    for title, path in index.items():
+        if "${" in title and re.fullmatch(_VARIABLE.sub("[a-z0-9_]+", title), name):
+            return path
+    return None
+
+
 # A name counts as present when it is defined or registered as a test, never
 # merely mentioned in prose: `fn name`, `def name`, `def test_name` in Python
 # (the unittest/pytest collection prefix), or a quoted title inside
@@ -241,6 +309,11 @@ _RUST_FN = re.compile(r"\bfn\s+(?P<name>[a-z_][a-z0-9_]*)\s*[<(]")
 _PY_FN = re.compile(r"\bdef\s+(?P<name>[a-z_][a-z0-9_]*)\s*\(")
 _PY_TEST_FN = re.compile(r"\bdef\s+test_(?P<name>[a-z][a-z0-9_]*)\s*\(")
 _TEST_TITLE = re.compile(r"(?:\btest|\bit|\bassert_eq!)\s*\(\s*[\"'`](?P<name>[a-z_][a-z0-9_]{3,})[\"'`]")
+
+
+# A title with a variable, `renders_the_page_${locale}`, stands for a family.
+_TEMPLATE_TITLE = re.compile(r"\b(?:test|it)\s*\(\s*`(?P<name>(?:[a-z0-9_]|\$\{[^}`]*\})+)`")
+_VARIABLE = re.compile(r"\$\{[^}]*\}")
 
 
 def allow_entries(path: Path) -> dict[str, str]:
@@ -270,8 +343,9 @@ def evaluate(specs: Path = SPECS, root: Path = ROOT) -> tuple[list[TestCase], di
             continue
         status = requirement_status(path.read_text(encoding="utf-8"))
         for case in test_cases(path, status):
-            if case.name in index:
-                case.found_in = [index[case.name]]
+            found = defined_in(case.name, index)
+            if found is not None:
+                case.found_in = [found]
             cases.append(case)
     return cases, index
 

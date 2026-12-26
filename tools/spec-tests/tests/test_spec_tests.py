@@ -113,6 +113,66 @@ class SpecTests(unittest.TestCase):
         self.assertEqual(missing.get("second_column_test"), ["SPEC-9999-R1"])
         self.assertEqual(missing.get("titled_table_test"), ["SPEC-9999-R1"])
 
+    def _missing_with(self, rows: str = "", tests: str = "") -> list[str]:
+        # `rows` go to the requirement table of §3, `tests` after the table of §6.1.
+        spec = SPEC.replace("\n## 6. Acceptance", rows + "\n## 6. Acceptance") + tests
+        (self.root / "docs" / "specs" / "SPEC-9999-fixture.md").write_text(spec, encoding="utf-8")
+        return [entry["name"] for entry in self._result()["missing"]]
+
+    def test_names_in_the_verification_column_are_enforced(self):
+        # A requirement can name its test only in its own row. Kinds and prose
+        # stand around the name there, and a pipe in the requirement's text
+        # moves the cells, so the column is counted from the end.
+        missing = self._missing_with(rows=(
+            "| SPEC-9999-R4 | Reads `a_config_key_here`. | unit with fake clock `promised_by_the_row`; "
+            "Python `pytest`: `promised_after_a_colon`; `promised_in_a_sentence` stays green; "
+            "unit `with_a_note_beside` (`not_a_test_name`) | Implemented (WP-1.1) |\n"
+            "| SPEC-9999-R5 | Accepts `a|b` and `c\\|d`. | unit `promised_after_a_pipe` | Implemented |\n"
+            "| SPEC-9999-R6 | Nobody did this. | unit `promised_by_an_open_row` | Open |\n"
+        ))
+        self.assertEqual(
+            [name for name in missing if name != "missing_test"],
+            ["promised_after_a_colon", "promised_after_a_pipe", "promised_by_the_row",
+             "promised_in_a_sentence", "with_a_note_beside"],
+        )
+
+    def test_a_manual_check_in_the_verification_column_is_not_enforced(self):
+        missing = self._missing_with(rows=(
+            "| SPEC-9999-R4 | A person looks. | manual `walk_through_every_page`; "
+            "inspection: the default is `some_default_value` | Implemented |\n"
+        ))
+        self.assertEqual(missing, ["missing_test"])
+
+    def test_the_test_tables_of_an_extension_are_enforced(self):
+        # An extension of a spec repeats its structure: 9.6.1 is the 6.1 of section 9.
+        missing = self._missing_with(tests=(
+            "\n## 9. Extension\n\n### 9.6 Acceptance\n\n#### 9.6.1 Tests\n\n"
+            "| Test | Requirement IDs |\n|---|---|\n| `extension_test` | R1 |\n"
+            "\n#### 9.6.2 Benchmark gates\n\n"
+            "| Test | Requirement IDs |\n|---|---|\n| `extension_gate` | R1 |\n"
+        ))
+        self.assertIn("extension_test", missing)
+        self.assertNotIn("extension_gate", missing)
+
+    def test_a_name_of_three_words_counts_inside_a_sentence(self):
+        missing = self._missing_with(tests=(
+            "| `same_seed_is_identical` on two paths | R1 |\n"
+            "| Property: `order_does_not_matter` | R1 |\n"
+            "| `first_long_test_name`, fuzz corpus | R1 |\n"
+        ))
+        for name in ("same_seed_is_identical", "order_does_not_matter", "first_long_test_name"):
+            self.assertIn(name, missing)
+
+    def test_a_title_with_a_variable_names_every_variant(self):
+        (self.root / "apps").mkdir()
+        (self.root / "apps" / "view.test.ts").write_text(
+            "test(`renders_the_page_${locale}`, async () => {});\n", encoding="utf-8"
+        )
+        missing = self._missing_with(tests=(
+            "| `renders_the_page_en`, `renders_the_page_pt`, `renders_the_menu_en` | R1 |\n"
+        ))
+        self.assertEqual(missing, ["missing_test", "renders_the_menu_en"])
+
     def test_a_manual_check_table_names_no_code_test(self):
         spec = SPEC + (
             "\n| Manual check | Requirement IDs |\n|---|---|\n"
