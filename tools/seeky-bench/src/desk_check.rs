@@ -12,8 +12,8 @@
 use crate::artifact::ArtifactDir;
 use crate::corpus::BenchPaths;
 use crate::desk_questions::{
-    DeskFile, DeskProportions, DeskQuestion, DeskSource, FileKind, count_per_kind, make_questions,
-    proportions,
+    DEFAULT_QUESTION_SEED, DeskFile, DeskProportions, DeskQuestion, DeskSource, FileKind,
+    count_per_kind, make_questions, proportions,
 };
 use crate::engine::EngineAdapter;
 use crate::environment::{self, RunConfig};
@@ -41,8 +41,6 @@ use std::time::{Duration, Instant};
 /// The number of results that the application asks for
 /// (`apps/desktop/src/search/resultLimit.ts`).
 pub const SEARCH_LIMIT: usize = 24;
-/// The seed of the questions when none is given.
-pub const DEFAULT_QUESTION_SEED: &str = "sdc-desk-v1";
 const DEFAULT_PER_KIND: usize = 200;
 const MOST_PER_KIND: usize = 1000;
 const RECORD: &str = "desk-check.json";

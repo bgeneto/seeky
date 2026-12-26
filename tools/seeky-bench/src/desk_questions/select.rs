@@ -142,6 +142,19 @@ pub(super) struct Candidate {
 }
 
 impl Candidate {
+    /// Words to look for in all files: no file is the target.
+    pub(super) fn sought(draft: Draft) -> Self {
+        Self {
+            number: u32::MAX,
+            language: Language::Unknown,
+            extension: "".into(),
+            family: 0,
+            own: Vec::new(),
+            targets: Vec::new(),
+            draft,
+        }
+    }
+
     fn new(census: &Census, view: &View<'_, '_>, draft: Draft) -> Self {
         let file = view.file;
         let mut own = vec![file.family];
@@ -200,7 +213,7 @@ pub(super) struct Pools<'a> {
 
 /// The place of a family in the order of a kind: SHA-256 of seed, kind, and
 /// family.
-fn rank(seed: &str, kind: &str, family: u64) -> u64 {
+pub(super) fn rank(seed: &str, kind: &str, family: u64) -> u64 {
     let mut hash = Sha256::new();
     for part in [b"SEEKY-DESK1".as_slice(), seed.as_bytes(), kind.as_bytes()] {
         hash.update(part);

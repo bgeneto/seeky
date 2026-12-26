@@ -119,6 +119,13 @@ impl Draft {
         self.wording(join(typed), typed.iter().map(|word| Slot::of(key(word))));
     }
 
+    /// A search for files that have all these words in one name or passage.
+    pub(super) fn sought(typed: &[&str]) -> Option<Self> {
+        let mut draft = Self::new(Rule::Family);
+        draft.plain(typed);
+        draft.finish()
+    }
+
     fn finish(self) -> Option<Self> {
         (!self.variants.is_empty()).then_some(self)
     }

@@ -114,6 +114,21 @@ def _cmd_judgments_publish(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_judgments_draft(args: argparse.Namespace) -> int:
+    from .desk_draft import draft
+
+    summary = draft(
+        [Path(path) for path in args.questions],
+        Path(args.corpus),
+        args.set_id,
+        Path(args.output),
+        missing_drafted_by=args.missing_drafted_by,
+        missing_prompt_sha256=args.missing_prompt_sha256,
+    )
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sdc-generator")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -172,6 +187,22 @@ def build_parser() -> argparse.ArgumentParser:
     freeze.add_argument("--draft", required=True)
     freeze.add_argument("--corpus", default=None, help="needed by a set split by family")
     freeze.set_defaults(handler=_cmd_judgments_freeze)
+
+    draft = judgment_subparsers.add_parser(
+        "draft", help="make a draft set from files of desk questions"
+    )
+    draft.add_argument(
+        "--questions",
+        required=True,
+        action="append",
+        help="a file of seeky-bench desk-questions or of a model; may be repeated",
+    )
+    draft.add_argument("--corpus", required=True)
+    draft.add_argument("--set-id", required=True)
+    draft.add_argument("--output", required=True)
+    draft.add_argument("--missing-drafted-by", default=None, help="llm:<id>@<revision>")
+    draft.add_argument("--missing-prompt-sha256", default=None)
+    draft.set_defaults(handler=_cmd_judgments_draft)
 
     trim = judgment_subparsers.add_parser(
         "trim", help="keep one number of questions of each kind in each split"

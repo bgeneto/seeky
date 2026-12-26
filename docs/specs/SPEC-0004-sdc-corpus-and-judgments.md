@@ -136,6 +136,13 @@ python -m sdc_generator judgments validate \
   --corpus bench/corpora/sdc/sdc-s \
   --allow-draft
 
+python -m sdc_generator judgments draft \
+  --questions <questions.json> [--questions <model.json>] \
+  --corpus bench/corpora/sdc/sdc-desk \
+  --set-id sdc-desk-v1 \
+  --output bench/qrels/sdc/drafts/sdc-desk-v1 \
+  [--missing-drafted-by llm:<id>@<revision> --missing-prompt-sha256 <hash>]
+
 python -m sdc_generator judgments trim \
   --draft bench/qrels/sdc/drafts/sdc-desk-v1 [--per-kind <n>]
 
@@ -158,9 +165,12 @@ declared file is missing. `judgments validate` checks
 the schemas, cardinalities, target hashes, pool coverage, and provenance. It
 rejects a frozen set containing drafts. `--allow-draft` is valid only under
 `bench/qrels/sdc/drafts/` and never makes the set benchmark-eligible.
+`judgments draft` makes the draft of a set split by family from files of questions (§5.4). It
+refuses a file made from another corpus and an output that exists, and it writes the draft only
+when it validates.
 `judgments trim` cuts a reviewed set that is split by family (§5.4) to one number of
 questions of each kind and split, by default the largest that every kind has: it keeps the
-first accepted ones in the order of their IDs and removes the others with their judgments.
+first accepted ones in the order of §5.4 and removes the others with their judgments.
 `judgments freeze-split` requires verified query provenance, validates the
 query minima, and records immutable query hashes before any run pool is added.
 A set split by family needs `--corpus` there and in `publish`, since the corpus says which files are
@@ -951,6 +961,23 @@ their place every kind has the same number of questions in both splits, at least
 least 50 questions without an answer, and no two questions have the same text, without regard to
 case, accents, and spaces. The order of the work is: draft, review, `trim`, `freeze-split`, pools, `publish`.
 
+**Where the questions of `sdc-desk-v1` come from.** `seeky-bench desk-questions` (SPEC-0003 §4.8)
+makes those of the kinds that a rule makes. A model writes the `conceptual`, `two_languages`, and
+`code` ones, in a file of the same shape with `drafted_by` (`llm:<id>@<revision>`) and
+`llm_prompt_sha256` at its top, and with no question without an answer. A model writes the
+`subject_missing` questions too: `desk-questions --missing` checks them, and `judgments draft` takes
+their author from `--missing-drafted-by` and `--missing-prompt-sha256`. `draft` takes several files,
+and each kind comes from one of them. An ID has the kind and the place of the question among those of
+its kind.
+
+`draft` leaves out a question whose targets lie in both splits. Of questions with one text it keeps
+the one whose kind comes first in the table of §4.5, and inside a kind the first one. A question
+without an answer with the text of a question is left out. The number of a question that is left out
+stays free. `draft` prints how many it left out of each kind.
+
+`trim` keeps in each split, for each kind, the first accepted questions ordered by the number at the
+end of the ID and then by the ID. So the two reasons of the questions without an answer take turns.
+
 The lengths of the questions of `sdc-desk-v1` follow
 69 searches that a person really made (words in the query, without half-typed ones): one
 word 9 %, two 23 %, three 25 %, four 23 %, five or more 20 %, as far as the kind allows. The
@@ -1205,7 +1232,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
-| 0.15 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.6: §5.5 names the prompt with which a model checks the questions of `sdc-desk-v1`, and says which of them a hosted model may read: those whose request shows synthetic files only |
+| 0.15 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.6: §4.1 has `judgments draft`; §5.4 says where the questions of `sdc-desk-v1` come from, which of two with one text stays, and in which order `trim` keeps them. §5.5 names the prompt with which a model checks the questions of `sdc-desk-v1`, and says which of them a hosted model may read: those whose request shows synthetic files only |
 | 0.14 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.6: the tools for `sdc-desk-v1` exist (R31, R32). §4.1 has `judgments trim`, and `--corpus` for a set split by family; §4.5 has the row of a question without an answer; §4.7 has `split_by` and `negative_query_counts`; §5.4 says what a family and a target are, how such a question gets its split, and which minima hold |
 | 0.13 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.15: `sdc-desk` can be built (R28, R29). §4.2 has the fields of the two local origins as they are: a dataset also pins the hash of its texts, and the files of the repository are named by patterns, not one by one. The notices of the sources stand beside their manifests, as those of the other corpora. §5.2 says what holds for ShareAlike text in a corpus that is never committed |
 | 0.12 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.7: the maker of the questions exists. `content` has three to five words, not three or four: with four, only 6 % of the questions could have five words or more, and real use has 20 % (§5.4). `name` may have one word, and every file with that name is a target |

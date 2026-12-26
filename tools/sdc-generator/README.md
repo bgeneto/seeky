@@ -36,6 +36,9 @@ python -m sdc_generator verify --output <corpus-dir>
 python -m sdc_generator stamp-mtimes --output <corpus-dir>
 python -m sdc_generator judgments validate --set <set-dir> \
   --corpus <corpus-dir> [--allow-draft]
+python -m sdc_generator judgments draft --questions <file> [--questions <file>] \
+  --corpus <corpus-dir> --set-id <id> --output <draft-dir> \
+  [--missing-drafted-by llm:<id>@<revision> --missing-prompt-sha256 <hash>]
 python -m sdc_generator judgments trim --draft <draft-dir> [--per-kind <n>]
 python -m sdc_generator judgments freeze-split --draft <draft-dir> \
   [--corpus <corpus-dir>]
@@ -149,10 +152,17 @@ The order of the work is: draft and review, `trim`, `freeze-split`, pooling,
 `publish`. `freeze-split` refuses every pool row, so until then a question
 judges as relevant only files of its own split.
 
+`draft` makes the draft from files of questions: the file of
+`seeky-bench desk-questions` for the kinds that a rule makes, and a file of a
+model, which names `drafted_by` and `llm_prompt_sha256`, for `conceptual`,
+`two_languages`, and `code`. It leaves out a question whose targets lie in both
+splits, and all but one of the questions with one text. It prints both numbers.
+The rules are in SPEC-0004 section 5.4.
+
 `trim` cuts a reviewed `draft` to one number of questions of each kind and
-split. It keeps the first accepted ones in the order of their IDs, does the same
-for the questions without an answer, and removes the rest with their judgments
-and pool rows. Without `--per-kind` the number is the largest one that every
+split. It keeps the first accepted ones, ordered by the number at the end of the
+ID and then by the ID, so that the reasons of the questions without an answer
+take turns. It removes the rest with their judgments and pool rows. Without `--per-kind` the number is the largest one that every
 kind has in both splits. A question that nobody has reviewed is not accepted and
 is removed, so run `trim` after the review.
 
@@ -189,7 +199,7 @@ python -m unittest tests.test_renderers -v
 Known gaps for later work packages:
 
 - Query and qrels *data* belong to WP-1.4; these commands validate and publish
-  it but draft none of it.
+  it. `judgments draft` drafts only the set split by family.
 - Scanned fixtures use 150 dpi bilevel PNG with deterministic speckle/skew.
   JPEG compression artifacts require a deterministic JPEG encoder and are
   deferred; WP-2.11 can extend the real-scan slice.

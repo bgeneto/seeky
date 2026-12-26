@@ -1995,12 +1995,19 @@ def publish(draft_dir: Path, output_dir: Path, corpus_root: Path | None = None) 
     return sha256_bytes(pretty_json_bytes(frozen))
 
 
+def _turn(question_id: str) -> tuple[int, str]:
+    """The place of a question in the order in which ``trim`` keeps them."""
+
+    number = re.search(r"\d*$", question_id).group()
+    return int(number or 0), question_id
+
+
 def trim(draft_dir: Path, *, per_kind: int | None = None) -> dict[str, Any]:
     """Cut a reviewed draft to one number of questions of each kind (R31).
 
-    Each kind keeps in each split its first accepted questions in the order of
-    their IDs, and so do the questions without an answer. Nothing that stays is
-    changed.
+    Each kind keeps in each split its first accepted questions, ordered by the
+    number at the end of the ID and then by the ID. So do the questions without
+    an answer: their reasons take turns. Nothing that stays is changed.
     """
 
     root = Path(draft_dir)
@@ -2041,7 +2048,11 @@ def trim(draft_dir: Path, *, per_kind: int | None = None) -> dict[str, Any]:
                     file="queries.draft.jsonl",
                     field="kind",
                 )
-    kept = {question_id for ids in accepted.values() for question_id in sorted(ids)[:number]}
+    kept = {
+        question_id
+        for ids in accepted.values()
+        for question_id in sorted(ids, key=_turn)[:number]
+    }
 
     # The questions go last: after a stop in between, no row names a question
     # that is gone, and a second run finishes the work.

@@ -11,6 +11,7 @@ mod census;
 mod check;
 mod kinds;
 mod select;
+mod unanswered;
 mod words;
 
 use crate::Result;
@@ -18,6 +19,11 @@ use seeky_eval::{AnswerUnit, QueryKind};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt;
+
+pub use unanswered::{ValueChange, in_one_place, long_words, text_key, value_changes};
+
+/// The seed of the questions when none is given.
+pub const DEFAULT_QUESTION_SEED: &str = "sdc-desk-v1";
 
 /// The kinds that a rule makes. The other kinds are written by a model or a
 /// person.

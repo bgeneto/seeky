@@ -200,13 +200,18 @@ fn manifest_error(location: &str, message: impl Into<String>) -> EvalError {
     EvalError::data("SCHEMA", location, message)
 }
 
-/// Load and validate an SDC corpus plus one frozen judgment set.
-pub fn load_sdc(
-    corpus_dir: &Path,
-    judgment_set_dir: &Path,
-    split: Split,
-    configuration: EvaluationConfiguration,
-) -> Result<Dataset> {
+/// An SDC corpus without judgments, checked as [`load_sdc`] checks it.
+pub struct SdcCorpus {
+    pub corpus_id: String,
+    pub corpus_hash: String,
+    pub documents: BTreeMap<DocumentId, Document>,
+    pub passages: BTreeMap<PassageId, Passage>,
+    duplicate_families: BTreeMap<DocumentId, String>,
+    duplicate_clusters: Vec<DuplicateClusterLabel>,
+}
+
+/// Load and validate an SDC corpus alone, without a judgment set.
+pub fn load_sdc_corpus(corpus_dir: &Path) -> Result<SdcCorpus> {
     let manifest_path = corpus_dir.join("manifest.json");
     let manifest: SdcManifest = read_json(&manifest_path)?;
     validate_manifest_shape(&manifest)?;
@@ -292,9 +297,35 @@ pub fn load_sdc(
         &cluster_validation.kinds,
     )?;
 
+    Ok(SdcCorpus {
+        corpus_id: manifest.corpus_id,
+        corpus_hash: manifest.corpus_hash,
+        documents: all_documents,
+        passages: all_passages,
+        duplicate_families,
+        duplicate_clusters,
+    })
+}
+
+/// Load and validate an SDC corpus plus one frozen judgment set.
+pub fn load_sdc(
+    corpus_dir: &Path,
+    judgment_set_dir: &Path,
+    split: Split,
+    configuration: EvaluationConfiguration,
+) -> Result<Dataset> {
+    let SdcCorpus {
+        corpus_id,
+        corpus_hash,
+        documents: all_documents,
+        passages: all_passages,
+        duplicate_families,
+        duplicate_clusters,
+    } = load_sdc_corpus(corpus_dir)?;
+
     let judgment_manifest_path = judgment_set_dir.join("judgment-set.json");
     let judgment_manifest: JudgmentSetManifest = read_json(&judgment_manifest_path)?;
-    validate_judgment_manifest(&judgment_manifest, &manifest, split)?;
+    validate_judgment_manifest(&judgment_manifest, &corpus_hash, split)?;
     let judgment_set_hash = sha256_file(&judgment_manifest_path)?;
     let supersedes = replaced_judgment_sets(judgment_set_dir)?;
 
@@ -455,7 +486,7 @@ pub fn load_sdc(
 
     let query_set_sha256 = sha256_hex(canonical_json(selected_queries.as_slice())?.as_bytes());
     let fingerprint_value = serde_json::json!({
-        "corpus_hash": &manifest.corpus_hash,
+        "corpus_hash": &corpus_hash,
         "judgment_set_id": &judgment_manifest.judgment_set_id,
         "judgment_set_hash": &judgment_set_hash,
         "query_set_sha256": &query_set_sha256,
@@ -463,8 +494,8 @@ pub fn load_sdc(
     let fingerprint = value_sha256(&fingerprint_value)?;
 
     let mut dataset = Dataset::new(
-        manifest.corpus_id,
-        manifest.corpus_hash,
+        corpus_id,
+        corpus_hash,
         fingerprint,
         judgment_manifest.judgment_set_id,
         judgment_set_hash,
@@ -1115,7 +1146,7 @@ fn validate_versions(
 
 fn validate_judgment_manifest(
     manifest: &JudgmentSetManifest,
-    corpus: &SdcManifest,
+    corpus_hash: &str,
     split: Split,
 ) -> Result<()> {
     if manifest.schema_version != 1
@@ -1132,7 +1163,7 @@ fn validate_judgment_manifest(
     if !manifest
         .compatible_corpus_hashes
         .iter()
-        .any(|hash| hash == &corpus.corpus_hash)
+        .any(|hash| hash == corpus_hash)
     {
         return Err(EvalError::data(
             "HASH_MISMATCH",

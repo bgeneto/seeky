@@ -770,6 +770,30 @@ class TrimTests(DeskTestCase):
         self.assertEqual(trim(root)["removed"], 0)
         self.assertEqual(tree_digests(root), digests)
 
+    def test_trim_lets_the_reasons_of_no_answer_take_turns(self) -> None:
+        # SPEC-0004-R31, R32.
+        draft = _Draft(self.corpus, per_kind=6, negatives=0)
+        for reason in ("subject_missing", "value_changed"):
+            for number in range(1, 21):
+                row = draft.add_negative(len(draft.negatives) + 1)
+                row["_id"] = f"n-desk-{reason.replace('_', '-')}-{number:04d}"
+                row["reason"] = reason
+                row["split"] = _negative_split(row["_id"])
+        root = draft.write(self.tmp)
+        trim(root)
+
+        kept = _rows(root / NEGATIVES)
+        for split in SPLITS:
+            turns = sorted(
+                (row for row in draft.negatives if row["split"] == split),
+                key=lambda row: (int(row["_id"][-4:]), row["_id"]),
+            )[:6]
+            found = [row for row in kept if row["split"] == split]
+            self.assertEqual({row["_id"] for row in found}, {row["_id"] for row in turns})
+            self.assertEqual(
+                {row["reason"] for row in found}, {"subject_missing", "value_changed"}
+            )
+
     def test_trim_keeps_the_number_that_is_asked_for(self) -> None:
         # SPEC-0004-R31.
         root = self._reviewed().write(self.tmp)
