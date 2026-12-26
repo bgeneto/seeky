@@ -94,7 +94,7 @@ ALL_SOURCES_NOTE = (
 )
 ALL_SOURCES_HELP = (
     "also send files that are not synthetic: for a model on this computer, or for "
-    "public texts that the maintainer has allowed for this corpus (ADR-0108)"
+    "public texts that the maintainer has allowed for this corpus (ADR-0114)"
 )
 
 
@@ -114,7 +114,7 @@ def require_synthetic(metadata: Iterable[dict], all_sources: bool, sources_dir: 
         listed = ", ".join(f"{name}: {count}" for name, count in sorted(foreign.items()))
         raise DraftError(
             f"{sum(foreign.values())} of {sum(counts.values())} documents of this run are not synthetic "
-            f"({listed}), and without --all-sources a hosted model reads synthetic files only (ADR-0108). Nothing was sent. "
+            f"({listed}), and without --all-sources a hosted model reads synthetic files only (ADR-0114). Nothing was sent. "
             "For a model on this computer, or after a decision of the maintainer, pass --all-sources"
         )
 
