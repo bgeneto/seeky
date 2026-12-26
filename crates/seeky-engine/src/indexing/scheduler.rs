@@ -6015,9 +6015,15 @@ mod tests {
     #[test]
     fn remove_root_rearms_idle_vacuum_until_freelist_empty() -> seeky_store::Result<()> {
         let dir = TestDir::new("remove-root-vacuum").unwrap();
-        let store = Store::open(
+        // The writer frees pages itself right after a removal; without that the
+        // idle ticks have all of them to do, whoever is faster.
+        let store = Store::open_with(
             StoreConfig::new(dir.join("data")),
             Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+            seeky_store::TestHooks {
+                vacuum_after_delete_pages: Some(0),
+                ..seeky_store::TestHooks::default()
+            },
         )?;
         let root_path = dir.join("corpus");
         std::fs::create_dir_all(&root_path).unwrap();

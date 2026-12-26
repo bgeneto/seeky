@@ -411,6 +411,10 @@ pub struct TestHooks {
     /// a test can prove the bounded vacuum is not redundant (SPEC-0007-R54).
     /// Test seam only.
     pub vacuum_statements: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Pages that the writer frees right after a removal (SPEC-0007-R54).
+    /// `None` keeps the shipped 4,096; `0` leaves them all to the idle tick.
+    /// Test seam only.
+    pub vacuum_after_delete_pages: Option<u32>,
     /// Counts `fts5vocab` high-DF scans the writer performs. A startup test
     /// asserts that a valid persisted memo needs zero scans.
     /// Test seam only.
