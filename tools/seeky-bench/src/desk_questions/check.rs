@@ -201,7 +201,7 @@ impl Checker<'_> {
                                     if first || is_passage {
                                         for word in words::words(text) {
                                             let word_key = key(word);
-                                            if self.census.is_content(word)
+                                            if self.census.is_known_word(word)
                                                 && !minus.target.contains(&word_key)
                                             {
                                                 keep_spelling(&mut minus.pending, word_key, word);

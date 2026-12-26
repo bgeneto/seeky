@@ -3,9 +3,9 @@
 //! wordings, of different lengths; the second pass drops the wordings that
 //! some other file also answers.
 
-use super::DeskFile;
 use super::census::{self, Census, Language};
 use super::words::{self, HashKeySet, key, letters, mix};
+use super::{DeskFile, FileKind};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -13,6 +13,8 @@ use std::rc::Rc;
 
 /// Folders with more files than this say nothing about one of them.
 const LARGEST_FOLDER: u32 = 1_500;
+/// A longer sentence or line is more than a person has in view at once.
+const PLACE_WORDS: usize = 40;
 
 /// Which other files may not have the words of a question.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -48,6 +50,10 @@ pub(super) struct Minus {
     /// Words of the file that is read now.
     pub(super) pending: BTreeMap<u64, String>,
 }
+
+/// The passage of a code and the part of it that has the number; `None` for a
+/// code of the name.
+type Spot<'a> = Option<(usize, &'a str)>;
 
 /// One wording of a question.
 pub(super) struct Variant {
@@ -147,7 +153,8 @@ struct Word<'a> {
     text: &'a str,
 }
 
-/// The words that pass `keep`, each once, in their order.
+/// The words that pass `keep` and that a person could type, each once, in
+/// their order.
 fn distinct<'a>(
     words: impl IntoIterator<Item = &'a str>,
     keep: impl Fn(&str) -> bool,
@@ -156,7 +163,7 @@ fn distinct<'a>(
     words
         .into_iter()
         .enumerate()
-        .filter(|(_, word)| keep(word) && seen.insert(key(word)))
+        .filter(|(_, word)| !words::is_random(word) && keep(word) && seen.insert(key(word)))
         .map(|(at, text)| Word { at, text })
         .collect()
 }
@@ -208,11 +215,36 @@ fn sentences(passage: &str) -> impl Iterator<Item = &str> {
         .flatten()
 }
 
+/// Where a person sees words together: a sentence, or a line of a file of data
+/// or code and of a text without sentences. A long one is cut into pieces.
+fn places(kind: FileKind, passage: &str) -> Vec<&str> {
+    let lines =
+        matches!(kind, FileKind::Data | FileKind::Code) || !passage.contains(['.', '!', '?', ';']);
+    let whole: Vec<&str> = if lines {
+        passage.lines().collect()
+    } else {
+        sentences(passage).collect()
+    };
+    let mut places = Vec::with_capacity(whole.len());
+    for text in whole {
+        let all: Vec<&str> = words::words(text).collect();
+        let start = |word: &str| word.as_ptr() as usize - text.as_ptr() as usize;
+        for piece in all.chunks(PLACE_WORDS) {
+            if let [first, .., last] | [first @ last] = piece {
+                places.push(&text[start(first)..start(last) + last.len()]);
+            }
+        }
+    }
+    places
+}
+
 /// One file as the kinds read it.
 pub(super) struct View<'a, 'f> {
     pub(super) file: &'a DeskFile<'f>,
     pub(super) census: &'a Census,
     pub(super) language: Language,
+    /// The language whose common words are no content words of the file.
+    group: u64,
     /// From the seed of the set.
     pub(super) seed: u64,
     text: OnceCell<HashKeySet>,
@@ -224,6 +256,7 @@ impl<'a, 'f> View<'a, 'f> {
             file,
             census,
             language: Language::of(file.language),
+            group: census::language_group(file.language),
             seed,
             text: OnceCell::new(),
         }
@@ -262,8 +295,55 @@ impl<'a, 'f> View<'a, 'f> {
             .find_map(|at| Some((at, found(at, self.file.passages[at])?)))
     }
 
+    /// The place of a passage that the seed picks among those that `found`
+    /// accepts.
+    fn place_in<T>(
+        &self,
+        at: usize,
+        passage: &'f str,
+        found: impl Fn(&'f str) -> Option<T>,
+    ) -> Option<T> {
+        let mut places: Vec<(usize, &'f str)> = places(self.file.kind, passage)
+            .into_iter()
+            .enumerate()
+            .collect();
+        places.sort_by_cached_key(|(part, _)| self.order(at, part + 1));
+        places.into_iter().find_map(|(_, place)| found(place))
+    }
+
+    /// The same in the passage that the seed picks among those with such a
+    /// place.
+    fn pick_place<T>(&self, found: impl Fn(usize, &'f str) -> Option<T>) -> Option<(usize, T)> {
+        self.pick_passage(|at, passage| self.place_in(at, passage, |place| found(at, place)))
+    }
+
+    fn is_content(&self, word: &str) -> bool {
+        self.census.is_content_word(word, self.group)
+    }
+
     fn content(&self, text: &'f str) -> Vec<Word<'f>> {
-        distinct(words::words(text), |word| self.census.is_content(word))
+        distinct(words::words(text), |word| self.is_content(word))
+    }
+
+    /// The content words of a place, each once, the nearest to the words from
+    /// `first` to `last` first and not one of these. The one before wins a tie.
+    fn nearest(&self, place: &[&'f str], first: usize, last: usize) -> Vec<Word<'f>> {
+        let mut seen: HashKeySet = place[first..=last].iter().map(|word| key(word)).collect();
+        let mut found: Vec<Word> = place
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| self.is_content(word))
+            .map(|(at, text)| Word { at, text })
+            .collect();
+        found.sort_by_key(|word| {
+            if word.at < first {
+                (first - word.at, false)
+            } else {
+                (word.at.saturating_sub(last), true)
+            }
+        });
+        found.retain(|word| seen.insert(key(word.text)));
+        found
     }
 
     fn name_words(&self, least: usize) -> Vec<Word<'f>> {
@@ -329,15 +409,14 @@ impl<'a, 'f> View<'a, 'f> {
             .copied()
             .collect();
         let known = longest(&known, 2);
-        let mut detail = self.content(passages[at]);
-        detail.retain(|word| {
-            let word = key(word.text);
-            !first.contains(&word) && known.iter().all(|name| key(name.text) != word)
-        });
-        if detail.len() < 2 {
-            return None;
-        }
-        let detail = texts(&longest(&detail, 2));
+        let detail = self.place_in(at, passages[at], |place| {
+            let mut detail = self.content(place);
+            detail.retain(|word| {
+                let word = key(word.text);
+                !first.contains(&word) && known.iter().all(|name| key(name.text) != word)
+            });
+            (detail.len() >= 2).then(|| texts(&longest(&detail, 2)))
+        })?;
         let mut draft = Draft::new(Rule::Family).at(at);
         for count in 1..=known.len() {
             let mut typed = texts(&longest(&known, count));
@@ -390,8 +469,8 @@ impl<'a, 'f> View<'a, 'f> {
             if !self.language.has_known_words() {
                 return None;
             }
-            let (at, content) = self.pick_passage(|_, passage| {
-                let content = self.content(passage);
+            let (at, content) = self.pick_place(|_, place| {
+                let content = self.content(place);
                 (content.len() >= 2).then_some(content)
             })?;
             let mut typed = vec![folder];
@@ -504,7 +583,7 @@ impl<'a, 'f> View<'a, 'f> {
         };
         words::other_numbers(&word.to_lowercase(), language)
             .into_iter()
-            .find(|form| self.census.is_content(form) && !passage.contains(&key(form)))
+            .find(|form| self.census.is_known_word(form) && !passage.contains(&key(form)))
     }
 
     /// A person remembers the words, but not whether one or several.
@@ -553,21 +632,23 @@ impl<'a, 'f> View<'a, 'f> {
                 .windows(count)
                 .filter_map(|window| {
                     let (from, to) = (window[0].at, window[count - 1].at);
-                    let typed: Vec<&str> = (from..=to)
-                        .filter(|i| {
-                            window.iter().any(|word| word.at == *i)
-                                || words::is_function(key(all[*i]))
-                        })
-                        .map(|i| all[i])
-                        .collect();
-                    let fits = typed.len() > count && typed.len() <= 7;
+                    let typed = &all[from..=to];
+                    let small = |word: &&str| words::is_function(key(word));
+                    let known = |word: &str| {
+                        words::digits(word) == 0
+                            && !words::is_random(word)
+                            && self.census.is_known(key(word))
+                    };
+                    let fits = typed.len() <= 7
+                        && typed.iter().any(small)
+                        && typed.iter().all(|word| small(word) || known(word));
                     let length: usize = window.iter().map(|word| letters(word.text)).sum();
                     fits.then_some((length, Reverse(from), typed, window))
                 })
                 .max_by_key(|(length, from, ..)| (*length, *from));
             if let Some((.., typed, window)) = best {
                 let search = window.iter().map(|word| Slot::of(key(word.text)));
-                draft.wording(join(&typed), search);
+                draft.wording(join(typed), search);
             }
         }
         draft.finish()
@@ -587,18 +668,19 @@ impl<'a, 'f> View<'a, 'f> {
     /// A person looks for a record in a data file: a value, and what it is
     /// about.
     pub(super) fn data(&self) -> Option<Draft> {
-        let (at, (content, values)) = self.pick_passage(|_, passage| {
-            let content = self.content(passage);
-            if content.is_empty() {
+        let (at, (place, values)) = self.pick_place(|_, place| {
+            if self.content(place).is_empty() {
                 return None;
             }
-            let values = self.values(passage);
-            (!values.is_empty()).then_some((content, values))
+            let values = self.values(place);
+            (!values.is_empty()).then_some((place, values))
         })?;
         let value = *values.iter().min_by_key(|word| self.order(at, word.at))?;
+        let all: Vec<&str> = words::words(place).collect();
+        let near = self.nearest(&all, value.at, value.at);
         let mut draft = Draft::new(Rule::Family).at(at);
-        for count in 1..=content.len().min(2) {
-            let mut chosen = longest(&content, count);
+        for count in 1..=near.len().min(2) {
+            let mut chosen = near[..count].to_vec();
             chosen.push(value);
             chosen.sort_by_key(|word| word.at);
             draft.plain(&texts(&chosen));
@@ -618,8 +700,9 @@ impl<'a, 'f> View<'a, 'f> {
         };
         all.windows(length)
             .filter(|window| {
-                self.census.is_content(window[0])
-                    && self.census.is_content(window[length - 1])
+                self.is_content(window[0])
+                    && self.is_content(window[length - 1])
+                    && !window.iter().any(|word| words::is_random(word))
                     && window.windows(2).all(side_by_side)
             })
             .map(<[_]>::to_vec)
@@ -628,12 +711,12 @@ impl<'a, 'f> View<'a, 'f> {
 
     /// A person knows a phrase exactly, puts it in quotes, and adds a word.
     pub(super) fn quotes(&self) -> Option<Draft> {
-        let (at, found) = self.pick_passage(|at, passage| {
-            let content = self.content(passage);
+        let (at, found) = self.pick_place(|at, place| {
+            let content = self.content(place);
             let found: Vec<(Vec<&str>, &str)> = [2, 3]
                 .into_iter()
                 .filter_map(|length| {
-                    let phrases = self.phrases(passage, length);
+                    let phrases = self.phrases(place, length);
                     let (_, phrase) = phrases
                         .into_iter()
                         .enumerate()
@@ -660,10 +743,10 @@ impl<'a, 'f> View<'a, 'f> {
         draft.finish()
     }
 
-    /// Pairs of content words of one passage, the longest first.
+    /// Pairs of content words of one place, the longest first.
     fn pairs(&self) -> Option<(usize, Vec<[&'f str; 2]>)> {
-        let (at, mut content) = self.pick_passage(|_, passage| {
-            let content = self.content(passage);
+        let (at, mut content) = self.pick_place(|_, place| {
+            let content = self.content(place);
             (content.len() >= 2).then_some(content)
         })?;
         content.sort_by_key(|word| (letters(word.text), word.at));
@@ -721,35 +804,36 @@ impl<'a, 'f> View<'a, 'f> {
 
     /// A person types the number of an invoice, a process, or a part.
     pub(super) fn code_number(&self) -> Option<Draft> {
-        let name = codes(self.file.stem).map(|code| (None, code));
+        let name = codes(self.file.stem).map(|(_, code)| (None, code));
         let text = self
             .file
             .passages
             .iter()
             .enumerate()
-            .flat_map(|(at, passage)| codes(passage).map(move |code| (Some(at), code)));
-        let mut found: Vec<(u64, Option<usize>, String)> = Vec::new();
-        for (part, (at, code)) in name.chain(text).enumerate() {
-            let order = self.order(at.map_or(0, |at| at + 1), part);
+            .flat_map(|(at, passage)| {
+                codes(passage).map(move |(chunk, code)| (Some((at, chunk)), code))
+            });
+        let mut found: Vec<(u64, Spot<'f>, String)> = Vec::new();
+        for (part, (of, code)) in name.chain(text).enumerate() {
+            let order = self.order(of.map_or(0, |(at, _)| at + 1), part);
             if found.len() < 2 || found.iter().any(|(seen, ..)| order < *seen) {
-                found.push((order, at, code));
+                found.push((order, of, code));
                 found.sort_by_key(|(order, ..)| *order);
                 found.truncate(2);
             }
         }
         let lower = mix(self.seed ^ self.file.family) & 1 == 0;
         let mut draft = Draft::new(Rule::Family);
-        for (_, at, code) in found {
-            draft.passage = at;
+        for (_, of, code) in found {
+            draft.passage = of.map(|(at, _)| at);
             let typed = if lower { code.to_lowercase() } else { code };
             let search: Vec<Slot> = words::words(&typed)
                 .map(|word| Slot::of(key(word)))
                 .collect();
             draft.wording(typed.clone(), search.iter().copied());
-            let beside = at
+            let beside = of
                 .filter(|_| self.language.has_known_words())
-                .map(|at| self.content(self.file.passages[at]))
-                .and_then(|content| longest(&content, 1).first().map(|word| word.text));
+                .and_then(|(at, chunk)| self.beside(self.file.passages[at], chunk, &typed));
             if let Some(word) = beside {
                 let text = format!("{} {typed}", word.to_lowercase());
                 draft.wording(text, search.into_iter().chain([Slot::of(key(word))]));
@@ -757,11 +841,32 @@ impl<'a, 'f> View<'a, 'f> {
         }
         draft.finish()
     }
+
+    /// The content word nearest to a code of a passage, in its place. `chunk`
+    /// is the part of the passage with the number; a label may stand before it.
+    fn beside(&self, passage: &'f str, chunk: &str, code: &str) -> Option<&'f str> {
+        let from = chunk.as_ptr() as usize;
+        let of_code = |word: &&str| (from..from + chunk.len()).contains(&(word.as_ptr() as usize));
+        let label = words::words(code)
+            .count()
+            .saturating_sub(words::words(chunk).count());
+        places(self.file.kind, passage)
+            .into_iter()
+            .find_map(|place| {
+                let all: Vec<&str> = words::words(place).collect();
+                let first = all.iter().position(of_code)?;
+                let last = all.iter().rposition(of_code)?;
+                let near = self.nearest(&all, first.saturating_sub(label), last);
+                near.first().map(|word| word.text)
+            })
+    }
 }
 
 /// Tokens with 3 digits or more, and letters or separators: `E-1234`,
-/// `2021.03.00417`, `NF-e 004512`.
-fn codes(text: &str) -> impl Iterator<Item = String> + '_ {
+/// `2021.03.00417`, `NF-e 004512`. Each comes with the part of the text that
+/// has the number. A number with one decimal point, or a range of such numbers,
+/// is a measure and no code. A function word is no label: `em 1968` is a year.
+fn codes(text: &str) -> impl Iterator<Item = (&str, String)> {
     const SEPARATORS: [char; 4] = ['-', '.', '/', '_'];
     text.split_whitespace()
         .map(|chunk| chunk.trim_matches(|c: char| !c.is_alphanumeric()))
@@ -771,6 +876,7 @@ fn codes(text: &str) -> impl Iterator<Item = String> + '_ {
         })
         .filter_map(|(label, chunk)| {
             if words::digits(chunk) < 3
+                || words::words(chunk).any(words::is_random)
                 || !chunk
                     .chars()
                     .all(|c| c.is_alphanumeric() || SEPARATORS.contains(&c))
@@ -778,14 +884,60 @@ fn codes(text: &str) -> impl Iterator<Item = String> + '_ {
                 return None;
             }
             if chunk.chars().any(|c| !c.is_ascii_digit()) {
-                return Some(chunk.to_string());
+                let only_number = chunk
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || SEPARATORS.contains(&c));
+                let points = chunk
+                    .split(['-', '/'])
+                    .map(|part| part.matches('.').count());
+                let measure = only_number && points.max() == Some(1);
+                return (!measure).then(|| (chunk, chunk.to_string()));
             }
             // A number alone is a code after its short label.
             let is_label = (2..=6).contains(&label.chars().count())
                 && label.chars().any(char::is_uppercase)
+                && !words::is_function(key(label))
                 && label
                     .chars()
                     .all(|c| c.is_alphabetic() || SEPARATORS.contains(&c));
-            is_label.then(|| format!("{label} {chunk}"))
+            is_label.then(|| (chunk, format!("{label} {chunk}")))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::codes;
+
+    #[test]
+    fn a_measure_and_a_number_after_a_function_word_are_no_codes() {
+        let found = |text: &str| -> Vec<String> { codes(text).map(|(_, code)| code).collect() };
+        for code in [
+            "2014-01-16",
+            "20140904_231402",
+            "2021.03.00417",
+            "123.456.789-00",
+            "12.345.678/0001-90",
+            "0801234-56.2019.8.26.0100",
+            "E-1234",
+            "ADR-0027",
+            "scan3005",
+            "v1.250",
+            "NF 1962",
+        ] {
+            assert_eq!(found(code), [code], "{code} is a code");
+        }
+        for text in [
+            "0.59",
+            "53.6",
+            "0.18-0.76",
+            "1.00-9.91",
+            "12.50/13.75",
+            "(0.125).",
+            "Em 1962",
+            "em 1968",
+            "Of 2021",
+        ] {
+            assert_eq!(found(text), [""; 0], "{text} is no code");
+        }
+    }
 }

@@ -1,7 +1,7 @@
 //! Which candidates there are, which of them become questions, and how long
 //! each question is.
 
-use super::census::{Census, Language};
+use super::census::{self, Census, Language};
 use super::kinds::{Draft, View};
 use super::words::{self, mix};
 use super::{DeskFile, DeskQuestion, FileKind, query_words};
@@ -365,6 +365,29 @@ fn quotas(census: &Census, wanted: usize) -> [(Language, usize); 3] {
     ]
 }
 
+/// The languages that a question can be in by its words.
+const AT_HOME: [&str; 5] = ["pt", "en", "es", "fr", "de"];
+
+/// The language in which the words of a question are at home: the one whose
+/// families have them most. `None` when no family of one of these has a word
+/// that the count of common words knows.
+fn home_language(census: &Census, text: &str) -> Option<&'static str> {
+    let mut best = (0.0, None);
+    for tag in AT_HOME {
+        let language = census::language_group(Some(tag));
+        let sum: f64 = text
+            .split_whitespace()
+            .filter(|typed| !typed.starts_with("ext:"))
+            .flat_map(words::words)
+            .map(|word| census.share(words::key(word), language))
+            .sum();
+        if sum > best.0 {
+            best = (sum, Some(tag));
+        }
+    }
+    best.1
+}
+
 /// The questions: at most `per_kind` of each kind, the scarce kinds first.
 pub(super) fn select(
     census: &Census,
@@ -437,15 +460,23 @@ pub(super) fn select(
                 .iter()
                 .find(|v| v.alive && bucket(&v.text) == length)?;
             let kind = origin.way.kind();
+            let of_file = match candidate.language {
+                Language::Portuguese => "pt",
+                Language::English => "en",
+                Language::Other(tag) | Language::Foreign(tag) => tag,
+                Language::Unknown => majority,
+            };
+            // Words of a passage are of the language of the file. A name or a
+            // folder may be in another one.
+            let language = if variant.passage.is_some() && candidate.language != Language::Unknown {
+                of_file
+            } else {
+                home_language(census, &variant.text).unwrap_or(of_file)
+            };
             let question = DeskQuestion {
                 kind,
                 text: variant.text.clone(),
-                language: match candidate.language {
-                    Language::Portuguese => "pt",
-                    Language::English => "en",
-                    Language::Other(tag) | Language::Foreign(tag) => tag,
-                    Language::Unknown => majority,
-                },
+                language,
                 answer: kind.answer(),
                 targets: candidate.targets.clone(),
                 evidence: variant.passage.map(|passage| (candidate.number, passage)),

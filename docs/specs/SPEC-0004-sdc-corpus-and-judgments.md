@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.18 (which words of a question without an answer count: §4.5); 0.17 (the smallest numbers of Portuguese and English questions in a set split by family: R17, R31); 0.16 (the questions that a model writes for `sdc-desk-v1`, and their pool); 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.19 (the words of a question that a rule makes: §5.4; plan `2026-12-25-search-ranking` S1.6); 0.18 (which words of a question without an answer count: §4.5); 0.17 (the smallest numbers of Portuguese and English questions in a set split by family: R17, R31); 0.16 (the questions that a model writes for `sdc-desk-v1`, and their pool); 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -984,6 +984,21 @@ makes those of the kinds that a rule makes. A model writes the `conceptual`, `tw
 and each kind comes from one of them. An ID has the kind and the place of the question among those of
 its kind.
 
+**The words of a rule-made question.** A person would type them. No question has a word that nobody
+types: more than 22 characters; 4 or more hexadecimal digits with two changes between letter and
+digit; or 12 or more characters with three such changes. A content word is not common: it is not in
+the text of more than one family in ten of the language of the file (primary tag; files without one
+are a group), where at least 5 families have it. Each family counts once. The words that a question
+takes from a text stand in one place: a sentence, or a line of a file of data or code and of a text
+without sentences, cut after 40 words. A value goes with the nearest content words, and so does a
+code; on a tie, the one before. A number with one decimal point, or a range of such numbers, is no
+code, and a function word is no label of one. A `function_words` question is a piece of a sentence as
+it stands, at most 7 words, with no number and no word that only one family has. A question has the
+language of its file when its words are from a passage and that language is known. Otherwise it has
+the one of `pt`, `en`, `es`, `fr`, and `de` (with 5 families or more) whose families have its words
+most; 100 families without the words are added to each, so that one file of a rare language does not
+decide. The quotas stay by the language of the file.
+
 `draft` leaves out a question whose targets lie in both splits. Of questions with one text it keeps
 the one whose kind comes first in the table of §4.5, and inside a kind the first one. A question
 without an answer with the text of a question is left out. The number of a question that is left out
@@ -1256,6 +1271,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.19 | 2026-12-26 | §5.4 says which words a question that a rule makes may have, and which language it has. A second model accepted 72 of 117 questions of the rule before, and 103 of 117 of this one (plan `2026-12-25-search-ranking` S1.6) |
 | 0.18 | 2026-12-26 | §4.5: in the lists of questions without an answer, a function word of Portuguese or English is no word of the question. A file that shared only `para` with it counted as one that has its words (plan `2026-12-25-search-ranking` S1.9) |
 | 0.17 | 2026-12-26 | R31 and §5.4: a set split by family has at least 200 Portuguese and 200 English questions in each split, and §5.4 says why the numbers of R16 and R17 are not used there (plan `2026-12-25-search-ranking` S1.16) |
 | 0.16 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.16: §4.1 has `judgments add-pool`. §5.5 names the instruction with which a model writes the questions of `sdc-desk-v1` that no rule can make. §5.6 says how their pool enters the set, that one file of a family is judged for all its copies, and what happens when its reviewer rejects a verified question |

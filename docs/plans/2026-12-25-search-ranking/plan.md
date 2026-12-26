@@ -21,9 +21,9 @@
   `pool_drafter draft-questions`, `judgments draft`, `review-questions`, `apply-review`, `judgments trim`,
   `judgments freeze-split`; then `seeky-bench blind --lists`, `pool_drafter draft` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions are missing, for two reasons:
-  - *Words.* A second model refused 47 of 117 questions that the rule makes: names that are only digits and
-    letters, words that are in most files, and words from two far places of one text. The maker is
-    being corrected (`tools/seeky-bench/src/desk_questions/`).
+  - *Words.* Corrected. A second model accepts 103 of 117 questions that the rule makes about synthetic
+    files (88 %), and accepted 72 (62 %) before. What it refuses stays out of the set. The corpus is
+    being changed (see below), so the questions have to be made again.
   - *A decision.* The questions about texts of public datasets, and every pool, need a model that ADR-0026 and
     ADR-0028 allow to read them (D16). It is in the [maintainer queue](../maintainer-queue.md). The
     questions about synthetic files are too few of each kind to publish the set without it.
@@ -941,3 +941,7 @@ for new indexing; a tie keeps what exists.
   without text has its identifier, so it can count as found; an engine that measures queues no job when its model
   loads; `blind` asks for as many results as the application, wants the vectors of its model, and takes a double
   click as one answer. Each new test failed before its correction.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.6, fourth part: the words of a question that a rule makes stand in one
+  place of the text, are words that a person types, and are not in most files of their language; the language
+  of the question comes from them. A second model accepts 103 of 117 such questions about synthetic files; of the
+  rule before it accepted 72. Its instruction is version 2: an insult or a swear word rejects a question.

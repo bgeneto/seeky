@@ -690,6 +690,72 @@ fn everything(file: &File) -> BTreeSet<String> {
     all
 }
 
+/// The words of each place of a passage: a sentence, or a line of a file of
+/// data or code and of a text without sentences, cut after 40 words.
+fn places(extension: &str, passage: &str) -> Vec<BTreeSet<String>> {
+    let lines = ["csv", "rs"].contains(&extension) || !passage.contains(['.', '!', '?', ';']);
+    let mut marked = passage.to_string();
+    if lines {
+        marked = marked.replace('\n', "|");
+    } else {
+        for stop in [". ", ".\n", "! ", "? ", "; ", "\n\n"] {
+            marked = marked.replace(stop, "|");
+        }
+    }
+    marked
+        .split('|')
+        .flat_map(|unit| {
+            let all: Vec<String> = fold(unit)
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .map(str::to_string)
+                .collect();
+            all.chunks(40)
+                .map(|piece| piece.iter().cloned().collect())
+                .collect::<Vec<BTreeSet<String>>>()
+        })
+        .collect()
+}
+
+fn in_one_place_of(extension: &str, passage: &str, words: &str) -> bool {
+    let words = tokens(words);
+    places(extension, passage)
+        .iter()
+        .any(|place| words.is_subset(place))
+}
+
+/// The words that a question takes from a passage, for the kinds that take
+/// them from one place.
+fn words_from_the_text(kind: QueryKind, typed: &[&str]) -> Option<String> {
+    let from = match kind {
+        QueryKind::NameAndDetail | QueryKind::TitleAndDetail => &typed[typed.len() - 2..],
+        QueryKind::Folder => &typed[1..],
+        QueryKind::Data | QueryKind::QuotesAndMinus | QueryKind::TypedFilter => typed,
+        // The word beside the code, and the number: the label of a code may
+        // end the sentence before.
+        QueryKind::CodeNumber if typed.len() > 1 && typed[0].chars().all(char::is_alphabetic) => {
+            return Some(format!("{} {}", typed[0], typed[typed.len() - 1]));
+        }
+        _ => return None,
+    };
+    Some(from.join(" "))
+}
+
+/// Whether the words of the question stand side by side in the passage.
+fn is_piece_of(passage: &str, question: &str) -> bool {
+    let split = |text: &str| -> Vec<String> {
+        fold(text)
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let wanted = split(question);
+    split(passage)
+        .windows(wanted.len())
+        .any(|piece| piece == wanted)
+}
+
 /// The slow and simple second implementation of "the targets are the only
 /// answer".
 fn check_only_answer(files: &[File], question: &DeskQuestion) {
@@ -755,6 +821,20 @@ fn check_only_answer(files: &[File], question: &DeskQuestion) {
     if let Some((number, passage)) = question.evidence {
         let file = files.iter().find(|f| f.number == number).unwrap();
         assert!(passage < file.passages.len().max(1));
+        if let Some(from_text) = words_from_the_text(kind, &typed) {
+            assert!(
+                in_one_place_of(&file.extension, &file.passages[passage], &from_text),
+                "the words of a {kind:?} are not in one place: {:?}",
+                question.text
+            );
+        }
+        if kind == QueryKind::FunctionWords {
+            assert!(
+                is_piece_of(&file.passages[passage], &question.text),
+                "{:?} is no piece of its sentence",
+                question.text
+            );
+        }
     }
 }
 
@@ -859,6 +939,14 @@ fn large(files: usize) -> Vec<File> {
             );
         }
     }
+    // Exact copies have the same text, also after these changes.
+    let mut texts: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    for file in &mut made {
+        let text = texts
+            .entry(file.family)
+            .or_insert_with(|| file.passages.clone());
+        file.passages.clone_from(text);
+    }
     made
 }
 
@@ -934,17 +1022,389 @@ fn a_family_gives_at_most_one_question_of_a_kind_and_three_in_all() {
 #[test]
 fn a_language_with_few_files_still_gets_30_percent() {
     let mut files = large(600);
-    for (at, file) in files.iter_mut().enumerate() {
+    for file in &mut files {
         if file.language.as_deref() != Some("es") {
-            file.language = Some(if at % 12 == 0 { "en" } else { "pt" }.into());
+            file.language = Some(if file.family % 12 == 0 { "en" } else { "pt" }.into());
         }
     }
-    let made = make_questions(&Source(files), 10, SEED).unwrap();
+    let made = make_questions(&Source(files.clone()), 10, SEED).unwrap();
     for kind in [QueryKind::Content, QueryKind::Name, QueryKind::Folder] {
         let asked: Vec<_> = made.iter().filter(|q| q.kind == kind).collect();
-        let english = asked.iter().filter(|q| q.language == "en").count();
+        // The quotas are by the language of the file. That of a question may
+        // be another one: it follows its words.
+        let english = asked
+            .iter()
+            .filter(|q| {
+                let target = files.iter().find(|f| f.number == q.targets[0]);
+                target.unwrap().language.as_deref() == Some("en")
+            })
+            .count();
         assert_eq!((asked.len(), english), (10, 3), "{kind:?}");
     }
+}
+
+// SPEC-0004-R31
+#[test]
+fn a_word_that_nobody_types_is_in_no_question() {
+    const RANDOM: [&str; 5] = [
+        "a553a57ee96116254153f742df10d406",
+        "twocuvettesthatwereneverreally",
+        "4f89",
+        "c351328d",
+        "ab12cd34efgh",
+    ];
+    const TYPED: [&str; 6] = [
+        "E5944",
+        "dsc01587",
+        "20250206",
+        "0974",
+        "facade",
+        "relatorio2023",
+    ];
+    // Pictures with one word each for a name: 1 to 5, then 6 to 11.
+    let mut files: Vec<File> = RANDOM
+        .iter()
+        .chain(&TYPED)
+        .zip(1..)
+        .map(|(word, number)| file(number, &format!("{word}.jpg"), "", &[]))
+        .collect();
+    // The deepest folder is named by a hash.
+    files.push(file(20, "foto.jpg", "", &[]).folders(&["Acervo", RANDOM[0]]));
+    files.push(file(21, "praia.jpg", "", &[]).folders(&["Acervo", RANDOM[0]]));
+    files.push(file(30, "a.pdf", "pt", &["Pedido REF-4f89 aceito."]));
+    files.push(file(31, "b.pdf", "pt", &["Pedido REF-004512 aceito."]));
+    files.push(file(40, "c.csv", "", &["fornecedor,c351328d"]));
+    files.push(file(41, "d.csv", "", &["parafusos,c351328d,48213"]));
+    files.push(vocabulary(90, "pt", "fornecedor parafusos"));
+    // A phrase of three words would have the hash in the middle.
+    for number in 0..8 {
+        let [a, b, c] =
+            ["alfa", "beta", "gama"].map(|word| format!("{word}{}", letters(number.into())));
+        let sentence = format!("{a} 4f89 {b} {c}");
+        files.push(file(50 + number, "t.txt", "pt", &[&sentence]));
+        files.push(vocabulary(60 + number, "pt", &format!("{a} {b} {c}")));
+    }
+    let made = questions(files);
+    for question in &made {
+        for word in RANDOM {
+            assert!(
+                !question.text.to_lowercase().contains(word),
+                "a {:?} has {word}",
+                question.kind
+            );
+        }
+    }
+    // Each of the other words is asked, as a word of a name or as a code.
+    for (word, number) in TYPED.iter().zip(6..) {
+        assert!(
+            made.iter()
+                .any(|q| q.targets == [number] && q.text.eq_ignore_ascii_case(word)),
+            "no question with {word}"
+        );
+    }
+    assert!(
+        one(&made, QueryKind::Folder, 20)
+            .text
+            .starts_with("acervo ")
+    );
+    assert!(of(&made, QueryKind::CodeNumber, 30).is_empty());
+    assert!(!of(&made, QueryKind::CodeNumber, 31).is_empty());
+    assert!(of(&made, QueryKind::Data, 40).is_empty());
+    assert!(one(&made, QueryKind::Data, 41).text.contains("48213"));
+    assert!(made.iter().any(|q| q.text.contains('"')));
+}
+
+/// A French and a Portuguese file with the same long word, `holders` more
+/// families of `tag` with it, and French families without it up to `french`.
+fn common_word_files(holders: u32, tag: &str, french: u32) -> Vec<File> {
+    let french_sentence =
+        "Demain le comité transcontinental examinera la nouvelle passerelle métallique.";
+    let portuguese_sentence =
+        "Ontem a comissão transcontinental aprovou o grande viaduto rodoviário.";
+    let mut files = vec![
+        file(1, "a.pdf", "fr", &["Couverture.", french_sentence]),
+        file(2, "b.pdf", "pt", &["Capa.", portuguese_sentence]),
+        vocabulary(
+            3,
+            "fr",
+            "demain comité examinera nouvelle passerelle métallique",
+        ),
+        vocabulary(4, "pt", "ontem comissão aprovou grande viaduto rodoviário"),
+    ];
+    for number in 0..holders {
+        files.push(vocabulary(100 + number, tag, "transcontinental"));
+    }
+    // Files 1 and 3 are French, and the holders when their tag is.
+    let so_far = 2 + if tag.starts_with("fr") { holders } else { 0 };
+    for number in so_far..french {
+        files.push(vocabulary(200 + number, "fr", "remplissage"));
+    }
+    files
+}
+
+// SPEC-0004-R31
+#[test]
+fn a_common_word_of_the_language_is_no_content_word() {
+    let has_it = |files: Vec<File>, kind: QueryKind, number: u32| {
+        let made = questions(files);
+        words_of(&one(&made, kind, number).text).contains(&"transcontinental")
+    };
+    let french = |files| has_it(files, QueryKind::OtherLanguages, 1);
+    // 5 of 49 French families: more than one in ten. `fr-CA` is French.
+    assert!(!french(common_word_files(4, "fr-CA", 49)));
+    // It is not common in Portuguese.
+    assert!(has_it(
+        common_word_files(4, "fr-CA", 49),
+        QueryKind::Content,
+        2
+    ));
+    // 5 of 50 is one in ten, and not more.
+    assert!(french(common_word_files(4, "fr", 50)));
+    // 4 families are too few to say, also when they are all but one of five.
+    assert!(french(common_word_files(3, "fr", 5)));
+    // Files without a language are a group of their own.
+    assert!(french(common_word_files(10, "", 12)));
+    // The copies of a family count once.
+    let mut copies = common_word_files(8, "fr", 20);
+    for file in &mut copies {
+        if file.number >= 100 && file.number < 200 {
+            file.family = 100;
+        }
+    }
+    assert!(french(copies));
+}
+
+#[test]
+fn the_order_of_copies_far_apart_changes_nothing() {
+    // Four families have the word: too few to make it common. One of them has
+    // three copies, which must count once wherever they stand.
+    let mut files = common_word_files(5, "fr", 12);
+    for file in &mut files {
+        if file.number >= 102 && file.number <= 104 {
+            file.family = 102;
+        }
+    }
+    let grouped = questions(files.clone());
+    assert!(
+        words_of(&one(&grouped, QueryKind::OtherLanguages, 1).text).contains(&"transcontinental")
+    );
+    // The copies with a file of another family between each two of them.
+    let at = |number: u32| files.iter().position(|f| f.number == number).unwrap();
+    let mut apart = files.clone();
+    apart.swap(at(100), at(103));
+    apart.swap(at(102), at(1));
+    let last = apart.len() - 1;
+    apart.swap(at(104), last);
+    assert_eq!(grouped, questions(apart));
+}
+
+// SPEC-0004-R31
+#[test]
+fn the_words_of_a_question_come_from_one_place() {
+    // In each text the two longest words are in different places.
+    let middle = "Hidráulica parada ontem. Vazamento grande hoje.";
+    let made = questions(vec![
+        file(1, "parecer trator.pdf", "pt", &["Capa.", middle, "Fim."]),
+        vocabulary(90, "pt", "hidráulica parada ontem vazamento grande hoje"),
+    ]);
+    let words = words_of(&one(&made, QueryKind::NameAndDetail, 1).text).join(" ");
+    let detail = words_from_the_text(QueryKind::NameAndDetail, &words_of(&words)).unwrap();
+    assert!(in_one_place_of("pdf", middle, &detail), "{detail}");
+
+    let long = format!("Hidráulica parada {}vazamento grande.", "xx ".repeat(38));
+    for (name, rival, text) in [
+        ("a.pdf", "b.docx", "Contrato antigo. Locação recente."),
+        // A line of a data file is a place, also with a full stop in it.
+        ("a.csv", "b.csv.txt", "contrato,antigo\nlocação,recente,1.5"),
+        // The same for a text without sentences.
+        ("a.txt", "b.docx", "contrato antigo\nlocação recente"),
+        // 40 words are a place; the last two are in the next one.
+        ("a.pdf", "b.docx", long.as_str()),
+    ] {
+        let made = questions(vec![
+            file(1, name, "pt", &[text]),
+            file(2, rival, "pt", &[text]),
+        ]);
+        let question = one(&made, QueryKind::TypedFilter, 1);
+        let (words, filter) = question.text.rsplit_once(' ').unwrap();
+        let extension = filter.strip_prefix("ext:").unwrap();
+        assert!(
+            in_one_place_of(extension, text, words),
+            "{extension}: {words}"
+        );
+    }
+
+    // A name that says nothing: words of the text after the folder.
+    let text = "Hidrante quebrado. Extintores vencidos.";
+    let folders = ["Acervo", "Licitações"];
+    let made = questions(vec![
+        file(1, "2021.pdf", "pt", &[text]).folders(&folders),
+        file(2, "edital.pdf", "pt", &["regras"]).folders(&folders),
+        vocabulary(90, "pt", "hidrante quebrado extintores vencidos"),
+    ]);
+    let question = one(&made, QueryKind::Folder, 1);
+    let typed = words_of(&question.text);
+    assert_eq!(typed.len(), 3);
+    assert!(in_one_place_of("pdf", text, &typed[1..].join(" ")));
+
+    // The word beside a phrase in quotes.
+    let mut files = Vec::new();
+    for number in 0..8 {
+        let [a, b, c, d] =
+            ["alfa", "beta", "gama", "delta"].map(|word| format!("{word}{}", letters(number)));
+        let text = format!("{a} {b}, {c}. {d}extenso.");
+        let number = u32::try_from(number).unwrap();
+        files.push(file(number, "t.txt", "pt", &[&text]));
+        files.push(vocabulary(
+            20 + number,
+            "pt",
+            &format!("{a} {b} {c} {d}extenso"),
+        ));
+    }
+    let made = questions(files.clone());
+    let quoted: Vec<_> = made.iter().filter(|q| q.text.contains('"')).collect();
+    assert!(!quoted.is_empty());
+    for question in quoted {
+        assert!(!question.text.contains("extenso"), "{}", question.text);
+    }
+
+    // The word beside a code is the nearest one, the one before on a tie. Each
+    // code is in two families, so that only the word finds the file.
+    let made = questions(vec![
+        file(
+            1,
+            "a.pdf",
+            "pt",
+            &["Pagamento extraordinario atrasado. Segue nota NF-e 004512 emitida."],
+        ),
+        file(2, "b.pdf", "pt", &["Recibo NF-e 004512 arquivado."]),
+        vocabulary(
+            90,
+            "pt",
+            "pagamento extraordinario atrasado segue nota emitida recibo arquivado",
+        ),
+    ]);
+    let question = one(&made, QueryKind::CodeNumber, 1);
+    assert_eq!(question.text.to_lowercase(), "nota nf-e 004512");
+}
+
+// SPEC-0004-R31
+#[test]
+fn a_value_goes_with_the_words_beside_it() {
+    let asked = |line: &str| -> String {
+        let made = questions(vec![
+            file(1, "a.csv", "", &[line]),
+            vocabulary(
+                90,
+                "pt",
+                "impermeabilização madeira fornecedor parafusos transportadora",
+            ),
+        ]);
+        one(&made, QueryKind::Data, 1).text.clone()
+    };
+    // The word before wins a tie, and the longest word is far.
+    assert_eq!(
+        asked("impermeabilização;madeira;48213;fornecedor"),
+        "madeira 48213"
+    );
+    // The nearest word is after the value.
+    assert_eq!(
+        asked("impermeabilização;parafusos;de;73105;transportadora"),
+        "73105 transportadora"
+    );
+}
+
+// SPEC-0004-R31
+#[test]
+fn a_function_words_question_is_a_piece_of_the_sentence() {
+    // `sempre` is common here, so it is no content word, and it stays typed.
+    let sentence = "Revisar sempre o controle sempre do estoque sempre na auditoria anual.";
+    let mut files = vec![
+        file(1, "a.pdf", "pt", &["Capa.", sentence]),
+        vocabulary(90, "pt", "revisar sempre controle estoque auditoria anual"),
+    ];
+    files.extend((0..4).map(|number| vocabulary(91 + number, "pt", "sempre")));
+    let made = questions(files);
+    let question = one(&made, QueryKind::FunctionWords, 1);
+    assert!(is_piece_of(sentence, &question.text), "{}", question.text);
+    assert!(words_of(&question.text).len() <= 7);
+
+    // A number, or a word that only this file has, fits in no piece. A short
+    // word that other files have does, also when it is no function word.
+    for (between, fits) in [("4521", 0), ("zumbido", 0), ("foi", 1)] {
+        let sentence =
+            format!("Vistoriou barragem a {between} principal engenheiro anotou infiltração.");
+        let known = "vistoriou barragem principal engenheiro anotou infiltração 4521 foi";
+        let made = questions(vec![
+            file(1, "a.pdf", "pt", &["Capa.", &sentence]),
+            vocabulary(90, "pt", known),
+        ]);
+        assert_eq!(count_per_kind(&made)[&QueryKind::Content], 1);
+        let pieces = count_per_kind(&made)[&QueryKind::FunctionWords];
+        assert_eq!(pieces, fits, "{between}");
+    }
+}
+
+/// Families of a language that each have these words.
+fn families_with(first: u32, count: u32, language: &str, words: &str) -> Vec<File> {
+    (first..first + count)
+        .map(|number| vocabulary(number, language, words))
+        .collect()
+}
+
+// SPEC-0004-R31
+#[test]
+fn the_language_of_a_question_is_that_of_its_words() {
+    let sentence = "Depois da chuva o engenheiro vistoriou a barragem principal ontem.";
+    let mut files = vec![
+        // An English file with a Portuguese name.
+        file(1, "chamados remoto.pdf", "en", &["Remote tickets."]),
+        // Pictures have no language.
+        file(2, "pluie torrent.jpg", "", &[]),
+        file(3, "20120623.jpg", "", &[]),
+        file(4, "wartung pumpe.jpg", "", &[]),
+        file(5, "manual revision.jpg", "", &[]),
+        // Words of a passage: the language of the file.
+        file(6, "a.pdf", "pt", &["Capa.", sentence]),
+    ];
+    files.extend(families_with(100, 5, "pt", "chamados remoto"));
+    files.extend(families_with(200, 5, "en", "remote manual revision"));
+    files.extend(families_with(300, 5, "fr", "pluie torrent"));
+    // Too few families of German to say.
+    files.extend(families_with(400, 4, "de", "wartung pumpe"));
+    // More families of Portuguese have the words, but a smaller share.
+    files.extend(families_with(500, 6, "pt", "manual revision"));
+    files.extend(families_with(600, 30, "pt", "outro"));
+    files.extend(families_with(
+        700,
+        5,
+        "es",
+        "depois chuva engenheiro vistoriou barragem principal ontem",
+    ));
+    let made = questions(files);
+    let language = |kind, number| one(&made, kind, number).language;
+    assert_eq!(language(QueryKind::Name, 1), "pt");
+    assert_eq!(language(QueryKind::NoText, 2), "fr");
+    // No word of letters, and no language that has it: as for its file, and
+    // most files here are Portuguese.
+    assert_eq!(language(QueryKind::NoText, 3), "pt");
+    assert_eq!(language(QueryKind::NoText, 4), "pt");
+    assert_eq!(language(QueryKind::NoText, 5), "en");
+    assert_eq!(language(QueryKind::Content, 6), "pt");
+}
+
+// SPEC-0004-R31
+#[test]
+fn one_file_of_a_rare_language_does_not_decide_the_language() {
+    // One German family of 5 has one of the words, and 5 English ones of 60
+    // have both.
+    let mut files = vec![file(1, "august readings.jpg", "", &[])];
+    files.push(vocabulary(100, "de", "august"));
+    files.extend(families_with(101, 4, "de", "andere"));
+    files.extend(families_with(200, 5, "en", "august readings"));
+    files.extend(families_with(205, 55, "en", "other"));
+    let made = questions(files);
+    assert_eq!(one(&made, QueryKind::NoText, 1).language, "en");
 }
 
 #[test]

@@ -1,10 +1,10 @@
-# Desk question review prompt (v1)
+# Desk question review prompt (v2)
 
 The fixed instruction for a model that checks the questions of `sdc-desk-v1`: those that a rule made from
 their target, those that another model wrote, and those that no file answers ([SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md)
 R31, R32, §5.5; [ADR-0026](../adr/0026-model-verified-evaluation-judgments.md)).
 
-- **Version:** v1 (2026-12-26). Any change to the text between the two `PROMPT` markers is a new
+- **Version:** v2 (2026-12-26). Any change to the text between the two `PROMPT` markers is a new
   version; never edit a version in place after a set was checked with it.
 - **Why not [`judgment-review-prompt.md`](judgment-review-prompt.md):** that prompt grades every
   document of a pool. These questions have no pool: each has one known file, and the generator has
@@ -13,7 +13,7 @@ R31, R32, §5.5; [ADR-0026](../adr/0026-model-verified-evaluation-judgments.md))
   file in each request. The checker is recorded as `llm:<model-id>@<revision>` in `verified_by`, and never
   checks a question that it wrote.
 
-<!-- PROMPT v1 BEGIN -->
+<!-- PROMPT v2 BEGIN -->
 
 ```text
 ROLE
@@ -40,7 +40,8 @@ remembers something of it. The texts can be about any subject, also science or m
 CHECK
 1. plausible: a person who looks for this file could type this. Not plausible: a word cut in the middle;
    remains of a page, such as a page number, pieces of a web address, or a row of a table; words that say nothing
-   about the file, such as "more than other"; words that nobody would remember together.
+   about the file, such as "more than other"; words that nobody would remember together; an insult or a
+   swear word, since the test is public.
    In the kinds conceptual, two_languages, and code the person remembers what the file is about, and not
    its words. There, a word that is not in the file is right, and never a reason to reject. Ask this: does the
    file answer this need, and would the person be glad to get it?
@@ -60,10 +61,11 @@ One JSON object and nothing else:
 The verdict is "accept" only when the four checks are true, and "reject" in every other case.
 ```
 
-<!-- PROMPT v1 END -->
+<!-- PROMPT v2 END -->
 
 ## Changelog
 
 | Version | Date | Change |
 |---|---|---|
+| v2 | 2026-12-26 | A question with an insult or a swear word is rejected: the public texts have some, and the set is published. v1 checked trials only |
 | v1 | 2026-12-26 | First version, for `sdc-desk-v1` (plan `2026-12-25-search-ranking`, S1.6) |

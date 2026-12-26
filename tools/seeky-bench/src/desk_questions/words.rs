@@ -141,12 +141,33 @@ pub(crate) fn is_function_word(word: &str) -> bool {
     is_function(key(word))
 }
 
-/// A word that can be a content word: 4 to 18 letters, no digit, and no
-/// function word. It is one when it is also known to at least two families.
+/// A longer word is no word of a title, and nobody types it.
+pub(super) const LONGEST_WORD: usize = 22;
+
+/// A word that nobody types: a very long one, or a hash or a key of letters and
+/// digits. A code like `E5944` or a name like `relatorio2023` is not one.
+pub(super) fn is_random(word: &str) -> bool {
+    let length = word.chars().count();
+    let changes = word
+        .chars()
+        .zip(word.chars().skip(1))
+        .filter(|(a, b)| {
+            (a.is_alphabetic() && b.is_ascii_digit()) || (a.is_ascii_digit() && b.is_alphabetic())
+        })
+        .count();
+    length > LONGEST_WORD
+        || (length >= 4 && changes >= 2 && word.chars().all(|c| c.is_ascii_hexdigit()))
+        || (length >= 12 && changes >= 3)
+}
+
+/// 4 to 18 letters and no digit: such a word is never a random one.
+pub(super) fn has_content_form(word: &str) -> bool {
+    (4..=18).contains(&letters(word)) && word.chars().all(|c| c.is_alphabetic() || is_mark(c))
+}
+
+/// A word that can be a content word: it has the form and is no function word.
 pub(super) fn can_be_content(word: &str) -> bool {
-    (4..=18).contains(&letters(word))
-        && word.chars().all(|c| c.is_alphabetic() || is_mark(c))
-        && !is_function(key(word))
+    has_content_form(word) && !is_function(key(word))
 }
 
 /// The words of a file name. `relatorioFinal` also gives `relatorio` and

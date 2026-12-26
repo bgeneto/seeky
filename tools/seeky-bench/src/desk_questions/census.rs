@@ -40,6 +40,21 @@ impl Language {
     }
 }
 
+/// The language of a file for the count of common words: the primary tag, so
+/// `pt-BR` is `pt`. The files without a language are a group of their own.
+pub(super) fn language_group(tag: Option<&str>) -> u64 {
+    let primary = tag
+        .and_then(|tag| tag.split(['-', '_']).next())
+        .filter(|primary| !primary.eq_ignore_ascii_case("und"));
+    words::key(primary.unwrap_or(""))
+}
+
+/// Fewer families than this say nothing about a word of a language.
+const FEWEST_FAMILIES: u32 = 5;
+/// Families without the word that each language gets for the choice of a
+/// language: in a language of 40 families, one of them says little.
+const FAMILIES_OF_DOUBT: u32 = 100;
+
 /// What is kept of each file.
 pub(super) struct FileFacts {
     pub(super) family: u64,
@@ -56,6 +71,13 @@ pub(super) struct Census {
     /// one and for "two or more", which is all that a rule may read: above
     /// that it depends on the order of the files.
     words: HashKeyMap<(u64, u32)>,
+    /// A word that can be content, of one language, to (last family seen,
+    /// count of families). Exact: the text of each family is counted once.
+    in_texts: HashKeyMap<(u64, u32)>,
+    /// Language to its families with text.
+    text_families: HashKeyMap<u32>,
+    /// Families whose text is counted: their copies have the same text.
+    counted: HashKeySet,
     pub(super) files: std::collections::BTreeMap<u32, FileFacts>,
     /// Folded stem to the numbers of the files that have it.
     pub(super) stems: HashKeyMap<Vec<u32>>,
@@ -122,11 +144,21 @@ impl Census {
             .into_iter()
             .chain(words::words(file.stem))
         {
-            self.count(words::key(word), file.family);
+            count(&mut self.words, words::key(word), file.family);
+        }
+        let language = language_group(file.language);
+        let first = !has_no_text(file.passages) && self.counted.insert(file.family);
+        if first {
+            *self.text_families.entry(language).or_default() += 1;
         }
         for passage in file.passages {
             for word in words::words(passage) {
-                self.count(words::key(word), file.family);
+                let key = words::key(word);
+                count(&mut self.words, key, file.family);
+                if first && words::has_content_form(word) && !words::is_function(key) {
+                    let in_language = words::mix(key ^ language);
+                    count(&mut self.in_texts, in_language, file.family);
+                }
             }
         }
 
@@ -158,13 +190,6 @@ impl Census {
         true
     }
 
-    fn count(&mut self, word: u64, family: u64) {
-        let seen = self.words.entry(word).or_insert((family, 1));
-        if seen.0 != family {
-            *seen = (family, seen.1.saturating_add(1));
-        }
-    }
-
     /// How common a word is. Only for the choice of what to look up first.
     pub(super) fn families_with(&self, word: u64) -> u32 {
         self.words.get(&word).map_or(0, |seen| seen.1)
@@ -175,8 +200,40 @@ impl Census {
         self.families_with(word) >= 2
     }
 
-    pub(super) fn is_content(&self, word: &str) -> bool {
+    /// A word that the files know: it can be content, and two families have
+    /// it.
+    pub(super) fn is_known_word(&self, word: &str) -> bool {
         words::can_be_content(word) && self.is_known(words::key(word))
+    }
+
+    /// A content word of a file of this language: known, and not common in the
+    /// language. A word of more than one family in ten says little about one.
+    pub(super) fn is_content_word(&self, word: &str, language: u64) -> bool {
+        if !self.is_known_word(word) {
+            return false;
+        }
+        let (with, all) = self.in_language(words::key(word), language);
+        with < FEWEST_FAMILIES || u64::from(with) * 10 <= u64::from(all)
+    }
+
+    /// The share of the families of a language that have the word in their
+    /// text, too low for a language with few families, and 0 for one with too
+    /// few to say.
+    pub(super) fn share(&self, word: u64, language: u64) -> f64 {
+        let (with, all) = self.in_language(word, language);
+        if all < FEWEST_FAMILIES {
+            return 0.0;
+        }
+        f64::from(with) / f64::from(all + FAMILIES_OF_DOUBT)
+    }
+
+    /// The families of a language that have the word, and all its families.
+    fn in_language(&self, word: u64, language: u64) -> (u32, u32) {
+        let in_language = words::mix(word ^ language);
+        (
+            self.in_texts.get(&in_language).map_or(0, |seen| seen.1),
+            self.text_families.get(&language).copied().unwrap_or(0),
+        )
     }
 
     /// The files below the folder that the first `depth` names lead to.
@@ -191,7 +248,7 @@ impl Census {
             return None;
         }
         title_lines(file.passages).find(|line| {
-            let content = words::words(line).filter(|w| self.is_content(w)).count();
+            let content = words::words(line).filter(|w| self.is_known_word(w)).count();
             (3..=9).contains(&content)
                 && self
                     .titles
@@ -201,9 +258,18 @@ impl Census {
     }
 }
 
+/// Count a word of a family. The count is exact above one only when the words
+/// of a family come together.
+fn count(seen: &mut HashKeyMap<(u64, u32)>, word: u64, family: u64) {
+    let seen = seen.entry(word).or_insert((family, 1));
+    if seen.0 != family {
+        *seen = (family, seen.1.saturating_add(1));
+    }
+}
+
 /// The lines of the first passage that have the form of a title: among the
 /// first 6 that are not empty, at most 16 words, more than 75 % letters, and no
-/// word over 22 characters.
+/// word over [`words::LONGEST_WORD`] characters.
 fn title_lines<'a>(passages: &[&'a str]) -> impl Iterator<Item = &'a str> {
     passages
         .first()
@@ -217,7 +283,7 @@ fn title_lines<'a>(passages: &[&'a str]) -> impl Iterator<Item = &'a str> {
             let mut count = 0;
             let short = words::words(line).all(|word| {
                 count += 1;
-                word.chars().count() <= 22
+                word.chars().count() <= words::LONGEST_WORD
             });
             let (letters, all) = letter_share(line);
             short && count <= 16 && letters * 4 > all * 3

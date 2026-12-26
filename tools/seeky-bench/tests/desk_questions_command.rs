@@ -28,7 +28,7 @@ const CONTRACTS: [(&str, &str); 6] = [
 const VOCABULARY: &str = "processo trata reforma escola municipal telhado muro ginásio \
     refeitório auditório estacionamento relatório orçamento anual despesas biblioteca \
     recibo pagamento mensalidade transporte escolar motorista cliente cidade pedido \
-    Campinas Mariana calcular média notas alunos contrato praia férias";
+    Campinas Mariana calcular média notas alunos contrato praia férias aprovou";
 
 struct Doc {
     path: String,
