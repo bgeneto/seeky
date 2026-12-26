@@ -69,11 +69,12 @@ fn prepare(fixture: &support::Fixture) -> Prepared {
     let config_path = fixture.config("default.json");
     let config = environment::load_run_config(&config_path).unwrap();
     let adapter = EngineAdapter::open(&data, &config).expect("open");
-    let snapshot = adapter.engine().config_snapshot().unwrap().canonical_json();
-    adapter.shutdown().unwrap();
-    let config_hash = environment::combined_config(&snapshot, &config, &settings())
+    let config_hash = adapter
+        .measured_system(&config, Some(&settings()))
         .unwrap()
-        .sha256();
+        .info
+        .config_hash;
+    adapter.shutdown().unwrap();
 
     let confirmation = fixture.work.join("confirmation.json");
     support::write(

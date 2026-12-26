@@ -17,18 +17,18 @@ pub mod stats;
 pub mod suites;
 
 use crate::corpus::{BenchPaths, Corpus, PerfDataset};
-use crate::engine::{self, EngineAdapter};
+use crate::engine::{self, EngineAdapter, MeasuredSystem, engine_failure};
 use crate::environment::{self, EvaluationSettings};
 use crate::{Failure, Result};
 use budget::{Eligibility, HostFacts, QuietWindow, TierDeclaration};
 use seeky_engine::{
     ComponentRole, ComponentStatus, Emission, Engine, EngineEvents, IndexHealth, IndexProgress,
-    QueryEmbeddingProbe, SearchMode, SearchOptions, SearchPoll, SearchRequest,
-    SearchSessionOptions, SearchStage, SessionOutcome, Supersession,
+    QueryEmbeddingProbe, SearchMode, SearchOptions, SearchRequest, SearchSessionOptions,
+    SearchStage,
 };
 use seeky_eval::{
-    Artifacts, CommitInfo, Decision, DecisionStatus, PerformanceReport, QueryEmbeddingMetrics,
-    Report, ReportKind, ReportMetadata, ResourceMetrics, SCHEMA_VERSION, SearchMeasurement,
+    Artifacts, Decision, DecisionStatus, PerformanceReport, QueryEmbeddingMetrics, Report,
+    ReportKind, ReportMetadata, ResourceMetrics, SCHEMA_VERSION, SearchMeasurement,
     SearchableLatency, Split, StageLatency, TimeToSearchable, ToolInfo,
 };
 use serde_json::{Value, json};
@@ -228,7 +228,7 @@ pub fn record_environment(
 }
 
 struct EngineTarget<'a> {
-    engine: &'a Engine,
+    adapter: &'a EngineAdapter,
     stage: Option<Emission>,
 }
 
@@ -239,85 +239,59 @@ impl SearchTarget for EngineTarget<'_> {
             .map(|execution| execution.finished_ns))
     }
 
-    /// One progressive pass, measured to the requested emission (or to the
-    /// session's last emission for `--stage single`).
-    ///
-    /// Every stage runs as a progressive session, never the frozen v1
-    /// `Engine::search` path: the session is the only path that reads the run's
-    /// `RankingConfig`, so `--config ranking` measures the variant the run
-    /// records (SPEC-0002-R42/R43, SPEC-0003-R27). Telemetry is on, so the
-    /// execution reports its own per-stage timings instead of the harness
-    /// guessing them.
+    /// One search, measured to the requested emission, or to the last one for
+    /// `--stage single`. Telemetry is on, so the execution reports its own
+    /// per-stage timings instead of the harness guessing them.
     fn run_query_detailed(&self, query: &str, clock: &dyn Clock) -> Result<Option<QueryExecution>> {
         let request = SearchRequest {
             query: query.to_string(),
             limit: None,
         };
-        let session = self
-            .engine
-            .start_search(
-                &request,
-                &SearchSessionOptions {
-                    search: SearchOptions {
-                        telemetry: true,
-                        ..SearchOptions::default()
-                    },
-                    supersession: Supersession::None,
-                    stop_after: self.stage,
-                },
-            )
-            .map_err(engine_failure)?;
+        let options = SearchSessionOptions {
+            search: SearchOptions {
+                telemetry: true,
+                ..SearchOptions::default()
+            },
+            stop_after: self.stage,
+            ..SearchSessionOptions::default()
+        };
         let mut received = None;
         let mut stages: Vec<StageSample> = Vec::new();
         let mut query_embedding_ns = None;
-        loop {
-            match session.next() {
-                SearchPoll::Update(update) => {
-                    let accepted = self.stage.is_none_or(|stage| update.stage == stage);
-                    // A pass reports the stages each emission executed, so the
-                    // breakdown of one execution sums every emission up to the
-                    // requested one; stages emitted after it are not part of
-                    // the measured latency.
-                    if received.is_none() || accepted {
-                        if let Some(telemetry) = &update.telemetry {
-                            for stage in &telemetry.stages {
-                                add_stage(&mut stages, stage.stage, stage.duration_ns);
-                            }
-                            if query_embedding_ns.is_none() {
-                                query_embedding_ns = telemetry
-                                    .query_embedding
-                                    .as_ref()
-                                    .map(|embedding| embedding.duration_ns);
-                            }
-                        }
-                        if accepted {
-                            received = Some(clock.now_ns());
-                        }
+        self.adapter.run_session(&request, &options, |update| {
+            let accepted = self.stage.is_none_or(|stage| update.stage == stage);
+            // A pass reports the stages each emission executed, so the
+            // breakdown of one execution sums every emission up to the
+            // requested one; stages emitted after it are not part of the
+            // measured latency.
+            if received.is_none() || accepted {
+                if let Some(telemetry) = &update.telemetry {
+                    for stage in &telemetry.stages {
+                        add_stage(&mut stages, stage.stage, stage.duration_ns);
+                    }
+                    if query_embedding_ns.is_none() {
+                        query_embedding_ns = telemetry
+                            .query_embedding
+                            .as_ref()
+                            .map(|embedding| embedding.duration_ns);
                     }
                 }
-                SearchPoll::Finished(outcome) => {
-                    return match &*outcome {
-                        SessionOutcome::Completed { .. } => {
-                            Ok(received.map(|finished_ns| QueryExecution {
-                                finished_ns,
-                                stages,
-                                query_embedding_ns,
-                            }))
-                        }
-                        SessionOutcome::Failed { error, .. } => Err(Failure::engine(format!(
-                            "performance search failed: {error}"
-                        ))),
-                        _ => Err(Failure::engine("performance search did not complete")),
-                    };
+                if accepted {
+                    received = Some(clock.now_ns());
                 }
-                _ => {}
             }
-        }
+            Ok(())
+        })?;
+        Ok(received.map(|finished_ns| QueryExecution {
+            finished_ns,
+            stages,
+            query_embedding_ns,
+        }))
     }
 
     fn evict_query_cache(&self) {
-        self.engine.clear_query_cache();
-        self.engine.clear_rerank_cache_for_test();
+        self.adapter.engine().clear_query_cache();
+        self.adapter.engine().clear_rerank_cache_for_test();
     }
 }
 
@@ -334,9 +308,10 @@ fn add_stage(stages: &mut Vec<StageSample>, stage: SearchStage, duration_ns: u64
 impl EmbeddingTarget for EngineTarget<'_> {
     fn embed_ns(&self, query: &str) -> Result<Option<u64>> {
         match self
-            .engine
+            .adapter
+            .engine()
             .probe_query_embedding(query)
-            .map_err(|error| Failure::engine(error.to_string()))?
+            .map_err(engine_failure)?
         {
             QueryEmbeddingProbe::Available { duration_ns, .. } => Ok(Some(duration_ns)),
             QueryEmbeddingProbe::Unavailable => Ok(None),
@@ -384,13 +359,6 @@ pub(crate) fn run(
     options: &PerfOptions,
     command: &[String],
 ) -> Result<()> {
-    if config.ranking.is_some() && !config.semantic {
-        // A ranking document without the semantic channel would measure the
-        // frozen lexical path and record a variant it never ran.
-        return Err(Failure::usage(
-            "--config ranking requires a semantic run configuration",
-        ));
-    }
     let sidecar = engine::sidecar_path(data_dir);
     if !sidecar.is_file() {
         return Err(Failure::engine(
@@ -429,11 +397,6 @@ pub(crate) fn run(
         &dataset.info.corpus_hash,
         corpus.code_enabled,
     )?;
-    let snapshot_json = adapter
-        .engine()
-        .config_snapshot()
-        .map_err(|error| Failure::engine(error.to_string()))?
-        .canonical_json();
     let settings = EvaluationSettings {
         split: Split::Dev,
         configuration: dataset.info.configuration,
@@ -441,11 +404,11 @@ pub(crate) fn run(
         metrics: crate::metric_ids(),
         seed: options.seed.clone(),
     };
-    let combined = crate::combined(&snapshot_json, config, &settings)?;
-    let config_hash = combined.sha256();
-    let system_id: String = config_hash.chars().take(8).collect();
+    let MeasuredSystem {
+        snapshot_json,
+        info: system,
+    } = adapter.measured_system(config, Some(&settings))?;
     let commit = crate::commit_info(&paths.root)?;
-    let system = crate::system_info(&snapshot_json, &config_hash, &system_id);
     let dataset_info = dataset.info.clone();
 
     // Perf only ever reads dev queries (the dataset was loaded with Split::Dev).
@@ -468,7 +431,7 @@ pub(crate) fn run(
 
     // Warm-idle search and query embedding on the existing index.
     let target = EngineTarget {
-        engine: adapter.engine(),
+        adapter: &adapter,
         stage: options.stage,
     };
     if options.suites.search {
@@ -628,10 +591,7 @@ pub(crate) fn run(
             version: env!("CARGO_PKG_VERSION").to_string(),
             eval_version: env!("CARGO_PKG_VERSION").to_string(),
         },
-        commit: CommitInfo {
-            sha: commit.sha,
-            dirty: commit.dirty,
-        },
+        commit,
         environment,
         dataset: dataset_info,
         system,
@@ -869,11 +829,6 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::needless_pass_by_value)] // used as a `map_err` adapter
-fn engine_failure(error: seeky_engine::EngineError) -> Failure {
-    Failure::engine(error.to_string())
-}
-
 fn add_unwatched_root(engine: &Engine, path: &Path) -> Result<()> {
     let root = engine.add_root(path).map_err(engine_failure)?;
     engine
@@ -924,14 +879,15 @@ fn fresh_index_suites(
         collected.warn(
             "indexing.samples is 1: one bulk run; extraction and embedding share one timed pass",
         );
-        time_to_searchable_suite(collected, clock, engine, &workspace.0, config.semantic)?;
+        time_to_searchable_suite(collected, clock, &adapter, &workspace.0, config.semantic)?;
     }
 
     if options.suites.interference {
+        adapter.wait_for_derived_sets()?;
         interference_suite(
             collected,
             clock,
-            engine,
+            &adapter,
             options
                 .interference_corpus
                 .as_ref()
@@ -951,20 +907,23 @@ fn fresh_index_suites(
     Ok(())
 }
 
-fn probe_matches(engine: &Engine, token: &str, file_name: &str, channel: &str) -> Result<bool> {
-    let outcome = engine
-        .search_with(
-            &SearchRequest {
-                query: token.to_string(),
-                limit: Some(100),
-            },
-            &SearchOptions {
-                mode: SearchMode::Evaluation,
-                filters: None,
-                telemetry: false,
-            },
-        )
-        .map_err(engine_failure)?;
+fn probe_matches(
+    adapter: &EngineAdapter,
+    token: &str,
+    file_name: &str,
+    channel: &str,
+) -> Result<bool> {
+    let outcome = adapter.final_list(
+        &SearchRequest {
+            query: token.to_string(),
+            limit: Some(100),
+        },
+        SearchOptions {
+            mode: SearchMode::Evaluation,
+            filters: None,
+            telemetry: false,
+        },
+    )?;
     Ok(outcome.response.hits.iter().any(|hit| {
         hit.path
             .replace('\\', "/")
@@ -1013,10 +972,11 @@ pub fn tts_probe_contents(sample: usize) -> String {
 fn time_to_searchable_suite(
     collected: &mut Collected,
     clock: &dyn Clock,
-    engine: &Engine,
+    adapter: &EngineAdapter,
     workspace: &Path,
     semantic: bool,
 ) -> Result<()> {
+    let engine = adapter.engine();
     let probe_root = workspace.join("tts");
     std::fs::create_dir_all(&probe_root).map_err(io_failure)?;
     add_unwatched_root(engine, &probe_root)?;
@@ -1028,12 +988,12 @@ fn time_to_searchable_suite(
         std::fs::write(probe_root.join(file_name), tts_probe_contents(sample))
             .map_err(io_failure)?;
         engine.index_path(&probe_root).map_err(engine_failure)?;
-        let mut poll = || probe_matches(engine, &token, file_name, "bm25");
+        let mut poll = || probe_matches(adapter, &token, file_name, "bm25");
         if let Some(value) = suites::time_to_searchable(clock, start, TTS_MAX_POLLS, &mut poll)? {
             lexical.push(value);
         }
         if semantic {
-            let mut poll = || probe_matches(engine, &token, file_name, "semantic");
+            let mut poll = || probe_matches(adapter, &token, file_name, "semantic");
             if let Some(value) = suites::time_to_searchable(clock, start, TTS_MAX_POLLS, &mut poll)?
             {
                 dense.push(value);
@@ -1064,7 +1024,7 @@ fn time_to_searchable_suite(
 fn interference_suite(
     collected: &mut Collected,
     clock: &dyn Clock,
-    engine: &Engine,
+    adapter: &EngineAdapter,
     background: Option<&Corpus>,
     search_roots: &[PathBuf],
     plan: &QueryPlan,
@@ -1075,7 +1035,8 @@ fn interference_suite(
     progress: &ProgressCounter,
     workspace: &Path,
 ) -> Result<()> {
-    let target = EngineTarget { engine, stage };
+    let engine = adapter.engine();
+    let target = EngineTarget { adapter, stage };
     let idle = suites::measure_search_with(clock, &target, plan, cache)?;
     let mut copies = Vec::new();
     let roots = if let Some(background) = background {

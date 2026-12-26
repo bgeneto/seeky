@@ -20,12 +20,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use seeky_engine::ProviderPolicy;
 use seeky_engine::indexing::ocr_benchmark::{
     CancelToken, ImageDecodeCaps, ImageInput, MeasurementTable, OcrEngine, OcrRasterConfig,
     PageRasterizer, PdfiumRasterizer, ProviderAvailability, decode_image_file, load_ocr,
     resolve_ocr_policy,
 };
+use seeky_engine::{ProviderPolicy, SearchOptions, SearchRequest};
 use serde_json::{Value, json};
 
 use crate::perf::platform::current_rss_bytes;
@@ -437,37 +437,36 @@ fn recognize(engine: &dyn OcrEngine, page: &Page) -> Result<Recognized> {
 pub struct SearchSide {
     /// Engine over an existing `seeky-bench index` data directory.
     pub adapter: crate::engine::EngineAdapter,
+    /// The search that this side measures (SPEC-0003-R43).
+    pub system: seeky_eval::SystemInfo,
     /// Fixed dev query texts.
     pub queries: Vec<String>,
     /// Repetitions of the query set per condition.
     pub repetitions: u64,
 }
 
+/// The time of each search, after one pass that is not timed.
 fn run_queries(side: &SearchSide, active: Option<&AtomicBool>) -> Result<Vec<f64>> {
+    let search_ms = |query: &str| -> Result<f64> {
+        let request = SearchRequest {
+            query: query.to_string(),
+            limit: None,
+        };
+        let start = Instant::now();
+        side.adapter
+            .final_list(&request, SearchOptions::default())?;
+        Ok(start.elapsed().as_secs_f64() * 1_000.0)
+    };
     let mut samples = Vec::new();
     for query in &side.queries {
-        side.adapter
-            .engine()
-            .search(&seeky_engine::SearchRequest {
-                query: query.clone(),
-                limit: None,
-            })
-            .map_err(|error| Failure::engine(error.to_string()))?;
+        search_ms(query)?;
     }
     'outer: for _ in 0..side.repetitions {
         for query in &side.queries {
             if active.is_some_and(|flag| !flag.load(Ordering::Acquire)) {
                 break 'outer;
             }
-            let start = Instant::now();
-            side.adapter
-                .engine()
-                .search(&seeky_engine::SearchRequest {
-                    query: query.clone(),
-                    limit: None,
-                })
-                .map_err(|error| Failure::engine(error.to_string()))?;
-            samples.push(start.elapsed().as_secs_f64() * 1_000.0);
+            samples.push(search_ms(query)?);
         }
     }
     Ok(samples)
@@ -558,7 +557,9 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
 
     // S2/S5 while OCR runs on another thread (search on the caller's thread).
     let mut search_json = serde_json::Value::Null;
+    let mut system = serde_json::Value::Null;
     if let Some(side) = search {
+        system = json!(side.system);
         let idle = run_queries(&side, None)?;
         let active = Arc::new(AtomicBool::new(true));
         let worker = {
@@ -683,6 +684,7 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
         },
         "O4a": { "measured": false, "reason": "the page set has no ground-truth transcription" },
         "search_during_ocr": search_json,
+        "system": system,
         "warnings": warnings,
     });
     let bytes =
@@ -695,6 +697,31 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::EngineAdapter;
+    use crate::environment::RunConfig;
+
+    // SPEC-0003-R41, SPEC-0003-R43: the search side needs no OCR pack.
+    #[test]
+    fn the_search_side_runs_and_names_the_app_pipeline() {
+        let folder = tempfile::tempdir().expect("temporary directory");
+        let config = RunConfig {
+            name: "lexical".into(),
+            backend: "cpu".into(),
+            semantic: false,
+            measured_auto: false,
+            ranking: None,
+        };
+        let adapter = EngineAdapter::open(folder.path(), &config).expect("open");
+        let side = SearchSide {
+            system: adapter.measured_system(&config, None).expect("system").info,
+            adapter,
+            queries: vec!["one".into(), "two".into()],
+            repetitions: 3,
+        };
+        let pipeline = side.system.pipeline.as_ref().expect("a pipeline");
+        assert_eq!(pipeline.version, seeky_engine::PIPELINE_VERSION);
+        assert_eq!(run_queries(&side, None).expect("samples").len(), 6);
+    }
 
     #[test]
     fn ocr_command_parses_backend_flag_and_stage_timings() {

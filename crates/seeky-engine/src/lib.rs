@@ -70,11 +70,11 @@ pub use seeky_core::{
     ProbeCompleteness, ProbeField, ProviderAvailability, ProviderBenchmarkReport,
     ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
     ProviderPolicy, ProviderRefusal, ProviderState, ProvisionCapabilities, QueryCacheConfig,
-    QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingDiagnostics, RefusalScope,
-    ReindexScope, Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome,
-    SearchRequest, SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry,
-    SearchUpdate, SequencedProviderEventSink, SessionId, StageTiming, Supersession,
-    TextContextWindow, ThirdPartyNotices, Workload,
+    QueryEmbeddingProbe, QueryEmbeddingTiming, RANKING_CONFIG_VERSION, RankedOutcome,
+    RankingConfig, RankingDiagnostics, RefusalScope, ReindexScope, Root, RootCoverage, RootId,
+    SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
+    SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate, SequencedProviderEventSink,
+    SessionId, StageTiming, Supersession, TextContextWindow, ThirdPartyNotices, Workload,
 };
 pub use seeky_provision::{
     AssetRepair, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, RepairOutcome,

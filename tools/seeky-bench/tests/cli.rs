@@ -125,7 +125,54 @@ fn perf_accepts_a_ranking_config_and_reranked_stage() {
     assert_eq!(output.status.code(), Some(4));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("no index metadata"), "{stderr}");
-    assert!(!stderr.contains("honored by `eval` only"), "{stderr}");
+}
+
+/// SPEC-0003-R41: a ranking that reranks is not measured without a reranker,
+/// because the record would name a search that nobody ran.
+#[test]
+fn a_ranking_that_reranks_needs_the_reranker() {
+    let fixture = support::build();
+    let data = fixture.data_dir("no-reranker");
+    let index = args(&[
+        "index",
+        "--corpus",
+        "tiny",
+        "--data-dir",
+        data.to_str().unwrap(),
+        "--config",
+        fixture.config("default.json").to_str().unwrap(),
+        "--output",
+        fixture.output("no-reranker-index").to_str().unwrap(),
+    ]);
+    run_with_paths(&BenchPaths::at(fixture.root.clone()), index).expect("index");
+    let config = fixture.config("reranked.json");
+    support::write(
+        &config,
+        r#"{"schema_version":1,"name":"reranked","backend":"cpu","semantic":false,"ranking":{"rerank":{"enabled":true}}}"#,
+    );
+    let record = fixture.output("no-reranker");
+    let output = binary()
+        .env("SEEKY_BENCH_ROOT", &fixture.root)
+        .env_remove("SEEKY_RERANK_DIR")
+        .args(args(&[
+            "eval",
+            "--corpus",
+            "tiny",
+            "--split",
+            "dev",
+            "--config",
+            config.to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--output",
+            record.to_str().unwrap(),
+        ]))
+        .output()
+        .expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("`rerank.enabled`"), "{stderr}");
+    assert!(!record.exists());
 }
 
 /// SPEC-0003-R27: an unknown `--query-cache` value fails before engine work.

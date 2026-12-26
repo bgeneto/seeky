@@ -1,20 +1,25 @@
-//! Engine adapter, index lifecycle, query execution helpers, and the index
-//! metadata sidecar (SPEC-0003 R17).
+//! Engine adapter, index lifecycle, the one place that searches (SPEC-0003
+//! R41), and the index metadata sidecar (R17).
 
 use crate::corpus::Corpus;
-use crate::environment::RunConfig;
-use crate::{Failure, Result};
+use crate::environment::{self, EvaluationSettings, RunConfig};
+use crate::{Failure, Result, ranking};
 use seeky_engine::{
-    Backend, DepthReport, Engine, EngineConfig, EngineEvents, FilterReport, FolderFilter,
-    IndexHealth, IndexProgress, MetadataFilter, SearchOptions, SearchOutcome, SearchPoll,
-    SearchRequest, SearchSessionOptions, SessionOutcome, Supersession,
+    Backend, ComponentRole, ComponentStatus, DepthReport, DerivedSet, Engine, EngineConfig,
+    EngineEvents, FilterReport, FolderFilter, IndexHealth, IndexProgress, MetadataFilter,
+    RankingConfig, SearchOptions, SearchOutcome, SearchPoll, SearchRequest, SearchSessionOptions,
+    SearchUpdate, SessionOutcome,
 };
+use seeky_eval::{DerivedSetInfo, ModelInfo, PipelineInfo, RankingOrigin, SystemInfo};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Sidecar filename inside the data directory.
 pub const SIDECAR_NAME: &str = "index.metadata.json";
+/// How long a run waits until the derived sets of its index are current.
+const DERIVED_SETS_LIMIT: Duration = Duration::from_secs(600);
 
 /// A documented development path (`SEEKY_MODEL_DIR`, `SEEKY_ORT_LIB`), read by
 /// the harness and passed to the engine because a release build of the engine
@@ -64,10 +69,10 @@ pub struct IndexMetadata {
     pub corpus_hash: String,
     /// Code configuration.
     pub code_enabled: bool,
-    /// Engine config snapshot SHA-256.
+    /// SHA-256 of the configuration that made the index, without the ranking.
     pub config_hash: String,
     /// Active model hashes.
-    pub models: Vec<crate::environment::SnapshotModel>,
+    pub models: Vec<environment::SnapshotModel>,
     /// Counts.
     pub counts: IndexCounts,
     /// Timings.
@@ -92,8 +97,8 @@ impl EngineEvents for NoopEvents {
 /// OCR pack from the engine, so all three must be registered first; a native
 /// trait keeps that order testable without inference hardware.
 trait MeasurementInputs {
-    /// Apply the run's `RankingConfig` document.
-    fn apply_ranking(&self, document: &str) -> Result<()>;
+    /// Give the engine the ranking of the run.
+    fn apply_ranking(&self, ranking: &RankingConfig) -> Result<()>;
     /// Name the provisioned reranker pack, if any.
     fn register_reranker_pack(&self, dir: Option<PathBuf>);
     /// Load the installed or harness-named OCR pack, if any.
@@ -114,8 +119,8 @@ fn register_then_measure(inputs: &dyn MeasurementInputs, config: &RunConfig) -> 
     // (version and digest) names the variant the run actually executes
     // (SPEC-0010-R4, SPEC-0002-R42/R43). The engine validates every range; a
     // rejection stops the run before a query is issued.
-    if let Some(document) = &config.ranking {
-        inputs.apply_ranking(document)?;
+    if let Some(ranking) = &config.ranking {
+        inputs.apply_ranking(ranking)?;
     }
     // WP-4.8: a release engine reads no path override (SPEC-0013-R22), so the
     // harness names the provisioned reranker pack here. No pack named is a typed
@@ -144,19 +149,10 @@ struct BenchInputs<'a> {
 }
 
 impl MeasurementInputs for BenchInputs<'_> {
-    fn apply_ranking(&self, document: &str) -> Result<()> {
-        let supported = self.engine.ranking_config().version;
-        let ranking = serde_json::from_str(document)
-            .map_err(|error| Failure::usage(format!("invalid --config ranking: {error}")))?;
+    fn apply_ranking(&self, ranking: &RankingConfig) -> Result<()> {
         self.engine
-            .set_ranking_config(ranking)
-            .map_err(|error| Failure::usage(format!("invalid --config ranking: {error}")))?;
-        if self.engine.ranking_config().version != supported {
-            return Err(Failure::usage(
-                "--config ranking version does not match this build",
-            ));
-        }
-        Ok(())
+            .set_ranking_config(ranking.clone())
+            .map_err(|error| Failure::usage(format!("invalid --config ranking: {error}")))
     }
 
     fn register_reranker_pack(&self, dir: Option<PathBuf>) {
@@ -192,8 +188,17 @@ impl MeasurementInputs for BenchInputs<'_> {
 /// Engine facade used by the harness.
 pub struct EngineAdapter {
     engine: Engine,
-    /// Whether the run carries an explicit `RankingConfig` (WP-1.7).
-    ranked: bool,
+    /// Hash of the ranking of this run, which every list has to name.
+    ranking: String,
+}
+
+/// What a run measures.
+#[derive(Clone, Debug)]
+pub struct MeasuredSystem {
+    /// Canonical configuration of the engine (`config.snapshot.json`).
+    pub snapshot_json: String,
+    /// The `system` of the record.
+    pub info: SystemInfo,
 }
 
 impl EngineAdapter {
@@ -237,10 +242,8 @@ impl EngineAdapter {
                 .map_err(|error| Failure::engine(error.to_string()))?;
         }
         register_then_measure(&BenchInputs { engine: &engine }, config)?;
-        Ok(Self {
-            engine,
-            ranked: config.ranking.is_some(),
-        })
+        let ranking = engine.ranking_config().sha256();
+        Ok(Self { engine, ranking })
     }
 
     /// The underlying engine.
@@ -248,69 +251,176 @@ impl EngineAdapter {
         &self.engine
     }
 
-    /// Run one evaluation query.
+    /// Search as the application does, and give each list to `each` as it
+    /// arrives. No other place of the harness searches (SPEC-0003-R41).
     ///
-    /// A run without an explicit `RankingConfig` keeps the frozen as-built
-    /// `search_with` path. A run with one drains a progressive session, the
-    /// only engine path that reads `RankingConfig` (SPEC-0002 v2; WP-4.3), so
-    /// the candidate depths and stage switches the run record names are the
-    /// ones that produced the ranking. The final emission is the complete
-    /// ordered list, and its `config_hash` must equal the configured digest:
-    /// a mismatch fails the run instead of producing a silent comparison.
-    pub fn search_for_eval(
+    /// # Errors
+    ///
+    /// A search that fails or stops, a list of another ranking than that of the
+    /// run, and an error of `each`.
+    pub fn run_session(
         &self,
         request: &SearchRequest,
-        options: &SearchOptions,
-    ) -> Result<SearchOutcome> {
-        if !self.ranked {
-            return self
-                .engine
-                .search_with(request, options)
-                .map_err(|error| Failure::engine(error.to_string()));
-        }
-        let expected = self.engine.ranking_config();
+        options: &SearchSessionOptions,
+        mut each: impl FnMut(Box<SearchUpdate>) -> Result<()>,
+    ) -> Result<()> {
         let session = self
             .engine
-            .start_search(
-                request,
-                &SearchSessionOptions {
-                    search: options.clone(),
-                    supersession: Supersession::None,
-                    stop_after: None,
-                },
-            )
-            .map_err(|error| Failure::engine(error.to_string()))?;
-        let mut last = None;
+            .start_search(request, options)
+            .map_err(engine_failure)?;
         loop {
             match session.next() {
-                SearchPoll::Update(update) => last = Some(update),
+                SearchPoll::Update(update) => {
+                    if update.config_hash != self.ranking {
+                        return Err(Failure::engine(
+                            "a list does not have the ranking of the run",
+                        ));
+                    }
+                    each(update)?;
+                }
                 SearchPoll::Timeout => {}
-                SearchPoll::Finished(outcome) => match &*outcome {
-                    SessionOutcome::Completed { .. } => break,
-                    SessionOutcome::Failed { error, .. } => {
-                        return Err(Failure::engine(format!("ranked search failed: {error}")));
-                    }
-                    SessionOutcome::Cancelled { .. } => {
-                        return Err(Failure::engine("ranked search was cancelled"));
-                    }
-                    SessionOutcome::Superseded { .. } => {
-                        return Err(Failure::engine("ranked search was superseded"));
-                    }
-                },
+                SearchPoll::Finished(outcome) => {
+                    return match &*outcome {
+                        SessionOutcome::Completed { .. } => Ok(()),
+                        SessionOutcome::Failed { error, .. } => {
+                            Err(Failure::engine(format!("the search failed: {error}")))
+                        }
+                        SessionOutcome::Cancelled { .. } => {
+                            Err(Failure::engine("the search was cancelled"))
+                        }
+                        SessionOutcome::Superseded { .. } => {
+                            Err(Failure::engine("another search took the place of this one"))
+                        }
+                    };
+                }
             }
         }
-        let update = last.ok_or_else(|| Failure::engine("ranked search produced no emission"))?;
-        let digest = expected.config_hash();
-        if update.config_hash != digest || update.config_version != expected.version {
-            return Err(Failure::engine(
-                "ranking config provenance mismatch: the session did not run the configured variant",
-            ));
-        }
+    }
+
+    /// The last list of a search, which is the complete one.
+    pub fn final_list(
+        &self,
+        request: &SearchRequest,
+        options: SearchOptions,
+    ) -> Result<SearchOutcome> {
+        let options = SearchSessionOptions {
+            search: options,
+            ..SearchSessionOptions::default()
+        };
+        let mut last = None;
+        self.run_session(request, &options, |update| {
+            last = Some(update);
+            Ok(())
+        })?;
+        let update = last.ok_or_else(|| Failure::engine("the search gave no list"))?;
         Ok(SearchOutcome {
             response: update.response,
             depth: update.depth,
             filter: update.filter,
             telemetry: update.telemetry,
+        })
+    }
+
+    /// Wait until each derived set is the one that this build makes of the
+    /// index as it is, because another one gives another order (SPEC-0003-R43).
+    ///
+    /// # Errors
+    ///
+    /// `DERIVED_SET_STALE` when that does not happen in ten minutes.
+    pub fn wait_for_derived_sets(&self) -> Result<()> {
+        if self
+            .engine
+            .wait_for_derived_sets(DERIVED_SETS_LIMIT)
+            .map_err(engine_failure)?
+        {
+            return Ok(());
+        }
+        Err(stale_sets(&self.derived_sets()?))
+    }
+
+    fn derived_sets(&self) -> Result<Vec<DerivedSet>> {
+        self.engine.derived_sets().map_err(engine_failure)
+    }
+
+    /// The system that a run measures, as its record names it (SPEC-0003-R43).
+    /// `settings` are those of an evaluation. A run asks for it before its
+    /// first query, because it waits for the derived sets.
+    ///
+    /// # Errors
+    ///
+    /// `DERIVED_SET_STALE`, and a ranking that asks for a reranker that no
+    /// search would run.
+    pub fn measured_system(
+        &self,
+        config: &RunConfig,
+        settings: Option<&EvaluationSettings>,
+    ) -> Result<MeasuredSystem> {
+        self.wait_for_derived_sets()?;
+        let applied = self.engine.ranking_config();
+        if applied.rerank.enabled && !self.reranker_is_active() {
+            return Err(Failure::usage(
+                "the ranking has `rerank.enabled`, but no reranker is loaded: name its pack in \
+                 SEEKY_RERANK_DIR",
+            ));
+        }
+        let mut derived_sets: Vec<_> = self
+            .derived_sets()?
+            .into_iter()
+            .map(|set| DerivedSetInfo {
+                name: set.name.to_string(),
+                version: set.version,
+            })
+            .collect();
+        derived_sets.sort_by(|left, right| left.name.cmp(&right.name));
+        let snapshot_json = self
+            .engine
+            .config_snapshot()
+            .map_err(engine_failure)?
+            .canonical_json();
+        let combined =
+            environment::combined_config(&snapshot_json, config, settings, &derived_sets)?;
+        let config_hash = combined.sha256();
+        let ranking_config = ranking::document(&applied);
+        let changed = ranking::changed(&ranking_config);
+        let info = SystemInfo {
+            system_id: config_hash.chars().take(8).collect(),
+            config_hash,
+            models: environment::snapshot_models(&snapshot_json)
+                .into_iter()
+                .map(|model| ModelInfo {
+                    id: model.id,
+                    task: model.task,
+                    variant: model.variant,
+                    sha256: model.sha256,
+                    provider: model.provider,
+                })
+                .collect(),
+            provider: environment::snapshot_provider(&snapshot_json),
+            pipeline: Some(PipelineInfo {
+                name: environment::PIPELINE_NAME.to_string(),
+                version: seeky_engine::PIPELINE_VERSION,
+                ranking: if changed.is_empty() {
+                    RankingOrigin::Shipped
+                } else {
+                    RankingOrigin::Variant
+                },
+                changed,
+                ranking_version: applied.version,
+                ranking_sha256: applied.sha256(),
+                ranking_config,
+                base_config_hash: combined.base_sha256(),
+                derived_sets,
+            }),
+        };
+        Ok(MeasuredSystem {
+            snapshot_json,
+            info,
+        })
+    }
+
+    fn reranker_is_active(&self) -> bool {
+        self.engine.component_routing().iter().any(|entry| {
+            entry.role == ComponentRole::Reranking && entry.status == ComponentStatus::Active
         })
     }
 
@@ -354,6 +464,24 @@ impl EngineAdapter {
             .shutdown()
             .map_err(|error| Failure::engine(error.to_string()))
     }
+}
+
+#[allow(clippy::needless_pass_by_value)] // used as a `map_err` adapter
+pub(crate) fn engine_failure(error: seeky_engine::EngineError) -> Failure {
+    Failure::engine(error.to_string())
+}
+
+/// The failure that names the derived sets that are not current.
+fn stale_sets(sets: &[DerivedSet]) -> Failure {
+    let stale: Vec<_> = sets
+        .iter()
+        .filter(|set| !set.current)
+        .map(|set| set.name)
+        .collect();
+    Failure::engine(format!(
+        "DERIVED_SET_STALE: not made again for the present index: {}",
+        stale.join(", ")
+    ))
 }
 
 /// True when the directory exists and contains at least one entry.
@@ -426,7 +554,7 @@ pub fn verify_index(
             "INDEX_INCOMPATIBLE: code configuration differs from the index",
         ));
     }
-    if metadata.config_hash != snapshot.sha256() {
+    if metadata.config_hash != environment::index_config_hash(&snapshot.canonical_json())? {
         return Err(Failure::engine(
             "INDEX_INCOMPATIBLE: semantic configuration differs from the index",
         ));
@@ -631,7 +759,7 @@ mod tests {
     }
 
     impl MeasurementInputs for RecordingInputs {
-        fn apply_ranking(&self, _document: &str) -> Result<()> {
+        fn apply_ranking(&self, _ranking: &RankingConfig) -> Result<()> {
             self.push("ranking");
             Ok(())
         }
@@ -651,13 +779,27 @@ mod tests {
         }
     }
 
-    fn auto_config(measured_auto: bool, ranking: Option<&str>) -> RunConfig {
+    // SPEC-0003-R43
+    #[test]
+    fn a_stale_derived_set_stops_the_run_by_its_name() {
+        let set = |name, current| DerivedSet {
+            name,
+            version: "1".into(),
+            current,
+        };
+        let failure = stale_sets(&[set("common_terms", false), set("current", true)]);
+        assert_eq!(failure.code, 4);
+        assert!(failure.message.starts_with("DERIVED_SET_STALE"));
+        assert!(failure.message.ends_with(": common_terms"));
+    }
+
+    fn auto_config(measured_auto: bool, ranking: Option<RankingConfig>) -> RunConfig {
         RunConfig {
             name: "measured-auto".to_string(),
             backend: "auto".to_string(),
             semantic: true,
             measured_auto,
-            ranking: ranking.map(str::to_string),
+            ranking,
         }
     }
 
@@ -670,7 +812,8 @@ mod tests {
         // reranker is registered again after the measurement, which releases the
         // resident one: the timed searches must find it resident (S6.4).
         let inputs = RecordingInputs::default();
-        register_then_measure(&inputs, &auto_config(true, Some("{}"))).expect("sequence");
+        let ranking = Some(RankingConfig::default());
+        register_then_measure(&inputs, &auto_config(true, ranking)).expect("sequence");
         assert_eq!(
             inputs.steps(),
             ["ranking", "reranker", "ocr", "benchmark", "reranker"]

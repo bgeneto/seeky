@@ -156,17 +156,19 @@ fn compare_requires_compatible_runs() {
     );
 }
 
-/// SPEC-0003-R19: a config-hash change is never paired silently, and the
-/// error names both hashes. `--allow-config-change ADR-NNNN` (the smoke-gate
-/// convention) is the explicit, recorded override.
+/// SPEC-0003-R19, SPEC-0003-R43: a change of the configuration outside the
+/// ranking is never paired silently, and the error names both hashes.
+/// `--allow-config-change ADR-NNNN` (the smoke-gate convention) is the
+/// explicit, recorded override.
 #[test]
 fn compare_refuses_runs_with_different_config_hashes() {
     let fixture = support::build();
     let (paths, _data, baseline) = prepare(&fixture);
-    let baseline_hash = read_json(&baseline.join("results.json"))["system"]["config_hash"]
-        .as_str()
-        .expect("baseline config hash")
-        .to_string();
+    let baseline_hash =
+        read_json(&baseline.join("results.json"))["system"]["pipeline"]["base_config_hash"]
+            .as_str()
+            .expect("baseline config hash")
+            .to_string();
     let candidate_hash = "b".repeat(64);
     let candidate = fixture.work.join("config-changed");
     mutate(
@@ -174,7 +176,8 @@ fn compare_refuses_runs_with_different_config_hashes() {
         &candidate.join("results.json"),
         |value| {
             value["system"]["system_id"] = serde_json::json!("candidate");
-            value["system"]["config_hash"] = serde_json::json!(candidate_hash);
+            value["system"]["config_hash"] = serde_json::json!("c".repeat(64));
+            value["system"]["pipeline"]["base_config_hash"] = serde_json::json!(candidate_hash);
         },
     );
     let failure = run(

@@ -70,7 +70,7 @@ pub struct RankingConfig {
     /// Query analysis, filters, and class rules (WP-4.2).
     pub query: QueryConfig,
     /// Scoring mode of the `sql-filename` backend (SPEC-0006-R23, R57; ADR-0083).
-    #[serde(default, skip_serializing_if = "FilenameScoring::is_substring")]
+    #[serde(default)]
     pub filename_scoring: FilenameScoring,
 }
 
@@ -275,10 +275,6 @@ impl ClassWeights {
     }
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// Document layer configuration (§5.4; behavior lands in WP-4.4).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DocumentConfig {
@@ -293,12 +289,12 @@ pub struct DocumentConfig {
     /// When `true`, the `title` signal uses the absolute normalized filename
     /// score clamped to `[0, 1]` instead of min-max normalizing over the
     /// surfaced documents (ADR-0083 S4.5; default `false`).
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default)]
     pub absolute_title_signal: bool,
     /// When `true`, non-reranked emissions (Hybrid / Refined) aggregate and
     /// emit `document.score` with the post-rerank `p_max 10 : title 1` weights
     /// instead of raw `best.score` (ADR-0083 S3.4; default `false`).
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default)]
     pub order_non_reranked_by_document_score: bool,
 }
 
@@ -639,7 +635,7 @@ pub struct QueryConfig {
     pub class_rules: QueryClassRules,
     /// How non-identifier context words enter the FTS5 clause of an
     /// identifier-bearing query (SPEC-0010-R70, ADR-0083).
-    #[serde(default, skip_serializing_if = "IdentifierContext::is_required")]
+    #[serde(default)]
     pub identifier_context: IdentifierContext,
 }
 
@@ -1015,6 +1011,10 @@ impl QueryConfig {
 impl RankingConfig {
     /// Canonical JSON: sorted keys, compact separators, shortest
     /// round-trippable numbers, UTF-8, no trailing newline (R4).
+    ///
+    /// The knobs that joined version 2 later are left out at the value that
+    /// older configurations had, so the hash of those stays. The `serde` form
+    /// names every knob.
     ///
     /// Validate first: a non-finite number has no JSON form and renders as
     /// `null` so this function never panics.

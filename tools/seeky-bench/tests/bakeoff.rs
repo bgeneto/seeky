@@ -620,11 +620,12 @@ fn bakeoff_confirm_writes_guarded_test_results() {
         corpus::load_dataset(&corpus, Split::Test, EvaluationConfiguration::Default, None).unwrap();
     let config = environment::load_run_config(&fixture.config("default.json")).unwrap();
     let adapter = EngineAdapter::open(&data, &config).expect("open");
-    let snapshot = adapter.engine().config_snapshot().unwrap().canonical_json();
-    adapter.shutdown().unwrap();
-    let config_hash = environment::combined_config(&snapshot, &config, &settings)
+    let config_hash = adapter
+        .measured_system(&config, Some(&settings))
         .unwrap()
-        .sha256();
+        .info
+        .config_hash;
+    adapter.shutdown().unwrap();
 
     let directory = fixture.work.join("confirm");
     std::fs::create_dir_all(&directory).unwrap();

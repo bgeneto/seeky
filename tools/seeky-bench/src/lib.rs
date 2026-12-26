@@ -15,12 +15,12 @@ pub mod gate;
 pub mod idle;
 pub mod ocr;
 pub mod perf;
+pub mod ranking;
 pub mod smoke_gate;
 
 use artifact::ArtifactDir;
 use corpus::BenchPaths;
-use environment::{CombinedConfig, EvaluationSettings, RunConfig};
-use seeky_eval::{Dataset, MetricSelection, Split, StatsOptions, SystemInfo};
+use seeky_eval::{Dataset, MetricSelection, Split, StatsOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -389,7 +389,7 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
         corpus_id: corpus.id.clone(),
         corpus_hash: corpus_hash.clone(),
         code_enabled,
-        config_hash: snapshot.sha256(),
+        config_hash: environment::index_config_hash(&snapshot_json)?,
         models: environment::snapshot_models(&snapshot_json),
         counts: engine::IndexCounts {
             documents: status.counts.documents,
@@ -731,8 +731,10 @@ fn command_ocr(paths: &BenchPaths, args: &[String]) -> Result<()> {
                 Some(value) => perf::parse_positive("--queries", value, 10_000)? as usize,
                 None => 100,
             };
+            let adapter = engine::EngineAdapter::open(Path::new(data_dir), &config)?;
             Some(ocr::SearchSide {
-                adapter: engine::EngineAdapter::open(Path::new(data_dir), &config)?,
+                system: adapter.measured_system(&config, None)?.info,
+                adapter,
                 queries: dataset.queries.iter().take(limit).cloned().collect(),
                 repetitions: match parsed.value("--search-repetitions") {
                     Some(value) => perf::parse_positive("--search-repetitions", value, 1_000)?,
@@ -836,7 +838,7 @@ fn command_report(args: &[String]) -> Result<()> {
 // shared helpers used by eval and perf
 // ---------------------------------------------------------------------------
 
-pub(crate) fn commit_info(root: &Path) -> Result<CommitInfo> {
+pub(crate) fn commit_info(root: &Path) -> Result<seeky_eval::CommitInfo> {
     if !root.join(".git").exists() {
         return Err(Failure::dataset(
             "repository state unavailable: no .git directory under the bench root",
@@ -844,7 +846,7 @@ pub(crate) fn commit_info(root: &Path) -> Result<CommitInfo> {
     }
     let sha = run_git(root, &["rev-parse", "HEAD"])?;
     let status = run_git(root, &["status", "--porcelain"])?;
-    Ok(CommitInfo {
+    Ok(seeky_eval::CommitInfo {
         sha,
         dirty: !status.trim().is_empty(),
     })
@@ -861,11 +863,6 @@ pub(crate) fn run_git(root: &Path, args: &[&str]) -> Result<String> {
         return Err(Failure::dataset("git command failed"));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-pub(crate) struct CommitInfo {
-    pub sha: String,
-    pub dirty: bool,
 }
 
 pub(crate) fn command_display(
@@ -904,41 +901,6 @@ pub(crate) fn command_display(
         }
     }
     command
-}
-
-pub(crate) fn system_info(snapshot_json: &str, config_hash: &str, system_id: &str) -> SystemInfo {
-    let value: serde_json::Value =
-        serde_json::from_str(snapshot_json).unwrap_or(serde_json::Value::Null);
-    let provider = value
-        .get("execution")
-        .and_then(|execution| execution.get("provider"))
-        .and_then(|provider| provider.as_str())
-        .unwrap_or("cpu")
-        .to_string();
-    let models = environment::snapshot_models(snapshot_json)
-        .into_iter()
-        .map(|model| seeky_eval::ModelInfo {
-            id: model.id,
-            task: model.task,
-            variant: model.variant,
-            sha256: model.sha256,
-            provider: model.provider,
-        })
-        .collect();
-    SystemInfo {
-        system_id: system_id.to_string(),
-        config_hash: config_hash.to_string(),
-        models,
-        provider,
-    }
-}
-
-pub(crate) fn combined(
-    snapshot_json: &str,
-    config: &RunConfig,
-    settings: &EvaluationSettings,
-) -> Result<CombinedConfig> {
-    environment::combined_config(snapshot_json, config, settings)
 }
 
 pub(crate) fn dataset_info(dataset: &Dataset, visibility: &str) -> seeky_eval::DatasetInfo {

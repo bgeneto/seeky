@@ -12,7 +12,8 @@
 
 ## Current state
 
-- **Next:** S1.13, `seeky-bench` always runs the search of the application, and its records name it.
+- **Next:** S1.14, `compare` joins several sets, counts a question once, and joins small groups
+  with their parent; an exact copy counts as the file it copies.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
@@ -184,7 +185,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   changes. "Today" is a build of the last commit before Wave 2
 - [x] S1.12 A derived set stores the version of its rules, and a caller can wait until it is
   current (brings this part of S3.4 forward: without it a record cannot name the set)
-- [ ] S1.13 `seeky-bench` runs the search of the application, always, and asks every question
+- [x] S1.13 `seeky-bench` runs the search of the application, always, and asks every question
   that a run selects. The `ranking` section of a configuration names only what it changes, and
   variants of the ranking share one index. The record names the pipeline and the version of each
   derived set. `compare` refuses two different ones, unless an ADR is named, and says which
@@ -607,6 +608,24 @@ for new indexing; a tie keeps what exists.
   give two records. A pack that failed to load is not named. It is a correction of its own, in its
   own commit, because the technical configuration in Settings shows it too.
 
+### D8 — What makes two measurements two searches (2026-12-25)
+
+- By: llm:claude-opus-5-6
+- The accepted text of R43 says that `compare` accepts two records that differ only in knobs of the
+  ranking. One knob, `rerank.enabled`, also brings a model and its provider into the configuration.
+- Decision: the hash that tells two searches apart leaves out the ranking, the reranker, its
+  provider, and the name of the run. When both records have the same `rerank.enabled`, the
+  rerankers are compared by themselves, and a difference is refused. The hash of an index leaves out
+  the same parts, so an index that the harness made before has to be made again.
+- A `ranking` section may leave out its `version`, because it names only what it changes. A ranking
+  that reranks is refused while no reranker is loaded: the record would name a search that nobody
+  ran.
+- `eval --baseline` reads the baseline before it measures. It used to refuse it at the end, after a
+  `test` split had lost its only exposure.
+- The summary of `compare` never showed the table of paired differences, which only a report with
+  its own quality section had. Now it does.
+- `idle` and `ocr` have no split and no metrics, so their base hash is not that of an `eval`.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -627,3 +646,7 @@ for new indexing; a tie keeps what exists.
   the application allows 20%, and two indexes of one corpus could have different sets. Next: S1.13.
 - 2026-12-25 — llm:claude-opus-5-6 — S1.13, first part: the configuration of the engine names the
   reranker (D7). The test fails without the correction. Next: the part of `seeky-bench`.
+- 2026-12-25 — llm:claude-opus-5-6 — S1.13, second part: one place of `seeky-bench` starts every
+  search, with the session of the application; a `ranking` section names only what it changes; the
+  record names the pipeline, and `compare` refuses two different ones (D8). The tests were written
+  first. Five errors put back on purpose were found by the tests that name them. Next: S1.14.

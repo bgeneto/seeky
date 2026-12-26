@@ -394,9 +394,20 @@ fn ranking_config_file(
     path
 }
 
+/// The settings of `eval` without flags.
+fn dev_settings() -> EvaluationSettings {
+    EvaluationSettings {
+        split: seeky_eval::Split::Dev,
+        configuration: seeky_eval::EvaluationConfiguration::Default,
+        limit: DEFAULT_LIMIT,
+        metrics: DEFAULT_METRICS.iter().map(|id| (*id).to_string()).collect(),
+        seed: DEFAULT_SEED.to_string(),
+    }
+}
+
 /// SPEC-0010-R4, WP-1.7: the schema-2 snapshot embeds the ranking document and
-/// its digest, so a variant and the as-built baseline cannot share one combined
-/// `config_hash`.
+/// its digest, so a variant and the ranking that ships cannot share one
+/// combined `config_hash`.
 #[test]
 fn ranking_config_is_carried_into_the_combined_hash() {
     let fixture = support::build();
@@ -417,14 +428,11 @@ fn ranking_config_is_carried_into_the_combined_hash() {
     assert_eq!(applied.candidate.lexical, 200);
     assert_eq!(applied.candidate.filename, 0);
     assert_eq!(applied.candidate.dense, 0);
-    let snapshot = adapter
-        .engine()
-        .config_snapshot()
-        .expect("snapshot")
-        .canonical_json();
+    let settings = dev_settings();
+    let ranked = adapter.measured_system(&config, Some(&settings)).unwrap();
     adapter.shutdown().unwrap();
 
-    let value: Value = serde_json::from_str(&snapshot).unwrap();
+    let value: Value = serde_json::from_str(&ranked.snapshot_json).unwrap();
     assert_eq!(value["schema_version"].as_u64(), Some(2));
     assert_eq!(value["ranking"]["sha256"], applied.config_hash());
     assert_eq!(
@@ -436,34 +444,19 @@ fn ranking_config_is_carried_into_the_combined_hash() {
         serde_json::from_str::<Value>(&applied.canonical_json()).unwrap()
     );
 
-    let settings = EvaluationSettings {
-        split: seeky_eval::Split::Dev,
-        configuration: seeky_eval::EvaluationConfiguration::Default,
-        limit: DEFAULT_LIMIT,
-        metrics: DEFAULT_METRICS.iter().map(|id| (*id).to_string()).collect(),
-        seed: DEFAULT_SEED.to_string(),
+    // The same run without the section, so that only the ranking differs.
+    let config = RunConfig {
+        ranking: None,
+        ..config
     };
-    let ranked = environment::combined_config(&snapshot, &config, &settings)
-        .unwrap()
-        .sha256();
-    let baseline = environment::combined_config(
-        &snapshot,
-        &RunConfig {
-            name: "baseline".into(),
-            backend: "cpu".into(),
-            semantic: false,
-            measured_auto: false,
-            ranking: None,
-        },
-        &settings,
-    )
-    .unwrap()
-    .sha256();
-    assert_ne!(ranked, baseline);
+    let adapter = EngineAdapter::open(&data, &config).expect("open");
+    let shipped = adapter.measured_system(&config, Some(&settings)).unwrap();
+    adapter.shutdown().unwrap();
+    assert_ne!(ranked.info.config_hash, shipped.info.config_hash);
 }
 
-/// SPEC-0010-R4, R58 groundwork, WP-1.7: an eval with a ranking document runs
-/// the session path, and the recorded system hash carries the variant digest.
+/// SPEC-0010-R4, R58 groundwork, WP-1.7: an eval with a ranking section runs
+/// that ranking, and the recorded system hash carries its digest.
 #[test]
 fn eval_records_the_ranking_variant_digest() {
     let fixture = support::build();
@@ -485,19 +478,12 @@ fn eval_records_the_ranking_variant_digest() {
     let digest = value["ranking"]["sha256"].as_str().expect("ranking digest");
     assert_eq!(digest.len(), 64);
     let config = environment::load_run_config(&config_path).unwrap();
-    let expected = environment::combined_config(
-        &snapshot,
-        &config,
-        &EvaluationSettings {
-            split: seeky_eval::Split::Dev,
-            configuration: seeky_eval::EvaluationConfiguration::Default,
-            limit: DEFAULT_LIMIT,
-            metrics: DEFAULT_METRICS.iter().map(|id| (*id).to_string()).collect(),
-            seed: DEFAULT_SEED.to_string(),
-        },
-    )
-    .unwrap()
-    .sha256();
+    let derived_sets: Vec<seeky_eval::DerivedSetInfo> =
+        serde_json::from_value(results["system"]["pipeline"]["derived_sets"].clone()).unwrap();
+    let expected =
+        environment::combined_config(&snapshot, &config, Some(&dev_settings()), &derived_sets)
+            .unwrap()
+            .sha256();
     assert_eq!(results["system"]["config_hash"], expected);
     let trec = std::fs::read_to_string(output.join("run.trec")).unwrap();
     assert!(!trec.trim().is_empty(), "the ranked run returned no rows");
@@ -505,8 +491,7 @@ fn eval_records_the_ranking_variant_digest() {
 
 /// SPEC-0010-R4: the evaluation run record names the ranking configuration it
 /// executed (`ranking_config_version`, `ranking_config_hash`) as separate
-/// top-level fields (D-0030), beside the harness `config_hash`, and the frozen
-/// v1 engine snapshot is untouched.
+/// top-level fields (D-0030), beside the harness `config_hash`.
 #[test]
 fn run_record_carries_ranking_config_hash() {
     let fixture = support::build();
@@ -542,8 +527,8 @@ fn run_record_carries_ranking_config_hash() {
             .len(),
         64
     );
-    // Additive only: the frozen engine snapshot keeps its own schema-2 shape,
-    // and the report still deserializes and validates with the extra fields.
+    // Additive only: the engine snapshot keeps its own schema-2 shape, and the
+    // report still deserializes and validates with the extra fields.
     assert_eq!(snapshot["schema_version"].as_u64(), Some(2));
     assert!(snapshot.get("ranking").is_some());
     let report: seeky_eval::Report = serde_json::from_value(results).unwrap();
@@ -581,14 +566,8 @@ fn semantic_changes_change_config_hash() {
     let adapter = EngineAdapter::open(&data, &config).expect("open");
     let snapshot = adapter.engine().config_snapshot().unwrap().canonical_json();
     adapter.shutdown().unwrap();
-    let settings = EvaluationSettings {
-        split: seeky_eval::Split::Dev,
-        configuration: seeky_eval::EvaluationConfiguration::Default,
-        limit: DEFAULT_LIMIT,
-        metrics: DEFAULT_METRICS.iter().map(|id| (*id).to_string()).collect(),
-        seed: DEFAULT_SEED.to_string(),
-    };
-    let first = environment::combined_config(&snapshot, &config, &settings)
+    let settings = dev_settings();
+    let first = environment::combined_config(&snapshot, &config, Some(&settings), &[])
         .unwrap()
         .sha256();
     let changed = environment::combined_config(
@@ -600,7 +579,8 @@ fn semantic_changes_change_config_hash() {
             measured_auto: false,
             ranking: None,
         },
-        &settings,
+        Some(&settings),
+        &[],
     )
     .unwrap()
     .sha256();

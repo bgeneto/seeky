@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::dataset::{Dataset, EvaluationConfiguration, LanguageSlice, QueryCategory, Split};
 use crate::error::{EvalError, Result};
@@ -116,6 +117,54 @@ pub struct SystemInfo {
     pub models: Vec<ModelInfo>,
     /// Execution provider.
     pub provider: String,
+    /// The search that the run measured. A record from before SPEC-0003 v0.9
+    /// has none: its pipeline is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<PipelineInfo>,
+}
+
+/// Whether a run used the ranking that ships.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RankingOrigin {
+    /// Every knob has the value that ships.
+    Shipped,
+    /// Some knobs have another value.
+    Variant,
+}
+
+/// The rules that made one derived set of the index (SPEC-0002-R70).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DerivedSetInfo {
+    /// Name of the set, such as `common_terms`.
+    pub name: String,
+    /// SHA-256 of the rules, not of the members.
+    pub version: String,
+}
+
+/// The search that a run measured (SPEC-0003-R43).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PipelineInfo {
+    /// `app`, the search of the application.
+    pub name: String,
+    /// The number that a change of the order of results raises (SPEC-0002-R4).
+    pub version: u32,
+    /// Whether the ranking is the one that ships.
+    pub ranking: RankingOrigin,
+    /// The knobs that differ from the ranking that ships, by their path
+    /// (`fusion.k`), with the value of this run.
+    pub changed: BTreeMap<String, Value>,
+    /// Version of the ranking configuration.
+    pub ranking_version: u32,
+    /// SHA-256 of its canonical JSON (SPEC-0010-R4).
+    pub ranking_sha256: String,
+    /// The whole ranking configuration, with every knob.
+    pub ranking_config: Value,
+    /// Hash of the configuration without what the ranking decides and without
+    /// the name of the run: two rankings of one search share it.
+    pub base_config_hash: String,
+    /// The derived sets of the index, sorted by name.
+    pub derived_sets: Vec<DerivedSetInfo>,
 }
 
 /// One query's metrics.
@@ -523,6 +572,32 @@ pub struct ComparisonReport {
     pub seed: String,
     /// Metrics.
     pub metrics: BTreeMap<String, ComparisonMetric>,
+    /// The commits of the two records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commits: Option<ComparedCommits>,
+    /// Each knob of the ranking that differs, by its path. `None` when a record
+    /// does not name its ranking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranking_knobs: Option<BTreeMap<String, KnobValues>>,
+}
+
+/// The commits of two compared records.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ComparedCommits {
+    /// Commit of the baseline.
+    pub baseline: CommitInfo,
+    /// Commit of the candidate.
+    pub candidate: CommitInfo,
+}
+
+/// One knob of the ranking in two compared records; null in a record that does
+/// not have the knob.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KnobValues {
+    /// Value of the baseline.
+    pub baseline: Value,
+    /// Value of the candidate.
+    pub candidate: Value,
 }
 
 impl ComparisonReport {
@@ -553,6 +628,8 @@ impl ComparisonReport {
             paired_queries: u64::try_from(comparison.paired_queries).unwrap_or(u64::MAX),
             seed: comparison.seed.clone(),
             metrics,
+            commits: None,
+            ranking_knobs: None,
         }
     }
 }
@@ -866,7 +943,7 @@ pub fn render_markdown(report: &Report) -> String {
     );
     let _ = writeln!(
         out,
-        "## 1. Setup\n\n- Dataset: `{}`; split `{}`; configuration `{}`.\n- Corpus hash: `{}`; judgment set: `{}`; fingerprint: `{}`.\n- System: `{}`; provider: `{}`.\n- Command: `{}`.\n",
+        "## 1. Setup\n\n- Dataset: `{}`; split `{}`; configuration `{}`.\n- Corpus hash: `{}`; judgment set: `{}`; fingerprint: `{}`.\n- System: `{}`; provider: `{}`.\n{}- Command: `{}`.\n",
         escape(&report.dataset.id),
         match report.dataset.split {
             Split::Dev => "dev",
@@ -878,6 +955,11 @@ pub fn render_markdown(report: &Report) -> String {
         escape(&report.dataset.fingerprint),
         escape(&report.system.system_id),
         escape(&report.system.provider),
+        report
+            .system
+            .pipeline
+            .as_ref()
+            .map_or_else(String::new, render_pipeline),
         escape(&report.command.join(" ")),
     );
     let _ = writeln!(out, "## 2. Results\n");
@@ -904,31 +986,12 @@ pub fn render_markdown(report: &Report) -> String {
                 format_metric(values.metrics.get("ndcg_10").copied().flatten())
             );
         }
-        if !report.comparisons.is_empty() {
-            let _ = writeln!(
-                out,
-                "\nPaired differences:\n\n| Metric | Delta (points) | 95% CI | p | Holm |\n|---|---:|---:|---:|---:|"
-            );
-            for comparison in &report.comparisons {
-                for (metric, statistic) in &comparison.metrics {
-                    let _ = writeln!(
-                        out,
-                        "| {} | {:.3} | [{:.3}, {:.3}] | {:.6} | {} |",
-                        escape(metric),
-                        statistic.delta_points,
-                        statistic.ci95_low * 100.0,
-                        statistic.ci95_high * 100.0,
-                        statistic.p_value,
-                        statistic
-                            .holm_p
-                            .map_or_else(|| "—".to_owned(), |value| format!("{value:.6}"))
-                    );
-                }
-            }
-        }
+        render_comparisons(&mut out, &report.comparisons);
         let _ = writeln!(out);
     } else {
-        let _ = writeln!(out, "### Quality\n\nNot measured in this run.\n");
+        let _ = writeln!(out, "### Quality\n\nNot measured in this run.");
+        render_comparisons(&mut out, &report.comparisons);
+        let _ = writeln!(out);
     }
     if let Some(performance) = &report.performance {
         let _ = writeln!(
@@ -1116,6 +1179,88 @@ fn artifact_list(artifacts: &Artifacts) -> String {
     }
 }
 
+/// The search that a run measured, as two items of the setup list.
+fn render_pipeline(pipeline: &PipelineInfo) -> String {
+    let ranking = if pipeline.changed.is_empty() {
+        "the one that ships".to_owned()
+    } else {
+        let knobs: Vec<_> = pipeline
+            .changed
+            .iter()
+            .map(|(knob, value)| format!("`{knob}` {value}"))
+            .collect();
+        format!("as it ships, but with {}", knobs.join(", "))
+    };
+    let sets: Vec<_> = pipeline
+        .derived_sets
+        .iter()
+        .map(|set| format!("`{}` `{}`", set.name, set.version))
+        .collect();
+    format!(
+        "- Pipeline: `{}` version {}; ranking: {}.\n- Derived sets: {}; configuration without the ranking: `{}`.\n",
+        escape(&pipeline.name),
+        pipeline.version,
+        escape(&ranking),
+        escape(&sets.join(", ")),
+        escape(&pipeline.base_config_hash),
+    )
+}
+
+/// The paired differences, and below them what changed between the two runs of
+/// each comparison.
+fn render_comparisons(out: &mut String, comparisons: &[ComparisonReport]) {
+    if comparisons.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\nPaired differences:\n\n| Metric | Delta (points) | 95% CI | p | Holm |\n|---|---:|---:|---:|---:|"
+    );
+    for comparison in comparisons {
+        for (metric, statistic) in &comparison.metrics {
+            let _ = writeln!(
+                out,
+                "| {} | {:.3} | [{:.3}, {:.3}] | {:.6} | {} |",
+                escape(metric),
+                statistic.delta_points,
+                statistic.ci95_low * 100.0,
+                statistic.ci95_high * 100.0,
+                statistic.p_value,
+                statistic
+                    .holm_p
+                    .map_or_else(|| "—".to_owned(), |value| format!("{value:.6}"))
+            );
+        }
+    }
+    let mut gap = "\n";
+    for comparison in comparisons {
+        let Some(commits) = &comparison.commits else {
+            continue;
+        };
+        let changes = match &comparison.ranking_knobs {
+            None => "not known, because a record does not name its ranking".to_owned(),
+            Some(knobs) if knobs.is_empty() => "none".to_owned(),
+            Some(knobs) => knobs
+                .iter()
+                .map(|(knob, values)| {
+                    format!("`{knob}` {} → {}", values.baseline, values.candidate)
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        let _ = writeln!(
+            out,
+            "{gap}- `{}` at `{}` → `{}` at `{}`. Changes of the ranking: {}.",
+            escape(&comparison.baseline_system_id),
+            escape(&commits.baseline.sha),
+            escape(&comparison.candidate_system_ids.join(", ")),
+            escape(&commits.candidate.sha),
+            escape(&changes),
+        );
+        gap = "";
+    }
+}
+
 fn escape(value: &str) -> String {
     value
         .replace('\\', "\\\\")
@@ -1221,6 +1366,7 @@ mod tests {
                 config_hash: "a".repeat(64),
                 models: Vec::new(),
                 provider: "cpu".to_owned(),
+                pipeline: None,
             },
             command: vec!["seeky-eval".to_owned()],
             quality: Some(quality),

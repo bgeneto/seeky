@@ -22,6 +22,7 @@ lines, the oldest released versions move to
 
 - Searches with common words take less time on large indexes: very common Portuguese and English function words (`de`, `do`, `the`, `of`...) leave a plain query, and two or three letters that very many words start with match whole words only. Quoted phrases still use every word ([ADR-0104](docs/adr/0104-function-words-leave-the-full-text-query.md), [report](docs/benchmarks/results/2026-12-25-common-words-in-search/report.md)).
 - For contributors: the engine has one search, the one of the application, from every entry point. The ranking of the prototype, which `seeky-bench` measured by default, is gone, and the golden files hold the order of the application (`PIPELINE_VERSION` 3). Numbers of older reports about the order of results have expired ([decisions](docs/benchmarks/decisions.md), [ADR-0105](docs/adr/0105-a-measurement-names-what-it-measured-and-expires.md)).
+- For contributors: every command of `seeky-bench` runs the search of the application. A `ranking` section names only the knobs that it changes, records name what they measured, and `compare` names the knobs and the commits that differ, or refuses two different searches. An index that `seeky-bench` made before has to be made again ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) R41 to R43).
 
 ### Fixed
 

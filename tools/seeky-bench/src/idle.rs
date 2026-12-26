@@ -6,7 +6,8 @@ use crate::artifact::ArtifactDir;
 use crate::engine::EngineAdapter;
 use crate::{Failure, Result, environment, parse_flags, perf};
 use seeky_engine::indexing::LaneWakes;
-use seeky_engine::{Engine, GovernorMode, SearchRequest};
+use seeky_engine::{Engine, GovernorMode, SearchOptions, SearchRequest};
+use seeky_eval::SystemInfo;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -36,6 +37,8 @@ struct Wakes {
 #[derive(Serialize)]
 struct IdleReport {
     schema_version: u32,
+    /// The search of the long run (SPEC-0003-R43).
+    system: SystemInfo,
     semantic: bool,
     files: u64,
     idle_seconds: f64,
@@ -91,7 +94,10 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
     engine.add_root(&folder).map_err(engine_error)?;
     engine.index_path(&folder).map_err(engine_error)?;
     settled(engine)?;
-    std::thread::sleep(SETTLE);
+    let system = adapter.measured_system(&config, None)?.info;
+    if seconds > 0 {
+        std::thread::sleep(SETTLE);
+    }
 
     let before = engine.lane_wakes();
     let cpu = perf::platform::process_cpu_ms();
@@ -111,7 +117,7 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
     let (new_file_ms, new_file_semantic_ms) = delays(engine, &folder, samples, config.semantic)?;
 
     let before = engine.lane_wakes();
-    let soak_steps = soak(engine, &folder, Duration::from_secs(soak_seconds))?;
+    let soak_steps = soak(&adapter, &folder, Duration::from_secs(soak_seconds))?;
     let soak_lanes = lanes(before, engine.lane_wakes());
 
     let files = files(engine);
@@ -121,6 +127,7 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
 
     let report = IdleReport {
         schema_version: 1,
+        system,
         semantic: config.semantic,
         files,
         idle_seconds,
@@ -244,7 +251,8 @@ fn delays(
 
 /// Changes, searches, pauses, and files that cannot be read for a moment, with
 /// quiet times between them. Every step ends with a drained queue.
-fn soak(engine: &Engine, folder: &Path, length: Duration) -> Result<u64> {
+fn soak(adapter: &EngineAdapter, folder: &Path, length: Duration) -> Result<u64> {
+    let engine = adapter.engine();
     let started = Instant::now();
     let mut random = 0x2545_f491_4f6c_dd1d_u64;
     let mut step = 0_u64;
@@ -262,12 +270,11 @@ fn soak(engine: &Engine, folder: &Path, length: Duration) -> Result<u64> {
                 let _ = std::fs::rename(folder.join(&name), folder.join(format!("moved-{name}")));
             }
             4 => {
-                engine
-                    .search(&SearchRequest {
-                        query: "maintenance contract".into(),
-                        limit: Some(10),
-                    })
-                    .map_err(engine_error)?;
+                let request = SearchRequest {
+                    query: "maintenance contract".into(),
+                    limit: Some(10),
+                };
+                adapter.final_list(&request, SearchOptions::default())?;
             }
             _ => {
                 let control = engine.index_control();

@@ -27,12 +27,13 @@ pub use metrics::{
     weighted_primary,
 };
 pub use report::{
-    Artifacts, CommitInfo, ComparisonMetric, ComparisonReport, DatasetInfo, Decision,
-    DecisionStatus, DiversitySummary, DuplicateSummary, GateResult, GateStatus, IndexingMetrics,
-    InterferenceRatio, LatencyMetrics, ModelInfo, PerformanceReport, QualityReport,
-    QueryEmbeddingMetrics, QueryMetrics, Report, ReportKind, ReportMetadata, ResourceMetrics,
-    SCHEMA_VERSION, SearchMeasurement, SearchableLatency, SliceGroups, SliceMetrics, StageLatency,
-    StartupMetrics, SystemInfo, TimeToSearchable, ToolInfo, render_markdown, write_report_json,
+    Artifacts, CommitInfo, ComparedCommits, ComparisonMetric, ComparisonReport, DatasetInfo,
+    Decision, DecisionStatus, DerivedSetInfo, DiversitySummary, DuplicateSummary, GateResult,
+    GateStatus, IndexingMetrics, InterferenceRatio, KnobValues, LatencyMetrics, ModelInfo,
+    PerformanceReport, PipelineInfo, QualityReport, QueryEmbeddingMetrics, QueryMetrics,
+    RankingOrigin, Report, ReportKind, ReportMetadata, ResourceMetrics, SCHEMA_VERSION,
+    SearchMeasurement, SearchableLatency, SliceGroups, SliceMetrics, StageLatency, StartupMetrics,
+    SystemInfo, TimeToSearchable, ToolInfo, render_markdown, write_report_json,
     write_report_markdown,
 };
 pub use run::{

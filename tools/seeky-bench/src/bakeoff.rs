@@ -10,11 +10,13 @@
 use crate::artifact::ArtifactDir;
 use crate::corpus::{self, BenchPaths};
 use crate::engine::{self, EngineAdapter};
-use crate::environment::{self, EvaluationSettings};
+use crate::environment::EvaluationSettings;
 use crate::perf::budget::Tier;
 use crate::{DEFAULT_METRICS, DEFAULT_SEED, Failure, Result, command_display, dataset_info};
 use seeky_engine::{SearchMode, SearchOptions, SearchRequest};
-use seeky_eval::{Dataset, EvaluationResult, MetricSelection, Run, RunRow, RunTarget, Split};
+use seeky_eval::{
+    Dataset, EvaluationResult, MetricSelection, Run, RunRow, RunTarget, Split, SystemInfo,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -113,6 +115,8 @@ struct Cost {
 
 #[derive(Debug, Serialize)]
 struct Measured {
+    /// The search that was measured (SPEC-0003-R43).
+    system: SystemInfo,
     config_hash: String,
     queries: usize,
     query_p95_ms: Option<f64>,
@@ -193,7 +197,7 @@ struct EngineMeasurement {
     load_ms: f64,
     query_p95_ms: Option<f64>,
     queries: usize,
-    config_hash: String,
+    system: SystemInfo,
     exposure: Option<serde_json::Value>,
 }
 
@@ -499,7 +503,8 @@ fn deployed_result(
         quality: quality_from(&measurement.evaluation),
         cost,
         measured: Some(Measured {
-            config_hash: measurement.config_hash.clone(),
+            system: measurement.system.clone(),
+            config_hash: measurement.system.config_hash.clone(),
             queries: measurement.queries,
             query_p95_ms: measurement.query_p95_ms,
             load_ms: Some(measurement.load_ms),
@@ -661,12 +666,7 @@ fn run_engine_system(
             "INDEX_INCOMPATIBLE: no index metadata; run `seeky-bench index` first",
         ));
     }
-    let config = environment::load_run_config(&input.config_path)?;
-    if config.ranking.is_some() {
-        // Bake-offs measure the frozen search path; a ranking variant belongs
-        // to `eval` and is refused rather than silently ignored.
-        return Err(Failure::usage("--config ranking is honored by `eval` only"));
-    }
+    let config = crate::environment::load_run_config(&input.config_path)?;
     let started = Instant::now();
     let adapter = EngineAdapter::open(&input.data_dir, &config)?;
     let load_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -677,11 +677,6 @@ fn run_engine_system(
         &dataset.corpus_hash,
         false,
     )?;
-    let snapshot_json = adapter
-        .engine()
-        .config_snapshot()
-        .map_err(|error| Failure::engine(error.to_string()))?
-        .canonical_json();
     let settings = EvaluationSettings {
         split: dataset.split,
         configuration: dataset.configuration,
@@ -689,9 +684,7 @@ fn run_engine_system(
         metrics: crate::metric_ids(),
         seed: DEFAULT_SEED.to_string(),
     };
-    let combined = crate::combined(&snapshot_json, &config, &settings)?;
-    let config_hash = combined.sha256();
-    let mut system_id: String = config_hash.chars().take(8).collect();
+    let mut system = adapter.measured_system(&config, Some(&settings))?.info;
     let mut exposure_started = None;
     if let Some(confirmation) = input.confirmation.as_deref() {
         let began = crate::gate::begin_test_run(
@@ -700,11 +693,11 @@ fn run_engine_system(
             dataset,
             confirmation,
             &input.config_path,
-            &config_hash,
+            &system.config_hash,
             &settings,
             output,
         )?;
-        system_id = began.system_id().to_string();
+        system.system_id = began.system_id().to_string();
         exposure_started = Some(began);
     }
 
@@ -724,15 +717,10 @@ fn run_engine_system(
     let selection = crate::selection()?;
     let max_cutoff = selection.max_cutoff() as usize;
     let query_filters = corpus::query_filters(corpus, dataset.split)?;
-    let mut queries = dataset.queries().to_vec();
-    queries.sort_by(|left, right| left.id.cmp(&right.id));
 
     let mut document_rows: BTreeMap<String, Vec<(String, f64)>> = BTreeMap::new();
     let mut samples_ms = Vec::new();
-    for query in &queries {
-        if query.split != dataset.split || query.configuration != dataset.configuration {
-            continue;
-        }
+    for query in dataset.queries() {
         let filter = match query
             .filters
             .as_ref()
@@ -745,20 +733,17 @@ fn run_engine_system(
             None => None,
         };
         let began = Instant::now();
-        let outcome = adapter
-            .engine()
-            .search_with(
-                &SearchRequest {
-                    query: query.text.clone(),
-                    limit: Some(input.limit),
-                },
-                &SearchOptions {
-                    mode: SearchMode::Evaluation,
-                    filters: filter,
-                    telemetry: false,
-                },
-            )
-            .map_err(|error| Failure::engine(error.to_string()))?;
+        let outcome = adapter.final_list(
+            &SearchRequest {
+                query: query.text.clone(),
+                limit: Some(input.limit),
+            },
+            SearchOptions {
+                mode: SearchMode::Evaluation,
+                filters: filter,
+                telemetry: false,
+            },
+        )?;
         samples_ms.push(began.elapsed().as_secs_f64() * 1000.0);
         if engine::depth_is_insufficient(&outcome.depth, outcome.filter.as_ref(), max_cutoff) {
             return Err(Failure::report(format!(
@@ -780,7 +765,7 @@ fn run_engine_system(
         }
     }
 
-    let run_id = format!("seekybench{}", &config_hash[..12]);
+    let run_id = format!("seekybench{}", &system.config_hash[..12]);
     let mut rows = Vec::new();
     for (query_id, documents) in &document_rows {
         for (index, (document_id, score)) in documents.iter().enumerate() {
@@ -794,13 +779,17 @@ fn run_engine_system(
     }
     let document_run = Run {
         run_id,
-        system_id: system_id.clone(),
+        system_id: system.system_id.clone(),
         rows,
     };
     let evaluation = seeky_eval::evaluate(dataset, &document_run, &selection)
         .map_err(|error| Failure::report(error.to_string()))?;
     let exposure = match exposure_started.as_ref() {
-        Some(began) => Some(crate::gate::complete_test_run(paths, began, &config_hash)?),
+        Some(began) => Some(crate::gate::complete_test_run(
+            paths,
+            began,
+            &system.config_hash,
+        )?),
         None => None,
     };
     adapter.shutdown()?;
@@ -809,7 +798,7 @@ fn run_engine_system(
         load_ms,
         query_p95_ms: percentile95(&samples_ms),
         queries: samples_ms.len(),
-        config_hash,
+        system,
         exposure,
     })
 }

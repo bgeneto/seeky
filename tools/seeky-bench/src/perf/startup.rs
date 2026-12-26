@@ -122,34 +122,20 @@ pub fn measure_cold_start(
 /// embedding. Uses a fixed probe text, never a dataset query.
 pub fn run_probe(data_dir: &Path, config: &crate::environment::RunConfig) -> Result<()> {
     let adapter = crate::engine::EngineAdapter::open(data_dir, config)?;
-    let engine = adapter.engine();
-    let session = engine
-        .start_search(
-            &seeky_engine::SearchRequest {
-                query: "seeky startup probe".to_string(),
-                limit: None,
-            },
-            &seeky_engine::SearchSessionOptions {
-                stop_after: Some(seeky_engine::Emission::Instant),
-                ..seeky_engine::SearchSessionOptions::default()
-            },
-        )
-        .map_err(|error| Failure::engine(error.to_string()))?;
-    loop {
-        match session.next() {
-            seeky_engine::SearchPoll::Update(_) => {
-                emit(INSTANT_LINE)?;
-                break;
-            }
-            seeky_engine::SearchPoll::Timeout => {}
-            seeky_engine::SearchPoll::Finished(_) => {
-                return Err(Failure::engine("startup search ended before Instant"));
-            }
-        }
-    }
+    let request = seeky_engine::SearchRequest {
+        query: "seeky startup probe".to_string(),
+        limit: None,
+    };
+    let options = seeky_engine::SearchSessionOptions {
+        stop_after: Some(seeky_engine::Emission::Instant),
+        ..seeky_engine::SearchSessionOptions::default()
+    };
+    // The parent fails when no list came, because it misses this line.
+    adapter.run_session(&request, &options, |_| emit(INSTANT_LINE))?;
     let semantic = config.semantic
         && matches!(
-            engine
+            adapter
+                .engine()
                 .probe_query_embedding("seeky startup probe")
                 .map_err(|error| Failure::engine(error.to_string()))?,
             seeky_engine::QueryEmbeddingProbe::Available { .. }

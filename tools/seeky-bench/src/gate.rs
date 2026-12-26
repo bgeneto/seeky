@@ -2,12 +2,12 @@
 //! rendering (SPEC-0003 R19-R21; the WP-1.8 gate rules live in `smoke_gate`).
 
 use crate::corpus::{BenchPaths, Corpus};
-use crate::environment::{EvaluationSettings, sha256_hex};
+use crate::environment::{EvaluationSettings, RERANKER_TASK, sha256_hex};
 use crate::{Failure, Result};
 use seeky_eval::{
-    Artifacts, CommitInfo, ComparisonReport, Dataset, Decision, DecisionStatus, EvaluationResult,
-    GateResult, GateStatus, Report, ReportKind, ReportMetadata, SCHEMA_VERSION, StatsOptions,
-    ToolInfo,
+    Artifacts, CommitInfo, ComparedCommits, ComparisonReport, Dataset, DatasetInfo, Decision,
+    DecisionStatus, EvaluationResult, GateResult, GateStatus, PipelineInfo, Report, ReportKind,
+    ReportMetadata, SCHEMA_VERSION, StatsOptions, SystemInfo, ToolInfo,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -589,6 +589,123 @@ pub fn result_from_report(report: &Report) -> Result<EvaluationResult> {
     })
 }
 
+/// Refuse two records of different questions or answers.
+pub fn same_questions(left: &DatasetInfo, right: &DatasetInfo) -> Result<()> {
+    if left.id != right.id
+        || left.split != right.split
+        || left.configuration != right.configuration
+        || left.corpus_hash != right.corpus_hash
+        || left.fingerprint != right.fingerprint
+        || left.judgment_set_id != right.judgment_set_id
+        || left.judgment_set_hash != right.judgment_set_hash
+        || left.query_set_sha256 != right.query_set_sha256
+    {
+        return Err(Failure::report(
+            "STATS_INPUT_MISMATCH: dataset, split, judgment set, or query membership differs",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse two records whose searches differ in more than knobs of the ranking
+/// (SPEC-0003-R43), unless a decision allows it.
+pub fn same_search(
+    baseline: &SystemInfo,
+    candidate: &SystemInfo,
+    allow_config_change: Option<&str>,
+) -> Result<()> {
+    let Some(difference) = search_difference(baseline, candidate) else {
+        return Ok(());
+    };
+    match allow_config_change {
+        Some(adr) if crate::smoke_gate::is_valid_adr_id(adr) => Ok(()),
+        Some(_) => Err(Failure::usage(
+            "--allow-config-change must name an ADR identifier (for example ADR-0027)",
+        )),
+        None => Err(Failure::report(format!(
+            "STATS_INPUT_MISMATCH: {difference}; `compare` accepts it only with \
+             --allow-config-change ADR-NNNN, for an intentional re-baseline"
+        ))),
+    }
+}
+
+/// What makes two systems two searches, and not two rankings of one search.
+fn search_difference(baseline: &SystemInfo, candidate: &SystemInfo) -> Option<String> {
+    let (Some(left), Some(right)) = (&baseline.pipeline, &candidate.pipeline) else {
+        let side = if baseline.pipeline.is_none() {
+            "baseline"
+        } else {
+            "candidate"
+        };
+        return Some(format!(
+            "the {side} names no pipeline, so nobody knows which search it measured"
+        ));
+    };
+    let versions = |pipeline: &PipelineInfo| {
+        format!(
+            "`{}` version {} with ranking version {}",
+            pipeline.name, pipeline.version, pipeline.ranking_version
+        )
+    };
+    if versions(left) != versions(right) {
+        return Some(format!(
+            "the pipelines differ (baseline {}, candidate {})",
+            versions(left),
+            versions(right)
+        ));
+    }
+    if left.derived_sets != right.derived_sets {
+        let changed: Vec<_> = (left.derived_sets.iter())
+            .filter(|set| !right.derived_sets.contains(set))
+            .chain((right.derived_sets.iter()).filter(|set| !left.derived_sets.contains(set)))
+            .map(|set| format!("`{}` {}", set.name, set.version))
+            .collect();
+        return Some(format!(
+            "the rules of a derived set differ ({})",
+            changed.join(", ")
+        ));
+    }
+    if left.base_config_hash != right.base_config_hash {
+        return Some(format!(
+            "the configurations differ outside the ranking (baseline {}, candidate {})",
+            left.base_config_hash, right.base_config_hash
+        ));
+    }
+    // The base hash leaves the reranker out, because a knob switches it on.
+    let switched =
+        left.ranking_config["rerank"]["enabled"] != right.ranking_config["rerank"]["enabled"];
+    let (left, right) = (rerankers(baseline), rerankers(candidate));
+    (!switched && left != right)
+        .then(|| format!("the reranker differs (baseline {left:?}, candidate {right:?})"))
+}
+
+fn rerankers(system: &SystemInfo) -> Vec<[&str; 4]> {
+    (system.models.iter())
+        .filter(|model| model.task == RERANKER_TASK)
+        .map(|model| {
+            [&model.id, &model.variant, &model.sha256, &model.provider].map(String::as_str)
+        })
+        .collect()
+}
+
+/// Write into a comparison what changed between its two runs: the commits, and
+/// each knob of the ranking (SPEC-0003-R43).
+pub fn name_the_change(
+    comparison: &mut ComparisonReport,
+    baseline: (&CommitInfo, &SystemInfo),
+    candidate: (&CommitInfo, &SystemInfo),
+) {
+    comparison.commits = Some(ComparedCommits {
+        baseline: baseline.0.clone(),
+        candidate: candidate.0.clone(),
+    });
+    comparison.ranking_knobs = (baseline.1.pipeline.as_ref())
+        .zip(candidate.1.pipeline.as_ref())
+        .map(|(left, right)| {
+            crate::ranking::differences(&left.ranking_config, &right.ranking_config)
+        });
+}
+
 fn compatible(
     baseline: &Report,
     candidate: &Report,
@@ -604,41 +721,8 @@ fn compatible(
             "STATS_INPUT_MISMATCH: comparisons require quality reports",
         ));
     }
-    let left = &baseline.dataset;
-    let right = &candidate.dataset;
-    if left.id != right.id
-        || left.split != right.split
-        || left.configuration != right.configuration
-        || left.corpus_hash != right.corpus_hash
-        || left.fingerprint != right.fingerprint
-        || left.judgment_set_id != right.judgment_set_id
-        || left.judgment_set_hash != right.judgment_set_hash
-        || left.query_set_sha256 != right.query_set_sha256
-    {
-        return Err(Failure::report(
-            "STATS_INPUT_MISMATCH: dataset, split, judgment set, or query membership differs",
-        ));
-    }
-    // SPEC-0003-R19/§4.9: two config hashes are different vector spaces of
-    // settings (for example a schema-1 and a schema-2 engine snapshot), so
-    // pairing them would compare numbers produced under different
-    // configurations. Refuse and name both, unless the caller records an
-    // intentional re-baseline through the smoke-gate `ADR-NNNN` convention.
-    if baseline.system.config_hash != candidate.system.config_hash {
-        if let Some(adr) = allow_config_change {
-            if !crate::smoke_gate::is_valid_adr_id(adr) {
-                return Err(Failure::usage(
-                    "--allow-config-change must name an ADR identifier (for example ADR-0027)",
-                ));
-            }
-        } else {
-            return Err(Failure::report(format!(
-                "STATS_INPUT_MISMATCH: config hashes differ (baseline {}, candidate {}); \
-                 pass --allow-config-change ADR-NNNN only for an intentional re-baseline",
-                baseline.system.config_hash, candidate.system.config_hash
-            )));
-        }
-    }
+    same_questions(&baseline.dataset, &candidate.dataset)?;
+    same_search(&baseline.system, &candidate.system, allow_config_change)?;
     let left_queries: BTreeSet<&str> = baseline
         .quality
         .as_ref()
@@ -711,7 +795,14 @@ pub fn compare(
         compatible(&baseline, &report, allow_config_change)?;
         candidates.push(report);
     }
-    let comparisons = paired_comparisons(&baseline, &candidates, seed)?;
+    let mut comparisons = paired_comparisons(&baseline, &candidates, seed)?;
+    for (comparison, candidate) in comparisons.iter_mut().zip(&candidates) {
+        name_the_change(
+            comparison,
+            (&baseline.commit, &baseline.system),
+            (&candidate.commit, &candidate.system),
+        );
+    }
     let report = comparison_report(
         paths,
         ReportKind::Comparison,
@@ -799,10 +890,7 @@ fn comparison_report(
             version: env!("CARGO_PKG_VERSION").to_string(),
             eval_version: env!("CARGO_PKG_VERSION").to_string(),
         },
-        commit: CommitInfo {
-            sha: commit.sha,
-            dirty: commit.dirty,
-        },
+        commit,
         environment,
         dataset: source.dataset.clone(),
         system: source.system.clone(),

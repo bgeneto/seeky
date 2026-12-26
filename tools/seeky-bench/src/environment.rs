@@ -4,22 +4,19 @@
 //! Nothing here contains host or user identity, absolute paths, document
 //! content, or query text.
 
-use crate::{Failure, Result};
-use seeky_eval::{EvaluationConfiguration, Split};
+use crate::{Failure, Result, ranking};
+use seeky_engine::RankingConfig;
+use seeky_eval::{DerivedSetInfo, EvaluationConfiguration, Split};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Ranking-config shape this harness can name (SPEC-0010 §4.2, R4).
-///
-/// Mirrors `seeky_core::RANKING_CONFIG_VERSION`; the harness has no direct
-/// `seeky-core` dependency (deny.toml's crate matrix), so the shape is checked
-/// here and the ranges by `Engine::set_ranking_config`. Bumping the engine
-/// constant must bump this one, which fails loudly instead of loading a
-/// future shape with fields this build would ignore.
-pub const RANKING_CONFIG_VERSION: u32 = 2;
+/// Name of the only search that the harness measures (SPEC-0003-R41).
+pub const PIPELINE_NAME: &str = "app";
+/// Task of a reranker among the models of a snapshot or a record.
+pub const RERANKER_TASK: &str = "reranker";
 
 /// Harness run configuration loaded from `--config`.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,14 +29,10 @@ pub struct RunConfig {
     pub semantic: bool,
     /// Seed the real measured Auto policy before timing a new data directory.
     pub measured_auto: bool,
-    /// Optional ranking configuration of an ablation variant (WP-1.7).
-    ///
-    /// A compact `RankingConfig` JSON document. `None` keeps the frozen
-    /// as-built path. `Some` makes `eval` open a progressive session with this
-    /// configuration, so candidate depths and every other knob are the
-    /// variant's own (SPEC-0010 §4.2, R2, R3). The document is validated for
-    /// shape here and for every range by the engine before any search.
-    pub ranking: Option<String>,
+    /// The ranking of a file with a `ranking` section: the one that ships,
+    /// with the knobs that the section names (SPEC-0003-R42). `None` leaves the
+    /// ranking that the engine holds.
+    pub ranking: Option<RankingConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,18 +50,14 @@ struct ConfigFile {
     ranking: Option<RankingSource>,
 }
 
-/// Where a run configuration's `RankingConfig` comes from.
-///
-/// Either an inline object or a path to a JSON document, resolved relative to
-/// the run configuration file. Both forms deserialize to the same document;
-/// the harness checks its shape, and `Engine::set_ranking_config` validates
-/// every range before the first search.
+/// The `ranking` section of a run configuration: an object, or the path of a
+/// JSON document, relative to the file of the run configuration.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum RankingSource {
-    /// Path to a `RankingConfig` JSON document.
+    /// Path of a JSON document.
     Path(String),
-    /// Inline `RankingConfig` object.
+    /// Inline object.
     Inline(Value),
 }
 
@@ -118,13 +107,9 @@ pub fn load_run_config(path: &Path) -> Result<RunConfig> {
     })
 }
 
-/// Resolve and validate one `ranking` source before any engine work.
-///
-/// Only the JSON shape and the config-shape version are checked here; the
-/// engine's `set_ranking_config` validates every documented range before the
-/// first search. The returned document is compact so an inline object and a
-/// file path yield the same bytes.
-fn load_ranking(source: RankingSource, config_path: &Path) -> Result<String> {
+/// Read one `ranking` section and lay it over the ranking that ships, before
+/// any engine work.
+fn load_ranking(source: RankingSource, config_path: &Path) -> Result<RankingConfig> {
     let value = match source {
         RankingSource::Inline(value) => value,
         RankingSource::Path(relative) => {
@@ -144,18 +129,7 @@ fn load_ranking(source: RankingSource, config_path: &Path) -> Result<String> {
             })?
         }
     };
-    if !value.is_object() {
-        return Err(Failure::usage(
-            "--config ranking must be a JSON object or a path to one",
-        ));
-    }
-    let version = value.get("version").and_then(Value::as_u64).unwrap_or(0);
-    if version != u64::from(RANKING_CONFIG_VERSION) {
-        return Err(Failure::usage(format!(
-            "--config ranking version must be {RANKING_CONFIG_VERSION}"
-        )));
-    }
-    Ok(value.to_string())
+    ranking::over_shipped(&value)
 }
 
 /// Evaluation settings that are merged into the combined configuration hash.
@@ -191,40 +165,83 @@ impl CombinedConfig {
     pub fn sha256(&self) -> String {
         sha256_hex(self.canonical_json().as_bytes())
     }
+
+    /// The same without what the ranking decides and without the name of the
+    /// run: two rankings of one search share this hash (SPEC-0003-R43).
+    #[must_use]
+    pub fn base_sha256(&self) -> String {
+        let mut value = self.value.clone();
+        forget_ranking(&mut value["engine"]);
+        value["run"]["name"].take();
+        Self { value }.sha256()
+    }
 }
 
-/// Merge the engine snapshot with the harness-owned evaluation settings.
+/// Merge the engine snapshot with the settings of the run and the identity of
+/// its search. `settings` are those of an evaluation.
 pub fn combined_config(
     snapshot_json: &str,
     config: &RunConfig,
-    settings: &EvaluationSettings,
+    settings: Option<&EvaluationSettings>,
+    derived_sets: &[DerivedSetInfo],
 ) -> Result<CombinedConfig> {
-    let engine: Value = serde_json::from_str(snapshot_json)
-        .map_err(|error| Failure::dataset(format!("invalid config snapshot: {error}")))?;
-    let split = serde_json::to_value(settings.split)
-        .map_err(|error| Failure::dataset(format!("cannot serialize split: {error}")))?;
-    let configuration = serde_json::to_value(settings.configuration)
-        .map_err(|error| Failure::dataset(format!("cannot serialize configuration: {error}")))?;
+    let evaluation = settings.map(|settings| {
+        json!({
+            "split": settings.split,
+            "configuration": settings.configuration,
+            "limit": settings.limit,
+            "metrics": settings.metrics,
+            "seed": settings.seed,
+        })
+    });
     let mut value = json!({
         "schema_version": 1,
-        "engine": engine,
+        "engine": parse_snapshot(snapshot_json)?,
+        "pipeline": {
+            "name": PIPELINE_NAME,
+            "version": seeky_engine::PIPELINE_VERSION,
+            "derived_sets": derived_sets,
+        },
         "run": {
             "name": config.name,
             "backend": config.backend,
             "semantic": config.semantic,
         },
-        "evaluation": {
-            "split": split,
-            "configuration": configuration,
-            "limit": settings.limit,
-            "metrics": settings.metrics,
-            "seed": settings.seed,
-        },
+        "evaluation": evaluation,
     });
     if config.measured_auto {
         value["run"]["measured_auto"] = json!(true);
     }
     Ok(CombinedConfig { value })
+}
+
+/// Hash of the configuration that makes an index. The ranking changes no
+/// index, so its variants share one (SPEC-0003-R17).
+pub fn index_config_hash(snapshot_json: &str) -> Result<String> {
+    let mut value = parse_snapshot(snapshot_json)?;
+    forget_ranking(&mut value);
+    Ok(CombinedConfig { value }.sha256())
+}
+
+fn parse_snapshot(snapshot_json: &str) -> Result<Value> {
+    serde_json::from_str(snapshot_json)
+        .map_err(|error| Failure::dataset(format!("invalid config snapshot: {error}")))
+}
+
+/// Remove what the ranking decides from an engine snapshot: the ranking, the
+/// reranker that it switches on, and the provider of this model.
+fn forget_ranking(engine: &mut Value) {
+    if let Some(engine) = engine.as_object_mut() {
+        engine.remove("ranking");
+    }
+    for (list, key, name) in [
+        ("/models", "task", RERANKER_TASK),
+        ("/execution/routing", "role", "reranking"),
+    ] {
+        if let Some(Value::Array(entries)) = engine.pointer_mut(list) {
+            entries.retain(|entry| entry[key] != name);
+        }
+    }
 }
 
 /// One model entry extracted from the engine snapshot.
@@ -245,7 +262,7 @@ pub struct SnapshotModel {
 /// The ranking identity a schema-2 engine snapshot declares (SPEC-0002-R42).
 ///
 /// `seeky-bench` records these values as the separately named run-record
-/// fields D-0030 defines; the frozen v1 `EngineConfigSnapshot` never changes.
+/// fields that D-0030 defines.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotRanking {
     /// `RankingConfig.version` of the configuration the engine executed.
@@ -267,6 +284,15 @@ pub fn snapshot_ranking(snapshot_json: &str) -> Option<SnapshotRanking> {
         version: u32::try_from(ranking.get("version")?.as_u64()?).ok()?,
         sha256: ranking.get("sha256")?.as_str()?.to_string(),
     })
+}
+
+/// The provider of the text model in a canonical engine snapshot.
+#[must_use]
+pub fn snapshot_provider(snapshot_json: &str) -> String {
+    serde_json::from_str::<Value>(snapshot_json)
+        .ok()
+        .and_then(|value| Some(value["execution"]["provider"].as_str()?.to_string()))
+        .unwrap_or_else(|| "cpu".to_string())
 }
 
 /// Extract `models` from a canonical engine snapshot.
@@ -536,10 +562,28 @@ mod tests {
         assert_eq!(rfc3339_now().len(), 20);
     }
 
+    // SPEC-0003-R16, SPEC-0003-R43
     #[test]
     fn combined_config_hash_is_path_independent_and_semantic() {
-        let snapshot =
-            r#"{"execution":{"provider":"cpu"},"models":[],"schema_version":1,"search":{}}"#;
+        let snapshot = |fusion_k: u32, model: &str, reranker: &str| {
+            json!({
+                "schema_version": 2,
+                "ranking": {"config": {"fusion": {"k": fusion_k}}},
+                "models": [
+                    {"task": "text-embedding", "id": model},
+                    {"task": "reranker", "id": reranker},
+                ],
+                "execution": {
+                    "provider": "cpu",
+                    "routing": [
+                        {"role": "query_embedding", "provider": "cpu"},
+                        {"role": "reranking", "provider": reranker},
+                    ],
+                },
+            })
+            .to_string()
+        };
+        let shipped = snapshot(60, "text", "one");
         let settings = EvaluationSettings {
             split: Split::Dev,
             configuration: EvaluationConfiguration::Default,
@@ -547,46 +591,54 @@ mod tests {
             metrics: vec!["ndcg_10".into()],
             seed: DEFAULT_SEED.into(),
         };
-        let first = combined_config(
-            snapshot,
-            &RunConfig {
-                name: "default".into(),
-                backend: "auto".into(),
-                semantic: false,
-                measured_auto: false,
-                ranking: None,
-            },
-            &settings,
-        )
-        .expect("config");
-        let second = combined_config(
-            snapshot,
-            &RunConfig {
-                name: "default".into(),
-                backend: "auto".into(),
-                semantic: false,
-                measured_auto: false,
-                ranking: None,
-            },
-            &settings,
-        )
-        .expect("config");
-        assert_eq!(first.sha256(), second.sha256());
-        let changed = combined_config(
-            snapshot,
-            &RunConfig {
-                name: "default".into(),
-                backend: "auto".into(),
-                semantic: true,
-                measured_auto: false,
-                ranking: None,
-            },
-            &settings,
-        )
-        .expect("config");
-        assert_ne!(first.sha256(), changed.sha256());
-        assert!(!first.canonical_json().contains(": "));
-        assert!(!first.canonical_json().contains('\n'));
+        let run = |name: &str, semantic: bool| RunConfig {
+            name: name.into(),
+            backend: "auto".into(),
+            semantic,
+            measured_auto: false,
+            ranking: None,
+        };
+        let words = |version: &str| {
+            [DerivedSetInfo {
+                name: "common_terms".into(),
+                version: version.into(),
+            }]
+        };
+        let hashes = |snapshot: &str, run: &RunConfig, words: &[DerivedSetInfo]| {
+            let config =
+                combined_config(snapshot, run, Some(&settings), words).expect("a configuration");
+            assert!(!config.canonical_json().contains(": "));
+            assert!(!config.canonical_json().contains('\n'));
+            (config.sha256(), config.base_sha256())
+        };
+
+        let first = hashes(&shipped, &run("default", false), &words("1"));
+        assert_eq!(first, hashes(&shipped, &run("default", false), &words("1")));
+        // Another ranking, and another name of the run, are the same search.
+        for (snapshot, name) in [
+            (snapshot(30, "text", "one"), "default"),
+            (snapshot(60, "text", "two"), "default"),
+            (shipped.clone(), "other"),
+        ] {
+            let changed = hashes(&snapshot, &run(name, false), &words("1"));
+            assert_ne!(first.0, changed.0);
+            assert_eq!(first.1, changed.1);
+        }
+        // These are other searches.
+        for (snapshot, semantic, version) in [
+            (shipped.clone(), true, "1"),
+            (shipped.clone(), false, "2"),
+            (snapshot(60, "other text", "one"), false, "1"),
+        ] {
+            let changed = hashes(&snapshot, &run("default", semantic), &words(version));
+            assert_ne!(first.0, changed.0);
+            assert_ne!(first.1, changed.1);
+        }
+
+        // Only the text model changes the index.
+        let index = |snapshot: &str| index_config_hash(snapshot).expect("a snapshot");
+        assert_eq!(index(&shipped), index(&snapshot(30, "text", "two")));
+        assert_ne!(index(&shipped), index(&snapshot(60, "other text", "one")));
     }
 
     /// The committed dense-only ranking document, as a JSON value.
@@ -599,29 +651,30 @@ mod tests {
         value.get_mut("ranking").expect("ranking").take()
     }
 
-    // SPEC-0010-R4, WP-1.7: the run config carries an optional ranking config,
-    // inline or as a document path; both normalize to the same document.
+    // SPEC-0010-R4, WP-1.7: the run config carries an optional ranking section,
+    // inline or as a document path; both give the same ranking.
     #[test]
     fn ranking_config_is_accepted_inline_and_from_a_path() {
         let directory = tempfile::tempdir().expect("temporary directory");
-        let ranking = base_ranking();
+        let section = base_ranking();
         let run_path = directory.path().join("run.json");
         std::fs::write(
             &run_path,
             format!(
-                r#"{{"schema_version":1,"name":"inline","backend":"cpu","semantic":false,"ranking":{ranking}}}"#
+                r#"{{"schema_version":1,"name":"inline","backend":"cpu","semantic":false,"ranking":{section}}}"#
             ),
         )
         .expect("write inline config");
         let inline = load_run_config(&run_path).expect("inline ranking");
-        let inline_document = inline.ranking.expect("inline document");
-        assert_eq!(
-            serde_json::from_str::<Value>(&inline_document).expect("document"),
-            ranking
+        let inline = inline.ranking.expect("a ranking");
+        let differences = ranking::differences(&section, &ranking::document(&inline));
+        assert!(
+            differences.values().all(|values| values.baseline.is_null()),
+            "a knob does not have the value of the section: {differences:?}"
         );
 
         let ranking_path = directory.path().join("ranking.json");
-        std::fs::write(&ranking_path, ranking.to_string()).expect("write ranking doc");
+        std::fs::write(&ranking_path, section.to_string()).expect("write ranking doc");
         let relative_run = directory.path().join("relative.json");
         std::fs::write(
             &relative_run,
@@ -629,7 +682,7 @@ mod tests {
         )
         .expect("write path config");
         let from_path = load_run_config(&relative_run).expect("path ranking");
-        assert_eq!(from_path.ranking.as_deref(), Some(inline_document.as_str()));
+        assert_eq!(from_path.ranking, Some(inline));
     }
 
     #[test]
@@ -685,7 +738,7 @@ mod tests {
     fn ranking_version_mismatch_is_rejected() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let mut ranking = base_ranking();
-        ranking["version"] = json!(RANKING_CONFIG_VERSION + 1);
+        ranking["version"] = json!(seeky_engine::RANKING_CONFIG_VERSION + 1);
         let run_path = directory.path().join("future.json");
         std::fs::write(
             &run_path,
@@ -716,19 +769,16 @@ mod tests {
             assert_eq!(config.backend, "cpu");
             assert!(config.semantic);
         }
-        let dense: Value = serde_json::from_str(dense.ranking.as_deref().expect("dense ranking"))
-            .expect("dense document");
-        let filename: Value =
-            serde_json::from_str(filename.ranking.as_deref().expect("filename ranking"))
-                .expect("filename document");
+        let dense = ranking::document(&dense.ranking.expect("dense ranking"));
+        let filename = ranking::document(&filename.ranking.expect("filename ranking"));
         assert_eq!(dense["candidate"]["filename"], json!(0));
         assert_eq!(dense["candidate"]["lexical"], json!(0));
         assert_eq!(dense["candidate"]["dense"], json!(200));
         assert_eq!(filename["candidate"]["filename"], json!(200));
         assert_eq!(filename["candidate"]["lexical"], json!(0));
         assert_eq!(filename["candidate"]["dense"], json!(0));
-        // The as-built path's optional stages stay off, so the retriever mix is
-        // the only difference from the B0 baseline (SPEC-0010-R1).
+        // The optional stages stay off, so the retriever mix is the only
+        // difference between the two.
         for ranking in [&dense, &filename] {
             assert_eq!(ranking["document"]["enabled"], json!(false));
             assert_eq!(ranking["dedupe"]["enabled"], json!(false));

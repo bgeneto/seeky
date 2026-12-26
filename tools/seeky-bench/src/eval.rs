@@ -1,14 +1,13 @@
 //! `eval` execution (SPEC-0003 R18, R32).
 
 use crate::corpus::{self, BenchPaths, Corpus};
-use crate::engine::{self, EngineAdapter};
+use crate::engine::{self, EngineAdapter, MeasuredSystem};
 use crate::environment::{self, EvaluationSettings};
 use crate::{EvalInput, Failure, Result};
 use seeky_engine::{SearchMode, SearchOptions, SearchRequest};
 use seeky_eval::{
-    Artifacts, ChunkHit, CommitInfo, Dataset, Decision, DecisionStatus, EvaluationResult,
-    MetricSelection, QualityReport, Report, ReportKind, Run, RunRow, RunTarget, SCHEMA_VERSION,
-    Split, ToolInfo,
+    Artifacts, ChunkHit, Dataset, Decision, DecisionStatus, EvaluationResult, MetricSelection,
+    QualityReport, Report, ReportKind, Run, RunRow, RunTarget, SCHEMA_VERSION, Split, ToolInfo,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,11 +33,6 @@ pub(crate) fn execute(
         input.code_enabled,
     )?;
 
-    let snapshot_json = adapter
-        .engine()
-        .config_snapshot()
-        .map_err(|error| Failure::engine(error.to_string()))?
-        .canonical_json();
     let settings = EvaluationSettings {
         split: input.split,
         configuration: dataset.configuration,
@@ -46,22 +40,32 @@ pub(crate) fn execute(
         metrics: crate::metric_ids(),
         seed: input.seed.clone(),
     };
-    let combined = crate::combined(&snapshot_json, config, &settings)?;
-    let config_hash = combined.sha256();
+    let MeasuredSystem {
+        snapshot_json,
+        info: mut system,
+    } = adapter.measured_system(config, Some(&settings))?;
+    let dataset_info = crate::dataset_info(dataset, &corpus.visibility);
+    // A baseline that cannot be compared stops the run before it measures, and
+    // before the one exposure of a test split.
+    let baseline = input
+        .baseline
+        .as_deref()
+        .map(crate::gate::read_report)
+        .transpose()?;
+    if let Some(baseline) = &baseline {
+        crate::gate::same_questions(&baseline.dataset, &dataset_info)?;
+        crate::gate::same_search(&baseline.system, &system, None)?;
+    }
     // D-0030 (SPEC-0010-R4): the run record names the executed ranking
-    // configuration as its own fields, read from the schema-2 snapshot rather
-    // than folded into the frozen v1 snapshot.
+    // configuration as its own fields too, read from the schema-2 snapshot.
     let ranking = environment::snapshot_ranking(&snapshot_json).ok_or_else(|| {
         Failure::report("REPORT_INVALID: the engine config snapshot has no ranking identity")
     })?;
-    let system_id = if input.system_id.trim().is_empty() {
-        config_hash.chars().take(8).collect::<String>()
-    } else {
-        input.system_id.clone()
-    };
+    if !input.system_id.trim().is_empty() {
+        system.system_id.clone_from(&input.system_id);
+    }
 
     let mut exposure_started = None;
-    let mut system_id = system_id;
     if input.split == Split::Test {
         let started = crate::gate::begin_test_run(
             paths,
@@ -72,11 +76,11 @@ pub(crate) fn execute(
                 .as_deref()
                 .ok_or_else(|| Failure::usage("test split requires --confirmation"))?,
             &input.config_path,
-            &config_hash,
+            &system.config_hash,
             &settings,
             &input.output,
         )?;
-        system_id = started.system_id().to_string();
+        system.system_id = started.system_id().to_string();
         exposure_started = Some(started);
     }
 
@@ -114,8 +118,6 @@ pub(crate) fn execute(
     let selection = crate::selection()?;
     let max_cutoff = selection.max_cutoff() as usize;
     let query_filters = corpus::query_filters(corpus, input.split)?;
-    let mut queries = dataset.queries().to_vec();
-    queries.sort_by(|left, right| left.id.cmp(&right.id));
 
     let mut document_rows: BTreeMap<String, Vec<(String, f64)>> = BTreeMap::new();
     let mut chunk_hits: Vec<ChunkHit> = Vec::new();
@@ -123,10 +125,9 @@ pub(crate) fn execute(
     let mut saw_filter = false;
     let mut saw_post = false;
 
-    for query in &queries {
-        if query.split != input.split || query.configuration != dataset.configuration {
-            continue;
-        }
+    // The evaluator averages over every question of the data set, so the run
+    // asks them all, in the order of their IDs.
+    for query in dataset.queries() {
         let filter = match query
             .filters
             .as_ref()
@@ -138,15 +139,12 @@ pub(crate) fn execute(
             ),
             None => None,
         };
-        // A variant config runs the progressive session (the only path that
-        // reads `RankingConfig`); a config without one keeps the frozen v1.1
-        // `search_with` path and its baseline numbers.
-        let outcome = adapter.search_for_eval(
+        let outcome = adapter.final_list(
             &SearchRequest {
                 query: query.text.clone(),
                 limit: Some(input.limit),
             },
-            &SearchOptions {
+            SearchOptions {
                 mode: SearchMode::Evaluation,
                 filters: filter,
                 telemetry: false,
@@ -205,7 +203,7 @@ pub(crate) fn execute(
     }
 
     // Deterministic so a repeated eval produces a byte-identical TREC run.
-    let run_id = format!("seekybench{}", &config_hash[..12]);
+    let run_id = format!("seekybench{}", &system.config_hash[..12]);
     let mut rows = Vec::new();
     for (query_id, documents) in &document_rows {
         for (index, (document_id, score)) in documents.iter().enumerate() {
@@ -219,7 +217,7 @@ pub(crate) fn execute(
     }
     let document_run = Run {
         run_id: run_id.clone(),
-        system_id: system_id.clone(),
+        system_id: system.system_id.clone(),
         rows,
     };
 
@@ -236,7 +234,7 @@ pub(crate) fn execute(
         let mapped = seeky_eval::map_chunk_run(
             dataset,
             &run_id,
-            &system_id,
+            &system.system_id,
             &chunk_hits,
             input.limit as u32,
         )
@@ -261,27 +259,29 @@ pub(crate) fn execute(
 
     let commit = crate::commit_info(&paths.root)?;
     let environment = environment::capture("T2", None, None);
-    let dataset_info = crate::dataset_info(dataset, &corpus.visibility);
-    let system = crate::system_info(&snapshot_json, &config_hash, &system_id);
     let mut comparisons = Vec::new();
-    if let Some(baseline_path) = &input.baseline {
-        let baseline = crate::gate::read_report(baseline_path)?;
-        let baseline_result = crate::gate::result_from_report(&baseline)?;
+    if let Some(baseline) = &baseline {
+        let baseline_result = crate::gate::result_from_report(baseline)?;
         let comparison = seeky_eval::compare(
             &baseline_result,
             &result,
             &crate::stats_options(&input.seed),
         )
         .map_err(|error| Failure::report(error.to_string()))?;
-        comparisons.push(seeky_eval::ComparisonReport::from_comparison(&comparison));
-        let _ = &comparison.baseline_system_id;
+        let mut comparison = seeky_eval::ComparisonReport::from_comparison(&comparison);
+        crate::gate::name_the_change(
+            &mut comparison,
+            (&baseline.commit, &baseline.system),
+            (&commit, &system),
+        );
+        comparisons.push(comparison);
     }
 
     let exposure_completed = match exposure_started.as_ref() {
         Some(started) => Some(crate::gate::complete_test_run(
             paths,
             started,
-            &config_hash,
+            &system.config_hash,
         )?),
         None => None,
     };
@@ -311,10 +311,7 @@ pub(crate) fn execute(
             version: env!("CARGO_PKG_VERSION").to_string(),
             eval_version: env!("CARGO_PKG_VERSION").to_string(),
         },
-        commit: CommitInfo {
-            sha: commit.sha,
-            dirty: commit.dirty,
-        },
+        commit,
         environment,
         dataset: dataset_info,
         system,
@@ -356,7 +353,7 @@ pub(crate) fn execute(
         "eval {} {:?}: {} queries, {} hits (filter mode {})",
         corpus.id,
         input.split,
-        queries.len(),
+        dataset.queries().len(),
         document_run.rows.len(),
         filter_mode
     );
