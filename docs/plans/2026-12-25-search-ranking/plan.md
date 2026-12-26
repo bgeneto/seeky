@@ -12,8 +12,8 @@
 
 ## Current state
 
-- **Next:** S4.10 (the reranker adds to the score), S4.8 (the weights, on the `dev` half), and S5.5 (why a row is
-  there)   run at the same time in separate worktrees; then S4.11 and S4.12. S4.1, S4.3 to S4.7, and S4.9 are done.
+- **Next:** S4.8 (the weights, on the `dev` half) and S5.5 (why a row is there) run at the same time in separate
+  worktrees; then S4.11 and S4.12. S4.1, S4.3 to S4.7, S4.9, and S4.10 are done.
 - **Work in progress:** none on this branch. Every step of Waves 1, 2, 3, and 5 is done, but S5.5: it needs the score
   and comes with Wave 4 (D33), whose branch `-4` starts from this one.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
@@ -371,7 +371,7 @@ other tests that SPEC-0002, SPEC-0010, and SPEC-0014 name for these steps.
   below today. The old sets are reported beside them, and so are questions without an answer.
   Among the settings that pass, take the middle, not the peak
 - [x] S4.9 The quick list uses the same score without meaning, and joins copies like the final list
-- [ ] S4.10 With the reranker on, its result is added to the score and does not replace it; the
+- [x] S4.10 With the reranker on, its result is added to the score and does not replace it; the
   weight comes from `dev`. This comes before the new default: the rule of today would throw the
   new order away, and it uses the name signal that S4.11 removes
 - [ ] S4.11 The new score is the default and the old path leaves the application: strategies,
@@ -1416,3 +1416,7 @@ for new indexing; a tie keeps what exists.
   the database. The   switch is off, and without it the golden files are the same. On 50,000 synthetic passages (busy
   computer, from the   lists to the ordered documents, p50/p95): two words 12.7/15.4 ms without and 11.1/16.8 ms with
   the switch, twelve   words 12.1/13.4 and 20.6/35.9 ms.
+- 2026-12-26 — llm:claude-opus-5-6 — S4.10: with `score.enabled` the reranker adds `rerank.weight` times its probability
+  to the score of the   documents that it read, and nothing else moves. The usual difference of the cosines goes from
+  the manifest of the   model to the score. The test `every_ranking_knob_is_threaded_from_config` compared stage times
+  and so could not   fail; it compares results now, and every knob that it probes acts.

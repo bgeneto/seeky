@@ -55,6 +55,14 @@ impl Key {
 pub(crate) struct Keys(HashMap<UnitRef, Key>);
 
 impl Keys {
+    /// Bytes that it holds, roughly.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        self.0
+            .values()
+            .map(|key| key.rel_path.len() + key.path.len() + 128)
+            .sum()
+    }
+
     pub(crate) fn insert(&mut self, unit: UnitRef, key: Key) {
         self.0.insert(unit, key);
     }

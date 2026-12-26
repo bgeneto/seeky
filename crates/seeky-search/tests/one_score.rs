@@ -1,20 +1,24 @@
 //! What the score of SPEC-0010-R85 asks of the store and of the indexes
-//! (R84, R86), and what it does when one of them fails (R77). The counts and
-//! the orders over a real store are tested in `seeky-engine`.
+//! (R84, R86), what it does when one of them fails (R77), and what the reranker
+//! adds to it (R91). The counts and the orders over a real store are tested in
+//! `seeky-engine`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use seeky_core::{
-    BackendDescriptor, BooleanExpr, ChunkContext, DegradeReason, Emission, FileId, FileSet,
-    FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError, IndexKind, LexicalAnswer,
-    LexicalIndex, LexicalQuery, Metric, Modality, NameAnswer, NameCounts, NameEvidence, NameHit,
-    PassageId, QueryVector, RankingConfig, RankingEvent, ResolvedFilter, Scored, StoreError,
-    TextCounts, TextEvidence, UnitFilter, UnitPlace, UnitRef, VectorIndex, VectorSpace,
+    ActiveModelDescriptor, BackendDescriptor, BooleanExpr, CancelToken, ChunkContext,
+    CrossEncoderReranker, DegradeReason, Emission, FileId, FileSet, FilenameIndex, FilenameQuery,
+    FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalAnswer, LexicalIndex,
+    LexicalQuery, Metric, Modality, ModelRole, NameAnswer, NameCounts, NameEvidence, NameHit,
+    OutputActivation, PassageId, Precision, ProviderKind, QueryVector, RankingConfig, RankingEvent,
+    RerankOptions, ResolvedFilter, Scored, StoreError, TextCounts, TextEvidence, UnitFilter,
+    UnitPlace, UnitRef, VectorIndex, VectorSpace,
 };
+use seeky_search::score::with_reranker;
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FirstStage, IndexState,
     ProgressiveOptions, QueryEnvironment, RankingOutcome, RerankWiring, SearchParameters,
-    SnippetWiring, search_progressive, search_with_ranking,
+    SnippetWiring, search_progressive, search_with_ranking, search_with_ranking_reranked,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,12 +49,17 @@ impl Reads {
     }
 }
 
+/// The file that has a name and no passage.
+const BARE: i64 = 1_000;
+
 /// `passages` passages, one for each file, that the text finds; the names find
 /// those of the first quarter and the vectors those of the first half.
 struct Fake {
     passages: i64,
     reads: Arc<Reads>,
     text_fails: bool,
+    /// The names also find a file without text, whose name has every word.
+    bare: bool,
     descriptor: BackendDescriptor,
     space: VectorSpace,
 }
@@ -61,6 +70,7 @@ impl Fake {
             passages,
             reads: Arc::default(),
             text_fails: false,
+            bare: false,
             descriptor: BackendDescriptor {
                 kind: IndexKind::Lexical,
                 backend: "fake",
@@ -84,6 +94,7 @@ impl Fake {
             query: "alpha beta",
             typing: false,
             query_vector: vector,
+            usual_difference: None,
             limit: 10,
             filter: None,
             filter_support: FilterSupport::FULL,
@@ -149,6 +160,7 @@ impl DenseQuerySource for Embeds {
         Some(DenseQuery {
             vector: vec![1.0, 0.0],
             timing: None,
+            usual_difference: None,
         })
     }
 }
@@ -172,8 +184,11 @@ impl TextEvidence for Counts {
             with: vec![Some(100), Some(100)],
             tokens: vec![Some(10); passages.len()],
             in_passages: passages.iter().flat_map(|_| [1, 0]).collect(),
-            file_passages: vec![1; files.len()],
-            in_files: files.iter().flat_map(|_| [1, 0]).collect(),
+            file_passages: files.iter().map(|f| u32::from(f.0 != BARE)).collect(),
+            in_files: files
+                .iter()
+                .flat_map(|f| [u32::from(f.0 != BARE), 0])
+                .collect(),
         })
     }
 }
@@ -187,7 +202,10 @@ impl NameEvidence for Counts {
             files_with_text: 1_000,
             with: vec![0, 0],
             words: vec![2; files.len()],
-            in_names: vec![0; files.len() * 2],
+            in_names: files
+                .iter()
+                .flat_map(|f| [u32::from(f.0 == BARE); 2])
+                .collect(),
             in_folders: vec![0; files.len() * 2],
         })
     }
@@ -237,15 +255,22 @@ impl FilenameIndex for Fake {
         _filter: UnitFilter<'_>,
         limit: usize,
     ) -> Result<NameAnswer, IndexError> {
+        let bare = self.bare.then_some(NameHit {
+            file: FileId(BARE),
+            unit: UnitRef::File(FileId(BARE)),
+            score: 2.0,
+            every_word: true,
+        });
         Ok(NameAnswer {
-            files: (1..=self.passages / 4)
-                .take(limit)
-                .map(|id| NameHit {
+            files: bare
+                .into_iter()
+                .chain((1..=self.passages / 4).map(|id| NameHit {
                     file: FileId(id),
                     unit: UnitRef::Passage(PassageId(id)),
                     score: 1.0,
                     every_word: false,
-                })
+                }))
+                .take(limit)
                 .collect(),
             evidence: Some(Arc::new(Counts(Arc::clone(&self.reads), false))),
         })
@@ -287,29 +312,12 @@ impl Hydration for Fake {
         self.reads.hydrate.fetch_add(1, Ordering::Relaxed);
         Ok(ids
             .iter()
-            .map(|id| ChunkContext {
-                unit: UnitRef::Passage(*id),
-                doc_id: format!("d{:04}", id.0),
-                title: format!("title {}", id.0),
-                path: format!("corpus/{:04}.txt", id.0),
-                ext: "txt".into(),
-                text: "alpha passage".into(),
-                page: None,
-                start: 0,
-                end: 0,
-                size: 10,
-                modified_ns: 1,
-                modality: Modality::Text,
-                partial: false,
-                partial_reason: None,
-                locator: None,
-                doc_context: None,
-            })
+            .map(|id| context(UnitRef::Passage(*id)))
             .collect())
     }
 
-    fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
-        unreachable!("each file has a passage")
+    fn hydrate_files(&self, files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
+        Ok(files.iter().map(|&id| context(UnitRef::File(id))).collect())
     }
 
     fn matching_files(&self, _filter: &ResolvedFilter) -> Result<FileSet, StoreError> {
@@ -330,6 +338,34 @@ impl Hydration for Fake {
                 }
             })
             .collect())
+    }
+}
+
+/// The passage of `unit`, or the file without text. The number of the passage
+/// ends its text, for a fake reranker to read.
+fn context(unit: UnitRef) -> ChunkContext {
+    let id = unit.id();
+    ChunkContext {
+        unit,
+        doc_id: format!("d{id:04}"),
+        title: format!("title {id}"),
+        path: format!("corpus/{id:04}.txt"),
+        ext: "txt".into(),
+        text: if unit.file().is_some() {
+            String::new()
+        } else {
+            format!("alpha passage {id}")
+        },
+        page: None,
+        start: 0,
+        end: 0,
+        size: 10,
+        modified_ns: 1,
+        modality: Modality::Text,
+        partial: false,
+        partial_reason: None,
+        locator: None,
+        doc_context: None,
     }
 }
 
@@ -404,4 +440,171 @@ fn nothing_is_counted_twice() {
     assert!(lists.len() > 1);
     assert_eq!(fake.reads.counted.load(Ordering::Relaxed), 20);
     assert_eq!(fake.reads.text.load(Ordering::Relaxed), 1);
+}
+
+/// A reranker that says for each passage what `of` says for its number.
+struct ByNumber {
+    descriptor: ActiveModelDescriptor,
+    activation: OutputActivation,
+    of: fn(i64) -> f32,
+}
+
+impl ByNumber {
+    fn new(activation: OutputActivation, of: fn(i64) -> f32) -> Self {
+        Self {
+            descriptor: ActiveModelDescriptor {
+                role: ModelRole::Rerank,
+                id: "fake-reranker".into(),
+                revision: "test".into(),
+                component: "text".into(),
+                modality: Modality::Text,
+                variant_id: "fake".into(),
+                precision: Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: None,
+                space_id: None,
+                parity_group: None,
+                tokenizer_revision: Some("fake-tokenizer".into()),
+                preprocessing: "fake".into(),
+                sha256: "0".repeat(64),
+            },
+            activation,
+            of,
+        }
+    }
+}
+
+impl CrossEncoderReranker for ByNumber {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+
+    fn output_activation(&self) -> OutputActivation {
+        self.activation
+    }
+
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        Ok(passages
+            .iter()
+            .map(|text| (self.of)(text.rsplit(' ').next().unwrap().parse().unwrap()))
+            .collect())
+    }
+}
+
+/// How many documents the reranker reads with the default configuration.
+const READ: usize = 10;
+
+/// The same search without and with the reranker, over all its results.
+fn without_and_with(
+    fake: &Fake,
+    weight: f64,
+    reranker: &ByNumber,
+) -> (RankingOutcome, RankingOutcome) {
+    let mut params = fake.params(Some(&[1.0, 0.0]));
+    params.limit = 30;
+    let mut config = switched_on();
+    let without = search_with_ranking(&params, &config, None).expect("without");
+    config.rerank.enabled = true;
+    config.rerank.weight = weight;
+    assert_eq!(config.rerank.documents, READ);
+    let wiring = RerankWiring {
+        reranker: Some(reranker),
+        ..RerankWiring::none()
+    };
+    let with = search_with_ranking_reranked(&params, &config, None, &wiring).expect("with");
+    (without, with)
+}
+
+fn score_of(outcome: &RankingOutcome, doc: &str) -> f64 {
+    let found = outcome
+        .documents
+        .iter()
+        .find(|document| document.doc_id == doc);
+    found.expect("the document").score
+}
+
+fn shown(outcome: &RankingOutcome) -> Vec<&str> {
+    outcome.hits.iter().map(|hit| hit.doc_id.as_str()).collect()
+}
+
+/// SPEC-0010-R91: each document that the reranker read gets its score plus the
+/// weighted probability, every other keeps its score, and the final score orders
+/// them.
+#[test]
+fn the_reranker_adds_to_the_score() {
+    let fake = Fake::new(20);
+    let reranker = ByNumber::new(OutputActivation::Sigmoid, |id| (id % 3) as f32 / 2.0);
+    let (without, with) = without_and_with(&fake, 0.5, &reranker);
+    assert_eq!(with.documents.len(), 20);
+    for (place, document) in without.documents.iter().enumerate() {
+        let id: i64 = document.doc_id[1..].parse().unwrap();
+        let expected = if place < READ {
+            with_reranker(document.score, 0.5, (id % 3) as f64 / 2.0)
+        } else {
+            document.score
+        };
+        let found = score_of(&with, &document.doc_id);
+        assert_eq!(found.to_bits(), expected.to_bits(), "{}", document.doc_id);
+    }
+    let scores: Vec<f64> = with
+        .documents
+        .iter()
+        .map(|document| document.score)
+        .collect();
+    assert!(
+        scores.windows(2).all(|pair| pair[0] >= pair[1]),
+        "{scores:?}"
+    );
+    let order: Vec<&str> = with
+        .documents
+        .iter()
+        .map(|document| document.doc_id.as_str())
+        .collect();
+    assert_eq!(shown(&with), order);
+    assert_ne!(shown(&with), shown(&without));
+    assert_eq!(with.score[0].emission, Emission::Reranked);
+}
+
+/// SPEC-0010-R91: the manifest says whether the model gave a probability or a
+/// logit. A value that could be either is read as the manifest says.
+#[test]
+fn a_logit_becomes_a_probability() {
+    let fake = Fake::new(20);
+    for (activation, r) in [
+        (OutputActivation::Sigmoid, 0.5),
+        (OutputActivation::None, 1.0 / (1.0 + (-0.5_f64).exp())),
+    ] {
+        let reranker = ByNumber::new(activation, |_| 0.5);
+        let (without, with) = without_and_with(&fake, 1.0, &reranker);
+        let added = score_of(&with, "d0001") - score_of(&without, "d0001");
+        assert!((added - r).abs() < 1e-6, "{activation:?}: {added}");
+    }
+}
+
+/// SPEC-0010-R91: the read documents and the others are not mapped into two
+/// ranges. A file without text is not read; it keeps its score and stays above
+/// the read ones that got little, and one that got much passes it.
+#[test]
+fn a_document_outside_the_reranked_ones_can_stay_above() {
+    let mut fake = Fake::new(20);
+    fake.bare = true;
+    let reranker = ByNumber::new(
+        OutputActivation::None,
+        |id| if id == 7 { 40.0 } else { -40.0 },
+    );
+    let (without, with) = without_and_with(&fake, 1.0, &reranker);
+    assert_eq!(shown(&without)[0], "d1000");
+    assert_eq!(shown(&with)[..2], ["d0007", "d1000"]);
+    for doc in ["d1000", "d0001", "d0015"] {
+        assert!(
+            (score_of(&with, doc) - score_of(&without, doc)).abs() < 1e-12,
+            "{doc}"
+        );
+    }
 }

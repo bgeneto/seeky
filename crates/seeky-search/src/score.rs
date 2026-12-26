@@ -253,6 +253,13 @@ fn saturate(x: f64, half: f64) -> f64 {
     1.0 - half / (x + half)
 }
 
+/// The score of a document that the reranker read (SPEC-0010-R91): its score
+/// and `r`, the highest probability of its read passages, with `weight`.
+#[must_use]
+pub fn with_reranker(score: f64, weight: f64, r: f64) -> f64 {
+    score + weight * r
+}
+
 /// The score of each candidate (§5.9).
 ///
 /// `meaning` is `None` when there is no list by meaning.

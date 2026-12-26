@@ -416,6 +416,7 @@ impl ModelRegistry {
                 },
                 config.truncation_dimension,
                 variant.shape_mode.clone(),
+                manifest.manifest().usual_cosine_range,
             );
             match self.verify_parity(
                 manifest,
@@ -550,6 +551,7 @@ impl ModelRegistry {
             },
             config.truncation_dimension,
             variant.shape_mode.clone(),
+            manifest.manifest().usual_cosine_range,
         );
         embedder.set_indexing_provider(indexing_provider);
         for (workload, provider, armed) in [
@@ -2053,6 +2055,27 @@ mod tests {
                 8,
             )))
         })
+    }
+
+    // SPEC-0010-R86
+    #[test]
+    fn both_ways_of_loading_give_the_usual_cosine_range_of_the_manifest() {
+        let dir = TestDir::new("usual-cosine-range");
+        let (registry, _, _) = registry_in(&dir.path().join("ort"), embedding_factory(), 512);
+        let model_dir = crate::test_support::write_fake_parity_model(&dir, "model");
+        add_openvino_variant(&model_dir);
+        let path = model_dir.join("model.json");
+        let text = std::fs::read_to_string(&path).expect("manifest");
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        value["usual_cosine_range"] = serde_json::json!(0.2);
+        std::fs::write(&path, value.to_string()).expect("write manifest");
+        let manifest = inspect_manifest(&model_dir, false).expect("manifest");
+        for config in [SessionConfig::default(), split_text_config()] {
+            let embedder = registry
+                .load_text_embedder(&manifest, &config)
+                .expect("load");
+            assert_eq!(embedder.usual_cosine_range(), Some(0.2));
+        }
     }
 
     // SPEC-0012-R53

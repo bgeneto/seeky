@@ -13,8 +13,8 @@ use seeky_core::{
     LexicalAnswer, LexicalIndex, LexicalQuery, Metric, Modality, ModelRole, NameAnswer, NameHit,
     PassageId, Precision, ProviderKind, QueryVector, RankingConfig, RankingEvent, RankingStage,
     RankingTag, RerankConfig, RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored,
-    SkipReason, StageSwitch, StoreError, TaggedRanking, UnitFilter, UnitRef, VectorIndex,
-    VectorSpace,
+    SkipReason, StageEvent, StageSwitch, StoreError, TaggedRanking, UnitFilter, UnitRef,
+    VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, IndexState, QueryEnvironment, RankingError, RankingOutcome, RerankCache,
@@ -423,6 +423,7 @@ fn run(
             query,
             typing: false,
             query_vector,
+            usual_difference: None,
             limit,
             filter,
             filter_support,
@@ -472,6 +473,7 @@ fn run_ranking(
             query,
             typing: false,
             query_vector,
+            usual_difference: None,
             limit,
             filter: None,
             filter_support: FilterSupport::FULL,
@@ -515,6 +517,7 @@ fn run_ranking_filtered(
             query,
             typing: false,
             query_vector: None,
+            usual_difference: None,
             limit,
             filter: Some(filter),
             filter_support: FilterSupport::NONE,
@@ -551,6 +554,7 @@ fn run_ranking_in(
             query,
             typing: false,
             query_vector,
+            usual_difference: None,
             limit,
             filter: None,
             filter_support: FilterSupport::FULL,
@@ -928,6 +932,7 @@ fn missing_indexes_leave_the_other_channels_serving() {
             query: "a",
             typing: false,
             query_vector: None,
+            usual_difference: None,
             limit: 10,
             filter: None,
             filter_support: FilterSupport::FULL,
@@ -1888,10 +1893,18 @@ fn every_ranking_knob_is_threaded_from_config() {
     ];
 
     fn fingerprint(outcome: &RankingOutcome) -> String {
+        // The times of the stages differ in every run, and the hash of the
+        // config differs for every change of it. Either one would make every
+        // probe pass, also that of a knob that does nothing.
+        let mut diagnostics = outcome.diagnostics();
+        diagnostics.config_hash.clear();
+        for stage in &mut diagnostics.stages {
+            stage.duration_ns = 0;
+        }
         let mut parts = vec![
             format!("version:{}", outcome.config_version),
             format!("analysis:{:?}", outcome.analysis),
-            format!("diagnostics:{:?}", outcome.diagnostics()),
+            format!("diagnostics:{diagnostics:?}"),
         ];
         for hit in &outcome.hits {
             parts.push(format!(
@@ -1904,9 +1917,10 @@ fn every_ranking_knob_is_threaded_from_config() {
         }
         for document in &outcome.documents {
             parts.push(format!(
-                "doc:{}:{}",
+                "doc:{}:{}:{}",
                 document.doc_id,
-                document.candidates.len()
+                document.candidates.len(),
+                document.score
             ));
         }
         for ranked in &outcome.ranked_hits {
@@ -1923,7 +1937,16 @@ fn every_ranking_knob_is_threaded_from_config() {
             outcome
                 .events
                 .iter()
-                .map(|event| format!("{event:?}"))
+                .map(|event| match event {
+                    RankingEvent::Stage(stage) => format!(
+                        "{:?}",
+                        RankingEvent::Stage(StageEvent {
+                            duration_ns: 0,
+                            ..*stage
+                        })
+                    ),
+                    degraded => format!("{degraded:?}"),
+                })
                 .collect::<Vec<_>>()
                 .join(";")
         ));
@@ -2066,7 +2089,7 @@ fn every_ranking_knob_is_threaded_from_config() {
             "fusion.class_weights.conceptual.dense",
             "alpha beta gamma delta",
             |config| {
-                config.fusion.class_weights.conceptual.dense = 3.0;
+                config.fusion.class_weights.conceptual.dense = 0.1;
                 config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
             },
         ),
@@ -2101,10 +2124,10 @@ fn every_ranking_knob_is_threaded_from_config() {
             config.dedupe.enabled = false;
         }),
         ("rerank.enabled", "any", |config| {
-            config.rerank.enabled = false;
+            config.rerank.enabled = true;
         }),
         ("diversity.enabled", "any", |config| {
-            config.diversity.enabled = false;
+            config.diversity.enabled = true;
         }),
         ("snippets.enabled", "any", |config| {
             config.snippets.enabled = false;
@@ -2154,7 +2177,66 @@ fn every_ranking_knob_is_threaded_from_config() {
             config.score.enabled = true;
         }),
     ];
+    // The weight of the reranker acts only with the score and a model (R91).
+    let reranker = OrdinalReranker::new();
+    let reranked = |weight: f64| {
+        let store = small_store();
+        let (lexical, filename, vector_index) = (
+            FakeLexical { store: &store },
+            FakeFilename { store: &store },
+            FakeVector { store: &store },
+        );
+        let mut config = base_config.clone();
+        config.score.enabled = true;
+        config.rerank.enabled = true;
+        config.rerank.weight = weight;
+        let wiring = RerankWiring {
+            reranker: Some(&reranker),
+            ..RerankWiring::none()
+        };
+        let outcome = search_with_ranking_reranked(
+            &SearchParameters {
+                query: "chunk text",
+                typing: false,
+                query_vector: Some(&vector),
+                usual_difference: None,
+                limit: 10,
+                filter: None,
+                filter_support: FilterSupport::FULL,
+                allowed_files: None,
+                first_stage: FirstStage {
+                    lexical: IndexState::Ready(&lexical),
+                    filename: IndexState::Ready(&filename),
+                    vector: IndexState::Ready(&vector_index),
+                },
+                hydration: &store,
+                dedupe_hydration: None,
+                telemetry: false,
+            },
+            &config,
+            None,
+            &wiring,
+        )
+        .expect("probe run");
+        fingerprint(&outcome)
+    };
+    assert_eq!(
+        reranked(0.2),
+        reranked(0.2),
+        "two equal runs are told apart"
+    );
+    assert_ne!(
+        reranked(1.0),
+        reranked(0.2),
+        "knob rerank.weight is not observable"
+    );
+
     let threaded_names: Vec<&str> = threaded.iter().map(|(name, _, _)| *name).collect();
+    assert_eq!(
+        observe(&small_store(), "chunk text", &base_config),
+        observe(&small_store(), "chunk text", &base_config),
+        "two equal runs are told apart"
+    );
     for (name, query, apply) in &threaded {
         let mut config = base_config.clone();
         apply(&mut config);
@@ -2276,6 +2358,7 @@ fn run_ranking_reranked(
             query,
             typing: false,
             query_vector,
+            usual_difference: None,
             limit,
             filter: None,
             filter_support: FilterSupport::FULL,
@@ -2933,6 +3016,7 @@ fn run_lists(
             query,
             typing: false,
             query_vector: None,
+            usual_difference: None,
             limit: 5,
             filter: None,
             filter_support: FilterSupport::FULL,
@@ -3015,6 +3099,7 @@ fn the_first_lists_ask_no_snippet_model() {
             query: "INV20240017",
             typing: false,
             query_vector: None,
+            usual_difference: None,
             limit: 5,
             filter: None,
             filter_support: FilterSupport::FULL,
@@ -3424,6 +3509,7 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
             Some(seeky_search::DenseQuery {
                 vector: self.0.clone(),
                 timing: None,
+                usual_difference: None,
             })
         }
     }
@@ -3450,6 +3536,7 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
         query: "build log",
         typing: false,
         query_vector: None,
+        usual_difference: None,
         limit: 4,
         filter: None,
         filter_support: FilterSupport::FULL,
@@ -3594,6 +3681,7 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
             Some(DenseQuery {
                 vector: dense_vec(3),
                 timing: None,
+                usual_difference: None,
             })
         }
     }
@@ -3623,6 +3711,7 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
         query: "chunk text",
         typing: false,
         query_vector: None,
+        usual_difference: None,
         limit: 5,
         filter: None,
         filter_support: FilterSupport::FULL,
@@ -3835,6 +3924,7 @@ fn reranked_emission_reuses_refined_snippets_for_unchanged_hits() {
         query: "chunk",
         typing: false,
         query_vector: None,
+        usual_difference: None,
         limit: 4,
         filter: None,
         filter_support: FilterSupport::FULL,
@@ -3931,6 +4021,7 @@ fn reranked_emission_reports_its_own_stages_in_telemetry() {
         query: "chunk",
         typing: false,
         query_vector: None,
+        usual_difference: None,
         limit: 4,
         filter: None,
         filter_support: FilterSupport::FULL,
@@ -4040,6 +4131,7 @@ fn reranker_receives_doc_context_without_leaking_into_snippets() {
         query: "luznorte march 2026",
         typing: false,
         query_vector: Some(&[1.0, 0.0, 0.0, 0.0]),
+        usual_difference: None,
         limit: 5,
         filter: None,
         filter_support: FilterSupport::FULL,
@@ -4868,6 +4960,7 @@ fn typing_reaches_the_analysis_of_every_pass() {
             query: "chunk text",
             typing,
             query_vector: None,
+            usual_difference: None,
             limit: 4,
             filter: None,
             filter_support: FilterSupport::FULL,

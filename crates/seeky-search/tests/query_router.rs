@@ -400,6 +400,7 @@ impl Fixture {
                 query,
                 typing: false,
                 query_vector: None,
+                usual_difference: None,
                 limit,
                 filter: None,
                 filter_support: seeky_core::FilterSupport::FULL,
@@ -489,6 +490,7 @@ fn an_extension_word_is_evidence_for_files_of_that_type() {
             query: "contrato pdf",
             typing: false,
             query_vector: None,
+            usual_difference: None,
             limit: 10,
             filter: None,
             filter_support: seeky_core::FilterSupport::FULL,
@@ -773,6 +775,7 @@ fn filters_are_honored_by_every_stage() {
             query: "alpha beta",
             typing: false,
             query_vector: None,
+            usual_difference: None,
             limit: 10,
             filter: Some(&filter),
             filter_support: seeky_core::FilterSupport::FULL,
@@ -1012,6 +1015,7 @@ fn inline_filter_reaches_every_retriever_before_cap() {
                 query,
                 typing: false,
                 query_vector: Some(&[1.0]),
+                usual_difference: None,
                 limit: 10,
                 filter: None,
                 filter_support: seeky_core::FilterSupport::FULL,
@@ -1088,6 +1092,7 @@ impl DenseQuerySource for AskedForVector {
         Some(DenseQuery {
             vector: vec![1.0],
             timing: None,
+            usual_difference: None,
         })
     }
 }
@@ -1122,6 +1127,7 @@ fn a_typed_filter_that_no_file_passes_searches_nothing() {
                 query,
                 typing: false,
                 query_vector: None,
+                usual_difference: None,
                 limit: 10,
                 filter: screen.map(|(filter, _)| filter),
                 filter_support: seeky_core::FilterSupport::FULL,
@@ -1219,6 +1225,7 @@ fn a_typed_filter_costs_what_a_filter_of_the_screen_costs() {
                 query,
                 typing: false,
                 query_vector: Some(&[1.0]),
+                usual_difference: None,
                 limit: 10,
                 filter: screen,
                 filter_support: seeky_core::FilterSupport::FULL,

@@ -259,6 +259,7 @@ impl Indexes {
             query,
             typing: false,
             query_vector: vector,
+            usual_difference: None,
             limit: 10,
             filter: None,
             filter_support: FilterSupport::FULL,
@@ -465,6 +466,7 @@ impl DenseQuerySource for Embeds {
         Some(DenseQuery {
             vector: vec![1.0, 0.0],
             timing: None,
+            usual_difference: None,
         })
     }
 }

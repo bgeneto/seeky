@@ -455,6 +455,9 @@ pub struct RerankConfig {
     pub cache_capacity: usize,
     /// Latency budget in milliseconds; `None` uses the S6 remainder.
     pub latency_budget_ms: Option<u64>,
+    /// What the probability of the reranker adds to the score of a document
+    /// that it read (R91). Used only with `score.enabled`.
+    pub weight: f64,
 }
 
 impl Default for RerankConfig {
@@ -471,6 +474,7 @@ impl Default for RerankConfig {
             skip_margin: None,
             cache_capacity: 1024,
             latency_budget_ms: None,
+            weight: 0.2,
         }
     }
 }
@@ -992,6 +996,9 @@ impl RerankConfig {
             // with `enabled = false` instead (R3, R57).
             return Err(invalid("rerank.latency_budget_ms"));
         }
+        if !is_ratio(self.weight) {
+            return Err(invalid("rerank.weight"));
+        }
         Ok(())
     }
 }
@@ -1320,6 +1327,7 @@ impl RerankConfig {
             ("passages_per_document", integer(self.passages_per_document)),
             ("skip_margin", optional_number(self.skip_margin)),
             ("token_budget", integer(self.token_budget)),
+            ("weight", number(self.weight)),
         ])
     }
 }
@@ -2306,7 +2314,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "1b53cc4552d6324a81d22fd754a78bce37ab007f65d3be4de92736e8e499dd11";
+        "a352a891a40912fb19c922ff7291989259fb732069d2b4d3f60dd911b4a217fb";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -2385,6 +2393,7 @@ mod tests {
         assert_eq!(config.rerank.skip_margin, None);
         assert_eq!(config.rerank.cache_capacity, 1024);
         assert_eq!(config.rerank.latency_budget_ms, None);
+        assert!((config.rerank.weight - 0.2).abs() < f64::EPSILON);
         assert_eq!(S6_RERANK_BUDGET_MS, 500);
         // R44: the configured depth keeps the ADR-0027 ten-pair floor.
         assert!(config.rerank.max_pairs >= RERANK_PAIR_FLOOR);
@@ -2615,6 +2624,9 @@ mod tests {
             }),
             ("rerank.skip_margin", |c| c.rerank.skip_margin = Some(1.5)),
             ("rerank.cache_capacity", |c| c.rerank.cache_capacity = 0),
+            ("rerank.weight", |c| c.rerank.weight = -0.1),
+            ("rerank.weight", |c| c.rerank.weight = 1.5),
+            ("rerank.weight", |c| c.rerank.weight = f64::NAN),
             ("diversity.lambda", |c| c.diversity.lambda = 1.5),
             ("diversity.min_rel_ratio", |c| {
                 c.diversity.min_rel_ratio = -0.1;
@@ -2865,6 +2877,7 @@ mod tests {
             |c| c.document.enabled = false,
             |c| c.dedupe.passage_cosine_threshold = Some(0.95),
             |c| c.rerank.skip_margin = Some(0.5),
+            |c| c.rerank.weight = 0.35,
             |c| c.length.buckets[0].factor = 0.9,
             |c| c.query.date_locales = vec![DateLocale::En],
             |c| c.snippets.enabled = false,

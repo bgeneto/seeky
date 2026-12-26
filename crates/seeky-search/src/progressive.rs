@@ -67,6 +67,8 @@ pub struct DenseQuery {
     pub vector: Vec<f32>,
     /// Timing and provenance of the embedding, for telemetry.
     pub timing: Option<QueryEmbeddingTiming>,
+    /// The usual difference of the cosines of the model that made the vector.
+    pub usual_difference: Option<f64>,
 }
 
 /// Lazy source of the dense query vector.

@@ -405,6 +405,7 @@ impl Fixture {
                 query,
                 typing: false,
                 query_vector,
+                usual_difference: None,
                 limit: 10,
                 filter: None,
                 filter_support: seeky_core::FilterSupport::FULL,

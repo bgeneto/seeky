@@ -135,6 +135,19 @@ pub enum OutputActivation {
     Log1pRelu,
 }
 
+impl OutputActivation {
+    /// One output value of a model after this activation.
+    #[must_use]
+    pub fn apply(self, value: f32) -> f32 {
+        match self {
+            Self::None => value,
+            Self::Sigmoid => 1.0 / (1.0 + (-value).exp()),
+            Self::Relu => value.max(0.0),
+            Self::Log1pRelu => value.max(0.0).ln_1p(),
+        }
+    }
+}
+
 /// Metric of the embedding space.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -879,6 +892,11 @@ pub trait TextEmbedder: Send + Sync {
     /// Refresh an indexing session's power permission at a job boundary.
     fn refresh_indexing_power_permission(&self, _allowed: &dyn Fn() -> bool) {}
     fn dimension(&self) -> u32;
+    /// `usual_cosine_range` of the manifest of this model; `None` when the
+    /// manifest has none.
+    fn usual_cosine_range(&self) -> Option<f64> {
+        None
+    }
     fn embed_query(&self, text: &str) -> Result<TaggedVector, InferError>;
     fn embed_passages(
         &self,
@@ -926,6 +944,12 @@ pub trait CrossEncoderReranker: Send + Sync {
     /// diagnostics read this instead of the descriptor.
     fn active_provider(&self) -> ProviderKind {
         self.descriptor().provider
+    }
+
+    /// `output_activation` of the manifest of this model, which
+    /// [`Self::score_pairs`] has applied to what it returns.
+    fn output_activation(&self) -> OutputActivation {
+        OutputActivation::None
     }
 
     fn score_pairs(

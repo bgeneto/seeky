@@ -1,8 +1,8 @@
 //! The one relevance score in the search of the engine (SPEC-0010-R84, R86 to
-//! R90, R92; ADR-0110), over a real store.
+//! R92; ADR-0110), over a real store.
 //!
-//! Hardware-free: a lexical engine or a fake embedder whose vectors are all
-//! equal.
+//! Hardware-free: a lexical engine, a fake embedder whose vectors are all
+//! equal unless a test asks for others, and a fake reranker.
 
 #![allow(clippy::unwrap_used)]
 
@@ -10,8 +10,9 @@ mod common;
 
 use common::{NoopEvents, TestDir, lexical_engine};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
-    ProviderKind, QueryClass, TaggedVector, TextEmbedder,
+    ActiveModelDescriptor, CancelToken, CrossEncoderReranker, DegradeReason, GovernorHint,
+    InferError, Modality, ModelRole, Precision, ProviderKind, QueryClass, RerankOptions,
+    RerankOutcome, SkipReason, TaggedVector, TextEmbedder,
 };
 use seeky_engine::{
     Emission, Engine, EngineConfig, RankedOutcome, RankingConfig, SearchMode, SearchOptions,
@@ -27,7 +28,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 const DIMENSION: usize = 384;
 
 /// Every text has one vector, so every passage has the same cosine.
-struct EqualEmbedder(ActiveModelDescriptor, bool);
+struct EqualEmbedder(ActiveModelDescriptor, bool, Option<f64>);
 
 impl EqualEmbedder {
     fn new() -> Self {
@@ -52,7 +53,7 @@ impl EqualEmbedder {
             preprocessing: "fake".into(),
             sha256: "0".repeat(64),
         };
-        Self(descriptor, varied)
+        Self(descriptor, varied, None)
     }
 
     fn vector() -> TaggedVector {
@@ -72,6 +73,10 @@ impl TextEmbedder for EqualEmbedder {
 
     fn dimension(&self) -> u32 {
         DIMENSION as u32
+    }
+
+    fn usual_cosine_range(&self) -> Option<f64> {
+        self.2
     }
 
     fn embed_query(&self, _text: &str) -> Result<TaggedVector, InferError> {
@@ -809,5 +814,227 @@ fn a_session_gets_the_evidence_of_the_names() -> TestResult {
             .any(|update| update.stage == Emission::Refined)
     );
     engine.shutdown()?;
+    Ok(())
+}
+
+/// A logit of 40 for a passage that has the word, of -40 for every other one;
+/// without a word, every call fails.
+struct MarkedReranker(ActiveModelDescriptor, Option<&'static str>);
+
+impl MarkedReranker {
+    fn new(word: Option<&'static str>) -> Arc<Self> {
+        let mut descriptor = EqualEmbedder::new().0;
+        descriptor.role = ModelRole::Rerank;
+        Arc::new(Self(descriptor, word))
+    }
+}
+
+impl CrossEncoderReranker for MarkedReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.0
+    }
+
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        let word = self.1.ok_or(InferError::NonFiniteOutput)?;
+        Ok(passages
+            .iter()
+            .map(|text| if text.contains(word) { 40.0 } else { -40.0 })
+            .collect())
+    }
+}
+
+/// Files with and without the code `ab1234`, all with the phrase of
+/// `CODE_QUERY`, over a lexical engine. All have one modification time, so that
+/// the path breaks a tie.
+fn coded(test_dir: &TestDir) -> Result<Engine, Box<dyn Error>> {
+    let root = write_all(
+        test_dir,
+        &[
+            (
+                "code.txt",
+                "Invoice ab1234. The budget forecast among many other words of this page.",
+            ),
+            (
+                "weak.txt",
+                "The budget forecast of a long year with many other words in it, as noted.",
+            ),
+            (
+                "strong.txt",
+                "Budget forecast, budget forecast, budget forecast.",
+            ),
+            ("tie-b.txt", "Budget forecast omega."),
+            ("tie-a.txt", "Budget forecast alpha."),
+        ],
+    )?;
+    let one_time = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for entry in std::fs::read_dir(&root)? {
+        let file = std::fs::File::options().write(true).open(entry?.path())?;
+        file.set_modified(one_time)?;
+    }
+    let engine = lexical_engine(test_dir, Arc::new(NoopEvents))?;
+    engine.index_path(&root)?;
+    Ok(engine)
+}
+
+/// A code query is of class `identifier`, which asks no reranker; the quoted
+/// phrase makes it one that does.
+const CODE_QUERY: &str = "\"budget forecast\" ab1234";
+
+fn reranking() -> RankingConfig {
+    let mut config = switched_on();
+    config.rerank.enabled = true;
+    config.rerank.weight = 1.0;
+    config
+}
+
+/// SPEC-0010-R91, R88, R89: after the reranker a file with the code stays before
+/// one without, also when the other got all the reranker can give; then the
+/// final score orders, then the keys that break a tie.
+#[test]
+fn after_the_reranker_codes_come_first_then_the_score_then_the_ties() -> TestResult {
+    let test_dir = TestDir::new("score-reranked-codes")?;
+    let engine = coded(&test_dir)?;
+    engine.set_ranking_config(reranking())?;
+    engine.set_reranker_for_test(Some(MarkedReranker::new(Some("noted"))));
+    let found = ranked(&engine, CODE_QUERY)?;
+    assert_eq!(
+        found.ranking.rerank,
+        RerankOutcome::Applied {
+            pairs: 5,
+            reduced_by_budget: 0,
+            degraded: None
+        }
+    );
+    let order = files_of(&found);
+    assert_eq!(order[..2], ["code.txt", "weak.txt"], "{order:?}");
+    let at = |file: &str| order.iter().position(|name| name == file).unwrap();
+    assert_eq!(at("tie-b.txt"), at("tie-a.txt") + 1, "{order:?}");
+    assert_eq!(
+        parts_of(&found, "tie-a.txt").0.to_bits(),
+        parts_of(&found, "tie-b.txt").0.to_bits()
+    );
+    assert_eq!(
+        found.ranking.score.last().unwrap().emission,
+        Emission::Reranked
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// The results and the ranked units, with every bit of their scores.
+fn list_of(outcome: &RankedOutcome) -> Result<(String, String), Box<dyn Error>> {
+    Ok((
+        serde_json::to_string(&outcome.outcome.response.hits)?,
+        format!("{:?}", outcome.ranking.hits),
+    ))
+}
+
+/// SPEC-0010-R91, R48: a reranker that is skipped or that fails leaves the list
+/// of `Refined` as it is.
+#[test]
+fn a_skipped_or_failed_reranker_leaves_the_list_bit_for_bit() -> TestResult {
+    let test_dir = TestDir::new("score-reranker-fails")?;
+    let engine = coded(&test_dir)?;
+    engine.set_ranking_config(switched_on())?;
+    let refined = list_of(&ranked(&engine, CODE_QUERY)?)?;
+
+    engine.set_ranking_config(reranking())?;
+    let skipped = ranked(&engine, CODE_QUERY)?;
+    assert_eq!(
+        skipped.ranking.rerank,
+        RerankOutcome::Skipped {
+            reason: SkipReason::NoModel
+        }
+    );
+    assert_eq!(list_of(&skipped)?, refined);
+
+    engine.set_reranker_for_test(Some(MarkedReranker::new(None)));
+    let failed = ranked(&engine, CODE_QUERY)?;
+    assert_eq!(
+        failed.ranking.rerank,
+        RerankOutcome::Applied {
+            pairs: 0,
+            reduced_by_budget: 0,
+            degraded: Some(DegradeReason::RerankerError)
+        }
+    );
+    assert_eq!(list_of(&failed)?, refined);
+
+    let session = engine.start_search(&request(CODE_QUERY), &SearchSessionOptions::default())?;
+    let updates = drain(&session);
+    let hits_of = |stage: fn(&SearchUpdate) -> bool| -> Result<String, Box<dyn Error>> {
+        let update = updates
+            .iter()
+            .find(|update| stage(update))
+            .ok_or("a list")?;
+        Ok(serde_json::to_string(&update.response.hits)?)
+    };
+    assert_eq!(
+        hits_of(|update| update.is_final)?,
+        hits_of(|update| update.stage == Emission::Refined)?
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R86, R92: the usual difference of the model is the smallest divisor
+/// of the meaning part, in the search that the evaluation runs and in one of the
+/// application.
+#[test]
+fn the_usual_difference_of_the_model_scales_the_meaning() -> TestResult {
+    let mut meaning = Vec::new();
+    for (name, usual) in [("score-no-usual", None), ("score-usual", Some(1.0))] {
+        let test_dir = TestDir::new(name)?;
+        let root = write_all(
+            &test_dir,
+            &[
+                ("a.txt", "Budget forecast."),
+                ("b.txt", "Budget forecast of the year."),
+                ("c.txt", "The budget forecast of a year with many words."),
+            ],
+        )?;
+        let mut embedder = EqualEmbedder::varied(true);
+        embedder.2 = usual;
+        let engine = Engine::open_with_embedder_for_test(
+            EngineConfig {
+                data_dir: test_dir.join("data"),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+            Arc::new(embedder),
+        )?;
+        engine.index_path(&root)?;
+        engine.set_ranking_config(switched_on())?;
+        let found = ranked(&engine, "budget forecast")?;
+        let list = found.ranking.score.last().unwrap();
+        assert_eq!(list.usual_difference, usual);
+        let range = list.meaning_list.ok_or("a list by meaning")?;
+        let spread = range.highest - range.lowest;
+        assert!(spread > 0.0 && spread < 0.5, "{spread}");
+        let highest = list.results.iter().map(|r| r.meaning).fold(0.0, f64::max);
+        meaning.push((highest, spread));
+
+        let session = engine.start_search(
+            &request("budget forecast"),
+            &SearchSessionOptions::default(),
+        )?;
+        let last = drain(&session).pop().ok_or("a list")?;
+        assert_eq!(
+            serde_json::to_string(&last.response.hits)?,
+            serde_json::to_string(&found.outcome.response.hits)?
+        );
+        engine.shutdown()?;
+    }
+    let [(without, spread), (with, _)] = meaning[..] else {
+        return Err("two engines".into());
+    };
+    assert!((without - 0.5).abs() < 1e-9, "{without}");
+    assert!((with - 0.5 * spread).abs() < 1e-9, "{with}");
     Ok(())
 }

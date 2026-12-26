@@ -2,13 +2,12 @@
 //! (SPEC-0005-R13, ADR-0027).
 
 use crate::Result;
-use crate::embedder::apply_activation;
 use crate::manifest::ParityRecord;
 use crate::session::{NamedTensor, SessionRunner};
 use crate::tokens::{TokenizerBackend, pad_batch, prompt_for, with_prompt};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, ComponentIo, CrossEncoderReranker, InferError,
-    PromptTemplates, ProviderKind, RerankOptions, TensorRole,
+    OutputActivation, PromptTemplates, ProviderKind, RerankOptions, TensorRole,
 };
 use std::sync::{Arc, Mutex};
 
@@ -146,6 +145,10 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
         self.descriptor.provider
     }
 
+    fn output_activation(&self) -> OutputActivation {
+        self.io.output_activation
+    }
+
     fn score_pairs(
         &self,
         query: &str,
@@ -243,7 +246,7 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
                 if !value.is_finite() {
                     return Err(InferError::NonFiniteOutput);
                 }
-                scores[*original_index] = apply_activation(self.io.output_activation, value);
+                scores[*original_index] = self.io.output_activation.apply(value);
             }
         }
         // Pooling metadata is unused for logits.
@@ -312,6 +315,21 @@ mod tests {
     fn reranker(session: Box<dyn SessionRunner>, max_tokens: u32) -> OrtCrossEncoderReranker {
         let tokenizer: Arc<FakeTokenizer> = Arc::new(FakeTokenizer::new(max_tokens));
         OrtCrossEncoderReranker::new(descriptor(), io(), None, tokenizer, session)
+    }
+
+    // SPEC-0010-R91
+    #[test]
+    fn the_reranker_says_the_activation_of_its_manifest() {
+        for activation in [OutputActivation::None, OutputActivation::Sigmoid] {
+            let mut io = io();
+            io.output_activation = activation;
+            let tokenizer: Arc<FakeTokenizer> = Arc::new(FakeTokenizer::new(64));
+            let session = Box::new(FailOnce {
+                calls: AtomicUsize::new(0),
+            });
+            let reranker = OrtCrossEncoderReranker::new(descriptor(), io, None, tokenizer, session);
+            assert_eq!(reranker.output_activation(), activation);
+        }
     }
 
     /// Fake whose first call fails, later calls succeed.

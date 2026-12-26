@@ -33,6 +33,9 @@ pub(crate) struct PoolRequest<'a> {
     /// The matcher of the highlights, for the words that a limit left out.
     pub words: &'a QueryWords,
     pub config: &'a RankingConfig,
+    /// The usual difference of the cosines of the model that made the query
+    /// vector (R86).
+    pub usual_difference: Option<f64>,
 }
 
 /// The candidates of one list, best first.
@@ -126,9 +129,7 @@ pub(crate) fn scored(
         Some(_) => meanings(&kept, &cosines, request.vectors, unanswered)?,
         None => Vec::new(),
     };
-    // The manifest of the model has the usual difference of its cosines; the
-    // search does not get it yet.
-    let usual_difference = None;
+    let usual_difference = request.usual_difference;
     let list = range.map(|range| MeaningList {
         lowest: range.lowest,
         highest: range.highest,

@@ -23,9 +23,9 @@ use crate::document::DocumentGroup;
 use crate::document::length;
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, CrossEncoderReranker, DegradeReason, Emission, InferError,
-    LengthConfig, QueryClass, RERANK_PAIR_FLOOR, RankingEvent, RankingStage, RerankConfig,
-    RerankOptions, RerankOutcome, RetrieverKind, S6_RERANK_BUDGET_MS, SkipReason, UnitRef,
-    sha256_hex_bytes,
+    LengthConfig, OutputActivation, QueryClass, RERANK_PAIR_FLOOR, RankingEvent, RankingStage,
+    RerankConfig, RerankOptions, RerankOutcome, RetrieverKind, S6_RERANK_BUDGET_MS, SkipReason,
+    UnitRef, sha256_hex_bytes,
 };
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -297,6 +297,8 @@ pub struct RerankRequest<'a> {
     pub texts: &'a BTreeMap<UnitRef, &'a str>,
     /// Length configuration: the cross-encoder bucket calibration (R36).
     pub length: &'a LengthConfig,
+    /// Give each score as a probability, before the factor of R36 (R91).
+    pub probability: bool,
     /// Rolling per-pair cost estimate in milliseconds; `None` until measured.
     pub per_pair_ms: Option<f64>,
     /// Where the pass reports the per-pair cost it measured (S3.4).
@@ -479,6 +481,12 @@ pub fn run(
     }
 
     let variant = variant_identity(reranker.descriptor());
+    let activation = request.probability.then(|| reranker.output_activation());
+    // The cache keeps the model's own score; this is what the pass makes of it.
+    let read = |raw: f32, text: &str| {
+        let value = activation.map_or(raw, |activation| probability(raw, activation));
+        calibrated_score(value, text, request.length)
+    };
     let query_digest = sha256_hex_bytes(request.query.as_bytes());
     let mut scores: BTreeMap<UnitRef, f32> = BTreeMap::new();
     let mut uncached: Vec<(UnitRef, String, &str)> = Vec::with_capacity(pairs.len());
@@ -492,7 +500,7 @@ pub fn run(
         };
         match cache.get(&key) {
             Some(score) => {
-                scores.insert(*unit, calibrated_score(score, text, request.length)?);
+                scores.insert(*unit, read(score, text)?);
                 cache_hits += 1;
             }
             None => uncached.push((*unit, passage_digest, text)),
@@ -633,7 +641,7 @@ pub fn run(
         // rolling estimate upward.
         measured_per_pair = Some(total_uncached_cost_ms / total_uncached_pairs as f64);
         for ((unit, passage_digest, text), value) in batch.iter().zip(values) {
-            scores.insert(*unit, calibrated_score(value, text, request.length)?);
+            scores.insert(*unit, read(value, text)?);
             cache.insert(
                 CacheKey {
                     query: query_digest.clone(),
@@ -672,6 +680,19 @@ pub fn run(
         applied: true,
         duration_ns,
     })
+}
+
+/// The probability that one score of the model stands for (SPEC-0010-R91).
+///
+/// `score_pairs` has applied the activation of the manifest already, so only a
+/// logit is left to change. The manifest says which it is, never the value.
+fn probability(score: f32, activation: OutputActivation) -> f32 {
+    match activation {
+        OutputActivation::Sigmoid => score,
+        OutputActivation::None | OutputActivation::Relu | OutputActivation::Log1pRelu => {
+            OutputActivation::Sigmoid.apply(score)
+        }
+    }
 }
 
 /// Cross-encoder length calibration of one model score (R36, R39).
@@ -962,6 +983,7 @@ mod tests {
             documents,
             texts,
             length: default_length(),
+            probability: false,
             per_pair_ms: None,
             cost_sink: None,
             skip: None,

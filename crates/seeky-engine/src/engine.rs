@@ -6178,9 +6178,9 @@ impl Engine {
             found: &Cell::default(),
         }
         .dense_query();
-        let (query_vector, query_embedding) = match dense {
-            Some(query) => (Some(query.vector), query.timing),
-            None => (None, None),
+        let (query_vector, usual_difference, query_embedding) = match dense {
+            Some(query) => (Some(query.vector), query.usual_difference, query.timing),
+            None => (None, None, None),
         };
 
         let filter = match &options.filters {
@@ -6226,6 +6226,7 @@ impl Engine {
                     query: &request.query,
                     typing: request.typing,
                     query_vector: query_vector.as_deref(),
+                    usual_difference,
                     limit,
                     filter: filter.as_ref(),
                     filter_support: FilterSupport::FULL,
@@ -7858,6 +7859,7 @@ fn run_session_pass(
         query: &job.query,
         typing: job.typing,
         query_vector: None,
+        usual_difference: None,
         limit: job.limit,
         filter: job.filter.as_ref(),
         filter_support: FilterSupport::FULL,
@@ -8082,6 +8084,7 @@ impl DenseQuerySource for PassDense<'_> {
         drop(snapshot);
         let embedder = self.inner.engine.lock().ok()?.clone()?;
         let identity = embedder.descriptor().model_identity();
+        let usual_difference = embedder.usual_cosine_range();
         let key = self
             .cached
             .then(|| query_cache_key(embedder.descriptor(), self.query));
@@ -8091,6 +8094,7 @@ impl DenseQuerySource for PassDense<'_> {
         {
             return Some(DenseQuery {
                 vector,
+                usual_difference,
                 timing: self.telemetry.then_some(QueryEmbeddingTiming {
                     duration_ns: 0,
                     cache_hit: true,
@@ -8112,6 +8116,7 @@ impl DenseQuerySource for PassDense<'_> {
         }
         Some(DenseQuery {
             vector,
+            usual_difference,
             timing: self.telemetry.then_some(QueryEmbeddingTiming {
                 duration_ns,
                 cache_hit: false,

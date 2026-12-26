@@ -445,6 +445,7 @@ fn run(
         query,
         typing: false,
         query_vector: Some(&query_vector),
+        usual_difference: None,
         limit: 50,
         filter: None,
         filter_support: seeky_core::FilterSupport::FULL,
