@@ -70,10 +70,12 @@ Deterministic, sub-millisecond, multilingual:
   (the original query is kept for dense/reranker input).
 - Quoted phrases → exact phrase constraints; must be preserved through every
   stage (exact-match candidates are never dropped by neural stages).
-- **Identifier detection** (UUIDs, hashes, codes, version strings, e-mail-like
-  tokens, paths) → lexical/filename emphasis, dense optional.
-- **Filename-like detection** (extensions, path separators, camel/snake case) →
-  filename retriever emphasis.
+- **Identifier detection** (UUIDs, hashes, letters with at least three digits,
+  version strings, e-mail-like tokens, paths that end in the name of a file) →
+  lexical/filename emphasis, dense optional.
+- **Filename-like detection** (the name of a file with its extension, a path that
+  ends in one, snake case) → filename retriever emphasis. An extension typed as a
+  word is a word.
 - Inline filters: `ext:pdf`, `in:<folder>`, date expressions (pt/en) → metadata
   pre-filters pushed into every retriever (filtering after retrieval destroys
   recall).

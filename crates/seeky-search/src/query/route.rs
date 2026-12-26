@@ -56,9 +56,7 @@ pub const fn is_filename(rule: QueryRule) -> bool {
         rule,
         QueryRule::FilenameExtension
             | QueryRule::FilenamePathSeparator
-            | QueryRule::FilenameCamelCase
             | QueryRule::FilenameSnakeCase
-            | QueryRule::FilenameKnownItemShape
     )
 }
 

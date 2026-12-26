@@ -86,6 +86,7 @@ longer say how fast Seeky is. S6.10 of the plan measures S1 to S5 again.
 | 8 | `in:` takes the name of a folder, at any depth and below any registered folder, without regard to case and accents. Until now it needed the exact path from the only registered folder | [0106](../adr/0106-every-file-can-be-found.md), decision 7 |
 | 9 | Quotes, `+`, `-`, `AND`, and `OR` also read the name of a file, its extension, and the names of its folders below the registered one. Until now they read the text only | [0106](../adr/0106-every-file-can-be-found.md), decision 8 |
 | 10 | Files with the same text are joined before the lists are fused: they take one place, give their evidence together, and the one whose name was searched, else the newest, is shown. Equal passages of different documents both stay, and a text counts as repeated by different documents only | [0106](../adr/0106-every-file-can-be-found.md), decision 9 |
+| 11 | What makes a query a search for a code or for a name: a code has at least three digits that are no year and no date; only the name of a file with its extension, a path to one, and snake case ask for names; four different words make a question. Until now `aula10`, `covid-19`, `e/ou`, `java`, and `GitHub` changed the weights, and function words and repeated words counted | [0109](../adr/0109-the-words-of-a-query-are-read-once.md), decisions 8 and 9 |
 
 ## How to keep this table
 

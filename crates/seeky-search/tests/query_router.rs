@@ -1287,16 +1287,17 @@ fn cases() -> Vec<Case> {
             class: QueryClass::Navigational,
         },
         Case {
+            // `ext:` narrows the files; it makes no search for names (R16).
             query: "budget ext:pdf",
             language: "en",
             category: "filter",
-            class: QueryClass::Navigational,
+            class: QueryClass::Mixed,
         },
         Case {
             query: "report ext:docx",
             language: "en",
             category: "filter",
-            class: QueryClass::Navigational,
+            class: QueryClass::Mixed,
         },
         Case {
             query: "budget 2026-11-01..2026-12-01",

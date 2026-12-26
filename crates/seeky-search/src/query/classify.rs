@@ -14,37 +14,6 @@ pub fn has_path_separator(token: &str) -> bool {
     token.contains(['/', '\\']) && token.split(['/', '\\']).any(|part| !part.is_empty())
 }
 
-/// The identifier rule that matches a token, checked in table order.
-///
-/// Order matters only for reporting: a UUID is also a code-shaped token, and
-/// the table names the most specific match first.
-#[must_use]
-pub fn identifier_rule(token: &str) -> Option<QueryRule> {
-    let token = trim_token(token);
-    if token.is_empty() || token.chars().any(char::is_whitespace) {
-        return None;
-    }
-    if is_uuid(token) {
-        return Some(QueryRule::IdentifierUuid);
-    }
-    if is_hash(token) {
-        return Some(QueryRule::IdentifierHash);
-    }
-    if is_version(token) {
-        return Some(QueryRule::IdentifierVersion);
-    }
-    if is_email(token) {
-        return Some(QueryRule::IdentifierEmail);
-    }
-    if has_path_separator(token) {
-        return Some(QueryRule::IdentifierPath);
-    }
-    if is_code(token) {
-        return Some(QueryRule::IdentifierCode);
-    }
-    None
-}
-
 /// A token without the punctuation at both ends. A path separator stays, and
 /// so does `°`, which makes `1°` an ordinal.
 #[must_use]
@@ -54,13 +23,15 @@ pub(crate) fn trim_punctuation(token: &str) -> &str {
     })
 }
 
-/// The rule that makes a token a code, if one does (SPEC-0010-R83). The
-/// punctuation around it is not part of it: `(XT-6578),` is a code.
+/// The identifier rule that matches a token, checked in table order: what a
+/// code is (SPEC-0010-R83). The punctuation around a token is not part of it:
+/// `(XT-6578),` is a code.
 ///
-/// `extensions` is the registry of the index: a path is a code when it ends in
-/// the name of a file.
+/// Order matters only for reporting: a UUID is also a code-shaped token, and
+/// the table names the most specific match first. `extensions` is the registry
+/// of the index: a path is a code when it ends in the name of a file.
 #[must_use]
-pub(crate) fn code_rule(token: &str, extensions: &[String]) -> Option<QueryRule> {
+pub fn identifier_rule(token: &str, extensions: &[String]) -> Option<QueryRule> {
     let token = trim_punctuation(token);
     if token.is_empty() || token.chars().any(char::is_whitespace) {
         return None;
@@ -78,10 +49,17 @@ pub(crate) fn code_rule(token: &str, extensions: &[String]) -> Option<QueryRule>
         return Some(QueryRule::IdentifierEmail);
     }
     if has_path_separator(token) {
-        let last = token.rsplit(['/', '\\']).next().unwrap_or_default();
-        return is_file_name(last, extensions).then_some(QueryRule::IdentifierPath);
+        return ends_in_file_name(token, extensions).then_some(QueryRule::IdentifierPath);
     }
     has_code_shape(token).then_some(QueryRule::IdentifierCode)
+}
+
+/// Whether the last part of a path is the name of a file.
+fn ends_in_file_name(path: &str, extensions: &[String]) -> bool {
+    is_file_name(
+        path.rsplit(['/', '\\']).next().unwrap_or_default(),
+        extensions,
+    )
 }
 
 /// Whether a name ends in an extension of the registry.
@@ -132,45 +110,25 @@ fn has_small_before_capital(token: &str) -> bool {
         .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
 }
 
-/// The filename-like rule that matches a token, checked in table order.
+/// The filename-like rule that matches a token, checked in table order
+/// (SPEC-0010-R16).
 ///
 /// `extensions` is the lowercase, dotless extension set recorded in the index
-/// metadata; an empty set recognises no extension token (never a hardcoded
-/// list). A path separator is recognised without the registry because it is a
-/// syntax fact of the query.
+/// metadata; an empty set recognises no name of a file (never a hardcoded
+/// list).
 #[must_use]
 pub fn filename_rule(token: &str, extensions: &[String]) -> Option<QueryRule> {
     let token = trim_token(token);
-    if token.is_empty() {
-        return None;
-    }
     if has_path_separator(token) {
-        return Some(QueryRule::FilenamePathSeparator);
+        return ends_in_file_name(token, extensions).then_some(QueryRule::FilenamePathSeparator);
     }
-    if let Some(extension) = trailing_extension(token)
-        && extensions
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(extension))
-    {
+    if is_file_name(token, extensions) {
         return Some(QueryRule::FilenameExtension);
     }
     if is_snake_case(token) {
         return Some(QueryRule::FilenameSnakeCase);
     }
-    if is_camel_case(token) {
-        return Some(QueryRule::FilenameCamelCase);
-    }
     None
-}
-
-/// Whether two adjacent tokens have the `<name> <ext>` known-item shape.
-#[must_use]
-pub fn is_known_item_pair(name: &str, extension: &str, extensions: &[String]) -> bool {
-    !name.is_empty()
-        && !extension.contains('.')
-        && extensions
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(extension))
 }
 
 /// Everything the class table reads; all of it is analysis output, never text
@@ -181,11 +139,10 @@ pub struct ClassInput<'a> {
     pub identifiers: &'a [QueryRule],
     /// Whether a filename-like rule matched.
     pub filename_like: bool,
-    /// Whether a `<name> <ext>` pair matched.
-    pub known_item_shape: bool,
     /// Analysis term count per quoted phrase.
     pub phrase_term_counts: &'a [usize],
-    /// Folded content terms the analysis kept.
+    /// The different words of the person: the parts of the query that gave a
+    /// concept which is no function word (R19).
     pub content_terms: usize,
 }
 
@@ -198,10 +155,10 @@ pub fn classify(input: &ClassInput<'_>, rules: &QueryClassRules) -> (QueryClass,
     {
         return (QueryClass::Identifier, QueryRule::ClassIdentifier);
     }
-    // Row 2: known-item shape, filename-like, or one short quoted phrase.
+    // Row 2: filename-like, or one short quoted phrase.
     let single_short_phrase = input.phrase_term_counts.len() == 1
         && input.phrase_term_counts[0] <= rules.navigational_max_phrase_terms;
-    if input.filename_like || input.known_item_shape || single_short_phrase {
+    if input.filename_like || single_short_phrase {
         return (QueryClass::Navigational, QueryRule::ClassNavigational);
     }
     // Row 3: broad topical query.
@@ -262,22 +219,6 @@ fn is_uuid(token: &str) -> bool {
 fn is_hash(token: &str) -> bool {
     let length = token.chars().count();
     matches!(length, 32 | 40 | 64) && token.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-fn is_code(token: &str) -> bool {
-    let length = token.chars().count();
-    if !(4..=32).contains(&length) {
-        return false;
-    }
-    if !token
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
-        return false;
-    }
-    let digit = token.chars().any(|c| c.is_ascii_digit());
-    let letter = token.chars().any(|c| c.is_ascii_alphabetic());
-    digit && letter && !is_iso_date(token)
 }
 
 /// `YYYY-MM-DD` is a date, never a code (§5.2, "not a date").
@@ -348,19 +289,6 @@ fn is_email(token: &str) -> bool {
     !token.chars().any(char::is_whitespace)
 }
 
-fn trailing_extension(token: &str) -> Option<&str> {
-    let trimmed = trim_token(token);
-    let (stem, extension) = trimmed.rsplit_once('.')?;
-    // `.pdf` is an extension token; a trailing or embedded dot alone is not.
-    if extension.is_empty() || (stem.is_empty() && !trimmed.starts_with('.')) {
-        return None;
-    }
-    if extension.chars().count() > 16 || !extension.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some(extension)
-}
-
 fn is_snake_case(token: &str) -> bool {
     token.chars().count() >= 3
         && token.contains('_')
@@ -370,12 +298,6 @@ fn is_snake_case(token: &str) -> bool {
         && token
             .split('_')
             .all(|part| !part.is_empty() && part.chars().any(|c| c.is_ascii_alphanumeric()))
-}
-
-fn is_camel_case(token: &str) -> bool {
-    token.chars().count() >= 4
-        && token.chars().all(|c| c.is_ascii_alphabetic())
-        && has_small_before_capital(token)
 }
 
 #[cfg(test)]
@@ -408,6 +330,7 @@ mod tests {
             ),
             ("ERR-4031A", QueryRule::IdentifierCode),
             ("INV20240017", QueryRule::IdentifierCode),
+            ("xt-6578", QueryRule::IdentifierCode),
             ("v1.2", QueryRule::IdentifierVersion),
             ("v2.0.1", QueryRule::IdentifierVersion),
             ("1.4.0-beta", QueryRule::IdentifierVersion),
@@ -416,7 +339,11 @@ mod tests {
             (r"Reports\2024\annual.pdf", QueryRule::IdentifierPath),
         ];
         for (token, rule) in table {
-            assert_eq!(identifier_rule(token), Some(*rule), "{token}");
+            assert_eq!(
+                identifier_rule(token, &extensions()),
+                Some(*rule),
+                "{token}"
+            );
         }
         // Non-identifier tokens stay unrecognised.
         for token in [
@@ -429,13 +356,19 @@ mod tests {
             "é",
             "v1",
             "1.2.3.4",
+            "aula10",
+            "covid-19",
+            "relatorio2024",
+            "NotaFiscal123",
+            "e/ou",
+            "docs/plans",
         ] {
-            assert_eq!(identifier_rule(token), None, "{token}");
+            assert_eq!(identifier_rule(token, &extensions()), None, "{token}");
         }
     }
 
     fn is_a_code(token: &str) -> bool {
-        code_rule(token, &extensions()).is_some()
+        identifier_rule(token, &extensions()).is_some()
     }
 
     #[test]
@@ -476,7 +409,7 @@ mod tests {
         // SPEC-0010-R83.
         for code in ["xt-6578", "xt6578", "err-4031a", "notafiscal123"] {
             assert_eq!(
-                code_rule(code, &[]),
+                identifier_rule(code, &[]),
                 Some(QueryRule::IdentifierCode),
                 "{code}"
             );
@@ -526,35 +459,45 @@ mod tests {
         // SPEC-0010-R83.
         for path in ["Reports/2024/annual.pdf", r"Reports\annual.PDF"] {
             assert_eq!(
-                code_rule(path, &extensions()),
+                identifier_rule(path, &extensions()),
                 Some(QueryRule::IdentifierPath),
                 "{path}"
             );
         }
         for text in ["e/ou", "docs/plans", "docs/.pdf", "a.pdf/", "and/or.exe"] {
-            assert_eq!(code_rule(text, &extensions()), None, "{text}");
+            assert_eq!(identifier_rule(text, &extensions()), None, "{text}");
         }
-        assert_eq!(code_rule("Reports/annual.pdf", &[]), None);
+        assert_eq!(identifier_rule("Reports/annual.pdf", &[]), None);
     }
 
     #[test]
     fn filename_like_detection_matches_the_rule_table() {
-        // SPEC-0010-R16: extension tokens, separators, camel and snake case.
+        // SPEC-0010-R16: the name of a file, a path to one, and snake case.
         let extensions = extensions();
         let table: &[(&str, QueryRule)] = &[
             ("report.pdf", QueryRule::FilenameExtension),
-            (".PDF", QueryRule::FilenameExtension),
-            ("contracts/2024", QueryRule::FilenamePathSeparator),
-            (r"contracts\2024", QueryRule::FilenamePathSeparator),
+            ("Report.PDF", QueryRule::FilenameExtension),
+            ("contracts/2024.txt", QueryRule::FilenamePathSeparator),
+            (r"contracts\report.docx", QueryRule::FilenamePathSeparator),
             ("annual_report", QueryRule::FilenameSnakeCase),
-            ("ReportPdf", QueryRule::FilenameCamelCase),
-            ("eBay", QueryRule::FilenameCamelCase),
         ];
         for (token, rule) in table {
             assert_eq!(filename_rule(token, &extensions), Some(*rule), "{token}");
         }
-        // Every non-matching shape stays non-filename-like.
-        for token in ["annual", "report", "2024", "renewal", "Renovacao"] {
+        // An extension typed as a word, a folder, and a capital inside a word
+        // make no search for names.
+        for token in [
+            "annual",
+            "report",
+            "2024",
+            "pdf",
+            ".PDF",
+            "contracts/2024",
+            "e/ou",
+            "ReportPdf",
+            "GitHub",
+            "report.exe",
+        ] {
             assert_eq!(filename_rule(token, &extensions), None, "{token}");
         }
     }
@@ -567,9 +510,6 @@ mod tests {
             filename_rule("report.pdf", &["pdf".to_string()]),
             Some(QueryRule::FilenameExtension)
         );
-        assert!(is_known_item_pair("report", "pdf", &extensions()));
-        assert!(!is_known_item_pair("report", "pdf", &[]));
-        assert!(!is_known_item_pair("report", "pdf.", &extensions()));
     }
 
     #[test]
@@ -583,7 +523,6 @@ mod tests {
             class(ClassInput {
                 identifiers: &identifier,
                 filename_like: false,
-                known_item_shape: false,
                 phrase_term_counts: &[],
                 content_terms: 0,
             }),
@@ -594,7 +533,6 @@ mod tests {
             class(ClassInput {
                 identifiers: &[],
                 filename_like: true,
-                known_item_shape: false,
                 phrase_term_counts: &[3],
                 content_terms: 1,
             }),
@@ -605,7 +543,6 @@ mod tests {
             class(ClassInput {
                 identifiers: &[],
                 filename_like: false,
-                known_item_shape: false,
                 phrase_term_counts: &[3],
                 content_terms: 0,
             }),
@@ -616,7 +553,6 @@ mod tests {
             class(ClassInput {
                 identifiers: &[],
                 filename_like: false,
-                known_item_shape: false,
                 phrase_term_counts: &[],
                 content_terms: 4,
             }),
@@ -627,7 +563,6 @@ mod tests {
             class(ClassInput {
                 identifiers: &[],
                 filename_like: false,
-                known_item_shape: false,
                 phrase_term_counts: &[],
                 content_terms: 3,
             }),
@@ -639,7 +574,6 @@ mod tests {
             class(ClassInput {
                 identifiers: &identifier,
                 filename_like: false,
-                known_item_shape: false,
                 phrase_term_counts: &[5],
                 content_terms: 9,
             }),
@@ -655,7 +589,6 @@ mod tests {
                 &ClassInput {
                     identifiers: &[],
                     filename_like: false,
-                    known_item_shape: false,
                     phrase_term_counts: &[],
                     content_terms: 2,
                 },
@@ -673,7 +606,6 @@ mod tests {
             &ClassInput {
                 identifiers: &[],
                 filename_like: false,
-                known_item_shape: false,
                 phrase_term_counts: &[],
                 content_terms: 1,
             },
@@ -705,9 +637,8 @@ mod tests {
             "A1B2C3D4E5F6",
         ];
         for token in hostile {
-            let _ = identifier_rule(token);
+            let _ = identifier_rule(token, &extensions);
             let _ = filename_rule(token, &extensions);
-            let _ = is_known_item_pair(token, token, &extensions);
         }
     }
 }

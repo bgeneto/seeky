@@ -667,7 +667,9 @@ pub struct QueryClassRules {
     pub identifier_requires_no_phrase: bool,
     /// Maximum terms of a single quoted phrase that still reads navigational.
     pub navigational_max_phrase_terms: usize,
-    /// Minimum analyzed content terms of a conceptual query.
+    /// Minimum content terms of a conceptual query: the different words of the
+    /// person that are concepts, so that function words and repetitions do not
+    /// count and the pieces of one word count once (SPEC-0010-R19).
     pub conceptual_min_terms: usize,
 }
 
@@ -1519,7 +1521,7 @@ pub struct QueryAnalysis {
     /// Strict Boolean/phrase predicate when explicit operators or quoted
     /// phrases are present; `None` for unconstrained hybrid queries (ADR-0055).
     pub boolean: Option<crate::BooleanExpr>,
-    /// Identifier-shaped tokens.
+    /// The codes of the query, as typed (SPEC-0010-R83).
     pub identifiers: Vec<String>,
     /// Whether a filename-like token was detected.
     pub filename_like: bool,
@@ -1560,24 +1562,20 @@ pub enum QueryRule {
     IdentifierUuid,
     /// A 32, 40, or 64 character hexadecimal hash.
     IdentifierHash,
-    /// A mixed digit/letter code token, 4–32 characters.
+    /// Letters with at least three digits, 4–32 characters (SPEC-0010-R83).
     IdentifierCode,
     /// A `v?<digits>.<digits>(.<digits>)?(-<alnum>)?` version token.
     IdentifierVersion,
     /// A local-part `@` domain with a dot.
     IdentifierEmail,
-    /// A token with a path separator and one component.
+    /// A path that ends in the name of a file.
     IdentifierPath,
-    /// A recognised extension token (`.pdf`, `ext:pdf`).
+    /// The name of a file with an extension of the index (`report.pdf`).
     FilenameExtension,
-    /// A path separator in the query.
+    /// A path that ends in the name of a file.
     FilenamePathSeparator,
-    /// A camelCase or PascalCase token.
-    FilenameCamelCase,
     /// A snake_case token.
     FilenameSnakeCase,
-    /// A `<name> <ext>` known-item shape.
-    FilenameKnownItemShape,
     /// An `ext:` inline filter.
     FilterExtension,
     /// An `in:` inline filter.
@@ -1615,9 +1613,7 @@ impl QueryRule {
             Self::IdentifierPath => "identifier_path",
             Self::FilenameExtension => "filename_extension",
             Self::FilenamePathSeparator => "filename_path_separator",
-            Self::FilenameCamelCase => "filename_camel_case",
             Self::FilenameSnakeCase => "filename_snake_case",
-            Self::FilenameKnownItemShape => "filename_known_item_shape",
             Self::FilterExtension => "filter_extension",
             Self::FilterFolder => "filter_folder",
             Self::FilterDate => "filter_date",

@@ -2,10 +2,11 @@
 //!
 //! [`analyze`] is total: it normalizes to NFC, extracts balanced quoted phrases,
 //! detects identifier- and filename-like tokens, removes inline metadata filters,
-//! and assigns exactly one class with its stage budget. It never reads the wall
-//! clock and never asks the index: the only inputs beyond the query are the
-//! query configuration and a caller-supplied [`QueryEnvironment`] (the UTC
-//! `now`, the index's extension registry, and the folders that `in:` can name).
+//! reads the words into concepts, and assigns exactly one class with its stage
+//! budget. It never reads the wall clock and never asks the index: the only
+//! inputs beyond the query are the query configuration and a caller-supplied
+//! [`QueryEnvironment`] (the UTC `now`, the index's extension registry, and the
+//! folders that `in:` can name).
 //!
 //! The v1 lexical term rule is unchanged in shape: alphanumeric runs of at least
 //! two characters in query order, adjacent duplicates collapsed by
@@ -152,29 +153,14 @@ fn assemble(
     let mut filename_like = false;
     let mut filename_rules: Vec<QueryRule> = Vec::new();
     for word in &words {
-        if let Some(rule) = classify::identifier_rule(word) {
-            identifiers.push((*word).to_string());
+        if let Some(rule) = classify::identifier_rule(word, extensions) {
+            identifiers.push(classify::trim_punctuation(word).to_string());
             identifier_rules.push(rule);
         }
         if let Some(rule) = classify::filename_rule(word, extensions) {
             filename_like = true;
             push_once(&mut filename_rules, rule);
         }
-    }
-    // `ext:` is a recognised extension token too (§5.2).
-    if parsed.rules.contains(&QueryRule::FilterExtension) {
-        filename_like = true;
-    }
-    // A path separator is an identifier-table row *and* a filename-like fact.
-    if identifier_rules.contains(&QueryRule::IdentifierPath) {
-        filename_like = true;
-        push_once(&mut filename_rules, QueryRule::FilenamePathSeparator);
-    }
-    let known_item_shape = words
-        .windows(2)
-        .any(|pair| classify::is_known_item_pair(pair[0], pair[1], extensions));
-    if known_item_shape {
-        push_once(&mut filename_rules, QueryRule::FilenameKnownItemShape);
     }
     rules.extend(filename_rules);
     rules.extend(identifier_rules.iter().copied());
@@ -184,25 +170,23 @@ fn assemble(
         .map(|phrase| lexical_keys(phrase).len())
         .collect();
     let lexical_keys = lexical_keys(&semantic_text);
-    let content_terms = content_terms(&lexical_keys, &identifiers).len();
-    let (class, class_rule) = classify::classify(
-        &classify::ClassInput {
-            identifiers: &identifier_rules,
-            filename_like,
-            known_item_shape,
-            phrase_term_counts: &phrase_term_counts,
-            content_terms,
-        },
-        &config.class_rules,
-    );
-    rules.push(class_rule);
-    let routed = route::route(class, &rules);
     let reading = concepts::read(
         &semantic_text,
         parsed_boolean.expr.as_ref(),
         extensions,
         typing,
     );
+    let (class, class_rule) = classify::classify(
+        &classify::ClassInput {
+            identifiers: &identifier_rules,
+            filename_like,
+            phrase_term_counts: &phrase_term_counts,
+            content_terms: reading.content_terms,
+        },
+        &config.class_rules,
+    );
+    rules.push(class_rule);
+    let routed = route::route(class, &rules);
     QueryAnalysis {
         normalized: text,
         semantic_text,
@@ -832,6 +816,78 @@ mod tests {
     }
 
     #[test]
+    fn the_punctuation_around_a_code_is_not_part_of_it() {
+        // SPEC-0010-R83.
+        let extensions = extensions();
+        let environment = QueryEnvironment {
+            extensions: &extensions,
+            ..QueryEnvironment::default()
+        };
+        let analysis = analyze("(XT-6578), v2.0.1?", &QueryConfig::default(), &environment);
+        assert_eq!(analysis.identifiers, ["XT-6578", "v2.0.1"]);
+        assert_eq!(analysis.class, QueryClass::Identifier);
+        // A bare name of a file is a search for names, not a code.
+        let analysis = analyze("report.pdf", &QueryConfig::default(), &environment);
+        assert!(analysis.identifiers.is_empty());
+        assert_eq!(analysis.class, QueryClass::Navigational);
+    }
+
+    #[test]
+    fn an_extension_word_does_not_change_the_order_rule() {
+        // SPEC-0010-R16: the type chooses the weights of the order, and it is
+        // the one of the same query with an ordinary word.
+        let extensions = ["java", "json", "c", "pdf"].map(String::from);
+        let environment = QueryEnvironment {
+            extensions: &extensions,
+            ..QueryEnvironment::default()
+        };
+        for (query, same) in [
+            ("java", "casa"),
+            ("curso java", "curso casa"),
+            ("contrato pdf", "contrato casa"),
+            ("contrato .pdf", "contrato casa"),
+            ("contrato ext:pdf", "contrato"),
+            ("GitHub contrato", "casa contrato"),
+            ("curso java basico escola", "curso casa basico escola"),
+        ] {
+            let analysis = analyze(query, &QueryConfig::default(), &environment);
+            let ordinary = analyze(same, &QueryConfig::default(), &environment);
+            assert_eq!(analysis.class, ordinary.class, "{query}");
+            assert!(!analysis.filename_like, "{query}");
+        }
+    }
+
+    #[test]
+    fn content_terms_are_the_different_words_of_the_person() {
+        // SPEC-0010-R19: four of them make a conceptual query.
+        let config = QueryConfig::default();
+        for (query, expected) in [
+            ("fazer declaração imposto renda", QueryClass::Conceptual),
+            (
+                "como fazer a declaração de imposto de renda",
+                QueryClass::Conceptual,
+            ),
+            ("como fazer a declaração de imposto", QueryClass::Mixed),
+            // Repeated words and plurals count once.
+            ("sala salas casa casas sala", QueryClass::Mixed),
+            // The pieces of one word count once.
+            ("NotaFiscal123 janeiro", QueryClass::Mixed),
+            ("nota fiscal 123 janeiro", QueryClass::Conceptual),
+            ("nota-fiscal de janeiro 2024", QueryClass::Mixed),
+            // A slash parts two words.
+            ("nota/fiscal de janeiro 2024", QueryClass::Conceptual),
+            // Function words never count, not even alone or in a quote.
+            ("to be or not to be", QueryClass::Mixed),
+            ("\"to be or not to be\" contrato", QueryClass::Mixed),
+            // A function word in capitals names something.
+            ("IT budget OS 1234", QueryClass::Conceptual),
+        ] {
+            let analysis = analyze(query, &config, &empty_environment());
+            assert_eq!(analysis.class, expected, "{query}");
+        }
+    }
+
+    #[test]
     fn analysis_never_panics_on_arbitrary_utf8() {
         // SPEC-0010-R21: a seeded sweep over Unicode scalar values, truncated
         // byte sequences, and the observed worst cases.
@@ -989,12 +1045,12 @@ mod tests {
     fn terms_identifiers_class_and_rules_are_characterized() {
         // Plan 2026-12-25-search-ranking S3.2: the list of concepts is added
         // beside these; a line changes only when a rule of the type changes.
-        use QueryClass::{Conceptual, Identifier, Mixed, Navigational};
+        use QueryClass::{Identifier, Mixed, Navigational};
         use QueryRule::{
-            BooleanOperator, ClassConceptual, ClassIdentifier, ClassMixed, ClassNavigational,
-            FilenameCamelCase, FilenameExtension, FilenameKnownItemShape, FilenamePathSeparator,
-            FilenameSnakeCase, FilterExtension, IdentifierCode, IdentifierEmail, IdentifierHash,
-            IdentifierPath, IdentifierUuid, IdentifierVersion, QuotedPhrase,
+            BooleanOperator, ClassIdentifier, ClassMixed, ClassNavigational, FilenameExtension,
+            FilenamePathSeparator, FilenameSnakeCase, FilterExtension, IdentifierCode,
+            IdentifierEmail, IdentifierHash, IdentifierPath, IdentifierUuid, IdentifierVersion,
+            QuotedPhrase,
         };
         let extensions: Vec<String> = ["pdf", "docx", "txt", "java", "json"]
             .map(String::from)
@@ -1015,89 +1071,53 @@ mod tests {
                 "como fazer a declaração de imposto",
                 &["como", "fazer", "declaracao", "de", "imposto"],
                 &[],
-                Conceptual,
-                &[ClassConceptual],
+                Mixed,
+                &[ClassMixed],
             ),
             (
                 "contrato contratos contratado contratante",
                 &["contrato", "contratos", "contratado", "contratante"],
                 &[],
-                Conceptual,
-                &[ClassConceptual],
+                Mixed,
+                &[ClassMixed],
             ),
             (
                 "to be or not to be",
                 &["to", "be", "or", "not", "to", "be"],
                 &[],
-                Conceptual,
-                &[ClassConceptual],
+                Mixed,
+                &[ClassMixed],
             ),
             ("vitamina c", &["vitamina"], &[], Mixed, &[ClassMixed]),
             ("中国合同", &["中国合同"], &[], Mixed, &[ClassMixed]),
             (
                 "NotaFiscal123",
                 &["notafiscal123"],
-                &["NotaFiscal123"],
-                Identifier,
-                &[IdentifierCode, ClassIdentifier],
+                &[],
+                Mixed,
+                &[ClassMixed],
             ),
-            (
-                "aula10",
-                &["aula10"],
-                &["aula10"],
-                Identifier,
-                &[IdentifierCode, ClassIdentifier],
-            ),
-            (
-                "e/ou",
-                &["ou"],
-                &["e/ou"],
-                Identifier,
-                &[FilenamePathSeparator, IdentifierPath, ClassIdentifier],
-            ),
-            (
-                "covid-19",
-                &["covid", "19"],
-                &["covid-19"],
-                Identifier,
-                &[IdentifierCode, ClassIdentifier],
-            ),
+            ("aula10", &["aula10"], &[], Mixed, &[ClassMixed]),
+            ("e/ou", &["ou"], &[], Mixed, &[ClassMixed]),
+            ("covid-19", &["covid", "19"], &[], Mixed, &[ClassMixed]),
             (
                 "relatorio2024",
                 &["relatorio2024"],
-                &["relatorio2024"],
-                Identifier,
-                &[IdentifierCode, ClassIdentifier],
-            ),
-            (
-                "docs/plans",
-                &["docs", "plans"],
-                &["docs/plans"],
-                Identifier,
-                &[FilenamePathSeparator, IdentifierPath, ClassIdentifier],
-            ),
-            ("java", &["java"], &[], Mixed, &[ClassMixed]),
-            (
-                "report pdf",
-                &["report", "pdf"],
                 &[],
-                Navigational,
-                &[FilenameKnownItemShape, ClassNavigational],
+                Mixed,
+                &[ClassMixed],
             ),
+            ("docs/plans", &["docs", "plans"], &[], Mixed, &[ClassMixed]),
+            ("java", &["java"], &[], Mixed, &[ClassMixed]),
+            ("report pdf", &["report", "pdf"], &[], Mixed, &[ClassMixed]),
             (
                 "ext:pdf budget",
                 &["budget"],
                 &[],
-                Navigational,
-                &[FilterExtension, ClassNavigational],
+                Mixed,
+                &[FilterExtension, ClassMixed],
             ),
-            (
-                "GitHub",
-                &["github"],
-                &[],
-                Navigational,
-                &[FilenameCamelCase, ClassNavigational],
-            ),
+            ("GitHub", &["github"], &[], Mixed, &[ClassMixed]),
             (
                 "annual_report",
                 &["annual", "report"],
@@ -1112,13 +1132,7 @@ mod tests {
                 Navigational,
                 &[FilenameExtension, ClassNavigational],
             ),
-            (
-                ".pdf",
-                &["pdf"],
-                &[],
-                Navigational,
-                &[FilenameExtension, ClassNavigational],
-            ),
+            (".pdf", &["pdf"], &[], Mixed, &[ClassMixed]),
             (
                 "Reports/2024/annual.pdf",
                 &["reports", "2024", "annual", "pdf"],
