@@ -5,7 +5,7 @@
   "default_seed": "sdc-desk-v1",
   "extends": null,
   "target_documents": 6000,
-  "target_passages": 97000,
+  "target_passages": 86500,
   "max_committed_bytes": null,
   "renderers": ["pdf", "scanned-pdf", "scanned-image", "docx", "xlsx", "pptx", "odt", "rtf", "html", "epub", "eml", "md", "txt", "code", "json", "xml", "csv", "yaml", "toml", "log", "picture", "empty-pdf"],
   "injection": {

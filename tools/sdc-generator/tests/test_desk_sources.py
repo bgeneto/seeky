@@ -367,6 +367,23 @@ class DesksManifestTests(unittest.TestCase):
 
 
 class TextSupplyTests(unittest.TestCase):
+    def test_a_text_that_opens_with_a_sentence_is_named_by_its_subject_and_stays_whole(self) -> None:
+        body = "A sentence of the body. " * 20
+        for opening, title in (
+            ("Ada Lovelace (1815\u20131852) was an English mathematician.", "Ada Lovelace"),
+            ("The 1991 election was held on 13 January.", "The 1991 election"),
+            ("Tern, a small seabird of the coast, nests on sand and feeds its young with fish.", "Tern"),
+            ("This is a list of the lakes of a county.", "This is a list of the lakes of a county"),
+            ("is a painter whose name the text has lost.", "is a painter whose name the text has lost"),
+            ("One two three four five six seven eight nine ten eleven twelve thirteen",
+             "One two three four five six seven eight nine ten eleven twelve"),
+        ):
+            with self.subTest(opening=opening), temporary_directory() as root:
+                text = f"{opening}\n\n{body}"
+                (piece,) = _take_all(_supply(root, [{"_id": "d1", "title": "", "text": text}]))
+                self.assertEqual(piece.title, title)
+                self.assertEqual(piece.paragraphs, (opening, body.strip()))
+
     def test_titles_and_paragraphs_come_from_each_kind_of_text(self) -> None:
         with temporary_directory() as root:
             pieces = {piece.key: piece for piece in _take_all(_supply(root))}

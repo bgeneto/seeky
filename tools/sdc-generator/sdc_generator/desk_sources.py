@@ -32,6 +32,11 @@ from .sources import SourceItem, TemplateSource
 # A larger file of the repository is not the source code of a person's desk.
 REPOSITORY_FILE_LIMIT = 400_000
 _TITLE_WORDS = 12
+# "Ada Lovelace (1815–1852) was an English mathematician": a line with such a
+# verb is a sentence, and what stands before one of these marks is its subject.
+_VERB = re.compile(r"(?:^| )(?:is|are|was|were) ")
+_AFTER_THE_SUBJECT = re.compile(r" \(|[,;:] | (?:is|are|was|were) ")
+_NAMES_NOTHING = {"", "This", "These", "It", "There", "He", "She", "They"}
 _FOREIGN_SHARE = 0.01
 # White space, ASCII, Latin letters with their supplements, general
 # punctuation, and currency signs. Every other character is foreign.
@@ -124,16 +129,19 @@ def _title_and_paragraphs(title: str, text: str) -> tuple[str, tuple[str, ...]]:
     if not paragraphs:
         return "", ()
     title = " ".join(_UNPRINTABLE.sub("", nfc(title)).split())
-    # A first line that a blank line follows is the title of an untitled text.
+    # A short first line that a blank line follows is the title of an untitled text.
     if not title and len(paragraphs) > 1 and lines[0].strip() and not lines[1].strip():
-        title = paragraphs[0]
+        if len(paragraphs[0].split()) <= _TITLE_WORDS and not _VERB.search(paragraphs[0]):
+            title = paragraphs[0]
     if title:
         if " ".join(paragraphs[0].split()) == title:
             del paragraphs[0]
     else:
-        # A post without a title is named by how it starts; it stays whole.
+        # Any other text is named by the subject of its first sentence, or by how it starts; it stays whole.
         sentence = _SENTENCE_END.split(paragraphs[0], maxsplit=1)[0]
-        title = " ".join(sentence.split()[:_TITLE_WORDS]).strip(" \"'.,;:!?")
+        start = " ".join(sentence.split()[:_TITLE_WORDS])
+        subject = _AFTER_THE_SUBJECT.split(start, maxsplit=1)[0]
+        title = (start if subject in _NAMES_NOTHING else subject).strip(" \"'.,;:!?")
     return title, tuple(paragraphs)
 
 

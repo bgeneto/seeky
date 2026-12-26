@@ -12,22 +12,14 @@
 
 ## Current state
 
-- **Next:** what the second reading of the wave found (two readers, nothing that blocks), then the
-  corpus (S1.18), the questions (S1.6, S1.16), and the report (S1.9), with indexes and records made
-  again by the last commit: those of the days before have the faults C33 to C35.
+- **Next:** the questions of `sdc-desk-v1` (S1.6, S1.16), then the report (S1.9), with indexes and records made by the
+  last commit of the wave: those of the days before have the faults C33 to C35.
 - **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
   `pool_drafter draft-questions`, `judgments draft`, `review-questions`, `apply-review`, `judgments trim`,
   `judgments freeze-split`; then `seeky-bench blind --lists`, `pool_drafter draft` and `review`,
-  `apply-review`, `judgments add-pool`, `judgments publish`. The questions are missing, for three reasons:
-  - *Words.* Corrected. A second model accepts 103 of 117 questions that the rule makes about synthetic
-    files (88 %), and accepted 72 (62 %) before. What it refuses stays out of the set. The questions
-    have to be made again for the new corpus.
-  - *The corpus.* Its English texts changed (S1.18, D23). It can be built when the English part of MLDR may
-    be downloaded (1.09 GB, [maintainer queue](../maintainer-queue.md)). The model questions are about
-    synthetic files, and stay.
-  - *A decision.* The questions about texts of public datasets, and every pool, need a model that ADR-0026 and
-    ADR-0028 allow to read them (D16). It is in the [maintainer queue](../maintainer-queue.md). The
-    questions about synthetic files are too few of each kind to publish the set without it.
+  `apply-review`, `judgments add-pool`, `judgments publish`. The 772 questions that a model wrote are about synthetic
+  files, which did not change with the new corpus. Those that a rule makes are made again for it.
+- **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -240,7 +232,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   cut list": written, or the requirement is amended with the reason
 - [x] S1.17 The promised tests of SPEC-0004 (the test data), such as "a document with copies can
   be judged": the same rule
-- [~] S1.18 The English texts of `sdc-desk` come from a source that its authors allow for every use
+- [x] S1.18 The English texts of `sdc-desk` come from a source that its authors allow for every use
   (D23): the sources, their notice, and the rule in the spec; then the corpus is built again
 - [ ] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
   It is the reference of every later wave
@@ -749,22 +741,33 @@ for new indexing; a tie keeps what exists.
   an engine. `wait_for_derived_sets` has to make it, or `desk-check` measures the new build with old
   data.
 
-### D16 — Which model is a local one (2026-12-26)
+### D16 — Which model is a local one, and whether it is good enough (2026-12-26)
 
 - By: llm:claude-opus-5-6
-- `sdc-desk` has public text that is not synthetic, and only a local model may read it (D5, ADR-0026,
-  ADR-0028). The model that was planned for this has a local name, but the proxy passes it to a server
-  with a public address. A question with one invented sentence showed it, before any text of the corpus
-  was sent.
-- Decision: a name proves nothing. Local means that the program that runs the model is on the machine of
-  the maintainer, and answers at its own address (127.0.0.1). The model of the proxy counts as hosted, and
-  reads synthetic files only.
-- Such a model is there: an open one of 35 billion parameters, for the graphics card. Its files run only in
-  the server that the maintainer set up for them, with a key of its own, and that server is off. Nobody
-  starts it or reads its key without the word of the maintainer. The step that needs it is the check of
-  the questions about public text (S1.6, S1.16).
-- The other way is to let a hosted model read text that is public and free for every use. The text of
-  such a decision is written ([draft](adr-draft-public-text.md)) and waits for the maintainer.
+- `sdc-desk` has public text that is not synthetic, and only a local model may read it (D5, ADR-0026, ADR-0028). The
+  model that was planned for this has a local name, but the proxy passes it to a server with a public address. A question
+  with one invented sentence showed it, before any text of the corpus was sent.
+- Decision: a name proves nothing. Local means that the program that runs the model is on the machine of the
+  maintainer, and answers at its own address (127.0.0.1). The models of the proxy count as hosted, and read synthetic
+  files only.
+- Such a model was on the computer already: `qwen3.5:9b` (Apache-2.0, 5.6 GB, SHA-256 `02d45dc1cf45…`), a third family
+  beside the two hosted ones. It runs in the `llama-server` of the project, on 127.0.0.1, with at most 900 tokens of
+  reasoning for each answer.
+- Whether it is good enough was measured before it checked anything: three models read the same 117 questions about
+  synthetic files, with the first wording of the rules, which had many bad ones.
+
+  | Two checkers | Same verdict | Kappa |
+  |---|---:|---:|
+  | the two hosted models | 64 % | 0.19 |
+  | the local one and `gemini-4-neon` | 69 % | 0.28 |
+  | the local one and `deepseek-v4.1-flash` | 81 % | 0.44 |
+
+  It agrees with each large model better than they agree with each other. Without reasoning it accepts nearly
+  everything (kappa 0.12 to 0.23), so it is not used that way.
+- What the numbers also say: no model is a sure judge of what a person would type. So the rule that makes the
+  questions carries the weight, the check removes the worst, and some odd questions stay in the set. They
+  make a comparison noisier, and favor no variant.
+- Refused: a rule that lets hosted models read public text. It is not needed now.
 
 ### D17 — How the questions of a desk are made (2026-12-26)
 
@@ -866,8 +869,13 @@ for new indexing; a tie keeps what exists.
   real index, 47 % of the passages of documents are English and 49 % Portuguese. With (c) both languages have
   texts of one kind, one license, and the hashes were pinned already (`bench/datasets/mldr-en`).
 - SPEC-0004 §4.2 now says that the license of the authors counts, and the notice names their page.
-- Cost: 1.09 GB to download, which waits for the word of the maintainer. The corpus with the old texts stays on the
-  computer that built it, and no number of it enters a report.
+- Cost: 1.09 GB to download. The corpus with the old texts stays on the computer that built it, and no number of it
+  enters a report.
+- The English articles have no line with their title. The generator took their whole first paragraph for it and out
+  of the text. It now names such a text by the subject of its first sentence, and the text stays whole.
+- The new corpus (`2a4d7b91…`): 6,000 files, 86,529 passages. The old one had 97,366, with 5 % less text, because each
+  short post brought a heading, and the generator counts headings. 46 % of the text of documents is Portuguese
+  and 54 % English. The 4,011 synthetic files are the same, byte for byte.
 
 ## Log
 
@@ -998,3 +1006,6 @@ for new indexing; a tie keeps what exists.
   number: `perf` timed the indexing without the source code and the pictures of the searched index, and remembered words
   could come from two lines of a file without sentences. An engine that measures no longer queues scans when a
   recognizer loads. The amended specs up to this day are accepted, except the last two versions of SPEC-0003 and SPEC-0004.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.18: the English part of MLDR is on the computer, and `sdc-desk` is built from it
+  (`2a4d7b91…`, D23). The model that may read its public texts was on the computer too, and is measured (D16). Both
+  questions leave the maintainer queue. Next: the questions of the set.
