@@ -11,7 +11,10 @@ python tools/spec-tests/spec_tests.py --json
 ```
 
 A name from a spec's §6.1 table is **enforced** when at least one requirement it
-verifies is `Implemented` in that spec's §3. The name must then exist as code: a
+verifies is `Implemented` in that spec's §3. The requirements come only from the
+column whose header says so (`Requirement IDs`, `Requirements`, `Verifies`): the
+`R3` of a layer cell such as `gate (R3, §6.2)` is a budget. A table with no such
+header is read in full. The name must then exist as code: a
 Rust `fn name`, a Rust integration test target `tests/name.rs`, a Python
 `def name`, or a quoted test title in `test(...)` / `it(...)`. A mention in
 prose or a comment does not count.

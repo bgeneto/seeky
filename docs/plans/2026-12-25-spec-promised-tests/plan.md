@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.2
+- **Next:** S1.3
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -173,7 +173,7 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 ### Wave 1 — The list tells the truth
 
 - [x] S1.1 SPEC-0007 names the two tests that exist (lines 1 and 9)
-- [ ] S1.2 The checker takes requirement numbers only from the column of requirements
+- [x] S1.2 The checker takes requirement numbers only from the column of requirements
   (lines 21 and 22, F12)
 - [ ] S1.3 Line 23 gets its real reason. One item in `maintainer-queue.md` for the runs that
   need a device: lines 21, 22, and 23
@@ -316,3 +316,5 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   Work starts at S1.1.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.1: SPEC-0007 (R9, R22) names the two tests that exist.
   The list goes from 84 to 82 lines.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.2: the checker reads requirement numbers only in their
+  own column. Of 1,832 enforced names, exactly the two of lines 21 and 22 change. 80 lines left.

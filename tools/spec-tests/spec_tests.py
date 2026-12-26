@@ -138,6 +138,21 @@ def cell_test_names(cell: str) -> list[str]:
     return names
 
 
+def _requirement_columns(header: list[str]) -> list[int]:
+    """The columns of a §6.1 table that name requirements, by its header row.
+
+    Another cell can hold an `R3` that is no requirement of the spec, such as
+    the budget in `gate (R3, §6.2)`. When no header names requirements (a title
+    stands in their place), every column after the first is read.
+    """
+    named = [
+        index
+        for index, cell in enumerate(header)
+        if index > 0 and cell.lower().startswith(("requirement", "verifies"))
+    ]
+    return named or list(range(1, len(header)))
+
+
 def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
     """Every backticked test name in section 6.1, with the requirements it verifies."""
     spec = path.name.split("-")[0] + "-" + path.name.split("-")[1]
@@ -148,6 +163,7 @@ def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
             continue
         in_table = False
         manual_table = False
+        requirement_columns: list[int] = []
         for line in body.splitlines():
             if not line.startswith("|"):
                 in_table = False
@@ -158,6 +174,7 @@ def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
                 # performs, not code, so its names are never enforced.
                 in_table = True
                 manual_table = cells[0].lower().startswith("manual")
+                requirement_columns = _requirement_columns(cells)
                 continue
             if manual_table:
                 continue
@@ -167,8 +184,8 @@ def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
             if not names:
                 continue
             refs: list[str] = []
-            for cell in cells[1:]:
-                for number in _REQ_REF.findall(cell):
+            for index in requirement_columns:
+                for number in _REQ_REF.findall(cells[index] if index < len(cells) else ""):
                     ref = f"{spec}-R{number}"
                     if ref not in refs:
                         refs.append(ref)

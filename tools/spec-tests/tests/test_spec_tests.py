@@ -95,6 +95,24 @@ class SpecTests(unittest.TestCase):
         self.assertNotIn("set_var_is_absent", missing)
         self.assertNotIn("prose_token", missing)
 
+    def test_requirement_ids_come_only_from_their_column(self):
+        # The `R1` of "gate (R1, §6.2)" is a budget of the methodology, not
+        # requirement R1 of the spec. A header with a title in place of the
+        # column names tells nothing, so every column of that table is read.
+        spec = SPEC + (
+            "\n| Test | Kind | Verifies |\n|---|---|---|\n"
+            "| `budget_gate_test` | gate (R1, §6.2) | R3 |\n"
+            "\n| Test | Requirement IDs | Layer |\n|---|---|---|\n"
+            "| `second_column_test` | R1 | unit (R3) |\n"
+            "\n| **A title in the header** | |\n|---|---|\n"
+            "| `titled_table_test` | R1 |\n"
+        )
+        (self.root / "docs" / "specs" / "SPEC-9999-fixture.md").write_text(spec, encoding="utf-8")
+        missing = {entry["name"]: entry["requirements"] for entry in self._result()["missing"]}
+        self.assertNotIn("budget_gate_test", missing)
+        self.assertEqual(missing.get("second_column_test"), ["SPEC-9999-R1"])
+        self.assertEqual(missing.get("titled_table_test"), ["SPEC-9999-R1"])
+
     def test_a_manual_check_table_names_no_code_test(self):
         spec = SPEC + (
             "\n| Manual check | Requirement IDs |\n|---|---|\n"
