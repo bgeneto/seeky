@@ -39,6 +39,7 @@ pub fn retrieve(
             b: length.bm25_b,
         },
         every_word,
+        exact: analysis.is_strict(),
     };
     let answer = index
         .search(&query, unit_filter, depth)

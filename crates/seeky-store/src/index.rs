@@ -339,13 +339,14 @@ impl SqliteLexicalIndex {
         by_start: &mut [bool],
     ) -> Result<(Vec<(i64, f64)>, SearchEvidence)> {
         let table = db::lexical_table_name(self.instance_id);
-        let kept_for = |found, concept_of: &[u8]| {
+        let kept_for = |found, concept_of: &[u8], left_unread| {
             SearchEvidence::new(
                 self.descriptor.backend,
                 self.instance_id,
                 found,
                 concept_of,
                 query.concepts.len(),
+                left_unread,
             )
         };
         let concepts = &query.concepts[..query.concepts.len().min(MAX_CONCEPTS)];
@@ -362,6 +363,8 @@ impl SqliteLexicalIndex {
             by_start,
         );
 
+        // Common words only: the newest passages are read (SPEC-0010-R95).
+        let newest_only = kept.only_common && !query.exact;
         let shortest = self.analyzer.min_term_chars();
         let mut expression = Expression::default();
         for ((number, concept), stays) in (0_u8..).zip(concepts).zip(kept.concepts) {
@@ -382,13 +385,25 @@ impl SqliteLexicalIndex {
         }
         if expression.concept_of.is_empty() {
             let found = evidence::unmatched(connection, &table)?;
-            return Ok((Vec::new(), kept_for(found, &[])));
+            return Ok((Vec::new(), kept_for(found, &[], false)));
         }
         let phrases = Phrases {
             expression: &expression.text,
             concept_of: &expression.concept_of,
         };
-        let found = evidence::read(connection, &table, &phrases)?;
+        let (found, left_unread) = if newest_only {
+            let newest = evidence::newest(
+                connection,
+                &table,
+                phrases.expression,
+                files,
+                self.high_df.common_words_passages(),
+            )?;
+            let found = evidence::read_newest(connection, &table, &phrases, &newest)?;
+            (found, newest.more)
+        } else {
+            (evidence::read(connection, &table, &phrases)?, false)
+        };
         let scores = found.scores(query.bm25, || self.connection.is_cancelled());
         self.connection.check()?;
         // Those with more codes of the query first (SPEC-0010-R88); within one
@@ -401,7 +416,7 @@ impl SqliteLexicalIndex {
                 break;
             }
         }
-        Ok((rows, kept_for(found, &expression.concept_of)))
+        Ok((rows, kept_for(found, &expression.concept_of, left_unread)))
     }
 }
 
@@ -1316,6 +1331,40 @@ mod tests {
         assert!(matches!(made, Err(StoreError::Cancelled)), "{made:?}");
         let later = shared.with(|_| -> Result<()> { panic!("a cancelled search reads no more") });
         assert!(matches!(later, Err(StoreError::Cancelled)), "{later:?}");
+    }
+
+    // SPEC-0006-R78, SPEC-0010-R95: the walk for the newest passages stops.
+    #[test]
+    fn a_cancelled_walk_for_the_newest_passages_stops() {
+        let filter = FileSet::new(vec![seeky_core::FileId(1)]);
+        for files in [None, Some(&filter)] {
+            let connection = Connection::open_in_memory().unwrap();
+            connection
+                .execute_batch(
+                    "CREATE VIRTUAL TABLE words USING fts5(text);
+                     CREATE TABLE passages(id INTEGER PRIMARY KEY, file_id INTEGER);
+                     WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1000)
+                     INSERT INTO words SELECT 'budget' FROM n;
+                     INSERT INTO passages SELECT rowid, 1 FROM words;",
+                )
+                .unwrap();
+            let search = SharedConnection::new(connection);
+            let token = CancelToken::new();
+            search.watch(&token).unwrap();
+            let mut interrupted = false;
+            let made = search.with(|connection| {
+                token.cancel();
+                let newest = evidence::newest(connection, "words", "budget", files, 10_000);
+                interrupted = newest.is_err();
+                newest.map(|_| ())
+            });
+            assert!(
+                interrupted,
+                "the walk was stopped, filter {}",
+                files.is_some()
+            );
+            assert!(matches!(made, Err(StoreError::Cancelled)), "{made:?}");
+        }
     }
 
     /// What the token costs a full-text statement.

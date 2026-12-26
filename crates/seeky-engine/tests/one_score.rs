@@ -377,6 +377,41 @@ fn the_cut_keeps_the_passages_that_have_the_code() -> TestResult {
     Ok(())
 }
 
+/// SPEC-0010-R94: passages with one text take one place of a list, so that a
+/// copied text does not push the other files out of it.
+#[test]
+fn equal_passages_take_one_candidate_slot() -> TestResult {
+    let test_dir = TestDir::new("score-equal")?;
+    let engine = lexical(
+        &test_dir,
+        &[
+            ("one.txt", "Budget, budget, budget."),
+            ("two.txt", "Budget, budget, budget."),
+            ("three.txt", "Budget, budget, budget."),
+            (
+                "other.txt",
+                "A long note about many things and one budget at the end.",
+            ),
+        ],
+    )?;
+    let mut config = RankingConfig::default();
+    config.candidate.lexical = 2;
+    config.candidate.filename = 0;
+    engine.set_ranking_config(config.clone())?;
+    // The three equal files are one result (R76) and take one of two places.
+    let found = files_of(&ranked(&engine, "budget")?);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.contains(&"other.txt".to_string()), "{found:?}");
+
+    // Off, the depth counts passages: two equal ones fill it.
+    config.candidate.passages_per_document = 0;
+    engine.set_ranking_config(config)?;
+    let found = files_of(&ranked(&engine, "budget")?);
+    assert_eq!(found.len(), 1, "{found:?}");
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// SPEC-0010-R84: a candidate that one list brought has the counts of all of
 /// them: the name of a file that the text found, and the text of a file that
 /// its name found.

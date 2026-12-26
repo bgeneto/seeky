@@ -92,6 +92,7 @@ longer say how fast Seeky is. S6.10 of the plan measures S1 to S5 again.
 | 14 | The names are searched by the words of the query with their forms: singular and plural, the pieces of a glued name, codes in every spelling, and the extension as a word. A word is no longer found in the middle or at the start of a longer one, except while it is typed or when no name has it | [0109](../adr/0109-the-words-of-a-query-are-read-once.md), decisions 1 to 9 |
 | 15 | A word followed by an extension of the index makes the type *navigational* again, as before version 11 | ADR-0109, decision 9; finding C57 |
 | 16 | One score for every candidate instead of the ranks of three lists: each word counts in the passage, the name, the folders, and the whole file, and meaning gets a larger share when words are missing (step S4.11) | ADR-0110, ADR-0115 |
+| 17 | The lists by text and by meaning count places: equal passages share one, and one file holds at most 8. A search for common words only reads the newest 20,000 passages that have one (steps S6.5 and S6.7) | ADR-0112 |
 
 ## How to keep this table
 

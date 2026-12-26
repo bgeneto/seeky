@@ -436,6 +436,9 @@ pub struct TestHooks {
     /// Minimum corpus size for high-DF pruning (ADR-0070). `None` keeps the
     /// shipped 1,000 passages. Test seam only.
     pub high_df_min_passages: Option<u64>,
+    /// Passages that a search for common words only reads (SPEC-0010-R95).
+    /// `None` keeps the shipped 20,000. Test seam only.
+    pub common_words_passages: Option<usize>,
     /// Counts the `PRAGMA incremental_vacuum` statements the writer issues, so
     /// a test can prove the bounded vacuum is not redundant (SPEC-0007-R54).
     /// Test seam only.
@@ -1038,7 +1041,12 @@ impl Store {
                 .high_df_min_passages
                 .unwrap_or(high_df::MIN_PASSAGES_FOR_PRUNING),
         )
-        .with_scan_counter(hooks.high_df_scans.clone());
+        .with_scan_counter(hooks.high_df_scans.clone())
+        .with_common_words_passages(
+            hooks
+                .common_words_passages
+                .unwrap_or(high_df::COMMON_WORDS_PASSAGES),
+        );
         let high_df_started = std::time::Instant::now();
         let loaded_memos = match high_df.load_persisted(&connection) {
             Ok(loaded) => loaded,

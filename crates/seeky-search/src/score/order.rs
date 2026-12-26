@@ -455,6 +455,7 @@ mod tests {
             context.start = i64::from(file.ordinal);
             context.end = i64::from(file.ordinal) + 1;
             let place = UnitPlace {
+                text_hash: None,
                 unit: unit(id),
                 file: FileId(id),
                 ordinal: file.ordinal,

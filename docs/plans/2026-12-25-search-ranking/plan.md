@@ -436,12 +436,12 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 - [x] S6.3 The table of names and the list of extensions follow a commit by its difference
 - [x] S6.4 A replaced search stops inside SQLite and inside the vector scan; the same text is
   not searched twice; replaced searches never make the engine "busy"
-- [ ] S6.5 Equal passages take one place among the candidates, and one document only some
+- [x] S6.5 Equal passages take one place among the candidates, and one document only some
 - [x] S6.6 A commit does not open again the vector files that did not change (B36). Equal vectors are
   read once only when that saves at least 10 % of the scan without a new format of files; else D7 is
   refused, with the numbers
-- [ ] S6.7 A search for common words only, whatever their number, reads the newest 20,000 passages
-- [ ] S6.8 A search with a filter reads only the best passages
+- [x] S6.7 A search for common words only, whatever their number, reads the newest 20,000 passages
+- [x] S6.8 A search with a filter reads only the best passages
 - [ ] S6.9 Measure the 40 ms outside the full text by stage, and remove the copies of texts
 - [ ] S6.10 Report S1 to S5 on the tier of the gates, the desk copy (median, p95, maximum), and
   the synthetic index of 4.6 million passages, by stage. If the vector scan alone breaks S2
@@ -1478,6 +1478,9 @@ for new indexing; a tie keeps what exists.
   and text, on a thread of its own, and the quick list does not wait for it. A replaced search stops inside SQLite (p50
   27 µs, p95 50 µs after the cancel) and inside the scan of the vectors, and does not count as busy. The gates S1, S2,
   and S4 are measured in S6.10.
+- 2026-12-26 — llm:claude-opus-5-6 — S6.5 and S6.7 and S6.8. Version 17 of the order, `RankingConfig` version 4. The cut
+  of a list of 400 passages takes 0.26 ms. On 100,000 made-up passages a search for one common word takes 7.2 ms instead
+  of 25.9, and with a filter 13.8 instead of 26.0. No result of the golden lists moved. Q2 and Q3 are measured in S6.10.
 - 2026-12-26 — llm:claude-opus-5-6 — S7.2 and the code of S7.1. The blocking search gives its read back before the model
   reads. The time limit counts from the submission (finding E12). `perf` says how many searches had no reranker. The
   knob `rerank.with_name` is off. The measurements of S7.1 come next.

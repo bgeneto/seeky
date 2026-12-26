@@ -397,6 +397,7 @@ impl Hydration for FakeHydration {
                 file: FileId(unit.id()),
                 ordinal: 0,
                 rel_path: format!("{}.txt", unit.id()),
+                text_hash: None,
             })
             .collect())
     }

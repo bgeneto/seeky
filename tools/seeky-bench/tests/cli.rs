@@ -97,7 +97,7 @@ fn perf_accepts_a_ranking_config_and_reranked_stage() {
     let config = fixture.config("ranked.json");
     support::write(
         &config,
-        r#"{"schema_version":1,"name":"ranked","backend":"cpu","semantic":true,"ranking":{"version":3}}"#,
+        r#"{"schema_version":1,"name":"ranked","backend":"cpu","semantic":true,"ranking":{"version":4}}"#,
     );
     let output = binary()
         .env("SEEKY_BENCH_ROOT", &fixture.root)

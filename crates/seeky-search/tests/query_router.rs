@@ -1014,14 +1014,19 @@ fn inline_filter_reaches_every_retriever_before_cap() {
     let expected: Vec<_> = queries
         .iter()
         .map(|query| {
-            let asked = ["dense", "filename", "lexical"]
-                .map(|retriever| Asked {
-                    retriever,
-                    files: Some(vec![FileId(5)]),
-                    limit: DEPTH,
-                })
-                .into_iter()
-                .collect::<Vec<_>>();
+            // The text and meaning are asked for twice their places (R94).
+            let asked = [
+                ("dense", 2 * DEPTH),
+                ("filename", DEPTH),
+                ("lexical", 2 * DEPTH),
+            ]
+            .map(|(retriever, limit)| Asked {
+                retriever,
+                files: Some(vec![FileId(5)]),
+                limit,
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
             (*query, asked, vec![5])
         })
         .collect();

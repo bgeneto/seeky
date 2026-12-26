@@ -1399,6 +1399,7 @@ fn stage_work_is_bounded_by_config() {
             lexical: 2,
             dense: 2,
             visual: 0,
+            passages_per_document: 8,
         },
         document: DocumentConfig {
             passages_per_document: 1,
@@ -1416,8 +1417,8 @@ fn stage_work_is_bounded_by_config() {
         run_ranking(&store, "any", Some(&dense_vec(3)), 10, &config, None).expect("ranking");
     assert_eq!(
         *store.lexical_limits.lock().expect("limits"),
-        vec![2],
-        "lexical depth"
+        vec![4],
+        "twice the places of the text (R94)"
     );
     assert_eq!(
         *store.filename_limits.lock().expect("limits"),
@@ -1426,8 +1427,8 @@ fn stage_work_is_bounded_by_config() {
     );
     assert_eq!(
         *store.dense_limits.lock().expect("limits"),
-        vec![2],
-        "dense depth"
+        vec![4],
+        "twice the places of meaning (R94)"
     );
     assert!(outcome.hits.len() <= 10);
     for document in &outcome.documents {
@@ -1452,6 +1453,7 @@ fn zero_depth_disables_the_retriever_and_is_reported() {
             lexical: 0,
             dense: 0,
             visual: 0,
+            passages_per_document: 8,
         },
         ..RankingConfig::default()
     };
@@ -1682,6 +1684,7 @@ fn pipeline_never_panics_on_malformed_inputs() {
             lexical: 0,
             dense: 0,
             visual: 0,
+            passages_per_document: 8,
         },
         ..RankingConfig::default()
     };
@@ -1844,7 +1847,7 @@ fn every_ranking_knob_is_threaded_from_config() {
     // only for a query that contains filter syntax.
     type Threaded = (&'static str, &'static str, fn(&mut RankingConfig));
     let threaded: Vec<Threaded> = vec![
-        ("version", "any", |config| config.version = 4),
+        ("version", "any", |config| config.version = 5),
         ("candidate.filename", "any", |config| {
             config.candidate.filename = 1;
         }),
@@ -1853,6 +1856,9 @@ fn every_ranking_knob_is_threaded_from_config() {
         }),
         ("candidate.dense", "any", |config| {
             config.candidate.dense = 1;
+        }),
+        ("candidate.passages_per_document", "any", |config| {
+            config.candidate.passages_per_document = 1;
         }),
         ("document.passages_per_document", "any", |config| {
             config.document.passages_per_document = 1;
@@ -3354,6 +3360,7 @@ fn filter_report_returned_counts_the_emitted_hits() {
             lexical: 8,
             dense: 0,
             visual: 0,
+            passages_per_document: 8,
         },
         document: DocumentConfig {
             passages_per_document: 1,
@@ -3409,6 +3416,7 @@ fn dedupe_never_resurrects_filtered_document() {
             lexical: 8,
             dense: 0,
             visual: 0,
+            passages_per_document: 8,
         },
         dedupe: DedupeConfig {
             enabled: true,

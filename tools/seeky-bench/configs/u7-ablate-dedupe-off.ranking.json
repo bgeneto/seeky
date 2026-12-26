@@ -3,6 +3,7 @@
     "dense": 200,
     "filename": 40,
     "lexical": 200,
+    "passages_per_document": 8,
     "visual": 0
   },
   "dedupe": {
@@ -93,5 +94,5 @@
     "window_max_chars": 320,
     "window_min_chars": 200
   },
-  "version": 3
+  "version": 4
 }

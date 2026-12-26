@@ -72,7 +72,8 @@ pub struct ScoreInput {
     pub usual_difference: Option<f64>,
     /// Lowest and highest cosine of the list by meaning.
     pub range: Option<(f64, f64)>,
-    /// Whether the search by meaning gave as many passages as it was asked for.
+    /// Whether the list by meaning holds as many places as its depth
+    /// (SPEC-0010-R94).
     pub full_list: bool,
     /// Tokens of a passage, words of a name, passages of a file.
     pub averages: (f64, f64, f64),

@@ -205,14 +205,14 @@ mod tests {
     // SPEC-0010-R93
     #[test]
     fn an_old_ranking_config_is_refused_by_name() {
-        let failure = over_shipped(&json!({"version": 2})).expect_err("an old document");
+        let failure = over_shipped(&json!({"version": 3})).expect_err("an old document");
         assert_eq!(failure.code, 2);
         assert!(
-            failure.message.contains("ranking version must be 3"),
+            failure.message.contains("ranking version must be 4"),
             "{}",
             failure.message
         );
-        let ranking = over_shipped(&json!({"version": 3, "score": {"saturation": 0.5}}))
+        let ranking = over_shipped(&json!({"version": 4, "score": {"saturation": 0.5}}))
             .expect("the score is a section of the ranking");
         assert_eq!(ranking.score.saturation, 0.5);
         // The knobs of the order that the score replaced, and one that never was.

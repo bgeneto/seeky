@@ -14,7 +14,7 @@ use crate::error::sqlite_to_store_error;
 use crate::index::{MAX_INLINE_FILE_BINDS, index_error, push_file_predicate};
 use crate::{Result, StoreError};
 use rusqlite::types::{ToSqlOutput, Value};
-use rusqlite::{Connection, OptionalExtension, ffi, params};
+use rusqlite::{Connection, OptionalExtension, ffi};
 use seeky_core::{
     Bm25Parameters, FileId, FileSet, Hydration, IndexError, IndexKind, MAX_CONCEPTS, PassageId,
     StoreComponent, TextCounts, TextEvidence, WordPassage,
@@ -61,6 +61,8 @@ struct Count {
 /// What the function reads and writes while one statement runs.
 struct State<'a> {
     concept_of: &'a [u8],
+    /// The IDs of the passages that are read, ascending; all without it.
+    only: Option<&'a [i64]>,
     evidence: Evidence,
 }
 
@@ -346,6 +348,15 @@ unsafe fn read_row(
         state.evidence.average_length = tokens as f64 / passages as f64;
     }
 
+    // SAFETY: `fts` is the context of this call.
+    let id = unsafe { row_id(fts) };
+    if state
+        .only
+        .is_some_and(|only| only.binary_search(&id).is_err())
+    {
+        return Ok(());
+    }
+
     let mut places = 0;
     // SAFETY: as above; the function writes to one live local.
     ok(unsafe { instance_count(fts, &raw mut places) })?;
@@ -372,8 +383,6 @@ unsafe fn read_row(
     let mut length = 0;
     // SAFETY: as above; the function writes to one live local.
     ok(unsafe { column_size(fts, -1, &raw mut length) })?;
-    // SAFETY: as above.
-    let id = unsafe { row_id(fts) };
     state
         .evidence
         .push(id, length, &tally)
@@ -383,8 +392,37 @@ unsafe fn read_row(
 /// Read every passage that the expression matches. The connection needs
 /// [`register`] first.
 pub(crate) fn read(conn: &Connection, table: &str, phrases: &Phrases<'_>) -> Result<Evidence> {
+    read_rows(conn, table, phrases, None, None)
+}
+
+/// Read the passages that [`newest`] chose. The statement walks no passage
+/// older than the first of them.
+pub(crate) fn read_newest(
+    conn: &Connection,
+    table: &str,
+    phrases: &Phrases<'_>,
+    newest: &Newest,
+) -> Result<Evidence> {
+    let (Some(&first), Some(&last)) = (newest.ids.first(), newest.ids.last()) else {
+        return unmatched(conn, table);
+    };
+    // Without a filter, every match between the two is one of them.
+    let only = newest.filtered.then_some(newest.ids.as_slice());
+    read_rows(conn, table, phrases, Some([first, last]), only)
+}
+
+fn read_rows(
+    conn: &Connection,
+    table: &str,
+    phrases: &Phrases<'_>,
+    // The first and the last ID that are read; an ordinary search has no
+    // bounds, which SQLite would test on every row.
+    bounds: Option<[i64; 2]>,
+    only: Option<&[i64]>,
+) -> Result<Evidence> {
     let mut state = State {
         concept_of: phrases.concept_of,
+        only,
         evidence: Evidence::empty(),
     };
     {
@@ -395,14 +433,19 @@ pub(crate) fn read(conn: &Connection, table: &str, phrases: &Phrases<'_>) -> Res
             None,
         ));
         let function = FUNCTION.to_string_lossy();
+        let within = bounds.map_or("", |_| "AND rowid BETWEEN ?3 AND ?4");
         let mut statement = conn
             .prepare(&format!(
-                "SELECT {function}({table}, ?2) FROM {table} WHERE {table} MATCH ?1
-                 ORDER BY rowid"
+                "SELECT {function}({table}, ?2) FROM {table}
+                 WHERE {table} MATCH ?1 {within} ORDER BY rowid"
             ))
             .map_err(sqlite_to_store_error)?;
+        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&phrases.expression, &pointer];
+        if let Some(bounds) = &bounds {
+            values.extend(bounds.iter().map(|id| id as &dyn rusqlite::ToSql));
+        }
         let mut rows = statement
-            .query(params![phrases.expression, pointer])
+            .query(values.as_slice())
             .map_err(sqlite_to_store_error)?;
         while rows.next().map_err(sqlite_to_store_error)?.is_some() {}
     }
@@ -527,6 +570,78 @@ pub(crate) fn numbered_file_passages(
     })
 }
 
+/// The passages that a search for common words only reads (SPEC-0010-R95).
+pub(crate) struct Newest {
+    /// Their IDs, ascending.
+    ids: Vec<i64>,
+    /// A filter chose among the matches.
+    filtered: bool,
+    /// More passages have one of the words and pass the filter.
+    pub(crate) more: bool,
+}
+
+/// The `keep` passages with the highest IDs, those stored last, among the ones
+/// that the expression matches and that belong to `files` (when given). The
+/// walk goes from the highest ID down and stops at the first passage more.
+pub(crate) fn newest(
+    conn: &Connection,
+    table: &str,
+    expression: &str,
+    files: Option<&FileSet>,
+    keep: usize,
+) -> Result<Newest> {
+    // A few files have few passages: no more than `keep` need no walk.
+    let few = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
+    if let Some(ids) = few.map(|set| ids_of(conn, set)).transpose()?
+        && ids.len() <= keep
+    {
+        return Ok(Newest {
+            ids,
+            filtered: true,
+            more: false,
+        });
+    }
+    // With a filter, each match brings its file with it.
+    let sql = match files {
+        None => {
+            format!("SELECT rowid, 0 FROM {table} WHERE {table} MATCH ?1 ORDER BY rowid DESC")
+        }
+        Some(_) => format!(
+            "SELECT {table}.rowid, p.file_id FROM {table}
+             CROSS JOIN passages p ON p.id = {table}.rowid
+             WHERE {table} MATCH ?1 ORDER BY {table}.rowid DESC"
+        ),
+    };
+    let mut walk = conn.prepare_cached(&sql).map_err(sqlite_to_store_error)?;
+    let mut rows = walk.query([expression]).map_err(sqlite_to_store_error)?;
+    let mut ids = Vec::new();
+    let mut more = false;
+    while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+        let file = FileId(row.get(1).map_err(sqlite_to_store_error)?);
+        if files.is_some_and(|set| !set.contains(file)) {
+            continue;
+        }
+        if ids.len() == keep {
+            more = true;
+            break;
+        }
+        ids.push(row.get(0).map_err(sqlite_to_store_error)?);
+    }
+    ids.reverse();
+    Ok(Newest {
+        ids,
+        filtered: files.is_some(),
+        more,
+    })
+}
+
+/// The IDs of the passages of a few files, ascending.
+fn ids_of(conn: &Connection, files: &FileSet) -> Result<Vec<i64>> {
+    let mut ids: Vec<i64> = passages_of(conn, "id, file_id", files, None, |row| row.get(0))?;
+    ids.sort_unstable();
+    Ok(ids)
+}
+
 /// What a search read of the words of a query (SPEC-0006-R76). It is memory
 /// only, so it holds no read of the store while the search waits for its
 /// reader or for a model (SPEC-0002-R31).
@@ -537,6 +652,8 @@ pub(crate) struct SearchEvidence {
     /// For each concept of the query, the passages that have it; `None` when
     /// the search did not ask for it.
     with: Vec<Option<u64>>,
+    /// More passages had a word than were read (SPEC-0010-R95).
+    left_unread: bool,
 }
 
 impl SearchEvidence {
@@ -548,6 +665,7 @@ impl SearchEvidence {
         evidence: Evidence,
         concept_of: &[u8],
         concepts: usize,
+        left_unread: bool,
     ) -> Self {
         let with = (0..concepts)
             .map(|concept| {
@@ -560,6 +678,7 @@ impl SearchEvidence {
             instance_id,
             evidence,
             with,
+            left_unread,
         }
     }
 }
@@ -575,6 +694,10 @@ fn add_counts(places: &mut [u32], counts: &[Count]) {
 }
 
 impl TextEvidence for SearchEvidence {
+    fn left_unread(&self) -> bool {
+        self.left_unread
+    }
+
     fn counts(
         &self,
         passages: &[PassageId],
@@ -678,8 +801,7 @@ pub(crate) fn best(
     }
     // A few files have few passages: read them once and drop the rest.
     if let Some(few) = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS) {
-        let mut allowed: Vec<i64> = passages_of(conn, "id, file_id", few, None, |row| row.get(0))?;
-        allowed.sort_unstable();
+        let allowed = ids_of(conn, few)?;
         scores.retain(|(id, _)| allowed.binary_search(id).is_ok());
     }
     let mut file_of = conn
@@ -723,6 +845,7 @@ mod tests {
     use super::*;
     use crate::index::SharedConnection;
     use proptest::prelude::*;
+    use rusqlite::params;
     use seeky_core::{ChunkContext, ResolvedFilter};
     use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::c_uint;
@@ -1371,7 +1494,7 @@ mod tests {
         let found = shared
             .with(|conn| evidence(conn, expression, concept_of))
             .expect("evidence");
-        SearchEvidence::new("fts5", 1, found, concept_of, concepts)
+        SearchEvidence::new("fts5", 1, found, concept_of, concepts, false)
     }
 
     fn passage_ids(ids: &[i64]) -> Vec<PassageId> {

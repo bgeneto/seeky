@@ -4,11 +4,12 @@
   "backend": "cpu",
   "semantic": true,
   "ranking": {
-    "version": 3,
+    "version": 4,
     "candidate": {
       "filename": 40,
       "lexical": 200,
       "dense": 200,
+      "passages_per_document": 8,
       "visual": 0
     },
     "document": {

@@ -55,6 +55,7 @@ lines, the oldest released versions move to
 - Search has a new order. Each word of the search counts where it stands (text, file name, folders), a file with more of the words comes before a file that repeats one, and meaning decides when words are missing. A file with a code such as `FR-2024-1242` comes first.
 - The first search after a change to the index no longer reloads all file names or opens all vector files again.
 - Results appear without waiting for the model. A search that you replace by typing on stops at once and no longer makes the search busy, and Enter does not start again a search that is running.
+- Equal passages share one place among the candidates, and one document takes at most 8, so more different files are compared. A search for common words only reads the newest 20,000 passages that have one of them.
 - The time limit of the reranker counts from the start of the search and no longer from the start of its own step.
 - For contributors: `seeky-bench score-inputs`, `usual-range`, and `score-fit` fit the new score on the `dev` half of a judged set. The fit first shows that it gives the same order as the engine.
 - Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).

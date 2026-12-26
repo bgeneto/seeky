@@ -15,8 +15,8 @@ use seeky_core::{
     ProviderKind, RankingConfig, RankingEvent, RerankOptions, TaggedVector, TextEmbedder,
 };
 use seeky_engine::{
-    Engine, SearchHit, SearchPoll, SearchRequest, SearchSessionOptions, SearchUpdate,
-    SessionOutcome,
+    Engine, SearchHit, SearchMode, SearchOptions, SearchPoll, SearchRequest, SearchSessionOptions,
+    SearchUpdate, SessionOutcome,
 };
 use seeky_store::{Store, StoreConfig, TestHooks, VolumeDiskSpace, WriteCommand};
 use std::collections::BTreeSet;
@@ -763,4 +763,66 @@ fn a_search_that_no_index_can_answer_fails() -> TestResult {
             }
         }
     }
+}
+
+/// SPEC-0010-R96: a filtered search reads the text of its candidates only.
+/// Every other passage here has text that cannot be read.
+#[test]
+fn a_filtered_search_reads_no_text_beyond_its_candidates() -> TestResult {
+    let test_dir = TestDir::new("filtered-reads")?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    for (file, text) in [
+        // The best of the two files that pass the filter.
+        ("kept.md", "Budget, budget, and budget."),
+        // It passes, and the depth cuts it.
+        (
+            "cut.md",
+            "A long note about many things and one budget at the end.",
+        ),
+        // The filter leaves it out.
+        ("left-out.txt", "Budget, budget, budget, budget."),
+    ] {
+        std::fs::write(root.join(file), text)?;
+    }
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    engine.index_path(&root)?;
+    engine.shutdown()?;
+    damage_database(&test_dir, |_| {
+        "UPDATE passages SET text_zstd = x'00'
+         WHERE file_id NOT IN (SELECT id FROM files WHERE rel_path = 'kept.md')"
+            .to_string()
+    })?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let mut config = RankingConfig::default();
+    config.candidate.lexical = 1;
+    engine.set_ranking_config(config)?;
+
+    let limited = |query: &str| SearchRequest {
+        limit: Some(10),
+        ..request(query)
+    };
+    let options = SearchOptions {
+        mode: SearchMode::Evaluation,
+        filters: None,
+        telemetry: false,
+    };
+    // A filter typed in the query, and the exact set of a strict operator and
+    // of a phrase.
+    for query in ["budget ext:md", "+budget ext:md", "\"budget\" ext:md"] {
+        let found = engine.search_ranked(&limited(query), &options)?;
+        let paths: Vec<&str> = found
+            .outcome
+            .response
+            .hits
+            .iter()
+            .map(|hit| hit.path.as_str())
+            .collect();
+        assert_eq!(paths.len(), 1, "{query}");
+        assert!(paths[0].ends_with("kept.md"), "{query}");
+    }
+    // The damage is real: a search that may show another file reads it.
+    assert!(engine.search_ranked(&limited("budget"), &options).is_err());
+    engine.shutdown()?;
+    Ok(())
 }

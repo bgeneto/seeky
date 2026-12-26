@@ -17,9 +17,10 @@ use serde::{Deserialize, Serialize};
 /// Shape version of [`RankingConfig`] at SPEC-0010 v0.2 (R4).
 ///
 /// Version 2 adds the SPEC-0011 snippet keys to [`SnippetConfig`], version 3
-/// the section `score` (ADR-0110). A field added, removed, or retyped bumps
-/// this value, a value change never does.
-pub const RANKING_CONFIG_VERSION: u32 = 3;
+/// the section `score` (ADR-0110), version 4
+/// `candidate.passages_per_document` (ADR-0112) and `rerank.with_name`. A field
+/// added, removed, or retyped bumps this value, a value change never does.
+pub const RANKING_CONFIG_VERSION: u32 = 4;
 
 /// Floor of the configured rerank depth, in pairs (SPEC-0010-R44; ADR-0027
 /// decision 3).
@@ -108,6 +109,10 @@ pub struct RankingCandidateDepths {
     pub dense: usize,
     /// Visual candidates; `0` when the pack is not deployed.
     pub visual: usize,
+    /// Places that one file can hold in the list of the text and in the list
+    /// by meaning (SPEC-0010-R94). `0` also switches off the shared place of
+    /// equal passages, so that a depth counts passages.
+    pub passages_per_document: usize,
 }
 
 impl Default for RankingCandidateDepths {
@@ -117,6 +122,7 @@ impl Default for RankingCandidateDepths {
             lexical: 200,
             dense: 200,
             visual: 0,
+            passages_per_document: 8,
         }
     }
 }
@@ -826,6 +832,7 @@ impl RankingCandidateDepths {
             ("dense", integer(self.dense)),
             ("filename", integer(self.filename)),
             ("lexical", integer(self.lexical)),
+            ("passages_per_document", integer(self.passages_per_document)),
             ("visual", integer(self.visual)),
         ])
     }
@@ -1229,6 +1236,14 @@ pub struct QueryAnalysis {
     /// Rule identities only, never query text (R55). The last entry is always
     /// the class row that won.
     pub rules: Vec<QueryRule>,
+}
+
+impl QueryAnalysis {
+    /// The query has a quoted phrase or a strict operator (SPEC-0010-R14, R61).
+    #[must_use]
+    pub fn is_strict(&self) -> bool {
+        self.boolean.is_some() || !self.phrases.is_empty()
+    }
 }
 
 /// One removed inline filter fragment.
@@ -1807,7 +1822,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "a3e3c5339b215737681d15d75359d313e3c5bc5d38a5a3b9b129632e77ad29ed";
+        "3ed056337d96ae9ff79dfaea211f26caaac10c574547f0f4ddd3c79f23556df0";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -1836,6 +1851,7 @@ mod tests {
                 lexical: 200,
                 dense: 200,
                 visual: 0,
+                passages_per_document: 8,
             }
         );
         assert_eq!(config.document.passages_per_document, 8);
@@ -2070,6 +2086,10 @@ mod tests {
             .validate()
             .expect("a zero depth is the disabled form");
         assert_eq!(config.candidate.lexical, 0);
+        // 0 places of one file switches the cut of a list off (R94).
+        mutated(|c| c.candidate.passages_per_document = 0)
+            .validate()
+            .expect("a list without a cut");
     }
 
     #[test]
@@ -2195,7 +2215,7 @@ mod tests {
         assert!(!json.contains(", "));
         // Each object's keys are sorted; number formatting is the shortest form.
         assert!(json.contains(
-            "\"candidate\":{\"dense\":200,\"filename\":40,\"lexical\":200,\"visual\":0}"
+            "\"candidate\":{\"dense\":200,\"filename\":40,\"lexical\":200,\"passages_per_document\":8,\"visual\":0}"
         ));
         assert!(json.contains("\"document\":{\"passages_per_document\":8}"));
         assert!(json.contains("\"simhash_hamming_threshold\":null"));
