@@ -5,9 +5,10 @@
 - **Approved:**
 - **Updated:** 2026-12-25
 - **Branch:** plan/2026-12-25-search-ranking (each wave lands by its own pull request)
-- **Records:** see the table [Records](#records). New ADRs: measurements expire (Wave 1); one
-  relevance score (Wave 4, supersedes ADR-0054 and decision 2 of ADR-0086); reranker (Wave 7);
-  what goes into the index, only for what changes (Wave 8)
+- **Records:** see the table [Records](#records). New ADRs: measurements expire (Wave 1); every
+  file can be found (Wave 2); one reading of the query (Wave 3); one relevance score (Wave 4,
+  supersedes ADR-0054 and decision 2 of ADR-0086); reranker (Wave 7); what goes into the index,
+  only for what changes (Wave 8)
 
 ## Current state
 
@@ -145,15 +146,16 @@ four words, the weight of names, the title bonus, and the signals of the documen
 ## Records
 
 Each wave begins with its decisions and amendments, reviewed before the code that needs them
-(AGENTS §4.4).
+(AGENTS §4.4). An accepted ADR is never edited: "changes" means that the new ADR of the wave
+supersedes that decision, in part or whole, and that the index of ADRs says so.
 
 | Wave | ADR | Specs |
 |---|---|---|
 | 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (§10.5.5), 0003 (R18, R29), 0004, 0006 (R23, R30), 0010 (R1, R42) |
-| 2 | amend 0083 (the table of names also holds files without text) and 0055 (quotes and minus read the name) | 0002, 0006 (R19, R57), 0008 (R8, R26), 0009 (R21), 0010 (R14, R17, R18, R28, R31 to R33, R61), 0014 |
-| 3 | amend 0083 and 0086 (names match whole words and their forms), 0070, 0084, and 0104 | 0006 (R44, R57), 0010 (R14 to R16, R19, R63), 0014 |
-| 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; amends 0035, 0046, 0081, 0083 | 0001 (§5.3, `unsafe`), 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
-| 5 | amend 0082 (more rows on request) | 0014 |
+| 2 | new: every file can be found. Changes 0083 (the table of names also holds files without text) and 0055 (quotes and minus read the name) | 0002, 0006 (R19, R57), 0008 (R8, R26), 0009 (R21), 0010 (R14, R17, R18, R28, R31 to R33, R61), 0014 |
+| 3 | new: one reading of the query. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0070, 0084, and 0104 | 0006 (R44, R57), 0010 (R14 to R16, R19, R63), 0014 |
+| 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0001 (§5.3, `unsafe`), 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
+| 5 | new, small: more rows on request. The setting of 0082 stays, for the first rows | 0014 |
 | 6 | none | 0002 and 0010 (when each stage starts) |
 | 7 | new: the reranker on or off, by gate Q6 | 0010 (R45, R49) |
 | 8 | new, only for what changes: passages (0033, 0068, 0069), model (0043, 0048), code and data (0075), context and short passages (0077, 0081, 0090) | 0008, 0010 (R32) |
@@ -318,7 +320,7 @@ hard ones, with and without accents), `no_form_is_a_prefix_match`,
   of query beyond Q2; *conceptual* questions within 2 points; questions in another language not
   below today. The old sets are reported beside them, and so are questions without an answer.
   Among the settings that pass, take the middle, not the peak
-- [ ] S4.9 The quick list uses the same score without meaning
+- [ ] S4.9 The quick list uses the same score without meaning, and joins copies like the final list
 - [ ] S4.10 With the reranker on, its result is added to the score and does not replace it; the
   weight comes from `dev`. This comes before the new default: the rule of today would throw the
   new order away, and it uses the name signal that S4.11 removes
@@ -341,6 +343,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 `a_stray_word_of_a_long_document_does_not_move_the_balance`,
 `a_short_list_does_not_stretch_meaning`, `without_vectors_the_order_is_the_text_order`,
 `one_more_function_word_changes_nothing`, `files_with_the_code_come_first`,
+`the_quick_list_shows_a_document_once`,
 `ties_prefer_the_newer_file`, `the_reranker_adds_to_the_score`,
 `a_document_outside_the_reranked_ones_can_stay_above`,
 `an_old_ranking_config_is_refused_by_name`.
@@ -353,8 +356,9 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 - [ ] S5.3 A preview scrolls when it opens and when its passage changes, not by itself
 - [ ] S5.4 Markdown, HTML, and Office open at the passage that matched
 - [ ] S5.5 Each row says why it is there: which words it has, in the text, name, or folder, or
-  "by meaning" (needs S4.2 to S4.5). When no file has any of the words, the list says so first.
-  The percentage leaves the screen
+  "by meaning" (needs S4.2 to S4.5). A row found by its name shows its best passage for the query,
+  or says that its text has none of the words. When no file has any of the words, the list says so
+  first. The percentage leaves the screen
 - [ ] S5.6 Words with letters and digits get snippets and highlights like any other, and no row
   of a final list has an empty text line
 - [ ] S5.7 A typed filter appears as a chip that one click removes; the tour says the same
@@ -369,6 +373,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 **Acceptance:** the view-model tests; a manual check in both themes and languages (queue).
 **Tests:** `a_better_passage_keeps_selection_and_preview`,
 `a_status_poll_does_not_scroll_the_preview`, `a_row_names_the_words_it_lacks`,
+`a_hit_by_name_does_not_show_an_unrelated_text`,
 `a_list_without_any_word_says_so_first`, `a_version_number_keeps_the_snippets`,
 `a_typed_filter_becomes_a_chip`, `an_invalid_filter_says_so`,
 `old_rows_are_marked_until_the_first_new_emission`, `a_partial_index_is_announced_with_results`,

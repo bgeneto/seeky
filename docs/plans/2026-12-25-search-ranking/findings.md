@@ -27,7 +27,7 @@ independent review of this plan.
 | A13 | Glued names (`NotaFiscal123`) match only the first word. The text index holds `getUserName` as one word, so the whole word has to stay as well | E M R | S3.6 |
 | A14 | `covid-19` and `covid19`, `1º`, `1°` and `1o` are different; `vitamina c`, `C#` and `aula 5` lose the last character in the text | E S | S3.6 |
 | A15 | Every word is searched as the start of a word, not only the one being typed | E S M | S3.8 |
-| A16 | The quick list has another order (names first) and is replaced a moment later | E S | S4.9 |
+| A16 | The quick list has another order (names first), shows the copies, and is replaced a moment later | E S | S4.9 |
 | A17 | Equal scores are decided by a hash of the path, after rounding | E | S4.7 |
 | A18 | A scale tied to one embedding model would break P8 | M R | S4.5: meaning is scaled inside the query; the one value of the model lives in its manifest |
 | A19 | Codes lose when they are ordinary words. Today only the full text asks for them; names and meaning do not | M R | S4.6: files with the code come first, the others stay below |
@@ -141,7 +141,7 @@ independent review of this plan.
 | G3 | The Markdown preview scrolls back to the first mark by itself; the PDF preview repeats its requests | S | S5.3 |
 | G4 | Markdown, HTML, and Office previews open at the first mark, not at the passage | S | S5.4 |
 | G5 | "Relevance 95 %" is the position in the list, and it is hidden in the details | U E S | S5.5 |
-| G6 | A row never says why it is there | S | S5.5 |
+| G6 | A row never says why it is there. One found by its name shows the start of the file, which may have none of the words | E S | S5.5 |
 | G7 | A word with letters and digits, or a version number, leaves every row without a snippet | E S | S5.6 |
 | G8 | What the search finds is not what is highlighted, in the snippet and in the preview; `sobre` and `como` are highlighted | S | S3.9, S3.10 |
 | G9 | Previews mark pieces of words (`ata` in `data`) | S | S3.10 |
