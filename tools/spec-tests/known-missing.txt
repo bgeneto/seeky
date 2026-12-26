@@ -12,7 +12,6 @@ SPEC-0015-R11 artifacts_contain_no_build_paths_or_wall_clock_timestamps  # not w
 SPEC-0015-R34 builder_images_are_pinned_and_recorded  # not written yet
 SPEC-0015-R20 built_artifact_has_no_update_or_release_manifest_fetch  # not written yet
 SPEC-0007-R11 bulk_jobs_run_between_user_work  # not written yet
-SPEC-0007-R22 cache_hit_skips_inference  # not written yet; the rerank cache test covers SPEC-0010-R47, not this
 SPEC-0007-R41 cancel_indexing_cancels_the_scope_and_unblocks_index_path  # not written yet
 SPEC-0007-R12 cancelled_lane_resumes_without_rework  # not written yet
 SPEC-0015-R25 cargo_deny_licenses_green_at_tag  # not written yet
@@ -39,7 +38,6 @@ SPEC-0010-R17 inline_filter_reaches_every_retriever_before_cap  # not written ye
 SPEC-0015-R12 installer_and_asset_signatures_are_distinct  # not written yet
 SPEC-0015-R2 installer_contains_no_model_weights_or_ir  # not written yet
 SPEC-0015-R2 installer_excludes_development_tooling  # not written yet
-SPEC-0007-R9 job_enqueue_is_idempotent_per_path_lane_and_generation  # not written yet
 SPEC-0004-R18 known_item_duplicates_and_multiple_relevant_docs_are_representable  # not written yet
 SPEC-0004-R21 llm_draft_cannot_be_promoted_without_human_verification  # not written yet
 SPEC-0003-R24 manifest_splits_categories_and_languages_validate  # not written yet
