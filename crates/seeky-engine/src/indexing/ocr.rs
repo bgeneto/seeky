@@ -30,14 +30,16 @@ use seeky_core::{
 };
 use seeky_extract::{
     LanguageDecision, OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrRasterConfig,
-    OcrUnavailableReason, PageImage, PageRasterizer, RasterError, decide_language,
+    OcrUnavailableReason, PageImage, PageRasterizer, RasterError, USUAL_PAGE_TIME, decide_language,
     fold_page_outcomes, is_relevant_image_ocr_text, scan_candidates,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
 /// NFC for OCR transcription before it becomes a passage (SPEC-0006-R45).
@@ -446,11 +448,16 @@ pub struct RasterPages {
     pub rasterizer: Arc<dyn PageRasterizer>,
     /// The raster settings.
     pub config: OcrRasterConfig,
+    /// How long the drawing of a page may take, asked for each page when it is
+    /// drawn (SPEC-0009-R18).
+    pub page_time: Arc<dyn Fn() -> Duration + Send + Sync>,
 }
 
 impl OcrPageSource for RasterPages {
     fn page(&self, page: u32) -> Result<PageImage, RasterError> {
-        self.rasterizer.render(page, &self.config.request())
+        let mut request = self.config.request();
+        request.time = (self.page_time)();
+        self.rasterizer.render(page, &request)
     }
 }
 
@@ -703,6 +710,8 @@ pub struct OcrPassHooks {
     /// Notes on which kind of core the thread of the pass ran, after each page
     /// that the engine read (SPEC-0007-R78).
     pub note_core: Arc<dyn Fn() + Send + Sync>,
+    /// How long the drawing of a page that starts now may take (SPEC-0009-R18).
+    pub page_time: Arc<dyn Fn() -> Duration + Send + Sync>,
 }
 
 impl Default for OcrPassHooks {
@@ -714,6 +723,7 @@ impl Default for OcrPassHooks {
             governor_changes: Arc::new(|| 0),
             place_thread: Arc::new(|| {}),
             note_core: Arc::new(|| {}),
+            page_time: Arc::new(|| USUAL_PAGE_TIME),
         }
     }
 }
@@ -761,6 +771,11 @@ impl OcrPass {
     pub fn with_hooks(mut self, hooks: OcrPassHooks) -> Self {
         self.hooks = hooks;
         self
+    }
+
+    /// The page time of the hooks, for the source of a pass's pages.
+    pub(super) fn page_time(&self) -> Arc<dyn Fn() -> Duration + Send + Sync> {
+        Arc::clone(&self.hooks.page_time)
     }
 
     /// The settings in force.
@@ -1059,7 +1074,12 @@ impl OcrPass {
                     Reader::Nothing { .. } => None,
                 },
             }));
-            let image = match request.source.page(*page) {
+            // A panic ends this page only. Nothing half done is used after it:
+            // the pass has taken nothing of the page yet, and the renderer drops
+            // the document that it was reading.
+            let drawn = catch_unwind(AssertUnwindSafe(|| request.source.page(*page)))
+                .unwrap_or(Err(RasterError::Render));
+            let image = match drawn {
                 Ok(image) => Ok(image),
                 Err(RasterError::Unreadable(kind)) => {
                     // This says nothing about the page, so nothing is recorded
@@ -1266,6 +1286,7 @@ impl OcrPass {
         progress: Progress,
         cold_load: bool,
     ) -> OcrFinished {
+        log_failed_pages(&progress.newly_failed);
         let total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
         let transcribed = transcribed(&progress.outcomes);
         let (left, current) = stored.after(&progress, request.store.file_version());
@@ -1544,11 +1565,14 @@ struct Progress {
     pending: u32,
     stopped: bool,
     failure: Option<OcrFailure>,
+    /// The reason of each page that failed in this pass.
+    newly_failed: Vec<OcrFailure>,
 }
 
 impl Progress {
     fn failed(&mut self, page: u32, reason: OcrFailure, raster_sha256: [u8; 32]) {
         self.failure = self.failure.or(Some(reason));
+        self.newly_failed.push(reason);
         self.outcomes.push(OcrPageOutcome::Failed { reason });
         self.pages.push(OcrPageProvenance {
             page,
@@ -1558,6 +1582,23 @@ impl Progress {
             characters: 0,
         });
     }
+}
+
+/// One line for a pass with failed pages: counts only, no name and no path.
+fn log_failed_pages(failed: &[OcrFailure]) {
+    if failed.is_empty() {
+        return;
+    }
+    let count = |reason| failed.iter().filter(|failed| **failed == reason).count();
+    tracing::warn!(
+        timeout = count(OcrFailure::Timeout),
+        memory_limit = count(OcrFailure::MemoryLimit),
+        render = count(OcrFailure::Render),
+        decode = count(OcrFailure::Decode),
+        engine_load = count(OcrFailure::EngineLoad),
+        engine_runtime = count(OcrFailure::EngineRuntime),
+        "pages of a file failed in OCR"
+    );
 }
 
 fn transcribed(outcomes: &[OcrPageOutcome]) -> u32 {

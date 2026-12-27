@@ -37,7 +37,13 @@ impl<D> DocumentSlot<OpenDocument<D>> {
         open: impl FnOnce(&Path) -> Result<OpenDocument<D>, RasterError>,
         read: impl FnOnce(&D) -> Result<T, RasterError>,
     ) -> Result<T, RasterError> {
-        self.get_or_open(path, open)?.read(read).map_err(|kind| {
+        let document = self.get_or_open(path, open)?;
+        // Out of the slot while it is read: after a panic it is half used, so it
+        // is dropped and the next page opens the file again.
+        let held = self.open.take();
+        let result = document.read(read);
+        self.open = held;
+        result.map_err(|kind| {
             // The next page opens the file again, which may work then.
             self.evict(path);
             RasterError::Unreadable(kind)
@@ -236,6 +242,35 @@ mod tests {
             assert_eq!(render(Box::new(std::io::empty())), Err(RasterError::Render));
         }
         assert_eq!(opens.get(), 3, "a broken page keeps the file open");
+    }
+
+    // SPEC-0009-R18: a panic leaves the document half read, so it is not used again.
+    #[test]
+    fn a_document_whose_reader_panicked_is_opened_again() {
+        let opens = std::cell::Cell::new(0);
+        let mut slot = DocumentSlot::new();
+        let mut read = |panics: bool| {
+            slot.read(
+                Path::new("scan.pdf"),
+                |_| {
+                    opens.set(opens.get() + 1);
+                    let opened = OpenDocument::load(std::io::empty(), |_| Ok(()));
+                    opened.map_err(RasterError::Unreadable)?
+                },
+                |()| {
+                    assert!(!panics, "the reader panics");
+                    Ok(())
+                },
+            )
+        };
+
+        assert_eq!(read(false), Ok(()));
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(true)));
+        assert!(panicked.is_err());
+        assert_eq!(read(false), Ok(()));
+        assert_eq!(opens.get(), 2, "opened again");
+        assert_eq!(read(false), Ok(()));
+        assert_eq!(opens.get(), 2, "and kept from then on");
     }
 
     #[test]

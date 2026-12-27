@@ -17,6 +17,7 @@ use seeky_core::{
     IndexJob, JobErrorKind, JobOutcome, JobState, Lane, LaneActivity, OcrFileOutcome,
     PartialReason, TextEmbedder, ThreadQuality,
 };
+use seeky_extract::USUAL_PAGE_TIME;
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, PassageRecord, Store,
     TEXT_INPUT_RECIPE_VERSION, WriteCommand,
@@ -33,11 +34,22 @@ pub(crate) const LANE_POLL: Duration = Duration::from_millis(20);
 /// The remaining passages keep the job pending and are the next pass's work.
 const SEMANTIC_CHUNKS_PER_PASS: usize = 4_000;
 
-/// How much longer a pass of extraction may take that starts in the economical
-/// place. An efficient core needs more time for the same file, and a file that
-/// misses its limit without a partial result is skipped for good
-/// (SPEC-0008-R10).
+/// How much longer a pass of extraction or the drawing of a page may take that
+/// starts in the economical place. An efficient core needs more time for the
+/// same work, and what misses its limit without a partial result is skipped for
+/// good (SPEC-0008-R10, SPEC-0009-R18).
 const ECONOMICAL_DEADLINE_FACTOR: u32 = 2;
+
+/// How long the drawing of a page for OCR may take that starts now. The place
+/// of the threads decides, as for a pass of extraction (SPEC-0009-R18,
+/// ADR-0128).
+pub(crate) fn page_time(governor: &Governor) -> Duration {
+    if governor.placement().quality == ThreadQuality::Eco {
+        USUAL_PAGE_TIME * ECONOMICAL_DEADLINE_FACTOR
+    } else {
+        USUAL_PAGE_TIME
+    }
+}
 
 /// Whether a candidate coverage would cover less of an unchanged source than
 /// the stored version. A complete candidate is never lower; a partial candidate

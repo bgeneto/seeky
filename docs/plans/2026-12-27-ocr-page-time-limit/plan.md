@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.2: the time by the mode, the panic of a page, the line in the log; tests first
+- **Next:** S2.3: remove the code of `guard.rs` that only tests used; R18 to Implemented; the changelog
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-extract ocr::`
 - **Notes for the next agent:** the measurements below come from a throw-away program; it is not in the repository
@@ -123,7 +123,7 @@ the rule that ADR-0127 has for the text extraction. That ADR left out OCR; its l
 
 - [x] S2.1 `pdfium_draw.rs`: a document that is drawn in slices, and `PdfiumRasterizer` on top of it with the time of the
   request; `RasterError::Timeout`
-- [ ] S2.2 The engine gives each page its time by the mode, counts a page over it as `Failed { Timeout }`, and contains a
+- [x] S2.2 The engine gives each page its time by the mode, counts a page over it as `Failed { Timeout }`, and contains a
   panic of a page. A pass with failed pages writes one line to the log: how many pages failed for which reason, no name
   and no path
 - [ ] S2.3 `guard.rs` loses the code that only tests used; the index of the specs and the changelog
@@ -207,3 +207,5 @@ None for the maintainer.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.1: PDFium draws in slices; the same pixels in ten files at 72 and 200 dpi, a heavy page
   ends at its limit, and another PDF is read meanwhile (tests with the real library). The 50 ms of a slice start when PDFium
   asks for the first time, so waiting for the lock does not use them up. All checks pass (3,733 tests); next S2.2
+- 2026-12-27 — llm:claude-opus-5-6 — S2.2: 20 s or 40 s by the mode, asked for each page; a panic ends the page, and one while
+  the file is opened ends that file; one line in the log for a pass with failed pages. All checks pass; next S2.3

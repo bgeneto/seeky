@@ -3942,6 +3942,10 @@ impl Engine {
                         let governor = governor.clone();
                         move || governor.note_core(Lane::Semantic)
                     }),
+                    page_time: Arc::new({
+                        let governor = governor.clone();
+                        move || crate::indexing::page_time(&governor)
+                    }),
                 },
             ))
         });

@@ -28,6 +28,7 @@ use seeky_extract::{
     ImageDecodeCaps, ImageDecodeError, PageImage, PageRasterizer, PdfiumRasterizer, RasterError,
     RasterRequest, decode_image_for_recognition, image_page_count, image_page_count_of,
 };
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -558,7 +559,11 @@ impl OcrLane {
             Ok(_) => {}
             Err(OcrReadError) => return OcrStep::StoreFailed,
         }
-        let (rasterizer, count) = match self.rasterizers.rasterizer(path) {
+        // A panic ends this file only. The rasterizer is new, and nothing of it
+        // is used after one.
+        let opened = catch_unwind(AssertUnwindSafe(|| self.rasterizers.rasterizer(path)))
+            .unwrap_or(Err(RasterError::Render));
+        let (rasterizer, count) = match opened {
             Err(RasterError::Unreadable(kind)) => return OcrStep::Unreadable(kind),
             // Nothing is known about the file, so the next search finds it again.
             Err(RasterError::NoReader) => return OcrStep::NotRun,
@@ -592,6 +597,7 @@ impl OcrLane {
         let source = RasterPages {
             rasterizer,
             config: self.pass.config().raster(),
+            page_time: self.pass.page_time(),
         };
         let request = OcrPassRequest {
             file_id,
@@ -799,14 +805,20 @@ fn live_availability(ready: Arc<AtomicBool>, enabled: Arc<AtomicBool>) -> OcrAva
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostics::capture::capture;
     use crate::indexing::ocr::{
         OcrReadError, OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow,
     };
-    use crate::indexing::{FakeClock, NoMemoryPressure, SystemClock};
+    use crate::indexing::{
+        Control, EventBus, FakeClock, Governor, HostCpu, NoMemoryPressure, SystemClock,
+        SystemPower, page_time,
+    };
     use seeky_core::{
-        FileSignature, ImageInput, InferError, OcrCapabilityIdentity, OcrLine, OcrPageText,
+        CpuTopology, FileSignature, GovernorCeilings, ImageInput, InferError, LogicalCpu,
+        OcrCapabilityIdentity, OcrLine, OcrPageText,
     };
     use seeky_extract::{PageImage, RasterError, RasterRequest};
+    use std::time::Duration;
 
     /// The version of the file that each pass of these tests reads.
     const VERSION: FileSignature = FileSignature {
@@ -2206,5 +2218,274 @@ mod tests {
         );
         // A file that cannot be opened loses pages only when they can be read.
         assert_eq!(step(Arc::new(CannotOpen), true), OcrStep::StoreFailed);
+    }
+
+    /// How the drawing of one page ends, from its number and the time it has.
+    type Draw = Arc<dyn Fn(u32, Duration) -> Result<(), RasterError> + Send + Sync>;
+
+    /// A document of three pages.
+    #[derive(Clone)]
+    struct ThreePages(Draw);
+    impl PageRasterizer for ThreePages {
+        fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+            (self.0)(page, request.time)?;
+            OnePageRasterizer.render(page, request)
+        }
+        fn page_count(&self) -> Result<u32, RasterError> {
+            Ok(3)
+        }
+    }
+    impl OcrRasterizers for ThreePages {
+        fn rasterizer(&self, _path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+            Ok((Arc::new(self.clone()), 3))
+        }
+    }
+
+    /// Keeps what the first commit of a file wrote.
+    #[derive(Default)]
+    struct KeptStore {
+        file: Mutex<Option<RawOcrFileRow>>,
+        pages: Mutex<Vec<RawOcrPageRow>>,
+    }
+    impl OcrProvenanceStore for KeptStore {
+        fn file_version(&self) -> FileSignature {
+            VERSION
+        }
+        fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+            Ok(self.file.lock().expect("file row").clone())
+        }
+        fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+            Ok(self.pages.lock().expect("page rows").clone())
+        }
+        fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+            let preprocessing_version = i64::from(write.file.preprocessing_version);
+            *self.pages.lock().expect("page rows") = write
+                .pages
+                .iter()
+                .map(|page| RawOcrPageRow {
+                    page: i64::from(page.page),
+                    mean_confidence: page.mean_confidence,
+                    raster_sha256: page.raster_sha256.to_vec(),
+                    text_sha256: page.text_sha256.to_vec(),
+                    characters: i64::from(page.characters),
+                    stored_text: write
+                        .passages
+                        .iter()
+                        .find(|passage| passage.page == page.page)
+                        .map(|passage| passage.text.clone()),
+                    engine_id: write.file.engine_id.clone(),
+                    engine_revision: write.file.engine_revision.clone(),
+                    preprocessing_version,
+                    source: Some(VERSION),
+                })
+                .collect();
+            *self.file.lock().expect("file row") = Some(RawOcrFileRow {
+                engine_id: write.file.engine_id,
+                engine_revision: write.file.engine_revision,
+                preprocessing_version,
+                outcome: "partial_ocred".to_string(),
+                pages_total: i64::from(write.file.pages_total),
+                pages_ocred: i64::from(write.file.pages_ocred),
+            });
+            Ok(())
+        }
+    }
+
+    fn lane_over(rasterizers: impl OcrRasterizers + 'static, hooks: OcrPassHooks) -> OcrLane {
+        let lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(rasterizers),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            hooks,
+        );
+        lane.install(Arc::new(FixedOcrEngine(OcrCapabilityIdentity::Asset {
+            asset_id: "fake".into(),
+            revision: "r1".into(),
+        })));
+        lane
+    }
+
+    /// Reads a file of three pages whose second page ends as `second` says, and
+    /// checks that this page fails alone and is not drawn again.
+    fn the_second_page_fails_alone(second: fn() -> Result<(), RasterError>) {
+        let drawn = Arc::new(Mutex::new(Vec::new()));
+        let pages = ThreePages(Arc::new({
+            let drawn = Arc::clone(&drawn);
+            move |page, _| {
+                drawn.lock().expect("drawn").push(page);
+                if page == 2 { second() } else { Ok(()) }
+            }
+        }));
+        let lane = lane_over(pages, OcrPassHooks::default());
+        let store = KeptStore::default();
+        let step = || lane.step(1, Path::new("scan.pdf"), &store, &CancelToken::new());
+
+        let first = step();
+        assert!(
+            matches!(
+                first,
+                OcrStep::Ran(OcrJobSummary {
+                    pages_total: 3,
+                    pages_ocrd: 2,
+                    pages_deferred: 0,
+                    outcome: OcrFileOutcome::PartialOcred { pages: 2, .. },
+                    ..
+                })
+            ),
+            "{first:?}"
+        );
+        let rows = store.pages.lock().expect("page rows").clone();
+        let texts: Vec<_> = rows
+            .iter()
+            .map(|row| (row.page, row.stored_text.as_deref()))
+            .collect();
+        assert_eq!(
+            texts,
+            [(1, Some("hello ocr")), (2, None), (3, Some("hello ocr"))]
+        );
+        // How a failed page is stored.
+        assert_eq!(rows[1].text_sha256, [0_u8; 32]);
+        assert_eq!(rows[1].characters, 0);
+
+        assert_eq!(step(), first, "the same version of the file again");
+        assert_eq!(*drawn.lock().expect("drawn"), [1, 2, 3]);
+
+        // The lane goes on with the next file.
+        let other = KeptStore::default();
+        let next = lane.step(2, Path::new("other.pdf"), &other, &CancelToken::new());
+        assert_eq!(next, first);
+    }
+
+    // SPEC-0009-R18
+    #[test]
+    fn a_page_over_its_time_fails_alone() {
+        the_second_page_fails_alone(|| Err(RasterError::Timeout));
+    }
+
+    // SPEC-0009-R18
+    #[test]
+    fn a_page_has_twice_the_time_in_the_economical_mode() {
+        // Two kinds of cores: at full speed the thread plan asks for no EcoQoS.
+        let cpus = (0..)
+            .zip([1_u8, 1, 0, 0])
+            .map(|(number, class)| LogicalCpu {
+                id: u32::from(number),
+                group: 0,
+                number,
+                core: u32::from(number),
+                class,
+            });
+        let governor = Governor::with_cpu(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(EventBus::default()),
+            Control::new(),
+            Arc::new(SystemClock),
+            false,
+            HostCpu::without_placing(CpuTopology::new(cpus.collect())),
+        );
+        governor
+            .set_mode(GovernorMode::FullSpeed)
+            .expect("full speed");
+        let times = Arc::new(Mutex::new(Vec::new()));
+        let pages = ThreePages(Arc::new({
+            let (times, governor) = (Arc::clone(&times), Arc::clone(&governor));
+            move |_, time| {
+                times.lock().expect("times").push(time);
+                // The mode changes while the first page is drawn.
+                governor
+                    .set_mode(GovernorMode::Default)
+                    .expect("economical");
+                Ok(())
+            }
+        }));
+        let hooks = OcrPassHooks {
+            page_time: Arc::new(move || page_time(&governor)),
+            ..OcrPassHooks::default()
+        };
+        let lane = lane_over(pages, hooks);
+        let store = KeptStore::default();
+        lane.step(1, Path::new("scan.pdf"), &store, &CancelToken::new());
+        assert_eq!(
+            *times.lock().expect("times"),
+            [20, 40, 40].map(Duration::from_secs)
+        );
+    }
+
+    // SPEC-0009-R18
+    #[test]
+    fn a_page_whose_reader_panics_fails_alone() {
+        the_second_page_fails_alone(|| panic!("the reader panics"));
+
+        // So does a file whose reader panics while it is opened.
+        struct PanicsOnOpen;
+        impl OcrRasterizers for PanicsOnOpen {
+            fn rasterizer(
+                &self,
+                _path: &Path,
+            ) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+                panic!("the reader panics")
+            }
+        }
+        let lane = lane_over(PanicsOnOpen, OcrPassHooks::default());
+        let store = KeptStore::default();
+        let step = lane.step(1, Path::new("scan.pdf"), &store, &CancelToken::new());
+        assert!(
+            matches!(
+                step,
+                OcrStep::Ran(OcrJobSummary {
+                    outcome: OcrFileOutcome::Failed {
+                        reason: OcrFailure::Render
+                    },
+                    ..
+                })
+            ),
+            "{step:?}"
+        );
+    }
+
+    // SPEC-0009-R18
+    #[test]
+    fn failed_pages_are_logged_with_their_reason_and_no_name() {
+        let pages = |failing: bool| {
+            ThreePages(Arc::new(move |page, _| match page {
+                1 if failing => Err(RasterError::Timeout),
+                2 if failing => Err(RasterError::TooLarge),
+                _ => Ok(()),
+            }))
+        };
+        let warnings = |failing: bool| {
+            let lane = lane_over(pages(failing), OcrPassHooks::default());
+            let store = KeptStore::default();
+            let path = Path::new("private-folder/salary-of-ana.pdf");
+            let events = capture(|| {
+                // The second step finds every page stored and reads nothing.
+                for _ in 0..2 {
+                    lane.step(7, path, &store, &CancelToken::new());
+                }
+            });
+            let said = format!("{events:?}");
+            assert!(
+                !said.contains("salary") && !said.contains("private-folder"),
+                "{said}"
+            );
+            events
+                .into_iter()
+                .filter(|event| event.level == tracing::Level::WARN)
+                .collect::<Vec<_>>()
+        };
+
+        assert!(warnings(false).is_empty());
+        let failed = warnings(true);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        let line = &failed[0];
+        assert_eq!(line.get("message"), Some("pages of a file failed in OCR"));
+        assert_eq!(line.get("timeout"), Some("1"));
+        assert_eq!(line.get("memory_limit"), Some("1"));
+        assert_eq!(line.get("render"), Some("0"));
+        assert_eq!(line.get("engine_runtime"), Some("0"));
+        assert_eq!(line.get("file_id"), None);
     }
 }
