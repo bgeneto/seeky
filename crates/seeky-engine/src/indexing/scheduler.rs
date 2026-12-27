@@ -4617,8 +4617,11 @@ mod tests {
         taken.recv_timeout(Duration::from_secs(60))?;
         assert!(sender.join().is_ok());
         assert!(harness.scheduler.wait_for_intake(Duration::from_secs(60)));
-        let known = harness.store.read()?.known_rel_paths(&harness.root)?;
-        assert!(known.contains(&"late.txt".to_string()), "{known:?}");
+        // A lane may have taken its job already.
+        assert!(wait_until(|| {
+            let ran = harness.executor.ran.lock().expect("ran");
+            ran.iter().any(|job| job.rel_path.as_str() == "late.txt")
+        }));
         harness.finish();
         Ok(())
     }

@@ -672,14 +672,16 @@ const MIN_INDEXING_BATCH_TOKENS: usize = 8192;
 /// Benchmark knob for the batch-size sweep (SPEC-0007-R19 v0.6): a positive
 /// integer replaces the default batch size and scales the token budget with it
 /// (256 estimated tokens per passage). Like `SEEKY_CHUNK_PROFILE`, it exists so
-/// `seeky-bench` can measure candidates; the shipped default is the constant.
+/// `seeky-bench` can measure candidates; the released program does not know it.
 pub const INDEXING_BATCH_ENV: &str = "SEEKY_INDEX_BATCH_SIZE";
 
 /// The `(batch size, token budget)` defaults, honoring [`INDEXING_BATCH_ENV`].
 #[must_use]
 pub fn indexing_batch_defaults() -> (usize, usize) {
     static DEFAULTS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
-    *DEFAULTS.get_or_init(|| batch_defaults_from(std::env::var(INDEXING_BATCH_ENV).ok().as_deref()))
+    *DEFAULTS.get_or_init(|| {
+        batch_defaults_from(crate::measurement_variable(INDEXING_BATCH_ENV).as_deref())
+    })
 }
 
 fn batch_defaults_from(value: Option<&str>) -> (usize, usize) {

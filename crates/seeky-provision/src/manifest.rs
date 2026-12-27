@@ -15,6 +15,7 @@ use seeky_core::{
 };
 use std::collections::HashSet;
 
+use crate::transport::has_scheme;
 use crate::{ManifestError, ProvisionError};
 
 /// Parse and validate a manifest from the exact bytes that were received.
@@ -146,13 +147,12 @@ fn validate_license(asset: &AssetId, license: &AssetLicense) -> Result<(), Manif
             field: "license.notice_file",
         });
     }
-    if let Some(url) = license.upstream_url.as_deref() {
-        let lower = url.to_ascii_lowercase();
-        if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-            return Err(ManifestError::InvalidUpstreamUrl {
-                asset: asset.to_string(),
-            });
-        }
+    if let Some(url) = license.upstream_url.as_deref()
+        && !has_scheme(url, &["http", "https"])
+    {
+        return Err(ManifestError::InvalidUpstreamUrl {
+            asset: asset.to_string(),
+        });
     }
     // A review-required status is refused at install time by the R25 gate, not
     // by the schema; the manifest only has to declare a classification.

@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Implemented |
-| Version | 0.10 |
+| Version | 0.11 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.1 (boundaries also bind WP-0.2 and WP-0.3) |
 | Crates touched | new: `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-provision`, `seeky-eval`; renamed: `apps/seeky` → `apps/desktop` |
@@ -210,6 +210,12 @@ forwards to the crates whose hardware tests it runs (for example
 `seeky-engine/hw-tests = ["seeky-infer/hw-tests", "seeky-extract/hw-tests"]`).
 The shell keeps no hardware tests after WP-0.2.
 
+`measurement-variables` (v0.11) lets a release build read the environment
+variables of measurements, such as `SEEKY_CHUNK_PROFILE`. Only `seeky-bench`
+turns it on, and `seeky-engine` forwards it to `seeky-core`, which reads these
+variables for all crates. The released program neither reads them nor contains
+their names (SPEC-0015-R30).
+
 ### 5.3 Audited `unsafe`
 
 | Location (after WP-0.2) | Code | Justification | Removal |
@@ -282,3 +288,4 @@ measured in Phase 0 beyond the golden test.
 | 0.8 | 2026-12-05 | §5.3 extends the `crates/seeky-engine/src/extraction.rs` exemption to cover `GlobalMemoryStatusEx`, `SetProcessWorkingSetSizeEx` (Windows), and glibc `malloc_trim(0)` (Linux) for ADR-0071 dynamic host-RAM ceilings and Stage 2/3 memory trimming; no new crate dependency and no requirement text changes |
 | 0.9 | 2026-12-23 | §5.3 adds `crates/seeky-store/src/page_check.rs`, one `sqlite3_drop_modules` call (ADR-0096, plan `2026-12-22-large-index-responsiveness`). Accepted (delegated: llm:claude-opus-5-6@revision-unavailable, 2026-12-23, ADR-0029) |
 | 0.10 | 2026-12-26 | R8: release `lto` moves from `true` to `"off"` per [ADR-0108](../adr/0108-release-builds-without-lto.md); the other profile values are unchanged. Accepted (maintainer directive, 2026-12-26) |
+| 0.11 | 2026-12-26 | §5.2 adds the feature `measurement-variables` (plan `2026-12-25-spec-promised-tests`, S4.4); no requirement text changes. Accepted with the plan (maintainer directive, 2026-12-26) |

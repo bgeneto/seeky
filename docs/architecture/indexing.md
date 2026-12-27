@@ -138,8 +138,8 @@ self-contained context for an LLM.
 - **Deployed recipe:** the as-built `poc-v1` 1,200-character / 200-overlap window
   ([ADR-0069](../adr/0069-defer-structure-chunking-default.md)). The selected
   target is structure-aware `384/48` (min 24, heading header on, chunking key
-  `structure-384-48`), implemented and selectable through
-  `SEEKY_CHUNK_PROFILE`; it stays off the deployed path until the dense
+  `structure-384-48`), implemented and selectable for measurements with
+  `seeky-bench` through `SEEKY_CHUNK_PROFILE`; it stays off the deployed path until the dense
   bake-off and the smoke gate authorize the switch
   ([ADR-0068](../adr/0068-structure-aware-chunking-default.md)).
 - Chunker version is part of the index generation.

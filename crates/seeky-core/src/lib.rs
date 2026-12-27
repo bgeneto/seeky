@@ -4,6 +4,7 @@
 //! Responsibilities and allowed dependencies:
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
 
+mod environment;
 mod evaluation;
 mod extraction;
 mod indexing;
@@ -19,6 +20,7 @@ mod reconcile;
 mod session;
 mod snippet;
 mod storage;
+pub use environment::{development_variable, measurement_variable};
 pub use evaluation::{
     CandidateDepths, DeliveryStage, DepthReport, DocumentMetadata, FilterApplication, FilterKind,
     FilterMode, FilterReport, FilterSupport, FilterValidationError, FolderFilter, MetadataFilter,

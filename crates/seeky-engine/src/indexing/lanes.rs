@@ -1575,9 +1575,8 @@ impl LaneExecutor for FileLaneExecutor {
 /// the reconcile's crash-test fail points (SPEC-0007-R37). Inert unless a test
 /// sets `SEEKY_TWO_SPEED_ABORT` in a debug build.
 fn maybe_abort(fail_point: &str) {
-    if cfg!(debug_assertions)
-        && std::env::var("SEEKY_TWO_SPEED_ABORT").as_deref().ok() == Some(fail_point)
-    {
+    let asked = seeky_core::development_variable("SEEKY_TWO_SPEED_ABORT");
+    if asked.is_some_and(|asked| asked == fail_point) {
         std::process::abort();
     }
 }

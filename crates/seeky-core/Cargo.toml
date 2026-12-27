@@ -12,6 +12,9 @@ publish = false
 [features]
 # Hardware/asset tests (SPEC-0001 R15); empty until this crate has any.
 hw-tests = []
+# Reads the variables of measurements in a release build. Only `seeky-bench` turns it on
+# (SPEC-0015 R30).
+measurement-variables = []
 
 [dependencies]
 serde.workspace = true

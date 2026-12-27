@@ -22,6 +22,14 @@ def _config(name: str) -> dict:
     return json.loads((SRC_TAURI / name).read_text(encoding="utf-8"))
 
 
+def _setting_names(node: object) -> set[str]:
+    """The names of the settings in `node`, at any depth."""
+
+    if isinstance(node, dict):
+        return set(node).union(*map(_setting_names, node.values()))
+    return set().union(*map(_setting_names, node)) if isinstance(node, list) else set()
+
+
 class BundleConfigurationTest(unittest.TestCase):
     def test_bundle_targets_are_explicit_per_platform(self) -> None:
         """R1, R20: no host-dependent `all`; each platform names its formats."""
@@ -74,6 +82,17 @@ class BundleConfigurationTest(unittest.TestCase):
         windows = _config("tauri.windows.conf.json")["bundle"]["windows"]
         self.assertEqual(windows["webviewInstallMode"], {"type": "skip"})
         self.assertEqual(windows["nsis"]["installMode"], "currentUser")
+
+        # A script, a hook, or a template of an installer runs at the installation, and no file
+        # of the installer shows it. Whoever adds a setting looks here at whether something of
+        # it runs then.
+        names = set()
+        for path in SRC_TAURI.glob("tauri*.json"):
+            names |= _setting_names(_config(path.name).get("bundle", {}))
+        expected = "active category copyright deb depends icon installMode linux macOS"
+        expected += " minimumSystemVersion nsis publisher resources rpm shortDescription"
+        expected += " targets type webviewInstallMode windows"
+        self.assertEqual(names, set(expected.split()))
 
     def test_release_record_declares_minimum_os_and_runtime_deps(self) -> None:
         """R6: the matrix is the only source of minimum OS and runtime deps."""
@@ -142,6 +161,21 @@ class BundleConfigurationTest(unittest.TestCase):
         self.assertFalse(manifest["package"].get("publish", True))
         for name in ("fst", "tantivy", "openvino"):
             self.assertNotIn(name, manifest.get("dependencies", {}))
+
+        # What the shell turns on in the crates of the engine, and they in each other.
+        turned_on = set()
+        crates = [SRC_TAURI]
+        for folder in crates:
+            manifest = tomllib.loads((folder / "Cargo.toml").read_text(encoding="utf-8"))
+            self.assertFalse(manifest["features"].get("default"), folder.name)
+            tables = [manifest, *manifest.get("target", {}).values()]
+            for name, crate in (item for table in tables for item in table["dependencies"].items()):
+                if "path" in crate:
+                    turned_on.update((name, feature) for feature in crate.get("features", []))
+                    path = (folder / crate["path"]).resolve()
+                    crates.extend([path] if path not in crates else [])
+        self.assertIn("seeky-core", [folder.name for folder in crates])
+        self.assertEqual(turned_on, {("seeky-provision", "http")})
 
 
 class ArtifactMatrixTest(unittest.TestCase):
