@@ -1,20 +1,21 @@
 # Open the window at a good size, and remember where it was
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer, 2026-12-27
 - **Updated:** 2026-12-27
 - **Branch:** plan/2026-12-27-window-size-and-position
-- **Records:** one new ADR (where the main window opens), SPEC-0014 (four new requirements, §4.5). The numbers are looked up when S1.3 starts
+- **Records:** ADR-0124, SPEC-0014 (R151 to R154, §4.5)
 
 ## Current state
 
-- **Next:** S1.1.
+- **Next:** nothing in this plan. The check after a real sign-in is in the maintainer queue; it says whether the large first opening is gone (D1).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-desktop --lib tray::`
+- **Verify before continuing:** `cargo test -p seeky-desktop --lib window`
 - **Notes for the next agent:**
-  - The cause of the giant window is **not known**. S1.2 looks for it. The place of Wave 2 is useful with any cause, but it may not be the whole cure: do
-    not call the giant window fixed before D1 says so.
+  - The cause of the giant window is **not known**. Wave 2 cures any change of the hidden window (`trace.md`), but it was not seen after a real sign-in: do
+    not call the giant window fixed before D1 or the manual check says so.
+  - `changed_while_hidden` in the log is also written for the shell's own placing. Read it together with `before_first_show`.
   - `set_size` and `set_position` take effect at once only on the main thread. From another thread Windows queues them (`SWP_ASYNCWINDOWPOS` in
     `tao`), and `show` could come first. `show_and_focus_main` is also called from the thread that opens the engine.
 
@@ -109,12 +110,12 @@ would write the same file from two places. A missing, broken, or absurd file mea
 
 ### Wave 1 — Find the cause
 
-- [ ] S1.1 A log record `window.geometry` at three points: `created`, `before_first_show`, `after_first_show`. Each has the size, the position, the scale,
-  the maximized flag, and the work area. Only numbers (SPEC-0017-R4)
-- [ ] S1.2 Reproduce it with a trial build that has its own identifier, so it has its own data directory and no model or index. Four runs: a normal start;
+- [x] S1.1 A log record `window.geometry` at three points: `created`, `before_first_show`, `after_first_show`. Each has the size, the position, the scale,
+  the maximized flag, and the work area. Only numbers (SPEC-0017-R4). A fourth point, `changed_while_hidden`, catches what sizes a window nobody sees
+- [x] S1.2 Reproduce it with a trial build that has its own identifier, so it has its own data directory and no model or index. Four runs: a normal start;
   `--autostart`; `--autostart` started with a "maximized" request (`Start-Process -WindowStyle Maximized`); `--autostart` with a change of scale before the
-  first opening. Write `trace.md` in this folder and D1 with the cause and the cure
-- [ ] S1.3 Write the ADR and the SPEC-0014 requirements as `Open`; update the two indexes; get them accepted by a delegated review (ADR-0029)
+  first opening. Write `trace.md` in this folder and D1 with the cause and the cure. The fourth run was replaced (D1)
+- [x] S1.3 Write the ADR and the SPEC-0014 requirements as `Open`; update the two indexes; get them accepted by a delegated review (ADR-0029)
 
 How the three points decide:
 
@@ -138,8 +139,9 @@ trial build changes it there too, without a commit. Use one target folder and de
 
 ### Wave 2 — The first opening has a good size
 
-- [ ] S2.1 The pure function in a new module, `apps/desktop/src-tauri/src/window_placement.rs`, with its tests
-- [ ] S2.2 Apply it in `setup` and before each `show` of the shell, on the main thread; the cure of D1
+- [x] S2.1 The pure function in a new module, `apps/desktop/src-tauri/src/window_placement.rs`, with its tests
+- [x] S2.2 Apply it in `setup` and before each `show` of the shell, on the main thread, and follow the moves in memory, or a window that a person
+  resized would open at the first size again
 
 **Acceptance:** in the trial build, every run of S1.2 opens at 1280 × 860 logical, centered, and `before_first_show` equals `after_first_show`. The place costs
 at most 5 ms in `setup`, and the median of `window.became_visible` over five starts stays within the spread of five starts without the change. A miss is
@@ -156,15 +158,19 @@ reported.
 | `the_window_is_placed_before_it_is_shown` | The order of the calls, with a fake window |
 | `a_window_in_its_place_is_not_touched` | No call when nothing changes |
 | `a_visible_window_is_never_moved` | The tray click on an open window |
+| `a_window_closed_while_minimized_is_shown_before_it_is_restored` | It does not flash |
+| `a_window_that_waits_to_be_maximized_follows_the_screens` | A maximize request made at sign-in is not taken for a maximized window |
+| `a_move_in_the_middle_of_maximizing_is_not_a_place` | Windows tells the new rectangle before the new state |
+| `a_window_maximized_on_another_monitor_opens_there` | Win+Shift+Arrow |
 
 `startup_fallback_shows_only_a_hidden_window`, `startup_fallback_skips_show_when_started_hidden`, and
 `restore_and_focus_unminimizes_shows_then_focuses` stay green.
 
 ### Wave 3 — It remembers
 
-- [ ] S3.1 `window-state.json`: read, check, write
-- [ ] S3.2 Follow the moves, and write on loss of focus, close, and exit, off the main thread
-- [ ] S3.3 The requirements become Implemented; `CHANGELOG.md`; the manual check in the maintainer queue
+- [x] S3.1 `window-state.json`: read, check, write
+- [x] S3.2 Read the file at the start, and write it on loss of focus, close, and exit, off the main thread
+- [x] S3.3 The requirements become Implemented; `CHANGELOG.md`; the manual check in the maintainer queue
 
 **Acceptance:** in the trial build, a window that is moved and resized comes back the same after a close to the tray, after Exit, and after a start with
 `--autostart`; a maximized one comes back maximized and restores to its size. An idle Seeky writes nothing.
@@ -178,14 +184,18 @@ reported.
 | `a_maximized_window_keeps_its_normal_size` | The remembered size is the one before maximizing |
 | `a_minimized_or_hidden_window_is_not_remembered` | No absurd position, and no place that the shell set |
 | `a_place_made_smaller_does_not_replace_the_remembered_one` | The large screen comes back |
+| `a_window_that_answers_later_does_not_replace_the_remembered_one` | Linux: the window takes the place of the shell after the show |
 | `an_unchanged_state_is_not_written` | No write on each loss of focus |
+| `the_last_place_is_written_before_the_app_ends` | Both ways out write first, and the engine closes after it |
+| `a_window_state_from_the_file_places_the_window` | The next start uses the file |
 
 **Manual check** (maintainer queue): sign out and in with "Start at login" on, open from the tray, and see the good size with no jump; move and resize, then
 repeat; with a second monitor, unplug it and open.
 
 ## Affected files and modules
 
-- `apps/desktop/src-tauri/src/`: `window_placement.rs` (new), `lib.rs`, `tray.rs`
+- `apps/desktop/src-tauri/src/`: `window_geometry.rs` (the log record), `window_placement.rs` (the pure function), `main_window.rs` (what applies it and
+  follows the moves), `window_state.rs` (the file), all new; `lib.rs`, `tray.rs`
 - `docs/`: the ADR, SPEC-0014, the two indexes, `maintainer-queue.md`, this folder; `CHANGELOG.md`
 
 `tauri.conf.json`, `capabilities/default.json`, the frontend, and every engine crate stay as they are. D1 can add a file for the cure of B. If that cure needs
@@ -212,8 +222,66 @@ maximized, and no setting.
 
 ## Decisions
 
+### D5 — What the code review found (2026-12-27)
+
+- By: llm:claude-opus-5-6, on a review by llm:claude-sonnet-5-6 with no blocking finding for Windows
+- Linux: a window answers a request for a place later, so the shell took its own place for the person's. Fixed: `asked` in `main_window.rs`
+- macOS: maximizing takes effect after the show, so the restored size may be seen for a moment. Left as it is and written in ADR-0124: a cure would delay the
+  show there, and no Mac is at hand to see it
+- A visible window that the system moves because its screen left is remembered where the system put it. R153 allows this, and Windows moves it back when the
+  screen returns, which is remembered too. Left as it is; the manual check has this case
+- Revert: none needed
+
+### D4 — Wave 3 does not wait for the cause (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: wait for the fourth run or the next sign-in, as Wave 1 says; go on
+- Chosen: go on. Wave 3 waited so that a giant window is never remembered. Now nothing that happens to a hidden window is remembered, and such a window opens
+  in its place (`trace.md`). What is left is a cause that sizes the window after it is visible, which no evidence points to. The person would then size it once
+- Revert: leave out Wave 3; Wave 2 works without it
+
+### D3 — The numbers of the ADR and the requirements (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: the next free numbers on `main`; numbers that no open branch uses
+- Chosen: ADR-0124, SPEC-0014-R151 to R154, version 0.53, because the branch of `2026-12-26-rebuild-damaged-index` has ADR-0123, R150, and 0.52
+- Revert: renumber before the merge
+
+### D2 — What the pure function does where the plan is silent (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: "the monitor that holds most of it" by area; by share of the window
+- Chosen: by share. A neighbour with a larger scale would make the same window larger, cover more pixels, and pull over a window that lies wholly on another
+  screen. The invisible resize border of Windows may lie outside the work area, or a window that was snapped to an edge would come back a little moved. A
+  work area that cannot hold the minimum size gets the window at its corner, and the window stays there at the next opening
+- Revert: `holder` in `window_placement.rs`
+
+### D1 — The cause of the giant window (2026-12-27): not reproduced
+
+- By: llm:claude-opus-5-6
+- Options: A, the screen changes while the window is hidden; B, the start instruction
+- Chosen: not B. The request "show maximized" reached the process and changed nothing (`trace.md`). A is left and not proven: no run made a window large by
+  itself. The fourth run, a change of the scale of the maintainer's screen, was not made. A run that forces the size of the hidden window took its place: it
+  shows the reported window before Wave 2 and the right one after it, for any cause that acts while the window is hidden, and it leaves the screen alone
+- What stays open: a cause that sizes the window after it is visible. The check after a sign-in and the record `window.geometry` answer that
+- Revert: none needed
+
 ## Log
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written, from a report of the maintainer, a read of the code, of `tao` 0.38.0, `tauri` 2.13.0, and
   `tauri-plugin-window-state` 2.5.0, and the logs of the last week. The giant window was not reproduced.
 - 2026-12-27 — llm:claude-opus-5-6 — approved by the maintainer, with the three choices under Open questions. Work starts at S1.1.
+- 2026-12-27 — llm:claude-opus-5-6 — S1.1: the log record. A normal start has no `before_first_show`, because the frontend shows the window. Next: S1.2.
+- 2026-12-27 — llm:claude-opus-5-6 — S1.2, three of four runs: none is giant, and the start instruction is excluded (D1).
+- 2026-12-27 — llm:claude-opus-5-6 — S1.3: ADR-0124 and R151 to R154, accepted by a delegated reviewer (llm:claude-sonnet-5-6) after one round with five
+  findings: a window closed while minimized, one maximized on another monitor, a screen that is too small, Wayland, and the write at exit. Next: S2.1.
+- 2026-12-27 — llm:claude-opus-5-6 — S2.1 and S2.2: the window is placed before each show. A hidden window that is made giant from outside opens at the good
+  size and is never seen larger; before the change it opened giant. The place costs under 1 ms, and the start is as fast as before. Next: S3.1.
+- 2026-12-27 — llm:claude-opus-5-6 — S3.1 and S3.2: the place is read at the start and written on loss of focus, close, and exit. Six starts in the trial build
+  opened in the right place, with no other rectangle seen (`trace.md`). Next: S3.3.
+- 2026-12-27 — llm:claude-opus-5-6 — S3.3: R151 to R154 are Implemented, the changelog and the manual check are written. The plan stays in progress: S1.2 has
+  one run left, and the check after a real sign-in is in the maintainer queue.
+- 2026-12-27 — llm:claude-opus-5-6 — code review by llm:claude-sonnet-5-6: nothing blocks on Windows; one defect on Linux fixed (D5). All checks of
+  AGENTS.md §5 without hardware pass on this branch with `main` merged in.
+- 2026-12-27 — llm:claude-opus-5-6 — done. The cause was not reproduced; the queue has the check after a sign-in (D1). Evidence: `trace.md`, 139 tests of the
+  shell, and every check of AGENTS.md §5 without hardware, with `main` merged in.

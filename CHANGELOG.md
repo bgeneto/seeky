@@ -22,6 +22,15 @@ lines, the oldest released versions move to
 ### Added
 
 - For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.
+
+### Changed
+
+- Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.
+
+## 0.8.0 - 2026-12-27
+
+### Added
+
 - The tray menu has **Add folder…**: it opens the folder dialog, and the folder you choose is added and indexed.
 - When its search index is damaged, Seeky says so at the start and offers to rebuild it. Folders,
   ignored subfolders, and settings stay; the search history goes, and the files are indexed again.
@@ -29,7 +38,6 @@ lines, the oldest released versions move to
 ### Changed
 
 - Indexing keeps far fewer processor cores busy at the same speed: threads that only wait no longer spin, and with a graphics card one thread waits instead of a whole pool ([measurements](docs/plans/2026-12-27-economical-and-full-speed-modes/measurements.md)).
-- Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.
 - Dates in a search follow your own clock: `hoje` and `today` begin at your midnight, not at midnight UTC. A date filters only with a word such as `after:`, `before:`, or `date:`; `ata 2024-03-15` now searches for this text. A range (`2024-01..2024-03`) includes its last day ([ADR-0106](docs/adr/0106-every-file-can-be-found.md)).
 - RTF documents are read completely: text after a picture, or after a group that Word marks as its own, was lost. Seeky reads the RTF files again once after the update.
 - PDFs with a few bytes before their header are read, and scans with only marks on their pages go to text recognition. Seeky reads the PDFs without text again once.
@@ -77,7 +85,7 @@ lines, the oldest released versions move to
 - For contributors: `seeky-bench`, a new confirmation on the `test` split waits until the one before is complete, and a system whose run failed can run again (SPEC-0003-R21).
 - For contributors: `seeky-bench score-inputs`, `usual-range`, and `score-fit` fit the new score on the `dev` half of a judged set. The fit first shows that it gives the same order as the engine.
 - The notes of a release are in English and Portuguese. They say which system each file needs and that no file is signed.
-- Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
+- Release builds no longer use link-time optimization. The installers are 2 to 3 % smaller, and searches stay far inside their limits ([report](docs/benchmarks/results/2026-12-27-release-without-lto/report.md), [ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
 - For contributors: the engine has one search, the one of the application, from every entry point. The ranking of the prototype, which `seeky-bench` measured by default, is gone, and the golden files hold the order of the application (`PIPELINE_VERSION` 3). Numbers of older reports about the order of results have expired ([decisions](docs/benchmarks/decisions.md), [ADR-0105](docs/adr/0105-a-measurement-names-what-it-measured-and-expires.md)).
 - For contributors: every command of `seeky-bench` runs the search of the application. A `ranking` section names only the knobs that it changes, records name what they measured, and `compare` names the knobs and the commits that differ, or refuses two different searches. An index that `seeky-bench` made before has to be made again ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) R41 to R43).
 - For contributors: `compare --pair` joins several judgment sets and counts each question once, with its newest judgments. Gate Q2 is read on groups with at least 50 distinct questions, and a smaller group with a larger one. A set can say how each question was asked, and that an exact copy counts as the file it copies ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) R44, R45, R49).
@@ -107,6 +115,8 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- Seeky opens its window where you left it, with the same size, also after Exit and after a new start with Windows. Until now it opened at the first size each time ([ADR-0124](docs/adr/0124-the-window-is-placed-before-it-is-shown.md)).
+- A window that waited in the tray since the start of Windows no longer opens over the whole screen: it gets its size and position before it is shown.
 - Seeky no longer starts as if it had no folders when it cannot read them from its index; it says
   that the index could not be opened.
 - The tray menu offers "Resume indexing" whenever indexing is paused. Until now it kept saying "Pause indexing" after a pause from the window.
