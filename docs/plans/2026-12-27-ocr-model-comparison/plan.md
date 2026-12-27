@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.4, the files in floating point; S2.1, the quality of the eight rows, twice
+- **Next:** S2.1, the second reading of the `authors` row (the seven arms are read twice); then S2.2 and S2.4
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-bench ocr`; `python -m pytest tests/test_ocr_compare.py` in `tools/model-export`
 - **Notes for the next agent:** the downloaded models and test sets are not in the repository (ADR-0022)
@@ -163,7 +163,7 @@ If no arm passes, the current model stays, and the report says which condition f
 - [x] S1.3 `ocr-compare` in `tools/model-export`: `fetch` (models, books, and forms at fixed hashes), `packs` (the
   seven manifests), `pages` (the sets with their text), and `score` (the tables with intervals)
 
-- [ ] S1.4 `ocr_compare packs` also writes `sumo-fp32`, `sumo-fp16`, and `current-fp16`, made from the published files (D3)
+- [x] S1.4 `ocr_compare packs` also writes `sumo-fp32`, `sumo-fp16`, and `current-fp16`, made from the published files (D3)
 
 **Acceptance:** two runs of `pages` give the same files; `score` gives the same numbers for the same texts; no committed file
 holds a page or a text of the forms.
@@ -243,3 +243,5 @@ None before the runs.
 - 2026-12-27 — llm:claude-opus-5-6 — D3: the maintainer accepts the loss of the other scripts and asks for the graphics card;
   condition 7 written before the first run on a card
 - 2026-12-27 — llm:claude-opus-5-6 — D3 extended: INT8, FP32, and FP16 are all measured on the card; S1.4 added
+- 2026-12-27 — llm:claude-opus-5-6 — S1.4: the three packs in floating point; `score` takes the texts from the card
+  (`card-<arm>`); 22 tests of `ocr_compare` pass. The seven packs from before are the same byte for byte

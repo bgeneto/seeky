@@ -8,7 +8,7 @@ numbers only.
 
 The order of use: ``fetch``, ``packs``, ``pages``; then ``seeky-bench ocr
 --text-dir <runs>/<arm>/<set>`` for each arm and set (and ``authors``); then
-``score``.
+``score``. The texts of an arm from the graphics card go to ``card-<arm>``.
 """
 
 from __future__ import annotations
@@ -167,6 +167,14 @@ ARMS: dict[str, tuple[str, str, int, float]] = {
     "sumo-rec": ("current", "sumo", 2000, 0.85),
     "sumo-050": ("sumo", "sumo", 2000, 0.5),
 }
+# Arm in floating point: the arm it is made from, and its number format.
+FLOAT_ARMS: dict[str, tuple[str, str]] = {
+    "sumo-fp32": ("sumo", "fp32"),
+    "sumo-fp16": ("sumo", "fp16"),
+    "current-fp16": ("current", "fp16"),
+}
+# The arms that also read the pages on the graphics card.
+CARD_ARMS = tuple(f"card-{arm}" for arm in ("current", "sumo", *FLOAT_ARMS))
 
 
 def _protobuf_fields(data: bytes) -> Iterator[tuple[int, Any]]:
@@ -224,8 +232,164 @@ def _entry(path: Path) -> dict[str, Any]:
     return {"path": path.name, "bytes": path.stat().st_size, "sha256": sha256_file(path)}
 
 
+def remove_quantization(model: Any) -> Any:
+    """The ONNX model without its quantization steps, changed in place.
+
+    A dequantized weight becomes a FP32 weight. A quantization and the
+    dequantizations that undo it go away, so their readers take its input.
+    Any other use of a quantized value is refused.
+    """
+    from onnx import helper, numpy_helper
+
+    graph = model.graph
+    if any(attribute.HasField("g") or attribute.graphs for node in graph.node for attribute in node.attribute):
+        raise CompareError("a graph inside the graph is not supported")
+    weights = {weight.name: weight for weight in graph.initializer}
+    outputs = [value.name for value in graph.output]
+    quantizations = {node.output[0]: node for node in graph.node if node.op_type == "QuantizeLinear"}
+    unread = set(quantizations)
+
+    def stored(name: str) -> np.ndarray:
+        if name not in weights:
+            raise CompareError("a quantization step needs a value that is not a stored weight")
+        return numpy_helper.to_array(weights[name])
+
+    def steps(node: Any) -> tuple[np.ndarray, np.ndarray, int]:
+        """The scale, the zero point, and the axis of a quantization step."""
+        scale = stored(node.input[1])
+        zero = stored(node.input[2]) if len(node.input) > 2 and node.input[2] else np.zeros(scale.shape, np.int32)
+        axis = next((attribute.i for attribute in node.attribute if attribute.name == "axis"), 1)
+        if scale.ndim > 1 or zero.shape != scale.shape:
+            raise CompareError("a quantization step is neither per tensor nor per axis")
+        return scale, zero, axis
+
+    def dequantized(node: Any) -> np.ndarray:
+        values = stored(node.input[0])
+        scale, zero, axis = steps(node)
+        if values.dtype not in (np.int8, np.uint8, np.int32):
+            raise CompareError("a dequantized weight is not INT8, UINT8, or INT32")
+        if scale.ndim:
+            if not -values.ndim <= axis < values.ndim or values.shape[axis] != scale.size:
+                raise CompareError("the scales of a weight do not fit its axis")
+            shape = [1] * values.ndim
+            shape[axis] = scale.size
+            scale, zero = scale.reshape(shape), zero.reshape(shape)
+        difference = (values.astype(np.int64) - zero.astype(np.int64)).astype(np.float32)
+        return np.asarray(difference * scale.astype(np.float32), dtype=np.float32)
+
+    kept, floats = [], []
+    replaced: dict[str, str] = {}
+    for node in graph.node:
+        read = set(node.input[1:] if node.op_type == "DequantizeLinear" else node.input)
+        if read & set(quantizations):
+            raise CompareError(f"a quantized value is read by {node.op_type}, not by its dequantization")
+        if node.op_type == "QuantizeLinear":
+            continue
+        if node.op_type != "DequantizeLinear":
+            kept.append(node)
+            continue
+        quantization = quantizations.get(node.input[0])
+        if quantization is None:
+            floats.append(numpy_helper.from_array(dequantized(node), node.output[0]))
+            continue
+        (scale, zero, axis), (other_scale, other_zero, other_axis) = steps(quantization), steps(node)
+        same = np.array_equal(scale, other_scale) and np.array_equal(zero, other_zero)
+        if not same or (scale.ndim and axis != other_axis):
+            raise CompareError("a dequantization does not undo its quantization")
+        replaced[node.output[0]] = quantization.input[0]
+        unread.discard(node.input[0])
+    if unread or set(quantizations) & set(outputs):
+        raise CompareError("a quantization has no dequantization, or the graph gives its value")
+
+    def resolve(name: str) -> str:
+        while name in replaced:
+            name = replaced[name]
+        return name
+
+    # An output of the graph keeps its name: its producer takes it, or a copy.
+    produced = {name for node in kept for name in node.output}
+    renamed: dict[str, str] = {}
+    copies = []
+    for output in outputs:
+        if output not in replaced:
+            continue
+        source = resolve(output)
+        if source in produced and source not in outputs and source not in renamed:
+            renamed[source] = output
+        else:
+            source = renamed.get(source, source)
+            copies.append(helper.make_node("Identity", [source], [output], name=f"{output}_copy"))
+    for node in kept:
+        for names in (node.input, node.output):
+            resolved = [resolve(name) for name in names]
+            names[:] = [renamed.get(name, name) for name in resolved]
+    graph.ClearField("node")
+    graph.node.extend([*kept, *copies])
+
+    used = {name for node in graph.node for name in node.input} | set(outputs)
+    initializers = [weight for weight in (*graph.initializer, *floats) if weight.name in used]
+    dropped = set(weights) - {weight.name for weight in initializers}
+    graph.ClearField("initializer")
+    graph.initializer.extend(initializers)
+    inputs = [value for value in graph.input if value.name not in dropped]
+    graph.ClearField("input")
+    graph.input.extend(inputs)
+    alive = {value.name for value in (*inputs, *initializers)}
+    alive.update(name for node in graph.node for name in node.output)
+    infos = [value for value in graph.value_info if value.name in alive]
+    graph.ClearField("value_info")
+    graph.value_info.extend(infos)
+    return model
+
+
+def half_precision(model: Any) -> Any:
+    """The FP32 model in FP16, with FP32 at its inputs and outputs."""
+    from onnxruntime.transformers.float16 import convert_float_to_float16
+    from onnxruntime.transformers.onnx_model import OnnxModel
+
+    # A weight that is also listed as an input would stay in FP32, behind a cast.
+    weights = {weight.name for weight in model.graph.initializer}
+    inputs = [value for value in model.graph.input if value.name not in weights]
+    model.graph.ClearField("input")
+    model.graph.input.extend(inputs)
+    model = convert_float_to_float16(model, keep_io_types=True)
+    # The converter puts its casts at the end of the graph.
+    OnnxModel.graph_topological_sort(model.graph)
+    return model
+
+
+def _write_float_model(path: Path, quantized: bool, precision: str) -> None:
+    """Replace the model file by its form in floating point."""
+    import onnx
+
+    model = onnx.load(path)
+    if quantized:
+        model = remove_quantization(model)
+    if precision == "fp16":
+        model = half_precision(model)
+    onnx.checker.check_model(model)
+    onnx.save(model, path)
+
+
+def _write_manifest(pack: Path, model: Mapping[str, Any]) -> None:
+    (pack / "model.json").write_text(
+        json.dumps(model, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n"
+    )
+
+
+def _pack_summary(pack: Path) -> dict[str, Any]:
+    characters = (pack / "rec_dict.txt").read_bytes().decode("utf-8").splitlines()
+    return {
+        "characters": len(characters),
+        "model_bytes": (pack / "det.onnx").stat().st_size + (pack / "rec.onnx").stat().st_size,
+    }
+
+
 def make_packs(current: Path, sumo: Path, out: Path) -> dict[str, dict[str, Any]]:
-    """One pack per arm from the current pack and the files of SumoOCR."""
+    """One pack per arm from the current pack and the files of SumoOCR.
+
+    The arms in floating point are made from the files of another arm.
+    """
     base = load_json(current / "model.json")
     classes = load_json(sumo / "rec.classes.json")
     # The engine adds the blank (first) and the space (last) itself.
@@ -272,14 +436,23 @@ def make_packs(current: Path, sumo: Path, out: Path) -> dict[str, dict[str, Any]
             component["io"]["outputs"][0]["name"] = output_name
             if owner == "sumo":
                 variant.update(precision="int8_static_qdq", variant_id="int8-cpu")
-        (pack / "model.json").write_text(
-            json.dumps(model, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n"
-        )
-        characters = (pack / "rec_dict.txt").read_bytes().decode("utf-8").splitlines()
-        summary[arm] = {
-            "characters": len(characters),
-            "model_bytes": (pack / "det.onnx").stat().st_size + (pack / "rec.onnx").stat().st_size,
-        }
+        _write_manifest(pack, model)
+        summary[arm] = _pack_summary(pack)
+
+    for arm, (source, precision) in FLOAT_ARMS.items():
+        pack = out / arm
+        shutil.rmtree(pack, ignore_errors=True)
+        shutil.copytree(out / source, pack)
+        model = load_json(pack / "model.json")
+        model["id"] = f"ocr/{arm}"
+        for component in model["components"]:
+            variant = component["variants"][0]
+            file = variant["files"][0]["path"]
+            _write_float_model(pack / file, variant["precision"] == "int8_static_qdq", precision)
+            variant["files"] = [_entry(pack / file)]
+            variant.update(precision=precision, variant_id=f"{precision}-cpu")
+        _write_manifest(pack, model)
+        summary[arm] = _pack_summary(pack)
     return summary
 
 
@@ -709,7 +882,7 @@ def rule_1(differences: Mapping[str, Mapping[str, Mapping[str, float]]]) -> dict
 def score(pages: Path, runs: Path, processes: int, draws: int = DRAWS) -> dict[str, Any]:
     """Every arm under ``runs`` on every set, and its differences to ``current``."""
     loaded = load_pages(pages)
-    known = (*ARMS, "authors")
+    known = (*ARMS, "authors", *CARD_ARMS)
     arms = sorted(path.name for path in runs.iterdir() if path.is_dir())
     if "current" not in arms or not set(arms) <= set(known):
         raise CompareError(f"the runs need the arm current and only these arms: {', '.join(known)}")
