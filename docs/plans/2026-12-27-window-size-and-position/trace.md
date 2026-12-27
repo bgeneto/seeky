@@ -12,7 +12,7 @@ Machine: Windows 11 (build 26300), one 3840 × 2160 screen at 150%, work area 38
 | Normal start | not recorded, the frontend shows the window; at creation 1920 × 1290 at 949, 382 | the same |
 | `--autostart`, opened by a second start | 1920 × 1290 at 949, 382, hidden | the same |
 | `--autostart` with the request "show maximized", opened by a second start | 1920 × 1290 at 949, 382, hidden | the same, not maximized |
-| `--autostart` with a change of scale before the first opening | waits: it changes the screen of the person at the computer | |
+| `--autostart` with a change of scale before the first opening | not run: it changes the screen of the person at the computer; the forced size below took its place | |
 
 1920 × 1290 is 1280 × 860 at 150%, the size that `tauri.conf.json` asks for.
 

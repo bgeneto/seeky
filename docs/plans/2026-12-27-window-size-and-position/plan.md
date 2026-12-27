@@ -1,6 +1,6 @@
 # Open the window at a good size, and remember where it was
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer, 2026-12-27
 - **Updated:** 2026-12-27
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** the review and the merge of the pull request. The fourth run of S1.2 waits for the maintainer's yes, because it changes the scale of their screen; nothing else waits for it (D4).
+- **Next:** nothing in this plan. The check after a real sign-in is in the maintainer queue; it says whether the large first opening is gone (D1).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-desktop --lib window`
 - **Notes for the next agent:**
@@ -112,9 +112,9 @@ would write the same file from two places. A missing, broken, or absurd file mea
 
 - [x] S1.1 A log record `window.geometry` at three points: `created`, `before_first_show`, `after_first_show`. Each has the size, the position, the scale,
   the maximized flag, and the work area. Only numbers (SPEC-0017-R4). A fourth point, `changed_while_hidden`, catches what sizes a window nobody sees
-- [~] S1.2 Reproduce it with a trial build that has its own identifier, so it has its own data directory and no model or index. Four runs: a normal start;
+- [x] S1.2 Reproduce it with a trial build that has its own identifier, so it has its own data directory and no model or index. Four runs: a normal start;
   `--autostart`; `--autostart` started with a "maximized" request (`Start-Process -WindowStyle Maximized`); `--autostart` with a change of scale before the
-  first opening. Write `trace.md` in this folder and D1 with the cause and the cure — llm:claude-opus-5-6, 2026-12-27: three of four runs done
+  first opening. Write `trace.md` in this folder and D1 with the cause and the cure. The fourth run was replaced (D1)
 - [x] S1.3 Write the ADR and the SPEC-0014 requirements as `Open`; update the two indexes; get them accepted by a delegated review (ADR-0029)
 
 How the three points decide:
@@ -256,13 +256,14 @@ maximized, and no setting.
   work area that cannot hold the minimum size gets the window at its corner, and the window stays there at the next opening
 - Revert: `holder` in `window_placement.rs`
 
-### D1 — The cause of the giant window (2026-12-27, open)
+### D1 — The cause of the giant window (2026-12-27): not reproduced
 
 - By: llm:claude-opus-5-6
 - Options: A, the screen changes while the window is hidden; B, the start instruction
-- Chosen: not B. The request "show maximized" reached the process and changed nothing (`trace.md`). A is left, and its run changes the scale of the
-  maintainer's screen, so it runs once, with and without the cure, after the maintainer agrees. The work of Wave 2 does not depend on it: the window is
-  placed for the screen of the moment right before each show
+- Chosen: not B. The request "show maximized" reached the process and changed nothing (`trace.md`). A is left and not proven: no run made a window large by
+  itself. The fourth run, a change of the scale of the maintainer's screen, was not made. A run that forces the size of the hidden window took its place: it
+  shows the reported window before Wave 2 and the right one after it, for any cause that acts while the window is hidden, and it leaves the screen alone
+- What stays open: a cause that sizes the window after it is visible. The check after a sign-in and the record `window.geometry` answer that
 - Revert: none needed
 
 ## Log
@@ -282,3 +283,5 @@ maximized, and no setting.
   one run left, and the check after a real sign-in is in the maintainer queue.
 - 2026-12-27 — llm:claude-opus-5-6 — code review by llm:claude-sonnet-5-6: nothing blocks on Windows; one defect on Linux fixed (D5). All checks of
   AGENTS.md §5 without hardware pass on this branch with `main` merged in.
+- 2026-12-27 — llm:claude-opus-5-6 — done. The cause was not reproduced; the queue has the check after a sign-in (D1). Evidence: `trace.md`, 139 tests of the
+  shell, and every check of AGENTS.md §5 without hardware, with `main` merged in.
