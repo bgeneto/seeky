@@ -312,6 +312,7 @@ pub(crate) fn spawn_index_event_forwarder(engine: &Engine, app: AppHandle) {
         .spawn(move || {
             forward_index_events(&receiver, |event| {
                 let _ = app.emit(INDEX_EVENT, event);
+                crate::tray::follow_index_event(&app, event);
             });
         });
 }
@@ -1707,6 +1708,43 @@ mod tests {
 
         engine.shutdown().expect("shutdown engine");
         handle.join().expect("forwarder thread exits on shutdown");
+    }
+
+    /// The label stayed at "Pause indexing" after a pause from the window.
+    #[test]
+    fn pause_label_follows_a_mode_changed_outside_the_tray() {
+        use crate::tray::{pause_label_after, tray_labels};
+        use std::time::{Duration, Instant};
+
+        let dir = Scratch::new("tray-pause-label");
+        let engine = Engine::open(
+            EngineConfig {
+                data_dir: dir.join("data"),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+        )
+        .expect("open engine");
+        let events = engine.index_control().subscribe();
+        let labels = tray_labels(false);
+        let label_after = |mode| {
+            engine.index_control().set_mode(mode).expect("set the mode");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let event = events
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("the engine reports the change");
+                if let Some(label) = pause_label_after(&event, labels) {
+                    break label;
+                }
+            }
+        };
+
+        assert_eq!(label_after(GovernorMode::Paused), "Resume indexing");
+        assert_eq!(label_after(GovernorMode::Default), "Pause indexing");
+        assert_eq!(label_after(GovernorMode::Paused), "Resume indexing");
+        assert_eq!(label_after(GovernorMode::FullSpeed), "Pause indexing");
+        engine.shutdown().expect("shutdown engine");
     }
 
     /// SPEC-0012-R61/R62: `provider_diagnostics_view` carries detected GPUs and
