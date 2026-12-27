@@ -1,9 +1,9 @@
 # Search that finds and orders like a person expects
 
 - **Status:** in progress
-- **Owner:** llm:claude-opus-5-6
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-25
-- **Updated:** 2026-12-26
+- **Updated:** 2026-12-27
 - **Branch:** plan/2026-12-25-search-ranking (each wave lands by its own pull request)
 - **Records:** see the table [Records](#records). New ADRs: measurements expire (Wave 1); every
   file can be found (Wave 2); one reading of the query (Wave 3); one relevance score (Wave 4,
@@ -12,8 +12,8 @@
 
 ## Current state
 
-- **Next:** S10.2, the final report. S4.13 (blind pairs) and S8.2 (two embedding models) wait for the maintainer
-  (queue).
+- **Next:** S4.13, the blind pairs, and S8.2, the two other embedding models. Both wait for the maintainer (queue), as
+  does the label `smoke-rebaseline` of the pull requests 234, 244, 245, and 247. No other step is open.
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -511,7 +511,7 @@ for new indexing; a tie keeps what exists.
 - [x] S10.1 Table of expired decisions, indexes of ADRs and specs, architecture text, changelog,
   and the items of the maintainer queue that this plan answers (S4.8, S8.1, S8.4) or makes
   obsolete (the check of ADR-0083 on a real weak machine)
-- [ ] S10.2 Final report: application of today against the end of the plan, on every set, and
+- [x] S10.2 Final report: application of today against the end of the plan, on every set, and
   each line of [`findings.md`](findings.md) checked
 
 **Acceptance:** the "Done when" above. **Tests:** the whole suite of AGENTS §5.
@@ -1658,3 +1658,8 @@ report of Wave 8 say what is lost.
 - 2026-12-27 — llm:claude-opus-5-6 — S10.1 is done: the table of decisions names what each expired one became, the queue
   loses three items and one is shorter, three finished plans point here, SPEC-0010 v0.24 has the default of ADR-0119,
   and the changelog of 0.7.1 to 0.7.4 is in the archive.
+- 2026-12-27 — llm:claude-opus-5-6 — S10.2: the [final
+  report](../../benchmarks/results/2026-12-27-search-plan-end/report.md). On `sdc-desk-v1` nDCG@10 goes from 55.8 to
+  88.1, on the copy of the real index the right file is first in 92.1 % of the questions and was in 40.8 %. S5 is
+  missed. Each of the 210 findings is done or refused, but C10 (S4.13) and F2 (S8.2). The whole suite of AGENTS §5
+  without hardware: 3,403 tests pass, none fails.
