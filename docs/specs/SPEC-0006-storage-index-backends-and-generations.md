@@ -115,7 +115,7 @@ heading row so an implementer can pick the rows of one WP.
 | SPEC-0006-R15 | If a write fails because the disk is full, then the writer shall roll back that transaction, resolve the affected submissions with `StoreError::DiskFull`, emit a typed `StorageEvent::DiskFull`, and reject further writes with `WritesPaused` until `resume_writes()` is called, while read snapshots and searches continue to work. A transaction that began before the last `resume_writes()` and is refused after it shall resolve with `DiskFull` too, but shall neither pause the writes nor emit the event: it says nothing about the disk as it is now. | fault test `disk_full_rolls_back_and_pauses_writer` (fail point returning `SQLITE_FULL`); integration `search_works_while_writer_paused`; integration `a_refusal_from_before_the_resume_pauses_nothing` | Implemented (WP-2.4) |
 | SPEC-0006-R16 | If the process is killed at any point of a writer commit or an index-instance commit, then on reopen the store shall be consistent: every submission resolved as durable is present, every unresolved submission is either fully present or fully absent, and no index instance contains a unit that SQLite does not. | crash test `kill_during_commit_is_atomic` (child process killed at each fail point, then reopened) | Implemented (WP-2.4) |
 | SPEC-0006-R17 | The writer shall commit a change to SQLite, together with its outbox rows, before applying it to any index instance stored outside SQLite; on open, the store shall replay outbox entries above each external instance's `applied_through` idempotently, and shall prune outbox rows that every live external instance has applied. `applied_through` shall reach the sequence of a commit only when all outbox rows of that commit are applied, however many steps they take; with the last of its rows, an instance shall reach the sequence of the last commit, because the later ones had nothing for it (v0.23). (v0.21, ADR-0096) While a deferred page check is pending, the store shall apply nothing; the outbox keeps the entries and R61 replays them. | unit `external_apply_follows_sqlite_commit`; crash test `outbox_replay_after_kill_converges`; property `replay_is_idempotent`; unit `commit_with_a_long_outbox_is_never_half_applied` | Implemented (WP-2.4) |
-| SPEC-0006-R18 | If SQLite reports the database as corrupt or not a database when opening, then the store shall return `StoreError::Corrupt { component: Database }` without modifying or deleting any file; it shall move the database aside (into `quarantine/`) and create a fresh one only when the caller invokes `quarantine_and_recreate()`. (v0.21, ADR-0096) Damage found by a deferred page check is reported the same way by the checks (R61) and by the next open. (v0.37, [ADR-0122](../adr/0122-a-damaged-index-is-rebuilt-on-request.md)) R82 says what else counts as damage, makes such an open leave the marker of R61, which is the one file that it writes except for the finish of R82, and replaces a damaged database only on request. From step S2.4 of plan `2026-12-26-rebuild-damaged-index` on, `quarantine_and_recreate()` and `quarantine/` are gone, and the rebuild of R82 is the only way in which a damaged database is replaced. | fault test `corrupt_db_is_reported_and_untouched`; unit `quarantine_moves_inside_data_dir_only` | Implemented (WP-2.4); the change of v0.37 is open with R82 |
+| SPEC-0006-R18 | If SQLite reports the database as corrupt or not a database when opening, then the store shall return `StoreError::Corrupt { component: Database }` without modifying or deleting any file; it shall replace the database with a new one only when the caller asks for a rebuild (R82). (v0.21, ADR-0096) Damage found by a deferred page check is reported the same way by the checks (R61) and by the next open. (v0.37, [ADR-0122](../adr/0122-a-damaged-index-is-rebuilt-on-request.md)) R82 says what else counts as damage, makes such an open leave the marker of R61, which is the one file that it writes except for the finish of R82, and replaces a damaged database only on request. The rebuild of R82 is the only way in which a damaged database is replaced, and no copy of the damaged file stays. | fault test `corrupt_db_is_reported_and_untouched`; store `an_index_without_the_marker_is_not_rebuilt`; store `a_file_that_is_not_a_database_is_rebuilt_empty`; store `a_rebuild_changes_nothing_outside_the_data_folder` | Implemented (WP-2.4); the change of v0.37 is open with R82 |
 | SPEC-0006-R19 | If an index instance is missing, fails a checksum recorded in its manifest, or records an `applied_through` greater than the database's `commit_seq`, then the store shall mark it `invalid`, report its retriever unavailable in the generation snapshot, and let the engine rebuild it from SQLite and the embedding cache, while the other retrievers keep serving. (v0.21, ADR-0096) When the caller defers the checks, the checksums are verified after the open (R61); presence, size, sequence, and the manifest are always checked at open. The files of a `flat-int8-mmap` instance are those of the component's own manifest; `GENERATION.json` is written after it and may name files that a merge replaced. | fault tests `missing_instance_is_marked_invalid`, `instance_ahead_of_db_is_invalid`, `checksum_mismatch_is_invalid`; integration `lexical_serves_while_vector_instance_rebuilds` | Implemented (WP-2.4; the search: SPEC-0010-R77, plan `2026-12-25-search-ranking`) |
 | | **Index backend traits (WP-2.5)** | | |
 | SPEC-0006-R20 | `seeky-core` shall define the `LexicalIndex`, `FilenameIndex`, and `VectorIndex` read traits and their writer traits (§4.4) using only `seeky-core` types; `seeky-search` shall perform first-stage retrieval only through these traits and shall contain no SQL and no `rusqlite` type; the PoC `SearchStore` trait shall be removed. | inspection; `cargo tree -p seeky-search -e normal` shows no `rusqlite`; build fails if `SearchStore` is referenced | Implemented (WP-2.5) |
@@ -212,8 +212,6 @@ dependency limit (SPEC-0001-R14): only `serde` and `thiserror`.
       GENERATION.json                written last; references component instances; see below
   cache/
     embeddings/                      only if WP-2.9 moves the cache out of SQLite
-  quarantine/
-    <utc-timestamp>-seeky.db         only after quarantine_and_recreate (R18); gone from step S2.4 (R82)
 ```
 
 - As-built backends store everything inside `seeky.db` (location `sqlite`);
@@ -870,9 +868,6 @@ impl Store {
     pub fn generation_status(&self) -> Result<Vec<GenerationStatus>, StoreError>; // R40
     pub fn storage_report(&self) -> Result<StorageReport, StoreError>;           // R14
     pub fn resume_writes(&self) -> Result<(), StoreError>;                       // R15
-    pub fn quarantine_and_recreate(config: &StoreConfig) -> Result<(), StoreError>; // R18; gone from step S2.4
-    // R82: without an open `Store`, read what a rebuild keeps from the damaged database, and rebuild.
-    // The steps S1.4 and S2.1 to S2.5 add the signatures here.
     pub fn subscribe(&self) -> StorageEventReceiver;           // typed StorageEvent
     pub fn page_check_pending(&self) -> bool;                  // R61
     pub fn page_versions_known(&self) -> bool;                 // R80
@@ -882,6 +877,12 @@ impl Store {
     pub fn shutdown(self) -> Result<(), StoreError>;           // cancels the checks, drains the writer queue
     pub fn shutdown_within(self, grace: Duration) -> Result<StoreShutdown, StoreError>; // R68
 }
+// R18, R82: without an open `Store`.
+pub fn read_kept(data_dir: &Path) -> Result<Salvage, StoreError>;          // what a rebuild keeps
+pub fn rebuild_damaged_store(config: &StoreConfig, accepts_empty_start: bool, hooks: &TestHooks)
+    -> Result<Rebuilt, RebuildError>;                                      // only with the marker of R61
+pub fn report_open_failure(data_dir: &Path, error: StoreError) -> StoreError; // damage that a caller meets
+
 /// How the writer ended (R68).
 pub enum StoreShutdown { Drained, Stopped, StillRunning }
 
@@ -1185,7 +1186,7 @@ tests in `crates/seeky-store/tests/` and say so in their doc comment.
 | `disk_full_rolls_back_and_pauses_writer`, `search_works_while_writer_paused`, `a_refusal_from_before_the_resume_pauses_nothing` | fault / integration | R15 |
 | `kill_during_commit_is_atomic` | crash | R16 |
 | `external_apply_follows_sqlite_commit`, `commit_with_a_long_outbox_is_never_half_applied`, `outbox_replay_after_kill_converges`, `replay_is_idempotent` | unit / crash / property | R17 (with a fake external backend in tests) |
-| `corrupt_db_is_reported_and_untouched`, `quarantine_moves_inside_data_dir_only` | fault / unit | R18 |
+| `corrupt_db_is_reported_and_untouched`, `an_index_without_the_marker_is_not_rebuilt`, `a_file_that_is_not_a_database_is_rebuilt_empty`, `a_rebuild_changes_nothing_outside_the_data_folder` | fault / integration | R18 |
 | `missing_instance_is_marked_invalid`, `instance_ahead_of_db_is_invalid`, `checksum_mismatch_is_invalid`, `lexical_serves_while_vector_instance_rebuilds` | fault / integration | R19 |
 | inspection + `cargo tree` check | inspection | R20 |
 | `backend_conformance::*` (sorted, bounded, finite, deterministic, tie order, deleted units absent, snapshot isolation), `results_sorted_bounded_finite_deterministic` | unit / property, instantiated per backend | R21 |
@@ -1379,7 +1380,7 @@ progressive activation (Q2).
 
 | Version | Date | Change |
 |---|---|---|
-| 0.37 | 2026-12-27 | Adds R82, open: every open that fails on damage leaves the marker, what can be kept is read from the damaged database, the rebuild and its one commit point, and what an open does with `seeky.db.new`. Amends R18 (the rebuild replaces `quarantine_and_recreate` from step S2.4 on), Q10 (the folders are read from the damaged file), §4.1, §4.5, and §5.5 (plan `2026-12-26-rebuild-damaged-index`, step S1.1, [ADR-0122](../adr/0122-a-damaged-index-is-rebuilt-on-request.md)). Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation) |
+| 0.37 | 2026-12-27 | Adds R82, open: every open that fails on damage leaves the marker, what can be kept is read from the damaged database, the rebuild and its one commit point, and what an open does with `seeky.db.new`. Amends R18 (the rebuild replaces `quarantine_and_recreate`), Q10 (the folders are read from the damaged file), §4.1, §4.5, and §5.5 (plan `2026-12-26-rebuild-damaged-index`, step S1.1, [ADR-0122](../adr/0122-a-damaged-index-is-rebuilt-on-request.md)). Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation) |
 | 0.36 | 2026-12-27 | `main` and the plan `2026-12-25-search-ranking` are joined. Both had versions 0.27 and 0.34, and R72 with the same order of the pages. R56: the repair of dates that numbers passages again also updates the table of names (R72) and the identity of the text (R71) |
 | 0.35 | 2026-12-26 | R45: the words of quotes, `+`, `-`, `AND`, and `OR` are searched in both spellings too, as those of a plain query are (plan `2026-12-25-search-ranking`, step S10.1, finding B37). |
 | 0.34 | 2026-12-26 | R81: data files are complete without vectors, and the vectors that exist leave in the background. R35: the gate of a promotion does not count them (plan `2026-12-25-search-ranking`, step S8.4, [ADR-0116](../adr/0116-data-files-are-found-by-their-words.md)). |

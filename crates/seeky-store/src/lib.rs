@@ -801,6 +801,7 @@ impl Store {
         let index_dir = config.data_dir.join("index");
         std::fs::create_dir_all(index_dir.join("components"))
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        // Nothing makes it any more: an older version moved damaged indexes here.
         let quarantine = config.data_dir.join("quarantine");
         if quarantine.exists() {
             let _ = std::fs::remove_dir_all(&quarantine);
@@ -1698,41 +1699,6 @@ impl Store {
         result
     }
 
-    /// Move a corrupt database aside and create an empty store (R18).
-    ///
-    /// # Errors
-    ///
-    /// A typed I/O failure while moving or creating.
-    pub fn quarantine_and_recreate(config: &StoreConfig) -> Result<()> {
-        std::fs::create_dir_all(&config.data_dir)
-            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
-        let quarantine = config.data_dir.join("quarantine");
-        std::fs::create_dir_all(&quarantine)
-            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
-        let stamp = seeky_core::now_secs();
-        let database = config.data_dir.join("seeky.db");
-        for suffix in ["", "-wal", "-shm"] {
-            let source = config.data_dir.join(format!("seeky.db{suffix}"));
-            if source.exists() {
-                let target = quarantine.join(format!("{stamp}-seeky.db{suffix}"));
-                std::fs::rename(&source, &target)
-                    .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
-            }
-        }
-        let index_dir = config.data_dir.join("index");
-        crate::flat_vector::invalidate_snapshot_cache_under(&index_dir);
-        if index_dir.exists() {
-            std::fs::remove_dir_all(&index_dir)
-                .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
-        }
-        remove_clean_shutdown_stamp(&config.data_dir);
-        checks::remove_damage_marker(&config.data_dir);
-        let mut connection = open_write_connection(&database)?;
-        schema::create_latest_schema(&mut connection, &config.backends)?;
-        apply_pragmas(&connection)?;
-        Ok(())
-    }
-
     /// Apply every queued command and end the writer, however long that takes.
     ///
     /// # Errors
@@ -1884,7 +1850,7 @@ fn open_write_connection(path: &Path) -> Result<Connection> {
 ///
 /// `quick_check(1)` stops after the first error. Any non-`ok` result, and any
 /// SQLite failure raised while checking, is a corrupt database (§5.2; H1
-/// finding F-3); the caller may then quarantine and recreate it.
+/// finding F-3); the caller may then rebuild it (SPEC-0006-R82).
 fn quick_check(connection: &Connection) -> Result<()> {
     let result: String = connection
         .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))

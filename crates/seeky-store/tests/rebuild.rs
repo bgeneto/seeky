@@ -699,6 +699,32 @@ fn an_index_without_the_marker_is_not_rebuilt() -> TestResult {
     Ok(())
 }
 
+// SPEC-0006-R18, R82: nothing can be read from such a file, and a rebuild still
+// gives a store that opens.
+#[test]
+fn a_file_that_is_not_a_database_is_rebuilt_empty() -> TestResult {
+    let (dir, _) = store_with(&["a"])?;
+    std::fs::write(dir.data_dir().join("seeky.db"), [7_u8; 2_048])?;
+    refused_as_damaged(common::open(&dir));
+
+    let error = rebuild(&dir, false, None).expect_err("promised folders");
+    assert!(
+        matches!(error, RebuildError::FoldersUnreadable),
+        "{error:?}"
+    );
+    let done = rebuild(&dir, true, None)?;
+    assert_eq!(
+        done,
+        Rebuilt {
+            folders: 0,
+            settings: 0,
+            size: 2_048
+        }
+    );
+    assert_eq!(folders_after_open(&dir)?, Vec::<String>::new());
+    Ok(())
+}
+
 // SPEC-0006-R82
 #[test]
 fn a_finish_that_fails_is_reported_as_damage_and_can_be_repeated() -> TestResult {

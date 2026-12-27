@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S2.4 and S2.5, then S3.1 and S3.2. Both plans that this one waited for are in `main`, and `main` is
+- **Next:** S2.5, then S3.1 and S3.2. Both plans that this one waited for are in `main`, and `main` is
   merged into this branch.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test deferred_checks --test storage`
@@ -284,7 +284,7 @@ Gate: R5. An open without damage does nothing new.
 - [x] S2.1 Store: write the complete new database next to the old one
 - [x] S2.2 Store: commit and finish, with a fail point after each step
 - [x] S2.3 Store: the open finishes a committed rebuild and deletes leftovers
-- [~] S2.4 Remove `quarantine_and_recreate`; its tests move to the rebuild, and the test names
+- [x] S2.4 Remove `quarantine_and_recreate`; its tests move to the rebuild, and the test names
       in SPEC-0006 and SPEC-0002 change in the same commit
 - [~] S2.5 Engine: `damaged_index` and `rebuild_damaged_index` under `index.lock`, with typed
       errors and one log event without names
@@ -307,7 +307,8 @@ again without another action.
 `readable_folders_are_kept_although_an_empty_start_was_accepted`,
 `a_marker_that_cannot_be_looked_up_deletes_nothing`,
 `a_leftover_temporary_database_goes_with_its_side_files`,
-`a_quarantine_folder_of_an_older_version_is_deleted`; engine
+`a_quarantine_folder_of_an_older_version_is_deleted`,
+`a_file_that_is_not_a_database_is_rebuilt_empty`; engine
 `a_rebuild_is_refused_while_another_process_holds_the_index`,
 `a_rebuild_is_refused_when_promised_folders_cannot_be_read`,
 `a_rebuilt_index_finds_the_files_again`, `excluded_files_stay_out_after_a_rebuild`,
@@ -476,3 +477,5 @@ Answered on 2026-12-26: (a) for all three (D1).
 - 2026-12-27 — llm:claude-opus-5-6 — S2.1, S2.2, and S2.3 done (`rebuild_damaged_store`, `settle`): seeky-store
   597 passed, 0 failed; a stop after each of the nine steps leaves the old index or the new one. CI on
   Linux had refused the set-up of one test of S1.4; repaired here.
+- 2026-12-27 — llm:claude-opus-5-6 — S2.4 done: `quarantine_and_recreate` is gone; each of its three tests
+  has its proof in the tests of the rebuild. seeky-store 595 passed, 0 failed.
