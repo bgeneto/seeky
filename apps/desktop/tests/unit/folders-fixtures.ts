@@ -60,7 +60,6 @@ export function sampleGovernor(
     mode: "default",
     reason: "user",
     power: "ac",
-    indexing_provider: { kind: "cpu", device: null, ep: null },
     ceilings: {
       cpu_share_percent: 50,
       memory_ceiling_bytes: 0,

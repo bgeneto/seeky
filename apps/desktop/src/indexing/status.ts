@@ -240,7 +240,31 @@ export type LaneView = {
   pausedKey: MessageKey | null;
   /** The in-flight stage, counts only (SPEC-0014-R102); null when idle. */
   activity: LaneActivityView | null;
+  /** The badge of the work in flight (SPEC-0014-R149); null without one. */
+  processor: LaneProcessorView | null;
 };
+
+export type LaneProcessorView = { labelKey: MessageKey; hintKey: MessageKey };
+
+/** Only the engine's two words give a badge; nothing else stands in for one. */
+function laneProcessorView(
+  processor: LaneStatus["processor"],
+): LaneProcessorView | null {
+  switch (processor) {
+    case "cpu":
+      return {
+        labelKey: "folders.lane.processor.cpu",
+        hintKey: "folders.lane.processor.cpuHint",
+      };
+    case "gpu":
+      return {
+        labelKey: "folders.lane.processor.gpu",
+        hintKey: "folders.lane.processor.gpuHint",
+      };
+    default:
+      return null;
+  }
+}
 
 function laneView(lane: LaneStatus): LaneView {
   const name = typeof lane.lane === "string" ? lane.lane : "";
@@ -266,6 +290,7 @@ function laneView(lane: LaneStatus): LaneView {
           ? PAUSE_KEYS[paused]
           : "folders.pause.unknown",
     activity: laneActivityView(lane.activity),
+    processor: laneProcessorView(lane.processor),
   };
 }
 
