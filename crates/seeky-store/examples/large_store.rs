@@ -35,7 +35,10 @@
 //!
 //! - the vectors, with the files and text hashes of the passages, which the
 //!   join of equal passages reads;
-//! - the full text for two, three, and four words, with the same;
+//! - the full text for two, three, and four words, with the same: once for any
+//!   words of the vocabulary, once for words that are in few passages, as the
+//!   words are that a person types. No word has a plural here, so the words are
+//!   searched whole: a real word is searched by its start only without one;
 //! - one query of the table of names, with the words of the last one;
 //! - what the score reads of the candidates of these lists: their places, and
 //!   the counts of the four words in passages, files, and names;
@@ -124,7 +127,12 @@ impl Random {
 
 /// A word of the vocabulary. Log-uniform ranks approximate a Zipf vocabulary.
 fn word(random: &mut Random) -> String {
-    let rank = (random.unit() * VOCABULARY.ln()).exp() as u64;
+    word_from(random, 1.0)
+}
+
+/// A word of the vocabulary of at least the rank `first`.
+fn word_from(random: &mut Random, first: f64) -> String {
+    let rank = (first.ln() + random.unit() * (VOCABULARY / first).ln()).exp() as u64;
     format!("w{rank:x}")
 }
 
@@ -979,6 +987,20 @@ fn print_rate(name: &str, rates: &[f64]) {
 }
 
 const WARM_UP_ROUNDS: usize = 5;
+/// The first rank of a word that is in less than about 10 % of the passages.
+/// In a real index the words above it are nearly all function words, which a
+/// search leaves out at that share (ADR-0104).
+const FIRST_CONTENT_RANK: f64 = 155.0;
+/// The number of words of each timed query of the full text, and their first
+/// rank.
+const LEXICAL_QUERIES: [(usize, f64); 6] = [
+    (2, 1.0),
+    (3, 1.0),
+    (4, 1.0),
+    (2, FIRST_CONTENT_RANK),
+    (3, FIRST_CONTENT_RANK),
+    (4, FIRST_CONTENT_RANK),
+];
 const TIMED_ROUNDS: usize = 50;
 
 /// The times of one read over the rounds, and how much the last one gave.
@@ -1078,7 +1100,7 @@ fn search_command(arguments: &[String]) -> AnyResult<()> {
     println!("table of names, load: {ms:.1} ms (folder found: {found})");
 
     let mut dense = Timed::default();
-    let mut lexical = [Timed::default(), Timed::default(), Timed::default()];
+    let mut lexical: [Timed; 6] = Default::default();
     let mut names = Timed::default();
     let mut counts = Timed::default();
     let mut texts = Timed::default();
@@ -1090,14 +1112,14 @@ fn search_command(arguments: &[String]) -> AnyResult<()> {
         dense.found = candidates.len();
         candidates.truncate(depths.dense);
 
-        let queries = [2, 3, 4].map(|count| {
-            let words: Vec<String> = (0..count).map(|_| word(&mut random)).collect();
+        let queries = LEXICAL_QUERIES.map(|(count, first)| {
+            let words: Vec<String> = (0..count).map(|_| word_from(&mut random, first)).collect();
             LexicalQuery {
                 bm25: Bm25Parameters {
                     k1: ranking.length.bm25_k1,
                     b: ranking.length.bm25_b,
                 },
-                ..LexicalQuery::of_words(&words.join(" "), WordStart::WhenAlone)
+                ..LexicalQuery::of_words(&words.join(" "), WordStart::Never)
             }
         });
         let mut by_text = None;
@@ -1163,8 +1185,9 @@ fn search_command(arguments: &[String]) -> AnyResult<()> {
         texts.found = texts.run(&store, |snapshot| Ok(snapshot.hydrate(&passages)?.len()))?;
     }
     dense.print("vectors");
-    for (count, timed) in (2..).zip(lexical) {
-        timed.print(&format!("full text, {count} words"));
+    for ((count, first), timed) in LEXICAL_QUERIES.into_iter().zip(lexical) {
+        let kind = if first > 1.0 { "content" } else { "any" };
+        timed.print(&format!("full text, {count} {kind} words"));
     }
     names.print("names, one query");
     counts.print("counts of the candidates");
