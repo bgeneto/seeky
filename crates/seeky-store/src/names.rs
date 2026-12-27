@@ -36,7 +36,7 @@ const FILENAME_SCAN_SQL: &str = "SELECT f.id, f.title, f.path, f.modified, p.id
 ///
 /// The as-built order is the PoC's: whole `modified` seconds descending, then
 /// title, then the ordinal-0 passage id. Files written in the same second keep
-/// the title/id order, so the candidate set and RRF ranks do not shift
+/// the title/id order, so the candidates do not shift
 /// (SPEC-0006-R23, the WP-1.8 smoke gate).
 ///
 /// A term matches when it is a substring of the folded title or the folded

@@ -116,7 +116,7 @@ pub struct RetrievalTimings {
 /// Everything one retrieval pass produced.
 #[derive(Clone, Debug)]
 pub struct Retrieval {
-    /// Rankings in the fixed fusion order filename, lexical, dense (§5.3).
+    /// Rankings in the fixed order filename, lexical, dense (§5.3).
     pub rankings: Vec<SourceRanking>,
     /// Lexical units, in backend rank order.
     pub lexical: Vec<UnitRef>,
@@ -758,7 +758,7 @@ mod tests {
                 .map(|hit| hit.unit)
                 .collect::<Vec<_>>()
         );
-        // Both retrievers surfaced passage 1, and the fused input keeps both.
+        // Both retrievers surfaced passage 1, and the lists keep both.
         assert!(retrieval.lexical.contains(&UnitRef::Passage(PassageId(1))));
         assert!(retrieval.filename.contains(&UnitRef::Passage(PassageId(1))));
         assert_eq!(retrieval.rankings.len(), 3);

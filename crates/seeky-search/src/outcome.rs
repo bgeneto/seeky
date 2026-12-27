@@ -249,7 +249,7 @@ impl ScoreScale {
 ///
 /// # Errors
 ///
-/// [`RankingError::NonFiniteScore`] when a fused or normalized score is not
+/// [`RankingError::NonFiniteScore`] when a score is not
 /// finite (R39, R56), and [`RankingError::Cancelled`] when the snippet pass is
 /// cancelled (R17).
 pub fn build_hits(

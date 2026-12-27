@@ -930,7 +930,7 @@ pub trait LexicalIndex: Send + Sync {
 
 /// Filename/path retrieval over files (SPEC-0006-R20).
 ///
-/// A file hit is mapped to its ordinal-0 passage by the caller so the fused
+/// A file hit is mapped to its ordinal-0 passage by the caller so the
 /// ranking stays in one unit space (SPEC-0006-R23).
 pub trait FilenameIndex: Send + Sync {
     /// Identity and capabilities of this instance.

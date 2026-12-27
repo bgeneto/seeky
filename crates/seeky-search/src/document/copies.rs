@@ -1,7 +1,7 @@
 //! The files with the same text are one document (SPEC-0010 §5.4, R76).
 //!
 //! The store says which unit stands for which. The lists of a pass are joined
-//! with that answer before they are fused, so nothing downstream knows a hidden
+//! with that answer before the pool is made, so nothing downstream knows a hidden
 //! copy. The answer is kept for what each result says about the others
 //! (SPEC-0002-R73).
 

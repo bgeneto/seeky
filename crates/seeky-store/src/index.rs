@@ -644,8 +644,7 @@ fn hits(rows: Vec<(i64, f64)>) -> Vec<Scored<PassageId>> {
 ///
 /// The as-built order is the PoC's: whole `modified` seconds descending, then
 /// title, then ordinal-0 passage id. The trait scores are the ranking positions
-/// this order defines; fusion uses ranks, never the raw filename scores
-/// (SPEC-0002 section 9.4, ADR-0023).
+/// this order defines (SPEC-0002 section 9.4, ADR-0023).
 pub struct SqlFilenameIndex {
     connection: SharedConnection,
     descriptor: BackendDescriptor,

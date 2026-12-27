@@ -1,4 +1,4 @@
-//! Grouping of fused passage candidates by document (SPEC-0010 §5.4, R23).
+//! Grouping of the scored passage candidates by document (SPEC-0010 §5.4, R23).
 
 use seeky_core::{DocId, DocumentConfig, RetrieverRank, UnitRef};
 use std::collections::HashMap;

@@ -2520,7 +2520,7 @@ fn hydrate_missing<'a>(
         match *unit {
             UnitRef::Passage(id) => passages.push(id),
             UnitRef::File(id) => files.push(id),
-            // The text path drops visual units after the fusion (ADR-0023).
+            // The text path drops visual units (ADR-0023).
             UnitRef::Visual(_) => {}
         }
     }
