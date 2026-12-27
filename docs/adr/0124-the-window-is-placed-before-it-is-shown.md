@@ -45,6 +45,9 @@ window that opens first and then moves or changes size.
 - A shutdown of the computer loses at most a move made since the window last had the focus.
 - With Wayland the compositor decides the position, and what the shell sets or keeps for it has
   no effect. The size and the maximized state are still remembered.
+- On macOS the system maximizes a window a moment after it is asked to. When the shell shows a
+  window that was maximized, it may be seen at its restored size first. This was read in the
+  source of `tao` 0.38.0 and not run.
 - A window at the corner of a screen that is too small for it stays on that screen, although a
   neighbour may show more of it. Otherwise each opening would move it again.
 - The shell owns about 250 lines of geometry that a plugin would have had. They are a pure

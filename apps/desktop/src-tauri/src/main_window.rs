@@ -108,6 +108,9 @@ struct Inner {
     /// What the window really had right after the shell placed it, as long as
     /// the person has not changed it.
     placed: Option<Place>,
+    /// What the shell asked for then. On Linux the window takes it later, and
+    /// `placed` still has the old rectangle.
+    asked: Option<Place>,
     /// The shell asked to maximize the hidden window, and nobody has seen it
     /// yet: the system does it at the show, and until then nothing keeps the
     /// window fitted to the screens.
@@ -215,6 +218,10 @@ impl MainWindow {
             maximized: false,
             ..reached
         });
+        inner.asked = Some(Place {
+            maximized: false,
+            ..wanted
+        });
     }
 
     /// Takes note of a move or a change of size. Only what a person can see is
@@ -263,8 +270,9 @@ impl MainWindow {
                 maximized: true,
                 ..window_placement::moved_to(&kept, area, &screens, frame)
             });
-        } else if inner.placed == Some(now) {
+        } else if inner.placed == Some(now) || inner.asked == Some(now) {
             // Events of a hidden window can arrive after its show.
+            inner.placed = Some(now);
             if let Some(kept) = &mut inner.remembered {
                 kept.maximized = false;
             }
@@ -272,6 +280,7 @@ impl MainWindow {
             inner.remembered = Some(of(now, false));
             // Moved back there by a person, it is followed too.
             inner.placed = None;
+            inner.asked = None;
         }
     }
 
@@ -360,6 +369,8 @@ mod tests {
         /// The next move changes the size, and the next change of size moves.
         rescales: Cell<bool>,
         renudges: Cell<bool>,
+        /// As on Linux: the window takes what it is asked for later.
+        answers_later: Cell<bool>,
         calls: RefCell<Vec<&'static str>>,
     }
 
@@ -378,6 +389,7 @@ mod tests {
                 on: Cell::new(0),
                 rescales: Cell::new(false),
                 renudges: Cell::new(false),
+                answers_later: Cell::new(false),
                 calls: RefCell::new(Vec::new()),
             }
         }
@@ -467,6 +479,9 @@ mod tests {
 
         fn set_position(&self, x: i32, y: i32) {
             self.call("set_position");
+            if self.answers_later.get() {
+                return;
+            }
             self.maximized.set(false);
             let mut normal = Place {
                 x,
@@ -483,6 +498,9 @@ mod tests {
 
         fn set_size(&self, width: u32, height: u32) {
             self.call("set_size");
+            if self.answers_later.get() {
+                return;
+            }
             self.maximized.set(false);
             let mut normal = Place {
                 width,
@@ -819,6 +837,31 @@ mod tests {
         window.person_puts(shell.x, shell.y, shell.width, shell.height);
         main.follow(&window, Change::Settled);
         assert_eq!(main.remembered(), large);
+    }
+
+    // SPEC-0014-R153
+    #[test]
+    fn a_window_that_answers_later_does_not_replace_the_remembered_one() {
+        let large = size(2000.0, 1200.0, 100, 90, false);
+        let main = MainWindow::new(large);
+        let window = Fake::hidden(CREATED);
+        window.set_work_area(SMALL);
+        window.answers_later.set(true);
+        place_and_restore(&main, &window);
+        assert_eq!(window.normal.get(), CREATED);
+
+        // After the show it takes the smaller place that the shell asked for.
+        let asked = main.lock().asked.expect("asked for a place");
+        assert!(asked.width <= SMALL.width);
+        window.normal.set(asked);
+        main.follow(&window, Change::Moved);
+        main.follow(&window, Change::Settled);
+        assert_eq!(main.remembered(), large);
+
+        // A person moves it.
+        window.person_puts(asked.x + 5, asked.y, asked.width, asked.height);
+        main.follow(&window, Change::Moved);
+        assert_eq!(main.remembered().map(|kept| kept.x), Some(asked.x + 5));
     }
 
     #[test]

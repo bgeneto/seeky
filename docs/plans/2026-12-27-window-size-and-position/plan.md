@@ -184,6 +184,7 @@ reported.
 | `a_maximized_window_keeps_its_normal_size` | The remembered size is the one before maximizing |
 | `a_minimized_or_hidden_window_is_not_remembered` | No absurd position, and no place that the shell set |
 | `a_place_made_smaller_does_not_replace_the_remembered_one` | The large screen comes back |
+| `a_window_that_answers_later_does_not_replace_the_remembered_one` | Linux: the window takes the place of the shell after the show |
 | `an_unchanged_state_is_not_written` | No write on each loss of focus |
 | `the_last_place_is_written_before_the_app_ends` | Both ways out write first, and the engine closes after it |
 | `a_window_state_from_the_file_places_the_window` | The next start uses the file |
@@ -220,6 +221,16 @@ None. Approving the plan approves the three choices in it: 1280 × 860 with a li
 maximized, and no setting.
 
 ## Decisions
+
+### D5 — What the code review found (2026-12-27)
+
+- By: llm:claude-opus-5-6, on a review by llm:claude-sonnet-5-6 with no blocking finding for Windows
+- Linux: a window answers a request for a place later, so the shell took its own place for the person's. Fixed: `asked` in `main_window.rs`
+- macOS: maximizing takes effect after the show, so the restored size may be seen for a moment. Left as it is and written in ADR-0124: a cure would delay the
+  show there, and no Mac is at hand to see it
+- A visible window that the system moves because its screen left is remembered where the system put it. R153 allows this, and Windows moves it back when the
+  screen returns, which is remembered too. Left as it is; the manual check has this case
+- Revert: none needed
 
 ### D4 — Wave 3 does not wait for the cause (2026-12-27)
 
@@ -269,3 +280,5 @@ maximized, and no setting.
   opened in the right place, with no other rectangle seen (`trace.md`). Next: S3.3.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.3: R151 to R154 are Implemented, the changelog and the manual check are written. The plan stays in progress: S1.2 has
   one run left, and the check after a real sign-in is in the maintainer queue.
+- 2026-12-27 — llm:claude-opus-5-6 — code review by llm:claude-sonnet-5-6: nothing blocks on Windows; one defect on Linux fixed (D5). All checks of
+  AGENTS.md §5 without hardware pass on this branch with `main` merged in.
