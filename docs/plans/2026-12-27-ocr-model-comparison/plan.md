@@ -176,7 +176,7 @@ paired interval contains zero for equal arms.
 
 ## Affected files and modules
 
-`tools/seeky-bench/src/{ocr.rs, main.rs}`, `tools/model-export/src/seeky_model_export/{ocr_compare.py (new), cli.py}` and
+`tools/seeky-bench/src/{ocr.rs, modes.rs, lib.rs}`, `tools/seeky-bench/scripts/modes.py`, `tools/model-export/src/seeky_model_export/{ocr_compare.py (new), cli.py}` and
 its tests, `docs/benchmarks/`, `CHANGELOG.md`. Public contracts: one new, optional flag of `seeky-bench ocr`.
 
 ## Risks and rollback
@@ -199,6 +199,15 @@ None before the runs.
   fixed, two numbers per language decide with a margin instead of about 40, energy decides and not "time or energy", and a
   gain of a smaller page does not count for the model
 - Revert: not after the first run
+
+### D2 — The energy tool reads every page equally often (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: measure for a fixed time, as `seeky-bench modes --pages` did; finish each round over the pages
+- Chosen: finish the round. With a fixed time, a slow model would read only the first pages of the list, which are forms, and
+  a fast one another mix. A case of `modes.py` can also name its model now (`env`). Earlier reports used one page only, so
+  their numbers stay valid
+- Revert: revert the commit
 
 ## Log
 

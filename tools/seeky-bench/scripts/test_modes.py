@@ -30,6 +30,7 @@ print("loading", flush=True)
 print("modes: begin", flush=True)
 print("modes: end " + json.dumps({"units": 500, "units_per_second": 50.0, "busy_cores": 4.0,
       "backend": "webgpu" if "fallback" in args else "cpu", "provider": "cpu",
+      "model": os.environ.get("CASE_MODEL"),
       "note": args[args.index("--output") + 1]}), flush=True)
 """
 
@@ -203,10 +204,20 @@ class LoopTests(unittest.TestCase):
         runs = self.measure([{"name": "text", "args": ["--work", "text"]}], package=False)
         self.assertEqual([(run["accepted"], run["checked"]) for run in runs], [(True, False)] * 2)
 
+    def test_a_case_sets_variables_for_its_own_runs_only(self):
+        cases = [
+            {"name": "one", "args": ["--work", "ocr"], "env": {"CASE_MODEL": "packs/one"}},
+            {"name": "none", "args": ["--work", "ocr"]},
+        ]
+        runs = self.measure(cases)
+        models = {(run["case"], run["result"]["model"]) for run in runs}
+        self.assertEqual(models, {("one", "packs/one"), ("none", None)})
+
     def test_wrong_input_ends_with_2(self):
         cases = self.folder / "cases.json"
         for content in ("{", "[]", '[{"name": "a/b", "args": []}]',
-                        '[{"name": "a", "args": ["--output", "x"]}]'):
+                        '[{"name": "a", "args": ["--output", "x"]}]',
+                        '[{"name": "a", "args": [], "env": {"X": 1}}]'):
             cases.write_text(content, encoding="utf-8")
             argv = ["--bench", str(self.fake), "--cases", str(cases), "--output", str(self.folder / "out")]
             with self.subTest(content):

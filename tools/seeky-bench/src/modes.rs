@@ -382,7 +382,7 @@ fn text(options: &Options, direct: Direct, artifacts: ArtifactDir) -> Result<()>
     let placed = SystemPlacer.place(direct.placement);
     batch()?;
     let (outcome, window) = measure(cpu_topology(), || {
-        let (units, caller) = work_for(direct.seconds, batch)?;
+        let (units, caller) = work_for(direct.seconds, 1, batch)?;
         Ok(Outcome {
             provider: embedder.indexing_provider().label().to_string(),
             units,
@@ -424,7 +424,7 @@ fn ocr(
     }
     let mut next = pages.iter().cycle();
     let (outcome, window) = measure(cpu_topology(), || {
-        let (units, caller) = work_for(direct.seconds, || {
+        let (units, caller) = work_for(direct.seconds, pages.len(), || {
             next.next()
                 .map_or_else(|| Err(Failure::dataset("no page")), recognize)
         })?;
@@ -482,14 +482,21 @@ fn read_pages(folder: &Path) -> Result<Vec<Page>> {
 }
 
 /// Whole batches or pages until the time is over, and where the calling thread
-/// was after each.
-fn work_for(seconds: u64, mut whole: impl FnMut() -> Result<u64>) -> Result<(u64, Samples)> {
+/// was after each. `round` of them belong together and are always finished, so
+/// that a fast and a slow model read the same pages equally often.
+fn work_for(
+    seconds: u64,
+    round: usize,
+    mut whole: impl FnMut() -> Result<u64>,
+) -> Result<(u64, Samples)> {
     let length = Duration::from_secs(seconds);
     let started = Instant::now();
     let (mut units, mut samples) = (0, Samples::default());
     loop {
-        units += whole()?;
-        samples.count(SystemPlacer.current_core());
+        for _ in 0..round.max(1) {
+            units += whole()?;
+            samples.count(SystemPlacer.current_core());
+        }
         if started.elapsed() >= length {
             return Ok((units, samples));
         }
@@ -900,6 +907,18 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_run_ends_only_after_whole_rounds() {
+        // The time is over at once, and all three pages are read all the same.
+        let mut read = Vec::new();
+        let (units, _) = work_for(0, 3, || {
+            read.push(read.len());
+            Ok(1)
+        })
+        .expect("work");
+        assert_eq!((units, read.len()), (3, 3));
     }
 
     #[test]

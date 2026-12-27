@@ -324,7 +324,8 @@ def run_command(bench: list[str], case: dict, meters, timeout: float) -> tuple[R
             path.mkdir()
             command += [flag, str(path)]
         process = subprocess.Popen(
-            command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
+            command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            env={**os.environ, **case.get("env", {})},
         )
         timer = threading.Timer(timeout, process.kill)  # Ends only our own child.
         timer.start()
@@ -409,6 +410,9 @@ def load_cases(path: Path) -> list[dict]:
             raise ValueError(f"case {name}: args is not a list of texts")
         if any(arg.split("=")[0] in ("--output", "--data-dir") for arg in args):
             raise ValueError(f"case {name}: the script sets --output and --data-dir itself")
+        env = case.get("env", {})
+        if not isinstance(env, dict) or not all(isinstance(value, str) for value in env.values()):
+            raise ValueError(f"case {name}: env is not an object of texts")
     if len({case["name"] for case in cases}) != len(cases):
         raise ValueError("two cases have the same name")
     return cases
@@ -417,7 +421,7 @@ def load_cases(path: Path) -> list[dict]:
 def main(argv: list[str] | None = None, meters=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bench", required=True, type=Path, help="seeky-bench.exe")
-    parser.add_argument("--cases", required=True, type=Path, help="JSON list of name and args")
+    parser.add_argument("--cases", required=True, type=Path, help="JSON list of name, args, and variables of the environment (env, optional)")
     parser.add_argument("--output", required=True, type=Path, help="folder for runs.json and summary.md")
     parser.add_argument("--rounds", type=int, default=3, help="accepted runs of each case")
     parser.add_argument("--max-minutes", type=float, default=10)
