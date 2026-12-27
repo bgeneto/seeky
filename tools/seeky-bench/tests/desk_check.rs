@@ -823,16 +823,17 @@ fn desk_check_does_not_write_to_the_index_and_deletes_its_copy() {
 #[test]
 fn desk_check_refuses_the_folder_of_the_application() {
     let desk = Desk::new();
-    let folders = if cfg!(windows) {
-        desk.path("home/roaming")
+    let live = if cfg!(windows) {
+        "home/roaming/ai.seeky.desktop"
     } else if cfg!(target_os = "macos") {
-        desk.path("home/Library/Application Support")
+        "home/Library/Application Support/ai.seeky.desktop"
     } else {
-        desk.path("home/xdg")
+        "home/xdg/ai.seeky.desktop"
     };
-    let live = folders.join("ai.seeky.desktop");
-    std::fs::create_dir_all(&folders).unwrap();
-    std::fs::rename(desk.path("data"), &live).unwrap();
+    // Not moved there: Windows refuses to move a folder while any program, such
+    // as a virus scanner, reads a file in it.
+    desk.index_into(live);
+    let live = desk.path(live);
     let before = tree(&live);
     let output = desk.path("output");
 
@@ -855,7 +856,6 @@ fn desk_check_refuses_the_folder_of_the_application() {
     assert!(!output.exists());
 
     let inside = live.join("check");
-    std::fs::create_dir_all(desk.path("data")).unwrap();
     let run = desk.run(&["--index", text(&data), "--output", text(&inside)]);
     failed(&run, 2, "LIVE_INDEX: --output");
     assert_eq!(tree(&live), before);

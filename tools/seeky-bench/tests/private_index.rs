@@ -43,8 +43,8 @@ fn lexical() -> RunConfig {
     }
 }
 
-/// An engine that has indexed two files of `work`, still open.
-fn indexed(work: &Path) -> Engine {
+/// An engine that has indexed two files of `work` into `data`, still open.
+fn indexed(work: &Path, data: &Path) -> Engine {
     write(
         &work.join("corpus/lease.txt"),
         "The lease of the house runs for twelve months.",
@@ -54,7 +54,7 @@ fn indexed(work: &Path) -> Engine {
         "Notes about the garden and the roof of the house.",
     );
     let config = EngineConfig {
-        data_dir: work.join("data"),
+        data_dir: data.to_path_buf(),
         resource_dir: None,
     };
     let engine = Engine::open_without_model(config, Arc::new(NoopEvents)).unwrap();
@@ -64,8 +64,15 @@ fn indexed(work: &Path) -> Engine {
 
 /// The data folder of a closed index.
 fn index(work: &Path) -> PathBuf {
-    indexed(work).shutdown_and_wait().unwrap();
-    work.join("data")
+    let data = work.join("data");
+    index_at(work, &data);
+    data
+}
+
+/// A closed index in `data`. Made in its place: Windows refuses to move a
+/// folder while any program, such as a virus scanner, reads a file in it.
+fn index_at(work: &Path, data: &Path) {
+    indexed(work, data).shutdown_and_wait().unwrap();
 }
 
 /// The hash of every file below `folder`, by its path.
@@ -231,9 +238,7 @@ fn live_index_child() {
     // No data folder yet: nothing is refused.
     refuse_live_index(&folder).unwrap();
 
-    index(&home.join("work"));
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::rename(home.join("work/data"), &data).unwrap();
+    index_at(&home.join("work"), &data);
     std::fs::create_dir_all(&copy).unwrap();
     std::fs::create_dir_all(folder.join("another.application")).unwrap();
 
@@ -372,7 +377,7 @@ fn a_copy_is_never_made_over_or_inside_the_index() {
     let output = work.path().join("output");
     let data = output.join(SCRATCH_NAME);
     std::fs::create_dir_all(&output).unwrap();
-    std::fs::rename(index(work.path()), &data).unwrap();
+    index_at(work.path(), &data);
     let before = tree(&data);
 
     assert!(ScratchIndex::copy(&data, &output).is_err());

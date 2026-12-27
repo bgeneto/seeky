@@ -90,35 +90,41 @@ impl EngineEvents for NoopEvents {
 
 /// The data folder of a closed index of the files in `work/corpus`.
 fn index(work: &Path, files: &[(&str, &str)]) -> PathBuf {
+    let data = work.join("data");
+    index_at(work, &data, files);
+    data
+}
+
+/// The same in `data`. Made in its place: Windows refuses to move a folder
+/// while any program, such as a virus scanner, reads a file in it.
+fn index_at(work: &Path, data: &Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         write(&work.join("corpus").join(name), text);
     }
     let config = EngineConfig {
-        data_dir: work.join("data"),
+        data_dir: data.to_path_buf(),
         resource_dir: None,
     };
     let engine = Engine::open_without_model(config, Arc::new(NoopEvents)).unwrap();
     engine.add_root(&work.join("corpus")).unwrap();
     engine.index_path(&work.join("corpus")).unwrap();
     engine.shutdown_and_wait().unwrap();
-    work.join("data")
 }
 
+const SMALL: [(&str, &str); 3] = [
+    (
+        "home/lease.txt",
+        "The lease of the house runs for twelve months.",
+    ),
+    (
+        "home/garden.txt",
+        "Notes about the garden and the roof of the house.",
+    ),
+    ("car.txt", "The car goes to the workshop in March."),
+];
+
 fn small_index(work: &Path) -> PathBuf {
-    index(
-        work,
-        &[
-            (
-                "home/lease.txt",
-                "The lease of the house runs for twelve months.",
-            ),
-            (
-                "home/garden.txt",
-                "Notes about the garden and the roof of the house.",
-            ),
-            ("car.txt", "The car goes to the workshop in March."),
-        ],
-    )
+    index(work, &SMALL)
 }
 
 /// A configuration without a model, so that the test needs none.
@@ -1133,9 +1139,7 @@ fn blind_refuses_the_live_index_and_each_path_in_a_repository() {
         "xdg"
     });
     let live = folder.join(APP_IDENTIFIER);
-    let data = small_index(work.path());
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::rename(&data, &live).unwrap();
+    index_at(work.path(), &live, &SMALL);
     let queries = work.path().join("queries.txt");
     write(&queries, "house\n");
     let repository = work.path().join("checkout");
