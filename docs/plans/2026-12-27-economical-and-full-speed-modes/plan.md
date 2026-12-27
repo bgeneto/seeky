@@ -1,17 +1,17 @@
 # An economical default and a full speed that is fast
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** llm:claude-opus-5-6
+- **Approved:** maintainer, in chat, 2026-12-27 (with the recommended answers to Q1 and Q2; see D1 and D2)
 - **Updated:** 2026-12-27
 - **Branch:** plan/2026-12-27-economical-and-full-speed-modes
 - **Records:** two new ADRs (the modes; the measure of I3), SPEC-0001 (§5.3), SPEC-0007 (R2, R3, R32, §4.3, §4.7, §5.8, new requirements), SPEC-0009 (R22), SPEC-0012 (R8, R9, R67), SPEC-0014 (the text of the GPU switch), SPEC-0017 (log fields)
 
 ## Current state
 
-- **Next:** S1.1, after the maintainer approves the plan with answers to Q1 and Q2, and after `2026-12-27-cpu-or-gpu-badge` is in `main`.
+- **Next:** S1.1 and S1.2, which change only `seeky-infer` (D3). S1.3 and everything after it wait until `2026-12-27-cpu-or-gpu-badge` (PR 250) is in `main`.
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-engine --lib indexing::governor`
+- **Verify before continuing:** `cargo test -p seeky-infer`
 - **Notes for the next agent:**
   - The badge plan changes `governor.rs`, `lanes.rs`, `scheduler.rs`, and SPEC-0007 R2, R3, and §4.3 (its S4.1). Start from its result.
   - It takes ADR-0122, SPEC-0007-R76, and SPEC-0014-R149, and `2026-12-26-rebuild-damaged-index` also wants an ADR. Look up the free numbers when S2.6 starts.
@@ -274,15 +274,34 @@ Rollback: Waves 1, 3, and 4 are reverts without data. The switch of the card bri
 
 ## Open questions
 
-| # | Question | Options | Recommendation | Blocks |
-|---|---|---|---|---|
-| Q1 | The default gets slower. What happens with the first index of a large folder, and with I3? | A: the default is always economical, I3 is measured in full speed on the CPU. B: the first index of a new folder starts in full speed on mains power and then goes back. C: I3 stays for the default, which then needs about 12 efficient threads here (58 passages/s; I3 needs 56) and saves about a third of the power instead of three quarters | A. It is what was asked for, and nothing starts the fans by itself. B is comfortable, but it surprises | S2.6 |
-| Q2 | Someone chose WebGPU in Settings, not Auto. May the default mode use the card for them? | A: no, the card then serves searches and full speed, and the switch "Use the GPU for background indexing" allows more. B: yes, as today; the switch works only with Auto | A. Today the switch does nothing for these people | S3.3 |
+None. Q1 and Q2 were answered with the approval (D1, D2).
 
 ## Decisions
 
-None yet.
+### D3 — Does Wave 1 wait for the badge plan? (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: start nothing before PR 250 is merged; start with the steps that touch none of its files
+- Chosen: the second. S1.1 and S1.2 change only `crates/seeky-infer`, which PR 250 does not touch. S1.3 changes `crates/seeky-core/src/indexing.rs`,
+  which it does, so S1.3 waits
+- Revert: none needed
+
+### D2 — May the default mode use the card for someone who chose WebGPU in Settings? (2026-12-27)
+
+- By: maintainer
+- Options: no, the card serves searches and full speed, and the switch "Use the GPU for background indexing" allows more; yes, as today
+- Chosen: no. One rule for everybody, and the switch then works for these people too
+- Revert: S3.3 is one commit; without it an explicit choice uses the card again
+
+### D1 — What happens with the first index of a large folder, and with I3? (2026-12-27)
+
+- By: maintainer
+- Options: the default is always economical, and I3 is measured in full speed on the CPU; the first index of a new folder starts in full speed; I3 stays
+  for the default, which then needs about 12 efficient threads and saves about a third of the power instead of three quarters
+- Chosen: the first. Nothing starts the fans by itself. S2.6 writes the ADR for I3
+- Revert: the ADR of S2.6 can choose another mode for the first index without a change to the rest
 
 ## Log
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written after measuring both modes and the placement of threads on one desktop. No product code changed.
+- 2026-12-27 — maintainer — approved in chat, with the recommended answers to Q1 and Q2. llm:claude-opus-5-6 starts S1.1 and S1.2 (D3).
