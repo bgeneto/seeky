@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S1.3, the tool for packs, pages, and scores
+- **Next:** S2.1, the quality of the eight rows, twice
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-bench ocr`
+- **Verify before continuing:** `cargo test -p seeky-bench ocr`; `python -m pytest tests/test_ocr_compare.py` in `tools/model-export`
 - **Notes for the next agent:** the downloaded models and test sets are not in the repository (ADR-0022)
 
 ## Context and goal
@@ -153,7 +153,7 @@ If no arm passes, the current model stays, and the report says which condition f
 - [x] S1.2 `seeky-bench ocr --text-dir <folder>` writes the text of each page under its number, for public test pages only.
   Without it, the command writes no text, as before. It refuses a folder that has files or that lies inside a Git worktree.
   The comment and the help that promise no text say so
-- [ ] S1.3 `ocr-compare` in `tools/model-export`: `fetch` (models, books, and forms at fixed hashes), `packs` (the
+- [x] S1.3 `ocr-compare` in `tools/model-export`: `fetch` (models, books, and forms at fixed hashes), `packs` (the
   seven manifests), `pages` (the sets with their text), and `score` (the tables with intervals)
 
 **Acceptance:** two runs of `pages` give the same files; `score` gives the same numbers for the same texts; no committed file
@@ -205,3 +205,5 @@ None before the runs.
 - 2026-12-27 — llm:claude-opus-5-6 — plan written after the paper screen; changed after the review (D1)
 - 2026-12-27 — llm:claude-opus-5-6 — S1.1: accepted; next S1.2 and S1.3
 - 2026-12-27 — llm:claude-opus-5-6 — S1.2: `--text-dir`; the 326 tests of `seeky-bench` pass
+- 2026-12-27 — llm:claude-opus-5-6 — S1.3: `ocr_compare`; two runs of `pages` give the same 459 files (420 pages, 30 of them
+  again for the energy, and their texts). No model has read a test page before this commit; next S2.1
