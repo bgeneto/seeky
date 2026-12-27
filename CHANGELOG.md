@@ -27,7 +27,7 @@ lines, the oldest released versions move to
 
 ### Changed
 
-- The default speed of indexing needs much less energy: a few threads, on the efficient cores where the processor has them, and no dedicated graphics card. A first index takes longer; **Full speed** uses the whole computer ([ADR-0125](docs/adr/0125-the-default-is-economical-and-full-speed-is-fast.md)).
+- The default speed of indexing needs about half the power: a few threads, on the efficient cores where the processor has them, and no dedicated graphics card. On the measured computer a file costs a fifth less energy, and a first index takes 1.4 times as long ([report](docs/benchmarks/results/2026-12-27-economical-default/report.md)); **Full speed** uses the whole computer ([ADR-0125](docs/adr/0125-the-default-is-economical-and-full-speed-is-fast.md)).
 - The switch **Use the GPU for background indexing** is now off unless you turned it on, and it also counts when WebGPU is chosen in Settings.
 - On a processor with two kinds of cores, Seeky checks that indexing really runs on the efficient ones, and names them to Windows when it does not. Diagnostics show the share.
 - Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.

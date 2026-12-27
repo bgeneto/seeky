@@ -1,0 +1,350 @@
+[
+  {
+    "mode": "default",
+    "query_cache": "warm",
+    "round": 1,
+    "interference_ratio": {
+      "value": 2.2945441146326466,
+      "idle_p95_ms": 6.14694,
+      "indexing_p95_ms": 14.104425,
+      "ci95": [
+        2.2415507705525886,
+        2.3794097443558786
+      ]
+    },
+    "indexing_p50_ms": 9.44915,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  {
+    "mode": "default",
+    "query_cache": "warm",
+    "round": 2,
+    "interference_ratio": {
+      "value": 2.26144838710467,
+      "idle_p95_ms": 6.128265,
+      "indexing_p95_ms": 13.858755,
+      "ci95": [
+        2.2096410323115636,
+        2.3063278248993098
+      ]
+    },
+    "indexing_p50_ms": 9.3909,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  {
+    "mode": "default",
+    "query_cache": "warm",
+    "round": 3,
+    "interference_ratio": {
+      "value": 2.336075221104283,
+      "idle_p95_ms": 6.0791450000000005,
+      "indexing_p95_ms": 14.201339999999998,
+      "ci95": [
+        2.2729701101801383,
+        2.38064853270614
+      ]
+    },
+    "indexing_p50_ms": 9.496649999999999,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  {
+    "mode": "full",
+    "query_cache": "warm",
+    "round": 1,
+    "interference_ratio": {
+      "value": 2.4957774036792193,
+      "idle_p95_ms": 6.07683,
+      "indexing_p95_ms": 15.16641499999999,
+      "ci95": [
+        2.371171679285422,
+        2.6630725990697064
+      ]
+    },
+    "indexing_p50_ms": 8.67835,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  {
+    "mode": "full",
+    "query_cache": "warm",
+    "round": 2,
+    "interference_ratio": {
+      "value": 2.6152295763067457,
+      "idle_p95_ms": 6.184545,
+      "indexing_p95_ms": 16.174005,
+      "ci95": [
+        2.5504499224038626,
+        2.7190519879070147
+      ]
+    },
+    "indexing_p50_ms": 9.0836,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  {
+    "mode": "full",
+    "query_cache": "warm",
+    "round": 3,
+    "interference_ratio": {
+      "value": 2.7184513601633093,
+      "idle_p95_ms": 6.049825,
+      "indexing_p95_ms": 16.446154999999994,
+      "ci95": [
+        2.622123633511446,
+        2.8159891821825935
+      ]
+    },
+    "indexing_p50_ms": 8.890350000000002,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  {
+    "mode": "default",
+    "query_cache": "cold",
+    "round": 1,
+    "interference_ratio": {
+      "value": 2.0115833113246104,
+      "idle_p95_ms": 6.5693649999999995,
+      "indexing_p95_ms": 13.214825,
+      "ci95": [
+        1.9568828262357318,
+        2.064648937565576
+      ]
+    },
+    "indexing_p50_ms": 8.998999999999999,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  {
+    "mode": "default",
+    "query_cache": "cold",
+    "round": 2,
+    "interference_ratio": {
+      "value": 2.0660064464536845,
+      "idle_p95_ms": 6.52762,
+      "indexing_p95_ms": 13.486105,
+      "ci95": [
+        2.0323064815524794,
+        2.1133531732939685
+      ]
+    },
+    "indexing_p50_ms": 9.81535,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  {
+    "mode": "default",
+    "query_cache": "cold",
+    "round": 3,
+    "interference_ratio": {
+      "value": 2.0157671162501822,
+      "idle_p95_ms": 6.520849999999999,
+      "indexing_p95_ms": 13.144515,
+      "ci95": [
+        1.9850707634618057,
+        2.043651717911919
+      ]
+    },
+    "indexing_p50_ms": 9.6616,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  {
+    "mode": "full",
+    "query_cache": "cold",
+    "round": 1,
+    "interference_ratio": {
+      "value": 2.825610065866163,
+      "idle_p95_ms": 6.515485,
+      "indexing_p95_ms": 18.410219999999995,
+      "ci95": [
+        2.732944184473101,
+        2.9538054118997987
+      ]
+    },
+    "indexing_p50_ms": 10.854849999999999,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  {
+    "mode": "full",
+    "query_cache": "cold",
+    "round": 2,
+    "interference_ratio": {
+      "value": 2.9309612177312863,
+      "idle_p95_ms": 6.478605,
+      "indexing_p95_ms": 18.98854,
+      "ci95": [
+        2.7987983130570426,
+        2.995391343377981
+      ]
+    },
+    "indexing_p50_ms": 10.9764,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  {
+    "mode": "full",
+    "query_cache": "cold",
+    "round": 3,
+    "interference_ratio": {
+      "value": 2.778718410987708,
+      "idle_p95_ms": 6.5535049999999995,
+      "indexing_p95_ms": 18.210344999999997,
+      "ci95": [
+        2.684127585666747,
+        2.8501981769375067
+      ]
+    },
+    "indexing_p50_ms": 10.8626,
+    "queries": 1200,
+    "warnings": [
+      "search not measured: suite not requested",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  }
+]
