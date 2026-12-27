@@ -5,7 +5,7 @@
 //! type lives inside `seeky-engine`, and the v1 methods are façades over it
 //! (R41). SPEC-0002 v2 §10 publishes it verbatim when the progressive API lands.
 
-use super::governor::ModeChangeHook;
+use super::governor::{ModeChangeHook, NormalSpeed};
 use super::scheduler::Scheduler;
 use super::{Governor, IndexerError, JobHandle};
 use seeky_core::{
@@ -82,6 +82,11 @@ impl IndexControl {
     #[must_use]
     pub fn hint(&self) -> GovernorHint {
         self.governor.hint()
+    }
+
+    /// See [`Governor::at_normal_speed`].
+    pub(crate) fn at_normal_speed(&self) -> NormalSpeed<'_> {
+        self.governor.at_normal_speed()
     }
 
     /// The governor's current state.

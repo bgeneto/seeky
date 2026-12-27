@@ -1,8 +1,8 @@
-//! What a change of the speed mode does to the text model of a running engine (SPEC-0007-R77,
-//! SPEC-0012-R56): searches keep their model, and the sessions of the indexing move, also when
-//! full speed ends by itself.
+//! What a change of the speed mode does to a running engine (SPEC-0007-R77, SPEC-0012-R56):
+//! searches keep their model, and the sessions and threads of the indexing move, also when full
+//! speed ends by itself.
 //!
-//! Hardware-free: made-up sessions, a made-up graphics card, and a made-up power source.
+//! Hardware-free: made-up sessions, a made-up graphics card, power source, and processor.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -12,9 +12,10 @@ use common::model::{Gate, Model, Step};
 use common::{NoopEvents, TestDir, TestResult, config, wait_until};
 use seeky_core::{
     CoreChoice, CpuTopology, GovernorMode, LogicalCpu, ModeChangeReason, PowerSource, Processor,
-    ProviderKind, ProviderPolicy, SearchRequest, Workload, thread_plan,
+    ProviderKind, ProviderPolicy, RelPath, SearchHit, SearchRequest, ThreadPlacement, ThreadPlacer,
+    Workload, thread_plan,
 };
-use seeky_engine::indexing::{HostCpu, PowerStatus};
+use seeky_engine::indexing::{ChangeKind, FileChangeEvent, HostCpu, PowerStatus, ReconcileScope};
 use seeky_engine::{Engine, StandIns};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,63 @@ impl PowerStatus for Power {
     }
 }
 
+/// The threads of the indexing; a walker has no name of its own.
+const INDEXING_THREADS: [&str; 6] = [
+    "seeky-index-fast",
+    "seeky-index-semantic",
+    "seeky-index-ingest",
+    "seeky-reconcile",
+    "walk",
+    "seeky-extract",
+];
+const SEMANTIC: &str = "seeky-index-semantic";
+
+/// Every place that a thread asked for, with the name of the thread.
+#[derive(Default)]
+struct Asks(Mutex<Vec<(String, ThreadPlacement)>>);
+
+impl ThreadPlacer for Asks {
+    fn place(&self, placement: ThreadPlacement) -> bool {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("walk").to_string();
+        self.0.lock().unwrap().push((name, placement));
+        true
+    }
+
+    fn current_core(&self) -> Option<CoreChoice> {
+        None
+    }
+}
+
+impl Asks {
+    fn last(&self, thread: &str) -> Option<ThreadPlacement> {
+        let asks = self.0.lock().unwrap();
+        let mut latest_first = asks.iter().rev();
+        latest_first
+            .find(|(name, _)| name == thread)
+            .map(|(_, placement)| *placement)
+    }
+
+    fn wait_for(&self, threads: &[&str], placement: ThreadPlacement) {
+        assert!(
+            wait_until(|| threads
+                .iter()
+                .all(|thread| self.last(thread) == Some(placement))),
+            "{placement:?} for {threads:?}: {:?}",
+            self.0.lock().unwrap()
+        );
+    }
+
+    fn threads(&self) -> Vec<String> {
+        let asks = self.0.lock().unwrap();
+        asks.iter().map(|(name, _)| name.clone()).collect()
+    }
+}
+
+fn placement_of(mode: GovernorMode) -> ThreadPlacement {
+    thread_plan(&hybrid(), mode, Processor::Cpu).placement
+}
+
 /// A file of many windows whose first one is being computed.
 struct LongFile {
     gate: Arc<Gate>,
@@ -42,6 +100,7 @@ struct Machine {
     model: Model,
     folder: PathBuf,
     power: Arc<Power>,
+    asks: Arc<Asks>,
     _dir: TestDir,
 }
 
@@ -61,8 +120,12 @@ impl Machine {
             model.stand_ins()
         };
         let power = Arc::new(Power(Mutex::new(PowerSource::Ac)));
+        let asks = Arc::new(Asks::default());
         let stand_ins = StandIns {
-            cpu: Some(HostCpu::without_placing(CpuTopology::unknown(8))),
+            cpu: Some(HostCpu {
+                topology: hybrid(),
+                placer: Arc::clone(&asks) as Arc<dyn ThreadPlacer>,
+            }),
             power: Some(Arc::clone(&power) as Arc<dyn PowerStatus>),
             ..stand_ins
         };
@@ -75,6 +138,7 @@ impl Machine {
             model,
             folder,
             power,
+            asks,
             _dir: dir,
         };
         // Another language than the question: only the model can bring them together.
@@ -129,6 +193,28 @@ impl Machine {
         Ok(LongFile { gate, indexing })
     }
 
+    /// Writes a file and hands the change to the ingest, as the watcher does.
+    fn submit(&self, name: &str) -> TestResult {
+        std::fs::write(self.folder.join(name), format!("jardim {name}"))?;
+        self.engine.submit_index_change_for_test(FileChangeEvent {
+            root_id: self.engine.list_roots()?[0].id.clone(),
+            rel_path: RelPath(name.into()),
+            kind: ChangeKind::Created,
+            observed_at_ms: 0,
+            file_key: None,
+        });
+        Ok(())
+    }
+
+    /// Puts off a reconcile with a pause, and resumes in `mode`: the thread of the reconcile
+    /// and the walkers go to work, and both lanes on the new file.
+    fn reconcile_in(&self, mode: GovernorMode, new_file: &str) -> TestResult {
+        self.set_mode(GovernorMode::Paused)?;
+        std::fs::write(self.folder.join(new_file), format!("clima {new_file}"))?;
+        let _deferred = self.engine.index_control().reconcile(ReconcileScope::All);
+        self.set_mode(mode)
+    }
+
     fn set_mode(&self, mode: GovernorMode) -> TestResult {
         self.engine.index_control().set_mode(mode)?;
         Ok(())
@@ -157,19 +243,20 @@ impl Machine {
 
     /// Whether a search by meaning finds the first file.
     fn finds_the_first_file(&self) -> bool {
+        self.first_file().is_some()
+    }
+
+    /// The first file, as a search by meaning finds it.
+    fn first_file(&self) -> Option<SearchHit> {
         let response = self.engine.search(&SearchRequest {
             query: "invoice".into(),
             limit: Some(10),
             utc_offset_minutes: None,
             typing: false,
         });
-        response.is_ok_and(|response| {
-            response.semantic_used
-                && response
-                    .hits
-                    .iter()
-                    .any(|hit| hit.path.ends_with("first.txt"))
-        })
+        let response = response.ok().filter(|response| response.semantic_used)?;
+        let mut hits = response.hits.into_iter();
+        hits.find(|hit| hit.path.ends_with("first.txt"))
     }
 }
 
@@ -322,5 +409,86 @@ fn a_failed_model_change_keeps_the_old_model() -> TestResult {
     assert_eq!(machine.model.loads(CARD, Workload::Query), 2, "one try");
     assert_eq!(machine.texts(CARD), 0);
     assert!(machine.finds_the_first_file());
+    machine.close()
+}
+
+// SPEC-0007-R77: every thread of the indexing runs where the mode in force puts it, from the
+// next piece of work on.
+#[test]
+fn a_mode_change_moves_the_lane() -> TestResult {
+    let machine = Machine::open("plan-moves-threads")?;
+    let economical = placement_of(GovernorMode::Default);
+    let fast = placement_of(GovernorMode::FullSpeed);
+    machine.reconcile_in(GovernorMode::Default, "second.txt")?;
+    machine.submit("third.txt")?;
+    machine.asks.wait_for(&INDEXING_THREADS, economical);
+    machine.wait_for_vectors();
+
+    // A long file keeps full speed in force while the other threads work.
+    let file = machine.start_a_long_file("long.txt", CPU)?;
+    machine.reconcile_in(GovernorMode::FullSpeed, "fourth.txt")?;
+    machine.submit("fifth.txt")?;
+    let others: Vec<&str> = INDEXING_THREADS
+        .into_iter()
+        .filter(|thread| *thread != SEMANTIC)
+        .collect();
+    machine.asks.wait_for(&others, fast);
+    file.gate.open();
+    // The long file has more windows, and each one asks again.
+    machine.asks.wait_for(&[SEMANTIC], fast);
+    file.indexing.join().unwrap();
+    machine.wait_for_vectors();
+    let control = machine.engine.index_control();
+    assert!(wait_until(|| control.mode().mode == GovernorMode::Default));
+
+    machine.reconcile_in(GovernorMode::Default, "sixth.txt")?;
+    machine.submit("seventh.txt")?;
+    machine.asks.wait_for(&INDEXING_THREADS, economical);
+    machine.wait_for_vectors();
+    machine.close()
+}
+
+// SPEC-0007-R77: a search, a preview, and the writer of the store are never placed.
+#[test]
+fn query_threads_are_never_placed() -> TestResult {
+    let machine = Machine::open("plan-queries")?;
+    for mode in [GovernorMode::Default, GovernorMode::FullSpeed] {
+        machine.set_mode(mode)?;
+        let hit = machine.first_file().expect("found by meaning");
+        assert!(machine.engine.preview_info(&hit.doc_id)?.is_some());
+    }
+    // Neither the thread of this test, which searched, nor the writer of the store is there.
+    let threads = machine.asks.threads();
+    assert!(!threads.is_empty());
+    for thread in threads {
+        assert!(INDEXING_THREADS.contains(&thread.as_str()), "{thread}");
+    }
+    machine.close()
+}
+
+// SPEC-0007-R77: a search that comes during the load of the model into the empty slot waits
+// for it, so the lane loads at normal speed, and takes its place again, also after a failure.
+#[test]
+fn the_load_that_a_search_can_wait_for_runs_at_normal_speed() -> TestResult {
+    let machine = Machine::open("plan-first-load")?;
+    let economical = placement_of(GovernorMode::Default);
+    for (name, loads) in [("loads.txt", true), ("fails.txt", false)] {
+        // Empties the slot and loads nothing.
+        machine
+            .engine
+            .set_provider_policy(ProviderPolicy::Explicit(CPU))?;
+        if !loads {
+            machine.model.refuse(Workload::Query);
+        }
+        let gate = machine.model.hold(Step::Load, CPU, Workload::Query);
+        machine.submit(name)?;
+        gate.wait_until_reached();
+        assert_eq!(
+            machine.asks.last(SEMANTIC),
+            Some(ThreadPlacement::default())
+        );
+        gate.open();
+        machine.asks.wait_for(&[SEMANTIC], economical);
+    }
     machine.close()
 }

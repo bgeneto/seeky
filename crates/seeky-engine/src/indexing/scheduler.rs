@@ -1593,6 +1593,7 @@ fn scope_covers(requested: &ReindexScope, scope: &ReindexScope) -> bool {
 
 fn ingest_loop(inner: &Arc<Inner>, receiver: &Receiver<Intake>) {
     while let Ok(message) = receiver.recv() {
+        inner.governor.place_this_thread();
         match message {
             Intake::Stop => break,
             // A walk of every folder follows when there is room (R33).
@@ -2416,6 +2417,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
     loop {
         // Before everything that a wake-up can be about (ADR-0102).
         let heard = inner.control.heard();
+        inner.governor.place_this_thread();
         if inner.control.is_stopping() {
             flush_commit(inner, lane, &mut in_flight_commit);
             break;

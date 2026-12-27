@@ -15,7 +15,7 @@ use crate::indexing::governor::Governor;
 use seeky_core::{
     Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature, GenerationId,
     IndexJob, JobErrorKind, JobOutcome, JobState, Lane, LaneActivity, OcrFileOutcome,
-    PartialReason, TextEmbedder,
+    PartialReason, TextEmbedder, ThreadQuality,
 };
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, PassageRecord, Store,
@@ -32,6 +32,12 @@ pub(crate) const LANE_POLL: Duration = Duration::from_millis(20);
 /// Cache-missing passages one file may embed in one semantic pass (ADR-0058).
 /// The remaining passages keep the job pending and are the next pass's work.
 const SEMANTIC_CHUNKS_PER_PASS: usize = 4_000;
+
+/// How much longer a pass of extraction may take that starts in the economical
+/// place. An efficient core needs more time for the same file, and a file that
+/// misses its limit without a partial result is skipped for good
+/// (SPEC-0008-R10).
+const ECONOMICAL_DEADLINE_FACTOR: u32 = 2;
 
 /// Whether a candidate coverage would cover less of an unchanged source than
 /// the stored version. A complete candidate is never lower; a partial candidate
@@ -471,6 +477,9 @@ impl FileLaneExecutor {
             limits.start_page = coverage.next_page.unwrap_or(0);
         }
         let resumed = limits.start_char > 0 || limits.start_page > 0;
+        if self.governor.placement().quality == ThreadQuality::Eco {
+            limits.deadline *= ECONOMICAL_DEADLINE_FACTOR;
+        }
         let (cancel, _cancel_guard) = self.control.cancel_token(job);
         let extracted = tracing::info_span!("index.fast.extract").in_scope(|| {
             crate::indexer::prepare_file(
@@ -989,6 +998,7 @@ impl FileLaneExecutor {
             if self.control.benchmark_quiesced() {
                 return super::BatchExecution::single(JobExecution::interrupted());
             }
+            self.governor.place_this_thread();
             // A long file outlives a mode: full speed that began or ended can
             // have moved the sessions of the model (SPEC-0012-R56).
             let changes = self.governor.changes();
@@ -2238,6 +2248,48 @@ mod tests {
             .unwrap();
         let root = store.read().unwrap().list_roots().unwrap()[0].id.clone();
         (dir, store, root)
+    }
+
+    // SPEC-0008-R10: an efficient core needs longer for the same file, so a pass
+    // that starts in the economical place gets twice the time.
+    #[test]
+    fn the_economical_place_gets_twice_the_time_for_a_file() {
+        #[derive(Default)]
+        struct Deadlines(Mutex<Vec<std::time::Duration>>);
+        impl ExtractionService for Deadlines {
+            fn recipe_versions(
+                &self,
+                _: seeky_core::DocumentFormat,
+                _: &str,
+            ) -> Option<seeky_core::RecipeVersions> {
+                None
+            }
+
+            fn extract(
+                &self,
+                _: &seeky_core::ExtractInput<'_>,
+                limits: &seeky_core::ExtractLimits,
+                _: &CancelToken,
+            ) -> Result<seeky_core::ExtractedDocument, ExtractError> {
+                self.0.lock().unwrap().push(limits.deadline);
+                Err(ExtractError::Empty)
+            }
+        }
+
+        let (dir, store, root) = recipe_store("deadline-of-a-mode");
+        let deadlines = Arc::new(Deadlines::default());
+        let executor = recipe_executor(&store, deadlines.clone());
+        for (mode, name) in [
+            (GovernorMode::Default, "economical.txt"),
+            (GovernorMode::FullSpeed, "fast.txt"),
+        ] {
+            executor.governor.set_mode(mode).unwrap();
+            std::fs::write(dir.join("corpus").join(name), "quarterly figures").unwrap();
+            executor.fast(&recipe_job(&store, &root, name));
+        }
+        let usual =
+            seeky_core::ExtractLimits::for_format(seeky_core::DocumentFormat::PlainText).deadline;
+        assert_eq!(*deadlines.0.lock().unwrap(), [usual * 2, usual]);
     }
 
     /// Commit `old.txt` as an earlier pass left it: its real signature, one

@@ -955,6 +955,32 @@ fn ocr_pass_asks_for_the_engine_again_after_a_change_of_the_governor() {
     }
 }
 
+// SPEC-0007-R77: the thread of a long pass asks for its place before each page.
+#[test]
+fn ocr_pass_takes_its_place_before_each_page() {
+    let placed = Arc::new(AtomicUsize::new(0));
+    let hooks = OcrPassHooks {
+        place_thread: Arc::new({
+            let placed = Arc::clone(&placed);
+            move || {
+                placed.fetch_add(1, Ordering::SeqCst);
+            }
+        }),
+        ..OcrPassHooks::default()
+    };
+    let harness = Harness::with_mode_hooks(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        steady(GovernorMode::Default),
+        hooks,
+        None,
+    );
+    let store = FakeStore::default();
+    let source = FakePages::new();
+    finished(harness.run_with(1, &[1, 2, 3], &[0, 0, 0], Some("en"), &source, &store));
+    assert_eq!(placed.load(Ordering::SeqCst), 3);
+}
+
 // SPEC-0012-R60, SPEC-0009-R34: the speed-test guard is not the user's pause;
 // a pass that sees it between pages commits the pages done and keeps the rest.
 #[test]

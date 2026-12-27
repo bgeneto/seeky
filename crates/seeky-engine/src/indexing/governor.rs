@@ -10,9 +10,10 @@ use super::energy::{PowerPoll, decide_energy};
 use super::{Clock, Control, EventBus, IndexerError};
 use seeky_core::{
     CoreChoice, CpuTopology, GovernorCeilings, GovernorHint, GovernorMode, GovernorStatus,
-    IndexerEvent, Lane, LaneStatus, ModeChangeReason, PauseReason, PowerSource, ThreadPlacement,
-    ThreadPlacer,
+    IndexerEvent, Lane, LaneStatus, ModeChangeReason, PauseReason, PowerSource, Processor,
+    ThreadPlacement, ThreadPlacer, thread_plan,
 };
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -209,6 +210,22 @@ impl ThreadPlacer for NoPlacer {
     }
 }
 
+/// The calling thread runs at normal speed while this lives.
+#[must_use]
+pub(crate) struct NormalSpeed<'a> {
+    governor: &'a Governor,
+    before: ThreadPlacement,
+}
+
+impl Drop for NormalSpeed<'_> {
+    fn drop(&mut self) {
+        // A thread that had no place, such as one of a user, gets none.
+        if self.before != ThreadPlacement::default() {
+            self.governor.place_this_thread();
+        }
+    }
+}
+
 /// Runs when full speed began or ended, or a pause ended: the sessions of the
 /// indexing may belong elsewhere now (SPEC-0012-R55, R56). It may run on a lane
 /// thread, so it returns at once.
@@ -313,6 +330,46 @@ impl Governor {
     /// How many changes of the mode or of the power source were published.
     pub(crate) fn changes(&self) -> u64 {
         self.changes.load(Ordering::SeqCst)
+    }
+
+    /// Where the threads of the indexing belong in the mode in force.
+    #[must_use]
+    pub fn placement(&self) -> ThreadPlacement {
+        let mode = self
+            .state
+            .read()
+            .map_or(GovernorMode::Default, |state| state.status.mode);
+        thread_plan(&self.cpu.topology, mode, Processor::Cpu).placement
+    }
+
+    /// Asks the system to run the calling thread where the indexing belongs
+    /// (SPEC-0007-R77). The system only hears from a thread when that place is
+    /// another one than it asked for last, so work may call this often.
+    pub fn place_this_thread(&self) {
+        self.ask_for(self.placement());
+    }
+
+    /// For a step of an indexing thread that a search may wait for. The thread
+    /// takes its place again when the guard is dropped, also after a panic.
+    pub(crate) fn at_normal_speed(&self) -> NormalSpeed<'_> {
+        NormalSpeed {
+            governor: self,
+            before: self.ask_for(ThreadPlacement::default()),
+        }
+    }
+
+    /// Returns what this thread asked for before.
+    fn ask_for(&self, placement: ThreadPlacement) -> ThreadPlacement {
+        thread_local! {
+            /// What this thread asked the system for last.
+            static ASKED: Cell<ThreadPlacement> = Cell::new(ThreadPlacement::default());
+        }
+        let before = ASKED.replace(placement);
+        if before != placement {
+            // A refused wish is no error: the work runs on any core.
+            self.cpu.placer.place(placement);
+        }
+        before
     }
 
     /// The current state.

@@ -685,6 +685,9 @@ pub struct OcrPassHooks {
     /// A count that each published change of the governor advances. After one
     /// the pass asks for the engine again (SPEC-0012-R55).
     pub governor_changes: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// Puts the thread of the pass where the indexing belongs, before each page
+    /// (SPEC-0007-R77).
+    pub place_thread: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Default for OcrPassHooks {
@@ -694,6 +697,7 @@ impl Default for OcrPassHooks {
             report_activity: Arc::new(|_| {}),
             benchmark_quiesced: Arc::new(|| false),
             governor_changes: Arc::new(|| 0),
+            place_thread: Arc::new(|| {}),
         }
     }
 }
@@ -1022,6 +1026,7 @@ impl OcrPass {
                 progress.pending = progress.pending.saturating_add(1);
                 continue;
             }
+            (self.hooks.place_thread)();
             self.follow_the_governor(reader);
             (self.hooks.report_activity)(Some(LaneWork {
                 activity: LaneActivity::Ocr {

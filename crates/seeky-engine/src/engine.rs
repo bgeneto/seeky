@@ -1420,7 +1420,8 @@ fn release_lost_accelerator(state: &Inner) -> bool {
 /// open, after a backend or provider-policy change emptied it, or after an idle
 /// release), so indexing never depends on a search having loaded it first. A
 /// failed load is retried at most every `MODEL_LOAD_RETRY`. After a change of
-/// the mode it may be replaced by one on other providers.
+/// the mode it may be replaced by one on other providers. A load into the empty
+/// slot runs at normal speed (SPEC-0007-R77).
 fn indexing_model(
     state: &Inner,
     load: impl FnOnce(&Inner) -> Result<()>,
@@ -1446,7 +1447,11 @@ fn indexing_model(
         {
             return None;
         }
-        let result = load(state);
+        // A search that comes now waits for this load.
+        let result = {
+            let _normal = state.control.at_normal_speed();
+            load(state)
+        };
         if let Ok(mut last) = last_failure.lock() {
             *last = result.is_err().then(Instant::now);
         }
@@ -3911,6 +3916,10 @@ impl Engine {
                         let governor = governor.clone();
                         move || governor.changes()
                     }),
+                    place_thread: Arc::new({
+                        let governor = governor.clone();
+                        move || governor.place_this_thread()
+                    }),
                 },
             ))
         });
@@ -3926,11 +3935,14 @@ impl Engine {
                     embedder_source,
                     governor.clone(),
                     metrics.clone(),
-                    Arc::new(crate::extraction::GuardedExtraction::new(
-                        extraction,
-                        clock.clone(),
-                        memory.clone(),
-                    )),
+                    Arc::new(
+                        crate::extraction::GuardedExtraction::new(
+                            extraction,
+                            clock.clone(),
+                            memory.clone(),
+                        )
+                        .placed_by(governor.clone()),
+                    ),
                     test_lexical,
                     chunk_plan,
                     control_channel.clone(),
