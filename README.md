@@ -34,8 +34,8 @@ definition: [`docs/product/vision.md`](docs/product/vision.md).
 
 ```text
 query ─► analysis & routing ─► filename · BM25 · dense (parallel) ─► one relevance score
-      ─► best passage per document · near-duplicate collapsing · length correction
-      ─► cross-encoder reranking (bounded, adaptive) · diversity
+      ─► best passage per document · near-duplicate collapsing
+      ─► cross-encoder reranking (bounded, adaptive)
       ─► extractive snippets with highlights
          results stream progressively: Instant → Hybrid → Refined
 ```

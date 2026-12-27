@@ -1,6 +1,6 @@
 # ADR-0116 — Data files are found by their words, not by meaning
 
-- **Status:** Proposed (plan `2026-12-25-search-ranking`, step S8.4)
+- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation)
 - **Date:** 2026-12-26
 - **Amends / Supersedes:** SPEC-0007 (what the semantic lane embeds) for data files
 - **Related:** SPEC-0008-R39, SPEC-0006-R81; [ADR-0075](0075-code-semantic-distillation.md) (source code gets vectors for comments and declarations
@@ -15,7 +15,8 @@ them costs time while Seeky indexes, 384 bytes, and a part of every search.
 A person looks for such a file by its name, by a key, or by a value. Those are words, and words need no vector. The passages of a data
 file, on the other side, lie near many questions "by meaning" without being an answer.
 
-Measured with the order of Wave 6 on the same index; the vectors of data files were hidden from the search, or not:
+Measured with the order of Wave 6 on the same index; the vectors of data files were hidden from the search, or not. A hidden file had the
+score of a file without a vector: its text, not a meaning of 0:
 
 | Questions of `sdc-desk-v1`, `dev` | Number | With vectors | Without | Difference |
 |---|---:|---:|---:|---:|
@@ -43,7 +44,8 @@ On the copy of a real index (2,948 questions made by rule) it is a tie: the righ
 4. **An index that exists loses these vectors in the background**, in small batches, and other work goes first. Nothing is read or
    embedded again. The search works during all of it; a file that has lost a part of its vectors is found by the rest and by its words. When
    the program ends in the middle, the next start goes on.
-5. A new index and a change of the model do not embed these files at all.
+5. A new index and a change of the model do not embed these files at all. The gate that compares the coverage of a new generation with the
+   active one (SPEC-0006-R35) leaves data files out of both counts, so a new model does not wait until the old vectors are gone.
 6. There is no new setting.
 
 ## Consequences
@@ -51,8 +53,11 @@ On the copy of a real index (2,948 questions made by rule) it is a tie: the righ
 - About half of the vectors of a computer with many data files go. Indexing them takes only the time of the text.
 - A search by meaning compares fewer vectors.
 - The reason for this change is the cost, at the same quality. It is not a promise of better results on every computer.
+- For an idea in other words the first 100 results lose 3.3 points of recall [0.3, 7.2]; their order does not get worse.
 - **What is lost:** a data file that a person describes in other words than its own ("the settings of the printer" for a file with
-  `spooler`) is not found by meaning any more. No question of the sets asks for this, so the loss is not measured. Its name and folder still count.
+  `spooler`) is not found by meaning any more. The same holds for a question in one language and a data file with
+  sentences in another, for example the translations of a program. No question of the sets asks for either, so this loss is not measured. The name
+  and the folder still count.
 - An older version of Seeky that opens the index afterwards sees files without vectors and embeds them again. Nothing breaks.
 - The order of some searches changes, so the version of the order rises.
 

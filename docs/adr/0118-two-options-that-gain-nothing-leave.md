@@ -1,6 +1,6 @@
 # ADR-0118 — Two options that gain nothing leave the search
 
-- **Status:** Proposed (plan `2026-12-25-search-ranking`, step S8.5)
+- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation)
 - **Date:** 2026-12-26
 - **Amends / Supersedes:** ends the diversity part of [ADR-0013](0013-hierarchical-multilingual-retrieval.md) and of
   [ADR-0051](0051-progressive-ranking-default.md) (both have it off already)
