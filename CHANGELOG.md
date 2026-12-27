@@ -58,6 +58,7 @@ lines, the oldest released versions move to
 - Equal passages share one place among the candidates, and one document takes at most 8, so more different files are compared. A search for common words only reads the newest 20,000 passages that have one of them.
 - Search has a new order. Each word of the search counts where it stands (text, file name, folders), a file with more of the words comes before a file that repeats one, and meaning decides when words are missing. A file with a code such as `FR-2024-1242` comes first. On questions that no choice was made with, the right file is first in 79 % instead of 46 % ([ADR-0110](docs/adr/0110-one-relevance-score.md), [report](docs/benchmarks/results/2026-12-26-search-wave-4/report.md)).
 - `seeky-bench`: a confirmation on the `test` split can now be finished when it declares a baseline and a candidate (SPEC-0003-R21).
+- For contributors: `seeky-bench desk-check` says how long the searches took, whole and by stage (SPEC-0003-R46).
 - For contributors: `seeky-bench`, a new confirmation on the `test` split waits until the one before is complete, and a system whose run failed can run again (SPEC-0003-R21).
 - For contributors: `seeky-bench score-inputs`, `usual-range`, and `score-fit` fit the new score on the `dev` half of a judged set. The fit first shows that it gives the same order as the engine.
 - Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
