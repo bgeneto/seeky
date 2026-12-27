@@ -206,4 +206,5 @@ None before the runs.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.1: accepted; next S1.2 and S1.3
 - 2026-12-27 — llm:claude-opus-5-6 — S1.2: `--text-dir`; the 326 tests of `seeky-bench` pass
 - 2026-12-27 — llm:claude-opus-5-6 — S1.3: `ocr_compare`; two runs of `pages` give the same 459 files (420 pages, 30 of them
-  again for the energy, and their texts). No model has read a test page before this commit; next S2.1
+  again for the energy, and their texts). The first reading of a test page began
+  after the push of S1.1, which fixed the rules, and a few minutes before this commit, with the same files; next S2.1
