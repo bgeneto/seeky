@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +71,10 @@ struct LedgerRow {
     config_hash: String,
     state: String,
     at: String,
+    /// The IDs of all systems that the confirmation declares. A row of before
+    /// this field has none.
+    #[serde(default)]
+    systems: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +85,8 @@ pub struct StartedExposure {
     system_id: String,
     systems: Vec<(String, String)>,
     output: PathBuf,
+    /// Held while the system runs.
+    _run: Arc<std::fs::File>,
 }
 
 impl StartedExposure {
@@ -169,15 +176,32 @@ fn validate_confirmation_against(
     config_hash: &str,
     settings: &EvaluationSettings,
 ) -> Result<ConfirmationSystem> {
-    let expected = &confirmation.dataset;
-    if expected.id != dataset.id
-        || expected.corpus_hash != dataset.corpus_hash
-        || expected.judgment_set_id != dataset.judgment_set_id
-        || expected.judgment_set_hash != dataset.judgment_set_hash
-    {
-        return Err(Failure::dataset(
-            "TEST_NOT_ALLOWED: confirmation dataset or judgment hashes do not match",
-        ));
+    let declared = &confirmation.dataset;
+    let wrong: Vec<String> = [
+        ("id", &dataset.id, &declared.id),
+        ("corpus_hash", &dataset.corpus_hash, &declared.corpus_hash),
+        (
+            "judgment_set_id",
+            &dataset.judgment_set_id,
+            &declared.judgment_set_id,
+        ),
+        (
+            "judgment_set_hash",
+            &dataset.judgment_set_hash,
+            &declared.judgment_set_hash,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, loaded, declared)| loaded != declared)
+    .map(|(field, loaded, declared)| {
+        format!("{field}: expected {loaded}, the confirmation has {declared}")
+    })
+    .collect();
+    if !wrong.is_empty() {
+        return Err(Failure::dataset(format!(
+            "TEST_NOT_ALLOWED: the confirmation does not fit the dataset; {}",
+            wrong.join("; ")
+        )));
     }
     if confirmation.evaluation.limit != settings.limit
         || confirmation.evaluation.seed != settings.seed
@@ -268,6 +292,50 @@ impl Drop for LedgerLock {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// A lock of the operating system, held while this process runs `system_id`.
+/// It ends with the process, however that ends, so that a failed run can be
+/// resumed. It stands in the git directory, where it makes no tree dirty.
+fn lock_run(paths: &BenchPaths, dataset_id: &str, system_id: &str) -> Result<std::fs::File> {
+    let system = sha256_hex(system_id.as_bytes());
+    let name = format!("seeky-exposure-{dataset_id}-{}.lock", &system[..16]);
+    let path = crate::run_git(&paths.root, &["rev-parse", "--git-path", &name])?;
+    let cannot = |error: std::io::Error| {
+        Failure::dataset(format!("TEST_NOT_ALLOWED: cannot lock the run: {error}"))
+    };
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(paths.root.join(path))
+        .map_err(cannot)?;
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => Failure::dataset(
+            "TEST_NOT_ALLOWED: this system already started under the confirmation \
+             and another process still runs it",
+        ),
+        std::fs::TryLockError::Error(error) => cannot(error),
+    })?;
+    Ok(file)
+}
+
+/// The first confirmation other than `id` with a declared system that has no
+/// `completed` row. A row without `systems` declares its own system only.
+fn unfinished_confirmation<'a>(rows: &'a [LedgerRow], id: &str) -> Option<&'a str> {
+    let completed: BTreeSet<(&str, &str)> = rows
+        .iter()
+        .filter(|row| row.state == "completed")
+        .map(|row| (row.confirmation_id.as_str(), row.system_id.as_str()))
+        .collect();
+    rows.iter()
+        .filter(|row| row.confirmation_id != id)
+        .find(|row| {
+            std::iter::once(&row.system_id)
+                .chain(&row.systems)
+                .any(|system| !completed.contains(&(&*row.confirmation_id, system.as_str())))
+        })
+        .map(|row| row.confirmation_id.as_str())
 }
 
 fn read_ledger(path: &Path) -> Result<Vec<LedgerRow>> {
@@ -385,7 +453,6 @@ pub fn begin_test_run(
     let _lock = LedgerLock::acquire(paths, &dataset.id)?;
     let ledger = ledger_path(paths, &dataset.id);
     let rows = read_ledger(&ledger)?;
-    let first_exposure = rows.is_empty();
 
     let own: Vec<&LedgerRow> = rows
         .iter()
@@ -403,20 +470,22 @@ pub fn begin_test_run(
             "TEST_NOT_ALLOWED: the confirmation was changed after its first run",
         ));
     }
-    let has_row = |state: &str| {
-        own.iter()
-            .any(|row| row.system_id == declared.system_id && row.state == state)
-    };
-    if has_row("completed") {
+    if own
+        .iter()
+        .any(|row| row.system_id == declared.system_id && row.state == "completed")
+    {
         return Err(Failure::dataset(
             "TEST_NOT_ALLOWED: a completed confirmation cannot be rerun",
         ));
     }
-    if has_row("started") {
-        return Err(Failure::dataset(
-            "TEST_NOT_ALLOWED: this system already started under the confirmation",
-        ));
+    if let Some(other) = unfinished_confirmation(&rows, &confirmation.confirmation_id) {
+        return Err(Failure::dataset(format!(
+            "TEST_NOT_ALLOWED: the confirmation {other} is not complete"
+        )));
     }
+    // A system that started and did not complete starts again, and the ledger
+    // gets a second `started` row. Only a run that still goes on refuses it.
+    let run = lock_run(paths, &dataset.id, &declared.system_id)?;
 
     append_ledger(
         &ledger,
@@ -429,6 +498,11 @@ pub fn begin_test_run(
             config_hash: config_hash.to_string(),
             state: "started".to_string(),
             at: crate::environment::rfc3339_now(),
+            systems: confirmation
+                .systems
+                .iter()
+                .map(|system| system.system_id.clone())
+                .collect(),
         },
     )?;
 
@@ -448,9 +522,8 @@ pub fn begin_test_run(
         ),
     )?;
 
-    if first_exposure {
-        mark_test_exposure(corpus)?;
-    }
+    // Also when it is not the first run: the first one may have ended before this.
+    mark_test_exposure(corpus)?;
 
     Ok(StartedExposure {
         dataset_id: dataset.id.clone(),
@@ -459,6 +532,7 @@ pub fn begin_test_run(
         system_id: declared.system_id,
         systems,
         output: output.to_path_buf(),
+        _run: Arc::new(run),
     })
 }
 
@@ -481,6 +555,7 @@ pub fn complete_test_run(
             config_hash: config_hash.to_string(),
             state: "completed".to_string(),
             at: crate::environment::rfc3339_now(),
+            systems: started.systems.iter().map(|(id, _)| id.clone()).collect(),
         },
     )?;
     let rows = read_ledger(&ledger)?;

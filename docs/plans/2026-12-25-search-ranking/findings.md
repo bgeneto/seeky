@@ -164,7 +164,9 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C61 | The list of the application still joins two rows of one document (`rowKeys`, SPEC-0014-R136), which the engine never sends any more | P | S10.1 |
 | C62 | SPEC-0010 §4.2 shows the first values of the reranker (30 documents, 2 passages, 60 pairs) beside the values of today (10, 1, 10), so a reader takes the wrong ones | P | S10.1 |
 | C63 | A confirmation on the closed half could never be finished with two systems: the first exposure changed the hash of the judgment set, and one completed system closed the confirmation for the others. My run also hid the ledger from Git, so the check for a clean tree did not see it; SPEC-0003 §4.11 wants it committed between two runs | E | S4.12 (corrected; the ledger is in the repository) |
-| C64 | SPEC-0003 §4.11 and the tool still differ in two points: a system whose run fails after the exposure can never be resumed, and a new confirmation is accepted while another is not complete. The hash that a declaration needs for the closed half is printed nowhere | P | S10.1 |
+| C64 | SPEC-0003 §4.11 and the tool differed in three points: a system whose run failed after the exposure could never be resumed, a new confirmation was accepted while another was not complete, and the hash that a declaration needs for the closed half was printed nowhere | P | corrected with C66, before the pull request of Wave 4 |
+| C65 | The option `length.dense_min_tokens` refuses a whole search when one passage has a negative cosine. It is older than this plan and off by default | P | S8.5: the option leaves (ADR-0118) |
+| C66 | A search without a letter or digit (`???`, one emoji) failed while the search by meaning is on: the new score made no row for a query without a word. Found by the independent reader of Wave 4 | P | corrected with a test, before the pull request of Wave 4 |
 
 ## D. Speed and wasted work
 

@@ -1476,3 +1476,7 @@ for new indexing; a tie keeps what exists.
   kind of question loses beyond Q2. S5 is missed by more than before (Wave 6). The judging of the blind pairs is now a
   step of its own, S4.13, because only the maintainer can do it. The time of a search on the desk copy comes with S6.10,
   for this wave too.
+- 2026-12-26 — llm:claude-opus-5-6 — An independent reader read Wave 4 and found three things. A search without a letter
+  or digit failed (C66). The closed half could still be read by a second confirmation while the first was not complete
+  (C64). Three sentences of the report did not follow from its tables. All are corrected; the defects with tests that
+  failed first.

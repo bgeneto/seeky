@@ -64,6 +64,8 @@ not asked.
 | an idea in other words | 52 | 38.4 | 38.9 | +0.6 [-2.9, +4.1] |
 | a question in another language than the file | 52 | 39.5 | 63.6 | +24.1 [+17.8, +30.5] |
 
+Right file first: 46.0 → 79.3 %; recall@100: 90.0 → 89.9.
+
 ### `sdc-desk-v1`, the open half
 
 | Questions | Number | Before | After | Difference |
@@ -163,7 +165,8 @@ Mean nDCG@10 × 100, `dev`.
 
 ### Gates of quality
 
-- **Q2 holds** in every group of `sdc-desk-v1` and of the older sets. On the older sets together: all +4.4 [+2.8, +6.0]; Portuguese +7.8 [+4.2, +11.7]; English +4.1 [+2.1, +6.3]; exact questions +0.3 [-0.9, +1.5]; questions about content +2.9 [+1.0, +5.0] points.
+- **Q2 holds** in every group of `sdc-desk-v1` with 50 questions or more (the lowest is -0.9), and in each such group, by kind or by language, of each older set
+  (the lowest is +1.1, English in `sdc-v3` with code and pictures; the values by group are in the records and not in this report). On the older sets together: all +4.4 [+2.8, +6.0]; Portuguese +7.8 [+4.2, +11.7]; English +4.1 [+2.1, +6.3]; exact questions +0.3 [-0.9, +1.5]; questions about content +2.9 [+1.0, +5.0] points.
 - **Q3, recall@100** (limit 95):
 
 | Set | By name | By code | One detail |
@@ -175,8 +178,9 @@ Mean nDCG@10 × 100, `dev`.
 
 It holds on every set but `sdc-v3` (one detail), which missed it before too and by more.
 - **Q4, copies in the first ten** (limit 5 %): `sdc-desk-v1` 0.1 → 0.6, `sdc-v1` 3.2 → 3.2, `sdc-v2` 3.3 → 3.3, `sdc-v3` 3.2 → 3.5.
-- **The losses of Wave 2 are won back.** Typed filters: 72.7 → 66.9 → 69.5 → **88.1**; two languages: 54.2 → 52.0 → 52.3 → **72.5**
-  (Waves 1, 2, 3, 4).
+- **On the open half, the losses of Wave 2 are won back.** Typed filters: 72.7 → 66.9 → 69.5 → **88.1**; two languages: 54.2 → 52.0 → 52.3
+  → **72.5** (Waves 1, 2, 3, 4). The settings were chosen on this half. The closed half has other questions and no numbers for Waves 1 and 2;
+  there the same two kinds go from 58.9 to 70.4 and from 39.5 to 63.6.
 
 ### Times and memory
 
@@ -203,8 +207,8 @@ says something about this wave. Each value of S1 to S3 is the median of three ro
 
 ## 3. Analysis
 
-- **What the score does better.** The largest gains are questions that name two things: a name and a detail, a folder and a word, a
-  code number. The old order joined lists by their positions, and a file with one of two words could pass a file with both.
+- **What the score does better.** On the closed half the largest gains are a name and a detail (+53.2), data files (+50.6), and content
+  with prepositions and articles (+41.9). The old order joined lists by their positions, and a file with one of two words could pass a file with both.
 - **Conceptual questions do not gain.** They have no word of the file, so only the meaning can find it, and the old order gave that list a
   fixed share. The difference is inside the interval in both halves.
 - **The first fit failed.** No setting passed the guards, because a word that no file has took away the share of the

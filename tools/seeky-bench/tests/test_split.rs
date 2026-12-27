@@ -549,6 +549,214 @@ fn a_changed_declaration_cannot_finish_a_confirmation() {
     begin("other.json", &candidate_hash).expect("the declared candidate");
 }
 
+/// A declaration of two systems over the `tiny` fixture.
+struct TwoSystems {
+    fixture: support::Fixture,
+    prepared: Prepared,
+    corpus: corpus::Corpus,
+    dataset: seeky_eval::Dataset,
+    declared: Value,
+    candidate_hash: String,
+    ledger: PathBuf,
+}
+
+fn two_systems() -> TwoSystems {
+    let fixture = support::build();
+    let prepared = prepare(&fixture);
+    let corpus = corpus::resolve(&prepared.paths, "tiny", false).unwrap();
+    let dataset =
+        corpus::load_dataset(&corpus, Split::Test, EvaluationConfiguration::Default, None).unwrap();
+    let candidate_hash = "b".repeat(64);
+    let mut declared = read_json(&prepared.confirmation);
+    declared["systems"].as_array_mut().unwrap().push(json!({
+        "system_id": "candidate",
+        "config_path": "bench/configs/other.json",
+        "config_hash": candidate_hash,
+        "role": "candidate",
+    }));
+    support::write(&prepared.confirmation, &declared.to_string());
+    let ledger = fixture.root.join("bench/exposures/tiny.jsonl");
+    TwoSystems {
+        fixture,
+        prepared,
+        corpus,
+        dataset,
+        declared,
+        candidate_hash,
+        ledger,
+    }
+}
+
+impl TwoSystems {
+    /// Start one of the two declared systems under `confirmation`.
+    fn begin(&self, confirmation: &Path, system: &str) -> Result<gate::StartedExposure, Failure> {
+        let (file, hash) = match system {
+            "baseline" => ("default.json", &self.prepared.config_hash),
+            _ => ("other.json", &self.candidate_hash),
+        };
+        gate::begin_test_run(
+            &self.prepared.paths,
+            &self.corpus,
+            &self.dataset,
+            confirmation,
+            &self.fixture.config(file),
+            hash,
+            &settings(),
+            &self.prepared.output,
+        )
+    }
+
+    fn complete(&self, started: &gate::StartedExposure, system: &str) {
+        let hash = match system {
+            "baseline" => &self.prepared.config_hash,
+            _ => &self.candidate_hash,
+        };
+        gate::complete_test_run(&self.prepared.paths, started, hash).expect("complete");
+    }
+
+    fn rows(&self) -> Vec<Value> {
+        std::fs::read_to_string(&self.ledger)
+            .unwrap()
+            .lines()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect()
+    }
+
+    /// The same declaration under another confirmation ID.
+    fn copy_as(&self, id: &str) -> PathBuf {
+        let mut copy = self.declared.clone();
+        copy["confirmation_id"] = json!(id);
+        let path = self.fixture.work.join(format!("{id}.json"));
+        support::write(&path, &copy.to_string());
+        path
+    }
+}
+
+/// SPEC-0003-R21: a copy of a declaration under another ID does not read the
+/// test split again while the first confirmation lacks a system.
+#[test]
+fn a_new_confirmation_waits_for_the_unfinished_one() {
+    let two = two_systems();
+    let first = &two.prepared.confirmation;
+    let second = two.copy_as("confirmation-2");
+    let refused = || {
+        let ledger = std::fs::read_to_string(&two.ledger).unwrap();
+        let failure = two.begin(&second, "baseline").expect_err("unfinished");
+        assert_eq!(failure.code, 3);
+        assert!(
+            failure.message.starts_with("TEST_NOT_ALLOWED:")
+                && failure.message.contains("confirmation-1 is not complete"),
+            "{}",
+            failure.message
+        );
+        assert_eq!(std::fs::read_to_string(&two.ledger).unwrap(), ledger);
+    };
+
+    let started = two.begin(first, "baseline").expect("baseline");
+    refused();
+    two.complete(&started, "baseline");
+    drop(started);
+    // The candidate has no row. The rows say that it was declared.
+    refused();
+    assert!(
+        two.rows()
+            .iter()
+            .all(|row| row["systems"] == json!(["baseline", "candidate"])),
+        "{:?}",
+        two.rows()
+    );
+
+    let started = two.begin(first, "candidate").expect("candidate");
+    refused();
+    two.complete(&started, "candidate");
+    drop(started);
+    two.begin(&second, "baseline").expect("after the first one");
+
+    // Rows of before the field: a confirmation declared what has a row.
+    let without_field = |rows: &[Value]| {
+        let text: String = rows
+            .iter()
+            .map(|row| {
+                let mut row = row.clone();
+                row.as_object_mut().unwrap().remove("systems");
+                format!("{row}\n")
+            })
+            .collect();
+        support::write(&two.ledger, &text);
+    };
+    let rows = two.rows();
+    let third = two.copy_as("confirmation-3");
+    without_field(&rows[..rows.len() - 1]);
+    two.begin(&third, "baseline").expect("old rows, complete");
+    without_field(&rows[..1]);
+    let failure = two.begin(&third, "baseline").expect_err("old row, started");
+    assert!(
+        failure.message.contains("confirmation-1 is not complete"),
+        "{}",
+        failure.message
+    );
+}
+
+/// SPEC-0003-R21: a run that failed after its exposure is resumed, and the
+/// ledger shows that it started twice.
+#[test]
+fn a_failed_system_can_run_again_under_its_confirmation() {
+    let two = two_systems();
+    let confirmation = &two.prepared.confirmation;
+    let refused = |reason: &str| {
+        let ledger = std::fs::read_to_string(&two.ledger).unwrap();
+        let failure = two.begin(confirmation, "baseline").expect_err(reason);
+        assert_eq!(failure.code, 3);
+        assert!(failure.message.contains(reason), "{}", failure.message);
+        assert_eq!(std::fs::read_to_string(&two.ledger).unwrap(), ledger);
+    };
+
+    let started = two.begin(confirmation, "baseline").expect("first try");
+    refused("another process still runs it");
+    // The run fails: its process ends without a completion.
+    drop(started);
+
+    let mut changed = two.declared.clone();
+    changed["gates"] = json!(["Q1"]);
+    support::write(confirmation, &changed.to_string());
+    refused("changed after its first run");
+    support::write(confirmation, &two.declared.to_string());
+
+    let started = two.begin(confirmation, "baseline").expect("second try");
+    two.complete(&started, "baseline");
+    drop(started);
+    let states: Vec<Value> = two.rows().iter().map(|row| row["state"].clone()).collect();
+    assert_eq!(states, ["started", "started", "completed"]);
+    refused("completed confirmation");
+}
+
+/// SPEC-0003-R21: the hash that a declaration needs can be read from the
+/// refusal.
+#[test]
+fn a_wrong_judgment_hash_names_both_values() {
+    let fixture = support::build();
+    let prepared = prepare(&fixture);
+    let mut confirmation = read_json(&prepared.confirmation);
+    let needed = confirmation["dataset"]["judgment_set_hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let wrong = "e".repeat(64);
+    confirmation["dataset"]["judgment_set_hash"] = json!(wrong);
+    let path = fixture.work.join("wrong-hash.json");
+    support::write(&path, &confirmation.to_string());
+    let failure = test_eval(&fixture, &prepared, &path).expect_err("wrong hash");
+    assert_eq!(failure.code, 3);
+    let expected = format!("judgment_set_hash: expected {needed}, the confirmation has {wrong}");
+    assert!(failure.message.contains(&expected), "{}", failure.message);
+    // Only what does not fit is named.
+    assert!(
+        !failure.message.contains("corpus_hash"),
+        "{}",
+        failure.message
+    );
+}
+
 /// SPEC-0003-R21
 #[test]
 fn later_confirmation_does_not_rewrite_test_exposure() {
