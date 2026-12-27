@@ -28,6 +28,11 @@
   - Measure with no build running on the machine. The first attempts of this plan were lost to builds of other agents. With a quiet machine, 24 cases with
     3 accepted runs each took 15 minutes, and the 12 runs of S5 took 5.
   - S3.4: the sample of the thread that asks is right for 4 to 8 threads, and says too much for 16 (report, section 3). Use it for the default mode only.
+  - S3.1 and S3.2: when the user turns full speed on or off, `rebuild_sessions_for_governor_mode` (`crates/seeky-engine/src/engine.rs`) drops the whole text
+    model, with the session of the searches. The next search loads it and waits 1.0 s (measured twice in the application of 2026-12-27, else 14 ms). Only the
+    indexing session has to change.
+  - S3.1 and S3.2: that function runs only from `IndexControl::set_mode`. When full speed ends by itself (`backlog_drained`, `power_lost`), nothing builds the
+    sessions again: the log shows no load. Until they are released, indexing in the default mode keeps the sessions of full speed, so S3.3 needs this too.
 
 ## Context and goal
 
@@ -227,6 +232,7 @@ inference, for text and for OCR. On the CPU, full speed is not slower than the d
 
 **Acceptance:** the column "Default" of the targets, in a run of `seeky-bench modes`. A search during indexing is not slower than before.
 **Tests:** `default_mode_places_indexing_threads`, `query_threads_are_never_placed`, `a_mode_change_moves_the_lane`,
+`a_mode_change_keeps_the_search_session`, `full_speed_that_ends_by_itself_moves_the_lane`,
 `work_on_the_wrong_cores_adds_cpu_sets_once`, `one_class_never_adds_cpu_sets`, `default_mode_leaves_the_dedicated_card_alone`,
 `a_stored_switch_is_kept`, `old_ceilings_payload_still_loads`, `summary_carries_the_share_on_efficient_cores`; `npm run i18n:check`;
 `background_indexing_gpu_switch_defaults_off_when_installed`, `background_indexing_gpu_switch_calls_engine_and_explains_the_rule`; and three tests that
@@ -354,3 +360,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — S2.4 done. Tried once with the real models for text, OCR, and the whole engine, on the CPU and the card. The computer was busy, so those numbers are no measurement.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.5 done: 72 accepted runs of 24 cases, and S5 in both modes. 4 efficient threads need 28 % (text) and 39 % (OCR) of the power of today's default; 6 miss the 40 %. All cores at high quality are 1.26 (text) and 1.07 (OCR) times as fast as today's default. S5 is missed in both modes (2.4 to 2.9). OCR at full speed is only 1.7 times the new default, below the target of 2; Wave 4 has to add the rest.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.6 done: ADR-0125, ADR-0126, and the amendments are written and accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, ADR-0029, same-model-family limitation; twelve changes for the ADRs and four for SPEC-0003 and SPEC-0005 were made before). OCR gets no exception for the card: 12,900 to 13,900 J for 1,000 pages, against 10,300 J on 4 efficient cores. Wave 2 is accepted.
+- 2026-12-27 — llm:claude-opus-5-6 — Wave 2 is in `main` (bgeneto/seeky#255, bgeneto/seeky#256). A test of the application built from it found two things about the change of mode, now in the notes for S3.1 and S3.2.
