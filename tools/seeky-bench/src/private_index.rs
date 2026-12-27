@@ -4,9 +4,12 @@
 
 use crate::engine::EngineAdapter;
 use crate::environment::RunConfig;
+use crate::perf::add_stage;
+use crate::perf::suites::StageSample;
 use crate::{Failure, Result};
 use seeky_engine::{
     Engine, IndexedFile, RankingConfig, RootCoverage, SearchOptions, SearchOutcome, SearchRequest,
+    SearchResponse, SearchSessionOptions,
 };
 use seeky_eval::IndexReaders;
 use std::collections::BTreeSet;
@@ -237,15 +240,55 @@ fn missing_vectors(passages: u64, roots: &[RootCoverage]) -> Option<(u64, u64)> 
 
 /// One search, as the application makes it.
 pub(crate) fn search(adapter: &EngineAdapter, query: &str) -> Result<SearchOutcome> {
-    let request = SearchRequest {
+    adapter
+        .final_list(&request(query), SearchOptions::default())
+        .map_err(|failure| unsaid("a search in the copy failed", failure))
+}
+
+/// [`search`] with what it took: the finished list, the time of each stage
+/// over all lists, that of the embedding of the query, and the milliseconds
+/// from the submission of the query to the finished list.
+pub(crate) fn timed_search(
+    adapter: &EngineAdapter,
+    query: &str,
+) -> Result<(SearchResponse, Vec<StageSample>, Option<u64>, f64)> {
+    let options = SearchSessionOptions {
+        search: SearchOptions {
+            telemetry: true,
+            ..SearchOptions::default()
+        },
+        ..SearchSessionOptions::default()
+    };
+    let request = request(query);
+    let (mut list, mut stages, mut embedding_ns) = (None, Vec::new(), None);
+    let mut ms = 0.0;
+    let started = Instant::now();
+    adapter
+        .run_session(&request, &options, |update| {
+            // The last list is the finished one.
+            ms = started.elapsed().as_secs_f64() * 1_000.0;
+            if let Some(telemetry) = &update.telemetry {
+                for stage in &telemetry.stages {
+                    add_stage(&mut stages, stage.stage, stage.duration_ns);
+                }
+                let embedding = telemetry.query_embedding.as_ref();
+                embedding_ns = embedding_ns.or(embedding.map(|timing| timing.duration_ns));
+            }
+            list = Some(update.response);
+            Ok(())
+        })
+        .map_err(|failure| unsaid("a search in the copy failed", failure))?;
+    let list = list.ok_or_else(|| Failure::engine("a search in the copy gave no list"))?;
+    Ok((list, stages, embedding_ns, ms))
+}
+
+fn request(query: &str) -> SearchRequest {
+    SearchRequest {
         query: query.to_string(),
         limit: Some(SEARCH_LIMIT),
         utc_offset_minutes: None,
         typing: false,
-    };
-    adapter
-        .final_list(&request, SearchOptions::default())
-        .map_err(|failure| unsaid("a search in the copy failed", failure))
+    }
 }
 
 /// What an index has read (SPEC-0003-R43). The application does not record the

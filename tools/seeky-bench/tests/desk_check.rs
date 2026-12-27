@@ -325,7 +325,19 @@ fn desk_check_writes_numbers_only() {
         "{summary}"
     );
     let said = String::from_utf8_lossy(&run.stdout);
-    assert!(said.trim_end().ends_with(named), "{said}");
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 2, "{said}");
+    assert!(lines[0].ends_with(named), "{said}");
+    assert!(
+        lines[1].starts_with("desk-check: no search is timed"),
+        "{said}"
+    );
+    assert_eq!(record["times"]["searches"], 0);
+    assert!(
+        queries
+            .iter()
+            .all(|query| query["ms"].as_f64().unwrap() > 0.0)
+    );
 
     assert_eq!(record["comparison"], Value::Null);
 
@@ -347,6 +359,40 @@ fn desk_check_writes_numbers_only() {
     failed(&run, 4, "INDEX_INCOMPATIBLE: 0 of ");
     assert_run_private(&desk, "with-model", &run);
     assert_eq!(files_of(&output), Vec::<String>::new());
+
+    // With more files there are more questions than searches that warm up.
+    for word in ["brimsel", "cadrux", "delvop", "fargun", "hultic", "jorvat"] {
+        desk.file(
+            &format!("tislo/{word} minutes.txt"),
+            &format!(
+                "Minutes of the {word} meeting\nThe {word} board approved the {word}ane budget."
+            ),
+        );
+    }
+    desk.index();
+    let run = desk.check("many", &[]);
+    ok(&run);
+    assert_run_private(&desk, "many", &run);
+    let said = String::from_utf8_lossy(&run.stdout);
+    let line = said.lines().last().unwrap();
+    assert!(
+        line.starts_with("desk-check: a search took median "),
+        "{said}"
+    );
+    let record = desk.record("many");
+    let queries = record["queries"].as_array().unwrap();
+    let timed = queries
+        .len()
+        .checked_sub(20)
+        .expect("more than the warm-up");
+    assert!(timed > 0);
+    assert_eq!(record["times"]["searches"], timed);
+    let slowest = queries[20..]
+        .iter()
+        .map(|query| query["ms"].as_f64().unwrap())
+        .fold(0.0, f64::max);
+    assert_eq!(record["times"]["search"]["max_ms"], slowest);
+    assert!(record["times"]["stages"]["lexical"]["p95_ms"].is_number());
 }
 
 /// What two records of one index and one seed must have in common.
@@ -354,7 +400,34 @@ fn without_time(mut record: Value) -> Value {
     for field in ["generated_at", "environment", "comparison"] {
         record.as_object_mut().unwrap().remove(field);
     }
+    without_search_times(record)
+}
+
+/// A record as a build before the times of the searches wrote it.
+fn without_search_times(mut record: Value) -> Value {
+    record.as_object_mut().unwrap().remove("times");
+    for query in record["queries"].as_array_mut().unwrap() {
+        query.as_object_mut().unwrap().remove("ms");
+    }
     record
+}
+
+#[test]
+fn an_older_desk_check_without_times_still_loads() {
+    let desk = Desk::new();
+    ok(&desk.check("output", &[]));
+    let older = without_search_times(desk.record("output")).to_string();
+    write(&desk.path("older.json"), &older);
+    write(&desk.record_path("output"), &older);
+    let baseline = desk.path("older.json");
+
+    // As the baseline, and as the record that the output folder holds.
+    let run = desk.check("output", &["--baseline", text(&baseline)]);
+
+    ok(&run);
+    let record = desk.record("output");
+    let count = record["queries"].as_array().unwrap().len();
+    assert_eq!(record["comparison"]["targets"]["same"], count);
 }
 
 // SPEC-0003-R46

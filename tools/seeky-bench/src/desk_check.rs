@@ -11,6 +11,12 @@
 //! with the same passages. A file without text is a family of its own: an index
 //! has no hash of the bytes. A change that cuts the texts into other passages
 //! makes its questions from an index of before (`--questions-from`).
+//!
+//! The record also says how long the searches took, from the submission of a
+//! query to its finished list, and each stage as the lists report it. The
+//! first searches warm the process up and are not counted. Two searches run at
+//! a time without `--at-once 1`, and the computer can do other work, so a
+//! percentile is an upper bound.
 
 use crate::artifact::ArtifactDir;
 use crate::corpus::BenchPaths;
@@ -20,9 +26,11 @@ use crate::desk_questions::{
 };
 use crate::engine::EngineAdapter;
 use crate::environment::{self, RunConfig};
+use crate::perf::stats::percentile_type7;
+use crate::perf::suites::{StageSample, stage_label};
 use crate::private_index::{
     self, QuietPanics, ReadersSeen, SCRATCH_NAME, ScratchIndex, refuse_live_folder,
-    refuse_live_index, refuse_repository, require_vectors, search, unsaid,
+    refuse_live_index, refuse_repository, require_vectors, timed_search, unsaid,
 };
 use crate::{Failure, Result};
 use seeky_engine::{Engine, IndexedFile};
@@ -47,10 +55,12 @@ const RECORD: &str = "desk-check.json";
 const SUMMARY: &str = "summary.md";
 const RECORD_KIND: &str = "desk_check";
 const SCHEMA: u32 = 1;
-/// Searches that run at the same time; none of them is timed here. The engine
-/// has places for four (SPEC-0002-R34), and a search gives its place back a
-/// moment after its last list, so two never find it full.
+/// Searches that run at the same time. The engine has places for four
+/// (SPEC-0002-R34), and a search gives its place back a moment after its last
+/// list, so two never find it full.
 const SEARCHES_AT_ONCE: usize = 2;
+/// The first searches of a run are not timed: they fill the caches.
+const WARM_UP_SEARCHES: usize = 20;
 /// A language with fewer files is counted as `other`: the share of one file
 /// says how many files there are.
 const FEWEST_FILES_OF_A_LANGUAGE: u64 = 20;
@@ -97,6 +107,33 @@ struct Record {
     queries: Vec<Place>,
     proportions: Proportions,
     comparison: Option<Comparison>,
+    times: Times,
+}
+
+/// How long the searches took, without the first ones.
+#[derive(Serialize)]
+struct Times {
+    searches: u64,
+    /// `None` when no search is timed.
+    search: Option<Spread>,
+    /// Over the searches that report the stage. `query_embed` is that of the
+    /// query, which runs beside other stages.
+    stages: BTreeMap<&'static str, Spread>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+struct Spread {
+    median_ms: f64,
+    p95_ms: f64,
+    max_ms: f64,
+}
+
+/// What one search took.
+struct Took {
+    /// From the submission of the query to the finished list.
+    ms: f64,
+    stages: Vec<StageSample>,
+    query_embedding_ns: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -154,6 +191,8 @@ struct Place {
     number: u32,
     /// In files, from 1; `None` when the list does not hold the target.
     place: Option<u32>,
+    /// What the search took; a record of an earlier build has no time.
+    ms: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -211,6 +250,8 @@ struct Options {
     questions_from: Option<PathBuf>,
     /// Names of folders, in lower case.
     leave_out: Vec<String>,
+    /// Searches that run at the same time.
+    at_once: usize,
     output: PathBuf,
     config: RunConfig,
     per_kind: usize,
@@ -235,6 +276,7 @@ impl Options {
                 "--seed",
                 "--questions-from",
                 "--leave-out",
+                "--at-once",
             ],
         )?;
         let index = PathBuf::from(parsed.required("--index")?);
@@ -294,6 +336,12 @@ impl Options {
                 Ok(record)
             })
             .transpose()?;
+        let at_once = match parsed.value("--at-once") {
+            None => SEARCHES_AT_ONCE,
+            Some("1") => 1,
+            Some("2") => 2,
+            Some(_) => return Err(Failure::usage("--at-once is 1 or 2")),
+        };
         let leave_out = parsed
             .values("--leave-out")
             .iter()
@@ -303,6 +351,7 @@ impl Options {
             index,
             questions_from,
             leave_out,
+            at_once,
             output,
             config,
             per_kind,
@@ -395,6 +444,7 @@ pub(crate) fn command(paths: &BenchPaths, args: &[String]) -> Result<()> {
         percent(all.shares.mrr_10),
         named_search(&record.system),
     );
+    println!("desk-check: {}", said_times(&record.times));
     Ok(())
 }
 
@@ -548,7 +598,7 @@ fn measure(
         )?;
     }
 
-    let queries = ask(adapter, &asked, &seen.documents)?;
+    let (queries, took) = ask(adapter, &asked, &seen.documents, options.at_once)?;
     let comparison = options
         .baseline
         .as_ref()
@@ -595,6 +645,7 @@ fn measure(
         queries,
         proportions: beside(&found, profile),
         comparison,
+        times: times(&took),
     })
 }
 
@@ -603,7 +654,8 @@ fn ask(
     adapter: &EngineAdapter,
     questions: &[Asked<'_>],
     documents: &HashMap<String, u32>,
-) -> Result<Vec<Place>> {
+    at_once: usize,
+) -> Result<(Vec<Place>, Vec<Took>)> {
     let next = AtomicUsize::new(0);
     let asked = AtomicUsize::new(0);
     let ask_some = || {
@@ -613,41 +665,52 @@ fn ask(
             let Some(asked_now) = questions.get(at) else {
                 return Ok(found);
             };
-            let list = search(adapter, &asked_now.question.text)
-                .inspect_err(|_| next.store(questions.len(), Ordering::Relaxed))?;
-            let hits = list.response.hits.iter().map(|hit| hit.doc_id.as_str());
-            found.push((at, place(hits, documents, &asked_now.targets)));
+            let (list, stages, query_embedding_ns, ms) =
+                timed_search(adapter, &asked_now.question.text)
+                    .inspect_err(|_| next.store(questions.len(), Ordering::Relaxed))?;
+            let hits = list.hits.iter().map(|hit| hit.doc_id.as_str());
+            let took = Took {
+                ms,
+                stages,
+                query_embedding_ns,
+            };
+            found.push((at, place(hits, documents, &asked_now.targets), took));
             let asked = asked.fetch_add(1, Ordering::Relaxed) + 1;
             if asked.is_multiple_of(200) || asked == questions.len() {
                 progress(&format!("{asked} of {} asked", questions.len()));
             }
         }
     };
-    let mut places = vec![None; questions.len()];
+    let mut answers: Vec<Option<(Option<u32>, Took)>> = std::iter::repeat_with(|| None)
+        .take(questions.len())
+        .collect();
     std::thread::scope(|scope| {
-        let searches: Vec<_> = (0..SEARCHES_AT_ONCE)
-            .map(|_| scope.spawn(ask_some))
-            .collect();
+        let searches: Vec<_> = (0..at_once).map(|_| scope.spawn(ask_some)).collect();
         for search in searches {
             let found: Result<Vec<_>> = search
                 .join()
                 .unwrap_or_else(|_| Err(Failure::engine("a search in the copy stopped")));
-            for (at, place) in found? {
-                places[at] = place;
+            for (at, place, took) in found? {
+                answers[at] = Some((place, took));
             }
         }
         Ok(())
     })?;
 
+    // Every question has its answer: else a search failed above.
     Ok(questions
         .iter()
-        .zip(places)
-        .map(|(asked, place)| Place {
-            kind: asked.question.kind,
-            number: asked.number,
-            place,
+        .zip(answers.into_iter().flatten())
+        .map(|(asked, (place, took))| {
+            let query = Place {
+                kind: asked.question.kind,
+                number: asked.number,
+                place,
+                ms: Some(took.ms),
+            };
+            (query, took)
         })
-        .collect())
+        .unzip())
 }
 
 /// The place of the first of the targets in the hits of a list, counted in
@@ -668,6 +731,41 @@ fn place<'a>(
         }
     }
     None
+}
+
+/// The times of the searches in the order of the questions, without those
+/// that warm the process up.
+fn times(took: &[Took]) -> Times {
+    let timed = took.get(WARM_UP_SEARCHES..).unwrap_or_default();
+    let mut stages: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
+    for search in timed {
+        let embedding = search.query_embedding_ns.map(|ns| ("query_embed", ns));
+        let samples = search
+            .stages
+            .iter()
+            .map(|sample| (stage_label(sample.stage), sample.duration_ns));
+        for (stage, ns) in samples.chain(embedding) {
+            stages.entry(stage).or_default().push(ns as f64 / 1e6);
+        }
+    }
+    Times {
+        searches: timed.len() as u64,
+        search: spread(timed.iter().map(|search| search.ms).collect()),
+        stages: stages
+            .into_iter()
+            .filter_map(|(stage, ms)| Some((stage, spread(ms)?)))
+            .collect(),
+    }
+}
+
+/// `None` without a sample.
+fn spread(mut ms: Vec<f64>) -> Option<Spread> {
+    ms.sort_by(f64::total_cmp);
+    Some(Spread {
+        max_ms: *ms.last()?,
+        median_ms: percentile_type7(&ms, 0.50),
+        p95_ms: percentile_type7(&ms, 0.95),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1130,6 +1228,17 @@ fn percent(share: f64) -> String {
     format!("{:.1} %", 100.0 * share)
 }
 
+fn said_times(times: &Times) -> String {
+    match &times.search {
+        Some(search) => format!(
+            "a search took median {:.1} ms, p95 {:.1} ms, maximum {:.1} ms ({} searches after \
+             the first {WARM_UP_SEARCHES})",
+            search.median_ms, search.p95_ms, search.max_ms, times.searches
+        ),
+        None => format!("no search is timed: the run has at most {WARM_UP_SEARCHES}"),
+    }
+}
+
 /// What the numbers are about: the models, and the knobs that are not those of
 /// the ranking that ships. The settings of the index can have changed one.
 fn named_search(system: &SystemInfo) -> String {
@@ -1181,6 +1290,7 @@ fn summary(record: &Record) -> String {
         );
     }
     let _ = writeln!(text, "Searched with {}.\n", named_search(&record.system));
+    let _ = writeln!(text, "Time: {}.\n", said_times(&record.times));
     text.push_str(
         "| Kind | Questions | First | In the first ten | MRR@10 |\n|---|---|---|---|---|\n",
     );
@@ -1249,6 +1359,7 @@ fn progress(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seeky_engine::SearchStage;
 
     // SPEC-0003-R46
     #[test]
@@ -1265,6 +1376,35 @@ mod tests {
         assert_eq!(place(hits, &documents, &[2, 3]), Some(2));
         assert_eq!(place(hits, &documents, &[4]), None);
         assert_eq!(place([], &documents, &[1]), None);
+    }
+
+    #[test]
+    fn the_times_leave_out_the_first_searches() {
+        let took = |ms: f64| Took {
+            ms,
+            stages: vec![StageSample {
+                stage: SearchStage::Lexical,
+                duration_ns: (ms * 1e6) as u64,
+            }],
+            query_embedding_ns: None,
+        };
+        let mut all: Vec<Took> = (0..WARM_UP_SEARCHES).map(|_| took(900.0)).collect();
+
+        let none = times(&all);
+        assert_eq!(none.searches, 0);
+        assert!(none.search.is_none() && none.stages.is_empty());
+
+        all.extend([3.0, 1.0, 2.0].map(took));
+        let some = times(&all);
+
+        assert_eq!(some.searches, 3);
+        let search = some.search.expect("three searches are timed");
+        for spread in [&search, &some.stages["lexical"]] {
+            assert_eq!(spread.median_ms, 2.0);
+            assert!((spread.p95_ms - 2.9).abs() < 1e-9, "{}", spread.p95_ms);
+            assert_eq!(spread.max_ms, 3.0);
+        }
+        assert_eq!(some.stages.len(), 1, "no embedding without a model");
     }
 
     // SPEC-0003-R46
@@ -1353,6 +1493,7 @@ mod tests {
             kind,
             number: 1,
             place,
+            ms: None,
         };
         let found = results(&[
             query(QueryKind::Name, Some(1)),

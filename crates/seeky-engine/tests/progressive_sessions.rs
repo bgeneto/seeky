@@ -46,13 +46,22 @@ fn write(root: &Path, relative: &str, content: &str) -> Result<PathBuf, Box<dyn 
     Ok(path)
 }
 
+/// An engine whose one-time work of the first start is over. Its commits would
+/// drop the state that an upgrade starts from (SPEC-0002-R28), and one of them
+/// queues the files without text again.
+fn started_engine(test_dir: &TestDir) -> Result<Engine, Box<dyn Error>> {
+    let engine = lexical_engine(test_dir, Arc::new(NoopEvents))?;
+    assert!(engine.wait_for_backfills_for_test(Duration::from_secs(60)));
+    Ok(engine)
+}
+
 fn corpus(test_dir: &TestDir, files: &[(&str, &str)]) -> Result<(Engine, PathBuf), Box<dyn Error>> {
     let root = test_dir.join("corpus");
     std::fs::create_dir_all(&root)?;
     for (relative, content) in files {
         write(&root, relative, content)?;
     }
-    let engine = lexical_engine(test_dir, Arc::new(NoopEvents))?;
+    let engine = started_engine(test_dir)?;
     engine.index_path(&root)?;
     Ok((engine, root))
 }
@@ -1106,7 +1115,7 @@ fn a_file_without_text_is_found_by_its_name() -> TestResult {
         let text = format!("O recibo do contrato numero {index} foi entregue hoje.");
         write(&root, &format!("doc-{index}.txt"), &text)?;
     }
-    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let engine = started_engine(&test_dir)?;
     engine.set_image_ocr(true)?;
     common::settle_class_changes(&engine);
     engine.index_path(&root)?;
@@ -1740,7 +1749,7 @@ fn final_emission_tie_order_is_total_and_stable() -> TestResult {
             .open(root.join(&name))?
             .set_times(std::fs::FileTimes::new().set_modified(changed))?;
     }
-    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let engine = started_engine(&test_dir)?;
     engine.index_path(&root)?;
     engine.set_ranking_config(smallest_ranking())?;
     let first = engine.search(&request("needle", Some(10)))?;
