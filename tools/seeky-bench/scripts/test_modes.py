@@ -54,6 +54,20 @@ class FakeMeters:
         return modes.Reading(seconds, watts if self.package else None)
 
 
+class CardMeters(FakeMeters):
+    """The same with a card: 200 W in a run, and `rests` one by one at rest."""
+
+    def __init__(self, rests: list[float]) -> None:
+        super().__init__()
+        self.rests = iter(rests)
+
+    def stop(self) -> modes.Reading:
+        at_rest = self.resting
+        reading = super().stop()
+        reading.card_watts = next(self.rests) if at_rest else 200.0
+        return reading
+
+
 def record(name: str, accepted: bool = True, checked: bool = True, provider=None, **values) -> dict:
     figures = {key: values.get(key) for key, _ in modes.COLUMNS}
     result = {"provider": provider}
@@ -199,6 +213,20 @@ class LoopTests(unittest.TestCase):
         saved = json.dumps(modes.without_paths(runs))
         self.assertNotIn(json.dumps(str(self.folder))[1:-1], saved)
         self.assertNotIn("seeky-modes-", saved)
+
+    def test_a_card_that_falls_slowly_is_at_rest_before_it_counts(self):
+        meters = CardMeters([30.0, 90.0, 60.0, 30.0] * 2)
+        cases = [{"name": "card", "args": ["--work", "text"]}]
+        runs = modes.measure([sys.executable, str(self.fake)], cases, SETTINGS, meters, sleep=meters.sleep)
+        self.assertEqual([run["accepted"] for run in runs], [True, True])
+        self.assertEqual([run["figures"]["card_above_watts"] for run in runs], [170.0, 170.0])
+
+    def test_a_card_that_does_not_come_to_rest_is_rejected(self):
+        meters = CardMeters(itertools.chain([30.0], itertools.repeat(90.0)))
+        cases = [{"name": "card", "args": ["--work", "text"]}]
+        runs = modes.measure([sys.executable, str(self.fake)], cases, {**SETTINGS, "rounds": 1, "max_minutes": 1.5},
+                             meters, clock=itertools.count().__next__, sleep=meters.sleep)
+        self.assertEqual(runs[0]["reason"], "the card at rest moved from 30.0 W to 90.0 W")
 
     def test_without_a_meter_the_loop_accepts_every_run(self):
         runs = self.measure([{"name": "text", "args": ["--work", "text"]}], package=False)

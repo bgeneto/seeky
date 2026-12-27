@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.2 and S2.4, time and energy on a quiet computer (the texts from the card are read)
+- **Next:** S2.2, S2.4, and S2.6, time and energy on a quiet computer with the corrected tool (the texts from the card are read)
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-bench ocr`; `python -m pytest tests/test_ocr_compare.py` in `tools/model-export`
 - **Notes for the next agent:** the downloaded models and test sets are not in the repository (ADR-0022)
@@ -144,6 +144,11 @@ these hold:
    need files for the card only. `current-fp16` is measured too and decides nothing: it shows what the current model would gain
    from the same change.
 
+8. **Speed, energy, and quality together** (added by D4). In each of the three ways to run (default mode on the processor, full
+   speed on the processor, full speed on the card), against `current` run the same way: at least as many pages per second,
+   at most as much energy for a page (processor and card together, above rest), and condition 1. Up to 5 % on the
+   wrong side counts as equal, for the median of three accepted runs. An arm that is only faster is not better.
+
 If no arm passes, the current model stays, and the report says which condition failed.
 
 | Alternative | Why not |
@@ -177,8 +182,11 @@ paired interval contains zero for equal arms.
 ### Wave 2 — runs and report
 
 - [x] S2.1 Quality of the eight rows on all sets, twice
-- [ ] S2.2 Time, energy, and memory
+- [x] S2.5 The energy tool waits until the card is at rest (D5)
+- [ ] S2.2 Time, energy, and memory; also of `sumo-fp32` on the processor, with its texts, read twice (D4)
 - [ ] S2.4 The graphics card, before S2.3: speed, energy, and text of `current` and `sumo` in each kind of file (condition 7)
+- [ ] S2.6 The energy of the card in the report of the [indexing modes](../../benchmarks/results/2026-12-27-indexing-modes/report.md) is
+  measured again and corrected there, and in the evidence of ADR-0125 (D5)
 - [ ] S2.3 The report `docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md`, `candidates.md`, the changelog, and the
   question to the maintainer when an arm deserves one
 
@@ -232,6 +240,27 @@ None before the runs.
   card, with other programs running, had only shown that INT8 works there
 - Revert: the maintainer
 
+### D4 — Speed counts only together with energy and quality (2026-12-27)
+
+- By: the maintainer: a model that is faster and less precise, or faster and less efficient, is no gain. The form of condition 8 and its
+  5 % are from llm:claude-opus-5-6
+- Known when it was written: the quality of all arms; the first energy runs on the processor, where `sumo` needs 38 % less energy than
+  `current` in the default mode and is 10 % slower at full speed; the speed on the card, where `sumo` reads 1.5 times as many pages; and
+  the first of three runs of `sumo-fp32` at full speed on the processor, which was faster than both
+- Because of the last point `sumo-fp32` is judged on the processor too, by the same conditions. It was made for the card (D3), so nobody
+  had planned to run it there. The runs that decide are new ones, of all three arms in one session
+- Revert: the maintainer
+
+### D5 — The energy of the card was read against a wrong rest (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Found: after its work the card keeps a high clock for many seconds and draws 40 to 98 W at rest instead of about 30. `modes.py` took
+  that as the rest of the run, so the energy of the card came out too small, and by another amount in each run
+- Chosen: the reading after a run waits until the card is within 8 W of the reading before it, at most 60 s, and a run whose card does not
+  come back is rejected. The first runs on the card are thrown away
+- The report of the indexing modes has the same error in its rows for the card. Those cases are measured again (S2.6)
+- Revert: revert the commit
+
 ## Log
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written after the paper screen; changed after the review (D1)
@@ -247,3 +276,5 @@ None before the runs.
   (`card-<arm>`); 22 tests of `ocr_compare` pass. The seven packs from before are the same byte for byte
 - 2026-12-27 — llm:claude-opus-5-6 — S2.1: all eight rows read twice, 420 pages each; no text differs between the two readings.
   Condition 1: `sumo` passes in all six languages, `current-1280`, `sumo-1280`, and `sumo-det` fail; next S2.2 and S2.4
+- 2026-12-27 — llm:claude-opus-5-6 — D4: condition 8, speed, energy, and quality together, and `sumo-fp32` on the processor
+- 2026-12-27 — llm:claude-opus-5-6 — S2.5: the tool waits for the card; both new tests failed before (D5)
