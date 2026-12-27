@@ -12,9 +12,18 @@ pub(crate) fn sqlite_to_store_error(error: rusqlite::Error) -> StoreError {
     use rusqlite::ErrorCode;
     match error {
         rusqlite::Error::SqliteFailure(failure, _) => match failure.code {
-            ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase => StoreError::Corrupt {
-                component: StoreComponent::Database,
-            },
+            ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase => {
+                // The typed error has no room for the code, so it is logged
+                // here (SPEC-0006-R18).
+                tracing::warn!(
+                    target: "seeky::store",
+                    sqlite_code = failure.extended_code,
+                    "SQLite reports corruption"
+                );
+                StoreError::Corrupt {
+                    component: StoreComponent::Database,
+                }
+            }
             ErrorCode::DiskFull => StoreError::DiskFull,
             _ => StoreError::Sqlite(failure.extended_code),
         },

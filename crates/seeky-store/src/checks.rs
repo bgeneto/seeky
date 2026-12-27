@@ -49,6 +49,22 @@ pub(crate) fn mark_if_damage(data_dir: &Path, error: &StoreError) -> bool {
     damage
 }
 
+/// What a failed open reports (SPEC-0006-R18). Damage leaves the marker and is
+/// `Corrupt { Database }`, however the open met it; every other error passes
+/// unchanged.
+///
+/// [`Store::open`](crate::Store::open) does this itself. It is public for damage
+/// that a caller meets while it opens what is built on the store.
+pub fn report_open_failure(data_dir: &Path, error: StoreError) -> StoreError {
+    if !mark_if_damage(data_dir, &error) {
+        return error;
+    }
+    tracing::error!(error = %error, "the open found a damaged database");
+    StoreError::Corrupt {
+        component: StoreComponent::Database,
+    }
+}
+
 /// Which checks of this open are still owed, and how to stop them.
 pub(crate) struct Checks {
     /// The pages were not checked, or the check failed.
@@ -399,13 +415,16 @@ impl Store {
     }
 }
 
-/// Whether a failed page check says that the pages are bad. A page that cannot
-/// be read is as bad as one with the wrong content; a lock or a lack of memory
-/// says nothing about the pages.
+/// Whether `error` says that the database is damaged (ADR-0096 decision 5): the
+/// one place that decides it. A page that cannot be read is as bad as one with
+/// the wrong content; a lock or a lack of memory says nothing about the pages,
+/// and neither does a derived index that is wrong.
 fn is_damage(error: &StoreError) -> bool {
     use rusqlite::ffi;
     match error {
-        StoreError::Corrupt { .. } => true,
+        StoreError::Corrupt {
+            component: StoreComponent::Database,
+        } => true,
         StoreError::Sqlite(code) => [
             ffi::SQLITE_IOERR_READ,
             ffi::SQLITE_IOERR_SHORT_READ,

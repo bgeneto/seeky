@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.1 and S1.2. Both plans that this one waited for are in `main`, and `main` is
+- **Next:** S1.3 and S1.4; the review of S1.1 (D2). Both plans that this one waited for are in `main`, and `main` is
   merged into this branch.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test deferred_checks --test storage`
@@ -121,7 +121,9 @@ to the last step:
    written without a WAL, so all of it is in this one file. Sync it, close it, and read it
    back. An empty one has 512 KB.
 4. Make sure that no other program has the old files open (Windows).
-5. **Commit:** rename `seeky.db.new.tmp` to `seeky.db.new`.
+5. **Commit:** write the length and the modification time of `seeky.db` into the marker and
+   sync it, then rename `seeky.db.new.tmp` to `seeky.db.new`. The finish and every later open
+   use `seeky.db.new` only while `seeky.db` is absent or still has this identity (D2).
 6. **Finish:** close the memory maps of `index/` that this process still has; delete
    `.clean-shutdown`, `index/`, `seeky.db-wal`, and `seeky.db-shm`; rename `seeky.db.new` to
    `seeky.db`; delete the marker.
@@ -247,14 +249,14 @@ line to `CHANGELOG.md`.
 
 ### Wave 1 — Damage is reported in one way, and the list can be read
 
-- [ ] S1.1 ADR and spec amendments, and their review. In SPEC-0006 also §4.1, §4.5, and
+- [~] S1.1 ADR and spec amendments, and their review. In SPEC-0006 also §4.1, §4.5, and
       §5.5; in SPEC-0002 also §11.7 Q2; in SPEC-0014 also the command list in §4.8.1
-- [ ] S1.2 Store: an open that fails on damage, also on a page that cannot be read, returns
+- [x] S1.2 Store: an open that fails on damage, also on a page that cannot be read, returns
       `Corrupt`, logs the SQLite code, and leaves the marker; a damaged index of a newer
       Seeky is reported as newer
-- [ ] S1.3 Engine: the same for damage that only the engine meets, for example in `settings`
+- [~] S1.3 Engine: the same for damage that only the engine meets, for example in `settings`
       or `roots`; a failed open closes the store and its workers before it returns
-- [ ] S1.4 Store: read folders, exclusions, and settings from a damaged database
+- [~] S1.4 Store: read folders, exclusions, and settings from a damaged database
 
 **Acceptance:** every open that fails on damage ends in the same typed error and leaves the
 marker; a lock, a newer schema, and a denied access do not. What can be kept is read without
@@ -270,7 +272,8 @@ index without damage opens as before.
 `reading_changes_neither_the_database_nor_its_wal`,
 `a_damaged_folder_table_is_refused_although_its_index_answers`,
 `a_folder_whose_id_does_not_match_its_path_is_refused`,
-`an_unreadable_settings_table_keeps_nothing`, `a_recorded_removal_does_not_come_back`;
+`an_unreadable_settings_table_keeps_nothing`, `a_damaged_store_meta_keeps_nothing`,
+`a_recorded_removal_does_not_come_back`;
 engine `damaged_settings_fail_the_open_and_leave_the_marker`,
 `a_damaged_folder_list_fails_the_open_and_leaves_the_marker`,
 `a_failed_open_leaves_no_file_of_the_index_open`.
@@ -298,12 +301,20 @@ again without another action.
 `the_old_wal_never_meets_the_new_database`,
 `a_new_database_without_the_marker_is_deleted_and_not_used`,
 `an_index_without_the_marker_is_not_rebuilt`,
-`a_finish_that_fails_is_reported_as_damage_and_can_be_repeated`; engine
+`a_finish_that_fails_is_reported_as_damage_and_can_be_repeated`,
+`a_committed_file_never_replaces_a_database_made_after_it`,
+`readable_folders_are_kept_although_an_empty_start_was_accepted`,
+`a_marker_that_cannot_be_looked_up_deletes_nothing`,
+`a_leftover_temporary_database_goes_with_its_side_files`,
+`a_quarantine_folder_of_an_older_version_is_deleted`; engine
 `a_rebuild_is_refused_while_another_process_holds_the_index`,
 `a_rebuild_is_refused_when_promised_folders_cannot_be_read`,
 `a_rebuilt_index_finds_the_files_again`, `excluded_files_stay_out_after_a_rebuild`,
-`a_paused_index_stays_paused_after_a_rebuild`, `the_rebuild_logs_counts_and_no_names`;
-Windows only `a_file_held_by_another_program_stops_the_rebuild_before_the_commit`.
+`a_paused_index_stays_paused_after_a_rebuild`,
+`an_unreadable_exclusion_list_stays_blocked_after_a_rebuild`,
+`the_rebuild_logs_counts_and_no_names`;
+Windows only `a_file_held_by_another_program_stops_the_rebuild_before_the_commit`,
+`a_file_held_for_a_moment_does_not_stop_the_rebuild`.
 Gate: R5. A start looks for two more file names; `startup_open_report` runs before and after
 the wave. No search or indexing path changes.
 
@@ -324,10 +335,12 @@ Cancel changes nothing.
 `a_second_rebuild_call_is_refused`, `a_refused_rebuild_can_be_tried_again`,
 `a_window_that_reloads_waits_for_the_rebuild`,
 `an_index_that_opens_after_all_is_not_rebuilt`,
-`the_rebuild_command_is_refused_unless_the_index_is_damaged`; frontend
+`the_rebuild_command_is_refused_unless_the_index_is_damaged`,
+`every_failure_of_a_rebuild_has_its_code`; frontend
 `a_damaged_index_offers_the_rebuild_in_en_and_pt`, `other_failures_do_not_offer_it`,
 `the_confirmation_names_the_folders_and_what_is_lost`,
-`the_confirmation_says_when_the_folders_cannot_be_read`, `cancel_changes_nothing`,
+`the_confirmation_says_when_the_folders_cannot_be_read`,
+`only_the_second_form_agrees_to_start_without_folders`, `cancel_changes_nothing`,
 `a_refused_rebuild_shows_its_reason`, `the_app_mounts_after_the_rebuild`; the command
 inventory in `api-boundary.test.ts`. `engine_gate_*` pass unchanged.
 Gate: no budget; the app mounts as before when the index opens.
@@ -396,6 +409,20 @@ Answered on 2026-12-26: (a) for all three (D1).
 - Revert: Q1 and Q3 can be added later without a change to what this plan builds. Q2 needs
   a new step before the finish and a rule for when the copy goes.
 
+### D2 — What the independent review of S1.1 changed (2026-12-27)
+
+- By: llm:claude-opus-5-6, on the findings of a separate reader (llm:claude-sonnet-5-6)
+- A committed `seeky.db.new` could have replaced a healthy database: the finish fails, the
+  user deletes the index by hand and an older Seeky makes a new one, the marker stays, and a
+  newer Seeky finishes the old rebuild. So the marker holds the identity of the file that
+  the rebuild replaces, and any other `seeky.db` is left alone
+- An access error is never read as "there is no marker"; the open fails and deletes nothing
+- On Linux and macOS the folder is synced between the steps, or a power cut could undo their
+  order
+- A held `index.lock` is met first by the open that the command repeats. The command returns
+  `index-in-use` then, and the button stays
+- Ten more tests. No change to what the user sees
+
 ## Log
 
 - 2026-12-26 — llm:claude-opus-5-6 — plan written. A second agent checked it against the
@@ -405,3 +432,5 @@ Answered on 2026-12-26: (a) for all three (D1).
   answers (D1). Next: S1.1, after the two plans under **Current state** are in `main`.
 - 2026-12-27 — llm:claude-opus-5-6 — the maintainer asked to start and to release it with 0.8.0.
   `main` (f6633d09) is merged; the join had no conflict. Next: S1.1 and S1.2.
+- 2026-12-27 — llm:claude-opus-5-6 — S1.2 done (`report_open_failure`, `is_damage`): seeky-store 568
+  passed, 0 failed. A reader refused the first text of S1.1; D2 has what changed.

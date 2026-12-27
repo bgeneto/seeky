@@ -59,7 +59,7 @@ pub use analyzer::{
     AnalyzerError, AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting, DEFAULT_ANALYZER_CONFIG,
     LexicalAnalyzer,
 };
-pub use checks::CheckReport;
+pub use checks::{CheckReport, report_open_failure};
 pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
     NoTextRecord, PassageRecord, PassageView, StaleSelector, UnitKind,
@@ -746,7 +746,9 @@ impl Store {
     ///
     /// - `SchemaTooNew` / `UnrecognizedSchema` without writing to the database;
     /// - `MigrationFailed` when a forward step fails and rolls back;
-    /// - `Corrupt { Database }` when SQLite reports the file as unusable;
+    /// - `Corrupt { Database }` when the database is damaged, also by a page
+    ///   that cannot be read. A marker then makes the next open check all pages
+    ///   (SPEC-0006-R18);
     /// - typed I/O and SQLite failures.
     pub fn open(config: StoreConfig, disk: Arc<dyn DiskSpace>) -> Result<Self> {
         Self::open_with(config, disk, TestHooks::default())
@@ -758,6 +760,18 @@ impl Store {
     ///
     /// As [`Self::open`].
     pub fn open_with(
+        config: StoreConfig,
+        disk: Arc<dyn DiskSpace>,
+        hooks: TestHooks,
+    ) -> Result<Self> {
+        let data_dir = config.data_dir.clone();
+        // One exit for all steps of the open, so that none reports damage its
+        // own way.
+        Self::open_steps(config, disk, hooks)
+            .map_err(|error| checks::report_open_failure(&data_dir, error))
+    }
+
+    fn open_steps(
         config: StoreConfig,
         disk: Arc<dyn DiskSpace>,
         mut hooks: TestHooks,
@@ -798,6 +812,16 @@ impl Store {
             existed,
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
+        // The index of a newer Seeky is reported as newer, damaged or not, so
+        // its version is read before any page check (SPEC-0006-R6, R18).
+        let too_new = |found| seeky_core::StoreError::SchemaTooNew {
+            found,
+            supported: schema::LATEST_SCHEMA,
+        };
+        let found = schema::read_user_version(&connection)?;
+        if found > schema::LATEST_SCHEMA {
+            return Err(too_new(found));
+        }
         // H1 finding F-3: an existing database is structurally checked before
         // the schema is trusted. When the previous run shut down cleanly, left
         // no non-empty WAL, and the file's size/mtime/header change counter
@@ -913,12 +937,7 @@ impl Store {
                     "pre-release store deleted and recreated at v11"
                 );
             }
-            schema::SchemaState::TooNew(found) => {
-                return Err(seeky_core::StoreError::SchemaTooNew {
-                    found,
-                    supported: schema::LATEST_SCHEMA,
-                });
-            }
+            schema::SchemaState::TooNew(found) => return Err(too_new(found)),
             schema::SchemaState::Unknown => {
                 return Err(seeky_core::StoreError::UnrecognizedSchema);
             }
