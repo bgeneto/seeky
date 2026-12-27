@@ -234,9 +234,6 @@ impl PdfiumDocument {
         drop(drawing);
 
         if !self.form.is_null() {
-            if started.elapsed() >= request.time {
-                return Err(RasterError::Timeout);
-            }
             // SAFETY: the form, the bitmap, and the page are live, and no
             // drawing of the page is open.
             unsafe {
@@ -431,6 +428,10 @@ impl Drop for Drawing<'_> {
 /// one and gives the status of PDFium. A page that is finished in its last slice
 /// is finished, also when it is over the limit by then. Gives how many slices
 /// were drawn.
+///
+/// A slice counts for at most half of the limit. So one long wait does not end a
+/// page that has little left to draw: the computer slept, or a preview had the
+/// library.
 fn in_slices(
     limit: Duration,
     elapsed: impl Fn() -> Duration,
@@ -438,6 +439,7 @@ fn in_slices(
     mut slice: impl FnMut() -> c_int,
 ) -> Result<u32, RasterError> {
     let mut slices = 1_u32;
+    let (mut counted, mut before) = (Duration::ZERO, Duration::ZERO);
     loop {
         match slice() {
             RENDER_DONE => return Ok(slices),
@@ -445,7 +447,10 @@ fn in_slices(
             _ => return Err(RasterError::Render),
         }
         rest();
-        if elapsed() >= limit {
+        let now = elapsed();
+        counted += now.saturating_sub(before).min(limit / 2);
+        before = now;
+        if counted >= limit {
             return Err(RasterError::Timeout);
         }
         slices = slices.saturating_add(1);
@@ -535,7 +540,12 @@ mod tests {
 
     /// What the loop does with a page of `slices` slices, on a clock of the test.
     /// Also how many slices were drawn.
-    fn drawn(slices: u32, limit: Duration) -> (Result<u32, RasterError>, u32) {
+    fn drawn(slices: usize, limit: Duration) -> (Result<u32, RasterError>, usize) {
+        drawn_in(&vec![SLICE_TAKES; slices], limit)
+    }
+
+    /// The same for slices that take these times.
+    fn drawn_in(slices: &[Duration], limit: Duration) -> (Result<u32, RasterError>, usize) {
         let now = Cell::new(Duration::ZERO);
         let done = Cell::new(0);
         let found = in_slices(
@@ -543,9 +553,9 @@ mod tests {
             || now.get(),
             || now.set(now.get() + REST_TAKES),
             || {
-                now.set(now.get() + SLICE_TAKES);
+                now.set(now.get() + slices[done.get()]);
                 done.set(done.get() + 1);
-                if done.get() == slices {
+                if done.get() == slices.len() {
                     RENDER_DONE
                 } else {
                     RENDER_TOBECONTINUED
@@ -575,6 +585,21 @@ mod tests {
 
         let failed = in_slices(limit, || Duration::ZERO, || (), || 3);
         assert_eq!(failed, Err(RasterError::Render));
+    }
+
+    // SPEC-0009-R18: the computer slept, or a preview had the library.
+    #[test]
+    fn one_long_wait_does_not_use_up_the_time_of_a_page() {
+        let limit = Duration::from_secs(1);
+        let night = Duration::from_secs(8 * 60 * 60);
+        assert_eq!(
+            drawn_in(&[SLICE_TAKES, night, SLICE_TAKES], limit),
+            (Ok(3), 3)
+        );
+        assert_eq!(
+            drawn_in(&[night, SLICE_TAKES, night, SLICE_TAKES], limit),
+            (Err(RasterError::Timeout), 3)
+        );
     }
 
     /// The library that `SEEKY_PDFIUM_DLL` names (SPEC-0013-R22, R24). Not from
@@ -835,6 +860,21 @@ mod tests {
         assert_eq!(found.map(|image| image.page), Err(RasterError::Timeout));
         assert!(taken >= limit, "{taken:?}");
         assert!(taken < Duration::from_secs(4), "{taken:?}");
+    }
+
+    // SPEC-0009-R18: a page that is finished is kept, with its form.
+    #[test]
+    #[cfg_attr(
+        not(feature = "hw-tests"),
+        ignore = "needs a local PDFium library; run with --features hw-tests"
+    )]
+    fn a_finished_page_over_its_time_keeps_its_form() {
+        let folder = Folder::new("late-form");
+        let path = folder.write("form.pdf", &filled_form(true));
+        let document = open_document(pdfium(), &path).expect("open");
+        let expected = draw(&document, 1, &request(100, USUAL_PAGE_TIME)).expect("in time");
+        let late = draw(&document, 1, &request(100, Duration::ZERO)).expect("finished");
+        assert_eq!(late.rgb, expected.rgb);
     }
 
     // SPEC-0009-R18: a page that was given up leaves the document usable.

@@ -30,7 +30,7 @@ The old code would not have helped. It gives up a second thread that goes on dra
 next pages would run into their own limits without a fault of theirs.
 
 Measured on this computer (Core Ultra 7, performance cores, 200 dpi, synthetic pages, 2026-12-27; without the sleep
-between slices that the design below has):
+between slices that the design below has, and before D4, which lets a page go on after one long object):
 
 | Page | Drawn in one call | Drawn in slices of 50 ms, with a limit of 3 s |
 |---|---:|---|
@@ -153,7 +153,11 @@ sleep, as said above.
   heavy page is drawn. The time of a text PDF during a heavy page is at most ten times its time alone. The evidence goes
   into this plan
 
-**Acceptance:** as the step says.
+- [x] S3.2 What the review of the code found (D4): one long wait must not end a page, and a finished page keeps its form
+
+**Acceptance:** as the steps say; a delegated reviewer accepts the amended R18 and ADR-0128.
+**Tests**, written first (S3.2): `one_long_wait_does_not_use_up_the_time_of_a_page`,
+`a_finished_page_over_its_time_keeps_its_form` (`hw-tests`).
 
 **Evidence (2026-12-27, Core Ultra 7 with 8 performance and 16 efficient cores, Windows 11).** A release build with its own
 identifier and its own data folder. For each mode: two PDF files with a page that would take minutes, ten scans, and 40 PDF
@@ -258,6 +262,18 @@ None for the maintainer.
   lighter pages; no real file of this kind was measured
 - Revert: another number in ADR-0128 and R18
 
+### D4 — A long wait counts for at most half of the limit (2026-12-27)
+
+- By: llm:claude-opus-5-6, after the review of the code by llm:claude-sonnet-5-6, which found nothing that blocks
+- Found: the limit counts the time of the clock. When the computer sleeps while a page is drawn, or a preview holds the library
+  for long, the page fails for good without a fault of its own. A scan of one slice cannot fail like this, but on a slow computer
+  a scan may need more than one. Also, a finished page over its time was thrown away when its PDF has form fields
+- Options: leave it; measure the wait for the lock apart; let what passes between two checks count for at most half
+- Chosen: the last. It covers the sleep of the computer too, needs no other call of PDFium, and a heavy page still ends, because
+  its slices are short. The check before the form fields is gone
+- Not changed: the preview still draws a page in one call and holds the library meanwhile, as before this plan
+- Revert: count the whole time again
+
 ## Log
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written, with the measurements above
@@ -270,4 +286,6 @@ None for the maintainer.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.3: the unused guard is gone, `guard.rs` is `outcome.rs` now, R18 is Implemented. All
   checks pass; next the gate and S3.1
 - 2026-12-27 — llm:claude-opus-5-6 — S3.1: proved in the application in both modes, and the gate of wave 2 holds. One page of
-  the table ends at the limit at the 300 dpi of the application (D3). Done; the merge is the maintainer's
+  the table ends at the limit at the 300 dpi of the application (D3); next S3.2
+- 2026-12-27 — llm:claude-opus-5-6 — S3.2: a long wait counts for at most half of the limit (D4); llm:claude-sonnet-5-6 accepted
+  the amended R18 and ADR-0128 (delegated, ADR-0029; same-model-family limitation). Done; the merge is the maintainer's
