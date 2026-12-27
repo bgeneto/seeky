@@ -345,6 +345,7 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
         ] as const) {
           const badges = cells[index].querySelectorAll(".lane-processor");
           assert.equal(badges.length, 1, `${locale}: one badge per card`);
+          assert.equal(badges[0].className, `lane-processor ${processor}`);
           const word = badges[0].querySelector('[aria-hidden="true"]');
           assert.equal(word?.textContent, label);
           assert.equal(word?.getAttribute("title"), HINTS[locale][processor]);
@@ -354,7 +355,7 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
             cells[1].querySelector(".lane-work")?.children ?? [],
             (child) => child.className,
           ),
-          ["lane-activity", "pill muted lane-processor"],
+          ["lane-activity", "lane-processor gpu"],
           "the badge follows the activity text",
         );
       } finally {

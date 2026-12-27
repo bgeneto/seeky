@@ -1,15 +1,15 @@
 # Open the window at a good size, and remember where it was
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** llm:claude-opus-5-6
+- **Approved:** maintainer, 2026-12-27
 - **Updated:** 2026-12-27
 - **Branch:** plan/2026-12-27-window-size-and-position
 - **Records:** one new ADR (where the main window opens), SPEC-0014 (four new requirements, §4.5). The numbers are looked up when S1.3 starts
 
 ## Current state
 
-- **Next:** S1.1, after the maintainer or a reviewer approves the plan.
+- **Next:** S1.1.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-desktop --lib tray::`
 - **Notes for the next agent:**
@@ -216,3 +216,4 @@ maximized, and no setting.
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written, from a report of the maintainer, a read of the code, of `tao` 0.38.0, `tauri` 2.13.0, and
   `tauri-plugin-window-state` 2.5.0, and the logs of the last week. The giant window was not reproduced.
+- 2026-12-27 — llm:claude-opus-5-6 — approved by the maintainer, with the three choices under Open questions. Work starts at S1.1.

@@ -1942,8 +1942,31 @@ body.resizing {
 .lane-work {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 3px 6px;
+}
+
+/* No taller than the text beside it. The label still names the processor, so
+   colour is never the only cue; the pairs are those of the file-type badge. */
+.lane-processor {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 12px;
+}
+
+.lane-processor.cpu {
+  background: var(--color-successBg);
+  color: var(--color-success);
+}
+
+.lane-processor.gpu {
+  background: var(--color-infoBg);
+  color: var(--color-info);
 }
 
 .capability-grid {
