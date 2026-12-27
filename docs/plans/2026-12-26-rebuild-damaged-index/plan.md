@@ -1,23 +1,22 @@
 # Rebuild a damaged index from the startup screen
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** in progress
+- **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer, in chat, 2026-12-26 (with the recommended answers to Q1 to Q3; see D1)
-- **Updated:** 2026-12-26
-- **Branch:** plan/2026-12-26-rebuild-damaged-index
+- **Updated:** 2026-12-27
+- **Branch:** plan/2026-12-26-rebuild-damaged-index-impl
 - **Records:** new ADR (a damaged index is rebuilt on request; it replaces one consequence
   of ADR-0096). Amended: SPEC-0006 R18 and Q10, SPEC-0002 R57, SPEC-0007 R13, SPEC-0014
   R125 and R127. New: one requirement each in SPEC-0006 and SPEC-0014
 
 ## Current state
 
-- **Next:** wait until the plans `2026-12-25-search-ranking` and
-  `2026-12-25-spec-promised-tests` are in `main`, then merge `main` into this branch and
-  start with S1.1.
+- **Next:** S1.1 and S1.2. Both plans that this one waited for are in `main`, and `main` is
+  merged into this branch.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test deferred_checks --test storage`
-- **Notes for the next agent:** those two plans change the same files (see **Affected
-  files**); check the line and requirement numbers again after the merge. Use synthetic
+- **Notes for the next agent:** the plan was written before the merge, so check line and
+  requirement numbers. Free ones: ADR-0122, SPEC-0006-R82, SPEC-0014-R149. Use synthetic
   stores only, never the data folder of the user. `tests/deferred_checks.rs` has helpers
   that kill a store and damage a table.
 
@@ -404,3 +403,5 @@ Answered on 2026-12-26: (a) for all three (D1).
   Q3.
 - 2026-12-26 — llm:claude-opus-5-6 — the maintainer approved the plan with the recommended
   answers (D1). Next: S1.1, after the two plans under **Current state** are in `main`.
+- 2026-12-27 — llm:claude-opus-5-6 — the maintainer asked to start and to release it with 0.8.0.
+  `main` (f6633d09) is merged; the join had no conflict. Next: S1.1 and S1.2.
