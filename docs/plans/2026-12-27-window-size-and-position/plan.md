@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.3. The fourth run of S1.2 waits for the maintainer's yes, because it changes the scale of their screen; nothing else waits for it (D4).
+- **Next:** the review and the merge of the pull request. The fourth run of S1.2 waits for the maintainer's yes, because it changes the scale of their screen; nothing else waits for it (D4).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-desktop --lib window`
 - **Notes for the next agent:**
@@ -170,7 +170,7 @@ reported.
 
 - [x] S3.1 `window-state.json`: read, check, write
 - [x] S3.2 Read the file at the start, and write it on loss of focus, close, and exit, off the main thread
-- [ ] S3.3 The requirements become Implemented; `CHANGELOG.md`; the manual check in the maintainer queue
+- [x] S3.3 The requirements become Implemented; `CHANGELOG.md`; the manual check in the maintainer queue
 
 **Acceptance:** in the trial build, a window that is moved and resized comes back the same after a close to the tray, after Exit, and after a start with
 `--autostart`; a maximized one comes back maximized and restores to its size. An idle Seeky writes nothing.
@@ -267,3 +267,5 @@ maximized, and no setting.
   size and is never seen larger; before the change it opened giant. The place costs under 1 ms, and the start is as fast as before. Next: S3.1.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.1 and S3.2: the place is read at the start and written on loss of focus, close, and exit. Six starts in the trial build
   opened in the right place, with no other rectangle seen (`trace.md`). Next: S3.3.
+- 2026-12-27 — llm:claude-opus-5-6 — S3.3: R151 to R154 are Implemented, the changelog and the manual check are written. The plan stays in progress: S1.2 has
+  one run left, and the check after a real sign-in is in the maintainer queue.

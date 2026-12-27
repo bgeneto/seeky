@@ -97,6 +97,8 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- Seeky opens its window where you left it, with the same size, also after Exit and after a new start with Windows. Until now it opened at the first size each time ([ADR-0124](docs/adr/0124-the-window-is-placed-before-it-is-shown.md)).
+- A window that waited in the tray since the start of Windows no longer opens over the whole screen: it gets its size and position before it is shown.
 - A pause of the indexing also holds a file that a queue was just about to start. In rare cases that one file was still read.
 - The technical configuration in Settings names the reranking model when reranking is on, with its version and provider. It showed only the text model.
 - A search with quotation marks, `+`, `-`, `AND`, or `OR` also finds words written with `ß`, `ø`, `đ`, or `ł`.
