@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** S7.1, the closing records of Wave 7.
+- **Next:** Wave 8, on its own branch.
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -456,12 +456,12 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 
 ### Wave 7 — A reranker that adds
 
-- [ ] S7.1 Compare, within S6: 10, 20, 30 documents; one or two passages; with and without the
+- [x] S7.1 Compare, within S6: 10, 20, 30 documents; one or two passages; with and without the
   name and folder in what it reads. The order is measured without the time limit (D20). Then count,
   on the emulated T1 machine and on a busy one, how many searches the limit leaves without it (E11)
 - [x] S7.2 The promised tests of SPEC-0010-R45 and R49, for the new rule. The blocking search
   gives its snapshot back before the reranker, as a session does
-- [ ] S7.3 ADR: on or off by default, by gate Q6 (at least 3.0 points, significant, within S6)
+- [x] S7.3 ADR: on or off by default, by gate Q6 (at least 3.0 points, significant, within S6)
 
 **Acceptance:** with the reranker on, no kind of query is worse than without it, beyond Q2.
 The first numbers (−1.2 points on average) say that it stays off by default.
@@ -1580,3 +1580,8 @@ for new indexing; a tie keeps what exists.
   indexes, p95 of the hybrid stage is 92 ms and was 169, and S5 is still missed (5.6, limit 1.5). On the copy of the
   real index p95 is 98 ms, below both earlier values, and the maximum is 405 ms, above that of the history. An index of
   4.6 million passages does not hold S2 (D43).
+- 2026-12-27 — llm:claude-opus-5-6 — S7.1 and S7.3: the [report of Wave
+  7](../../benchmarks/results/2026-12-26-search-wave-7/report.md) and ADR-0119, accepted after an independent reading.
+  The reranker adds 0.7 points [0.2, 1.3]; gate Q6 asks for 3. The reader found that the times came from a busy computer
+  and with an option that the application does not use, so they were read again: median 454 to 777 ms and p95 624 to
+  1,141 ms in four rounds, limit 500 ms. It stays off by default.
