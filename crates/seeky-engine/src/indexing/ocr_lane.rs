@@ -443,6 +443,16 @@ impl OcrLane {
         self.drop_installed() || cached
     }
 
+    /// [`Self::release_now`] that does not wait for an engine that is loading.
+    /// `false` when one is: nothing was released.
+    pub(crate) fn try_release_now(&self) -> bool {
+        if self.pass.try_release_now().is_none() {
+            return false;
+        }
+        self.drop_installed();
+        true
+    }
+
     /// Drop the lane's only strong reference to the loaded engine.
     ///
     /// The next job rebuilds one through the factory; with no factory there is

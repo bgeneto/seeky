@@ -9,10 +9,12 @@
 use super::energy::{PowerPoll, decide_energy};
 use super::{Clock, Control, EventBus, IndexerError};
 use seeky_core::{
-    GovernorCeilings, GovernorHint, GovernorMode, GovernorStatus, IndexerEvent, Lane, LaneStatus,
-    ModeChangeReason, PauseReason, PowerSource,
+    CoreChoice, CpuTopology, GovernorCeilings, GovernorHint, GovernorMode, GovernorStatus,
+    IndexerEvent, Lane, LaneStatus, ModeChangeReason, PauseReason, PowerSource, ThreadPlacement,
+    ThreadPlacer,
 };
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// The machine's power source; a trait so tests inject AC, battery, or unknown
 /// (SPEC-0007 §5.8).
@@ -168,6 +170,50 @@ struct GovernorState {
     crawl_window_active: bool,
 }
 
+/// The processor that runs the indexing: what it is made of, and how a thread
+/// asks for a place on it.
+#[derive(Clone)]
+pub struct HostCpu {
+    pub topology: CpuTopology,
+    pub placer: Arc<dyn ThreadPlacer>,
+}
+
+impl HostCpu {
+    /// A processor of this make-up whose threads ask for nothing.
+    #[must_use]
+    pub fn without_placing(topology: CpuTopology) -> Self {
+        Self {
+            topology,
+            placer: Arc::new(NoPlacer),
+        }
+    }
+
+    /// Only the number of logical processors is known: what a governor has that
+    /// was told nothing.
+    #[cfg(test)]
+    fn unknown() -> Self {
+        let logical = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        Self::without_placing(CpuTopology::unknown(logical))
+    }
+}
+
+struct NoPlacer;
+
+impl ThreadPlacer for NoPlacer {
+    fn place(&self, _placement: ThreadPlacement) -> bool {
+        false
+    }
+
+    fn current_core(&self) -> Option<CoreChoice> {
+        None
+    }
+}
+
+/// Runs when full speed began or ended, or a pause ended: the sessions of the
+/// indexing may belong elsewhere now (SPEC-0012-R55, R56). It may run on a lane
+/// thread, so it returns at once.
+pub(crate) type ModeChangeHook = Arc<dyn Fn() + Send + Sync>;
+
 /// The governor.
 pub struct Governor {
     state: RwLock<GovernorState>,
@@ -177,6 +223,13 @@ pub struct Governor {
     clock: Arc<dyn Clock>,
     /// Rate limit for the lanes' power reads (WP-8.5).
     power_poll: PowerPoll,
+    cpu: HostCpu,
+    mode_change_hook: Mutex<Option<ModeChangeHook>>,
+    /// How often the hook was due.
+    mode_change_rebuilds: AtomicU64,
+    /// Published changes so far. Work that keeps a session over many windows or
+    /// pages compares it, to know when to ask for the session again.
+    changes: AtomicU64,
 }
 
 impl Governor {
@@ -184,6 +237,7 @@ impl Governor {
     ///
     /// `start_paused` is the persisted user setting: every session starts in
     /// `default` or `paused`, never in `full_speed` (SPEC-0007-R1, R4).
+    #[cfg(test)]
     pub(crate) fn new(
         ceilings: GovernorCeilings,
         power: Arc<dyn PowerStatus>,
@@ -191,6 +245,20 @@ impl Governor {
         control: Control,
         clock: Arc<dyn Clock>,
         start_paused: bool,
+    ) -> Arc<Self> {
+        let cpu = HostCpu::unknown();
+        Self::with_cpu(ceilings, power, events, control, clock, start_paused, cpu)
+    }
+
+    /// A governor on a described processor, as the engine opens it.
+    pub(crate) fn with_cpu(
+        ceilings: GovernorCeilings,
+        power: Arc<dyn PowerStatus>,
+        events: Arc<EventBus>,
+        control: Control,
+        clock: Arc<dyn Clock>,
+        start_paused: bool,
+        cpu: HostCpu,
     ) -> Arc<Self> {
         let observed = power.current();
         let mode = if start_paused {
@@ -225,7 +293,26 @@ impl Governor {
             control,
             clock,
             power_poll: PowerPoll::default(),
+            cpu,
+            mode_change_hook: Mutex::new(None),
+            mode_change_rebuilds: AtomicU64::new(0),
+            changes: AtomicU64::new(0),
         })
+    }
+
+    pub(crate) fn set_mode_change_hook(&self, hook: ModeChangeHook) {
+        if let Ok(mut slot) = self.mode_change_hook.lock() {
+            *slot = Some(hook);
+        }
+    }
+
+    pub(crate) fn mode_change_rebuilds(&self) -> u64 {
+        self.mode_change_rebuilds.load(Ordering::SeqCst)
+    }
+
+    /// How many changes of the mode or of the power source were published.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes.load(Ordering::SeqCst)
     }
 
     /// The current state.
@@ -243,13 +330,15 @@ impl Governor {
     }
 
     /// The constraint set the lanes and `seeky-infer` receive (SPEC-0007-R2/R3).
+    /// This is the only place that builds one for the engine.
     #[must_use]
     pub fn hint(&self) -> GovernorHint {
+        let topology = &self.cpu.topology;
         let (mut hint, crawl) = self
             .state
             .read()
-            .map(|state| (state.status.hint(), state.crawl_window_active))
-            .unwrap_or_else(|_| (GovernorHint::default(), false));
+            .map(|state| (state.status.hint(topology), state.crawl_window_active))
+            .unwrap_or_else(|_| (GovernorStatus::default().hint(topology), false));
         if crawl {
             hint.indexing_max_batch_size = hint.indexing_max_batch_size.min(CRAWL_MAX_BATCH_SIZE);
             hint.indexing_max_batch_tokens =
@@ -277,20 +366,21 @@ impl Governor {
             return Err(IndexerError::ModeRejected);
         }
         let observed = self.power.current();
-        let lanes_changed = {
+        let (previous, lanes_changed) = {
             let mut state = self.state_write()?;
             if state.status.mode == mode {
                 // Cheap and idempotent: no event for a no-op (SPEC-0007 §5.1).
                 return Ok(state.status.clone());
             }
+            let previous = state.status.mode;
             state.status.mode = mode;
             state.status.reason = ModeChangeReason::User;
             state.paused_by_user = mode == GovernorMode::Paused;
             // A user choice is never an AC-loss transition: full speed may
             // start on battery (§5.1). Only the lane pause follows the mode.
-            apply_energy(&mut state, observed, observed)
+            (previous, apply_energy(&mut state, observed, observed))
         };
-        let status = self.publish();
+        let status = self.publish(previous, mode);
         if lanes_changed {
             self.emit_lane_pauses();
         }
@@ -299,7 +389,7 @@ impl Governor {
 
     /// Both backlogs drained: full speed ends (SPEC-0007-R4).
     pub fn on_backlogs_drained(&self) -> bool {
-        let lanes_changed = {
+        let (mode, lanes_changed) = {
             let Ok(mut state) = self.state.write() else {
                 return false;
             };
@@ -309,9 +399,10 @@ impl Governor {
             state.status.mode = GovernorMode::Default;
             state.status.reason = ModeChangeReason::BacklogDrained;
             let power = state.status.power;
-            apply_energy(&mut state, power, power)
+            let lanes_changed = apply_energy(&mut state, power, power);
+            (state.status.mode, lanes_changed)
         };
-        self.publish();
+        self.publish(GovernorMode::FullSpeed, mode);
         if lanes_changed {
             self.emit_lane_pauses();
         }
@@ -325,20 +416,23 @@ impl Governor {
     /// change to it emits typed lane events.
     pub fn refresh_power(&self) -> GovernorStatus {
         let observed = self.power.current();
-        let (status_changed, lanes_changed) = {
+        let (status_changed, mode_before, mode, lanes_changed) = {
             let Ok(mut state) = self.state.write() else {
                 return self.status();
             };
             let previous = state.status.power;
             let mode_before = state.status.mode;
             let lanes_changed = apply_energy(&mut state, previous, observed);
+            let mode = state.status.mode;
             (
-                previous != observed || state.status.mode != mode_before,
+                previous != observed || mode != mode_before,
+                mode_before,
+                mode,
                 lanes_changed,
             )
         };
         let status = if status_changed {
-            self.publish()
+            self.publish(mode_before, mode)
         } else {
             self.status()
         };
@@ -798,14 +892,35 @@ impl Governor {
         self.state.write().map_err(|_| IndexerError::ModeRejected)
     }
 
-    /// Recompute the discrete-GPU constraint, emit the mode event, and wake the
-    /// lanes. Called after every state change.
-    fn publish(&self) -> GovernorStatus {
+    /// Recompute the discrete-GPU constraint, emit the mode event, let the
+    /// sessions follow, and wake the lanes. Called after every state change,
+    /// without a lock of the governor held.
+    fn publish(&self, previous: GovernorMode, mode: GovernorMode) -> GovernorStatus {
         self.recompute_discrete_gpu();
         let status = self.status();
         self.emit_mode_changed(&status);
+        // Full speed began or ended, or a pause ended. A pause changes no
+        // session: the lanes rest (SPEC-0012-R56).
+        if previous != mode && mode != GovernorMode::Paused {
+            self.run_mode_change_hook();
+        }
+        // After the hook: a lane that sees the new count asks for its session
+        // again, and then it must find what the hook asked for.
+        self.changes.fetch_add(1, Ordering::SeqCst);
         self.control.wake();
         status
+    }
+
+    fn run_mode_change_hook(&self) {
+        self.mode_change_rebuilds.fetch_add(1, Ordering::SeqCst);
+        let hook = self
+            .mode_change_hook
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     fn recompute_discrete_gpu(&self) {

@@ -815,6 +815,7 @@ mod tests {
             SessionLimits {
                 intra_op_threads: 1,
                 inter_op_threads: 1,
+                placement: seeky_core::ThreadPlacement::default(),
             },
             None,
             session,

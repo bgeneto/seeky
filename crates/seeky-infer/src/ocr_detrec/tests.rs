@@ -392,6 +392,53 @@ fn model_backed_tier_loads_one_family_only() {
     assert_eq!(engine.supported_languages(), ["en", "pt"]);
 }
 
+/// The sessions of an OCR engine carry the threads and the place of the plan of
+/// `mode`, here for an efficient core and for a performance core.
+fn assert_ocr_follows_the_plan(mode: seeky_core::GovernorMode) {
+    let cpu = |number: u8, class: u8| seeky_core::LogicalCpu {
+        id: u32::from(number),
+        group: 0,
+        number,
+        core: u32::from(number),
+        class,
+    };
+    let topology = seeky_core::CpuTopology::new(vec![cpu(0, 1), cpu(1, 0), cpu(2, 0)]);
+    let plan = seeky_core::thread_plan(&topology, mode, seeky_core::Processor::Cpu);
+    let config = SessionConfig {
+        indexing_intra_op_threads: plan.threads,
+        indexing_placement: plan.placement,
+        ..SessionConfig::default()
+    };
+    let root = TestDir::new("ocr-planned");
+    let dir = write_ocr_dir(&root, &ocr_manifest_value());
+    let factory = Arc::new(FakeFactory::new(|_spec: &SessionSpec| {
+        Ok(Box::new(fake_detector(DetScript::Blank)) as Box<dyn SessionRunner>)
+    }));
+    let registry = registry(&root, Arc::clone(&factory));
+    let manifest = registry.inspect_manifest(&dir, false).expect("manifest");
+    registry
+        .load_ocr_engine(&manifest, &config)
+        .expect("ocr engine");
+    let specs = factory.specs();
+    assert_eq!(specs.len(), 2);
+    for spec in specs {
+        assert_eq!(spec.intra_op_threads, plan.threads);
+        assert_eq!(spec.placement, plan.placement);
+    }
+}
+
+// SPEC-0007-R77
+#[test]
+fn default_mode_places_indexing_threads() {
+    assert_ocr_follows_the_plan(seeky_core::GovernorMode::Default);
+}
+
+// SPEC-0007-R77, R3
+#[test]
+fn full_speed_places_indexing_threads() {
+    assert_ocr_follows_the_plan(seeky_core::GovernorMode::FullSpeed);
+}
+
 // SPEC-0009-R8, R9
 #[test]
 fn detrec_engine_transcribes_lines_in_reading_order() {

@@ -704,6 +704,8 @@ impl CancelToken {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GovernorHint {
     pub indexing_threads: usize,
+    /// Where the threads of the indexing sessions ask to run.
+    pub indexing_placement: crate::ThreadPlacement,
     pub indexing_max_batch_size: usize,
     pub indexing_max_batch_tokens: usize,
     pub allow_discrete_gpu: bool,
@@ -746,6 +748,7 @@ impl Default for GovernorHint {
         let (size, tokens) = indexing_batch_defaults();
         Self {
             indexing_threads: default_indexing_threads(),
+            indexing_placement: crate::ThreadPlacement::default(),
             indexing_max_batch_size: size,
             indexing_max_batch_tokens: tokens,
             allow_discrete_gpu: false,

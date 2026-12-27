@@ -33,6 +33,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- A search no longer waits about a second after you turn full speed on or off, and indexing leaves full speed completely when it ends by itself.
 - Full speed no longer ends when the text of a single large file was read but the model had not started on it.
 
 ## 0.8.0 - 2026-12-27

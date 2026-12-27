@@ -42,7 +42,7 @@ pub use energy::{
     EnergyDecision, POWER_POLL_INTERVAL_MS, PowerPoll, SystemPower, classify_windows_power,
     decide_energy,
 };
-pub use governor::{Governor, MemoryGauge, MemorySnapshot, PowerStatus, UnknownMemory};
+pub use governor::{Governor, HostCpu, MemoryGauge, MemorySnapshot, PowerStatus, UnknownMemory};
 pub use ingress::{FileClass, class_of_ext, class_of_rel_path};
 pub(crate) use lanes::LANE_POLL;
 pub use lanes::{EmbedderSource, FileLaneExecutor, embedding_input};

@@ -50,6 +50,7 @@ pub fn resolve_ocr_policy(
                         indexing_max_batch_size: 1,
                         indexing_max_batch_tokens: 1,
                         allow_discrete_gpu: true,
+                        ..GovernorHint::default()
                     },
                     policy: ProviderPolicy::Auto,
                     use_gpu_for_background_indexing: settings.use_gpu_for_background_indexing,

@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S3.1, with the design of D7. S3.3, S3.5, and S3.6 are done. Wave 2 is done: the [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md) chose the threads, and
+- **Next:** S3.2, with the design of D7, and then S3.4. S3.1, S3.3, S3.5, and S3.6 are done. Wave 2 is done: the [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md) chose the threads, and
   [ADR-0125](../../adr/0125-the-default-is-economical-and-full-speed-is-fast.md) and [ADR-0126](../../adr/0126-the-first-index-is-timed-at-full-speed.md) are
-  Accepted. No thread of the product follows the plan yet: S3.1 connects it. Each step of Waves 3 and 4 gives the requirements that it finishes the word
+  Accepted. The indexing sessions follow the plan since S3.1; the lanes, the walk, and the ingest do not yet. Each step of Waves 3 and 4 gives the requirements that it finishes the word
   Implemented back (R2, R3, R77, R78; SPEC-0009-R22; SPEC-0012-R71; SPEC-0017-R18).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-core -p seeky-infer -p seeky-bench`
@@ -28,11 +28,10 @@
   - Measure with no build running on the machine. The first attempts of this plan were lost to builds of other agents. With a quiet machine, 24 cases with
     3 accepted runs each took 15 minutes, and the 12 runs of S5 took 5.
   - S3.4: the sample of the thread that asks is right for 4 to 8 threads, and says too much for 16 (report, section 3). Use it for the default mode only.
-  - S3.1 and S3.2: when the user turns full speed on or off, `rebuild_sessions_for_governor_mode` (`crates/seeky-engine/src/engine.rs`) drops the whole text
-    model, with the session of the searches. The next search loads it and waits 1.0 s (measured twice in the application of 2026-12-27, else 14 ms). Only the
-    indexing session has to change.
-  - S3.1 and S3.2: that function runs only from `IndexControl::set_mode`. When full speed ends by itself (`backlog_drained`, `power_lost`), nothing builds the
-    sessions again: the log shows no load. Until they are released, indexing in the default mode keeps the sessions of full speed, so S3.3 needs this too.
+  - The end of the wave has to look at both faults that S3.1 repairs in the application: before it, the first search after a click on full speed waited 1.0 s
+    (else 14 ms), and the log showed no load after full speed had ended by itself.
+  - The amendments of SPEC-0007 §4.3 (`hint` takes the topology, `GovernorHint` has a place) and SPEC-0012-R56 (searches keep their model during a change of
+    mode) go to a reviewer before the pull request of the wave.
 
 ## Context and goal
 
@@ -223,7 +222,7 @@ inference, for text and for OCR. On the CPU, full speed is not slower than the d
 
 ### Wave 3 — The economical default
 
-- [ ] S3.1 The sessions of the text model and of OCR for indexing create their threads through the plan of the mode
+- [x] S3.1 The sessions of the text model and of OCR for indexing create their threads through the plan of the mode
 - [ ] S3.2 The threads of the lanes, the walk of the folders, and the ingest follow the plan and change with the mode
 - [x] S3.3 The default mode does not use a dedicated card, for text and OCR; the new default of the switch; the answer to Q2
 - [ ] S3.4 The check in the running application, with the fallback to CPU Sets; the share by class in `index.summary` and in Diagnostics
@@ -300,6 +299,14 @@ Rollback: Waves 1, 3, and 4 are reverts without data. The switch of the card bri
 None. Q1 and Q2 were answered with the approval (D1, D2).
 
 ## Decisions
+
+### D8 — May a file miss its time limit because the default mode reads it on a slower core? (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: read files outside the plan; double the 20 s of one extraction pass in the economical place; do nothing
+- Chosen: the second. A file that misses the limit without a partial result is skipped for good (SPEC-0008-R10), and nobody should lose a file to save
+  energy. To read files outside the plan would leave a large part of the first index on the performance cores
+- Revert: one constant
 
 ### D7 — How does a change of mode reach sessions and threads that already exist? (2026-12-27)
 
@@ -378,3 +385,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — S3.5 done before S3.1, because it does not depend on it. `CpuShare` had no caller outside its tests, and nothing in the interface read `cpu_share_percent`. A status payload that still has the field loads.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.3 done. The two places that apply the power rule could disagree about which card WebGPU uses, and both took a chosen integrated card for a dedicated one. Now one function answers for both. The three tests that SPEC-0012-R9 names since v0.6 exist.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.6 done before S3.1: the texts, the guide, and the changelog describe Wave 3 as it lands in `main`, in one PR. The texts of the share in Diagnostics belong to S3.4. The look at both themes and both languages in the application comes with the test of the wave.
+- 2026-12-27 — llm:claude-opus-5-6 — S3.1 done. A made-up card in the tests shows both changes of provider, also in the middle of a long file and when full speed ends by itself. Two older faults came up and are repaired: a hint that was taken back before the next batch still counted, and full speed could end when the fast lane was done and the semantic lane had not claimed its first job yet, for example with one large file.

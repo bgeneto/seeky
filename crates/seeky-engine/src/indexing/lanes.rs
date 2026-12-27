@@ -719,6 +719,42 @@ impl FileLaneExecutor {
         }
     }
 
+    /// The model for the windows of a job, when it fills the vector space of
+    /// the job's generation. `Err` is what becomes of the job without one.
+    fn embedder_for(
+        &self,
+        job: &IndexJob,
+        space_key: &str,
+        ocr_partial: bool,
+        ocr: Option<seeky_core::OcrJobSummary>,
+    ) -> Result<Arc<dyn TextEmbedder>, JobExecution> {
+        let Some(embedder) = (self.embedder)() else {
+            return Err(JobExecution::uncommitted(JobOutcome::Failed {
+                reason: JobErrorKind::ModelUnavailable,
+                attempts: job.attempts,
+            }));
+        };
+        // A change of model fills a new generation while the old one still has
+        // jobs. The vectors of one space never enter the other (SPEC-0006-R32),
+        // so what only the model of the old one could compute stays undone.
+        if crate::capability::model_space_key(embedder.descriptor()).as_deref() == Some(space_key) {
+            return Ok(embedder);
+        }
+        if ocr_partial {
+            // The next pages do not need the model.
+            return Err(JobExecution::progress_with(JobOutcome::Done {
+                passages: 0,
+                embedded: 0,
+                cached: 0,
+            })
+            .with_ocr(ocr));
+        }
+        Err(JobExecution::uncommitted(JobOutcome::Skipped {
+            reason: JobErrorKind::ModelUnavailable,
+        })
+        .with_ocr(ocr))
+    }
+
     fn semantic_windows_batch(
         &self,
         job: &IndexJob,
@@ -924,36 +960,13 @@ impl FileLaneExecutor {
                 ocr,
             );
         }
-        let Some(embedder) = (self.embedder)() else {
-            return super::BatchExecution::single(JobExecution::uncommitted(JobOutcome::Failed {
-                reason: JobErrorKind::ModelUnavailable,
-                attempts: job.attempts,
-            }));
+        // Read before the model is asked for, so that no change between the two
+        // is missed.
+        let mut asked_at = self.governor.changes();
+        let mut embedder = match self.embedder_for(job, &space_key, ocr_partial, ocr) {
+            Ok(embedder) => embedder,
+            Err(execution) => return super::BatchExecution::single(execution),
         };
-        // A change of model fills a new generation while the old one still has
-        // jobs. The vectors of one space never enter the other (SPEC-0006-R32),
-        // so what only the model of the old one could compute stays undone.
-        if crate::capability::model_space_key(embedder.descriptor()).as_deref()
-            != Some(space_key.as_str())
-        {
-            if ocr_partial {
-                // The next pages do not need the model.
-                return super::BatchExecution::single(
-                    JobExecution::progress_with(JobOutcome::Done {
-                        passages: 0,
-                        embedded: 0,
-                        cached: 0,
-                    })
-                    .with_ocr(ocr),
-                );
-            }
-            return super::BatchExecution::single(
-                JobExecution::uncommitted(JobOutcome::Skipped {
-                    reason: JobErrorKind::ModelUnavailable,
-                })
-                .with_ocr(ocr),
-            );
-        }
         if !cached_entries.is_empty() {
             let execution = self.commit_vectors(job, generation, cached_entries, None, false);
             if execution.interrupted || (!execution.partial && !execution.completion_committed) {
@@ -975,6 +988,16 @@ impl FileLaneExecutor {
             // already committed stay committed (SPEC-0012-R60).
             if self.control.benchmark_quiesced() {
                 return super::BatchExecution::single(JobExecution::interrupted());
+            }
+            // A long file outlives a mode: full speed that began or ended can
+            // have moved the sessions of the model (SPEC-0012-R56).
+            let changes = self.governor.changes();
+            if changes != asked_at {
+                asked_at = changes;
+                embedder = match self.embedder_for(job, &space_key, ocr_partial, ocr) {
+                    Ok(embedder) => embedder,
+                    Err(execution) => return super::BatchExecution::single(execution),
+                };
             }
             // The provider is asked here, between two windows, where this
             // worker holds no session lock: a status read only copies the
@@ -2977,6 +3000,7 @@ mod tests {
             indexing_max_batch_size: 1,
             indexing_max_batch_tokens: 256,
             allow_discrete_gpu: false,
+            ..GovernorHint::default()
         };
         let scaled = apply_pressure_scale(hint, 50);
         assert_eq!(scaled.indexing_max_batch_size, 1);

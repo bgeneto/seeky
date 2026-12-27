@@ -8,8 +8,8 @@ use crate::exclusions::{
 use crate::indexer;
 use crate::indexing::{
     ChangeKind as IndexChangeKind, Clock, Control, EmbedderSource, EventBus, FileChangeEvent,
-    FileLaneExecutor, Governor, IndexControl, IndexerError, InstanceLock, InstanceLockError,
-    Scheduler, SchedulerConfig,
+    FileLaneExecutor, Governor, HostCpu, IndexControl, IndexerError, InstanceLock,
+    InstanceLockError, PowerStatus, Scheduler, SchedulerConfig,
 };
 use crate::meaning::{Meaning, QueryVector};
 use crate::provider::{
@@ -316,6 +316,10 @@ pub struct StandIns {
     pub volume: Option<(Arc<dyn seeky_store::DiskSpace>, seeky_store::TestHooks)>,
     /// How long an exit waits for a writer that was told to stop.
     pub stop_limit: Option<Duration>,
+    /// The processor and how threads ask for a place on it.
+    pub cpu: Option<HostCpu>,
+    /// Where the governor reads the power source.
+    pub power: Option<Arc<dyn PowerStatus>>,
 }
 
 /// A test opens the same index again. On a computer whose disk stalls for longer than the
@@ -522,6 +526,12 @@ struct Inner {
     /// mode change, backend/policy change, calibration discard) so an in-flight
     /// `ensure_engine` load never publishes a stale embedder into `engine`.
     engine_load_gen: AtomicU64,
+    /// The providers that the model in `engine` was loaded with; `None` for one
+    /// that a test put there.
+    text_policies: Mutex<Option<TextPolicies>>,
+    /// The mode or the switch for the card changed: the next indexing job
+    /// selects the providers of the text model again.
+    text_reselect: AtomicBool,
     /// When the text model leaves memory (SPEC-0007-R68); also hears from the
     /// model runtime that an accelerator failed.
     text_model_use: Arc<TextModelUse>,
@@ -1309,31 +1319,56 @@ fn build_installed_ocr_engine(
     report_provider_refusals(state, &decision.refusals, &key);
     let engine = registry.load_ocr_engine(
         &manifest,
-        &session_config_with_hint(decision.policy, state.control.mode().hint()),
+        &session_config_with_hint(decision.policy, state.control.hint()),
     )?;
     Ok(Some(engine))
 }
 
-/// Rebuild the sessions a governor mode change can move (SPEC-0012-R55, R58).
-///
-/// A pause or a resume changes whether the text embedder holds an indexing
-/// session at all, and full speed changes the hint both components read, so the
-/// cached text session is dropped (the next claim rebuilds it) and an installed
-/// OCR session is released to reload lazily on the next OCR job with the
-/// updated governor hint. Nothing here persists a mode.
-fn rebuild_sessions_for_governor_mode(state: &Arc<Inner>) {
-    // Only when an installed model can replace the session: a missing model must
-    // not cost the app the embedder it already serves queries with, and a test
-    // harness injects one that has nothing to reload from.
-    if text_model_dir(state).is_ok() {
-        state.engine_load_gen.fetch_add(1, Ordering::SeqCst);
-        if let Ok(mut slot) = state.engine.lock() {
-            *slot = None;
-        }
-        state.control.wake();
+/// Let the sessions of the indexing follow a change of mode (SPEC-0012-R55,
+/// R56): full speed began or ended, or a pause ended. It may run on a lane
+/// thread, so it loads nothing and waits for nothing. Nothing here persists a
+/// mode.
+fn follow_mode_change(state: &Inner) {
+    reselect_text_model(state);
+    release_ocr_engine(state);
+}
+
+/// A change of the mode or of the switch for the card can move the sessions of
+/// the text model. The next indexing job selects the providers again. The
+/// indexing session goes now, with its memory and threads; searches keep their
+/// model.
+fn reselect_text_model(state: &Inner) {
+    // Only when an installed model can be loaded again: a test may inject one
+    // that cannot.
+    if text_model_dir(state).is_err() {
+        return;
     }
-    if state.ocr.active_identity().is_some() {
-        let _ = state.ocr.release_now();
+    state.text_reselect.store(true, Ordering::SeqCst);
+    // A load that is under way chose before this change.
+    state.engine_load_gen.fetch_add(1, Ordering::SeqCst);
+    if let Some(model) = state.engine.lock().ok().and_then(|slot| slot.clone()) {
+        // Does not wait for a batch: the next one rebuilds the session anyway.
+        model.release_indexing_session();
+    }
+    state.control.wake();
+}
+
+/// Release the OCR engine; the next page or file loads one for the mode in
+/// force.
+fn release_ocr_engine(state: &Inner) {
+    if state.ocr.try_release_now() {
+        return;
+    }
+    // An engine that is loading holds its slot for the whole load. The caller
+    // may be a lane, so another thread waits for it.
+    let ocr = Arc::clone(&state.ocr);
+    let spawned = std::thread::Builder::new()
+        .name("seeky-ocr-release".into())
+        .spawn(move || {
+            ocr.release_now();
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(error = %error, "the OCR engine of the mode before stays loaded");
     }
 }
 
@@ -1384,7 +1419,8 @@ fn release_lost_accelerator(state: &Inner) -> bool {
 /// The text model for an indexing job. It is loaded when the slot is empty (at
 /// open, after a backend or provider-policy change emptied it, or after an idle
 /// release), so indexing never depends on a search having loaded it first. A
-/// failed load is retried at most every `MODEL_LOAD_RETRY`.
+/// failed load is retried at most every `MODEL_LOAD_RETRY`. After a change of
+/// the mode it may be replaced by one on other providers.
 fn indexing_model(
     state: &Inner,
     load: impl FnOnce(&Inner) -> Result<()>,
@@ -1392,7 +1428,15 @@ fn indexing_model(
     release_lost_accelerator(state);
     let loaded = || state.engine.lock().ok().and_then(|slot| slot.clone());
     let model = if let Some(model) = loaded() {
-        model
+        if state.text_reselect.swap(false, Ordering::SeqCst) {
+            if let Err(error) = replace_moved_text_model(state) {
+                // The flag stays off: the next change tries again.
+                tracing::warn!(error = %error, "the text model stays on the providers it has");
+            }
+            loaded().unwrap_or(model)
+        } else {
+            model
+        }
     } else {
         let last_failure = &state.model_load_last_failure;
         if last_failure
@@ -1479,6 +1523,7 @@ pub(crate) fn session_config_with_hint(
     SessionConfig {
         provider_policy: policy,
         indexing_intra_op_threads: hint.indexing_threads.max(1),
+        indexing_placement: hint.indexing_placement,
         indexing_max_batch_size: hint.indexing_max_batch_size.max(1),
         indexing_max_batch_tokens: hint.indexing_max_batch_tokens.max(1),
         ..SessionConfig::default()
@@ -1843,7 +1888,7 @@ fn indexing_accelerator_allowed(
     chosen_gpu: Option<&seeky_core::GpuInfo>,
     settings: &ProviderSettings,
 ) -> bool {
-    if status.hint().allow_discrete_gpu || !webgpu_uses_dedicated_gpu(profile, chosen_gpu) {
+    if status.allow_discrete_gpu || !webgpu_uses_dedicated_gpu(profile, chosen_gpu) {
         return true;
     }
     let profile_power = profile.map_or(seeky_core::PowerState::Unknown, |profile| profile.power);
@@ -1872,7 +1917,7 @@ fn session_decision_for_workload(
         profile: snapshot.profile.as_ref(),
         availability: &snapshot.availability,
         measurements: &snapshot.measurements,
-        governor: governor_status.hint(),
+        governor: state.control.hint(),
         chosen_gpu: snapshot.chosen_gpu.as_ref(),
     };
     session_decision(
@@ -2308,6 +2353,105 @@ fn text_model_dir(state: &Inner) -> Result<PathBuf> {
         .ok_or(EngineError::AssetUnavailable(ASSET_MODEL))
 }
 
+/// The providers of the query session of the text model, and of its indexing
+/// session when they differ.
+type TextPolicies = (ProviderPolicy, Option<ProviderPolicy>);
+
+/// One load of the text model: the installed pack, and the providers that the
+/// mode and the settings in force choose for it.
+struct TextSelection {
+    registry: Arc<ModelRegistry>,
+    manifest: seeky_infer::ValidatedManifest,
+    key: SelectionKey,
+    backend: Backend,
+    decision: SessionDecision,
+    policies: TextPolicies,
+}
+
+fn select_text_model(state: &Inner) -> Result<TextSelection> {
+    let model_dir = text_model_dir(state)?;
+    let registry = provider_registry(state)?;
+    let manifest = registry.inspect_manifest(&model_dir, false)?;
+    let backend = backend_from_state(state)?;
+    let settings = state
+        .provider_settings
+        .read()
+        .map(|settings| settings.clone())
+        .unwrap_or_default();
+    let key = selection_key(manifest.manifest(), SelectionComponent::TextEmbedder);
+    let decision = session_decision_for(
+        state,
+        &registry,
+        &settings,
+        backend,
+        &key.revision,
+        &key.variant_id,
+        ComponentWorkloads::QueryAndIndexing,
+    );
+    // Both workloads are selected even while paused, so the diagnostics show the
+    // measured winner; the indexing session exists only while the indexer runs
+    // (SPEC-0012-R58).
+    let paused = state.control.mode().mode == seeky_core::GovernorMode::Paused;
+    let policies = decision.session_policies(paused);
+    Ok(TextSelection {
+        registry,
+        manifest,
+        key,
+        backend,
+        decision,
+        policies,
+    })
+}
+
+/// Load what `selection` chose and put it in the slot, also in place of a model
+/// that searches use meanwhile. `None` when the choice changed while it loaded:
+/// nothing was published, and the caller selects again. The caller holds
+/// `engine_load`.
+fn load_into_slot(
+    state: &Inner,
+    selection: &TextSelection,
+    load_gen: u64,
+) -> Result<Option<seeky_core::ActiveModelDescriptor>> {
+    // The text embedder serves each workload from its own session (R52), so
+    // a split selection is not a refusal here.
+    report_provider_refusals(state, &selection.decision.refusals, &selection.key);
+    state
+        .text_asks_accelerator
+        .store(selection.decision.asks_accelerator(), Ordering::SeqCst);
+    let (policy, indexing_policy) = selection.policies;
+    let mut config = session_config_with_hint(policy, state.control.hint());
+    config.indexing_provider_policy = indexing_policy;
+    let embedder = selection
+        .registry
+        .load_text_embedder(&selection.manifest, &config)
+        .map_err(|error| {
+            let error = EngineError::from(error);
+            crate::diagnostics::model_load_failed(&selection.key.revision, &error);
+            error
+        })?;
+    let descriptor = embedder.descriptor().clone();
+    let before = {
+        let mut slot = state
+            .engine
+            .lock()
+            .map_err(|_| internal!("engine lock poisoned"))?;
+        if state.engine_load_gen.load(Ordering::SeqCst) != load_gen {
+            // Governor mode or provider policy changed mid-load; do not
+            // publish the stale embedder into `state.engine`.
+            return Ok(None);
+        }
+        if let Ok(mut policies) = state.text_policies.lock() {
+            *policies = Some(selection.policies);
+        }
+        state.text_model_use.fresh();
+        slot.replace(embedder)
+    };
+    // Outside the lock: a search does not wait while its sessions close.
+    drop(before);
+    crate::diagnostics::model_loaded(&descriptor);
+    Ok(Some(descriptor))
+}
+
 fn ensure_engine(state: &Inner) -> Result<()> {
     {
         let slot = state
@@ -2333,68 +2477,48 @@ fn ensure_engine(state: &Inner) -> Result<()> {
             }
         }
         let load_gen = state.engine_load_gen.load(Ordering::SeqCst);
-        let model_dir = text_model_dir(state)?;
-        let registry = provider_registry(state)?;
-        let manifest = registry.inspect_manifest(&model_dir, false)?;
-        let backend = backend_from_state(state)?;
-        let settings = state
-            .provider_settings
-            .read()
-            .map(|settings| settings.clone())
-            .unwrap_or_default();
-        let key = selection_key(manifest.manifest(), SelectionComponent::TextEmbedder);
-        let decision = session_decision_for(
-            state,
-            &registry,
-            &settings,
-            backend,
-            &key.revision,
-            &key.variant_id,
-            ComponentWorkloads::QueryAndIndexing,
-        );
-        // The text embedder serves each workload from its own session (R52), so
-        // a split selection is not a refusal here.
-        report_provider_refusals(state, &decision.refusals, &key);
-        state
-            .text_asks_accelerator
-            .store(decision.asks_accelerator(), Ordering::SeqCst);
-        let hint = state.control.mode().hint();
-        // Both workloads are selected even while paused, so the diagnostics show the
-        // measured winner; the indexing session exists only while the indexer runs
-        // (SPEC-0012-R58).
-        let paused = state.control.mode().mode == seeky_core::GovernorMode::Paused;
-        let (policy, indexing_policy) = decision.session_policies(paused);
-        let mut config = session_config_with_hint(policy, hint);
-        config.indexing_provider_policy = indexing_policy;
-        let embedder = match registry.load_text_embedder(&manifest, &config) {
-            Ok(embedder) => embedder,
+        let selection = select_text_model(state)?;
+        match load_into_slot(state, &selection, load_gen) {
+            Ok(Some(descriptor)) => {
+                return take_up_text_model(state, &descriptor, selection.backend);
+            }
+            // Retry with the new mode or policy.
+            Ok(None) => {}
             Err(error) => {
                 // Parity-on-load rejected the installed assets (SPEC-0005-R17):
                 // the semantic capability becomes `Failed` and keeps lexical search
                 // (SPEC-0013-R17, R21).
-                report_semantic_parity(state, backend, false);
-                let error = EngineError::from(error);
-                crate::diagnostics::model_load_failed(&key.revision, &error);
+                report_semantic_parity(state, selection.backend, false);
                 return Err(error);
             }
-        };
-        let descriptor = embedder.descriptor().clone();
-        {
-            let mut slot = state
-                .engine
-                .lock()
-                .map_err(|_| internal!("engine lock poisoned"))?;
-            if state.engine_load_gen.load(Ordering::SeqCst) != load_gen {
-                // Governor mode or provider policy changed mid-load; do not
-                // publish the stale embedder into `state.engine`, retry with
-                // the new mode instead.
-                continue;
-            }
-            *slot = Some(embedder);
-            state.text_model_use.fresh();
         }
-        crate::diagnostics::model_loaded(&descriptor);
-        return take_up_text_model(state, &descriptor, backend);
+    }
+}
+
+/// The mode or the switch for the card changed since the text model was loaded.
+/// When that moves one of its sessions to another provider, load the model again
+/// beside the old one, which serves searches until the new one is ready
+/// (SPEC-0012-R56). A load that fails leaves the old one.
+fn replace_moved_text_model(state: &Inner) -> Result<()> {
+    let _load_guard = state
+        .engine_load
+        .lock()
+        .map_err(|_| internal!("engine load lock poisoned"))?;
+    loop {
+        let load_gen = state.engine_load_gen.load(Ordering::SeqCst);
+        let selection = select_text_model(state)?;
+        let loaded = state
+            .text_policies
+            .lock()
+            .map(|policies| *policies)
+            .unwrap_or_default();
+        // The same providers: the hint of the mode is all that the model needs.
+        if loaded.is_none_or(|loaded| loaded == selection.policies) {
+            return Ok(());
+        }
+        if let Some(descriptor) = load_into_slot(state, &selection, load_gen)? {
+            return take_up_text_model(state, &descriptor, selection.backend);
+        }
     }
 }
 
@@ -3535,6 +3659,8 @@ impl Engine {
             extraction: injected_extraction,
             volume,
             stop_limit,
+            cpu,
+            power,
         } = stand_ins;
         // The memory that other programs leave free decides nothing in a unit test,
         // or in a test with a made-up model.
@@ -3696,13 +3822,26 @@ impl Engine {
                 None => seeky_extract::InProcessExtraction::new(),
             })
         });
-        let governor = Governor::new(
+        let cpu = cpu.unwrap_or_else(|| {
+            let topology = seeky_infer::cpu_topology().clone();
+            // A test with a made-up model places none of its threads.
+            if made_up {
+                HostCpu::without_placing(topology)
+            } else {
+                HostCpu {
+                    topology,
+                    placer: Arc::new(seeky_infer::SystemPlacer),
+                }
+            }
+        });
+        let governor = Governor::with_cpu(
             GovernorCeilings::default(),
-            Arc::new(crate::indexing::SystemPower),
+            power.unwrap_or_else(|| Arc::new(crate::indexing::SystemPower)),
             events_bus.clone(),
             control_channel.clone(),
             clock.clone(),
             start_paused,
+            cpu,
         );
         // The engine state is bound below, once it exists.
         let engine_state: Arc<std::sync::OnceLock<std::sync::Weak<Inner>>> =
@@ -3767,6 +3906,10 @@ impl Engine {
                     benchmark_quiesced: Arc::new({
                         let control = control_channel.clone();
                         move || control.benchmark_quiesced()
+                    }),
+                    governor_changes: Arc::new({
+                        let governor = governor.clone();
+                        move || governor.changes()
                     }),
                 },
             ))
@@ -3876,6 +4019,8 @@ impl Engine {
             engine: engine_slot,
             engine_load: Mutex::new(()),
             engine_load_gen: AtomicU64::new(0),
+            text_policies: Mutex::new(None),
+            text_reselect: AtomicBool::new(false),
             text_model_use: Arc::default(),
             benchmark_lock: Mutex::new(()),
             calibration_epoch: AtomicU64::new(0),
@@ -3972,13 +4117,13 @@ impl Engine {
             inner,
             lock: Arc::new(Mutex::new(opening.lock.take())),
         };
-        // SPEC-0012-R55: a governor mode change can move OCR's provider, so the
-        // engine rebuilds an installed OCR session when the mode changes.
+        // SPEC-0012-R55: a change of mode can move a session of the indexing to
+        // another provider, whoever made the change.
         {
             let weak = Arc::downgrade(&engine.inner);
             engine.inner.control.set_mode_change_hook(Arc::new(move || {
                 if let Some(state) = weak.upgrade() {
-                    rebuild_sessions_for_governor_mode(&state);
+                    follow_mode_change(&state);
                 }
             }));
         }
@@ -5138,9 +5283,9 @@ impl Engine {
 
     /// Persist `providers.use_gpu_for_background_indexing` (SPEC-0012-R9).
     ///
-    /// When the value changes and the policy allows an accelerator, invalidates
-    /// the cached text embedder and wakes the scheduler so indexing re-evaluates
-    /// its provider.
+    /// When the value changes and the policy allows an accelerator, the next
+    /// indexing job selects the provider of the text model again. Searches keep
+    /// the loaded model meanwhile.
     ///
     /// # Errors
     ///
@@ -5156,12 +5301,7 @@ impl Engine {
             && effective_policy(&self.inner, backend_from_state(&self.inner)?)
                 != ProviderPolicy::Explicit(ProviderKind::Cpu)
         {
-            *self
-                .inner
-                .engine
-                .lock()
-                .map_err(|_| internal!("engine lock poisoned"))? = None;
-            self.inner.control.wake();
+            reselect_text_model(&self.inner);
         }
         // OCR follows the same rule, so an installed engine is rebuilt only when
         // the flag actually changed (SPEC-0012-R49).
@@ -9944,6 +10084,23 @@ mod tests {
             hardware_vendors: token,
         };
         assert!(profile.declares_webgpu());
+    }
+
+    // SPEC-0007-R77: the load of a model, the OCR one too, asks for the threads
+    // and the place of the hint.
+    #[test]
+    fn a_load_carries_the_placement_of_the_mode() {
+        let hint = seeky_core::GovernorHint {
+            indexing_threads: 3,
+            indexing_placement: seeky_core::ThreadPlacement {
+                cores: seeky_core::CoreChoice::Efficient,
+                ..seeky_core::ThreadPlacement::default()
+            },
+            ..seeky_core::GovernorHint::default()
+        };
+        let config = session_config_with_hint(ProviderPolicy::Auto, hint);
+        assert_eq!(config.indexing_intra_op_threads, 3);
+        assert_eq!(config.indexing_placement, hint.indexing_placement);
     }
 
     // SPEC-0012-R9, plan S4.1's leftover at this call site: a host whose power

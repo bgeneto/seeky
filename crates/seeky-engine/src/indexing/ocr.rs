@@ -504,6 +504,16 @@ impl OcrEngineSlot {
         }
     }
 
+    /// [`Self::unload`] that does not wait: `None` while a load holds the slot.
+    fn try_unload(&self) -> Option<bool> {
+        let mut state = self.state.try_lock().ok()?;
+        let loaded = matches!(&*state, SlotState::Loaded(_));
+        if loaded {
+            *state = SlotState::Unloaded;
+        }
+        Some(loaded)
+    }
+
     /// The engine, loading it on first use.
     ///
     /// # Errors
@@ -672,6 +682,9 @@ pub struct OcrPassHooks {
     /// Whether the speed-test guard is held (SPEC-0012-R60): stop before the
     /// next page as a counted partial, never as the user's pause.
     pub benchmark_quiesced: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// A count that each published change of the governor advances. After one
+    /// the pass asks for the engine again (SPEC-0012-R55).
+    pub governor_changes: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 impl Default for OcrPassHooks {
@@ -680,6 +693,7 @@ impl Default for OcrPassHooks {
             yield_to_queries: Arc::new(|| {}),
             report_activity: Arc::new(|_| {}),
             benchmark_quiesced: Arc::new(|| false),
+            governor_changes: Arc::new(|| 0),
         }
     }
 }
@@ -808,6 +822,12 @@ impl OcrPass {
         self.engine.unload()
     }
 
+    /// [`Self::release_now`] that does not wait for a load: `None` while one is
+    /// under way.
+    pub(crate) fn try_release_now(&self) -> Option<bool> {
+        self.engine.try_unload()
+    }
+
     /// Run one file's pass. Never panics on a malformed stored record.
     ///
     /// A stored page of this version of the file and of this engine counts and is
@@ -855,7 +875,7 @@ impl OcrPass {
         }
         let was_loaded = self.engine.is_loaded();
         let total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
-        let reader = self.reader(request.language, total);
+        let mut reader = self.reader(request.language, total);
         if let Reader::Nothing {
             page,
             file,
@@ -871,11 +891,11 @@ impl OcrPass {
         if cold_load {
             self.touch_last_used();
         }
-        let progress = match self.read_pages(&request, &candidates, &stored, &reader, image_filter)
-        {
-            Ok(progress) => progress,
-            Err(interrupt) => return OcrOutcome::Deferred { interrupt },
-        };
+        let progress =
+            match self.read_pages(&request, &candidates, &stored, &mut reader, image_filter) {
+                Ok(progress) => progress,
+                Err(interrupt) => return OcrOutcome::Deferred { interrupt },
+            };
         OcrOutcome::Finished(self.commit(
             &request,
             &candidates,
@@ -916,10 +936,14 @@ impl OcrPass {
             };
             return nothing(page, file, None);
         }
+        // Read before the engine is asked for, so that no change between the
+        // two is missed.
+        let asked_at = (self.hooks.governor_changes)();
         match self.engine.engine() {
             Ok(engine) => Reader::Engine {
                 identity: OcrActiveIdentity::of(engine.as_ref(), self.config.preprocessing_version),
                 engine,
+                asked_at,
             },
             // Degrade to ImageOnly with one typed report and no retry loop (R27).
             Err(failure) => nothing(
@@ -936,11 +960,13 @@ impl OcrPass {
         request: &OcrPassRequest<'_>,
         candidates: &[u32],
         stored: &Stored,
-        reader: &Reader,
+        reader: &mut Reader,
         image_filter: Option<&ImageOcrFilterConfig>,
     ) -> Result<Progress, OcrInterrupt> {
         let version = request.store.file_version();
-        let identity = reader.identity();
+        // The same for the whole pass, whichever engine reads a page.
+        let identity = reader.identity().cloned();
+        let identity = identity.as_ref();
         let total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
         let started = self.clock.now_ms();
         let mut progress = Progress {
@@ -996,6 +1022,7 @@ impl OcrPass {
                 progress.pending = progress.pending.saturating_add(1);
                 continue;
             }
+            self.follow_the_governor(reader);
             (self.hooks.report_activity)(Some(LaneWork {
                 activity: LaneActivity::Ocr {
                     page: *page,
@@ -1060,6 +1087,31 @@ impl OcrPass {
         }
         (self.hooks.report_activity)(None);
         Ok(progress)
+    }
+
+    /// A change of the mode can move the engine to another processor, so after
+    /// one the slot is asked again. An engine of another identity stays out: the
+    /// pages of one file come from one engine (R19).
+    fn follow_the_governor(&self, reader: &mut Reader) {
+        let Reader::Engine {
+            engine,
+            identity,
+            asked_at,
+        } = reader
+        else {
+            return;
+        };
+        let changes = (self.hooks.governor_changes)();
+        if changes == *asked_at {
+            return;
+        }
+        *asked_at = changes;
+        if let Ok(current) = self.engine.engine()
+            && OcrActiveIdentity::of(current.as_ref(), self.config.preprocessing_version)
+                == *identity
+        {
+            *engine = current;
+        }
     }
 
     /// Clear the reported activity of a pass that ends without a result.
@@ -1428,6 +1480,8 @@ enum Reader {
     Engine {
         engine: Arc<dyn OcrEngine>,
         identity: OcrActiveIdentity,
+        /// The count of governor changes when the engine was asked for.
+        asked_at: u64,
     },
     /// Nothing can recognize: stored pages are only compared (SPEC-0009-R14).
     Nothing {

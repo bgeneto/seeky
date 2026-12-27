@@ -20,7 +20,7 @@ use seeky_engine::indexing::{
 use seeky_extract::{
     OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrUnavailableReason, PageImage, RasterError,
 };
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The lazy loader an `OcrEngineSlot` is built over.
@@ -827,6 +827,7 @@ fn ocr_pass_yields_to_an_active_query_between_pages() {
         }),
         report_activity: Arc::new(|_| {}),
         benchmark_quiesced: Arc::new(|| false),
+        ..OcrPassHooks::default()
     };
     let harness = Harness::with_mode_hooks(
         OcrRunConfig::default(),
@@ -898,6 +899,62 @@ fn ocr_pass_paused_mid_pass_commits_completed_pages() {
     assert_eq!(store.writes().len(), 1, "the finished page is committed");
 }
 
+// SPEC-0012-R55, SPEC-0009-R19: a change of the mode can move the engine to
+// another processor while a long file is read. The next page uses the engine of
+// the new mode; another engine stays out of the file.
+#[test]
+fn ocr_pass_asks_for_the_engine_again_after_a_change_of_the_governor() {
+    for (revision, first_reads, second_reads) in [
+        ("2ba1506", vec![1], vec![2, 3]),
+        ("another", vec![1, 2, 3], vec![]),
+    ] {
+        let mut second = FakeEngine::new();
+        second.identity = OcrCapabilityIdentity::Asset {
+            asset_id: "ocr/ppocrv6-tiny".into(),
+            revision: revision.into(),
+        };
+        let engines = [Arc::new(FakeEngine::new()), Arc::new(second)];
+        let loader: EngineLoader = Arc::new({
+            let engines = engines.clone();
+            let loads = AtomicUsize::new(0);
+            move || {
+                let load = loads.fetch_add(1, Ordering::SeqCst).min(1);
+                Some(Arc::clone(&engines[load]) as Arc<dyn OcrEngine>)
+            }
+        });
+        let changes = Arc::new(AtomicU64::new(0));
+        let hooks = OcrPassHooks {
+            governor_changes: Arc::new({
+                let changes = Arc::clone(&changes);
+                move || changes.load(Ordering::SeqCst)
+            }),
+            ..OcrPassHooks::default()
+        };
+        let harness = Harness::with_mode_hooks(
+            OcrRunConfig::default(),
+            OcrAvailability::Ready,
+            steady(GovernorMode::Default),
+            hooks,
+            Some(loader),
+        );
+        // As the engine does while the first page is read: it releases the
+        // engine, and the change is counted.
+        let slot = Arc::clone(&harness.slot);
+        let source = FakePages::new().on_page(Arc::new(move |page| {
+            if page == 1 {
+                slot.unload();
+                changes.store(1, Ordering::SeqCst);
+            }
+        }));
+        let store = FakeStore::default();
+        let outcome =
+            finished(harness.run_with(1, &[1, 2, 3], &[0, 0, 0], Some("en"), &source, &store));
+        assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 3 });
+        assert_eq!(engines[0].calls(), first_reads);
+        assert_eq!(engines[1].calls(), second_reads);
+    }
+}
+
 // SPEC-0012-R60, SPEC-0009-R34: the speed-test guard is not the user's pause;
 // a pass that sees it between pages commits the pages done and keeps the rest.
 #[test]
@@ -910,6 +967,7 @@ fn ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken() {
             let quiesced = Arc::clone(&quiesced);
             move || quiesced.load(Ordering::SeqCst)
         }),
+        ..OcrPassHooks::default()
     };
     let source = FakePages::new().on_page(Arc::new({
         let quiesced = Arc::clone(&quiesced);
