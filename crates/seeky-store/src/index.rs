@@ -434,7 +434,7 @@ impl Expression {
     /// the end of each form (SPEC-0010-R79, R82). The word as typed is one more
     /// spelling of the word itself when FTS5 does not fold it like the forms.
     fn concept(&mut self, number: u8, concept: &Concept, start: bool, shortest: usize) {
-        if let Some(typed) = typed_spelling(concept) {
+        if let Some(typed) = typed_spelling(&concept.word) {
             self.phrase(number, typed, start, shortest);
         }
         for (at, form) in concept.forms.iter().enumerate() {
@@ -460,11 +460,11 @@ impl Expression {
     }
 }
 
-/// The word as typed, when it has a letter that FTS5 keeps and the forms of
+/// `word` as typed, when it has a letter that FTS5 keeps and the forms of
 /// the analyzer write otherwise: `ß`, `ø`, `ł`, and capitals that are younger
 /// than the tables of FTS5. The fold changes such a letter, and it is no ASCII
 /// letter with a diacritic, which FTS5 removes itself (SPEC-0006-R45).
-fn typed_spelling(concept: &Concept) -> Option<&str> {
+fn typed_spelling(word: &str) -> Option<&str> {
     let kept = |letter: char| {
         if letter.is_ascii() || !letter.is_alphanumeric() {
             return false;
@@ -476,11 +476,47 @@ fn typed_spelling(concept: &Concept) -> Option<&str> {
         !base.is_some_and(|base| base.is_ascii())
             && seeky_core::fold(letter.encode_utf8(&mut [0; 4])) != letter.to_string()
     };
-    concept
-        .word
-        .chars()
-        .any(kept)
-        .then_some(concept.word.as_str())
+    word.chars().any(kept).then_some(word)
+}
+
+/// The most words of one quote whose spellings are mixed freely: each of them
+/// doubles the number of phrases.
+const MIXED_WORDS: usize = 6;
+
+/// The `MATCH` expression of the words of a strict query, one behind the other,
+/// each in either spelling (SPEC-0006-R45, SPEC-0010-R61). With more than
+/// [`MIXED_WORDS`] words of two spellings, all of them are asked as typed, or
+/// all written out.
+pub(crate) fn exact_phrase(words: &[String]) -> String {
+    let spellings: Vec<(Option<&str>, String)> = words
+        .iter()
+        .map(|word| (typed_spelling(word), seeky_core::fold(word)))
+        .collect();
+    let twofold = spellings
+        .iter()
+        .filter(|(typed, _)| typed.is_some())
+        .count();
+    // One bit of `choice` says for one word whether it is written out.
+    let bits = if twofold <= MIXED_WORDS { twofold } else { 1 };
+    let phrase = |choice: usize| {
+        let mut bit = 0;
+        let words: Vec<&str> = spellings
+            .iter()
+            .map(|(typed, folded)| {
+                let Some(typed) = typed else {
+                    return folded.as_str();
+                };
+                let written_out = (choice >> bit) & 1 == 1;
+                bit = (bit + 1).min(bits - 1);
+                if written_out { folded } else { typed }
+            })
+            .collect();
+        quoted(&words.join(" "))
+    };
+    (0..1_usize << bits)
+        .map(phrase)
+        .collect::<Vec<_>>()
+        .join(" OR ")
 }
 
 /// `text` as one FTS5 phrase. FTS5 reads an expression up to its first NUL.
@@ -510,7 +546,7 @@ fn decide_starts(
     };
     for (start, concept) in by_start.iter_mut().zip(concepts) {
         // The index has the word itself when it has either spelling.
-        let typed = typed_spelling(concept);
+        let typed = typed_spelling(&concept.word);
         let word = concept.forms.first();
         *start = concept.by_its_start(|form| {
             has(form)

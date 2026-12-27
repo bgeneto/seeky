@@ -246,6 +246,12 @@ records it covers (`--corpus`, `--set`, `--review`, `--reviewer`); see
 `docs/benchmarks/sdc-v1-second-review.md` for the verdict rules. A model
 reviewer's own drafts carry the SHA-256 of the review prompt block.
 
+A passage that gets the grade 0 also leaves the evidence of its file, and the
+file record becomes the reviewer's own draft. If the file record is verified,
+it is disputed instead and the passage keeps its grade. A log that leaves a
+file of grade 2 or 3 with text without evidence is refused, and nothing is
+written: change the file grade or the passage grade in the log.
+
 Two reviewers disagree when the second one says `reject`, `fix_query`, or
 `needs_adjudication` about a query that another one verified, or gives a
 verified record another grade. The record stays as it is,

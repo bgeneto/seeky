@@ -713,18 +713,20 @@ impl fmt::Debug for LexicalAnswer {
 /// A strict Boolean/phrase predicate over indexed documents (ADR-0055, SPEC-0010-R59).
 ///
 /// Terms match whole case- and diacritic-folded tokens at document scope;
-/// phrases match contiguous folded token sequences within a passage.
+/// phrases match contiguous folded token sequences within a passage. A term is
+/// kept as typed, because the full text keeps some letters that the fold writes
+/// out (SPEC-0006-R45): each reader folds it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "op")]
 pub enum BooleanExpr {
-    /// Whole folded token present in at least one passage of the document.
+    /// Whole token present in at least one passage of the document.
     Term {
-        /// Folded token; never logged.
+        /// Token as typed; never logged.
         term: String,
     },
-    /// Contiguous sequence of folded tokens present in at least one passage.
+    /// Contiguous sequence of tokens present in at least one passage.
     Phrase {
-        /// Folded tokens in order; never logged.
+        /// Tokens as typed, in order; never logged.
         terms: Vec<String>,
     },
     /// Every child expression must hold for the document.

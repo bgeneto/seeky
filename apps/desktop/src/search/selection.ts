@@ -1,7 +1,7 @@
 // Selection, roving focus, and the anchor reconcile rule (SPEC-0014-R20,
 // R28, R136). Pure: a selection is a row key, never an index, so a reorder
 // that inserts hits above it does not move it.
-import { docOfKey, type ResultRow } from "./emissions.ts";
+import type { ResultRow } from "./emissions.ts";
 
 /** Which key moved the selection (SPEC-0014-R28). */
 export type SelectionKey =
@@ -91,18 +91,13 @@ export function selectAt(
 
 /**
  * The index of the row that now holds what `key` named, or -1 (R136): the row
- * itself, else a row of its document, else a row that has the document as one
- * of its copies.
+ * itself, else a row that has the document as one of its copies.
  */
 export function rowIndex(rows: readonly ResultRow[], key: string): number {
   const same = indexOf(rows, key);
   if (same >= 0) return same;
-  const docId = docOfKey(key);
-  const document = rows.findIndex((row) => row.hit.doc_id === docId);
-  if (document >= 0) return document;
   return rows.findIndex(
-    (row) =>
-      row.hit.copies?.files.some((file) => file.doc_id === docId) === true,
+    (row) => row.hit.copies?.files.some((file) => file.doc_id === key) === true,
   );
 }
 

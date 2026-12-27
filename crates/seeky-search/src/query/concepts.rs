@@ -107,13 +107,15 @@ fn gather(found: Vec<Occurrence>) -> Reading {
     }
 }
 
-/// The terms that a strict predicate asks for.
-fn collect_terms<'a>(expr: &'a BooleanExpr, terms: &mut HashSet<&'a str>) {
+/// The terms that a strict predicate asks for, folded.
+fn collect_terms(expr: &BooleanExpr, terms: &mut HashSet<String>) {
     match expr {
         BooleanExpr::Term { term } => {
-            terms.insert(term);
+            terms.insert(fold(term));
         }
-        BooleanExpr::Phrase { terms: phrase } => terms.extend(phrase.iter().map(String::as_str)),
+        BooleanExpr::Phrase { terms: phrase } => {
+            terms.extend(phrase.iter().map(|term| fold(term)));
+        }
         BooleanExpr::And { children } | BooleanExpr::Or { children } => {
             for child in children {
                 collect_terms(child, terms);
@@ -132,7 +134,7 @@ struct Run {
 
 struct Reader<'a> {
     extensions: &'a [String],
-    strict_terms: HashSet<&'a str>,
+    strict_terms: HashSet<String>,
     /// The whole query is in capitals, so capitals say nothing about a word.
     shouted: bool,
     found: Vec<Occurrence>,
@@ -154,9 +156,7 @@ impl Reader<'_> {
             None => ConceptKind::Word,
         };
         if !self.strict_terms.is_empty()
-            && tokens
-                .iter()
-                .all(|token| self.strict_terms.contains(token.as_str()))
+            && tokens.iter().all(|token| self.strict_terms.contains(token))
         {
             let itself = folded(&tokens.join(" "));
             let mut found = occurrence(typed, vec![itself], kind, WordStart::Never);
@@ -673,6 +673,11 @@ mod tests {
             list([&["contratos"], &["de"], &["notafiscal123"]])
         );
         assert_eq!(forms("+e-mail"), list([&["e mail"]]));
+        // However it is typed.
+        assert_eq!(
+            forms("+Contratos \"Relatórios Straße\""),
+            list([&["contratos"], &["relatorios"], &["strasse"]])
+        );
         let analysis = analysis("casas +contratos -aluguel", true);
         let starts: Vec<WordStart> = analysis.concepts.iter().map(|c| c.start).collect();
         assert_eq!(starts, [WordStart::WhenAlone, WordStart::Never]);

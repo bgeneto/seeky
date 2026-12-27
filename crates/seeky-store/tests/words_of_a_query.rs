@@ -7,8 +7,8 @@ mod common;
 
 use common::TestDir;
 use seeky_core::{
-    Concept, ConceptKind, FileId, FileSet, LexicalAnswer, LexicalQuery, PassageId, TextCounts,
-    UnitFilter, WordStart,
+    BooleanExpr, Concept, ConceptKind, FileId, FileSet, LexicalAnswer, LexicalQuery, PassageId,
+    TextCounts, UnitFilter, WordStart,
 };
 use seeky_store::{ReadSnapshot, Store, TestHooks, WriteCommand};
 
@@ -289,4 +289,99 @@ fn a_later_read_of_the_evidence_takes_the_files_as_they_are() {
     let evidence = answer.evidence.expect("evidence");
     let words = evidence.word_passages(&[unit.1], &snapshot).expect("words");
     assert_eq!(words, []);
+}
+
+fn term(word: &str) -> BooleanExpr {
+    BooleanExpr::Term { term: word.into() }
+}
+
+fn phrase(words: &[&str]) -> BooleanExpr {
+    BooleanExpr::Phrase {
+        terms: words.iter().copied().map(String::from).collect(),
+    }
+}
+
+/// The numbers of the first `count` texts of [`indexed`] whose file a strict
+/// query accepts.
+fn accepted(store: &Store, dir: &TestDir, expr: &BooleanExpr, count: usize) -> Vec<usize> {
+    let snapshot = store.read().expect("snapshot");
+    let index = snapshot.lexical().expect("lexical").expect("backend");
+    let files = index
+        .matching_files(expr, UnitFilter::All)
+        .expect("match")
+        .expect("an exact set");
+    (0..count)
+        .filter(|&number| files.contains(unit_of(store, dir, number).1))
+        .collect()
+}
+
+// SPEC-0010-R61, R79, SPEC-0006-R45: FTS5 keeps letters that the analyzer
+// writes out, so a strict word and a quote are asked in either spelling.
+#[test]
+fn a_strict_query_reads_a_letter_that_the_analyzer_writes_out_in_either_spelling() {
+    let texts = [
+        "die lange Stra\u{df}e",
+        "die lange Strasse",
+        "eine Stra\u{df}e, lange gesperrt",
+        "lange Wege",
+        "\u{d8}re og \u{141}\u{f3}d\u{17a}",
+        "ore og lodz",
+        "\u{f8}re og lodz",
+        "\u{110}uro und Duro",
+        "Duro allein",
+    ];
+    let (dir, store) = indexed(&texts);
+    let accepted = |expr: &BooleanExpr| accepted(&store, &dir, expr, texts.len());
+
+    assert_eq!(accepted(&term("Stra\u{df}e")), [0, 1, 2]);
+    assert_eq!(accepted(&term("\u{110}uro")), [7, 8]);
+    // As in a search without operators, only the letter as typed adds a
+    // spelling.
+    assert_eq!(accepted(&term("strasse")), [1]);
+
+    assert_eq!(accepted(&phrase(&["lange", "Stra\u{df}e"])), [0, 1]);
+    // Each word of a quote has its own spelling.
+    assert_eq!(
+        accepted(&phrase(&["\u{d8}re", "og", "\u{141}\u{f3}d\u{17a}"])),
+        [4, 5, 6]
+    );
+
+    let without = BooleanExpr::And {
+        children: vec![
+            term("lange"),
+            BooleanExpr::Not {
+                inner: Box::new(term("Stra\u{df}e")),
+            },
+        ],
+    };
+    assert_eq!(accepted(&without), [3]);
+}
+
+// SPEC-0006-R45: a name writes these letters out on both sides.
+#[test]
+fn a_strict_word_finds_a_name_in_either_spelling() {
+    let (dir, store) = indexed(&["nichts"]);
+    let root = root_of(&store, &dir);
+    for title in ["Stra\u{df}e.md", "strasse.log"] {
+        let path = dir.join("docs").join(title);
+        common::write_file(&store, &root, &path, title, "leer").expect("file");
+    }
+    let snapshot = store.read().expect("snapshot");
+    let index = snapshot.lexical().expect("lexical").expect("backend");
+    let files = index
+        .matching_files(&term("Stra\u{df}e"), UnitFilter::All)
+        .expect("match")
+        .expect("an exact set");
+    assert_eq!(files.len(), 2);
+}
+
+// SPEC-0006-R45: the mixtures of spellings double with each word, so a long
+// quote is asked only as typed and as written out.
+#[test]
+fn a_long_quote_is_found_as_typed_and_written_out() {
+    let typed = ["Stra\u{df}e"; 40].join(" ");
+    let written_out = ["strasse"; 40].join(" ");
+    let (dir, store) = indexed(&[&typed, &written_out, "Stra\u{df}e"]);
+    let quote = phrase(&["Stra\u{df}e"; 40]);
+    assert_eq!(accepted(&store, &dir, &quote, 3), [0, 1]);
 }

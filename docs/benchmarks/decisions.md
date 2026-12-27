@@ -94,6 +94,7 @@ longer say how fast Seeky is. S6.10 of the plan measures S1 to S5 again.
 | 16 | One score for every candidate instead of the ranks of three lists: each word counts in the passage, the name, the folders, and the whole file, and meaning gets a larger share when words are missing (step S4.11) | ADR-0110, ADR-0115 |
 | 17 | The lists by text and by meaning count places: equal passages share one, and one file holds at most 8. A search for common words only reads the newest 20,000 passages that have one (steps S6.5 and S6.7) | ADR-0112 |
 | 18 | Data files (`json`, `xml`, `csv`, `log`, and others) have no vectors, so they are found by their words and their name only (step S8.4) | ADR-0116 |
+| 19 | Quotes, `+`, `-`, `AND`, and `OR` find a word with `ß`, `ø`, `đ`, or `ł` in the text, in either spelling, as a plain search does (step S10.1) | ADR-0070; finding B37 |
 
 ## How to keep this table
 

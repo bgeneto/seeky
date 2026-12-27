@@ -77,27 +77,6 @@ export function unsearchedParts(
   );
 }
 
-/**
- * The key of each row of one list, in its order (R19, R136): the document.
- * Only a ranking without the document layer gives a second hit of a document;
- * that one is a row of its own, known by document and passage.
- */
-export function rowKeys(
-  hits: readonly Pick<SearchHit, "doc_id" | "chunk_id">[],
-): string[] {
-  const seen = new Set<string>();
-  return hits.map((hit) => {
-    if (seen.has(hit.doc_id)) return `${hit.doc_id}\0${hit.chunk_id}`;
-    seen.add(hit.doc_id);
-    return hit.doc_id;
-  });
-}
-
-/** The document that a row key names. */
-export function docOfKey(key: string): string {
-  return key.split("\0", 1)[0];
-}
-
 /** Maps the wire stage to one of the four emissions, or `unknown` (R24). */
 export function stageName(value: unknown): StageName {
   return value === "instant" ||
@@ -188,9 +167,9 @@ export function applyUpdate(
   const hits = Array.isArray(response?.hits) ? response.hits : [];
   const byIndex = snippetIndex(update, hits);
   const reasons = reasonsIndex(update, hits);
-  const keys = rowKeys(hits);
+  // The engine gives one hit for each document (SPEC-0010 R9).
   const rows: ResultRow[] = hits.map((hit, index) => ({
-    key: keys[index],
+    key: hit.doc_id,
     hit,
     snippet: byIndex.get(index) ?? null,
     reasons: reasons.get(index) ?? null,

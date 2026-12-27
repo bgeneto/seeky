@@ -175,6 +175,61 @@ class ApplyReview(unittest.TestCase):
             if doc_id not in (changed["document_id"], added):
                 self.assertEqual(row["provenance"]["state"], "verified", doc_id)
 
+    def _cited(self, query_id: str, file_grade: int) -> tuple[str, str]:
+        """A file of the query with one evidence passage, at the grade given."""
+
+        rows = read_jsonl(self.directory / "qrels.draft.documents.jsonl")
+        row = next(row for row in rows if row["query_id"] == query_id and row["evidence_passage_ids"])
+        row["grade"] = file_grade
+        write_bytes(self.directory / "qrels.draft.documents.jsonl", jsonl_bytes(rows))
+        [passage_id] = row["evidence_passage_ids"]
+        return row["document_id"], passage_id
+
+    def _passage_grade(self, query_id: str, passage_id: str, grade: int) -> dict:
+        return {"query_id": query_id, "verdict": "fix_grades",
+                "passage_grades": [{"passage_id": passage_id, "grade": grade}]}
+
+    def test_the_evidence_of_a_file_leaves_with_the_grade_of_its_passage(self):
+        query_id = self.ids[0]
+        document_id, passage_id = self._cited(query_id, 1)
+        summary = self._apply([self._passage_grade(query_id, passage_id, 0)])
+        _, documents, passages = self._rows(query_id)
+        row = next(row for row in documents if row["document_id"] == document_id)
+        self.assertEqual((row["grade"], row["evidence_passage_ids"]), (1, []))
+        # The file record changed, so another reviewer has to verify it.
+        self.assertEqual(row["provenance"]["state"], "draft")
+        self.assertEqual(row["provenance"]["drafted_by"], REVIEWER)
+        self.assertEqual(next(r for r in passages if r["passage_id"] == passage_id)["grade"], 0)
+        self.assertEqual(summary["reviewer_drafts"], 2)
+        finished = validate(self.directory)
+        self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
+
+    def test_a_log_that_leaves_a_relevant_file_without_evidence_writes_nothing(self):
+        query_id = self.ids[0]
+        document_id, passage_id = self._cited(query_id, 2)
+        before = {path.name: path.read_bytes() for path in self.directory.iterdir()}
+        with self.assertRaisesRegex(ValueError, f"{query_id}/{document_id}"):
+            self._apply([self._passage_grade(query_id, passage_id, 0)])
+        self.assertEqual({path.name: path.read_bytes() for path in self.directory.iterdir()}, before)
+
+    def test_the_evidence_of_a_verified_file_is_disputed_and_not_removed(self):
+        query_id = self.ids[0]
+        document_id, passage_id = self._cited(query_id, 3)
+        # The first reviewer changes the passage: the file stays verified.
+        self._apply([self._passage_grade(query_id, passage_id, 2)])
+        second = "llm:second-model@2026-12-26"
+        summary = self._apply([self._passage_grade(query_id, passage_id, 0)], reviewer=second)
+        _, documents, passages = self._rows(query_id)
+        row = next(row for row in documents if row["document_id"] == document_id)
+        self.assertEqual(row["evidence_passage_ids"], [passage_id])
+        self.assertEqual(row["provenance"]["disputed_by"], [second])
+        passage = next(r for r in passages if r["passage_id"] == passage_id)
+        self.assertEqual((passage["grade"], passage["provenance"]["state"]), (2, "draft"))
+        self.assertEqual(summary["out_of_scope"], [f"{query_id}/{passage_id}"])
+        self.assertEqual(summary["open_disagreements"], [query_id])
+        finished = validate(self.directory)
+        self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
+
     def test_a_reviewer_never_verifies_its_own_draft(self):
         query_id = self.ids[0]
         rows = read_jsonl(self.directory / "queries.draft.jsonl")

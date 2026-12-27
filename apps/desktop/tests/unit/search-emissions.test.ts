@@ -6,7 +6,6 @@ import { describe, test } from "node:test";
 import {
   applyUpdate,
   matchTags,
-  rowKeys,
   stageKey,
   stageName,
 } from "../../src/search/emissions.ts";
@@ -58,7 +57,6 @@ describe("emissions (SPEC-0014 R19, R24)", () => {
   });
 
   test("a_row_is_keyed_by_its_document", () => {
-    assert.deepEqual(rowKeys([{ doc_id: "doc-a", chunk_id: 7 }]), ["doc-a"]);
     const view = applyUpdate(
       null,
       makeUpdate({ hits: [makeHit("doc-a", 7), makeHit("doc-b", 7)] }),
@@ -73,18 +71,6 @@ describe("emissions (SPEC-0014 R19, R24)", () => {
       makeUpdate({ hits: [makeHit("doc-a", 9)] }),
     );
     assert.equal(again.rows[0].key, "doc-a");
-  });
-
-  test("a_second_hit_of_a_document_is_a_row_of_its_own", () => {
-    const keys = rowKeys([
-      { doc_id: "doc-a", chunk_id: 7 },
-      { doc_id: "doc-a", chunk_id: 8 },
-      { doc_id: "doc-b", chunk_id: 7 },
-      { doc_id: "doc-a", chunk_id: 9 },
-    ]);
-    assert.equal(keys[0], "doc-a");
-    assert.equal(keys[2], "doc-b");
-    assert.equal(new Set(keys).size, 4, "every row has its own key");
   });
 
   test("list_is_never_sorted_by_score", () => {

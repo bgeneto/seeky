@@ -1579,3 +1579,7 @@ for new indexing; a tie keeps what exists.
   (median) and 1.1 s at most, and the vector file went from 272 to 139 MB. The database keeps its size until the rule of
   ADR-0065 drops the stored copies. No result of the golden lists moved. A renamed data file that is now text gets its
   vectors. Next: the report.
+- 2026-12-26 — llm:claude-opus-5-6 — S10.1, first part: strict queries and quotes find a word with a letter that the
+  full text keeps, in either spelling (B37; version 19 of the order); the list knows a row by its document alone (C61);
+  a passage with the grade 0 leaves the evidence of its file (C58); SPEC-0010 §4.2 shows the values of the reranker that
+  ship (C62).

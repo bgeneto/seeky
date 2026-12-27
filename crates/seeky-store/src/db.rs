@@ -1216,12 +1216,7 @@ impl<'a> ExactSearch<'a> {
         if words.iter().all(String::is_empty) {
             return Ok(FileSet::default());
         }
-        let joined = words
-            .iter()
-            .map(|word| word.replace('"', "\"\""))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let match_expr = format!("\"{joined}\"");
+        let match_expr = crate::index::exact_phrase(words);
         let in_text = fts_match_files(self.conn, &self.table, &match_expr, scope)?;
         let names = self.names;
         let named = self

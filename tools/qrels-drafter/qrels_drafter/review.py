@@ -25,6 +25,12 @@ drafted none, closes it: `accept` and `fix_grades` leave the marked records
 `adjudicated`, `reject` rejects the query, and the two other verdicts leave it
 open.
 
+A passage with the grade 0 is the evidence of no file (SPEC-0004 5.5): the
+file record loses it and becomes the reviewer's own draft. A record of a file
+that is verified stays as it is, so it is disputed and the passage keeps its
+grade. A log that leaves a file of grade 2 or 3 without evidence contradicts
+itself, and the whole log is refused.
+
 A question without an answer (SPEC-0004 R32) has a row in a file of its own and
 no judgments: accept verifies that row, reject rejects it.
 
@@ -221,6 +227,7 @@ def apply_review(
 
         changed_docs: set[str] = set()
         changed_passages: set[str] = set()
+        held: set[str] = set()  # passages that stay as they are, unverified
         if verdict == "fix_grades":
             for item in entry.get("document_grades", []):
                 doc_id = item["document_id"]
@@ -285,12 +292,42 @@ def apply_review(
                     _dispute(row["provenance"], reviewer)
                     summary["out_of_scope"].append(f"{query_id}/{passage_id}")
                     continue
+                cited = doc_rows.get(row["document_id"])
+                if (
+                    item["grade"] == 0
+                    and cited is not None
+                    and passage_id in cited["evidence_passage_ids"]
+                    and cited["provenance"]["state"] != "draft"
+                    and id(cited) not in closing
+                ):
+                    _dispute(cited["provenance"], reviewer)
+                    summary["out_of_scope"].append(f"{query_id}/{passage_id}")
+                    held.add(passage_id)
+                    continue
                 row["grade"] = item["grade"]
                 if row["grade"] == 0:
                     row["evidence_spans"] = []
                 if id(row) not in closing:
                     row["provenance"] = _own_draft(reviewer, prompt_hash)
                     changed_passages.add(passage_id)
+            for doc_id, row in doc_rows.items():
+                evidence = [
+                    passage_id for passage_id in row["evidence_passage_ids"]
+                    if passage_rows.get(passage_id, {}).get("grade") != 0
+                ]
+                if evidence == row["evidence_passage_ids"]:
+                    continue
+                if row["provenance"]["state"] != "draft" and id(row) not in closing:
+                    continue
+                if not evidence and row["grade"] >= 2:
+                    raise ValueError(
+                        f"{query_id}/{doc_id}: grade {row['grade']} needs evidence, "
+                        "and the review gives each evidence passage the grade 0"
+                    )
+                row["evidence_passage_ids"] = evidence
+                if id(row) not in closing:
+                    row["provenance"] = _own_draft(reviewer, prompt_hash)
+                    changed_docs.add(doc_id)
         for row in disputed:
             _decide(row["provenance"], reviewer, "adjudicated")
             summary["adjudicated_records"] += 1
@@ -303,7 +340,7 @@ def apply_review(
                 _verify(row["provenance"], reviewer)
                 summary["verified_records"] += 1
         for passage_id, row in passage_rows.items():
-            if passage_id not in changed_passages and row["provenance"]["state"] == "draft":
+            if passage_id not in changed_passages | held and row["provenance"]["state"] == "draft":
                 _verify(row["provenance"], reviewer)
                 summary["verified_records"] += 1
 

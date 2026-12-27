@@ -12,10 +12,10 @@ import {
 } from "../../src/search/selection.ts";
 import { makeHit } from "./search-fixtures.ts";
 
-function row(docId: string, chunkId = 1, key = docId): ResultRow {
+function row(docId: string): ResultRow {
   return {
-    key,
-    hit: makeHit(docId, chunkId),
+    key: docId,
+    hit: makeHit(docId, 1),
     snippet: null,
   };
 }
@@ -100,18 +100,6 @@ describe("keyboard selection (SPEC-0014 R28)", () => {
     const open = reconcileSelection(state("b", 2, 1), gone, true);
     assert.equal(open.selected, "b");
     assert.equal(selectedRow(open, gone), null);
-  });
-
-  test("a_second_hit_follows_its_passage_else_its_document", () => {
-    const two = [row("a"), row("a", 2, "a\u00002")];
-    assert.equal(
-      reconcileSelection(state("a\u00002"), two, false).selected,
-      "a\u00002",
-    );
-    assert.equal(
-      reconcileSelection(state("a\u00002"), [row("a")], false).selected,
-      "a",
-    );
   });
 
   test("a_surviving_selection_is_not_moved_by_a_reorder", () => {
