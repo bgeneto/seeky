@@ -4,7 +4,7 @@
 // `ready` and `failed` are terminal for a reply of `await_engine_ready`: a late
 // resolution (for example a StrictMode effect replay) can never move the gate
 // backwards. Only a confirmed rebuild of a damaged index starts it again
-// (ADR-0122).
+// (ADR-0123).
 import type { MessageKey } from "../i18n/messages.ts";
 import { cleanPath } from "../lib/paths.ts";
 
@@ -19,7 +19,7 @@ export function nextStartupPhase(
   return current === "starting" ? event : current;
 }
 
-/** The dialog lists this many folders and counts the rest (SPEC-0014-R149). */
+/** The dialog lists this many folders and counts the rest (SPEC-0014-R150). */
 const LISTED_FOLDERS = 10;
 
 /** The codes of `rebuild_damaged_index` that the surface answers. */
@@ -95,7 +95,7 @@ export function nextStartup(
       if (phase === state.phase) return state;
       const damage =
         action.type === "open-failed" ? damageOf(action.error) : null;
-      // R149: after this code the dialog opens again, in its second form.
+      // R150: after this code the dialog opens again, in its second form.
       const again = damage !== null && state.refusal === "folders-unreadable";
       return {
         ...state,

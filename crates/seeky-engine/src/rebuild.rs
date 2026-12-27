@@ -1,4 +1,4 @@
-//! The rebuild of a damaged index (ADR-0122, SPEC-0006-R82). Both calls run
+//! The rebuild of a damaged index (ADR-0123, SPEC-0006-R82). Both calls run
 //! while no engine is open, hold `index.lock` until they return (SPEC-0007-R13),
 //! and leave no thread or timer behind.
 

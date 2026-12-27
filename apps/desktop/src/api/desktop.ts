@@ -170,7 +170,7 @@ export const COMMANDS = {
   getStartedHidden: "get_started_hidden",
   // ADR-0095: resolves when the background engine open is ready.
   awaitEngineReady: "await_engine_ready",
-  // ADR-0122: offered by the startup surface for a damaged index only.
+  // ADR-0123: offered by the startup surface for a damaged index only.
   rebuildDamagedIndex: "rebuild_damaged_index",
 } as const;
 
@@ -402,12 +402,12 @@ export interface SettingsApi {
   /**
    * ADR-0095: resolves when the shell finished opening the engine; rejects
    * when the open failed, with `{ code: "index-damaged", folders }` or
-   * `{ code: "failed" }` (SPEC-0014-R149). Safe to call before the engine is
+   * `{ code: "failed" }` (SPEC-0014-R150). Safe to call before the engine is
    * managed.
    */
   awaitEngineReady(): Promise<void>;
   /**
-   * SPEC-0014-R149: rebuilds a damaged index. `withoutFolders` is that the
+   * SPEC-0014-R150: rebuilds a damaged index. `withoutFolders` is that the
    * user agreed to start without folders. Rejects with a code.
    */
   rebuildDamagedIndex(withoutFolders: boolean): Promise<void>;

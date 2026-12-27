@@ -129,7 +129,7 @@ const COMMAND_INVENTORY = new Set([
   "set_autostart",
   "get_started_hidden",
   "await_engine_ready",
-  // SPEC-0014-R149 (ADR-0122): the rebuild of a damaged index.
+  // SPEC-0014-R150 (ADR-0123): the rebuild of a damaged index.
   "rebuild_damaged_index",
 ]);
 

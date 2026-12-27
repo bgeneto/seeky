@@ -1,4 +1,4 @@
-//! The rebuild of a damaged index (ADR-0122, SPEC-0006-R82). The folders and
+//! The rebuild of a damaged index (ADR-0123, SPEC-0006-R82). The folders and
 //! the settings are read from the damaged file and written to a new database;
 //! everything else is made again from the files.
 //!

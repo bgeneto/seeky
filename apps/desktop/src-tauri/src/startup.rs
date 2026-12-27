@@ -1,5 +1,5 @@
-//! The startup gate (ADR-0095) and the rebuild of a damaged index (ADR-0122,
-//! SPEC-0014-R125 and R149).
+//! The startup gate (ADR-0095) and the rebuild of a damaged index (ADR-0123,
+//! SPEC-0014-R125 and R150).
 //!
 //! The gate and the order of the steps take the index as [`IndexOps`], so their
 //! tests need no window and no index. Nothing here polls: a waiter sleeps on the
@@ -168,7 +168,7 @@ pub(crate) fn start(gate: &StartupGate, ops: &impl IndexOps) -> bool {
     })
 }
 
-/// SPEC-0014-R149: what `rebuild_damaged_index` does on its worker thread.
+/// SPEC-0014-R150: what `rebuild_damaged_index` does on its worker thread.
 fn rebuild(
     gate: &StartupGate,
     ops: &impl IndexOps,
@@ -276,7 +276,7 @@ pub(crate) async fn await_engine_ready(gate: State<'_, StartupGate>) -> Result<(
         .unwrap_or(Err(StartupFailure::Failed))
 }
 
-/// SPEC-0014-R149: rebuild a damaged index and open it, in this process.
+/// SPEC-0014-R150: rebuild a damaged index and open it, in this process.
 #[tauri::command]
 pub(crate) async fn rebuild_damaged_index(
     gate: State<'_, StartupGate>,
@@ -434,7 +434,7 @@ mod tests {
         assert!(failed.wait().is_err());
     }
 
-    // SPEC-0014-R149
+    // SPEC-0014-R150
     #[test]
     fn startup_gate_names_a_damaged_index() {
         let cases = [
@@ -499,7 +499,7 @@ mod tests {
         assert_eq!(settled(&gate), Err(StartupFailure::Failed));
     }
 
-    // SPEC-0014-R149
+    // SPEC-0014-R150
     #[test]
     fn startup_gate_starts_again_only_for_a_rebuild() {
         for settled in [
@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(settled(&gate), Ok(()));
     }
 
-    // SPEC-0014-R149
+    // SPEC-0014-R150
     #[test]
     fn a_second_rebuild_call_is_refused() {
         let gate = damaged_gate();
@@ -538,7 +538,7 @@ mod tests {
         assert_eq!(index.calls(), ["open", "publish"]);
     }
 
-    // SPEC-0014-R149
+    // SPEC-0014-R150
     #[test]
     fn a_refused_rebuild_can_be_tried_again() {
         let gate = damaged_gate();
@@ -558,7 +558,7 @@ mod tests {
         );
     }
 
-    // SPEC-0014-R149
+    // SPEC-0014-R150
     #[test]
     fn a_window_that_reloads_waits_for_the_rebuild() {
         let gate = damaged_gate();
@@ -578,7 +578,7 @@ mod tests {
         assert_eq!(waiter.join().expect("waiter thread"), Ok(()));
     }
 
-    // SPEC-0014-R149
+    // SPEC-0014-R150
     #[test]
     fn an_index_that_opens_after_all_is_not_rebuilt() {
         let gate = damaged_gate();
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(index.calls(), ["open", "publish"]);
     }
 
-    // SPEC-0014-R149
+    // SPEC-0014-R150
     #[test]
     fn the_rebuild_command_is_refused_unless_the_index_is_damaged() {
         for phase in [
@@ -605,7 +605,7 @@ mod tests {
         }
     }
 
-    // SPEC-0014-R149
+    // SPEC-0014-R150
     #[test]
     fn every_failure_of_a_rebuild_has_its_code() {
         for (failure, code) in [

@@ -1,4 +1,4 @@
-//! The rebuild of a damaged index (ADR-0122, SPEC-0006-R82), on synthetic stores
+//! The rebuild of a damaged index (ADR-0123, SPEC-0006-R82), on synthetic stores
 //! that are damaged the way a disk or a kill leaves them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

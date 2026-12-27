@@ -1,11 +1,11 @@
-# ADR-0122 — A damaged index is rebuilt on request
+# ADR-0123 — A damaged index is rebuilt on request
 
 - **Status:** Accepted (delegated: llm:claude-sonnet-5-6@2026-12-27, ADR-0029)
 - **Date:** 2026-12-27
 - **Related:** supersedes in part [ADR-0096](0096-background-store-verification.md) (the consequence that nothing in
   the product rebuilds an index with damaged pages); [ADR-0045](0045-local-search-history.md),
   [ADR-0101](0101-user-exclusions.md); SPEC-0002-R57; SPEC-0006-R18 and R82; SPEC-0007-R13; SPEC-0014-R125, R127
-  and R149; plan [`2026-12-26-rebuild-damaged-index`](../plans/2026-12-26-rebuild-damaged-index/plan.md)
+  and R150; plan [`2026-12-26-rebuild-damaged-index`](../plans/2026-12-26-rebuild-damaged-index/plan.md)
 
 ## Context
 

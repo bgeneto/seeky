@@ -11,12 +11,12 @@
 
 ## Current state
 
-- **Next:** the checks before the merge (D3), an independent review, and the pull request. Both plans that this one waited for are in `main`, and `main` is
+- **Next:** the checks before the merge (D3) and the pull request. Both plans that this one waited for are in `main`, and `main` is
   merged into this branch.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test deferred_checks --test storage`
 - **Notes for the next agent:** the plan was written before the merge, so check line and
-  requirement numbers. Free ones: ADR-0122, SPEC-0006-R82, SPEC-0014-R149. Use synthetic
+  requirement numbers. Free ones: ADR-0123, SPEC-0006-R82, SPEC-0014-R150. Use synthetic
   stores only, never the data folder of the user. `tests/deferred_checks.rs` has helpers
   that kill a store and damage a table.
 
@@ -454,6 +454,17 @@ Answered on 2026-12-26: (a) for all three (D1).
 - "Is the file free" is asked by opening it with the right to delete it; nothing is deleted
   or renamed for the question. It waits for up to 2 s, only inside a rebuild (D3)
 
+### D6 — What the independent review of the code changed (2026-12-27)
+
+- Text that is not valid UTF-8 did not count as damage, so a rebuild of such an index failed every time.
+  It counts now. An exclusion list like that keeps its bytes.
+- A new database that went bad before the finish is not used while the old one exists. The folder is
+  synced once before the commit. A panic settles the startup gate.
+- Accepted as it is: when a finish stops after the old log is gone, and the new database then goes bad
+  too, the old one is opened without its last changes. Two failures have to meet for that.
+- The ADR is 0123, and the rule R150, not 0122 and R149: `2026-12-27-cpu-or-gpu-badge` reached `main`
+  first with those numbers. Commits before this one say 0122 and R149.
+
 ## Log
 
 - 2026-12-26 — llm:claude-opus-5-6 — plan written. A second agent checked it against the
@@ -465,7 +476,7 @@ Answered on 2026-12-26: (a) for all three (D1).
   `main` (f6633d09) is merged; the join had no conflict. Next: S1.1 and S1.2.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.2 done (`report_open_failure`, `is_damage`): seeky-store 568
   passed, 0 failed. A reader refused the first text of S1.1; D2 has what changed.
-- 2026-12-27 — llm:claude-opus-5-6 — S1.1 done: ADR-0122 and the amendments of SPEC-0002, 0006, 0007,
+- 2026-12-27 — llm:claude-opus-5-6 — S1.1 done: ADR-0123 and the amendments of SPEC-0002, 0006, 0007,
   and 0014 are accepted by the same reader (llm:claude-sonnet-5-6) after a second reading.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.3 done (`OpeningStore`, `from_settings`): seeky-engine 1,118
   passed, 0 failed. No new thread or timer (D3).
@@ -485,4 +496,6 @@ Answered on 2026-12-26: (a) for all three (D1).
   seeky-engine 1,127 passed, 0 failed. The hardware-free tests of S2.1 to S2.3 pass on Linux in CI.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.1 and S3.2 done (`startup.rs`): shell 107 passed, 0 failed. CI of
   `f3e52be9` is green on Windows and Linux. While another program holds the index lock, the screen
-  keeps the folders that it had (SPEC-0014-R149).
+  keeps the folders that it had (SPEC-0014-R150).
+- 2026-12-27 — llm:claude-opus-5-6 — an independent reader refused the code; its findings are repaired (D6).
+  Store 600 passed, shell 108 passed, 0 failed.

@@ -1,4 +1,4 @@
-// ADR-0122: a damaged index is rebuilt on request, from the startup surface.
+// ADR-0123: a damaged index is rebuilt on request, from the startup surface.
 // The shell is the typed client over a fake transport, so each test answers the
 // two commands by hand and no test waits on time.
 import assert from "node:assert/strict";
@@ -144,7 +144,7 @@ function confirm(text = EN) {
 describe("rebuild of a damaged index", () => {
   afterEach(resetDom);
 
-  // SPEC-0014-R149
+  // SPEC-0014-R150
   test("a_damaged_index_offers_the_rebuild_in_en_and_pt", async () => {
     for (const [locale, text] of LOCALES) {
       const host = shell();
@@ -168,7 +168,7 @@ describe("rebuild of a damaged index", () => {
     }
   });
 
-  // SPEC-0014-R149
+  // SPEC-0014-R150
   test("other_failures_do_not_offer_it", async () => {
     const others: unknown[] = [
       { code: "failed" },
@@ -199,7 +199,7 @@ describe("rebuild of a damaged index", () => {
     }
   });
 
-  // SPEC-0014-R149
+  // SPEC-0014-R150
   test("the_confirmation_names_the_folders_and_what_is_lost", async () => {
     const folders = Array.from({ length: 12 }, (_, i) => `D:\\f${i + 1}`);
     // The engine stores the verbatim form; a person does not read it.
@@ -230,7 +230,7 @@ describe("rebuild of a damaged index", () => {
     assert.deepEqual(listed(), ["No folders"]);
   });
 
-  // SPEC-0014-R149
+  // SPEC-0014-R150
   test("the_confirmation_says_when_the_folders_cannot_be_read", async () => {
     for (const [locale, text] of LOCALES) {
       const host = shell();
@@ -245,7 +245,7 @@ describe("rebuild of a damaged index", () => {
     }
   });
 
-  // SPEC-0014-R149
+  // SPEC-0014-R150
   test("only_the_second_form_agrees_to_start_without_folders", async () => {
     const cases: [string[] | null, boolean][] = [
       [["C:\\docs"], false],
@@ -265,7 +265,7 @@ describe("rebuild of a damaged index", () => {
     }
   });
 
-  // SPEC-0014-R149
+  // SPEC-0014-R150
   test("cancel_changes_nothing", async () => {
     const host = shell();
     mount(host);
@@ -285,7 +285,7 @@ describe("rebuild of a damaged index", () => {
     assert.deepEqual(host.commands(), [AWAIT]);
   });
 
-  // SPEC-0014-R149
+  // SPEC-0014-R150
   test("a_refused_rebuild_shows_its_reason", async () => {
     for (const [locale, text] of LOCALES) {
       const reasons: [string, string][] = [
@@ -356,7 +356,7 @@ describe("rebuild of a damaged index", () => {
     assert.equal(screen.queryByRole("dialog"), null);
   });
 
-  // SPEC-0014-R149
+  // SPEC-0014-R150
   test("the_app_mounts_after_the_rebuild", async () => {
     const host = shell();
     mount(host);

@@ -234,7 +234,7 @@ database while Seeky is idle. Nothing rebuilds by itself: after the user confirm
 the action on the startup screen, the folders and settings are read from the
 damaged file into a new database, with one commit point, and everything else is
 made again from the files
-([ADR-0122](../adr/0122-a-damaged-index-is-rebuilt-on-request.md),
+([ADR-0123](../adr/0123-a-damaged-index-is-rebuilt-on-request.md),
 [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)-R82).
 
 ## 5. Metrics (owned by the benchmark program)

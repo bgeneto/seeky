@@ -995,7 +995,7 @@ pub fn run() {
             autostart::get_started_hidden,
             // ADR-0095: the frontend waits here before mounting the app.
             startup::await_engine_ready,
-            // SPEC-0014-R149: the one command of a failed start.
+            // SPEC-0014-R150: the one command of a failed start.
             startup::rebuild_damaged_index,
         ])
         .build(tauri::generate_context!())

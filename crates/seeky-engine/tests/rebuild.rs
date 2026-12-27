@@ -1,4 +1,4 @@
-//! The rebuild of a damaged index through the engine (ADR-0122, SPEC-0006-R82,
+//! The rebuild of a damaged index through the engine (ADR-0123, SPEC-0006-R82,
 //! SPEC-0007-R13), on an index that the engine has made and a test has damaged.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
