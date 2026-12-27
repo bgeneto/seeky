@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S3.6, then S3.1. S3.3 and S3.5 are done. Wave 2 is done: the [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md) chose the threads, and
+- **Next:** S3.1, with the design of D7. S3.3, S3.5, and S3.6 are done. Wave 2 is done: the [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md) chose the threads, and
   [ADR-0125](../../adr/0125-the-default-is-economical-and-full-speed-is-fast.md) and [ADR-0126](../../adr/0126-the-first-index-is-timed-at-full-speed.md) are
-  Accepted. Nothing in the product follows the plan yet: S3.1 connects it. Each step of Waves 3 and 4 gives the requirements that it finishes the word
-  Implemented back (R2, R3, R77, R78; SPEC-0009-R22; SPEC-0012-R71; SPEC-0014-R83; SPEC-0017-R18).
+  Accepted. No thread of the product follows the plan yet: S3.1 connects it. Each step of Waves 3 and 4 gives the requirements that it finishes the word
+  Implemented back (R2, R3, R77, R78; SPEC-0009-R22; SPEC-0012-R71; SPEC-0017-R18).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-core -p seeky-infer -p seeky-bench`
 - **Notes for the next agent:**
@@ -228,7 +228,7 @@ inference, for text and for OCR. On the CPU, full speed is not slower than the d
 - [x] S3.3 The default mode does not use a dedicated card, for text and OCR; the new default of the switch; the answer to Q2
 - [ ] S3.4 The check in the running application, with the fallback to CPU Sets; the share by class in `index.summary` and in Diagnostics
 - [x] S3.5 Remove `CpuShare` and `cpu_share_percent`
-- [ ] S3.6 The texts of the switch and of the modes in en and pt, the user guide, the changelog
+- [x] S3.6 The texts of the switch and of the modes in en and pt, the user guide, the changelog
 
 **Acceptance:** the column "Default" of the targets, in a run of `seeky-bench modes`. A search during indexing is not slower than before.
 **Tests:** `default_mode_places_indexing_threads`, `query_threads_are_never_placed`, `a_mode_change_moves_the_lane`,
@@ -301,6 +301,20 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 
 ## Decisions
 
+### D7 — How does a change of mode reach sessions and threads that already exist? (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: drop the text model at each change, as today; keep it and change only what indexing uses
+- Chosen: the second, because the first lets the next search wait for a load of 1 s, and does nothing when full speed ends by itself
+  - `GovernorHint` carries the place next to the number of threads, and both come from `thread_plan`. It stays the only way from the governor to inference
+  - The governor owns the topology, the placer, and the reaction to a change of mode, so the reaction runs for every change, whoever made it
+  - A new hint builds only the indexing session of the text model again, at the next window. The session of the searches stays
+  - The engine selects the providers again before the next job or window. Only when the result differs (for example the card at full speed) does it load a
+    second model. The old one answers searches until the new one takes its place
+  - Each indexing thread asks for its place again when the place in force has changed. A load that a search may wait for runs at normal speed
+  - The switch "Use the GPU for background indexing" uses the same way, and no longer drops the model
+- Revert: the hook of the change of mode can drop the model again; the hint then only sets the threads
+
 ### D6 — How is S5 read in full speed before the engine uses the plan? (2026-12-27)
 
 - By: llm:claude-opus-5-6
@@ -363,3 +377,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — Wave 2 is in `main` (bgeneto/seeky#255, bgeneto/seeky#256). A test of the application built from it found two things about the change of mode, now in the notes for S3.1 and S3.2.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.5 done before S3.1, because it does not depend on it. `CpuShare` had no caller outside its tests, and nothing in the interface read `cpu_share_percent`. A status payload that still has the field loads.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.3 done. The two places that apply the power rule could disagree about which card WebGPU uses, and both took a chosen integrated card for a dedicated one. Now one function answers for both. The three tests that SPEC-0012-R9 names since v0.6 exist.
+- 2026-12-27 — llm:claude-opus-5-6 — S3.6 done before S3.1: the texts, the guide, and the changelog describe Wave 3 as it lands in `main`, in one PR. The texts of the share in Diagnostics belong to S3.4. The look at both themes and both languages in the application comes with the test of the wave.

@@ -168,6 +168,11 @@ build, which returns one response per query.
 
 - **Live watching.** Seeky watches each enabled folder and applies changes after a
   short debounce. Create, edit, rename, and delete are handled.
+- **Two speeds.** The default speed of indexing needs little energy and leaves
+  the computer free for you; it runs on the efficient cores of the processor,
+  when it has them. **Full speed** in **Local Files** uses all cores, and the
+  graphics card when it is installed for Seeky and faster. Full speed ends by
+  itself when the index has caught up.
 - **Pause and resume.** Each folder has a watching toggle. Pausing stops live
   updates; the folder stays searchable with what is already indexed.
 - **Reindex.** Use **Reindex** to pick up edits made while Seeky was closed, or to
@@ -218,7 +223,7 @@ is a design invariant of the indexing pipeline
 |---|---|---|
 | Language | System default, English, Português | Applies immediately; system default follows the OS |
 | Theme | System default, Light, Dark | Exactly two themes; system default follows the OS |
-| Backend | Auto, CPU, WebGPU, NPU | Auto uses the CPU until a provider is validated and measured faster. WebGPU and NPU are only used when chosen explicitly, and neither is required |
+| Backend | Auto, CPU, WebGPU, NPU | Auto uses the CPU until a provider is validated and measured faster. Neither WebGPU nor NPU is required |
 
 In **Settings › Diagnostics**, **Index** and **Engine and paths** show what is loaded
 and where the model, runtime, PDFium, and database files were found. This is the
