@@ -7,11 +7,16 @@
 
 mod common;
 
-use common::{TestDir, TestResult, raw};
+use common::{TestDir, TestResult, damage_table, raw};
 use seeky_core::{StorageEvent, StoreComponent};
-use seeky_store::{FailPoint, Store, StoreConfig, StoreError, TestHooks, WriteCommand};
-use std::sync::Arc;
+use seeky_store::{
+    FailPoint, LATEST_SCHEMA_VERSION, Store, StoreConfig, StoreError, TestHooks, WriteCommand,
+    report_open_failure,
+};
+use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tracing_subscriber::fmt::MakeWriter;
 
 fn open_deferred(dir: &TestDir, checks: &Arc<AtomicU64>) -> Result<Store, StoreError> {
     Store::open_with(
@@ -54,27 +59,6 @@ fn stamp(dir: &TestDir) -> std::path::PathBuf {
 
 fn marker(dir: &TestDir) -> std::path::PathBuf {
     dir.data_dir().join(".database-damaged")
-}
-
-/// Overwrite the root page of `table`, as a bad sector would.
-fn damage_table(dir: &TestDir, table: &str) -> TestResult {
-    let (page, size): (u64, u64) = {
-        let connection = raw(dir);
-        connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        let page: i64 = connection.query_row(
-            "SELECT rootpage FROM sqlite_master WHERE name = ?1",
-            [table],
-            |row| row.get(0),
-        )?;
-        let size: i64 = connection.query_row("PRAGMA page_size", [], |row| row.get(0))?;
-        (page.try_into()?, size.try_into()?)
-    };
-    let path = dir.data_dir().join("seeky.db");
-    let mut bytes = std::fs::read(&path)?;
-    let start = usize::try_from((page - 1) * size)?;
-    bytes[start..start + usize::try_from(size)?].fill(0xFF);
-    std::fs::write(&path, &bytes)?;
-    Ok(())
 }
 
 fn is_corrupt(error: &StoreError) -> bool {
@@ -389,5 +373,200 @@ fn an_instance_left_invalid_is_rebuilt() -> TestResult {
     assert!(lexical_ready(&store));
     assert_eq!(alpha_hits(&store), 12);
     store.shutdown()?;
+    Ok(())
+}
+
+/// What the store logs.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for Log {
+    type Writer = Log;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// A file that is not a database, where the database should be.
+fn not_a_database() -> Result<TestDir, Box<dyn std::error::Error>> {
+    let dir = TestDir::new()?;
+    std::fs::create_dir_all(dir.data_dir())?;
+    std::fs::write(dir.data_dir().join("seeky.db"), [7_u8; 8_192])?;
+    Ok(dir)
+}
+
+// SPEC-0006-R18: wherever the open meets the damage, it says so in the same way
+// and the next open knows it.
+#[test]
+fn an_open_that_fails_on_damage_leaves_the_marker() -> TestResult {
+    let log = Log::default();
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_ansi(false)
+            .finish(),
+    )?;
+
+    // The first read of the file.
+    let dir = not_a_database()?;
+    let error = common::open(&dir).expect_err("not a database");
+    assert!(is_corrupt(&error), "{error:?}");
+    assert!(marker(&dir).is_file());
+    let logged = String::from_utf8(log.0.lock().unwrap().clone())?;
+    assert!(logged.contains("sqlite_code=26"), "{logged}");
+    let name = dir.path().file_name().unwrap().to_string_lossy();
+    assert!(!logged.contains(name.as_ref()), "no path: {logged}");
+
+    // The page check inside the open.
+    let dir = killed_store()?;
+    damage_table(&dir, "embedding_cache")?;
+    assert!(!marker(&dir).exists());
+    let error = common::open(&dir).expect_err("damaged pages");
+    assert!(is_corrupt(&error), "{error:?}");
+    assert!(marker(&dir).is_file());
+
+    // A read after the check was put off.
+    let dir = killed_store()?;
+    damage_table(&dir, "generations")?;
+    let checks = counter();
+    let error = open_deferred(&dir, &checks).expect_err("damaged page");
+    assert!(is_corrupt(&error), "{error:?}");
+    assert_eq!(checks.load(Ordering::Relaxed), 0, "not the page check");
+    assert!(marker(&dir).is_file());
+
+    // A marker that cannot be written does not hide the damage.
+    let dir = not_a_database()?;
+    std::fs::create_dir(marker(&dir))?;
+    let error = common::open(&dir).expect_err("not a database");
+    assert!(is_corrupt(&error), "{error:?}");
+    Ok(())
+}
+
+// SPEC-0006-R18: a page that the disk does not return is damage (ADR-0096
+// decision 5).
+#[test]
+fn a_page_that_cannot_be_read_is_reported_as_damage() -> TestResult {
+    use rusqlite::ffi;
+    for code in [
+        ffi::SQLITE_IOERR_READ,
+        ffi::SQLITE_IOERR_SHORT_READ,
+        ffi::SQLITE_IOERR_DATA,
+        ffi::SQLITE_IOERR_CORRUPTFS,
+        ffi::SQLITE_IOERR_IN_PAGE,
+    ] {
+        let dir = TestDir::new()?;
+        std::fs::create_dir_all(dir.data_dir())?;
+        let error = report_open_failure(&dir.data_dir(), StoreError::Sqlite(code));
+        assert!(is_corrupt(&error), "{code}: {error:?}");
+        assert!(marker(&dir).is_file(), "{code}");
+    }
+
+    // Windows refuses a read of a locked range, which SQLite reports as it
+    // reports a bad sector. Elsewhere a lock does not stop a read.
+    #[cfg(windows)]
+    {
+        let dir = killed_store()?;
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.data_dir().join("seeky.db"))?;
+        held.lock()?;
+        let error = common::open(&dir).expect_err("the file cannot be read");
+        assert!(is_corrupt(&error), "{error:?}");
+        assert!(marker(&dir).is_file());
+        held.unlock()?;
+
+        common::open(&dir)?.shutdown()?;
+        assert!(!marker(&dir).exists(), "the read error has passed");
+    }
+    Ok(())
+}
+
+// SPEC-0006-R18: only damage may lead to a marker, and from there to a rebuild.
+#[test]
+fn other_open_failures_leave_no_marker() -> TestResult {
+    // Another process holds the database.
+    let dir = killed_store()?;
+    let holder = raw(&dir);
+    holder.execute_batch("PRAGMA locking_mode=EXCLUSIVE;")?;
+    let _: i64 = holder.query_row("SELECT COUNT(*) FROM roots", [], |row| row.get(0))?;
+    let error = common::open(&dir).expect_err("locked");
+    assert!(
+        matches!(error, StoreError::Sqlite(code) if code & 0xFF == rusqlite::ffi::SQLITE_BUSY),
+        "{error:?}"
+    );
+    assert!(!marker(&dir).exists());
+
+    // The database cannot be opened for access.
+    let dir = TestDir::new()?;
+    std::fs::create_dir_all(dir.data_dir().join("seeky.db"))?;
+    let error = common::open(&dir).expect_err("no access");
+    assert!(!is_corrupt(&error), "{error:?}");
+    assert!(!marker(&dir).exists());
+
+    // A newer Seeky wrote the index.
+    let dir = killed_store()?;
+    raw(&dir).pragma_update(None, "user_version", LATEST_SCHEMA_VERSION + 1)?;
+    let error = common::open(&dir).expect_err("newer");
+    assert!(
+        matches!(error, StoreError::SchemaTooNew { .. }),
+        "{error:?}"
+    );
+    assert!(!marker(&dir).exists());
+
+    // A full disk, and a derived index that is wrong while the pages are not.
+    for failure in [
+        StoreError::DiskFull,
+        StoreError::Corrupt {
+            component: StoreComponent::Index,
+        },
+    ] {
+        let dir = TestDir::new()?;
+        std::fs::create_dir_all(dir.data_dir())?;
+        let text = failure.to_string();
+        assert_eq!(
+            report_open_failure(&dir.data_dir(), failure).to_string(),
+            text
+        );
+        assert!(!marker(&dir).exists(), "{text}");
+    }
+    Ok(())
+}
+
+// SPEC-0006-R18, R6: the damage of an index that this build cannot read anyway
+// is not reported, and a rebuild is not offered for it.
+#[test]
+fn a_damaged_index_of_a_newer_seeky_is_reported_as_newer() -> TestResult {
+    let dir = killed_store()?;
+    raw(&dir).pragma_update(None, "user_version", LATEST_SCHEMA_VERSION + 1)?;
+    damage_table(&dir, "embedding_cache")?;
+    let checks = counter();
+    let newer = |result: Result<Store, StoreError>| match result {
+        Err(StoreError::SchemaTooNew { found, supported }) => {
+            assert_eq!((found, supported), (supported + 1, LATEST_SCHEMA_VERSION));
+        }
+        other => panic!("expected SchemaTooNew, got {:?}", other.map(|_| ())),
+    };
+    newer(open_deferred(&dir, &checks));
+    newer(Store::open_with(
+        common::config(&dir),
+        common::disk(),
+        TestHooks {
+            quick_checks: Some(checks.clone()),
+            ..TestHooks::default()
+        },
+    ));
+    assert_eq!(checks.load(Ordering::Relaxed), 0, "no page check");
+    assert!(!marker(&dir).exists());
     Ok(())
 }

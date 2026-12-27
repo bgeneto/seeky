@@ -465,7 +465,7 @@
   "folders.health.indexIssue.failed": "A última indexação falhou. Use Reindexar para tentar novamente.",
   "folders.health.indexIssue.completedWithErrors": "A última indexação terminou com erros. Veja os detalhes do índice para saber quais arquivos.",
   "folders.health.indexIssue.storeFailed": "Algumas alterações não puderam ser salvas no índice. O Seeky tenta novamente; use Reindexar se isso continuar.",
-  "folders.health.indexIssue.databaseDamaged": "O índice de busca está danificado, por isso a indexação parou. Seus arquivos não foram afetados, e a busca pode continuar funcionando até você fechar o Seeky. Verifique se o disco tem erros antes de abrir o Seeky de novo: ele não abre um índice danificado.",
+  "folders.health.indexIssue.databaseDamaged": "O índice de busca está danificado, por isso a indexação parou. Seus arquivos não foram afetados, e a busca pode continuar funcionando até você fechar o Seeky. Feche o Seeky e abra-o de novo. Se o índice não abrir, o Seeky oferece a reconstrução.",
   "folders.health.indexIssue.exclusionsUnreadable": "Não foi possível ler uma lista salva do que ignorar, por isso nada novo é indexado onde ela vale. Comece uma nova lista em “Subpastas ignoradas”, aqui, ou em “Ignorar por nome”, nas Configurações.",
   "folders.supported.title": "Formatos suportados",
   "folders.supported.pdf.label": "PDF / EPUB",
@@ -1052,7 +1052,25 @@
   "search.tour.folder.existing": "Você já busca em {count} pasta(s). Adicione outra ou comece a buscar.",
   "search.tour.folder.action": "Adicionar pasta",
   "search.tour.folder.note": "Você pode adicionar ou remover pastas quando quiser, em Arquivos locais.",
-  "startup.loading": "A iniciar o Seeky…",
-  "startup.failed": "O Seeky não conseguiu abrir o índice de pesquisa.",
-  "startup.failedHint": "Os detalhes estão no registro local. Feche o Seeky pela bandeja e tente de novo; se continuar falhando, abra a pasta de registros."
+  "startup.loading": "Iniciando o Seeky…",
+  "startup.failed": "O Seeky não conseguiu abrir o índice de busca.",
+  "startup.failedHint": "Os detalhes estão no registro local. Feche o Seeky pela bandeja e tente de novo; se continuar falhando, abra a pasta de registros.",
+  "startup.damaged.title": "O índice de busca está danificado.",
+  "startup.damaged.body": "O Seeky não consegue abri-lo, mas seus arquivos não foram afetados. Reconstrua o índice para voltar a usar o Seeky.",
+  "startup.damaged.rebuild": "Reconstruir índice…",
+  "startup.rebuild.title": "Reconstruir o índice de busca?",
+  "startup.rebuild.bodyKept": "O Seeky exclui o índice danificado e o seu histórico de busca. Depois, suas pastas precisam ser indexadas de novo. Com muitos arquivos, isso pode levar horas; a busca por palavras-chave volta primeiro. Seus arquivos no disco não são alterados. Suas configurações e estas pastas são mantidas:",
+  "startup.rebuild.bodyUnreadable": "O Seeky exclui o índice danificado e o seu histórico de busca. Ele não consegue ler a lista das suas pastas nem suas configurações. Depois, adicione suas pastas de novo e confira suas configurações, inclusive o que o Seeky deve ignorar. Seus arquivos no disco não são alterados.",
+  "startup.rebuild.more": {
+    "one": "e mais {count}",
+    "other": "e mais {count}"
+  },
+  "startup.rebuild.noFolders": "Nenhuma pasta",
+  "startup.rebuild.advice": "Se isso acontecer de novo, verifique se o disco tem erros.",
+  "startup.rebuild.confirm": "Excluir e reconstruir",
+  "startup.rebuild.cancel": "Cancelar",
+  "startup.rebuild.progress": "Reconstruindo o índice…",
+  "startup.rebuild.indexInUse": "Outro programa está usando o índice. Feche esse programa e tente de novo.",
+  "startup.rebuild.diskFull": "O disco está cheio. Nada foi excluído. Libere espaço e tente de novo.",
+  "startup.rebuild.failed": "O Seeky não conseguiu reconstruir o índice. Os detalhes estão no registro local."
 }

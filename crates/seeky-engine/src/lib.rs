@@ -22,6 +22,7 @@ mod meaning;
 mod measurement;
 mod preview;
 mod provider;
+mod rebuild;
 pub mod rerank;
 mod session;
 mod shutdown;
@@ -49,6 +50,7 @@ pub use exclusions::{
 pub use history::{SearchHistoryEntry, SearchHistoryId};
 pub use measurement::IndexedFile;
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
+pub use rebuild::RebuildFailure;
 pub use rerank::{
     PackLoad, RegistryRerankLoader, RerankAbsence, RerankFailure, RerankPackConfig,
     RerankPackLoader, RerankStatus, RerankerCache,
@@ -78,8 +80,8 @@ pub use seeky_core::{
     RankingConfig, RankingDiagnostics, RankingEvent, RankingStage, RefusalScope, ReindexScope,
     Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
     SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate,
-    SequencedProviderEventSink, SessionId, StageTiming, Supersession, TextContextWindow,
-    ThirdPartyNotices, Workload, fold,
+    SequencedProviderEventSink, SessionId, StageTiming, StoreComponent, StoreError, Supersession,
+    TextContextWindow, ThirdPartyNotices, Workload, fold,
 };
 pub use seeky_provision::{
     AssetRepair, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, RepairOutcome,

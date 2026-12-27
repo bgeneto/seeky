@@ -19,6 +19,11 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Added
+
+- When its search index is damaged, Seeky says so at the start and offers to rebuild it. Folders,
+  ignored subfolders, and settings stay; the search history goes, and the files are indexed again.
+
 ### Changed
 
 - Indexing keeps far fewer processor cores busy at the same speed: threads that only wait no longer spin, and with a graphics card one thread waits instead of a whole pool ([measurements](docs/plans/2026-12-27-economical-and-full-speed-modes/measurements.md)).
@@ -99,6 +104,8 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- Seeky no longer starts as if it had no folders when it cannot read them from its index; it says
+  that the index could not be opened.
 - A pause of the indexing also holds a file that a queue was just about to start. In rare cases that one file was still read.
 - The technical configuration in Settings names the reranking model when reranking is on, with its version and provider. It showed only the text model.
 - A search with quotation marks, `+`, `-`, `AND`, or `OR` also finds words written with `ß`, `ø`, `đ`, or `ł`.

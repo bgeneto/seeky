@@ -1,6 +1,6 @@
 # ADR-0096 — Verify the store behind the window, not in front of it
 
-- **Status:** Accepted (delegated: llm:claude-opus-5-6@revision-unavailable, 2026-12-23, ADR-0029; plan `2026-12-22-large-index-responsiveness`); decision 3 superseded in part by [ADR-0097](0097-status-is-read-not-computed.md)
+- **Status:** Accepted (delegated: llm:claude-opus-5-6@revision-unavailable, 2026-12-23, ADR-0029; plan `2026-12-22-large-index-responsiveness`); decision 3 superseded in part by [ADR-0097](0097-status-is-read-not-computed.md); the consequence that nothing rebuilds an index with damaged pages superseded by [ADR-0123](0123-a-damaged-index-is-rebuilt-on-request.md)
 - **Date:** 2026-12-23
 - **Related:** [ADR-0095](0095-startup-critical-path.md) (decision 3 superseded in part here), [ADR-0066](0066-compact-sqlite-v11-storage.md), [ADR-0092](0092-watcher-safety-and-typed-health-issues.md) (typed health issues), SPEC-0006 R18, R19 and R60, SPEC-0007 §4.4, SPEC-0014 R35 and R36, budget R5
 

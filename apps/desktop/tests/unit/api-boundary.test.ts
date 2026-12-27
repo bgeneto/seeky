@@ -129,6 +129,8 @@ const COMMAND_INVENTORY = new Set([
   "set_autostart",
   "get_started_hidden",
   "await_engine_ready",
+  // SPEC-0014-R150 (ADR-0123): the rebuild of a damaged index.
+  "rebuild_damaged_index",
 ]);
 
 const SEARCH_COMMANDS = ["start_search", "cancel_search", "get_capabilities"];
@@ -210,6 +212,7 @@ const METHOD_BY_COMMAND: Record<
   set_autostart: "setAutostart",
   get_started_hidden: "getStartedHidden",
   await_engine_ready: "awaitEngineReady",
+  rebuild_damaged_index: "rebuildDamagedIndex",
 };
 
 const PURE_MODULES = [

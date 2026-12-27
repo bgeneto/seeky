@@ -774,3 +774,24 @@ pub fn vector_hits(
         .map(|hit| (hit.unit.id(), hit.score))
         .collect())
 }
+
+/// Overwrite the root page of `table`, as a bad sector would.
+pub fn damage_table(dir: &TestDir, table: &str) -> TestResult {
+    let (page, size): (u64, u64) = {
+        let connection = raw(dir);
+        connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        let page: i64 = connection.query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = ?1",
+            [table],
+            |row| row.get(0),
+        )?;
+        let size: i64 = connection.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        (page.try_into()?, size.try_into()?)
+    };
+    let path = dir.data_dir().join("seeky.db");
+    let mut bytes = std::fs::read(&path)?;
+    let start = usize::try_from((page - 1) * size)?;
+    bytes[start..start + usize::try_from(size)?].fill(0xFF);
+    std::fs::write(&path, &bytes)?;
+    Ok(())
+}

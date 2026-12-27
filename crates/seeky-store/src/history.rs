@@ -2156,38 +2156,4 @@ mod tests {
         assert_eq!(db, dir.path().join("seeky.db"));
         drop(store);
     }
-
-    // SPEC-0002-R57
-    #[test]
-    fn quarantine_does_not_copy_history_into_the_new_database() {
-        let _hooks = Hooks;
-        let needle = "quarantine-sentinel-7f3a";
-        let (dir, store, db) = fresh();
-        record_history(&db, needle, empty_history_filter_json(), 1).unwrap();
-        let config = StoreConfig::new(dir.path());
-        store.shutdown().unwrap();
-        Store::quarantine_and_recreate(&config).unwrap();
-        let quarantine = dir.path().join("quarantine");
-        let mut found = false;
-        for entry in std::fs::read_dir(&quarantine).unwrap() {
-            let path = entry.unwrap().path();
-            if let Ok(old) = std::fs::read(&path)
-                && old
-                    .windows(needle.len())
-                    .any(|window| window == needle.as_bytes())
-            {
-                found = true;
-            }
-        }
-        assert!(found, "the quarantined file keeps its own history");
-        let store = open_dir(dir.path());
-        assert!(list_history(&db).unwrap().is_empty());
-        store.shutdown().unwrap();
-        let bytes = std::fs::read(&db).unwrap();
-        assert!(
-            !bytes
-                .windows(needle.len())
-                .any(|window| window == needle.as_bytes())
-        );
-    }
 }
