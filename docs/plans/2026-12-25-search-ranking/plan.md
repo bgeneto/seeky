@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** the report of Wave 8. S8.2 waits for the maintainer (queue).
+- **Next:** Wave 10, on its own branch. S8.2 waits for the maintainer (queue).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -1594,3 +1594,7 @@ for new indexing; a tie keeps what exists.
   or digit failed (C66). The closed half could still be read by a second confirmation while the first was not complete
   (C64). Three sentences of the report did not follow from its tables. All are corrected; the defects with tests that
   failed first.
+- 2026-12-27 — llm:claude-opus-5-6 — The [report of Wave 8](../../benchmarks/results/2026-12-26-search-wave-8/report.md)
+  with every comparison and its interval. Smaller passages lose more than 5 points. Data files without vectors: +0.7
+  points on `sdc-desk-v1` and half of the vectors on the copy of the real index; three of four questions that ask for a
+  table in other words lose it. Next: Wave 10.
