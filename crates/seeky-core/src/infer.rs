@@ -767,16 +767,16 @@ mod batch_default_tests {
     }
 }
 
-fn physical_cores() -> usize {
+fn logical_processors() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
 }
 
 fn default_query_threads() -> usize {
-    physical_cores().clamp(1, 8)
+    logical_processors().clamp(1, 8)
 }
 
 fn default_indexing_threads() -> usize {
-    (physical_cores() / 2).max(1)
+    (logical_processors() / 2).max(1)
 }
 
 /// Session and pool configuration for one loaded component.
@@ -787,6 +787,9 @@ pub struct SessionConfig {
     pub indexing_provider_policy: Option<ProviderPolicy>,
     pub query_intra_op_threads: usize,
     pub indexing_intra_op_threads: usize,
+    /// Where the threads of the indexing sessions ask to run. The default asks
+    /// for nothing.
+    pub indexing_placement: crate::ThreadPlacement,
     pub inter_op_threads: usize,
     pub indexing_max_batch_size: usize,
     pub indexing_max_batch_tokens: usize,
@@ -805,6 +808,7 @@ impl Default for SessionConfig {
             indexing_provider_policy: None,
             query_intra_op_threads: default_query_threads(),
             indexing_intra_op_threads: default_indexing_threads(),
+            indexing_placement: crate::ThreadPlacement::default(),
             inter_op_threads: 1,
             indexing_max_batch_size: 32,
             indexing_max_batch_tokens: 8192,

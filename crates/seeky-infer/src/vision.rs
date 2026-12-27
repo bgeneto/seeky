@@ -592,6 +592,7 @@ fn vision_session_spec(
         file: manifest.asset_path(&primary.path),
         intra_op_threads: limits.intra_op_threads,
         inter_op_threads: limits.inter_op_threads,
+        placement: seeky_core::ThreadPlacement::default(),
         graph_optimization: variant
             .ep_hints
             .as_ref()

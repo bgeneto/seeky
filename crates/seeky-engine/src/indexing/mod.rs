@@ -21,6 +21,9 @@ mod governor;
 mod ingress;
 mod lanes;
 mod lock;
+#[cfg(feature = "bench-ocr")]
+#[doc(hidden)]
+pub mod mode_benchmark;
 mod ocr;
 #[cfg(feature = "bench-ocr")]
 #[doc(hidden)]

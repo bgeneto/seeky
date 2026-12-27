@@ -63,7 +63,7 @@ pub struct Page {
 }
 
 impl Page {
-    fn input(&self) -> ImageInput<'_> {
+    pub(crate) fn input(&self) -> ImageInput<'_> {
         ImageInput::Rgb8 {
             width: self.width,
             height: self.height,
@@ -253,7 +253,7 @@ struct Document {
 
 /// The documents of `--pages` (sorted by file name, names never recorded). No
 /// pixel of them is in memory.
-struct PageSet {
+pub(crate) struct PageSet {
     rasterizers: Arc<dyn OcrRasterizers>,
     documents: Vec<Document>,
     /// Why a file is not measured.
@@ -263,8 +263,8 @@ struct PageSet {
 }
 
 /// One decoded page. Dropping it frees its pixels.
-struct Decoded {
-    image: PageImage,
+pub(crate) struct Decoded {
+    pub(crate) image: PageImage,
     /// Decode or rasterize time, in milliseconds.
     raster_ms: f64,
     _live: Arc<()>,
@@ -281,7 +281,7 @@ impl Decoded {
 }
 
 impl PageSet {
-    fn list(dir: &Path, rasterizers: Arc<dyn OcrRasterizers>) -> Result<Self> {
+    pub(crate) fn list(dir: &Path, rasterizers: Arc<dyn OcrRasterizers>) -> Result<Self> {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
             .map_err(|error| Failure::dataset(format!("--pages cannot be read: {}", error.kind())))?
             .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -326,7 +326,7 @@ impl PageSet {
     /// Decode the pages one at a time, as the OCR step of the application does.
     /// `visit` owns each page, so it is gone before the next one is decoded. A
     /// page that cannot be decoded is given as the reason.
-    fn walk(
+    pub(crate) fn walk(
         &self,
         mut visit: impl FnMut(String, std::result::Result<Decoded, String>) -> Result<ControlFlow<()>>,
     ) -> Result<()> {

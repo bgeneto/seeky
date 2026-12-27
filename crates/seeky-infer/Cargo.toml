@@ -29,9 +29,10 @@ tokenizers.workspace = true
 tracing.workspace = true
 
 # SPEC-0012-R61: bounded in-process DXGI GPU adapter enumeration on Windows.
+# The Win32_System features read the kinds of cores and place a thread.
 # Already in the workspace lock through Tauri (`windows` 0.62, MIT OR Apache-2.0).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Wdk_Graphics_Direct3D", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Graphics_Dxgi"] }
+windows = { version = "0.62", features = ["Wdk_Graphics_Direct3D", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Graphics_Dxgi", "Win32_System_Kernel", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 proptest.workspace = true

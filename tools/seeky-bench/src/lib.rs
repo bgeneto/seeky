@@ -17,6 +17,7 @@ pub mod engine;
 pub mod environment;
 pub mod gate;
 pub mod idle;
+mod modes;
 pub mod ocr;
 pub mod perf;
 pub mod private_index;
@@ -145,7 +146,7 @@ impl Parsed {
     }
 }
 
-const BOOL_FLAGS: [&str; 8] = [
+const BOOL_FLAGS: [&str; 9] = [
     "--help",
     "--code-enabled",
     "--fresh",
@@ -154,6 +155,7 @@ const BOOL_FLAGS: [&str; 8] = [
     "--without-pdf",
     "--with-images",
     "--reranker",
+    "--cpu-sets",
 ];
 
 const REPEATABLE: [&str; 4] = ["--candidate", "--pair", "--gate-id", "--leave-out"];
@@ -225,6 +227,7 @@ pub fn run_with_paths(paths: &BenchPaths, args: Vec<String>) -> Result<()> {
         "bakeoff" => bakeoff::command(paths, rest),
         "blind" => blind::command(paths, rest),
         "idle" => idle::command(rest),
+        "modes" => modes::command(rest),
         "desk-check" => desk_check::command(paths, rest),
         "desk-questions" => desk_corpus::command(paths, rest),
         "score-inputs" => score_inputs::command(paths, rest),
@@ -251,6 +254,8 @@ fn print_usage() {
            seeky-bench blind   --score <answers.json> --key <key.json>\n\
            seeky-bench ocr     --pages <dir> --output <dir> [--repetitions <n>] [--no-text <n>] [--backend <cpu|webgpu|auto>] [--corpus <id> --config <path> --data-dir <dir>]\n\
            seeky-bench idle    --config <path> --data-dir <empty dir> --output <dir> [--seconds <n>] [--samples <n>] [--soak-seconds <n>]\n\
+           seeky-bench modes   --work <text|ocr> --backend <cpu|webgpu> --threads <n> [--cores <any|efficient|performance>] [--quality <system|eco|high>] [--cpu-sets] [--seconds <1..=120>] [--pages <dir>] --output <dir>\n\
+           seeky-bench modes   --work engine --backend <cpu|webgpu> --mode <default|full> --folder <dir> --data-dir <empty dir> --output <dir>\n\
            seeky-bench desk-check --index <dir> --output <dir> [--config <path>] [--per-kind <1..=1000>] [--baseline <desk-check.json>] [--allow-config-change <ADR-NNNN>] [--seed <seed>] [--questions-from <dir>] [--leave-out <folder> ...]\n\
            seeky-bench desk-questions --corpus <id> --per-kind <n> --output <file> [--seed <seed>] [--missing <file.jsonl>] [--changed <n>]\n\
            seeky-bench score-inputs --corpus <id> --split dev --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--limit <1..=1000>] [--seed <seed>] [--code-enabled] [--reranker]\n\

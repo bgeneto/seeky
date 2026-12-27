@@ -28,8 +28,19 @@ pub fn process_cpu_ms() -> Option<u64> {
     imp::process_cpu_ms()
 }
 
+/// Busy time of each logical processor since the start of the system, in
+/// seconds, by processor number. Windows gives the processors of the group of
+/// the caller.
+#[must_use]
+pub fn processor_busy_seconds() -> Option<Vec<f64>> {
+    imp::processor_busy_seconds()
+}
+
 #[cfg(windows)]
 mod imp {
+    use windows_sys::Wdk::System::SystemInformation::{
+        NtQuerySystemInformation, SystemProcessorPerformanceInformation,
+    };
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
@@ -38,6 +49,7 @@ mod imp {
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetProcessAffinityMask, GetProcessTimes,
     };
+    use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
 
     #[allow(unsafe_code)]
     pub(super) fn current_rss_bytes() -> Option<u64> {
@@ -79,6 +91,38 @@ mod imp {
         let ticks =
             |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
         (ok != 0).then(|| (ticks(kernel) + ticks(user)) / 10_000)
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn processor_busy_seconds() -> Option<Vec<f64>> {
+        // A processor group holds at most 64 processors.
+        let mut entries = [SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default(); 64];
+        let size = u32::try_from(std::mem::size_of_val(&entries)).ok()?;
+        let mut written = 0_u32;
+        // SAFETY: the buffer is a live, writable local of plain C structs and its
+        // size in bytes is passed as the length, so the call writes only within
+        // it; `written` is a live local and is read only after success.
+        let status = unsafe {
+            NtQuerySystemInformation(
+                SystemProcessorPerformanceInformation,
+                entries.as_mut_ptr().cast(),
+                size,
+                &raw mut written,
+            )
+        };
+        let count = usize::try_from(written).ok()?
+            / std::mem::size_of::<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION>();
+        if status < 0 || count == 0 {
+            return None;
+        }
+        // The kernel time holds the idle time. Ticks of 100 ns.
+        Some(
+            entries
+                .iter()
+                .take(count)
+                .map(|entry| (entry.KernelTime + entry.UserTime - entry.IdleTime) as f64 / 1e7)
+                .collect(),
+        )
     }
 
     #[allow(unsafe_code)]
@@ -139,6 +183,10 @@ mod imp {
         Some((user + system) * 10)
     }
 
+    pub(super) fn processor_busy_seconds() -> Option<Vec<f64>> {
+        super::parse_proc_stat(&std::fs::read_to_string("/proc/stat").ok()?)
+    }
+
     pub(super) fn total_memory_bytes() -> Option<u64> {
         let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
         super::kib_field(&meminfo, "MemTotal:")
@@ -156,6 +204,10 @@ mod imp {
 #[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     pub(super) fn process_cpu_ms() -> Option<u64> {
+        None
+    }
+
+    pub(super) fn processor_busy_seconds() -> Option<Vec<f64>> {
         None
     }
 
@@ -178,6 +230,43 @@ fn kib_field(text: &str, name: &str) -> Option<u64> {
     let value = text.lines().find_map(|line| line.strip_prefix(name))?;
     let kib: u64 = value.trim().trim_end_matches("kB").trim().parse().ok()?;
     kib.checked_mul(1024)
+}
+
+/// The busy seconds of each processor in the text of `/proc/stat`, by processor
+/// number; a processor without a line (offline) has 0. The fields are in ticks
+/// of 10 ms: user, nice, system, idle, iowait, irq, softirq, steal. The guest
+/// fields that follow are already part of the user time.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_proc_stat(text: &str) -> Option<Vec<f64>> {
+    const MAX_PROCESSORS: usize = 4096;
+    let mut busy = Vec::new();
+    for line in text.lines() {
+        // `cpu ` without a number is the sum of all.
+        let Some(rest) = line.strip_prefix("cpu") else {
+            continue;
+        };
+        if !rest.starts_with(|first: char| first.is_ascii_digit()) {
+            continue;
+        }
+        let mut fields = rest.split_whitespace();
+        let number: usize = fields.next()?.parse().ok()?;
+        let ticks: Vec<u64> = fields
+            .take(8)
+            .map(|field| field.parse().ok())
+            .collect::<Option<_>>()?;
+        if number >= MAX_PROCESSORS || ticks.len() < 4 {
+            return None;
+        }
+        let total = ticks
+            .iter()
+            .try_fold(0_u64, |sum, tick| sum.checked_add(*tick))?;
+        let idle = ticks[3].checked_add(ticks.get(4).copied().unwrap_or(0))?;
+        if busy.len() <= number {
+            busy.resize(number + 1, 0.0);
+        }
+        busy[number] = (total - idle) as f64 / 100.0;
+    }
+    (!busy.is_empty()).then_some(busy)
 }
 
 /// Parse a CPU list such as `0,2,4-7`: sorted, unique, nonempty.
@@ -237,6 +326,42 @@ mod tests {
         assert_eq!(kib_field(status, "VmRSS:"), Some(2_097_152));
         assert_eq!(kib_field(status, "VmHWM:"), None);
         assert_eq!(kib_field("VmRSS: lots kB", "VmRSS:"), None);
+    }
+
+    #[test]
+    fn linux_processor_times_are_read() {
+        let stat = "cpu  9 9 9 9 9 9 9 9 0 0\n\
+                    cpu0 100 10 40 500 50 3 2 5 7 0\n\
+                    cpu2 1 0 1 98 0\n\
+                    intr 12345\n\
+                    ctxt 6\n";
+        // Idle and iowait are not busy; guest time is inside the user time.
+        assert_eq!(parse_proc_stat(stat), Some(vec![1.6, 0.0, 0.02]));
+        for malformed in [
+            "",
+            "cpu  1 2 3 4\n",
+            "cpu0 1 2 x 4\n",
+            "cpu0 1 2\n",
+            "cpu99999999 1 2 3 4\n",
+            "cpu0 18446744073709551615 1 0 0\n",
+        ] {
+            assert_eq!(parse_proc_stat(malformed), None, "{malformed:?}");
+        }
+    }
+
+    #[test]
+    fn processor_busy_seconds_grow() {
+        let total = || processor_busy_seconds().map(|busy| busy.iter().sum::<f64>());
+        let Some(first) = total() else {
+            return;
+        };
+        // Asking is work too, so this ends without a sleep; the limit only
+        // keeps a broken reading from running forever.
+        let started = std::time::Instant::now();
+        while total().is_some_and(|now| now <= first) {
+            assert!(started.elapsed().as_secs() < 30, "the busy time stands");
+        }
+        assert!(total().is_some_and(|now| now > first));
     }
 
     #[test]

@@ -230,6 +230,9 @@ jobs:
       - name: The tool that fetches PDFium (SPEC-0013-R24)
         run: python -m unittest discover -s tools/seeky-pdfium/tests
 
+      - name: Speed-mode meter unit tests
+        run: python -m unittest discover -s tools/seeky-bench/scripts
+
   compile:
     name: Compile (${{ matrix.os }})
     strategy:

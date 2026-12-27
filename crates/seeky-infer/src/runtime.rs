@@ -1264,6 +1264,10 @@ impl ModelRegistry {
                     Workload::Indexing => config.indexing_intra_op_threads,
                 },
                 inter_op_threads: config.inter_op_threads,
+                placement: match workload {
+                    Workload::Query => seeky_core::ThreadPlacement::default(),
+                    Workload::Indexing => config.indexing_placement,
+                },
                 graph_optimization: variant
                     .ep_hints
                     .as_ref()
@@ -1983,7 +1987,8 @@ mod tests {
     use crate::test_support::{TestDir, base_manifest_json, write_model_dir};
     use crate::tokens::{FakeTokenizer, TokenizerBackend};
     use seeky_core::{
-        CancelToken, FallbackReason, GovernorHint, ProviderPolicy, ProviderState, SessionConfig,
+        CancelToken, CoreChoice, FallbackReason, GovernorHint, ProviderPolicy, ProviderState,
+        SessionConfig, ThreadPlacement, ThreadQuality,
     };
     use std::sync::atomic::{AtomicU64, AtomicUsize};
 
@@ -2154,6 +2159,71 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    fn placed_config() -> SessionConfig {
+        SessionConfig {
+            indexing_placement: ThreadPlacement {
+                cores: CoreChoice::Efficient,
+                quality: ThreadQuality::Eco,
+                cpu_sets: false,
+            },
+            ..SessionConfig::default()
+        }
+    }
+
+    /// The sessions of one load with `config`.
+    fn loaded_specs(name: &str, config: &SessionConfig) -> Vec<SessionSpec> {
+        let dir = TestDir::new(name);
+        let factory = embedding_factory();
+        let specs = Arc::clone(&factory.specs);
+        let (registry, _, _) = registry_in(&dir.path().join("ort"), factory, 512);
+        let manifest = parity_manifest(&dir, "model");
+        registry
+            .load_text_embedder(&manifest, config)
+            .expect("load");
+        specs.lock().expect("specs").clone()
+    }
+
+    /// Both ways of loading: one policy for both sessions, and one for each.
+    fn placed_loads() -> [SessionConfig; 2] {
+        [
+            placed_config(),
+            SessionConfig {
+                indexing_placement: placed_config().indexing_placement,
+                ..split_text_config()
+            },
+        ]
+    }
+
+    #[test]
+    fn an_indexing_session_carries_the_placement() {
+        for config in placed_loads() {
+            let specs = loaded_specs("indexing-placement", &config);
+            let indexing: Vec<_> = specs
+                .iter()
+                .filter(|spec| spec.workload == Workload::Indexing)
+                .collect();
+            assert!(!indexing.is_empty());
+            for spec in indexing {
+                assert_eq!(spec.placement, config.indexing_placement);
+            }
+        }
+    }
+
+    #[test]
+    fn a_query_session_carries_no_placement() {
+        for config in placed_loads() {
+            let specs = loaded_specs("query-placement", &config);
+            let query: Vec<_> = specs
+                .iter()
+                .filter(|spec| spec.workload == Workload::Query)
+                .collect();
+            assert!(!query.is_empty());
+            for spec in query {
+                assert_eq!(spec.placement, ThreadPlacement::default());
+            }
+        }
     }
 
     // SPEC-0012-R7: the card waits on one thread, the CPU that stands in for it

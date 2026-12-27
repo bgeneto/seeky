@@ -19,6 +19,14 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Added
+
+- For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.
+
+### Changed
+
+- Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.
+
 ## 0.8.0 - 2026-12-27
 
 ### Added
