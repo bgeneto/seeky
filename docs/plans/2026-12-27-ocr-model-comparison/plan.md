@@ -114,8 +114,8 @@ the same text.
 **Energy, time, memory.** On this computer (Core Ultra 7, Windows), for the arms `current`, `current-1280`, `sumo`, `sumo-1280`, and
 `sumo-det`, with one fixed list of 30 pages (every 14th of the 420 pages of the printed sets and of the forms, in the order of their
 names, so that every set has a part): `seeky-bench modes --work ocr` with the threads and cores of the default mode and of full speed, three accepted
-runs in random order, and `seeky-bench ocr` for the time of a page and the peak of memory. WebGPU is only looked at
-when an arm passes, before anybody would adopt it.
+runs in random order, and `seeky-bench ocr` for the time of a page and the peak of memory. On the graphics card (WebGPU): the
+same 30 pages for `current` and `sumo` at full speed, and the text of all sets (D3).
 
 ### What decides, fixed before the first run
 
@@ -132,10 +132,15 @@ these hold:
    give text. With 60 pages that means none.
 4. **Languages (P5).** No character is lost that the current recognizer reads. The report lists the difference by script. An
    arm that loses some can only be offered to the maintainer as a decision with its price, never recommended as a plain
-   replacement.
+   replacement. (Decided since: D3.)
 5. **Budgets.** O1 and O2 are met.
 6. **The gain is the model's.** `sumo-1280` must also pass 1 and 2 against `current-1280`. Otherwise the smaller page is
    the finding, not the model.
+7. **The graphics card** (added by D3, before the first run on a card). At full speed on WebGPU, the arm reads at least as many
+   pages per second as `current` on the same card (up to 5 % less counts as equal), median of three accepted runs, and its
+   text from the card passes condition 1 against the text of `current` from the processor. If the INT8 files miss this, the
+   same models without their quantization steps may be tried as files for the card only; they have to meet all of it, and the
+   report says that the pack would need them.
 
 If no arm passes, the current model stays, and the report says which condition failed.
 
@@ -168,6 +173,7 @@ paired interval contains zero for equal arms.
 
 - [ ] S2.1 Quality of the eight rows on all sets, twice
 - [ ] S2.2 Time, energy, and memory
+- [ ] S2.4 The graphics card, before S2.3: speed, energy, and text of `current` and `sumo` (condition 7)
 - [ ] S2.3 The report `docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md`, `candidates.md`, the changelog, and the
   question to the maintainer when an arm deserves one
 
@@ -209,6 +215,16 @@ None before the runs.
   their numbers stay valid
 - Revert: revert the commit
 
+### D3 — The languages, and the graphics card (2026-12-27)
+
+- By: the maintainer, after the first reading of the test pages showed that `sumo` passes condition 1, and before any
+  measurement of time or energy
+- Options: keep condition 4; accept a model for the Latin script
+- Chosen: the characters outside the Latin script (Chinese, Japanese, Greek) may go; more precision and speed are a reason to
+  replace the model, if it is also fast on the graphics card. So the loss of condition 4 no longer stops `sumo`; the report still
+  lists it. Condition 7 and step S2.4 are new. The number in condition 7 is from llm:claude-opus-5-6
+- Revert: the maintainer
+
 ## Log
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written after the paper screen; changed after the review (D1)
@@ -217,3 +233,5 @@ None before the runs.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.3: `ocr_compare`; two runs of `pages` give the same 459 files (420 pages, 30 of them
   again for the energy, and their texts). The first reading of a test page began
   after the push of S1.1, which fixed the rules, and a few minutes before this commit, with the same files; next S2.1
+- 2026-12-27 — llm:claude-opus-5-6 — D3: the maintainer accepts the loss of the other scripts and asks for the graphics card;
+  condition 7 written before the first run on a card
