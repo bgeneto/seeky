@@ -12,7 +12,8 @@
 
 ## Current state
 
-- **Next:** S10.1: the other findings of the list, then the tables, the indexes, and the queue.
+- **Next:** S10.2, the final report. S4.13 (blind pairs) and S8.2 (two embedding models) wait for the maintainer
+  (queue).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -507,7 +508,7 @@ for new indexing; a tie keeps what exists.
 
 ### Wave 10 — Close
 
-- [ ] S10.1 Table of expired decisions, indexes of ADRs and specs, architecture text, changelog,
+- [x] S10.1 Table of expired decisions, indexes of ADRs and specs, architecture text, changelog,
   and the items of the maintainer queue that this plan answers (S4.8, S8.1, S8.4) or makes
   obsolete (the check of ADR-0083 on a real weak machine)
 - [ ] S10.2 Final report: application of today against the end of the plan, on every set, and
@@ -1654,3 +1655,6 @@ report of Wave 8 say what is lost.
   The reranker adds 0.7 points [0.2, 1.3]; gate Q6 asks for 3. The reader found that the times came from a busy computer
   and with an option that the application does not use, so they were read again: median 454 to 777 ms and p95 624 to
   1,141 ms in four rounds, limit 500 ms. It stays off by default.
+- 2026-12-27 — llm:claude-opus-5-6 — S10.1 is done: the table of decisions names what each expired one became, the queue
+  loses three items and one is shorter, three finished plans point here, SPEC-0010 v0.24 has the default of ADR-0119,
+  and the changelog of 0.7.1 to 0.7.4 is in the archive.

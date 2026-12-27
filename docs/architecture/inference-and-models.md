@@ -16,7 +16,7 @@ defines **how** models run, not **which** ones win.
 | Component | Trait (`seeky-core`) | Required for | Default state |
 |---|---|---|---|
 | Embedding model | `Embedder` | Semantic retrieval | On after provisioning |
-| Reranker | `Reranker` | Refined stage | On if it passes its gate on CPU; otherwise NPU-only or off |
+| Reranker | `Reranker` | Reranked stage | Off by default ([ADR-0119](../adr/0119-the-reranker-stays-off-by-default.md)); a setting turns it on |
 | Snippet scorer (pruner slot) | `SnippetScorer` | Snippet quality | Heuristic baseline; model only if a bake-off wins |
 | OCR (detection + recognition pipeline, or a transcription model under [ADR-0021](../adr/0021-no-generative-models-in-product.md)) | `OcrEngine` | Scanned PDFs/images | Optional asset pack (CPU); GPU pack only if justified |
 | Learned sparse encoder | `SparseEncoder` | Gated retriever | Off unless it wins its bake-off |

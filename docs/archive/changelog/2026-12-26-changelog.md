@@ -1,0 +1,239 @@
+> **Archived 2026-12-26 — history only.** The versions 0.7.1 to 0.7.4. The live changelog is
+> [`CHANGELOG.md`](../../../CHANGELOG.md).
+
+# Changelog
+
+## 0.7.4 — 2026-12-09
+
+### Added
+
+- **Structured Office and OpenDocument preview** ([ADR-0089](../../adr/0089-structured-office-and-odf-preview.md), `SPEC-0002-R68`, `SPEC-0014-R123`, [plan](../../plans/2026-12-08-structured-office-and-odf-preview/plan.md)): the Preview pane renders `.docx`/`.odt` documents (headings, bold/italic/code, lists, tables, embedded raster images), `.xlsx`/`.xls`/`.ods` workbooks (sheet tabs and a scrollable grid that opens on the matched sheet and row), and `.pptx`/`.odp` decks (cover thumbnail, slide cards, collapsible speaker notes), with highlighted matches, a Rendered/Text switch, and fallback to Text — offline, with no new dependency, capability, or CSP change.
+- **OpenDocument Spreadsheet (`.ods`) and Presentation (`.odp`) indexing** (`SPEC-0008` v0.21, [plan](../../plans/2026-12-08-ods-and-odp-extraction/plan.md)): LibreOffice/OpenOffice spreadsheets (sheet headings and rows, located by sheet and row) and presentations (slide titles, body text, lists, tables, and speaker notes, located by slide) are now indexed and searchable, with content-based ODF detection so a renamed file never reaches the wrong parser, and no new dependencies.
+- **Layered text encoding detection & automatic lossy-file backfill** ([ADR-0087](../../adr/0087-text-encoding-detection-and-backfill.md), `SPEC-0008-R7`/`R34`, `SPEC-0006-R58`, [plan](../../plans/2026-12-08-text-encoding-detection-and-backfill/plan.md)): decodes legacy single-byte and multibyte text files (Windows-1252/ISO-8859-1 Portuguese `.tex`/`.txt`/`.html`, Windows-1251, Shift-JIS, GB18030, UTF-16 without BOM) via format-aware header hints + `chardetng`/`encoding_rs` with zero detector overhead on valid UTF-8, persists `files.lossy_replacements` (schema v12 → v13), and runs a one-time async startup backfill to repair previously `U+FFFD`-corrupted text files without touching PDFs, Office docs, images, or clean UTF-8 files.
+- **Markdown and HTML visual preview with highlights** ([ADR-0088](../../adr/0088-markdown-and-html-preview.md), `SPEC-0002-R64`/`R67`, `SPEC-0014-R114`/`R117`/`R119`–`R122`, [plan](../../plans/2026-12-08-markdown-and-html-preview/plan.md)): Preview pane now renders `.md`/`.markdown` files via `marked` (MIT) into pure React elements (GFM tables, task lists, code blocks, GitHub Alerts, Obsidian Callouts, escaped raw HTML, alt-only images, and auto-scrolled folded highlights) and `.html`/`.htm` files through a zero-dependency backend sanitizer + folded text-node highlighter inside a locked-down `<iframe sandbox="">` Blob URL (`frame-src blob:` only, zero external requests), with a `Rendered / Text` toggle and localized truncation fallback.
+- **Rich document & image previews with PDF highlights** ([ADR-0084](../../adr/0084-preview-rendering-boundary.md), `SPEC-0002-R63`–`R66`, `SPEC-0014-R114`–`R119`, [plan](../../plans/2026-12-06-preview-rendering-and-highlights/plan.md)): Preview pane now shows backend-projected surrounding text context (`get_preview_context`), a collapsible file-details header, and visual page previews with pagination and Fit/100%/150% zoom for PDFs and oriented standalone images (PNG, JPEG, WebP, TIFF, BMP), plus theme-aware SVG highlight overlays for literal and accent-folded PDF matches.
+- Default defense-in-depth indexing exclusions ([ADR-0079](../../adr/0079-default-indexing-exclusions-and-hidden-files.md), `SPEC-0007-R61`): excludes dot-prefixed files/folders, OS hidden/system attributes (Windows `FILE_ATTRIBUTE_HIDDEN`/`FILE_ATTRIBUTE_SYSTEM`, macOS `UF_HIDDEN`), `.env`/secret/encrypted/vault/key files (including compound extensions like `*.env.*`, `*.sops.*`, `*.vault.*`, `*.enc.*`, `*.age.*`), disk images (retiring `.vhd` from Appendix A while keeping `.vhdl`), Office/editor temp files, lockfiles, minified bundles, and build/dependency/output folders uniformly across scan, reconcile, and watcher, automatically pruning previously indexed entries on next reconcile.
+- Opt-in standalone image OCR ([ADR-0078](../../adr/0078-opt-in-standalone-image-ocr.md)): new Settings toggle (`index.image_ocr`, off by default) indexes text in PNG, JPEG, WebP, TIFF, and BMP files locally without requiring PDFium, skipping small icons/thumbnails before OCR and filtering short/noisy photo detections (`< 12` alphanumeric chars or `≤ 2` words) to `NoText` while keeping filename entries.
+- Custom right-click context menu for search result rows (**Open**, **Show in folder**, **Copy file**, **Copy path**, **Copy file name**, and **Copy snippet**) backed by a native OS file-clipboard command (`copy_document_file`), with default WebView context menu suppression on non-editable surfaces, keyboard navigation, toast confirmations, and `en`/`pt` light/dark support ([plan](../../plans/2026-12-07-search-result-context-menu/plan.md)).
+- Zero-model deterministic document context enrichment (`T1a`, [ADR-0077](../../adr/0077-document-context-enrichment.md)): bilingual (`pt`/`en`) date normalization with due-date suppression, CSV/pipe table header-cell linearization, and barcode/boilerplate de-noising on passage 0 (`files.doc_context`, schema v12 in-place upgrade from v11), improving administrative/bill/table retrieval without extra models, downloads, or snippet leakage.
+
+### Changed
+
+- **Redesigned Settings About page**: added Seeky branding, tagline, app description, copy-version button, project metadata (author Bernhard Enders / `@bgeneto`, MIT license, repository, website), and allowlisted resource links (GitHub, Website, Releases, Documentation, Issues) opened via a narrow `open_external_link` shell command, with full `en`/`pt` localization and light/dark theme support.
+- **HTML preview offline fidelity & privacy notice** (`SPEC-0002-R67` v0.17, `SPEC-0014-R121` v0.28, [plan](../../plans/2026-12-08-html-preview-local-assets-and-notice/plan.md)): HTML visual preview now safely inlines bounded sibling local `.css` stylesheets and local raster images strictly within the HTML file's directory (zero network, no `..`/symlink escape, never SVG), adds a low-specificity system typographic fallback, and displays a subtle localized notice with a one-click **Open** button when external CDN scripts or stylesheets were omitted for privacy.
+- Query-term highlights now use a marker-yellow `mark`/`onMark` pair in both
+  themes (11–14.6:1 text contrast) instead of a blue tint, so a match reads
+  like a highlighter in result snippets, text previews, and the PDF page overlay.
+- Improved search relevance for filenames and identifier queries in the progressive default ([ADR-0083](../../adr/0083-relevance-funnel-filename-scoring-and-identifier-clause.md), `SPEC-0006-R57`, `SPEC-0010-R70`): token-boundary IDF-scored filename retrieval over root-relative paths with a snapshot-pinned folded table cache, non-filtering BM25-scored identifier context clauses with short-identifier FTS5 phrases (`E-3123` → `"e 3123"`), and Identifier RRF `lexical = 2.0`. Lifts `sdc-v3` dev progressive nDCG@10 from `62.77` to `70.48` (`+7.71 [+4.62, +11.26]`, `exact_identifier` `100.00`), while keeping the frozen v1 API and goldens unchanged.
+- Developer `cargo` builds keep line tables for workspace crates but no debug info for dependencies, so the Windows PDBs no longer duplicate the whole dependency graph into every test binary (`target/debug` PDBs dropped from ~40 GB to a few GB). Release and profiling profiles are unchanged.
+- Search history now deduplicates entries by exact query and canonical filters ([ADR-0080](../../adr/0080-search-history-deduplication.md), `SPEC-0002-R53`, `SPEC-0014-R74`): repeating or replaying a search refreshes its timestamp and promotes it to the top instead of adding duplicate rows, and existing duplicate rows are cleaned up automatically on startup with secure deletion.
+- Settings groups controls in Preferences and adds Diagnostics and About pages.
+  Local Files links directly to index details, and speed tests link to their report.
+- Local Files groups PDF and EPUB and lists supported image formats with their
+  OCR requirement. Settings lists PDF OCR and image OCR before source code indexing.
+- Upgraded non-breaking Rust workspace dependencies (Tauri `2.13.0` stack, `tauri-plugin-dialog 2.9.0`, `pdfium-render 0.9.7`, `ureq 3.6.0`, `zip 9.9.0`, `blake3 1.8.9`), matching desktop npm packages (`@tauri-apps/* 2.13.0`/`2.9.0`, `vite 8.4.1`, `prettier 3.10.2`), and the pinned PDFium native library (`chromium/8179` → `chromium/8193` / `PDFium 160.0.8193.0`) across all 5 targets ([plan](../../plans/2026-12-07-non-breaking-dependency-and-pdfium-upgrades/plan.md)).
+
+### Fixed
+
+- Folder removal shows a compact circular spinner beside the progress label.
+- WebGPU sessions attach one ONNX Runtime device on multi-GPU systems. Quick
+  speed tests name a GPU only when they measured WebGPU and the adapter is unambiguous.
+- **Semantic model download after a skipped first run**: a folder that says "semantic not ready" no longer promises that semantic search starts by itself when the model was never downloaded; it says so and offers a **Download model** button, and the "Set up semantic search" card now carries an icon tile so it is easy to spot.
+- A document with only a few words, such as a one-slide deck or a one-line note, is now indexed and found by its words instead of being skipped as empty ([ADR-0090](../../adr/0090-short-document-passage-floor.md), `SPEC-0008-R35`). Files skipped that way before are re-indexed once at startup.
+- Files indexed before an extractor fix are now re-extracted once after the upgrade, in the background, instead of keeping the old text until they change ([ADR-0091](../../adr/0091-extractor-recipe-versions.md), `SPEC-0007-R62`, [plan](../../plans/2026-12-08-extractor-recipe-versions/plan.md)). Existing `.docx`, `.pptx` and `.odt` files pick up the word-spacing and placeholder fixes this way; other formats see no work.
+- Searching by file or folder name now ignores case and accents beyond ASCII (`SPEC-0006-R45`): `prestação` finds `PRESTAÇÃO DE CONTAS.pdf`, and `relatorio` finds `Relatório Técnico.docx`. Before, SQLite's `lower()` lowercased only ASCII letters, so accented upper-case names never matched.
+- Opt-in reranking no longer switches itself off for the rest of a session after one slow pass (`SPEC-0010-R67`): a pass skipped by the latency budget measured nothing, so a stale cost estimate could skip every later pass; after eight passes without a fresh measurement, one pass now re-measures the reranker.
+- Removing a folder in Local Files now immediately marks its card as removing with a live spinner and hides its Watch/Reindex/Remove controls until deletion finishes, preventing duplicate remove clicks on large folders.
+- The Markdown/HTML preview shows its raised panels, strong borders, and accent links again in both themes: it named three colors with kebab-case variables the themes do not define, and `npm run theme:check` now rejects any undefined `--color-*` reference.
+- A file whose XML holds a long run of bare `&` characters no longer keeps a CPU core busy for minutes or hours: entity decoding in the Office, OpenDocument, EPUB, and HTML extractors and previews is now linear (a 4-million-character run went from 279 s to under a second).
+- Words in `.ods` and `.odp` files no longer run together where LibreOffice separates two differently formatted words with a bare space (`Quarterly Revenue` was indexed as `QuarterlyRevenue`, so a search for `revenue` missed it); runs of white space in their text collapse to one space.
+- An `.odp` paragraph or `.ods` cell that holds a nested paragraph (a footnote) no longer loses its own text: only the footnote was indexed before.
+- A re-zipped `.odt`, `.ods`, or `.odp` that lacks its `mimetype` entry is now indexed instead of being reported as corrupt: detection already recognised it from `content.xml` (`SPEC-0008` §5.1), but the extractors still demanded the entry.
+- A password-protected `.odt`, `.ods`, or `.odp` is now skipped as encrypted, as for PDF: before, its encrypted content was parsed, so the file was reported as corrupt or, for `.odt`, could be indexed as garbage text.
+- Previewing an `.ods` with many repeated rows no longer takes tens of seconds: each repeat of a non-empty row used to be copied into the preview (a 63 KB sheet took 28 s); repeated rows are now kept as one run.
+- Words in `.docx`, `.pptx`, and `.odt` files no longer run together where Word, PowerPoint, or LibreOffice keep the space between two differently formatted words in a run of its own (`Quarterly Revenue` was indexed as `QuarterlyRevenue`), and a line break inside a PowerPoint paragraph now separates the words around it. Files indexed before this fix are re-extracted once after the upgrade.
+- A file whose extraction runs past its 20 s limit no longer keeps a background thread parsing it after the job is skipped as timed out: the abandoned parse is now cancelled and stops at its next check, so a slow file no longer keeps using CPU next to the following jobs.
+- A text, code, or PDF file whose pass ran out of time before reading any text is now skipped as timed out and keeps its previously indexed text; before, it was recorded as empty, a permanent verdict on a file that was never read.
+- A very large `.docx`, `.pptx`, `.odt`, `.ods`, `.odp`, or `.xlsx` file whose pass runs out of time is now indexed up to where the pass got and marked partial, as text and PDF files already were, instead of being skipped as timed out with nothing indexed.
+- `.pptx` slides and speaker notes no longer index the slide number and date placeholders as text (a notes page was indexed with a stray "1").
+- The `.odp` preview no longer shows handout and speaker-notes pages as extra slides: notes pages now appear as the notes of their slide, and a paragraph holding a footnote keeps all its text.
+
+## 0.7.3 — 2026-12-06
+
+### Added
+
+- Global shortcut activation (`Alt+Space` by default, customizable or disableable
+  in Settings) brings Seeky to the front and focuses Search from any app, and an
+  opt-in **Start at login** switch launches Seeky minimized in the system tray
+  (`--autostart`) on Windows and Linux (ADR-0076).
+- Onboarding has a hardware-calibration step between the download and the folder
+  step. On a machine with a supported GPU the first run fetches the MIT WebGPU
+  pack and measures CPU against GPU before the first folder is added, so `Auto`
+  starts from real per-role measurements (ADR-0073).
+
+### Changed
+
+- Opt-in code indexing now extracts comments, docstrings, and declarations as
+  structured blocks and embeds only distilled code passages; bodies stay in
+  lexical search, uncommented files fall back to passage 0, and code files
+  report complete semantic coverage (ADR-0075, SPEC-0008-R31).
+- Advanced diagnostics refreshes **Model & device routing** whenever reranking,
+  OCR, the provider policy, the background-GPU switch, or a pack changes, and
+  reports a live WebGPU→CPU fallback for each role.
+- A stored speed-test record now counts only for the ONNX Runtime, device, and
+  driver it was taken on, so a driver update triggers one recalibration instead
+  of reusing a stale verdict.
+- Removing a root or collecting a generation reclaims `seeky.db` free pages
+  within minutes of idle time; a pre-v11 store is recreated without keeping a
+  `quarantine/` copy.
+
+### Fixed
+
+- Fixed Windows WebGPU `0xc0000005` crash in `onnxruntime_providers_webgpu.dll` (Dawn `BindGroup` null `WGPUBuffer` dereference): validate the text embedder before reloading OCR on non-CPU policy switches, probe both `det` and `rec` sessions on non-CPU OCR load, and refuse a non-CPU provider process-wide once any model hits a load-time runtime failure — keeping full `batch = 16` OCR throughput on working NVIDIA/AMD Windows GPUs.
+- WebGPU sessions that fail lazily on first-run shader compilation (for example Dawn `CompileShaderDXC: E_FAIL` on integrated GPUs) now fall back cleanly to CPU with a process-lifetime refusal, redacted runtime error logging, serialized WebGPU session creation, CPU-only `PrepackedWeights`, and single-pass OCR/backend policy switching — preventing `"Couldn’t load that backend."`, `index.stall`, and `onnxruntime_providers_webgpu.dll` crashes.
+- `npm run tauri build` now fails closed via `apps/desktop/scripts/check-pdfium.mjs` if the pinned PDFium shared library is missing or fails SHA-256 verification against `tools/seeky-pdfium/pins.json`, preventing local installers from shipping without `pdfium.dll` / `libpdfium.*`.
+- The first-run download bar now counts the GPU acceleration (WebGPU) pack
+  with the search model, shows each part's progress, and the finished step says
+  whether GPU acceleration was installed (with a retry when it was not).
+- Hardened search and storage reliability after PR #186: bounded snippet reuse to `max_results`, preserved top-ranked reranker candidates and unbiased mean latency under S6 budgets, kept Tier-2 live-search upgrades armed across trailing spaces without status flicker, added TTL/clearing and semantic/telemetry keys to the `Refined` handoff cache, guarded `ensure_engine` and `flat_vector::snapshot_cache` against TOCTOU races, separated `Promote` and `CollectGarbage` writer batches, and pruned stale `quarantine/` and `index/` files cleanly.
+- Fixed onboarding calibration and Advanced Diagnostics regressions (ADR-0073): completing calibration now advances to the folder step instead of jumping back to search, **Skip (use CPU)** discards calibration measurements via `discard_calibration`, the download step itemizes the WebGPU pack and its byte size, the calibration summary stays capability-level, and policy/mode switches keep **Model & device routing** in sync.
+- Fixed post-PR-#186 runtime regressions: WebGPU indexing batches no longer ratchet down irreversibly under memory pressure, `PdfiumRasterizer` releases its cached PDF file handle on drop, `OcrLane` drops its installed engine on idle/pressure even when the slot is already unloaded, idle vacuum no longer busy-loops at 20 Hz, and `flat-int8-mmap` honors configured `probe_multiplier`/`probe_floor` end-to-end.
+- Release `seeky-bench` now registers `SEEKY_RERANK_DIR` and `SEEKY_OCR_DIR` for `measured_auto` and `config_snapshot`, evicts `rerank_cache` under `--query-cache cold`, and resolves `ocr --backend auto` from hardware measurements.
+- Typing in the search field no longer drops spaces: a live search that fired
+  right after a space wrote the trimmed query back into the field, so
+  "contrato imóvel" came out as "contratoimóvel".
+- Two-tier live search no longer re-runs retrieval or flickers back to lexical
+  results when the reranked tier arrives: the second tier reuses the refined
+  handoff and runs only the rerank stage (SPEC-0002-R61, R62).
+- A progressive pass hydrates each passage once, `Instant` runs the lexical and
+  filename retrievers concurrently, and rerank pairs are length-sorted across
+  the whole uncached set before micro-batching.
+- OCR recognition batches lines by width bucket, parses a PDF once per file
+  instead of once per page, and a refused per-run arena shrink no longer demotes
+  the provider to CPU.
+- `seeky-bench` can measure `--stage reranked`, `--config ranking`,
+  `--query-cache cold`, per-stage p50/p95, `ocr --backend`, and per-role `Auto`
+  routing, instead of reporting cached query embeddings and CPU-only routing.
+- A reranker that was just loaded is no longer evicted as idle before its first
+  search, and the reranked emission reports its own `Rerank`, `Reaggregate`, and
+  `Diversify` timings, so the benchmark's `reranked` arm measures the real stage
+  instead of reporting no results.
+
+## 0.7.2 — 2026-12-05
+
+### Added
+
+- Linux x86_64 packages are published alongside the Windows installers:
+  AppImage, Debian `.deb`, and a new RPM package. The RPM declares
+  `webkit2gtk4.1` and `gtk3`; the Linux minimum is Ubuntu 24.04 (glibc 2.39),
+  declared unverified ([ADR-0072](../../adr/0072-linux-packages-and-tag-releases.md)).
+- The landing page now updates itself from a release: a workflow validates the
+  assets and commits the version, download links, sizes, JSON-LD, and sitemap
+  date, then deploys Pages
+  ([plan](../../plans/2026-12-05-release-triggered-site-update/plan.md)).
+
+### Changed
+
+- Pushing a `v<major>.<minor>.<patch>` tag now builds and publishes the Windows
+  and Linux release, re-verifies every digest, and updates the site. macOS
+  leaves the public release matrix ([ADR-0072](../../adr/0072-linux-packages-and-tag-releases.md)).
+
+## 0.7.1 — 2026-12-05
+
+### Added
+
+- Adaptive intent-aware live search automatically submits queries as you type
+  using EWMA cadence scaling, immediate paste/drop submission, IME and
+  incomplete-syntax guards, two-tier `stop_after: "refined"` rerank gating
+  before settling into `Reranked`, and dwell-only history recording
+  ([plan](../../plans/2026-12-05-adaptive-live-search/plan.md)).
+- A **Rerank** switch on the right side of the main Search toolbar toggles
+  progressive reranking in sync with Settings and immediately re-runs the
+  active search so reordered results update in place.
+- The main search field now rotates through short search tips with a ghost
+  typewriter effect, and the welcome tour's examples combine parentheses,
+  `AND`/`OR`, `+`, and `-` in one query (plus `ext:`, `in:`, and dates).
+- Settings speed-test results and **Advanced diagnostics** now report all four
+  neural roles (query embedding, indexing embedding, reranking, OCR) with their
+  model IDs, status (active/ready/disabled/not installed), assigned CPU or GPU,
+  and all detected GPUs with adapter names ([plan](../../plans/2026-12-05-provider-routing-and-gpu-diagnostics/plan.md)).
+- `tools/plan-status` lists plans, shows one plan's steps with the commits
+  that completed them (`plan_status.py <slug>`), flags stale plans, and
+  validates every plan in CI (`--check`).
+
+### Changed
+
+- Natural-language lexical queries on corpora of 1,000+ passages now skip
+  high-document-frequency function words at query time from a cached
+  `fts5vocab` set, leaving the FTS5 index, exact phrases, and Boolean queries
+  unchanged ([ADR-0070](../../adr/0070-query-time-high-df-lexical-pruning.md)).
+- Memory pressure now scales its runtime process ceiling dynamically with host
+  RAM (`25%` of physical RAM, `1.75 GB` floor, `16 GB` cap) plus a host
+  available-RAM guard, reduces resident footprint via shared ORT prepacked
+  weights, per-run arena shrinkage, lazy/pressure-releasable reranking, and
+  `Store::relieve_memory_pressure()` (keeping the `1 GiB` SQLite reader mmap
+  intact), and guarantees automatic indexing resumption via 3-stage escalating
+  relief and bounded-cooldown crawl mode ([ADR-0071](../../adr/0071-memory-footprint-and-pressure-liveness.md),
+  [plan](../../plans/2026-12-05-memory-footprint-and-pressure-liveness/plan.md)).
+- The store now uses the compact v11 format: 8 KiB pages, incremental vacuum,
+  an `f16le` embedding cache, zstd-compressed passages, contentless-delete FTS5,
+  and no duplicate `file_contents`; pre-release stores below v11 are quarantined
+  and recreated ([ADR-0066](../../adr/0066-compact-sqlite-v11-storage.md)).
+- Dense search runs on the external memory-mapped `flat-int8-mmap` backend with
+  per-vector int8 codes and exact `f16le` rescoring, replacing the SQLite exact
+  scan as the default ([ADR-0067](../../adr/0067-mmap-int8-flat-vector-backend.md)).
+- The structure-aware `384/48` chunker and heading-path embedding input are
+  implemented and selectable through `SEEKY_CHUNK_PROFILE`; the deployed default
+  stays the PoC `1200/200` window until the bake-off and smoke gate pass
+  ([ADR-0068](../../adr/0068-structure-aware-chunking-default.md),
+  [ADR-0069](../../adr/0069-defer-structure-chunking-default.md)).
+- Development is now plan-driven: substantial changes start from an
+  approved plan in `docs/plans/`, recorded step by step so any agent can
+  resume it ([ADR-0059](../../adr/0059-plan-driven-change-process.md)).
+- The changelog was archived and restarted with a size rule; older entries
+  are in `docs/archive/changelog/`.
+
+### Fixed
+
+- OCR startup activation no longer re-enqueues image-only files in formats
+  the active rasterizer cannot render (such as image-only HTML), zero-page or
+  unrasterizable PDFs, or `partial_ocred` files with no unattempted pages left.
+- Focusing the search field (via click, `Ctrl+K`/`Cmd+K`, or initial focus) now
+  stops the ghost-writer hint and keeps the native text cursor and static
+  placeholder visible; the rotating hint resumes when the empty field loses
+  focus.
+- NFD-decomposed file names, parent folders, OCR passages, and custom-BM25
+  passage tokens now normalize to NFC at the store and OCR boundaries, so they
+  match their NFC query forms without changing the exact OS path used to open
+  the file ([ADR-0070](../../adr/0070-query-time-high-df-lexical-pruning.md)).
+- The external vector index now compacts at 16 segments, reuses one mmap
+  snapshot per manifest, publishes the manifest before removing old payloads,
+  and streams compaction/rebuild instead of buffering the corpus. Outbox
+  lookups are batched, `busy_timeout` is set, and `DiskFull` stays typed.
+- History deletion rewrites only the small `search_history` table under
+  `secure_delete` instead of vacuuming the whole corpus database at shutdown.
+- Indexing recovers from memory pressure without a restart: the text indexing
+  session and any loaded OCR session are released at the pause boundary and
+  rebuilt lazily, while the indexing batch caps halve in a latched 80/70 band.
+  The default memory ceiling and R3 budget are now 1.75 GB
+  ([ADR-0064](../../adr/0064-memory-pressure-relief.md),
+  [plan](../../plans/2026-12-05-memory-pressure-relief/plan.md)).
+- ADR-0060 (wall-clock OCR pass budget) and ADR-0061 (stable speed-test
+  median; a tie keeps CPU) accepted, with SPEC-0007 v0.13, SPEC-0009 v0.7,
+  SPEC-0012 v0.11, and SPEC-0014 v0.18; implementation follows in Waves 2-5.
+- OCR passes commit about every 10 s and resume without re-rendering committed
+  pages; OCR backfill runs behind text embedding. The footer reports the real
+  indexing state, the Folders lane shows the OCR page or embedding window, and
+  the speed test reports a per-component winner with a tie reading "about the
+  same" ([plan](../../plans/2026-12-04-indexing-ocr-and-provider-speed/plan.md)).
+- **Advanced diagnostics** lists each index-health reason on its own row with
+  its file count, in the same two-column table as the surrounding fields.
+- **Third-party notices** in Settings is a disclosure, collapsed by default, so
+  the long licence document no longer dominates the page.
+- First-run model download, asset repair, and desktop startup now activate the
+  installed text embedding model immediately, backfill files indexed lexically
+  while the download ran, and refresh semantic coverage in Folders instead of
+  leaving folders stuck on "semantic not ready".
+- The Folders lane's OCR/embedding activity line now uses the same small
+  secondary type as the lane's rate and time-remaining lines instead of the
+  default body size.

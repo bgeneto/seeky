@@ -136,12 +136,11 @@ self-contained context for an LLM.
   **never** part of the embedding input, so renames and moves never invalidate
   embeddings; filename relevance is handled by the filename retriever.
 - **Deployed recipe:** the as-built `poc-v1` 1,200-character / 200-overlap window
-  ([ADR-0069](../adr/0069-defer-structure-chunking-default.md)). The selected
-  target is structure-aware `384/48` (min 24, heading header on, chunking key
-  `structure-384-48`), implemented and selectable through
-  `SEEKY_CHUNK_PROFILE`; it stays off the deployed path until the dense
-  bake-off and the smoke gate authorize the switch
-  ([ADR-0068](../adr/0068-structure-aware-chunking-default.md)).
+  ([ADR-0069](../adr/0069-defer-structure-chunking-default.md)). The structure-aware
+  windows `structure-384-48` ([ADR-0068](../adr/0068-structure-aware-chunking-default.md)) and
+  `structure-256-32` can be selected through `SEEKY_CHUNK_PROFILE`. They lost
+  5.4 and 5.3 points of nDCG@10 against it, so it stays
+  ([report](../benchmarks/results/2026-12-26-search-wave-8/report.md)).
 - Chunker version is part of the index generation.
 
 ### 2.5 Fast-lane commit

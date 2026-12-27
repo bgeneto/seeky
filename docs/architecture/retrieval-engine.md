@@ -21,7 +21,7 @@ The numbers in this document are the defaults of `RankingConfig` (SPEC-0010
 | Term | Meaning |
 |---|---|
 | Passage | Contiguous span of extracted text with source offsets and a locator (page/slide/sheet/line) |
-| Document | One indexed file; one or more passages |
+| Document | One indexed file. A file without text has no passage and can still be a result, by its name |
 | Candidate set | Passages/documents produced by first-stage retrievers |
 | Retriever | Filename/path, lexical (BM25), dense, (gated) learned-sparse, and (optional pack) visual first-stage search |
 | Visual unit | An image, slide, figure, or page region embedded as one vector by the visual pack ([ADR-0023](../adr/0023-multimodal-ready-engine.md)); never sent to the text cross-encoder or snippet engine |
@@ -52,7 +52,6 @@ query
   │                         ═══ Stage "Hybrid" emitted ═══
   │
   ├─ 3. Presentation
-  │      final per-document limits ·
   │      extractive snippets + highlights · locators
   │                         ═══ Stage "Refined" emitted ═══
   │
@@ -89,8 +88,8 @@ Deterministic, sub-millisecond, multilingual:
 
 | Retriever | Unit | Default depth | Notes |
 |---|---|---:|---|
-| Filename/path | document | 40 | Prefix/substring/fuzzy over names and path segments; instant |
-| Lexical BM25 | passage | 200 | Language-aware analyzers (stemming for pt/en is benchmark-gated); phrase support |
+| Filename/path | document | 40 | The words of the query and their forms in names and folders; the start of a word only as ADR-0109 says; instant |
+| Lexical BM25 | passage | 200 | No stem in the index: the forms of a word come with the query ([ADR-0109](../adr/0109-the-words-of-a-query-are-read-once.md)); phrase support |
 | Dense | passage | 200 | Quantized first pass + rescoring if selected; metadata pre-filtering |
 | Learned sparse (gated) | passage | 200 | Inference-free document-side models only if they beat BM25 at equal latency |
 | Visual (optional pack) | visual unit | 0 (pack off) | Text queries are embedded by the visual channel's text encoder (or reuse the text query vector in a unified model); image queries load the vision encoder on demand. Never runs on the text query path when the pack is off |
@@ -161,9 +160,6 @@ passages add nothing. Equal scores are ordered as in §4.1.
 ### 5.4 Length-bias correction
 
 - BM25 keeps its length normalization; `k1` and `b` are tuned per analyzer.
-- Dense: very short passages (titles, fragments) produce spuriously high
-  cosines → minimum-length handling and length-bucket calibration (off by default).
-- Cross-encoder: score calibration by passage length bucket (neutral by default).
 - Score: the counts of a passage, a name, and a file are divided by their length,
   `L = 1 − b + b · length / average`, so long files do not win by having more
   chances to match.
@@ -174,8 +170,8 @@ passages add nothing. Equal scores are ordered as in §4.1.
 ### 6.1 Cascaded, adaptive reranking
 
 - Off by default; a setting turns it on.
-- Rerank the **best passage of the top N documents** (default N = 10, up to 2
-  passages each; depth is a benchmark knob), not all passages. The depth is the
+- Rerank the **best passage of the top N documents** (default N = 10, one passage
+  each and at most 2; depth is a benchmark knob), not all passages. The depth is the
   largest that meets S6, with a floor of 10 pairs (ADR-0027).
 - For each document that it reads, `score + 0.35 · r`, where `r` is the highest
   probability of its read passages. Other documents keep their score and may stay
@@ -197,8 +193,7 @@ passages add nothing. Equal scores are ordered as in §4.1.
 
 - There is no choice of documents by how much they differ: it took right files out of the list
   ([ADR-0118](../adr/0118-two-options-that-gain-nothing-leave.md)).
-- Final per-document passage limit: **3** shown passages, and only when they
-  cover different aspects.
+- A result shows one passage of its document. The document layer keeps up to 8 of them for its choice.
 
 ## 7. Presentation: query-aware extractive snippets
 
@@ -224,7 +219,7 @@ never compresses, summarizes, or rewrites.
 |---|---|---|
 | Instant | Analysis, filename, lexical, score without meaning, copies, grouping, snippets | S1 in methodology |
 | Hybrid | + dense, score with meaning, document layer | S2 |
-| Refined | + limit of passages per document, snippets | S3 |
+| Refined | + snippets | S3 |
 | Reranked | + cross-encoder added to the score, reordered in place ([ADR-0027](../adr/0027-progressive-reranking-budget.md)) | S6 |
 
 Performance techniques required by design: resident models; query embedding in
@@ -250,7 +245,6 @@ All knobs live in one versioned `RankingConfig`
 | Passages per document kept | 8 |
 | Reranker (off): documents / passages of each / pairs per call | 10 / 1 / 10 |
 | Reranker passage token budget / weight | 512 / 0.35 |
-| Passages shown per document | 3 |
 | SimHash Hamming / passage cosine threshold | unset (exact hash only) |
 
 ## 10. Invariants (property-tested)

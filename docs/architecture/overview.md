@@ -7,9 +7,8 @@
 | Governs | Workspace layout, engine API, process and concurrency model, storage layout |
 | Related | [ADR-0015](../adr/0015-engine-first-architecture.md), [indexing](indexing.md), [retrieval engine](retrieval-engine.md), [inference and models](inference-and-models.md), [provisioning](distribution-and-provisioning.md) |
 
-This document describes the **target**. The as-built PoC (the Tauri crate in
-`apps/desktop`, moving into `crates/` during Phase 0) is described in [`../../apps/desktop/README.md`](../../apps/desktop/README.md);
-the implementation plan moves it to this architecture without behavior loss.
+This document describes the built engine. The desktop shell around it is described in
+[`../../apps/desktop/README.md`](../../apps/desktop/README.md).
 
 ## 1. Design stance
 
@@ -116,7 +115,7 @@ through the same stages.
 |---|---|---|
 | `Instant` | Filename/path + lexical results, document-grouped | Always first |
 | `Hybrid` | + dense retrieval, the score with meaning, and the full document layer (copies, grouping, dedupe, collapse) | When semantic capability is active |
-| `Refined` | + limit of passages per document and snippets over the current ordering | When the budget reaches it |
+| `Refined` | + snippets over the current ordering | When the budget reaches it |
 | `Reranked` | + cross-encoder reranking, added to the score; replaces the Refined ordering | When a reranker and its budget allow |
 
 Each update carries the full ordered result list (not a diff), the query
@@ -192,7 +191,7 @@ Core tables in `seeky.db` (detailed in the storage spec):
 | `models` | Installed model manifests and verification state |
 | `settings` | Key/value user settings |
 
-Schema v11 uses 8 KiB pages and incremental auto-vacuum. Passage text is stored
+Since schema v11 the database uses 8 KiB pages and incremental auto-vacuum. Passage text is stored
 once as `text_zstd`; the lexical index is a contentless-delete FTS5 table whose
 text is rebuilt from those passages, so there is no `file_contents` copy. The
 dense backend is the external `flat-int8-mmap` component: immutable, checksummed

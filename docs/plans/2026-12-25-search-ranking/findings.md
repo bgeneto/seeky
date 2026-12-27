@@ -190,7 +190,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | D12 | A synthetic index of 4.6 million passages needs 2.2 to 2.8 s for a search, up to 6.1 s with a cold cache. The report of 2026-12-23 left this to a plan that has no step for it | M | S6.10 |
 | D13 | Setting the BM25 parameters reads the whole table of lengths and unpacks passages | E | S4.2: the path is removed |
 | D14 | After an update, the first searches run before the list of common words exists | P | **No**: a few seconds, once per version |
-| D15 | Approximate vector search (ANN) | U | **No**: the scan takes 24 to 55 ms with 0.6 million vectors. S6.10 measures the large index; if the scan alone breaks S2 there, ANN gets its own plan |
+| D15 | Approximate vector search (ANN) | U | **No**: the scan takes 24 to 55 ms with 0.6 million vectors. S6.10 measured the large index: with 4.6 million passages the scan takes 173 ms and breaks S2, so ANN is in the plan `2026-12-27-very-large-indexes` (D43) |
 
 ## E. Reranker
 
