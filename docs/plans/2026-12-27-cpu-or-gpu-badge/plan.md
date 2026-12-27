@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S1.1: write ADR-0122 and the two spec amendments, and have them reviewed.
+- **Next:** S2.1 to S2.3 in the engine and S3.1, S3.2 on the screen: both are being written in the working tree, in separate files.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-engine --lib indexing::activity_tests`
-- **Notes for the next agent:** do not connect the badge to `governor.indexing_provider`. That field says `cpu` always (see Context).
+- **Notes for the next agent:** the spec text of S4.1 is reviewed and waits in `s4.1-spec-0007.patch`; apply it with `git apply` and delete it. Do not connect the badge to `governor.indexing_provider`. That field says `cpu` always (see Context).
 
 ## Context and goal
 
@@ -96,7 +96,7 @@ no setting changes.
 
 ### Wave 1 — The rule and the contract
 
-- [ ] S1.1 Write ADR-0122, SPEC-0007-R76 (with §4.4 and §6.1) and SPEC-0014-R149 (with R102, §4.8.1 and §6.1), both `Open`; update the two indexes; get
+- [x] S1.1 Write ADR-0122, SPEC-0007-R76 (with §4.4 and §6.1) and SPEC-0014-R149 (with R102, §4.8.1 and §6.1), both `Open`; update the two indexes; get
   them accepted by a delegated review (ADR-0029)
 
 **Acceptance:** ADR and amendments Accepted. R76 says that a status read asks no model. R149 names the strings in en and pt.
@@ -106,8 +106,8 @@ no setting changes.
 
 - [ ] S2.1 `Processor`, `ProviderKind::processor()`, and `LaneStatus.processor` in `seeky-core`; the activity slot of `Control` holds both values; the
   embedding window reports its processor
-- [ ] S2.2 The OCR page reports its processor: `OcrPassHooks::report_activity` takes it as a second argument. A page that no engine reads
-  (`Reader::Nothing`) reports none
+- [ ] S2.2 The OCR page reports its processor: `OcrPassHooks::report_activity` takes it with the activity (D3). A page of a pass
+  without an engine (`Reader::Nothing`) reports none
 - [ ] S2.3 The fast lane reports `cpu` while a job is in flight. R76 becomes Implemented
 
 **Acceptance:** `get_index_status` has the right value for each kind of work with fake models, also after a fallback, and answers while a window runs.
@@ -149,7 +149,7 @@ at the minimum window size.
 ### Wave 4 — One truth in the payload
 
 - [ ] S4.1 Remove `GovernorStatus.indexing_provider`, `ProviderIdentity`, `ProviderSelector`, and `CpuOnlyProvider`; the field of the log record
-  `governor.changed`; the mirror in `api/types.ts`. Amend SPEC-0007 R2, R3, and §4.3 in the same commit, after review
+  `governor.changed`; the mirror in `api/types.ts`. Amend SPEC-0007 R2, R3, and §4.3 in the same commit (`s4.1-spec-0007.patch`)
 
 `allow_discrete_gpu` stays: the provider selection reads it (SPEC-0012-R9). The tests that hold R2 and R3 today use a fake selector that no build has. The
 rows get the tests of the real selection in `crates/seeky-core/src/provider/tests.rs`: `default_mode_never_selects_discrete_gpu_for_indexing`,
@@ -163,7 +163,7 @@ rows get the tests of the real selection in `crates/seeky-core/src/provider/test
 - `crates/seeky-core/src/`: `indexing.rs`, `infer.rs`, `lib.rs`
 - `crates/seeky-engine/src/`: `engine.rs` (the OCR hook), `indexing/mod.rs`, `indexing/lanes.rs`, `indexing/ocr.rs`, `indexing/scheduler.rs`;
   Wave 4 also `indexing/governor.rs`, `diagnostics.rs`, `lib.rs`, and the tests that build a governor
-- `crates/seeky-engine/tests/`: `ocr_scheduling.rs` (the hook has a second argument); Wave 4 also `indexing_pipeline.rs`
+- `crates/seeky-engine/tests/`: Wave 4 also `indexing_pipeline.rs`
 - `apps/desktop/src/`: `api/types.ts`, `indexing/status.ts`, `indexing/FoldersView.tsx`, `App.css`, `i18n/locales/{en,pt}.json`; `apps/desktop/tests/unit/`: `folders-governor.test.ts`, `folders-fixtures.ts`
 - `docs/`: ADR-0122, SPEC-0007, SPEC-0014, the two indexes, `maintainer-queue.md`; `CHANGELOG.md`
 
@@ -186,6 +186,21 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 
 ## Decisions
 
+### D4 — SPEC-0007-R2 against SPEC-0012-R9 (2026-12-27)
+
+- By: llm:claude-opus-5-6, found by the reviewer of S1.1
+- Options: keep R2, which says that the default mode never picks a discrete GPU; follow SPEC-0012-R9 (ADR-0053), which allows it on mains power with the
+  pack installed
+- Chosen: R9. It has an ADR behind it and is what the code does. R2 now says what the governor itself sets (in the patch of S4.1)
+- Revert: revert S4.1
+
+### D3 — How do the activity and the processor stay together? (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: a second argument for each function that sets the activity; one value that holds both (`LaneWork`)
+- Chosen: one value. R76 says that the two leave together, and with one value they cannot be set apart
+- Revert: a change inside `seeky-engine`
+
 ### D2 — Does the field that always says `cpu` leave? (2026-12-27)
 
 - By: maintainer
@@ -205,3 +220,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written, from a report of the maintainer and a read of the code. Nothing was run in the application.
 - 2026-12-27 — maintainer — approved; Q1: no, Q2: yes. llm:claude-opus-5-6 starts S1.1.
+- 2026-12-27 — llm:claude-opus-5-6 — S1.1 done: ADR-0122, R76, and R149 accepted by a delegated review after six changes. S2 and S3 are being written.
