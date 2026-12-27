@@ -140,6 +140,30 @@ pub(crate) struct SessionSpec {
     pub shared_weights: Option<SharedWeights>,
 }
 
+/// How one session uses its threads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ThreadSettings {
+    pub intra_op_threads: usize,
+    pub spinning: bool,
+}
+
+/// The threads that the session of `spec` really gets. An indexing session on
+/// an accelerator only waits on the CPU, so it gets one thread, and no indexing
+/// session spins: waiting threads that spin cost energy and gain no speed. The
+/// spec keeps the CPU budget, which the CPU stand-in of the session needs.
+pub(crate) fn thread_settings(spec: &SessionSpec) -> ThreadSettings {
+    let indexing = spec.workload == Workload::Indexing;
+    let intra_op_threads = if indexing && spec.provider != ProviderKind::Cpu {
+        1
+    } else {
+        spec.intra_op_threads.max(1)
+    };
+    ThreadSettings {
+        intra_op_threads,
+        spinning: !indexing,
+    }
+}
+
 /// A runnable session. `ort` requires `&mut self`, so every pool holds a lock.
 ///
 /// `inputs` is borrowed so a fallback wrapper never copies a tensor to reach the
@@ -304,12 +328,19 @@ impl OrtSessionRunner {
             log_ort_error("session_builder", provider, &error);
             runtime_error(provider, -1)
         })?;
+        let threads = thread_settings(spec);
         builder = builder
-            .with_intra_threads(spec.intra_op_threads.max(1))
+            .with_intra_threads(threads.intra_op_threads)
             .map_err(|error| {
                 log_ort_error("with_intra_threads", provider, &error);
                 runtime_error(provider, -1)
             })?;
+        if !threads.spinning {
+            builder = builder.with_intra_op_spinning(false).map_err(|error| {
+                log_ort_error("with_intra_op_spinning", provider, &error);
+                runtime_error(provider, -1)
+            })?;
+        }
         builder = builder
             .with_inter_threads(spec.inter_op_threads)
             .map_err(|error| {
@@ -777,6 +808,51 @@ mod tests {
         assert_eq!(select_batch_bucket(&[8, 1], 1), Some(1));
         assert_eq!(select_batch_bucket(&[1, 8], 5), Some(8));
         assert_eq!(select_batch_bucket(&[1, 8], 9), Some(8));
+    }
+
+    fn threaded_spec(provider: ProviderKind, workload: Workload) -> SessionSpec {
+        SessionSpec {
+            provider,
+            workload,
+            precision: Precision::Fp32,
+            file: PathBuf::from("model.onnx"),
+            intra_op_threads: 12,
+            inter_op_threads: 1,
+            graph_optimization: None,
+            cache_path: None,
+            shape_mode: ShapeMode::Dynamic,
+            model_id: "m".into(),
+            variant_id: "v".into(),
+            shared_weights: None,
+        }
+    }
+
+    #[test]
+    fn accelerator_session_runs_on_one_thread() {
+        let spec = threaded_spec(ProviderKind::WebGpu, Workload::Indexing);
+        assert_eq!(thread_settings(&spec).intra_op_threads, 1);
+    }
+
+    #[test]
+    fn indexing_session_does_not_spin() {
+        let cpu = thread_settings(&threaded_spec(ProviderKind::Cpu, Workload::Indexing));
+        assert!(!cpu.spinning);
+        assert_eq!(cpu.intra_op_threads, 12);
+        let card = thread_settings(&threaded_spec(ProviderKind::WebGpu, Workload::Indexing));
+        assert!(!card.spinning);
+    }
+
+    #[test]
+    fn query_session_is_unchanged() {
+        for provider in [ProviderKind::Cpu, ProviderKind::WebGpu] {
+            assert_eq!(
+                thread_settings(&threaded_spec(provider, Workload::Query)),
+                ThreadSettings {
+                    intra_op_threads: 12,
+                    spinning: true,
+                }
+            );
+        }
     }
 
     // SPEC-0005-R18
