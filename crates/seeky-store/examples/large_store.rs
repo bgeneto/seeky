@@ -6,6 +6,7 @@
 //! cargo run --release -p seeky-store --example large_store -- measure <data-dir> [--unclean]
 //! cargo run --release -p seeky-store --example large_store -- write <data-dir>
 //! cargo run --release -p seeky-store --example large_store -- lanes <data-dir>
+//! cargo run --release -p seeky-store --example large_store -- search <data-dir>
 //! ```
 //!
 //! `build` creates the schema and the generation through [`Store`], then fills
@@ -26,19 +27,37 @@
 //! `lanes` times each read that the lanes make to choose a job and to prepare a
 //! batch, with the backlog of the store.
 //!
+//! `search` times the reads of one search, with the depths of the application.
+//! First, once: the vector index is opened and read, and the table of names is
+//! loaded. Then 5 rounds to warm up and 50 that are timed, each with other
+//! words of the vocabulary and another unit vector from a fixed seed, and each
+//! read on a snapshot of its own, whose opening is not timed:
+//!
+//! - the vectors, with the files and text hashes of the passages, which the
+//!   join of equal passages reads;
+//! - the full text for two, three, and four words, with the same;
+//! - one query of the table of names, with the words of the last one;
+//! - what the score reads of the candidates of these lists: their places, and
+//!   the counts of the four words in passages, files, and names;
+//! - the texts of the candidates.
+//!
+//! The cut of a list itself is in `seeky-search` and is not run: the candidates
+//! are the first of each list.
+//!
 //! What the store does not represent: a real vocabulary, fragmentation left by
 //! months of edits, or a slow disk.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use rusqlite::{Connection, params};
 use seeky_core::{
-    ChangeSeq, ChannelId, Coverage, FileId, GenerationId, GenerationRecipe, JobTrigger, Lane,
-    Metric, Modality, NewJob, PassageId, RelPath, SpaceRecipe, UnitRef, VectorChange, VectorChoice,
-    VectorIndexWriter, VectorSpace,
+    Bm25Parameters, ChangeSeq, ChannelId, Coverage, FileId, FilenameQuery, GenerationId,
+    GenerationRecipe, Hydration, JobTrigger, Lane, LexicalQuery, Metric, Modality, NewJob,
+    PassageId, QueryVector, RankingConfig, RelPath, SpaceRecipe, UnitFilter, UnitRef, VectorChange,
+    VectorChoice, VectorIndexWriter, VectorSpace, WordStart,
 };
 use seeky_store::{
     BackendDefaults, EmbedRequest, EmbeddedUnit, FileRecord, FlatInt8MmapVectorWriter,
-    PassageRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand,
+    PassageRecord, ReadSnapshot, Store, StoreConfig, VolumeDiskSpace, WriteCommand,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -74,7 +93,8 @@ fn main() {
         Some("measure") => measure_command(&arguments[1..]),
         Some("write") => write_command(&arguments[1..]),
         Some("lanes") => lanes_command(&arguments[1..]),
-        _ => Err("usage: large_store build|measure|write|lanes <data-dir> [options]".into()),
+        Some("search") => search_command(&arguments[1..]),
+        _ => Err("usage: large_store build|measure|write|lanes|search <data-dir> [options]".into()),
     };
     if let Err(error) = result {
         eprintln!("large_store: {error}");
@@ -102,6 +122,12 @@ impl Random {
     }
 }
 
+/// A word of the vocabulary. Log-uniform ranks approximate a Zipf vocabulary.
+fn word(random: &mut Random) -> String {
+    let rank = (random.unit() * VOCABULARY.ln()).exp() as u64;
+    format!("w{rank:x}")
+}
+
 struct Texts {
     plain: Vec<String>,
     compressed: Vec<Vec<u8>>,
@@ -120,9 +146,8 @@ impl Texts {
         for _ in 0..TEXTS {
             let mut plain = String::new();
             for _ in 0..WORDS_PER_TEXT {
-                // Log-uniform ranks approximate a Zipf vocabulary.
-                let rank = (random.unit() * VOCABULARY.ln()).exp() as u64;
-                plain.push_str(&format!("w{rank:x} "));
+                plain.push_str(&word(random));
+                plain.push(' ');
             }
             let (vector, encoded) = random_vector(random);
             texts
@@ -573,7 +598,7 @@ fn insert_vector(
     connection
         .prepare_cached(
             "INSERT INTO embedding_cache(space_key, embed_key, encoding, dimension, vector,
-               created_at) VALUES (?1, ?2, 'f16', ?3, ?4, 0)",
+               created_at) VALUES (?1, ?2, 'f16le', ?3, ?4, 0)",
         )?
         .execute(params![
             target.space.space_key,
@@ -951,4 +976,199 @@ fn print_rate(name: &str, rates: &[f64]) {
         "{name}: {mean:.1} ± {interval:.1} ({} samples)",
         rates.len()
     );
+}
+
+const WARM_UP_ROUNDS: usize = 5;
+const TIMED_ROUNDS: usize = 50;
+
+/// The times of one read over the rounds, and how much the last one gave.
+#[derive(Default)]
+struct Timed {
+    ms: Vec<f64>,
+    found: usize,
+}
+
+impl Timed {
+    fn run<T>(
+        &mut self,
+        store: &Store,
+        read: impl FnOnce(&ReadSnapshot) -> AnyResult<T>,
+    ) -> AnyResult<T> {
+        let (value, ms) = on_snapshot(store, read)?;
+        self.ms.push(ms);
+        Ok(value)
+    }
+
+    fn print(mut self, name: &str) {
+        self.ms.drain(..WARM_UP_ROUNDS);
+        self.ms.sort_by(f64::total_cmp);
+        let at = |share: f64| self.ms[((self.ms.len() - 1) as f64 * share).round() as usize];
+        println!(
+            "{name}: median {:.1}, p95 {:.1}, max {:.1} ms (result {})",
+            at(0.50),
+            at(0.95),
+            at(1.0),
+            self.found
+        );
+    }
+}
+
+/// Run one read on a snapshot of its own, and say how long the read took.
+fn on_snapshot<T>(
+    store: &Store,
+    read: impl FnOnce(&ReadSnapshot) -> AnyResult<T>,
+) -> AnyResult<(T, f64)> {
+    let snapshot = store.read()?;
+    let started = Instant::now();
+    let value = read(&snapshot)?;
+    Ok((value, started.elapsed().as_secs_f64() * 1_000.0))
+}
+
+/// The list by meaning: the passages nearest to `values`, and their files and
+/// text hashes.
+fn vector_list(snapshot: &ReadSnapshot, values: &[f32], limit: usize) -> AnyResult<Vec<UnitRef>> {
+    let index = snapshot.vector(Modality::Text)?.ok_or("no vector index")?;
+    let query = QueryVector {
+        space_key: &index.space().space_key,
+        values,
+    };
+    let hits = index.search(&query, UnitFilter::All, limit)?;
+    let units: Vec<UnitRef> = hits.into_iter().map(|hit| hit.unit).collect();
+    snapshot.places(&units)?;
+    Ok(units)
+}
+
+fn unit_vector(random: &mut Random) -> Vec<f32> {
+    let mut values = random_vector(random).0;
+    let norm = values.iter().map(|value| value * value).sum::<f32>().sqrt();
+    values.iter_mut().for_each(|value| *value /= norm);
+    values
+}
+
+fn search_command(arguments: &[String]) -> AnyResult<()> {
+    let data_dir = Path::new(arguments.first().ok_or("missing <data-dir>")?);
+    let store = Store::open(
+        StoreConfig::new(data_dir),
+        Arc::new(VolumeDiskSpace::new(data_dir)),
+    )?;
+    // The application does this after it opens. Without it, a search reads
+    // the common words too.
+    store
+        .writer()
+        .submit(WriteCommand::WarmHighDf { exact: false })?
+        .wait()?;
+
+    let ranking = RankingConfig::default();
+    let depths = ranking.candidate;
+    // Equal passages share a place, so a list is asked for twice its places.
+    let (dense_asked, lexical_asked) = (depths.dense * 2, depths.lexical * 2);
+    let mut random = Random(0x5EEC_4A11_0000_0003);
+
+    let first = unit_vector(&mut random);
+    let (units, ms) = on_snapshot(&store, |snapshot| {
+        vector_list(snapshot, &first, dense_asked)
+    })?;
+    println!(
+        "vector index, open and first read: {ms:.1} ms (result {})",
+        units.len()
+    );
+    let (found, ms) = on_snapshot(&store, |snapshot| {
+        Ok(snapshot.find_folder(&["folder-0000"])?.is_some())
+    })?;
+    println!("table of names, load: {ms:.1} ms (folder found: {found})");
+
+    let mut dense = Timed::default();
+    let mut lexical = [Timed::default(), Timed::default(), Timed::default()];
+    let mut names = Timed::default();
+    let mut counts = Timed::default();
+    let mut texts = Timed::default();
+    for _ in 0..WARM_UP_ROUNDS + TIMED_ROUNDS {
+        let vector = unit_vector(&mut random);
+        let mut candidates = dense.run(&store, |snapshot| {
+            vector_list(snapshot, &vector, dense_asked)
+        })?;
+        dense.found = candidates.len();
+        candidates.truncate(depths.dense);
+
+        let queries = [2, 3, 4].map(|count| {
+            let words: Vec<String> = (0..count).map(|_| word(&mut random)).collect();
+            LexicalQuery {
+                bm25: Bm25Parameters {
+                    k1: ranking.length.bm25_k1,
+                    b: ranking.length.bm25_b,
+                },
+                ..LexicalQuery::of_words(&words.join(" "), WordStart::WhenAlone)
+            }
+        });
+        let mut by_text = None;
+        for (query, timed) in queries.iter().zip(&mut lexical) {
+            let (units, evidence) = timed.run(&store, |snapshot| {
+                let index = snapshot.lexical()?.ok_or("no full text")?;
+                let answer = index.search(query, UnitFilter::All, lexical_asked)?;
+                let units: Vec<UnitRef> = answer
+                    .passages
+                    .iter()
+                    .map(|hit| UnitRef::Passage(hit.unit))
+                    .collect();
+                snapshot.places(&units)?;
+                Ok((units, answer.evidence))
+            })?;
+            timed.found = units.len();
+            by_text = Some((units, evidence.ok_or("no counts of the full text")?));
+        }
+        let (mut by_words, text_evidence) = by_text.ok_or("no full text search")?;
+        by_words.truncate(depths.lexical);
+
+        let [.., longest] = queries;
+        let words: Vec<&str> = longest
+            .concepts
+            .iter()
+            .map(|concept| concept.word.as_str())
+            .collect();
+        let name_query = FilenameQuery {
+            text: words.join(" "),
+            concepts: longest.concepts,
+            scoring: ranking.filename_scoring,
+        };
+        let by_name = names.run(&store, |snapshot| {
+            let index = snapshot.filename()?.ok_or("no table of names")?;
+            Ok(index.search(&name_query, UnitFilter::All, depths.filename)?)
+        })?;
+        names.found = by_name.files.len();
+        let name_evidence = by_name.evidence.ok_or("no counts of the names")?;
+
+        candidates.extend(by_words);
+        candidates.extend(by_name.files.iter().map(|hit| hit.unit));
+        candidates.sort_unstable();
+        candidates.dedup();
+        let passages: Vec<PassageId> = candidates
+            .iter()
+            .filter_map(|unit| unit.passage())
+            .collect();
+        counts.run(&store, |snapshot| {
+            let mut files: Vec<FileId> = snapshot
+                .places(&candidates)?
+                .into_iter()
+                .map(|place| place.file)
+                .collect();
+            files.sort_unstable();
+            files.dedup();
+            text_evidence.counts(&passages, &files, snapshot)?;
+            name_evidence.counts(&files)?;
+            Ok(())
+        })?;
+        counts.found = candidates.len();
+
+        // The score reads every candidate, not only what is shown.
+        texts.found = texts.run(&store, |snapshot| Ok(snapshot.hydrate(&passages)?.len()))?;
+    }
+    dense.print("vectors");
+    for (count, timed) in (2..).zip(lexical) {
+        timed.print(&format!("full text, {count} words"));
+    }
+    names.print("names, one query");
+    counts.print("counts of the candidates");
+    texts.print("texts of the candidates");
+    store.shutdown()?;
+    Ok(())
 }

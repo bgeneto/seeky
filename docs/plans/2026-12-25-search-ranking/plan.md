@@ -371,8 +371,9 @@ other tests that SPEC-0002, SPEC-0010, and SPEC-0014 name for these steps.
   new order away, and it uses the name signal that S4.11 removes
 - [x] S4.11 The new score is the default and the old path leaves the application: strategies,
   weights by type, unused signals. The baseline of the CI moves as in S1.3
-- [ ] S4.12 Report: `sdc-desk` (`test`, once), the old sets, the desk check, 30 blind pairs
-  judged by the maintainer, and the gates
+- [x] S4.12 Report: `sdc-desk` (`test`, once), the old sets, the desk check, and the gates; make the
+  30 blind pairs
+- [ ] S4.13 The maintainer judges the 30 blind pairs, before the pull request of this wave is merged (D36)
 
 **Acceptance:** on `sdc-desk` better than today outside the interval, and no kind of query
 beyond Q2; the desk check agrees; in the blind pairs the new list is not preferred less often
@@ -562,7 +563,7 @@ for new indexing; a tie keeps what exists.
 | # | Question | Options | Recommendation | Blocks |
 |---|---|---|---|---|
 | 1 | May the history remember which result was opened? ADR-0045 forbids it today: no result, no identifier, no path | no; yes, with a new ADR, a step of the database schema (older versions cannot open the index afterwards), and its own pull request | no: the desk check and the blind pairs give what this plan needs without keeping more about the user | nothing |
-| 2 | Who judges the 30 blind pairs? | the maintainer; a second person as well | the maintainer | S4.12 |
+| 2 | Who judges the 30 blind pairs? | the maintainer; a second person as well | the maintainer | S4.13 |
 | 3 | When does a release go out? | after Wave 4; after Wave 5; at the end | after Waves 2, 4 and 5: that is what a user notices | nothing |
 
 ## Decisions
@@ -991,7 +992,7 @@ for new indexing; a tie keeps what exists.
 - Options: Wave 4, then Wave 5, as numbered; both beside each other, on two branches that start at Wave 3; Wave 5 first, and
   Wave 4 on a branch that starts at Wave 5
 - Chosen: Wave 5 first. Wave 4 waits for the finished `sdc-desk-v1` (S4.8), and at its end for the blind pairs that the maintainer
-  judges (S4.12); nothing of the screen waits for either. Two branches beside each other would change the same specs and
+  judges (S4.13); nothing of the screen waits for either. Two branches beside each other would change the same specs and
   the same update of a search twice. The code of Wave 4 that stands alone (S4.3 to S4.5) is made at the same time.
 - S5.5 (each row says why it is there) needs the counts of Wave 4 and lands with it.
 - Revert: none needed; the order of the pull requests is the order of the branches
@@ -1549,3 +1550,17 @@ for new indexing; a tie keeps what exists.
   D38 has the true one and the second and last three.
 - 2026-12-26 — llm:claude-opus-5-6 — Wave 9 is closed (D39): no candidate helps on the desk set, and the only one that
   holds Q2 costs conceptual questions. Half B was not read.
+- 2026-12-26 — llm:claude-opus-5-6 — The closed half: the old order (`wave-3-order`) was read once; the new one was
+  refused before its first query, because the tool could never finish a confirmation of two systems (C63). Corrected
+  with tests that failed first. The ledger of the first reading is now committed, as SPEC-0003 §4.11 asks; before, my
+  script had hidden it from Git. The declaration was corrected once before the first reading (it had the hashes of
+  `dev`). The results of the first reading were not looked at.
+- 2026-12-26 — llm:claude-opus-5-6 — S4.12. [Report](../../benchmarks/results/2026-12-26-search-wave-4/report.md). The
+  closed half of `sdc-desk-v1`: nDCG@10 59.0 to 81.6 (+22.6 [+20.3, +24.8]), the right file first 46.0 to 79.3 %; no
+  kind of question loses beyond Q2. S5 is missed by more than before (Wave 6). The judging of the blind pairs is now a
+  step of its own, S4.13, because only the maintainer can do it. The time of a search on the desk copy comes with S6.10,
+  for this wave too.
+- 2026-12-26 — llm:claude-opus-5-6 — An independent reader read Wave 4 and found three things. A search without a letter
+  or digit failed (C66). The closed half could still be read by a second confirmation while the first was not complete
+  (C64). Three sentences of the report did not follow from its tables. All are corrected; the defects with tests that
+  failed first.

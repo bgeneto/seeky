@@ -926,6 +926,46 @@ fn a_file_without_text_is_judged_by_its_name() {
     assert_eq!(load_dev(&fixture).unwrap_err().code(), "SCHEMA");
 }
 
+/// SPEC-0003-R21: the hash names the judgments, not whether the test split was
+/// read. Only the top-level marker is left out of it.
+#[test]
+fn the_exposure_marker_does_not_change_the_judgment_hash() {
+    let fixture = make_fixture();
+    let path = fixture.qrels.join("judgment-set.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["test_exposure"] = json!("unexposed");
+    // The same words elsewhere are part of the judgments.
+    manifest["comment"] = json!(r#""test_exposure": "exposed""#);
+    manifest["nested"] = json!({"test_exposure": "exposed"});
+    let unexposed = serde_json::to_string_pretty(&manifest).unwrap();
+    let load = |text: &str| {
+        write(&path, text);
+        load_dev(&fixture).unwrap().judgment_set_hash
+    };
+    // A set that was not read keeps the hash of its bytes.
+    let declared = load(&unexposed);
+    assert_eq!(declared, sha256(unexposed.as_bytes()));
+
+    let marker = "\n  \"test_exposure\": \"unexposed\"";
+    assert_eq!(unexposed.matches(marker).count(), 1);
+    let exposed = unexposed.replace(marker, "\n  \"test_exposure\": \"exposed\"");
+    assert_eq!(load(&exposed), declared);
+
+    for changed in [
+        format!("{exposed}\n"),
+        exposed.replace("\"split_seed\": ", "\"split_seed\":  "),
+        // The first match is the one inside `nested`.
+        exposed.replacen(
+            "\"test_exposure\": \"exposed\"",
+            "\"test_exposure\": \"unexposed\"",
+            1,
+        ),
+    ] {
+        assert_ne!(changed, exposed);
+        assert_ne!(load(&changed), declared, "{changed}");
+    }
+}
+
 /// A row of `negative_queries.<split>.jsonl`.
 fn unanswered(id: &str, split: &str) -> Value {
     json!({
