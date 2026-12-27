@@ -587,7 +587,7 @@ export function FoldersView({
                     {/* A label, not a control (SPEC-0014-R149). The sentence
                         is the tooltip and the screen reader's text. */}
                     {lane.processor && (
-                      <span className="pill muted lane-processor">
+                      <span className={`lane-processor ${lane.processor.kind}`}>
                         <span
                           aria-hidden="true"
                           title={t(lane.processor.hintKey)}

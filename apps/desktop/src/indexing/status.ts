@@ -11,6 +11,7 @@ import type {
   JobErrorKind,
   Lane,
   LaneActivity,
+  LaneProcessor,
   LaneStatus,
   PowerSource,
   ReconcileState,
@@ -244,7 +245,11 @@ export type LaneView = {
   processor: LaneProcessorView | null;
 };
 
-export type LaneProcessorView = { labelKey: MessageKey; hintKey: MessageKey };
+export type LaneProcessorView = {
+  kind: LaneProcessor;
+  labelKey: MessageKey;
+  hintKey: MessageKey;
+};
 
 /** Only the engine's two words give a badge; nothing else stands in for one. */
 function laneProcessorView(
@@ -253,11 +258,13 @@ function laneProcessorView(
   switch (processor) {
     case "cpu":
       return {
+        kind: "cpu",
         labelKey: "folders.lane.processor.cpu",
         hintKey: "folders.lane.processor.cpuHint",
       };
     case "gpu":
       return {
+        kind: "gpu",
         labelKey: "folders.lane.processor.gpu",
         hintKey: "folders.lane.processor.gpuHint",
       };
