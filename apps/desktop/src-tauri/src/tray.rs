@@ -9,8 +9,9 @@ use crate::main_window::{self, Change, MainWindow, PlacedWindow};
 use crate::window_geometry::{self, FirstShow, Geometry, Point};
 use anyhow::Context;
 use seeky_engine::{Engine, GovernorMode, IndexerEvent};
+use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
@@ -89,17 +90,7 @@ pub(crate) fn tray_labels(portuguese: bool) -> TrayLabels {
     }
 }
 
-impl TrayLabels {
-    /// The Pause/Resume item names what a click does in `mode`.
-    fn toggle_pause(self, mode: GovernorMode) -> &'static str {
-        if mode == GovernorMode::Paused {
-            self.resume
-        } else {
-            self.pause
-        }
-    }
-}
-
+/// Only until the window says its language (R156).
 fn is_portuguese_env() -> bool {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(value) = std::env::var(key) {
@@ -271,44 +262,122 @@ pub(crate) fn claim_first_show(app: &AppHandle) -> bool {
         .is_some_and(|first_show| first_show.claim())
 }
 
-/// The tray's Pause/Resume menu item, kept so its label can follow the
-/// governor: when the engine is ready (ADR-0095), and on each change of mode.
-pub(crate) struct TrayPauseItem(pub(crate) MenuItem<tauri::Wry>);
+/// A language of the UI catalogs, as the window sends it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TrayLocale {
+    En,
+    Pt,
+}
+
+/// What the text of the menu depends on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct TrayText {
+    pub locale: TrayLocale,
+    pub mode: GovernorMode,
+}
+
+impl TrayText {
+    /// Take the mode from `event`. The window, the tray, and the engine itself
+    /// can all change it, so the text follows the engine and not the click.
+    pub(crate) fn follow(&mut self, event: &IndexerEvent) -> bool {
+        let IndexerEvent::ModeChanged { status, .. } = event else {
+            return false;
+        };
+        self.mode = status.mode;
+        true
+    }
+
+    fn labels(self) -> TrayLabels {
+        tray_labels(self.locale == TrayLocale::Pt)
+    }
+
+    /// The Pause/Resume item names what a click does now.
+    pub(crate) fn toggle_pause(self) -> &'static str {
+        let labels = self.labels();
+        if self.mode == GovernorMode::Paused {
+            labels.resume
+        } else {
+            labels.pause
+        }
+    }
+}
+
+/// The menu items, kept so their text can follow the language and the mode.
+struct TrayMenu {
+    text: Mutex<TrayText>,
+    open: MenuItem<tauri::Wry>,
+    add_folder: MenuItem<tauri::Wry>,
+    settings: MenuItem<tauri::Wry>,
+    toggle_pause: MenuItem<tauri::Wry>,
+    exit: MenuItem<tauri::Wry>,
+}
+
+impl TrayMenu {
+    fn text(&self) -> MutexGuard<'_, TrayText> {
+        self.text.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn relabel(&self) {
+        let text = *self.text();
+        let labels = text.labels();
+        for (item, label) in [
+            (&self.open, labels.open),
+            (&self.add_folder, labels.add_folder),
+            (&self.settings, labels.settings),
+            (&self.toggle_pause, text.toggle_pause()),
+            (&self.exit, labels.exit),
+        ] {
+            let _ = item.set_text(label);
+        }
+    }
+}
+
+/// Change what the menu text depends on, then write the menu if `change` says
+/// so. The writing is queued on the main thread and reads the newest text
+/// there, so two changes at once cannot leave an older one on the screen.
+fn update_text(app: &AppHandle, change: impl FnOnce(&mut TrayText) -> bool) {
+    let Some(menu) = app.try_state::<TrayMenu>() else {
+        return;
+    };
+    let changed = change(&mut menu.text());
+    if changed {
+        let shell = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(menu) = shell.try_state::<TrayMenu>() {
+                menu.relabel();
+            }
+        });
+    }
+}
 
 /// ADR-0095: the tray is created before the engine opens, so its Pause/Resume
 /// label starts from the default. Re-read the persisted governor once the
 /// engine is managed instead of leaving a paused app labelled "Pause".
 pub(crate) fn refresh_pause_label(app: &AppHandle) {
-    let Some(item) = app.try_state::<TrayPauseItem>() else {
-        return;
-    };
-    let mode = app
-        .try_state::<Engine>()
-        .map_or(GovernorMode::Default, |engine| {
-            engine.index_control().mode().mode
+    if let Some(engine) = app.try_state::<Engine>() {
+        let mode = engine.index_control().mode().mode;
+        update_text(app, |text| {
+            text.mode = mode;
+            true
         });
-    let _ = item
-        .0
-        .set_text(tray_labels(is_portuguese_env()).toggle_pause(mode));
-}
-
-/// The new Pause/Resume label when `event` changes the mode. The window, the
-/// tray, and the engine itself can all change it, so the label follows the
-/// engine's event and not the click.
-pub(crate) fn pause_label_after(event: &IndexerEvent, labels: TrayLabels) -> Option<&'static str> {
-    match event {
-        IndexerEvent::ModeChanged { status, .. } => Some(labels.toggle_pause(status.mode)),
-        _ => None,
     }
 }
 
 /// Keep the tray's Pause/Resume label in step with the engine.
 pub(crate) fn follow_index_event(app: &AppHandle, event: &IndexerEvent) {
-    if let Some(label) = pause_label_after(event, tray_labels(is_portuguese_env()))
-        && let Some(item) = app.try_state::<TrayPauseItem>()
-    {
-        let _ = item.0.set_text(label);
-    }
+    update_text(app, |text| text.follow(event));
+}
+
+/// SPEC-0014-R156: the window owns the language, so it tells the tray.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri command extractor
+pub(crate) fn set_tray_locale(app: AppHandle, locale: TrayLocale) {
+    update_text(&app, |text| {
+        let changed = text.locale != locale;
+        text.locale = locale;
+        changed
+    });
 }
 
 /// SPEC-0014-R154: writes the window's place, off the main thread.
@@ -350,7 +419,17 @@ pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
 
 /// Build and attach the system tray icon and context menu.
 pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
-    let labels = tray_labels(is_portuguese_env());
+    let text = TrayText {
+        locale: if is_portuguese_env() {
+            TrayLocale::Pt
+        } else {
+            TrayLocale::En
+        },
+        // ADR-0095: there is no engine yet; `refresh_pause_label` corrects the
+        // label of a paused app when it is ready.
+        mode: GovernorMode::Default,
+    };
+    let labels = text.labels();
 
     let open_item = MenuItem::with_id(app, MENU_OPEN_ID, labels.open, true, None::<&str>)
         .context("build tray Open menu item")?;
@@ -365,12 +444,14 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
     let settings_item =
         MenuItem::with_id(app, MENU_SETTINGS_ID, labels.settings, true, None::<&str>)
             .context("build tray Settings menu item")?;
-    // ADR-0095: there is no engine yet; `refresh_pause_label` corrects the
-    // label of a paused app when it is ready.
-    let toggle_item =
-        MenuItem::with_id(app, MENU_TOGGLE_PAUSE_ID, labels.pause, true, None::<&str>)
-            .context("build tray Pause/Resume menu item")?;
-    app.manage(TrayPauseItem(toggle_item.clone()));
+    let toggle_item = MenuItem::with_id(
+        app,
+        MENU_TOGGLE_PAUSE_ID,
+        text.toggle_pause(),
+        true,
+        None::<&str>,
+    )
+    .context("build tray Pause/Resume menu item")?;
     let separator = PredefinedMenuItem::separator(app).context("build tray separator")?;
     let exit_item = MenuItem::with_id(app, MENU_EXIT_ID, labels.exit, true, None::<&str>)
         .context("build tray Exit menu item")?;
@@ -387,6 +468,14 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
         ],
     )
     .context("build tray context menu")?;
+    app.manage(TrayMenu {
+        text: Mutex::new(text),
+        open: open_item,
+        add_folder: add_folder_item,
+        settings: settings_item,
+        toggle_pause: toggle_item,
+        exit: exit_item,
+    });
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Seeky")
@@ -483,6 +572,29 @@ mod tests {
         assert_ne!(en.pause, pt.pause);
         assert_ne!(en.resume, pt.resume);
         assert_ne!(en.exit, pt.exit);
+    }
+
+    /// SPEC-0014-R156: the names the window sends are those of its catalogs.
+    #[test]
+    fn tray_locale_takes_the_names_of_the_catalogs() {
+        let parse = serde_json::from_str::<TrayLocale>;
+        assert_eq!(parse("\"en\"").ok(), Some(TrayLocale::En));
+        assert_eq!(parse("\"pt\"").ok(), Some(TrayLocale::Pt));
+        assert!(parse("\"system\"").is_err());
+    }
+
+    /// SPEC-0014-R156: a new language keeps the mode, and the other way round.
+    #[test]
+    fn pause_label_follows_the_language_and_the_mode() {
+        let mut text = TrayText {
+            locale: TrayLocale::En,
+            mode: GovernorMode::Paused,
+        };
+        assert_eq!(text.toggle_pause(), "Resume indexing");
+        text.locale = TrayLocale::Pt;
+        assert_eq!(text.toggle_pause(), "Retomar indexação");
+        text.mode = GovernorMode::Default;
+        assert_eq!(text.toggle_pause(), "Pausar indexação");
     }
 
     #[test]

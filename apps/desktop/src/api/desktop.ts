@@ -15,6 +15,7 @@
 // the update with `is_final: true` (R24), and a local cancel marks it
 // cancelled (R22). The retired v1 search command and the v1.1 blocking command
 // are deliberately absent: the desktop never calls either (R18, R39).
+import type { CatalogLocale } from "../i18n/locale.ts";
 import type {
   AutostartStatus,
   ConfigSnapshotView,
@@ -168,6 +169,8 @@ export const COMMANDS = {
   getAutostart: "get_autostart",
   setAutostart: "set_autostart",
   getStartedHidden: "get_started_hidden",
+  // SPEC-0014-R156: the language of the tray menu.
+  setTrayLocale: "set_tray_locale",
   // ADR-0095: resolves when the background engine open is ready.
   awaitEngineReady: "await_engine_ready",
   // ADR-0123: offered by the startup surface for a damaged index only.
@@ -404,6 +407,8 @@ export interface SettingsApi {
   onShortcutFocusSearch?(listener: () => void): Promise<Unsubscribe>;
   /** SPEC-0014-R110: true when launched with `--autostart` (stay in tray). */
   getStartedHidden?(): Promise<boolean>;
+  /** R156: the tray menu takes the language of the window. */
+  setTrayLocale(locale: CatalogLocale): Promise<void>;
   /**
    * ADR-0095: resolves when the shell finished opening the engine; rejects
    * when the open failed, with `{ code: "index-damaged", folders }` or
@@ -1055,6 +1060,9 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     async getStartedHidden() {
       const value = await transport.invoke<unknown>(COMMANDS.getStartedHidden);
       return value === true;
+    },
+    async setTrayLocale(locale) {
+      await transport.invoke<void>(COMMANDS.setTrayLocale, { locale });
     },
   };
 }

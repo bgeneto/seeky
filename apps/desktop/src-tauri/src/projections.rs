@@ -1713,7 +1713,7 @@ mod tests {
     /// The label stayed at "Pause indexing" after a pause from the window.
     #[test]
     fn pause_label_follows_a_mode_changed_outside_the_tray() {
-        use crate::tray::{pause_label_after, tray_labels};
+        use crate::tray::{TrayLocale, TrayText};
         use std::time::{Duration, Instant};
 
         let dir = Scratch::new("tray-pause-label");
@@ -1726,16 +1726,19 @@ mod tests {
         )
         .expect("open engine");
         let events = engine.index_control().subscribe();
-        let labels = tray_labels(false);
-        let label_after = |mode| {
+        let mut text = TrayText {
+            locale: TrayLocale::En,
+            mode: GovernorMode::Default,
+        };
+        let mut label_after = |mode| {
             engine.index_control().set_mode(mode).expect("set the mode");
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 let event = events
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .expect("the engine reports the change");
-                if let Some(label) = pause_label_after(&event, labels) {
-                    break label;
+                if text.follow(&event) {
+                    break text.toggle_pause();
                 }
             }
         };

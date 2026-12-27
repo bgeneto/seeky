@@ -1049,6 +1049,8 @@ pub fn run() {
             autostart::get_autostart,
             autostart::set_autostart,
             autostart::get_started_hidden,
+            // SPEC-0014-R156: the tray menu speaks the language of the window.
+            tray::set_tray_locale,
             // ADR-0095: the frontend waits here before mounting the app.
             startup::await_engine_ready,
             // SPEC-0014-R150: the one command of a failed start.
@@ -1343,6 +1345,7 @@ mod tests {
             "get_autostart",
             "set_autostart",
             "get_started_hidden",
+            "set_tray_locale",
             "open_external_link",
         ] {
             // A command is registered when the handler list names it, either

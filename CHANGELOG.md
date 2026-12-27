@@ -27,6 +27,10 @@ lines, the oldest released versions move to
 
 - Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.
 
+### Fixed
+
+- The tray menu is in the language you chose for Seeky. Until now it was in English on most Windows computers.
+
 ## 0.8.0 - 2026-12-27
 
 ### Added

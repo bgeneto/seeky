@@ -128,6 +128,8 @@ const COMMAND_INVENTORY = new Set([
   "get_autostart",
   "set_autostart",
   "get_started_hidden",
+  // SPEC-0014-R156: the language of the tray menu.
+  "set_tray_locale",
   "await_engine_ready",
   // SPEC-0014-R150 (ADR-0123): the rebuild of a damaged index.
   "rebuild_damaged_index",
@@ -211,6 +213,7 @@ const METHOD_BY_COMMAND: Record<
   get_autostart: "getAutostart",
   set_autostart: "setAutostart",
   get_started_hidden: "getStartedHidden",
+  set_tray_locale: "setTrayLocale",
   await_engine_ready: "awaitEngineReady",
   rebuild_damaged_index: "rebuildDamagedIndex",
 };
