@@ -19,6 +19,8 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-27
+
 ### Added
 
 - When its search index is damaged, Seeky says so at the start and offers to rebuild it. Folders,
