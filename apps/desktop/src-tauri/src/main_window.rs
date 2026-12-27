@@ -3,6 +3,7 @@
 //! SPEC-0014-R151 and R153). The geometry itself is in `window_placement`.
 
 use crate::window_placement::{self, Area, Frame, Place, Remembered, Screen};
+use crate::window_state::WindowStateFile;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
@@ -145,6 +146,14 @@ impl Inner {
 pub(crate) struct MainWindow(Mutex<Inner>);
 
 impl MainWindow {
+    /// Starts with what the last run wrote down.
+    pub(crate) fn new(remembered: Option<Remembered>) -> Self {
+        Self(Mutex::new(Inner {
+            remembered,
+            ..Inner::default()
+        }))
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -267,10 +276,25 @@ impl MainWindow {
     }
 
     /// What to write down.
-    // S3.2 reads this to write `window-state.json`.
-    #[allow(dead_code)]
     pub(crate) fn remembered(&self) -> Option<Remembered> {
         self.lock().remembered
+    }
+
+    /// SPEC-0014-R154: writes where a person left the window, if that changed.
+    /// The file asks under its own lock, so the newest state wins.
+    pub(crate) fn save(&self, file: &WindowStateFile) {
+        file.store(|| self.remembered());
+    }
+}
+
+/// [`MainWindow::save`] with what the app manages. It reads and writes a file:
+/// keep it off the main thread, except on the way out.
+pub(crate) fn save_main(app: &AppHandle) {
+    if let (Some(main), Some(file)) = (
+        app.try_state::<MainWindow>(),
+        app.try_state::<WindowStateFile>(),
+    ) {
+        main.save(&file);
     }
 }
 
@@ -288,6 +312,7 @@ pub(crate) fn follow_main(app: &AppHandle, change: Change) {
 mod tests {
     use super::*;
     use crate::tray::{RestoreWindow, place_and_restore};
+    use crate::window_state::tests::TempDir;
     use std::cell::{Cell, RefCell};
 
     const LARGE: Area = Area {
@@ -816,6 +841,33 @@ mod tests {
         window.normal.set(CREATED);
         place_and_restore(&main, &window);
         assert_eq!(window.normal.get(), left);
+    }
+
+    // SPEC-0014-R153
+    #[test]
+    fn a_window_state_from_the_file_places_the_window() {
+        let dir = TempDir::new("placed");
+        WindowStateFile::new(dir.0.clone()).store(|| size(1200.0, 800.0, 100, 90, true));
+
+        // The next run.
+        let main = MainWindow::new(WindowStateFile::new(dir.0.clone()).load());
+        let window = Fake::hidden(CREATED);
+        main.place(&window);
+        assert_eq!(
+            window.taken_calls(),
+            ["set_position", "set_size", "maximize"]
+        );
+        assert_eq!(
+            window.normal.get(),
+            Place {
+                x: 100,
+                y: 90,
+                width: 1800,
+                height: 1200,
+                maximized: false
+            }
+        );
+        assert!(window.maximized.get());
     }
 
     #[test]

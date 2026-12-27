@@ -177,9 +177,21 @@ impl AppExit {
     }
 }
 
+/// What both ways out run, once.
+pub(crate) fn close_app(app: &AppHandle) {
+    close_in_order(|| main_window::save_main(app), || close_engine(app));
+}
+
+/// SPEC-0014-R154: the window's place is written first, because the engine's
+/// shutdown can take seconds.
+fn close_in_order(save_window: impl FnOnce(), shut_down: impl FnOnce()) {
+    save_window();
+    shut_down();
+}
+
 /// Close the engine, then let the queued log lines reach the file
 /// (SPEC-0017 §5).
-pub(crate) fn close_engine(app: &AppHandle) {
+fn close_engine(app: &AppHandle) {
     if let Some(engine) = app.try_state::<Engine>() {
         let _ = engine.inner().clone().shutdown();
     }
@@ -197,7 +209,7 @@ fn exit_from_tray(app: &AppHandle) {
                 let _ = tray.set_visible(false);
             }
         },
-        move || close_engine(&closing),
+        move || close_app(&closing),
         move || leaving.exit(0),
     );
 }
@@ -258,6 +270,12 @@ pub(crate) fn refresh_pause_label(app: &AppHandle) {
         .set_text(if paused { labels.resume } else { labels.pause });
 }
 
+/// SPEC-0014-R154: writes the window's place, off the main thread.
+fn save_window_in_background(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || main_window::save_main(&app));
+}
+
 /// Mandatory close-to-tray handler: closing the main window hides it instead of
 /// exiting so real-time file monitoring continues uninterrupted.
 pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
@@ -276,7 +294,9 @@ pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = window.hide();
+            save_window_in_background(window.app_handle());
         }
+        WindowEvent::Focused(false) => save_window_in_background(window.app_handle()),
         // Something sizes a window that nobody sees: worth a record.
         WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_)
             if !window.is_visible().unwrap_or(true) =>
@@ -463,6 +483,49 @@ mod tests {
             Err(RecvTimeoutError::Disconnected),
             "nothing else happened"
         );
+    }
+
+    // SPEC-0014-R154
+    #[test]
+    fn the_last_place_is_written_before_the_app_ends() {
+        use crate::window_placement::Remembered;
+        use crate::window_state::{WindowStateFile, tests::TempDir};
+        use std::sync::mpsc::channel;
+
+        const LAST: Remembered = Remembered {
+            width: 1200.0,
+            height: 800.0,
+            x: 100,
+            y: 90,
+            maximized: false,
+        };
+        let dir = TempDir::new("exit");
+        let data_dir = dir.0.clone();
+        let on_disk = move || WindowStateFile::new(data_dir.clone()).load();
+        let at_shutdown = on_disk.clone();
+        let main = MainWindow::new(Some(LAST));
+        let file = WindowStateFile::new(dir.0.clone());
+        let exit = AppExit::default();
+        let (events, seen) = channel();
+        let shut = events.clone();
+
+        exit.start(
+            || {},
+            move || {
+                close_in_order(
+                    || main.save(&file),
+                    || shut.send(("shut down", at_shutdown())).unwrap(),
+                );
+            },
+            move || events.send(("left", on_disk())).unwrap(),
+        );
+        assert_eq!(seen.recv().unwrap(), ("shut down", Some(LAST)));
+        assert_eq!(seen.recv().unwrap(), ("left", Some(LAST)));
+
+        // The event loop's own exit writes nothing more.
+        exit.close_once(|| {
+            close_in_order(|| panic!("written twice"), || panic!("shut down twice"));
+        });
     }
 
     #[test]

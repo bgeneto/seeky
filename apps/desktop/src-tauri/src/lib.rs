@@ -33,10 +33,12 @@ mod system_info;
 mod tray;
 mod window_geometry;
 mod window_placement;
+mod window_state;
 
 use main_window::MainWindow;
 use sessions::{CancelOutcome, SearchFilters, SessionRegistry};
 use window_geometry::{FirstShow, Point};
+use window_state::WindowStateFile;
 
 struct TauriEvents {
     app: AppHandle,
@@ -1000,12 +1002,18 @@ pub fn run() {
             app.manage(autostart::StartupMode { started_hidden });
             app.manage(Arc::new(SessionRegistry::default()));
             app.manage(FirstShow::default());
-            app.manage(MainWindow::default());
-            if let Some(window) = app.get_webview_window("main") {
-                window_geometry::record_webview_window(Point::Created, &window);
-                // SPEC-0014-R151: the frontend cannot show it before setup ends.
-                let step = Instant::now();
-                app.state::<MainWindow>().place(&window);
+            let window = app.get_webview_window("main");
+            if let Some(window) = &window {
+                window_geometry::record_webview_window(Point::Created, window);
+            }
+            // SPEC-0014-R151/R154: what the last run wrote down places the
+            // window; the frontend cannot show it before setup ends.
+            let step = Instant::now();
+            let window_state = WindowStateFile::new(data_dir.clone());
+            app.manage(MainWindow::new(window_state.load()));
+            app.manage(window_state);
+            if let Some(window) = &window {
+                app.state::<MainWindow>().place(window);
                 tracing::info!(
                     target: "seeky::startup",
                     step = "setup.window_placement",
@@ -1147,7 +1155,7 @@ pub fn run() {
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
         ) {
             app.state::<tray::AppExit>()
-                .close_once(|| tray::close_engine(app));
+                .close_once(|| tray::close_app(app));
         }
     });
 }

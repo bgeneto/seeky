@@ -45,3 +45,23 @@ Five normal starts each:
 
 In one of the five starts with S2.2 the window was somewhere else three seconds after the show. The log has it in its place right after the show, and nothing
 in Seeky moves a visible window, so it was most likely moved by hand: the computer was in use.
+
+## Runs of 2026-12-27, build of S3.2
+
+Each line is a new start of the program. The one before was stopped hard, not closed. "Seen" is as above, from the start of the process.
+
+| Before the start | Start | Seen |
+|---|---|---|
+| No file | normal | 1942 × 1346 at 949, 377 |
+| Moved to 2000 × 1500 at 300, 200, closed to the tray | normal | 2000 × 1500 at 300, 200 |
+| The same | `--autostart`, opened by a second start | 2000 × 1500 at 300, 200 |
+| Maximized, closed to the tray | normal | maximized; "restore" gives 2000 × 1500 at 300, 200 |
+| The same | `--autostart`, opened by a second start | maximized |
+| A broken file | normal | 1942 × 1346 at 949, 377, and one warning in the log |
+
+- No start showed a second rectangle.
+- The file is written when the window is closed to the tray, and when it loses the focus: moved with the focus and then minimized, the new place was in the
+  file. A window that a script moves while it never had the focus is written at the next of these moments, not at once.
+- Maximized, restored, maximized again, and closed: the file was not written again, because nothing changed.
+- `setup.window_placement` with the read of the file: 0.9 to 3.4 ms in this debug build. The gate is 5 ms.
+- Not run here: the tray's Exit (a test covers the order), a real sign-in, and a second screen. They are in the maintainer queue.

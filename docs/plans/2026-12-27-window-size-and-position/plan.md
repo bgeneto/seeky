@@ -9,8 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.1 (the module is written, it is not declared yet) and S3.2. The fourth run of S1.2 waits for the maintainer's yes, because it changes the
-  scale of their screen; nothing else waits for it (D4).
+- **Next:** S3.3. The fourth run of S1.2 waits for the maintainer's yes, because it changes the scale of their screen; nothing else waits for it (D4).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-desktop --lib window`
 - **Notes for the next agent:**
@@ -169,8 +168,8 @@ reported.
 
 ### Wave 3 — It remembers
 
-- [ ] S3.1 `window-state.json`: read, check, write
-- [ ] S3.2 Read the file at the start, and write it on loss of focus, close, and exit, off the main thread
+- [x] S3.1 `window-state.json`: read, check, write
+- [x] S3.2 Read the file at the start, and write it on loss of focus, close, and exit, off the main thread
 - [ ] S3.3 The requirements become Implemented; `CHANGELOG.md`; the manual check in the maintainer queue
 
 **Acceptance:** in the trial build, a window that is moved and resized comes back the same after a close to the tray, after Exit, and after a start with
@@ -186,6 +185,8 @@ reported.
 | `a_minimized_or_hidden_window_is_not_remembered` | No absurd position, and no place that the shell set |
 | `a_place_made_smaller_does_not_replace_the_remembered_one` | The large screen comes back |
 | `an_unchanged_state_is_not_written` | No write on each loss of focus |
+| `the_last_place_is_written_before_the_app_ends` | Both ways out write first, and the engine closes after it |
+| `a_window_state_from_the_file_places_the_window` | The next start uses the file |
 
 **Manual check** (maintainer queue): sign out and in with "Start at login" on, open from the tray, and see the good size with no jump; move and resize, then
 repeat; with a second monitor, unplug it and open.
@@ -264,3 +265,5 @@ maximized, and no setting.
   findings: a window closed while minimized, one maximized on another monitor, a screen that is too small, Wayland, and the write at exit. Next: S2.1.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.1 and S2.2: the window is placed before each show. A hidden window that is made giant from outside opens at the good
   size and is never seen larger; before the change it opened giant. The place costs under 1 ms, and the start is as fast as before. Next: S3.1.
+- 2026-12-27 — llm:claude-opus-5-6 — S3.1 and S3.2: the place is read at the start and written on loss of focus, close, and exit. Six starts in the trial build
+  opened in the right place, with no other rectangle seen (`trace.md`). Next: S3.3.
