@@ -4,12 +4,13 @@
 use crate::corpus::Corpus;
 use crate::environment::{self, EvaluationSettings, RunConfig};
 use crate::{Failure, Result, ranking};
-use seeky_engine::indexing::{FileClass, class_of_ext};
+use seeky_engine::indexing::{FileClass, OcrFailure, OcrFileOutcome, class_of_ext};
 use seeky_engine::{
     Backend, ComponentRole, ComponentStatus, DegradeReason, DepthReport, DerivedSet, Engine,
     EngineConfig, EngineEvents, FilterReport, FolderFilter, IndexHealth, IndexProgress,
-    MetadataFilter, RankingConfig, RankingEvent, Root, ScoreMeasurement, SearchOptions,
-    SearchOutcome, SearchPoll, SearchRequest, SearchSessionOptions, SearchUpdate, SessionOutcome,
+    IndexerEvent, MetadataFilter, RankingConfig, RankingEvent, Root, ScoreMeasurement,
+    SearchOptions, SearchOutcome, SearchPoll, SearchRequest, SearchSessionOptions, SearchUpdate,
+    SessionOutcome,
 };
 use seeky_eval::{
     DerivedSetInfo, IndexReaders, ModelInfo, PipelineInfo, RankingOrigin, SystemInfo,
@@ -524,7 +525,15 @@ impl EngineAdapter {
     /// Add every corpus root with watching disabled, then index it. With
     /// `images`, the picture files are indexed too; without it the setting of
     /// the index is left as it is, which in a new index is off.
+    ///
+    /// # Errors
+    ///
+    /// Besides the failures of the engine: `PICTURES_NOT_READ` when the model
+    /// that reads the text in images could not be loaded, so that an index
+    /// with pictures does not hold their text.
     pub fn index_roots(&self, corpus: &Corpus, images: bool) -> Result<Vec<String>> {
+        // One event for each job says what recognition did with its file.
+        let jobs = images.then(|| self.engine.index_control().subscribe());
         self.set_classes(corpus.code_enabled, images)?;
         let mut labels = Vec::with_capacity(corpus.roots.len());
         for (root, label) in corpus.roots.iter().zip(&corpus.root_labels) {
@@ -542,6 +551,32 @@ impl EngineAdapter {
             self.engine
                 .index_path(root)
                 .map_err(|error| Failure::engine(error.to_string()))?;
+        }
+        // Every event of the files above is in the channel: a job sends it
+        // before `index_path` can return.
+        let unread: u64 = jobs
+            .iter()
+            .flat_map(std::sync::mpsc::Receiver::try_iter)
+            .filter_map(|event| match event {
+                IndexerEvent::JobFinished { ocr: Some(ocr), .. } => Some(ocr),
+                _ => None,
+            })
+            .filter(|ocr| {
+                matches!(
+                    ocr.outcome,
+                    OcrFileOutcome::Failed {
+                        reason: OcrFailure::EngineLoad
+                    }
+                )
+            })
+            .map(|ocr| u64::from(ocr.pages_skipped))
+            .sum();
+        if unread > 0 {
+            return Err(Failure::engine(format!(
+                "PICTURES_NOT_READ: {unread} pictures were not read (picture files and pages \
+                 without text), because the model that reads the text in images could not be \
+                 loaded; make the index again in a new data directory"
+            )));
         }
         Ok(labels)
     }

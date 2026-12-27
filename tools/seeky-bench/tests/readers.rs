@@ -617,6 +617,54 @@ fn picture_child() {
     .unwrap_or_else(|failure| panic!("{}", failure.message));
 }
 
+/// The recognizer is released and cannot be loaded again, so the pictures of
+/// the run stay unread. The run says so and leaves no index to measure.
+#[test]
+fn with_images_fails_when_pictures_stay_unread() {
+    let fixture = support::build();
+    add_pictures(&fixture);
+    let data = fixture.work.join("data");
+    let output = fixture.work.join("data-output");
+    let config = with_model(&fixture);
+    let values = [
+        fixture.root.to_str().unwrap(),
+        "--corpus",
+        "tiny",
+        "--data-dir",
+        data.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--with-images",
+    ];
+    in_a_child("unread_picture_child", &values.join("\n"));
+    assert!(!data.join("index.metadata.json").exists());
+    assert!(!output.exists());
+}
+
+/// The body of the run of the test above, in the process that it starts.
+#[test]
+fn unread_picture_child() {
+    let Ok(values) = std::env::var(CHILD) else {
+        return;
+    };
+    let mut values = values.lines().map(String::from);
+    let root = PathBuf::from(values.next().unwrap());
+    let args: Vec<String> = values.collect();
+    let failure = seeky_bench::run_index_with(&BenchPaths::at(root), &args, &|engine| {
+        engine.install_embedder_for_test(ByteEmbedder::new_shared())?;
+        engine.install_ocr_engine(fake_ocr::reading("fake-ocr", "r1"))?;
+        engine.lose_ocr_engine_for_test();
+        Ok(())
+    })
+    .expect_err("the run has two pictures that nothing read");
+    assert_eq!(failure.code, 4, "{}", failure.message);
+    for part in ["PICTURES_NOT_READ", "2 pictures"] {
+        assert!(failure.message.contains(part), "{}", failure.message);
+    }
+}
+
 fn evaluated(fixture: &Fixture, data: &Path, name: &str) -> PathBuf {
     let split = ["--split", "dev"];
     let config = with_model(fixture);

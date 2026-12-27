@@ -12,9 +12,10 @@ mod common;
 use common::{NoopEvents, TestDir, lexical_engine, wait_until, write_documents};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
-    ProviderKind, ReconcileReport, ReconcileState, TaggedVector, TextEmbedder,
+    ProviderKind, ReconcileReport, ReconcileState, ReindexScope, RelPath, TaggedVector,
+    TextEmbedder,
 };
-use seeky_engine::indexing::ReconcileScope;
+use seeky_engine::indexing::{ChangeKind, FileChangeEvent, ReconcileScope};
 use seeky_engine::{Engine, EngineConfig, SearchRequest};
 use std::path::Path;
 use std::sync::Arc;
@@ -664,6 +665,60 @@ fn rows_added_while_the_walk_runs_are_kept() -> common::TestResult {
     let report = walker.join().map_err(|_| "walker thread")?;
     assert_eq!(report.removed, 0, "{report:?}");
     assert!(engine.file_id_for_test(&root.id, "tool.rs")?.is_some());
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R27: a rebuild lists the folder first. A file that is made and
+// indexed after that is not in the list, and it is not missing.
+#[test]
+fn a_rebuild_keeps_files_indexed_while_it_runs() -> common::TestResult {
+    let test_dir = TestDir::new("reconcile-rebuild-added-meanwhile")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(&corpus.join("note.txt"), "A note about the river survey.")?;
+    write(&corpus.join("old.txt"), "An old note about the harbour.")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    // Only what the test hands over changes the index besides the rebuild.
+    engine.set_root_watching(&root.id, false)?;
+    assert!(engine.wait_for_backfills_for_test(RECONCILE_FIXTURE_TIMEOUT));
+    let control = engine.index_control();
+    control.reindex(ReindexScope::Root(root.id.clone()))?.wait();
+    assert!(wait_for_drain(&engine));
+    assert!(engine.file_id_for_test(&root.id, "old.txt")?.is_some());
+    std::fs::remove_file(corpus.join("old.txt"))?;
+
+    control.set_reconcile_pause_after_scanned(Some(1));
+    let rebuild = {
+        let control = control.clone();
+        let root_id = root.id.clone();
+        std::thread::spawn(move || {
+            control
+                .reindex(ReindexScope::Root(root_id))
+                .map(seeky_engine::indexing::JobHandle::wait)
+        })
+    };
+    assert!(
+        control.wait_for_reconcile_pause(RECONCILE_FIXTURE_TIMEOUT),
+        "the rebuild reaches its pause point"
+    );
+    write(&corpus.join("late.txt"), "A late note about the estuary.")?;
+    engine.submit_index_change_for_test(FileChangeEvent {
+        root_id: root.id.clone(),
+        rel_path: RelPath("late.txt".to_string()),
+        kind: ChangeKind::Created,
+        observed_at_ms: seeky_engine::indexing::now_ms(),
+        file_key: None,
+    });
+    assert!(wait_until(|| engine
+        .file_id_for_test(&root.id, "late.txt")
+        .is_ok_and(|file| file.is_some())));
+    control.release_reconcile_pause();
+    let summary = rebuild.join().map_err(|_| "rebuild thread")??;
+    assert_eq!(summary.removed, 1, "{summary:?}");
+    assert!(engine.file_id_for_test(&root.id, "late.txt")?.is_some());
+    assert!(engine.file_id_for_test(&root.id, "old.txt")?.is_none());
     engine.shutdown()?;
     Ok(())
 }

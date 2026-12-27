@@ -2517,21 +2517,64 @@ fn shutdown_joins_session_workers_within_the_budget() -> TestResult {
 }
 
 /// SPEC-0002-R48
+///
+/// The reranker works until the shutdown cancels the session. A session that
+/// is over before the shutdown still delivers what it queued (R35), so this
+/// one must not be able to end by itself.
 #[test]
 fn no_update_after_shutdown_begins() -> TestResult {
     let test_dir = TestDir::new("shutdown-no-update")?;
     let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
+    let mut config = smallest_ranking();
+    config.rerank.enabled = true;
+    engine.set_ranking_config(config)?;
+    let reranker = Arc::new(UntilCancelledReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "until-cancelled-reranker"),
+        entered: AtomicBool::new(false),
+    });
+    engine.set_reranker_for_test(Some(Arc::clone(&reranker) as Arc<dyn CrossEncoderReranker>));
+
     let session = engine.start_search(&request("needle", None), &interactive())?;
     let SearchPoll::Update(_) = session.next_timeout(DEADLINE) else {
         panic!("an update");
     };
+    // The later updates are queued now, and one more is still to come.
+    wait_until(|| reranker.entered.load(Ordering::SeqCst));
     engine.shutdown()?;
     match session.next() {
         SearchPoll::Update(_) => panic!("an update after shutdown"),
-        SearchPoll::Finished(_) => {}
+        SearchPoll::Finished(outcome) => {
+            assert!(
+                matches!(*outcome, SessionOutcome::Cancelled { .. }),
+                "{outcome:?}"
+            );
+        }
         SearchPoll::Timeout => panic!("shutdown publishes an outcome"),
     }
     Ok(())
+}
+
+/// A reranker that answers only when its session is cancelled.
+struct UntilCancelledReranker {
+    descriptor: ActiveModelDescriptor,
+    entered: AtomicBool,
+}
+
+impl CrossEncoderReranker for UntilCancelledReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        self.entered.store(true, Ordering::SeqCst);
+        wait_until(|| cancel.is_cancelled());
+        Ok(passages.iter().map(|_| 0.5).collect())
+    }
 }
 
 /// SPEC-0002-R48: a worker stuck inside a model call yields a typed failure.

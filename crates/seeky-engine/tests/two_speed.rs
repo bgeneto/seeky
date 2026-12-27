@@ -96,6 +96,8 @@ struct FakeEmbedder {
     /// Park at the start of the n-th (zero-based) `embed_passages` call.
     park_at_call: Option<usize>,
     passage_gate: Option<Arc<Gate>>,
+    /// A second call that is held, with its own gate.
+    then_park: Option<(usize, Arc<Gate>)>,
     query_gate: Option<Arc<Gate>>,
 }
 
@@ -121,6 +123,7 @@ impl FakeEmbedder {
             recorder,
             park_at_call: None,
             passage_gate: None,
+            then_park: None,
             query_gate: None,
         }
     }
@@ -140,6 +143,11 @@ impl FakeEmbedder {
     fn park_at(mut self, call: usize, gate: Arc<Gate>) -> Self {
         self.park_at_call = Some(call);
         self.passage_gate = Some(gate);
+        self
+    }
+
+    fn then_park_at(mut self, call: usize, gate: Arc<Gate>) -> Self {
+        self.then_park = Some((call, gate));
         self
     }
 }
@@ -188,6 +196,11 @@ impl TextEmbedder for FakeEmbedder {
         };
         if let Some(gate) = &self.passage_gate
             && self.park_at_call.is_none_or(|park_at| park_at == index)
+        {
+            gate.park();
+        }
+        if let Some((call, gate)) = &self.then_park
+            && *call == index
         {
             gate.park();
         }
@@ -798,7 +811,10 @@ fn companions_commit_in_single_transaction_and_emit_job_finished() -> common::Te
     }
     let recorder = Arc::new(Recorder::default());
     let gate = Gate::new();
-    let embedder = FakeEmbedder::new(recorder.clone()).park_at(0, gate.clone());
+    let window = Gate::new();
+    let embedder = FakeEmbedder::new(recorder.clone())
+        .park_at(0, gate.clone())
+        .then_park_at(1, window.clone());
     let engine = fake_engine(&test_dir, Arc::new(embedder))?;
     let root = engine.add_root(&corpus)?;
     let control = engine.index_control();
@@ -821,6 +837,14 @@ fn companions_commit_in_single_transaction_and_emit_job_finished() -> common::Te
     assert!(engine.wait_for_backfills_for_test(Duration::from_secs(20)));
     let before = engine.store_commit_seq_for_test();
     gate.release();
+    // The writer puts commits that wait together into one transaction. So the
+    // shared window of the three other files ends only after the commit of the
+    // first one is in.
+    assert!(window.wait_entered(Duration::from_secs(20)));
+    assert!(wait_until(
+        || engine.store_commit_seq_for_test().0 == before.0 + 1
+    ));
+    window.release();
     assert!(wait_until(|| coverage_complete(&engine, 4)));
     assert!(wait_until(|| {
         let status = control.status();

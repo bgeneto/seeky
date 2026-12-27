@@ -61,6 +61,8 @@ pub(crate) use reconcile::ReconcileCoordinator;
 pub use reconcile::{JournalMode, ReconcileConfig, ReconcileScope};
 pub(crate) use scheduler::{BENCHMARK_QUIESCE_WAIT, CrossRootMove};
 pub use scheduler::{Scheduler, SchedulerConfig, ShutdownReport};
+/// What an [`OcrJobSummary`] says about its file.
+pub use seeky_core::{OcrFailure, OcrFileOutcome};
 
 use seeky_core::{
     IndexerEvent, JobErrorKind, JobOutcome, Lane, LaneActivity, ReindexScope, RelPath, RootId,

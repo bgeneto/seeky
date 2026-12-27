@@ -3223,6 +3223,14 @@ impl Engine {
         install_ocr_engine(&self.inner, engine)
     }
 
+    /// Release the OCR engine and let no reload succeed, as when its pack is
+    /// gone after a release (SPEC-0009-R26, R27).
+    #[doc(hidden)]
+    pub fn lose_ocr_engine_for_test(&self) {
+        self.inner.ocr.set_engine_factory(Arc::new(|| None));
+        self.inner.ocr.release_now();
+    }
+
     /// The OCR settings the step runs with (SPEC-0009 §4.5).
     #[doc(hidden)]
     #[must_use]

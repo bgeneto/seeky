@@ -1908,8 +1908,13 @@ fn walk_root(
     let code_indexing = inner.code_indexing.load(Ordering::Acquire);
     let image_ocr = inner.image_ocr.load(Ordering::Acquire);
     let exclusions = inner.control.exclusions.root(&root.id);
+    // Read before the listing: a row that the watcher adds during the walk is
+    // not missing, although the listing does not have it.
+    let before = inner.store.read()?.file_rel_paths(&root.id)?;
+    let before: std::collections::HashSet<String> = before.into_iter().collect();
     let files = crate::indexer::scan_root(&root_path, &root_path, &exclusions);
     tracker.scanned(files.len());
+    inner.reconcile.pause_point(files.len());
     for paths in files.chunks(128) {
         if tracker.is_cancelled() || inner.control.is_stopping() {
             return Ok(());
@@ -1971,27 +1976,22 @@ fn walk_root(
     if tracker.is_cancelled() || inner.control.is_stopping() {
         return Ok(());
     }
-    // Files whose rows are gone from the walk leave the index (v1 behavior).
-    // Compute missing paths right before pruning so concurrent fast-lane
-    // inserts from this walk cannot skew the removed count.
-    let keep_set: std::collections::HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
-    let missing = inner
-        .store
-        .read()?
-        .file_paths_under_root(&root.id)?
-        .into_iter()
-        .filter(|path| !keep_set.contains(Path::new(path)))
-        .count();
-    if missing > 0 {
+    // Rows from before the walk whose files it did not list leave the index.
+    let keep: std::collections::HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
+    let stored = inner.store.read()?.reconcile_files(&root.id)?;
+    for file in stored {
+        if keep.contains(Path::new(&file.path)) || !before.contains(&file.rel_path) {
+            continue;
+        }
+        if tracker.is_cancelled() || inner.control.is_stopping() {
+            return Ok(());
+        }
         inner
             .store
             .writer()
-            .submit(WriteCommand::PruneMissing {
-                root_id: root.id.clone(),
-                keep: files,
-            })?
+            .submit(WriteCommand::DeleteFile(file.file_id))?
             .wait()?;
-        tracker.removed(missing);
+        tracker.removed(1);
     }
     Ok(())
 }

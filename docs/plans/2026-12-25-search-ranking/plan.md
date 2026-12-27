@@ -1148,7 +1148,7 @@ for new indexing; a tie keeps what exists.
 
 - By: llm:claude-opus-5-6
 - All on `sdc-desk-v1` `dev` (988 questions), against Wave 6, nDCG@10 (87.4) with the 95 % interval. The report of this wave has the tables.
-- **S8.1, the window of today stays.** `structure-384-48` −5.4 [−6.5, −4.3], `structure-256-32` −5.3 [−6.3, −4.2]. The index grows from 524 to 716 and
+- **S8.1, the window of today stays.** `structure-384-48` −5.4 [−6.5, −4.3], `structure-256-32` −5.3 [−6.4, −4.2]. The index grows from 524 to 716 and
   755 MB, and indexing on this computer from 46 to 77 and 134 minutes. The score was fitted with the window of today and was not fitted again
   for the others, so these numbers say what a change would do now, not which window is best by nature. The size and the time decide the same.
 - **S8.2 waits for the maintainer.** The files of the two other finalists are not on this computer, and a download needs their word (queue).
@@ -1163,6 +1163,15 @@ for new indexing; a tie keeps what exists.
 - The tests of this wave change with its decisions. `minified_code_gets_no_vectors` and `a_new_recipe_keeps_the_old_one_serving` have nothing
   left to prove; `a_data_file_gets_no_vectors`, `an_old_index_loses_the_vectors_of_data_files_and_embeds_nothing`, and
   `a_search_answers_while_these_vectors_leave` take their place.
+
+### D41 — The optional full-text engine stays, although its commits can fail on Windows (2026-12-26)
+
+Finding C55 asked for a repair, or for the engine behind the feature `lexical-challenger` to leave. The cause is in the
+library (tantivy 0.27): it replaces a small file while another program can still hold it, and Windows refuses. In a trial
+this happened in 10 to 21 of 2,000 replacements. The program that holds the file was not identified. A repair is not ours
+to make, and the feature is off, not in any build that ships, and not in the CI. It stays because a very large index is the
+case where the full text may need another engine (finding D15), and then this comparison is needed.
+Who runs its tests on Windows has to expect that error.
 
 ## Log
 
@@ -1598,3 +1607,7 @@ for new indexing; a tie keeps what exists.
   or digit failed (C66). The closed half could still be read by a second confirmation while the first was not complete
   (C64). Three sentences of the report did not follow from its tables. All are corrected; the defects with tests that
   failed first.
+- 2026-12-26 — llm:claude-opus-5-6 — S10.1, second part: a rebuild keeps a file made meanwhile (B41), `index
+  --with-images` says when it read no pictures (B39), TIFF pages have the limits of other pictures (C59), and three
+  unsteady tests are steady (C56): the causes were shown with delays of 0 to 150 ms, and 30 rounds passed. C55 stays as
+  it is (D41).

@@ -529,6 +529,12 @@ impl ReconcileCoordinator {
         self.pause.release();
     }
 
+    /// Test hook: the folder walk of a rebuild stops at the same pause point as
+    /// a reconcile walk. It does nothing when no test asked for a pause.
+    pub(crate) fn pause_point(&self, scanned: usize) {
+        self.pause.tick(u64::try_from(scanned).unwrap_or(u64::MAX));
+    }
+
     /// Serialize a bulk walk with a reconcile run (one discovery pass at a
     /// time, so a v1 `index_path` racing the startup walk cannot double-walk).
     pub(crate) fn lock_run(&self) -> RunGuard<'_> {

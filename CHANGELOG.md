@@ -89,6 +89,9 @@ lines, the oldest released versions move to
 - A pause of the indexing also holds a file that a queue was just about to start. In rare cases that one file was still read.
 - The technical configuration in Settings names the reranking model when reranking is on, with its version and provider. It showed only the text model.
 - A search with quotation marks, `+`, `-`, `AND`, or `OR` also finds words written with `ß`, `ø`, `đ`, or `ł`.
+- Rebuilding a folder keeps a file that is made and indexed while the rebuild runs. Until now it could leave the index until the next scan.
+- The text of large TIFF pages is read up to the same size as in other pictures.
+- For contributors: `seeky-bench index --with-images` fails with `PICTURES_NOT_READ` when the pictures of the run were not read.
 - For contributors: in a run of `seeky-bench` with source code, a question that declares a folder found nothing, because the folder was looked up in the root of the source code.
 
 ## 0.7.9 - 2026-12-24

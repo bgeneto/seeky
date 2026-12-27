@@ -347,26 +347,22 @@ pub(crate) struct MemoryLimit {
 
 impl MemoryLimit {
     /// Asked with what the header says, before a pixel is decoded.
-    fn allows(self, (width, height): (u32, u32), colour: image::ColorType) -> bool {
+    fn allows(self, (width, height): (u32, u32), colour: image::ColorType, beside: u64) -> bool {
         !exceeds_pixel_cap(width, height, self.recognizer_pixels)
             || decode_memory(
                 u64::from(width) * u64::from(height),
                 colour,
-                self.coefficient_bytes,
+                self.coefficient_bytes + beside,
                 self.recognizer_pixels,
             ) <= self.max_bytes
     }
 }
 
 /// The bytes held at the largest moment between the file and the picture that
-/// the recognizer gets: while the decoder runs, while its buffer is made RGB
-/// ([`decode_rgb`]), or while the RGB picture is reduced.
-fn decode_memory(
-    pixels: u64,
-    colour: image::ColorType,
-    coefficient_bytes: u64,
-    reduced_pixels: u32,
-) -> u64 {
+/// the recognizer gets: while the decoder runs and holds `beside` bytes of its
+/// own, while its buffer is made RGB ([`decode_rgb`]), or while the RGB
+/// picture is reduced.
+fn decode_memory(pixels: u64, colour: image::ColorType, beside: u64, reduced_pixels: u32) -> u64 {
     let decoded = pixels * u64::from(colour.bytes_per_pixel());
     let rgb = pixels * 3;
     let converting = match colour {
@@ -374,7 +370,7 @@ fn decode_memory(
         image::ColorType::Rgb8 | image::ColorType::Rgba8 => 0,
         _ => decoded + rgb,
     };
-    (decoded + coefficient_bytes)
+    (decoded + beside)
         .max(converting)
         .max(rgb + u64::from(reduced_pixels) * 3)
 }
@@ -500,26 +496,54 @@ pub(crate) fn decode_rgb(
     caps: &ImageDecodeCaps,
     limit: Option<MemoryLimit>,
 ) -> Result<(u32, u32, Vec<u8>), ImageDecodeError> {
-    let mut reader = image::ImageReader::with_format(source, format);
     let mut limits = image::Limits::default();
     let side = caps.max_pixels.max(1);
     limits.max_image_width = Some(side);
     limits.max_image_height = Some(side);
     limits.max_alloc = Some(u64::from(caps.max_pixels).saturating_mul(4));
+    let failed = |error| map_decode_error(&error);
+    if format == image::ImageFormat::Tiff {
+        // Not through `ImageReader`, which gives the decoder these limits. It
+        // takes the picture out of them a second time, and then has too little
+        // for a page that they allow. Its own limits are 256 MiB for the page and
+        // 128 MiB for a part of the file.
+        let decoder = image::codecs::tiff::TiffDecoder::new(source).map_err(failed)?;
+        // It reads into a buffer of its own and copies that out.
+        let (width, height) = decoder.dimensions();
+        let bits = decoder.original_color_type().bits_per_pixel();
+        let beside = u64::from(width) * u64::from(height) * u64::from(bits) / 8;
+        refuse_by_memory(limit, &decoder, beside)?;
+        limits.reserve(decoder.total_bytes()).map_err(failed)?;
+        return rgb_of(decoder);
+    }
+    let mut reader = image::ImageReader::with_format(source, format);
     reader.limits(limits.clone());
     // The steps of `ImageReader::decode`, with a look at the header between.
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|error| map_decode_error(&error))?;
-    if let Some(limit) = limit
-        && !limit.allows(decoder.dimensions(), decoder.color_type())
-    {
-        return Err(ImageDecodeError::ImageTooLarge);
-    }
+    let mut decoder = reader.into_decoder().map_err(failed)?;
+    refuse_by_memory(limit, &decoder, 0)?;
     limits
         .reserve(decoder.total_bytes())
         .and_then(|()| decoder.set_limits(limits))
-        .map_err(|error| map_decode_error(&error))?;
+        .map_err(failed)?;
+    rgb_of(decoder)
+}
+
+/// Ask `limit` about what `decoder` has opened. `beside` is what the decoder
+/// holds besides the picture that it gives.
+fn refuse_by_memory(
+    limit: Option<MemoryLimit>,
+    decoder: &impl ImageDecoder,
+    beside: u64,
+) -> Result<(), ImageDecodeError> {
+    match limit {
+        Some(limit) if !limit.allows(decoder.dimensions(), decoder.color_type(), beside) => {
+            Err(ImageDecodeError::ImageTooLarge)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn rgb_of(decoder: impl ImageDecoder) -> Result<(u32, u32, Vec<u8>), ImageDecodeError> {
     let decoded =
         image::DynamicImage::from_decoder(decoder).map_err(|error| map_decode_error(&error))?;
     let (width, height) = (decoded.width(), decoded.height());
@@ -763,8 +787,6 @@ mod tests {
             max_pixels: 100,
             max_bytes: ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
         };
-        // Room for the two buffers of the TIFF decoder, which has a limit of
-        // its own of four bytes for each allowed pixel.
         let allowed = 10_000;
         let size = |bytes: &[u8], memory: u64| {
             recognition_within(bytes, 1, &caps, allowed, memory)
@@ -773,7 +795,8 @@ mod tests {
         let jpeg = progressive_jpeg(40, 20, &[0x11; 3], true);
         let (_, png) = with_transparency(image::ImageFormat::Png);
         let (_, tiff) = with_transparency(image::ImageFormat::Tiff);
-        for (bytes, needed) in [(&jpeg, 7_200), (&png, 3_200), (&tiff, 3_200)] {
+        // The TIFF decoder holds the picture twice.
+        for (bytes, needed) in [(&jpeg, 7_200), (&png, 3_200), (&tiff, 6_400)] {
             assert_eq!(size(bytes, needed), Ok((14, 7)));
             assert_eq!(
                 size(bytes, needed - 1),
@@ -812,6 +835,88 @@ mod tests {
                 decode_image_file(&bytes, &ImageDecodeCaps::provisional()).expect("read");
             let expected = image::DynamicImage::ImageRgba8(source).into_rgb8();
             assert_eq!(document.rgb, expected.into_raw(), "{format:?}");
+        }
+    }
+
+    fn tiff_page<C>(side: u32, sample: &[u8]) -> Vec<u8>
+    where
+        C: ::tiff::encoder::colortype::ColorType<Inner = u8>,
+    {
+        let pixels = sample.repeat((side * side) as usize);
+        let mut cursor = Cursor::new(Vec::new());
+        ::tiff::encoder::TiffEncoder::new(&mut cursor)
+            .expect("encoder")
+            .with_compression(::tiff::encoder::Compression::Lzw)
+            .write_image::<C>(side, side, &pixels)
+            .expect("encode");
+        cursor.into_inner()
+    }
+
+    // SPEC-0009-R17, ADR-0107: the pixel limit says what is decoded. The TIFF
+    // decoder has no smaller limit of its own.
+    #[test]
+    fn a_tiff_page_of_any_kind_is_read_up_to_the_pixel_limit() {
+        use ::tiff::encoder::colortype::{CMYK8, RGB8, RGBA8};
+        let caps = ImageDecodeCaps {
+            max_pixels: 10_000,
+            max_bytes: ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
+        };
+        for (kind, bytes) in [
+            ("RGB", tiff_page::<RGB8>(100, &[20, 40, 60])),
+            ("transparency", tiff_page::<RGBA8>(100, &[20, 40, 60, 80])),
+            ("CMYK", tiff_page::<CMYK8>(100, &[0, 0, 0, 0])),
+        ] {
+            let read = decode_image_file(&bytes, &caps).map(|page| (page.width, page.height));
+            assert_eq!(read, Ok((100, 100)), "{kind}");
+        }
+    }
+
+    /// The header of a gray, RGB, or RGBA TIFF page of 8 bits, without its
+    /// pixels.
+    fn tiff_header(width: u32, height: u32, samples: u32) -> Vec<u8> {
+        let mut bytes = b"II*\0\x08\0\0\0".to_vec();
+        let tags: [(u16, u32); 9] = [
+            (256, width),
+            (257, height),
+            (258, 8),
+            (259, 1),
+            (262, 2),
+            (273, 8),
+            (277, samples),
+            (278, height),
+            (279, width * height * samples),
+        ];
+        bytes.extend_from_slice(&u16::try_from(tags.len()).expect("tags").to_le_bytes());
+        for (tag, value) in tags {
+            bytes.extend_from_slice(&tag.to_le_bytes());
+            bytes.extend_from_slice(&4_u16.to_le_bytes());
+            bytes.extend_from_slice(&1_u32.to_le_bytes());
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0; 4]);
+        bytes
+    }
+
+    // SPEC-0009-R17, ADR-0107, ADR-0113: a TIFF page is refused by the same two
+    // numbers as other pictures. A page that they allow fails for want of its
+    // pixels, a refused one is refused from its header.
+    #[test]
+    fn a_large_tiff_page_is_refused_only_by_the_memory_rule() {
+        let caps = ImageDecodeCaps::provisional();
+        for (width, height, samples, expected) in [
+            // 32 million pixels of RGB hold 192 MB, 34 million 204 MB.
+            (8_000, 4_000, 3, ImageDecodeError::DecodeFailed),
+            (8_500, 4_000, 3, ImageDecodeError::ImageTooLarge),
+            // With transparency: 24 million hold 192 MB, 26 million 208 MB.
+            (6_000, 4_000, 4, ImageDecodeError::DecodeFailed),
+            (6_500, 4_000, 4, ImageDecodeError::ImageTooLarge),
+        ] {
+            let bytes = tiff_header(width, height, samples);
+            assert_eq!(
+                decode_image_for_recognition(&bytes, 1, &caps, 40_000_000),
+                Err(expected),
+                "{width} x {height} x {samples}"
+            );
         }
     }
 
