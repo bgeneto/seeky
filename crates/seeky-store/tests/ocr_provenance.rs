@@ -1528,6 +1528,42 @@ fn an_ocr_result_of_an_older_file_is_refused() {
     assert_eq!(written(), before);
 }
 
+// SPEC-0009-R40, R34: a pass takes the version of the file from the disk. When the
+// index reaches that version while the pass runs, the file did not change, and its
+// result is stored: the page is not recognized a second time.
+#[test]
+fn a_result_of_the_version_that_the_index_reached_meanwhile_is_stored() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    let root = test_dir.path().join("docs");
+    let root_id = root_of(&test_dir, file_id);
+    let result_of = |read: i64| {
+        let mut commit = pages_commit(file_id, &[(1, "capa")]);
+        commit.version = version(read);
+        commit.expected_row = Some(version(900));
+        commit
+    };
+
+    commit_scan(&store, &root_id, &root.join("contrato.pdf"), 901);
+    try_commit(&store, result_of(901)).unwrap();
+    assert_eq!(page_rows(&store, file_id)[0].source, Some(version(901)));
+
+    // A version that has a text of its own gets no recognized text beside it:
+    // the job starts again and finds that there is nothing to recognize.
+    let text = "a text layer";
+    write_file(
+        &store,
+        &root_id,
+        &root.join("contrato.pdf"),
+        "contrato",
+        text,
+    )
+    .unwrap();
+    let refused = try_commit(&store, result_of(i64::try_from(text.len()).unwrap()));
+    assert!(matches!(refused, Err(StoreError::StaleJob)), "{refused:?}");
+}
+
 #[derive(Debug, PartialEq)]
 struct SemanticJob {
     id: i64,

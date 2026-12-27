@@ -601,12 +601,18 @@ pub(crate) fn commit(
 }
 
 /// Refuse a result that was read from a file which the index has since replaced
-/// or dropped.
+/// or dropped. A row that has reached, meanwhile, the version that the pass read
+/// from the disk is no replacement: the file did not change, and the result is of
+/// it. It is refused all the same when that version has a text of its own, which
+/// the result would repeat.
 fn require_same_file(conn: &Connection, commit: &OcrCommit) -> Result<()> {
     let Some(expected) = commit.expected_row else {
         return Ok(());
     };
-    if db::file_signature(conn, commit.file_id)? == Some(expected) {
+    let row = db::file_signature(conn, commit.file_id)?;
+    if row == Some(expected)
+        || (row == Some(commit.version) && !has_own_text(conn, commit.file_id)?)
+    {
         Ok(())
     } else {
         Err(crate::StoreError::StaleJob)

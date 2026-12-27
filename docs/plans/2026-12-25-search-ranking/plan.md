@@ -1687,3 +1687,7 @@ report of Wave 8 say what is lost.
 - 2026-12-27 — llm:claude-opus-5-6 — An independent reader of the join (llm:claude-sonnet-5-6) accepted it: no test and
   no requirement of either side is lost. It found that a repair of an older index could ask in a circle during a page
   check; repaired, with a test that fails without it.
+- 2026-12-27 — llm:claude-opus-5-6 — The CI on Linux failed once
+  (`a_failed_page_is_tried_again_although_the_file_was_touched`): a good result of a page was refused when the index
+  reached the read version of the file during the pass, and the page was recognized twice. Repaired in the store,
+  SPEC-0009 v0.16; 630 runs without a failure.
