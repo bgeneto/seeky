@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** the measurements and the report of S6.10.
+- **Next:** Wave 7: the reranker, on its own branch.
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -441,7 +441,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 - [x] S6.7 A search for common words only, whatever their number, reads the newest 20,000 passages
 - [x] S6.8 A search with a filter reads only the best passages
 - [x] S6.9 Measure the 40 ms outside the full text by stage, and remove the copies of texts
-- [ ] S6.10 Report S1 to S5 on the tier of the gates, the desk copy (median, p95, maximum), and
+- [x] S6.10 Report S1 to S5 on the tier of the gates, the desk copy (median, p95, maximum), and
   the synthetic index of 4.6 million passages, by stage. If the vector scan alone breaks S2
   there, approximate search gets its own plan; if another stage does, it gets a step in this wave
 
@@ -1085,6 +1085,17 @@ for new indexing; a tie keeps what exists.
 - Chosen: S4.11 is built on the branch of Wave 4, the pairs are prepared, and its pull request says that it must not be merged
   before they are judged. The queue has the item.
 
+### D43 — An index of millions of passages gets its own plan, for the vectors and for the full text (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- S6.10 says: if the search by meaning alone breaks S2 on the synthetic index of 4.6 million passages, approximate search gets
+  its own plan; if another stage breaks it, that stage gets a step in Wave 6. Both break it: the vectors need 173 ms, and the full
+  text 216 to 280 ms (p95) for words of the content. The limit is 120 ms.
+- Options: a step for the full text in this wave; both parts in one new plan.
+- Chosen: one new plan, `2026-12-27-very-large-indexes` (draft). This departs from the words of S6.10. Both parts need the same large
+  index to be measured, one without the other does not reach the limit, and the copy of the real index, 7 times smaller, is within it.
+- Revert: give the full text a step in this wave.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1498,3 +1509,8 @@ for new indexing; a tie keeps what exists.
   or digit failed (C66). The closed half could still be read by a second confirmation while the first was not complete
   (C64). Three sentences of the report did not follow from its tables. All are corrected; the defects with tests that
   failed first.
+- 2026-12-27 — llm:claude-opus-5-6 — S6.10: the [report of Wave
+  6](../../benchmarks/results/2026-12-26-search-wave-6/report.md). No set changes beyond its interval. While Seeky
+  indexes, p95 of the hybrid stage is 92 ms and was 169, and S5 is still missed (5.6, limit 1.5). On the copy of the
+  real index p95 is 98 ms, below both earlier values, and the maximum is 405 ms, above that of the history. An index of
+  4.6 million passages does not hold S2 (D43).
