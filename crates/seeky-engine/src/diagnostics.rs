@@ -6,6 +6,7 @@
 //! a file name, document or query text, or an error message (R4). A failure
 //! is logged by its error *kind*, because an error's text may carry a path.
 
+use crate::indexing::CoreSamples;
 use crate::{EngineError, RebuildFailure};
 use seeky_core::{
     ActiveModelDescriptor, Emission, GenerationState, GovernorStatus, JobCounts,
@@ -447,6 +448,9 @@ pub(crate) struct LaneSummary {
     pub settled: u64,
     /// `settled` per second over the interval.
     pub rate_per_s: f64,
+    /// The share of the lane's work on efficient cores in the interval, in
+    /// percent; `None` without a sample (R18).
+    pub efficient_cores: Option<u8>,
 }
 
 /// One `index.summary` event's values (R10).
@@ -474,6 +478,8 @@ pub(crate) struct SummaryInput<'a> {
     pub mode: &'static str,
     pub power: String,
     pub rss_bytes: u64,
+    /// Of each lane since the engine started (SPEC-0007-R78).
+    pub cores: [CoreSamples; 3],
 }
 
 /// Cadence and interval baseline of the R10 summary.
@@ -488,6 +494,7 @@ struct Baseline {
     at_ms: i64,
     settled: [u64; 3],
     passages_embedded: Option<u64>,
+    cores: [CoreSamples; 3],
 }
 
 fn settled(counts: &JobCounts) -> u64 {
@@ -517,6 +524,7 @@ impl SummaryMonitor {
             at_ms: input.now_ms,
             settled: [0, 1, 2].map(|index| settled(&input.counts[index])),
             passages_embedded: input.coverage.map(|(embedded, _)| embedded),
+            cores: input.cores,
         };
         let previous = self.baseline.replace(now)?;
         let busy =
@@ -534,6 +542,7 @@ impl SummaryMonitor {
                 failed: input.counts[index].failed,
                 settled: done,
                 rate_per_s: done as f64 / interval_s,
+                efficient_cores: now.cores[index].since(previous.cores[index]).percent(),
             }
         });
         Some(IndexSummary {
@@ -576,12 +585,25 @@ pub(crate) fn index_summary(summary: &IndexSummary) {
         visual_failed = visual.failed,
         visual_settled = visual.settled,
         visual_rate = format_args!("{:.2}", visual.rate_per_s),
+        fast_efficient_cores = fast.efficient_cores,
+        semantic_efficient_cores = semantic.efficient_cores,
+        visual_efficient_cores = visual.efficient_cores,
         passages_settled = summary.passages_settled,
         coverage = %coverage,
         mode = summary.mode,
         power = %summary.power,
         rss_mb = summary.rss_mb,
         "indexing summary"
+    );
+}
+
+/// The engine names the efficient cores with CPU Sets, because too little of
+/// the work ran on them (R18, SPEC-0007-R78).
+pub(crate) fn cpu_sets_named(efficient_cores: u8) {
+    tracing::info!(
+        event = "index.cpu_sets",
+        efficient_cores,
+        "the indexing names its efficient cores"
     );
 }
 
@@ -800,11 +822,12 @@ pub(crate) mod capture {
 mod tests {
     use super::capture::{capture, named};
     use super::*;
+    use crate::indexing::CoreShare;
     use seeky_core::{
         BenchmarkComponentKind, BenchmarkWinner, ChannelId, ComponentBenchmarkResult,
-        EmbedderWorkloadWinners, EpSupplier, GenerationId, GovernorMode, MetricSpread, Modality,
-        ModeChangeReason, ModelRole, PowerSource, Precision, ProbeTiming, ProviderBenchmarkReport,
-        ProviderId, ProviderKind, ProviderRefusal, RefusalScope,
+        EmbedderWorkloadWinners, EpSupplier, GenerationId, GovernorMode, Lane, MetricSpread,
+        Modality, ModeChangeReason, ModelRole, PowerSource, Precision, ProbeTiming,
+        ProviderBenchmarkReport, ProviderId, ProviderKind, ProviderRefusal, RefusalScope,
     };
 
     fn descriptor() -> ActiveModelDescriptor {
@@ -1067,6 +1090,7 @@ mod tests {
                 mode: "default",
                 power: "Ac".into(),
                 rss_bytes: 300 * 1024 * 1024,
+                cores: Default::default(),
             }
         }
         assert_eq!(
@@ -1130,6 +1154,57 @@ mod tests {
         assert_eq!(found[0].get("fast_rate"), Some("1.00"));
     }
 
+    // SPEC-0017-R18: each lane's share on efficient cores in the interval, and
+    // nothing for a lane without a sample.
+    #[test]
+    fn summary_carries_the_share_on_efficient_cores() {
+        let mut monitor = SummaryMonitor::default();
+        let busy = [counts(10, 0, 0), JobCounts::default(), JobCounts::default()];
+        let mut count = CoreShare::default();
+        let mut at = |now_ms, work: &[(Lane, bool)]| {
+            for &(lane, efficient) in work {
+                count.add(lane, efficient);
+            }
+            monitor.observe(&SummaryInput {
+                now_ms,
+                counts: &busy,
+                in_flight: [0; 3],
+                coverage: None,
+                mode: "default",
+                power: "Ac".into(),
+                rss_bytes: 0,
+                cores: count.lanes(),
+            })
+        };
+        // Before the first check: part of no interval.
+        assert_eq!(at(0, &[(Lane::Fast, false), (Lane::Semantic, true)]), None);
+        let work = [
+            (Lane::Fast, true),
+            (Lane::Fast, true),
+            (Lane::Fast, true),
+            (Lane::Fast, false),
+            (Lane::Semantic, false),
+        ];
+        let summary = at(60_000, &work).expect("a summary");
+        assert_eq!(
+            summary.lanes.map(|lane| lane.efficient_cores),
+            [Some(75), Some(0), None]
+        );
+        let quiet = at(120_000, &[]).expect("a summary");
+
+        let events = capture(|| {
+            index_summary(&summary);
+            index_summary(&quiet);
+        });
+        let found = named(&events, "index.summary");
+        assert_eq!(found[0].get("fast_efficient_cores"), Some("75"));
+        assert_eq!(found[0].get("semantic_efficient_cores"), Some("0"));
+        assert_eq!(found[0].get("visual_efficient_cores"), None);
+        for field in ["fast_efficient_cores", "semantic_efficient_cores"] {
+            assert_eq!(found[1].get(field), None, "{field}");
+        }
+    }
+
     // SPEC-0017-R10, SPEC-0006-R65: zeros that mean "not counted yet" are never
     // logged as a coverage, nor is the jump at the end of the count as progress.
     #[test]
@@ -1145,6 +1220,7 @@ mod tests {
                 mode: "default",
                 power: "Ac".into(),
                 rss_bytes: 0,
+                cores: Default::default(),
             })
         };
         assert_eq!(at(0, Some((500, 1_000))), None);

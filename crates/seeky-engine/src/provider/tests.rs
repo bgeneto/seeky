@@ -131,6 +131,14 @@ fn faster_table() -> MeasurementTable {
     }
 }
 
+/// The settings of a user who allows background indexing on the card.
+fn switch_on() -> ProviderSettings {
+    ProviderSettings {
+        use_gpu_for_background_indexing: true,
+        ..ProviderSettings::default()
+    }
+}
+
 fn decide(
     settings: &ProviderSettings,
     requested: ProviderPolicy,
@@ -145,6 +153,7 @@ fn decide(
         availability: providers,
         measurements,
         governor,
+        chosen_gpu: None,
     };
     session_decision(&runtime, settings, requested, "r1", "fp32-cpu", workloads)
 }
@@ -169,9 +178,9 @@ fn provider_settings_defaults_follow_the_spec() {
     assert_eq!(settings.compile_timeout_ms, 120_000);
     assert!(!settings.compiled_cache_enabled);
     assert!(settings.energy_reporting);
-    // SPEC-0012-R9: the background-GPU switch defaults on. SPEC-0012-R10: the
+    // SPEC-0012-R9: the background-GPU switch defaults off. SPEC-0012-R10: the
     // WebGPU pack offer has not been dismissed.
-    assert!(settings.use_gpu_for_background_indexing);
+    assert!(!settings.use_gpu_for_background_indexing);
     assert!(!settings.webgpu_offer_dismissed);
 }
 
@@ -687,7 +696,7 @@ fn diagnostics_events_carry_monotonic_sequence_numbers() {
 #[test]
 fn ocr_indexing_only_auto_selects_webgpu_when_measured_faster() {
     let decision = decide(
-        &ProviderSettings::default(),
+        &switch_on(),
         ProviderPolicy::Auto,
         &profile(vec![discrete_intel()], PowerState::Ac),
         &measured_webgpu(),
@@ -772,7 +781,7 @@ fn ocr_indexing_only_auto_respects_battery_and_background_gpu_policy() {
 
     // The same machine on AC with background GPU use on may take the pack.
     let on_ac = decide(
-        &ProviderSettings::default(),
+        &switch_on(),
         ProviderPolicy::Auto,
         &profile(vec![discrete_intel()], PowerState::Ac),
         &measured_webgpu(),
@@ -904,7 +913,7 @@ fn ocr_reloads_when_the_gpu_policy_changes_its_provider() {
 #[test]
 fn paused_indexing_builds_no_accelerator_session() {
     let decision = decide(
-        &ProviderSettings::default(),
+        &switch_on(),
         ProviderPolicy::Auto,
         &profile(vec![discrete_intel()], PowerState::Ac),
         &measured_webgpu(),
@@ -937,7 +946,7 @@ fn paused_indexing_builds_no_accelerator_session() {
         p95_us: 750,
     };
     let pack_query_decision = decide(
-        &ProviderSettings::default(),
+        &switch_on(),
         ProviderPolicy::Auto,
         &profile(vec![discrete_intel()], PowerState::Ac),
         &measured_webgpu(),
@@ -967,7 +976,7 @@ fn paused_indexing_builds_no_accelerator_session() {
 #[test]
 fn paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing() {
     let measured = decide(
-        &ProviderSettings::default(),
+        &switch_on(),
         ProviderPolicy::Auto,
         &profile(vec![discrete_intel()], PowerState::Ac),
         &measured_webgpu(),
@@ -1251,7 +1260,7 @@ fn battery_policy_keeps_indexing_on_cpu_without_blocking_query_provider() {
 // though the same provider is faster for indexing, and the refusal says why.
 #[test]
 fn auto_keeps_cpu_for_query_when_webgpu_is_slower_on_batch1() {
-    let settings = ProviderSettings::default();
+    let settings = switch_on();
     let providers = measured_webgpu();
     let decision = decide(
         &settings,
@@ -1342,7 +1351,10 @@ fn explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback() {
     );
 
     // The stored policy wins over the v1 selector, and both reach the decision.
-    let explicit = settings_with(&[(KEY_POLICY, "webgpu")]);
+    let explicit = settings_with(&[
+        (KEY_POLICY, "webgpu"),
+        (KEY_USE_GPU_FOR_BACKGROUND_INDEXING, "true"),
+    ]);
     for backend in [Backend::Auto, Backend::Cpu, Backend::WebGpu] {
         assert_eq!(
             explicit.policy_for(backend),
@@ -1435,7 +1447,7 @@ fn table_with_webgpu_query(p50_us: u64) -> MeasurementTable {
 fn explicit_accelerator_searches_on_a_faster_cpu() {
     let cpu = ProviderPolicy::Explicit(ProviderKind::Cpu);
     let gpu = ProviderPolicy::Explicit(ProviderKind::WebGpu);
-    let settings = ProviderSettings::default();
+    let settings = switch_on();
     for webgpu_us in [8_000, 2_000] {
         assert_eq!(
             decide_explicit_webgpu(
@@ -1489,7 +1501,7 @@ fn a_decision_for_the_cpu_asks_for_no_accelerator() {
 #[test]
 fn explicit_accelerator_without_records_serves_both() {
     let both = (ProviderPolicy::Explicit(ProviderKind::WebGpu), None);
-    let settings = ProviderSettings::default();
+    let settings = switch_on();
     let mut without_cpu = mixed_webgpu_table();
     without_cpu.records.remove(0);
     let mut other_driver = mixed_webgpu_table();
@@ -1574,5 +1586,186 @@ fn explicit_npu_request_keeps_a_typed_refusal() {
         auto.policy,
         ProviderPolicy::Explicit(ProviderKind::Cpu),
         "`Auto` stays CPU-only in 1.0 (ADR-0038 decision 1)"
+    );
+}
+
+fn integrated_intel() -> GpuInfo {
+    GpuInfo {
+        is_discrete: false,
+        ..discrete_intel()
+    }
+}
+
+/// The card answers a search and fills the index faster than the CPU.
+fn faster_webgpu_table() -> MeasurementTable {
+    table_with_webgpu_query(500)
+}
+
+/// What one load would use for indexing.
+fn indexing_of(decision: &SessionDecision) -> ProviderPolicy {
+    decision.indexing_policy.unwrap_or(decision.policy)
+}
+
+// SPEC-0012-R8, R9, ADR-0125 decision 4
+#[test]
+fn default_mode_leaves_the_dedicated_card_alone() {
+    let cpu = ProviderPolicy::Explicit(ProviderKind::Cpu);
+    let card = ProviderPolicy::Explicit(ProviderKind::WebGpu);
+    let full_speed = GovernorHint {
+        allow_discrete_gpu: true,
+        ..GovernorHint::default()
+    };
+    let refusal = [(Workload::Indexing, webgpu(), ProviderRefusal::PowerPolicy)];
+    for requested in [ProviderPolicy::Auto, card, backend_policy(Backend::WebGpu)] {
+        let load = |gpu: GpuInfo, governor, workloads| {
+            decide(
+                &ProviderSettings::default(),
+                requested,
+                &profile(vec![gpu], PowerState::Ac),
+                &measured_webgpu(),
+                &faster_webgpu_table(),
+                governor,
+                workloads,
+            )
+        };
+        let default = GovernorHint::default();
+
+        // A pack that cannot serve is not a matter of power: `seeky-infer`
+        // still gets the explicit request and reports why it fell back (R8).
+        if requested != ProviderPolicy::Auto {
+            let absent = decide(
+                &ProviderSettings::default(),
+                requested,
+                &profile(vec![discrete_intel()], PowerState::Ac),
+                &refused_webgpu(ProviderRefusal::NotProvisioned),
+                &faster_webgpu_table(),
+                default,
+                ComponentWorkloads::IndexingOnly,
+            );
+            assert_eq!(absent.policy, card);
+            assert!(absent.refusals.is_empty());
+        }
+
+        let text = load(
+            discrete_intel(),
+            default,
+            ComponentWorkloads::QueryAndIndexing,
+        );
+        assert_eq!(text.policy, card, "a search still uses the card");
+        assert_eq!(text.indexing_policy, Some(cpu), "{requested:?}");
+        assert_eq!(text.refusals, refusal, "{requested:?}");
+
+        let ocr = load(discrete_intel(), default, ComponentWorkloads::IndexingOnly);
+        assert_eq!(ocr.policy, cpu, "{requested:?}");
+        assert_eq!(ocr.indexing_policy, Some(cpu), "{requested:?}");
+        assert_eq!(ocr.refusals, refusal, "{requested:?}");
+        assert!(
+            !ocr.asks_accelerator(),
+            "no sign that the CPU replaces the GPU"
+        );
+
+        for workloads in [
+            ComponentWorkloads::QueryAndIndexing,
+            ComponentWorkloads::IndexingOnly,
+        ] {
+            for decision in [
+                load(discrete_intel(), full_speed, workloads),
+                load(integrated_intel(), default, workloads),
+            ] {
+                assert_eq!(indexing_of(&decision), card, "{requested:?}");
+                assert!(decision.refusals.is_empty(), "{requested:?}");
+            }
+        }
+    }
+}
+
+// SPEC-0012-R9
+#[test]
+fn a_stored_switch_is_kept() {
+    let switch = |pairs: &[(&str, &str)]| settings_with(pairs).use_gpu_for_background_indexing;
+    assert!(switch(&[(KEY_USE_GPU_FOR_BACKGROUND_INDEXING, "true")]));
+    assert!(!switch(&[(KEY_USE_GPU_FOR_BACKGROUND_INDEXING, "false")]));
+    assert!(!switch(&[]), "off unless the user turned it on");
+}
+
+/// What text and OCR would index with in the default mode on a computer with a
+/// dedicated card, under `Auto` and under an explicit WebGPU.
+fn default_mode_indexing(enabled: bool, power: PowerState) -> Vec<ProviderPolicy> {
+    let settings = ProviderSettings {
+        use_gpu_for_background_indexing: enabled,
+        ..ProviderSettings::default()
+    };
+    let mut policies = Vec::new();
+    for requested in [
+        ProviderPolicy::Auto,
+        ProviderPolicy::Explicit(ProviderKind::WebGpu),
+    ] {
+        for workloads in [
+            ComponentWorkloads::QueryAndIndexing,
+            ComponentWorkloads::IndexingOnly,
+        ] {
+            let decision = decide(
+                &settings,
+                requested,
+                &profile(vec![discrete_intel()], power),
+                &measured_webgpu(),
+                &faster_webgpu_table(),
+                GovernorHint::default(),
+                workloads,
+            );
+            policies.push(indexing_of(&decision));
+        }
+    }
+    policies
+}
+
+// SPEC-0012-R9
+#[test]
+fn webgpu_pack_allows_gpu_for_indexing_on_ac_when_enabled() {
+    let card = ProviderPolicy::Explicit(ProviderKind::WebGpu);
+    assert_eq!(default_mode_indexing(true, PowerState::Ac), [card; 4]);
+}
+
+// SPEC-0012-R9
+#[test]
+fn webgpu_pack_refuses_gpu_for_indexing_on_battery_in_default_mode() {
+    let cpu = ProviderPolicy::Explicit(ProviderKind::Cpu);
+    assert_eq!(default_mode_indexing(true, PowerState::Battery), [cpu; 4]);
+}
+
+// SPEC-0012-R9
+#[test]
+fn webgpu_pack_refuses_gpu_for_indexing_when_setting_off() {
+    let cpu = ProviderPolicy::Explicit(ProviderKind::Cpu);
+    assert_eq!(default_mode_indexing(false, PowerState::Ac), [cpu; 4]);
+}
+
+// SPEC-0012-R9, ADR-0125 decision 4: the rule is about the card that WebGPU
+// would use, and the user may have chosen the integrated one.
+#[test]
+fn a_chosen_integrated_adapter_is_not_a_dedicated_card() {
+    let integrated = integrated_intel();
+    let both = profile(vec![discrete_intel(), integrated_intel()], PowerState::Ac);
+    let load = |chosen_gpu| {
+        let runtime = ProviderRuntime {
+            profile: Some(&both),
+            availability: &measured_webgpu(),
+            measurements: &faster_webgpu_table(),
+            governor: GovernorHint::default(),
+            chosen_gpu,
+        };
+        indexing_of(&session_decision(
+            &runtime,
+            &ProviderSettings::default(),
+            ProviderPolicy::Explicit(ProviderKind::WebGpu),
+            "r1",
+            "fp32-cpu",
+            ComponentWorkloads::IndexingOnly,
+        ))
+    };
+    assert_eq!(load(None), ProviderPolicy::Explicit(ProviderKind::Cpu));
+    assert_eq!(
+        load(Some(&integrated)),
+        ProviderPolicy::Explicit(ProviderKind::WebGpu)
     );
 }

@@ -12,10 +12,10 @@ use crate::session::{
 };
 use crate::tokens::RealTokenizerFactory;
 use seeky_core::{
-    CpuInfo, GpuInfo, InferError, InferEventSink, NpuInfo, PowerState, ProviderKind, TensorDtype,
-    TensorSpec, Workload,
+    CpuInfo, GpuInfo, GpuVendor, InferError, InferEventSink, NpuInfo, PowerState, ProviderKind,
+    TensorDtype, TensorSpec, Workload,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// What a session computes: one vector for the tokens of each text.
@@ -38,8 +38,24 @@ impl ModelRegistry {
             Arc::new(Factory(make)),
             Arc::new(RealTokenizerFactory),
         );
-        registry.set_probe(Arc::new(NoHardware));
+        registry.set_probe(Arc::new(MadeUpHardware(Vec::new())));
         registry
+    }
+
+    /// Give a registry with made-up sessions a dedicated graphics card that WebGPU can use.
+    /// `plugin` stands for the installed WebGPU plugin and only has to be a file.
+    #[must_use]
+    pub fn with_made_up_card(mut self, plugin: &Path) -> Self {
+        let card = GpuInfo {
+            vendor: GpuVendor::Nvidia,
+            is_discrete: true,
+            device_index: 0,
+            device_name: None,
+            driver_version: None,
+        };
+        self.set_probe(Arc::new(MadeUpHardware(vec![card])));
+        self.attach_webgpu_library(plugin);
+        self
     }
 }
 
@@ -96,9 +112,10 @@ fn tokens(inputs: &[NamedTensor]) -> Option<Vec<Vec<i64>>> {
     Some(ids.chunks(width).zip(mask.chunks(width)).map(row).collect())
 }
 
-struct NoHardware;
+/// A computer on mains power with these graphics cards and no other device.
+struct MadeUpHardware(Vec<GpuInfo>);
 
-impl HardwareProbe for NoHardware {
+impl HardwareProbe for MadeUpHardware {
     fn cpu(&self) -> Option<CpuInfo> {
         None
     }
@@ -108,7 +125,7 @@ impl HardwareProbe for NoHardware {
     }
 
     fn gpus(&self) -> Option<Vec<GpuInfo>> {
-        Some(Vec::new())
+        Some(self.0.clone())
     }
 
     fn power(&self) -> Option<PowerState> {

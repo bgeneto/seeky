@@ -61,7 +61,6 @@ export function sampleGovernor(
     reason: "user",
     power: "ac",
     ceilings: {
-      cpu_share_percent: 50,
       memory_ceiling_bytes: 0,
       memory_recovery_percent: 90,
       battery_behavior: "prefer_efficient",

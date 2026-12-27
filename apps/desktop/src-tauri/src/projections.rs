@@ -421,6 +421,10 @@ pub(crate) struct ProviderDiagnosticsView {
     pub gpus: Vec<GpuInfo>,
     /// Complete per-role component routing snapshot (SPEC-0012-R62).
     pub routing: Vec<ComponentRoutingEntry>,
+    /// The share of the indexing work on efficient cores since the default mode
+    /// began (SPEC-0007-R78). Left out when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efficient_core_share_percent: Option<u8>,
     /// Whether a measurement for this machine's current runtime tuple already
     /// exists for an installed component role (ADR-0073 decisions 7 and 9,
     /// SPEC-0014-R105).
@@ -443,6 +447,7 @@ pub(crate) fn provider_diagnostics_view(engine: &Engine) -> ProviderDiagnosticsV
         providers: engine.provider_availability(),
         gpus: hardware.gpus,
         routing: engine.component_routing(),
+        efficient_core_share_percent: engine.index_control().efficient_core_share_percent(),
         measured_for_current_fingerprint: engine.measured_for_current_fingerprint(),
     }
 }
@@ -1768,6 +1773,23 @@ mod tests {
         let json = serde_json::to_value(&view).expect("serialize diagnostics view");
         assert!(json.get("gpus").is_some());
         assert!(json.get("routing").is_some());
+        engine.shutdown().expect("shutdown engine");
+    }
+
+    /// SPEC-0007-R78: the diagnostics carry the share on efficient cores under
+    /// this name, and no field without one.
+    #[test]
+    fn diagnostics_projection_carries_the_share_on_efficient_cores() {
+        let scratch = Scratch::new("diagnostics-cores");
+        let engine = open_lexical(&scratch, "data");
+        let mut view = provider_diagnostics_view(&engine);
+        let share = |view: &ProviderDiagnosticsView| {
+            let json = serde_json::to_value(view).expect("serialize diagnostics view");
+            json.get("efficient_core_share_percent").cloned()
+        };
+        assert_eq!(share(&view), None, "nothing has been indexed");
+        view.efficient_core_share_percent = Some(92);
+        assert_eq!(share(&view), Some(serde_json::json!(92)));
         engine.shutdown().expect("shutdown engine");
     }
 }

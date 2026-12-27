@@ -9,7 +9,8 @@ use seeky_infer::made_up::MadeUpSession;
 use serde_json::json;
 use std::error::Error;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 /// Two words for each topic. A search for one of them finds the other only by meaning.
 pub const TOPICS: [[&str; 2]; 4] = [
@@ -38,8 +39,58 @@ pub enum Accelerators {
     Fail,
 }
 
+/// What a session does when a test can stop it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Load,
+    /// Computing vectors.
+    Run,
+}
+
+/// Stops the thread that reaches it until the test lets it go.
+#[derive(Default)]
+pub struct Gate {
+    /// Whether it was reached, and whether it is open.
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+
+impl Gate {
+    /// Long enough for a busy computer; it only keeps a failed test from hanging.
+    const LIMIT: Duration = Duration::from_secs(120);
+
+    pub fn reach(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.0 = true;
+        self.changed.notify_all();
+        let _open = self
+            .changed
+            .wait_timeout_while(state, Self::LIMIT, |state| !state.1)
+            .unwrap();
+    }
+
+    pub fn wait_until_reached(&self) {
+        let state = self.state.lock().unwrap();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, Self::LIMIT, |state| !state.0)
+            .unwrap();
+        assert!(state.0, "nothing reached the gate");
+    }
+
+    pub fn open(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+
 struct State {
     accelerators: Accelerators,
+    /// The sessions that were made, or asked for.
+    loads: Vec<(ProviderKind, Workload)>,
+    /// No session of this kind of work loads.
+    refused: Option<Workload>,
+    held: Vec<(Step, ProviderKind, Workload, Arc<Gate>)>,
     /// Who computed the vectors of how many texts.
     texts: Vec<(ProviderKind, Workload, usize)>,
     /// Which accelerators did something wrong.
@@ -92,6 +143,9 @@ impl Model {
         std::fs::write(dir.join("model.json"), manifest.to_string())?;
         let state = State {
             accelerators: Accelerators::Work,
+            loads: Vec::new(),
+            refused: None,
+            held: Vec::new(),
             texts: Vec::new(),
             faults: Vec::new(),
         };
@@ -115,17 +169,53 @@ impl Model {
             .sum()
     }
 
+    /// How many sessions of this kind were made or asked for.
+    pub fn loads(&self, provider: ProviderKind, workload: Workload) -> usize {
+        let state = self.state.lock().unwrap();
+        let loads = state.loads.iter();
+        loads.filter(|load| **load == (provider, workload)).count()
+    }
+
+    /// From now on no session of this kind of work loads, on any provider.
+    pub fn refuse(&self, workload: Workload) {
+        self.state.lock().unwrap().refused = Some(workload);
+    }
+
+    /// Stops the next session of this kind at `step`, until the gate opens.
+    pub fn hold(&self, step: Step, provider: ProviderKind, workload: Workload) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        let held = (step, provider, workload, Arc::clone(&gate));
+        self.state.lock().unwrap().held.push(held);
+        gate
+    }
+
     pub fn failed(&self, provider: ProviderKind) -> bool {
         self.state.lock().unwrap().faults.contains(&provider)
     }
 
     pub fn stand_ins(&self) -> StandIns {
+        self.stand_ins_for(None)
+    }
+
+    /// The model on a computer with a dedicated graphics card.
+    pub fn stand_ins_with_a_card(&self) -> StandIns {
+        let plugin = self.dir.with_extension("plugin");
+        std::fs::write(&plugin, b"made up").unwrap();
+        self.stand_ins_for(Some(plugin))
+    }
+
+    fn stand_ins_for(&self, plugin: Option<PathBuf>) -> StandIns {
         let state = Arc::clone(&self.state);
         let cache = self.dir.with_extension("cache");
         let make: MakeRegistry = Box::new(move |events| {
             let state = Arc::clone(&state);
             let sessions = move |provider, workload| session(&state, provider, workload);
-            ModelRegistry::with_made_up_sessions(cache.clone(), events, Arc::new(sessions))
+            let registry =
+                ModelRegistry::with_made_up_sessions(cache.clone(), events, Arc::new(sessions));
+            match &plugin {
+                Some(plugin) => registry.with_made_up_card(plugin),
+                None => registry,
+            }
         });
         StandIns {
             models: Some((self.dir.clone(), make)),
@@ -140,7 +230,12 @@ fn session(
     workload: Workload,
 ) -> Result<MadeUpSession, InferError> {
     let accelerated = provider != ProviderKind::Cpu;
+    pause(state, Step::Load, provider, workload);
     let mut now = state.lock().unwrap();
+    now.loads.push((provider, workload));
+    if now.refused == Some(workload) {
+        return Err(InferError::ProviderUnavailable { provider });
+    }
     if accelerated && now.accelerators == Accelerators::DoNotLoad {
         now.faults.push(provider);
         return Err(InferError::ProviderUnavailable { provider });
@@ -148,6 +243,7 @@ fn session(
     drop(now);
     let state = Arc::clone(state);
     Ok(Box::new(move |texts| {
+        pause(&state, Step::Run, provider, workload);
         let mut state = state.lock().unwrap();
         let mut vectors: Vec<Vec<f32>> = texts.iter().map(|ids| vector(ids)).collect();
         if accelerated {
@@ -169,6 +265,20 @@ fn session(
         state.texts.push((provider, workload, texts.len()));
         Ok(vectors)
     }))
+}
+
+/// Waits at the gate that a test put on this step, if it did.
+fn pause(state: &Mutex<State>, step: Step, provider: ProviderKind, workload: Workload) {
+    let gate = {
+        let held = &mut state.lock().unwrap().held;
+        let at = held
+            .iter()
+            .position(|(on, by, work, _)| (*on, *by, *work) == (step, provider, workload));
+        at.map(|at| held.remove(at).3)
+    };
+    if let Some(gate) = gate {
+        gate.reach();
+    }
 }
 
 /// How often each topic appears, with length 1. A text without a topic is near none of them.

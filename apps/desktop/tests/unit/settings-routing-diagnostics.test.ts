@@ -421,6 +421,45 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
     assert.ok(within(panel).getByText("Integrated"));
   });
 
+  // SPEC-0007-R78
+  test("advanced_diagnostics_shows_the_share_on_efficient_cores_when_there_is_one", async () => {
+    const user = userEvent.setup();
+    for (const [locale, catalog] of [
+      ["en", en],
+      ["pt", pt],
+    ] as const) {
+      for (const share of [92, undefined]) {
+        await mountSettings(locale, {
+          providerDiagnostics: {
+            ...diagnostics([]),
+            routing: SAMPLE_ROUTING,
+            efficient_core_share_percent: share,
+          },
+        });
+        await user.click(
+          screen.getByRole("button", {
+            name: catalog["settings.navigation.diagnostics"],
+          }),
+        );
+        await user.click(
+          screen.getByRole("button", {
+            name: catalog["settings.navigation.providers"],
+          }),
+        );
+        await settle();
+        const label = screen.queryByText(
+          catalog["settings.diagnostics.efficientCores"],
+        );
+        if (share === undefined) {
+          assert.equal(label, null, locale);
+        } else {
+          assert.equal(label?.nextElementSibling?.textContent, "92%", locale);
+        }
+        resetDom();
+      }
+    }
+  });
+
   // SPEC-0014-R104
   test("advanced_diagnostics_marks_the_adapter_reported_for_an_active_role", async () => {
     const user = userEvent.setup();
@@ -724,6 +763,22 @@ describe("Advanced diagnostics live routing refresh (SPEC-0014-R104)", () => {
         `schema ${schemaVersion}: incoming true overrides false`,
       );
     }
+  });
+
+  test("mergeProviderDiagnostics_keeps_the_share_on_efficient_cores_until_the_next_read", () => {
+    const read: ProviderDiagnostics = {
+      ...diagnostics([]),
+      routing: SAMPLE_ROUTING,
+      efficient_core_share_percent: 92,
+    };
+    const pushed = mergeProviderDiagnostics(read, diagnostics([]));
+    assert.equal(pushed.efficient_core_share_percent, 92);
+    // A later read without it means that there is no share any more.
+    const next = mergeProviderDiagnostics(pushed, {
+      ...diagnostics([]),
+      routing: SAMPLE_ROUTING,
+    });
+    assert.equal(next.efficient_core_share_percent, undefined);
   });
 
   test("settings_controller_ignores_stale_out_of_order_diagnostics_and_refreshes_after_benchmark", async () => {

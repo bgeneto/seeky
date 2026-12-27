@@ -6,12 +6,16 @@
 //! reindex (SPEC-0007-R7, ADR-0025): a mode change produces a typed event and a
 //! [`seeky_core::GovernorHint`], nothing else.
 
+use super::core_share::{CoreSamples, CoreShare};
 use super::energy::{PowerPoll, decide_energy};
 use super::{Clock, Control, EventBus, IndexerError};
 use seeky_core::{
-    GovernorCeilings, GovernorHint, GovernorMode, GovernorStatus, IndexerEvent, Lane, LaneStatus,
-    ModeChangeReason, PauseReason, PowerSource,
+    CoreChoice, CpuTopology, GovernorCeilings, GovernorHint, GovernorMode, GovernorStatus,
+    IndexerEvent, Lane, LaneStatus, ModeChangeReason, PauseReason, PowerSource, Processor,
+    ThreadPlacement, ThreadPlacer, thread_plan,
 };
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// The machine's power source; a trait so tests inject AC, battery, or unknown
@@ -166,7 +170,70 @@ struct GovernorState {
     pressure_cooldown_until_ms: Option<i64>,
     /// True while one crawl-mode micro-window has been granted (ADR-0071).
     crawl_window_active: bool,
+    /// Where the lanes ran in the default mode (SPEC-0007-R78).
+    cores: CoreShare,
 }
+
+/// The processor that runs the indexing: what it is made of, and how a thread
+/// asks for a place on it.
+#[derive(Clone)]
+pub struct HostCpu {
+    pub topology: CpuTopology,
+    pub placer: Arc<dyn ThreadPlacer>,
+}
+
+impl HostCpu {
+    /// A processor of this make-up whose threads ask for nothing.
+    #[must_use]
+    pub fn without_placing(topology: CpuTopology) -> Self {
+        Self {
+            topology,
+            placer: Arc::new(NoPlacer),
+        }
+    }
+
+    /// Only the number of logical processors is known: what a governor has that
+    /// was told nothing.
+    #[cfg(test)]
+    fn unknown() -> Self {
+        let logical = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        Self::without_placing(CpuTopology::unknown(logical))
+    }
+}
+
+struct NoPlacer;
+
+impl ThreadPlacer for NoPlacer {
+    fn place(&self, _placement: ThreadPlacement) -> bool {
+        false
+    }
+
+    fn current_core(&self) -> Option<CoreChoice> {
+        None
+    }
+}
+
+/// The calling thread runs at normal speed while this lives.
+#[must_use]
+pub(crate) struct NormalSpeed<'a> {
+    governor: &'a Governor,
+    before: ThreadPlacement,
+}
+
+impl Drop for NormalSpeed<'_> {
+    fn drop(&mut self) {
+        // A thread that had no place, such as one of a user, gets none.
+        if self.before != ThreadPlacement::default() {
+            self.governor.place_this_thread();
+        }
+    }
+}
+
+/// Runs when full speed began or ended, a pause ended, the power source
+/// changed, or the cores are to be named: the sessions of the indexing may
+/// belong elsewhere now (SPEC-0007-R78, SPEC-0012-R9, R55, R56). It may run on a
+/// lane thread, so it returns at once.
+pub(crate) type ModeChangeHook = Arc<dyn Fn() + Send + Sync>;
 
 /// The governor.
 pub struct Governor {
@@ -177,6 +244,13 @@ pub struct Governor {
     clock: Arc<dyn Clock>,
     /// Rate limit for the lanes' power reads (WP-8.5).
     power_poll: PowerPoll,
+    cpu: HostCpu,
+    mode_change_hook: Mutex<Option<ModeChangeHook>>,
+    /// How often a change of the mode ran the hook.
+    mode_change_rebuilds: AtomicU64,
+    /// Published changes so far. Work that keeps a session over many windows or
+    /// pages compares it, to know when to ask for the session again.
+    changes: AtomicU64,
 }
 
 impl Governor {
@@ -184,6 +258,7 @@ impl Governor {
     ///
     /// `start_paused` is the persisted user setting: every session starts in
     /// `default` or `paused`, never in `full_speed` (SPEC-0007-R1, R4).
+    #[cfg(test)]
     pub(crate) fn new(
         ceilings: GovernorCeilings,
         power: Arc<dyn PowerStatus>,
@@ -191,6 +266,20 @@ impl Governor {
         control: Control,
         clock: Arc<dyn Clock>,
         start_paused: bool,
+    ) -> Arc<Self> {
+        let cpu = HostCpu::unknown();
+        Self::with_cpu(ceilings, power, events, control, clock, start_paused, cpu)
+    }
+
+    /// A governor on a described processor, as the engine opens it.
+    pub(crate) fn with_cpu(
+        ceilings: GovernorCeilings,
+        power: Arc<dyn PowerStatus>,
+        events: Arc<EventBus>,
+        control: Control,
+        clock: Arc<dyn Clock>,
+        start_paused: bool,
+        cpu: HostCpu,
     ) -> Arc<Self> {
         let observed = power.current();
         let mode = if start_paused {
@@ -219,13 +308,138 @@ impl Governor {
                 pressure_cooldown_ms: INITIAL_PRESSURE_COOLDOWN_MS,
                 pressure_cooldown_until_ms: None,
                 crawl_window_active: false,
+                cores: CoreShare::default(),
             }),
             power,
             events,
             control,
             clock,
             power_poll: PowerPoll::default(),
+            cpu,
+            mode_change_hook: Mutex::new(None),
+            mode_change_rebuilds: AtomicU64::new(0),
+            changes: AtomicU64::new(0),
         })
+    }
+
+    pub(crate) fn set_mode_change_hook(&self, hook: ModeChangeHook) {
+        if let Ok(mut slot) = self.mode_change_hook.lock() {
+            *slot = Some(hook);
+        }
+    }
+
+    pub(crate) fn mode_change_rebuilds(&self) -> u64 {
+        self.mode_change_rebuilds.load(Ordering::SeqCst)
+    }
+
+    /// How many changes were published: of the mode, of the power source, and
+    /// those that [`Self::announce_change`] tells.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes.load(Ordering::SeqCst)
+    }
+
+    /// A setting moved a session of the indexing: work that keeps one over many
+    /// windows or pages asks for it again (SPEC-0012-R56).
+    pub(crate) fn announce_change(&self) {
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        self.control.wake();
+    }
+
+    /// Where the threads of the indexing belong in the mode in force.
+    #[must_use]
+    pub fn placement(&self) -> ThreadPlacement {
+        self.state.read().map_or_else(
+            |_| self.placement_in(GovernorMode::Default, false),
+            |state| self.placement_in(state.status.mode, state.cores.cpu_sets()),
+        )
+    }
+
+    /// The place of the thread plan of `mode`. `cpu_sets` is what the lanes
+    /// found in the default mode, and holds for that mode only (SPEC-0007-R78).
+    fn placement_in(&self, mode: GovernorMode, cpu_sets: bool) -> ThreadPlacement {
+        let mut placement = thread_plan(&self.cpu.topology, mode, Processor::Cpu).placement;
+        placement.cpu_sets |= cpu_sets && mode == GovernorMode::Default;
+        placement
+    }
+
+    /// A lane notes on which kind of core it ran, after each batch, page, or file
+    /// (SPEC-0007-R78). Only the default mode on a processor with two kinds of
+    /// cores asks the system.
+    pub(crate) fn note_core(&self, lane: Lane) {
+        if !self.cpu.topology.is_hybrid() || self.mode() != GovernorMode::Default {
+            return;
+        }
+        let Some(core) = self.cpu.placer.current_core() else {
+            return;
+        };
+        let too_few = {
+            let Ok(mut state) = self.state.write() else {
+                return;
+            };
+            if state.status.mode != GovernorMode::Default {
+                return;
+            }
+            state.cores.add(lane, core == CoreChoice::Efficient)
+        };
+        if let Some(percent) = too_few {
+            crate::diagnostics::cpu_sets_named(percent);
+            // As after a change of mode: sessions that exist are built again.
+            self.run_mode_change_hook();
+            self.announce_change();
+        }
+    }
+
+    /// The samples of each lane since the engine started: fast, semantic, visual.
+    pub(crate) fn core_samples(&self) -> [CoreSamples; 3] {
+        self.state
+            .read()
+            .map(|state| state.cores.lanes())
+            .unwrap_or_default()
+    }
+
+    /// The share of the work on efficient cores since the default mode began, in
+    /// percent; `None` in another mode or without a sample (SPEC-0007-R78).
+    pub(crate) fn efficient_core_share_percent(&self) -> Option<u8> {
+        let state = self.state.read().ok()?;
+        (state.status.mode == GovernorMode::Default)
+            .then(|| state.cores.mode_percent())
+            .flatten()
+    }
+
+    fn mode(&self) -> GovernorMode {
+        self.state
+            .read()
+            .map_or(GovernorMode::Default, |state| state.status.mode)
+    }
+
+    /// Asks the system to run the calling thread where the indexing belongs
+    /// (SPEC-0007-R77). The system only hears from a thread when that place is
+    /// another one than it asked for last, so work may call this often.
+    pub fn place_this_thread(&self) {
+        self.ask_for(self.placement());
+    }
+
+    /// For a step of an indexing thread that a search may wait for. The thread
+    /// takes its place again when the guard is dropped, also after a panic.
+    pub(crate) fn at_normal_speed(&self) -> NormalSpeed<'_> {
+        NormalSpeed {
+            governor: self,
+            before: self.ask_for(ThreadPlacement::default()),
+        }
+    }
+
+    /// Returns what this thread asked for before.
+    fn ask_for(&self, placement: ThreadPlacement) -> ThreadPlacement {
+        thread_local! {
+            /// What this thread asked the system for last.
+            static ASKED: Cell<ThreadPlacement> = Cell::new(ThreadPlacement::default());
+        }
+        let before = ASKED.replace(placement);
+        if before != placement {
+            // A refused wish is no error: the work runs on any core.
+            self.cpu.placer.place(placement);
+        }
+        before
     }
 
     /// The current state.
@@ -243,13 +457,24 @@ impl Governor {
     }
 
     /// The constraint set the lanes and `seeky-infer` receive (SPEC-0007-R2/R3).
+    /// This is the only place that builds one for the engine.
     #[must_use]
     pub fn hint(&self) -> GovernorHint {
-        let (mut hint, crawl) = self
+        let topology = &self.cpu.topology;
+        let (mut hint, crawl, cpu_sets) = self
             .state
             .read()
-            .map(|state| (state.status.hint(), state.crawl_window_active))
-            .unwrap_or_else(|_| (GovernorHint::default(), false));
+            .map(|state| {
+                (
+                    state.status.hint(topology),
+                    state.crawl_window_active,
+                    // As in `placement_in`: what the lanes found holds for the
+                    // default mode only.
+                    state.cores.cpu_sets() && state.status.mode == GovernorMode::Default,
+                )
+            })
+            .unwrap_or_else(|_| (GovernorStatus::default().hint(topology), false, false));
+        hint.indexing_placement.cpu_sets |= cpu_sets;
         if crawl {
             hint.indexing_max_batch_size = hint.indexing_max_batch_size.min(CRAWL_MAX_BATCH_SIZE);
             hint.indexing_max_batch_tokens =
@@ -277,20 +502,21 @@ impl Governor {
             return Err(IndexerError::ModeRejected);
         }
         let observed = self.power.current();
-        let lanes_changed = {
+        let (previous, lanes_changed) = {
             let mut state = self.state_write()?;
             if state.status.mode == mode {
                 // Cheap and idempotent: no event for a no-op (SPEC-0007 §5.1).
                 return Ok(state.status.clone());
             }
+            let previous = state.status.mode;
             state.status.mode = mode;
             state.status.reason = ModeChangeReason::User;
             state.paused_by_user = mode == GovernorMode::Paused;
             // A user choice is never an AC-loss transition: full speed may
             // start on battery (§5.1). Only the lane pause follows the mode.
-            apply_energy(&mut state, observed, observed)
+            (previous, apply_energy(&mut state, observed, observed))
         };
-        let status = self.publish();
+        let status = self.publish(previous, mode, false);
         if lanes_changed {
             self.emit_lane_pauses();
         }
@@ -299,7 +525,7 @@ impl Governor {
 
     /// Both backlogs drained: full speed ends (SPEC-0007-R4).
     pub fn on_backlogs_drained(&self) -> bool {
-        let lanes_changed = {
+        let (mode, lanes_changed) = {
             let Ok(mut state) = self.state.write() else {
                 return false;
             };
@@ -309,9 +535,10 @@ impl Governor {
             state.status.mode = GovernorMode::Default;
             state.status.reason = ModeChangeReason::BacklogDrained;
             let power = state.status.power;
-            apply_energy(&mut state, power, power)
+            let lanes_changed = apply_energy(&mut state, power, power);
+            (state.status.mode, lanes_changed)
         };
-        self.publish();
+        self.publish(GovernorMode::FullSpeed, mode, false);
         if lanes_changed {
             self.emit_lane_pauses();
         }
@@ -325,20 +552,18 @@ impl Governor {
     /// change to it emits typed lane events.
     pub fn refresh_power(&self) -> GovernorStatus {
         let observed = self.power.current();
-        let (status_changed, lanes_changed) = {
+        let (power_changed, mode_before, mode, lanes_changed) = {
             let Ok(mut state) = self.state.write() else {
                 return self.status();
             };
             let previous = state.status.power;
             let mode_before = state.status.mode;
             let lanes_changed = apply_energy(&mut state, previous, observed);
-            (
-                previous != observed || state.status.mode != mode_before,
-                lanes_changed,
-            )
+            let mode = state.status.mode;
+            (previous != observed, mode_before, mode, lanes_changed)
         };
-        let status = if status_changed {
-            self.publish()
+        let status = if power_changed || mode != mode_before {
+            self.publish(mode_before, mode, power_changed)
         } else {
             self.status()
         };
@@ -798,23 +1023,55 @@ impl Governor {
         self.state.write().map_err(|_| IndexerError::ModeRejected)
     }
 
-    /// Recompute the discrete-GPU constraint, emit the mode event, and wake the
-    /// lanes. Called after every state change.
-    fn publish(&self) -> GovernorStatus {
-        self.recompute_discrete_gpu();
+    /// Recompute the discrete-GPU constraint, emit the mode event, let the
+    /// sessions follow, and wake the lanes. Called after every state change,
+    /// without a lock of the governor held.
+    fn publish(
+        &self,
+        previous: GovernorMode,
+        mode: GovernorMode,
+        power_changed: bool,
+    ) -> GovernorStatus {
+        self.follow_the_mode(previous);
         let status = self.status();
         self.emit_mode_changed(&status);
+        // Full speed began or ended, a pause ended, or the computer was plugged
+        // in or out. A pause changes no session: the lanes rest (SPEC-0012-R56).
+        if (previous != mode || power_changed) && mode != GovernorMode::Paused {
+            if previous != mode {
+                self.mode_change_rebuilds.fetch_add(1, Ordering::SeqCst);
+            }
+            self.run_mode_change_hook();
+        }
+        // After the hook: a lane that sees the new count asks for its session
+        // again, and then it must find what the hook asked for.
+        self.changes.fetch_add(1, Ordering::SeqCst);
         self.control.wake();
         status
     }
 
-    fn recompute_discrete_gpu(&self) {
+    fn run_mode_change_hook(&self) {
+        let hook = self
+            .mode_change_hook
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// What the mode in force means for the rest of the state.
+    fn follow_the_mode(&self, previous: GovernorMode) {
         let Ok(mut state) = self.state.write() else {
             return;
         };
         // Only `full_speed` sets the flag (SPEC-0007-R2, R3). Without it the
         // provider layer decides by its own rule (SPEC-0012-R9).
         state.status.allow_discrete_gpu = state.status.mode == GovernorMode::FullSpeed;
+        if previous != state.status.mode && state.status.mode == GovernorMode::Default {
+            state.cores.start_mode();
+        }
     }
 
     fn emit_mode_changed(&self, status: &GovernorStatus) {
@@ -870,66 +1127,12 @@ fn lane_index(lane: Lane) -> usize {
     }
 }
 
-/// A token bucket over one measurement window (SPEC-0007-R32).
-///
-/// Indexing work may start while the window's consumed CPU time is at or below
-/// `share_percent` of the window. `full_speed` never throttles, and query work
-/// never passes through this bucket, so it is never counted or blocked
-/// (SPEC-0007-R32 inspection).
-pub struct CpuShare {
-    share_percent: u8,
-    window_ms: i64,
-    used_ms: Mutex<(i64, i64)>,
-    clock: Arc<dyn Clock>,
-}
-
-impl CpuShare {
-    /// A bucket over `window_ms` milliseconds.
-    #[must_use]
-    pub fn new(share_percent: u8, window_ms: i64, clock: Arc<dyn Clock>) -> Self {
-        Self {
-            share_percent: share_percent.min(100),
-            window_ms: window_ms.max(1),
-            used_ms: Mutex::new((0, 0)),
-            clock,
-        }
-    }
-
-    /// Whether `work_ms` of indexing CPU may start now.
-    pub fn acquire(&self, mode: GovernorMode, work_ms: i64) -> bool {
-        if mode != GovernorMode::Default {
-            return true;
-        }
-        let now = self.clock.now_ms();
-        let Ok(mut used) = self.used_ms.lock() else {
-            return true;
-        };
-        let (window_start, consumed) = *used;
-        if now.saturating_sub(window_start) >= self.window_ms {
-            *used = (now, work_ms);
-            return true;
-        }
-        let budget = self.window_ms * i64::from(self.share_percent) / 100;
-        if consumed + work_ms <= budget {
-            *used = (window_start, consumed + work_ms);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Consumed milliseconds in the current window.
-    #[must_use]
-    pub fn used_ms(&self) -> i64 {
-        self.used_ms.lock().map(|used| used.1).unwrap_or(0)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostics::capture::{capture, named as events_named};
     use crate::indexing::{FakeClock, SystemClock};
-    use seeky_core::BatteryBehavior;
+    use seeky_core::{BatteryBehavior, LogicalCpu};
 
     struct FakePower(std::sync::Mutex<PowerSource>);
 
@@ -960,6 +1163,172 @@ mod tests {
 
     fn ac() -> Arc<dyn PowerStatus> {
         Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)))
+    }
+
+    /// A placer that says what `answer` holds, and counts the questions.
+    struct Cores {
+        answer: Mutex<Option<CoreChoice>>,
+        questions: AtomicU64,
+    }
+
+    impl ThreadPlacer for Cores {
+        fn place(&self, _placement: ThreadPlacement) -> bool {
+            true
+        }
+
+        fn current_core(&self) -> Option<CoreChoice> {
+            self.questions.fetch_add(1, Ordering::SeqCst);
+            *self.answer.lock().expect("answer")
+        }
+    }
+
+    /// A governor on a made-up processor with one core of each class of `classes`.
+    fn governor_on(classes: &[u8]) -> (Arc<Governor>, Arc<Cores>, Arc<AtomicU64>) {
+        let cpus = (0..).zip(classes).map(|(number, &class)| LogicalCpu {
+            id: u32::from(number),
+            group: 0,
+            number,
+            core: u32::from(number),
+            class,
+        });
+        let placer = Arc::new(Cores {
+            answer: Mutex::new(Some(CoreChoice::Performance)),
+            questions: AtomicU64::new(0),
+        });
+        let governor = Governor::with_cpu(
+            GovernorCeilings::default(),
+            ac(),
+            Arc::new(EventBus::default()),
+            Control::new(),
+            Arc::new(SystemClock),
+            false,
+            HostCpu {
+                topology: CpuTopology::new(cpus.collect()),
+                placer: placer.clone(),
+            },
+        );
+        let rebuilds = Arc::new(AtomicU64::new(0));
+        let counted = rebuilds.clone();
+        governor.set_mode_change_hook(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        (governor, placer, rebuilds)
+    }
+
+    fn work(governor: &Governor, cores: &Cores, core: CoreChoice, samples: usize) {
+        *cores.answer.lock().expect("answer") = Some(core);
+        for _ in 0..samples {
+            governor.note_core(Lane::Semantic);
+        }
+    }
+
+    fn named(governor: &Governor) -> bool {
+        let placement = governor.placement();
+        assert_eq!(governor.hint().indexing_placement, placement);
+        placement.cpu_sets
+    }
+
+    // SPEC-0007-R78: fewer than 80 % of the first 64 samples on efficient cores
+    // name these cores, once, and the sessions are built again.
+    #[test]
+    fn work_on_the_wrong_cores_adds_cpu_sets_once() {
+        let (governor, cores, rebuilds) = governor_on(&[1, 1, 0, 0]);
+        let changes = governor.changes();
+        let events = capture(|| {
+            work(&governor, &cores, CoreChoice::Efficient, 51);
+            work(&governor, &cores, CoreChoice::Performance, 12);
+            assert!(!named(&governor), "63 samples decide nothing");
+            work(&governor, &cores, CoreChoice::Performance, 200);
+        });
+        assert!(named(&governor));
+        assert_eq!(governor.placement().cores, CoreChoice::Efficient);
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
+        assert_eq!(governor.changes(), changes + 1);
+        assert_eq!(
+            governor.mode_change_rebuilds(),
+            0,
+            "the mode did not change"
+        );
+        let logged = events_named(&events, "index.cpu_sets");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].get("efficient_cores"), Some("79"));
+
+        // With 80 % or more the question is closed until the mode begins again.
+        let (governor, cores, rebuilds) = governor_on(&[1, 1, 0, 0]);
+        work(&governor, &cores, CoreChoice::Efficient, 52);
+        work(&governor, &cores, CoreChoice::Performance, 200);
+        assert!(!named(&governor));
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+    }
+
+    // SPEC-0007-R78: a processor with one kind of core is never asked.
+    #[test]
+    fn one_class_never_adds_cpu_sets() {
+        for classes in [&[0_u8, 0, 0, 0][..], &[]] {
+            let (governor, cores, rebuilds) = governor_on(classes);
+            work(&governor, &cores, CoreChoice::Performance, 200);
+            assert!(!named(&governor));
+            assert_eq!(cores.questions.load(Ordering::SeqCst), 0);
+            assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+            assert_eq!(governor.efficient_core_share_percent(), None);
+        }
+    }
+
+    // SPEC-0007-R78: the count begins again with each default mode, and full
+    // speed and a pause ask the system nothing.
+    #[test]
+    fn a_new_default_mode_counts_the_cores_again() {
+        let (governor, cores, _) = governor_on(&[1, 1, 0, 0]);
+        let ends: [&dyn Fn(); 3] = [
+            &|| {
+                governor.set_mode(GovernorMode::Default).expect("default");
+            },
+            &|| {
+                assert!(governor.on_backlogs_drained());
+            },
+            &|| {
+                governor.set_mode(GovernorMode::Paused).expect("paused");
+                governor.set_mode(GovernorMode::Default).expect("default");
+            },
+        ];
+        for back_to_default in ends {
+            work(&governor, &cores, CoreChoice::Performance, 64);
+            assert!(named(&governor));
+            assert_eq!(governor.efficient_core_share_percent(), Some(0));
+
+            governor
+                .set_mode(GovernorMode::FullSpeed)
+                .expect("full speed");
+            assert!(!named(&governor));
+            let asked = cores.questions.load(Ordering::SeqCst);
+            work(&governor, &cores, CoreChoice::Performance, 1);
+            assert_eq!(cores.questions.load(Ordering::SeqCst), asked);
+            assert_eq!(governor.efficient_core_share_percent(), None);
+
+            back_to_default();
+            assert!(!named(&governor));
+            assert_eq!(governor.efficient_core_share_percent(), None);
+            work(&governor, &cores, CoreChoice::Efficient, 1);
+            assert_eq!(governor.efficient_core_share_percent(), Some(100));
+            // Ends this default mode, so that the next turn begins its own.
+            governor
+                .set_mode(GovernorMode::FullSpeed)
+                .expect("full speed");
+            governor.set_mode(GovernorMode::Default).expect("default");
+        }
+    }
+
+    // SPEC-0007-R78: an answer that the system does not give is no sample.
+    #[test]
+    fn a_core_of_no_known_kind_is_no_sample() {
+        let (governor, cores, _) = governor_on(&[1, 0]);
+        *cores.answer.lock().expect("answer") = None;
+        for _ in 0..100 {
+            governor.note_core(Lane::Fast);
+        }
+        assert_eq!(cores.questions.load(Ordering::SeqCst), 100);
+        assert_eq!(governor.efficient_core_share_percent(), None);
+        assert!(!named(&governor));
     }
 
     // SPEC-0007-R1: a session starts in default, or in paused when the user
@@ -1099,27 +1468,6 @@ mod tests {
         // Setting the current mode is a no-op that emits nothing.
         governor.set_mode(GovernorMode::Paused).expect("idempotent");
         assert!(receiver.try_recv().is_err(), "no event for a no-op");
-    }
-
-    // SPEC-0007-R32: default mode respects the CPU share; full speed never
-    // throttles.
-    #[test]
-    fn default_mode_respects_indexing_cpu_share() {
-        let share = CpuShare::new(50, 1_000, Arc::new(FakeClock::new(0)));
-        assert!(share.acquire(GovernorMode::Default, 200));
-        assert!(share.acquire(GovernorMode::Default, 300));
-        // 500 ms of the 50 %-of-1 s budget is spent.
-        assert_eq!(share.used_ms(), 500);
-        assert!(!share.acquire(GovernorMode::Default, 200));
-    }
-
-    // SPEC-0007-R32: full speed does not throttle.
-    #[test]
-    fn full_speed_does_not_throttle() {
-        let share = CpuShare::new(10, 1_000, Arc::new(FakeClock::new(0)));
-        assert!(share.acquire(GovernorMode::FullSpeed, 5_000));
-        assert!(share.acquire(GovernorMode::FullSpeed, 5_000));
-        assert_eq!(share.used_ms(), 0);
     }
 
     // SPEC-0007-R31: the memory ceiling pauses the semantic lane and never

@@ -11,6 +11,7 @@
 //! observability output (SPEC-0007-R39).
 
 use crate::RootId;
+use crate::cpu::{CpuTopology, thread_plan};
 use crate::extraction::PartialReason;
 use crate::infer::GovernorHint;
 use crate::storage::{ChannelId, GenerationId};
@@ -620,7 +621,7 @@ pub enum ReindexScope {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GovernorMode {
-    /// Background priority under the CPU-share cap; no discrete GPU.
+    /// Background priority; no discrete GPU.
     Default,
     /// User-requested full speed until the backlog drains or AC is lost.
     FullSpeed,
@@ -711,8 +712,6 @@ pub enum BatteryBehavior {
 /// Governor ceilings (SPEC-0007 §4.3, §4.7).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GovernorCeilings {
-    /// Indexing CPU share over a measurement window, in percent.
-    pub cpu_share_percent: u8,
     /// Process memory ceiling; `0` derives it from the R3 budget.
     pub memory_ceiling_bytes: u64,
     /// Hysteresis for resuming after memory pressure, in percent.
@@ -724,7 +723,6 @@ pub struct GovernorCeilings {
 impl Default for GovernorCeilings {
     fn default() -> Self {
         Self {
-            cpu_share_percent: 50,
             memory_ceiling_bytes: 0,
             memory_recovery_percent: 90,
             battery_behavior: BatteryBehavior::PreferEfficient,
@@ -813,26 +811,31 @@ impl Default for GovernorStatus {
 }
 
 impl GovernorStatus {
-    /// The constraint set the lanes and `seeky-infer` receive (SPEC-0007 §4.3).
+    /// The constraint set the lanes and `seeky-infer` receive (SPEC-0007 §4.3)
+    /// on a processor with this `topology`.
     ///
-    /// `full_speed` lifts the batch bounds and allows a discrete GPU; `paused`
-    /// keeps the `default` bounds because no lane runs.
+    /// The threads and their place come from the thread plan of the mode
+    /// (SPEC-0007-R77). `full_speed` also lifts the batch bounds and allows a
+    /// discrete GPU; `paused` keeps the `default` bounds because no lane runs.
     #[must_use]
-    pub fn hint(&self) -> GovernorHint {
+    pub fn hint(&self, topology: &CpuTopology) -> GovernorHint {
+        // The number on the CPU: a session on an accelerator takes one thread,
+        // whatever the hint says.
+        let plan = thread_plan(topology, self.mode, Processor::Cpu);
+        let base = GovernorHint {
+            indexing_threads: plan.threads,
+            indexing_placement: plan.placement,
+            allow_discrete_gpu: self.allow_discrete_gpu,
+            ..GovernorHint::default()
+        };
         match self.mode {
             GovernorMode::FullSpeed => GovernorHint {
-                indexing_threads: GovernorHint::default()
-                    .indexing_threads
-                    .saturating_mul(2)
-                    .max(1),
-                indexing_max_batch_size: GovernorHint::default().indexing_max_batch_size * 4,
-                indexing_max_batch_tokens: GovernorHint::default().indexing_max_batch_tokens * 2,
+                indexing_max_batch_size: base.indexing_max_batch_size * 4,
+                indexing_max_batch_tokens: base.indexing_max_batch_tokens * 2,
                 allow_discrete_gpu: true,
+                ..base
             },
-            GovernorMode::Default | GovernorMode::Paused => GovernorHint {
-                allow_discrete_gpu: self.allow_discrete_gpu,
-                ..GovernorHint::default()
-            },
+            GovernorMode::Default | GovernorMode::Paused => base,
         }
     }
 }
@@ -1397,14 +1400,36 @@ mod tests {
             mode: GovernorMode::Paused,
             ..default.clone()
         };
-        assert!(full.hint().indexing_max_batch_size > default.hint().indexing_max_batch_size);
-        assert!(full.hint().indexing_threads >= default.hint().indexing_threads);
-        assert!(full.hint().allow_discrete_gpu);
+        let topology = CpuTopology::unknown(12);
+        let [default, full, paused] = [default, full, paused].map(|status| status.hint(&topology));
+        assert!(full.indexing_max_batch_size > default.indexing_max_batch_size);
+        assert!(full.indexing_threads > default.indexing_threads);
+        assert!(full.allow_discrete_gpu);
         assert_eq!(
-            paused.hint().indexing_max_batch_size,
-            default.hint().indexing_max_batch_size
+            paused.indexing_max_batch_size,
+            default.indexing_max_batch_size
         );
-        assert!(!default.hint().allow_discrete_gpu);
+        assert!(!default.allow_discrete_gpu);
+    }
+
+    // SPEC-0007-R32
+    #[test]
+    fn old_ceilings_payload_still_loads() {
+        let json = r#"{
+            "cpu_share_percent": 50,
+            "memory_ceiling_bytes": 7,
+            "memory_recovery_percent": 80,
+            "battery_behavior": "pause_semantic"
+        }"#;
+        let ceilings: GovernorCeilings = serde_json::from_str(json).expect("old payload");
+        assert_eq!(
+            ceilings,
+            GovernorCeilings {
+                memory_ceiling_bytes: 7,
+                memory_recovery_percent: 80,
+                battery_behavior: BatteryBehavior::PauseSemantic,
+            }
+        );
     }
 
     // SPEC-0007-R14: the status indexes lanes without searching.

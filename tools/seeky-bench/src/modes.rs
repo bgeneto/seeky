@@ -563,6 +563,20 @@ fn drained(status: &IndexStatus) -> bool {
             .all(|lane| lane.pending == 0 && lane.in_flight == 0)
 }
 
+/// Whether the work still runs in the chosen mode. Full speed ends by itself when
+/// nothing is left, which is no change.
+///
+/// One status holds the queue of a moment before its mode. When the mode ended in
+/// between, only a second look shows that the queue is empty.
+fn mode_kept(
+    status: &IndexStatus,
+    mode: GovernorMode,
+    look_again: impl FnOnce() -> IndexStatus,
+) -> bool {
+    let kept = |status: &IndexStatus| drained(status) || status.governor.mode == mode;
+    kept(status) || kept(&look_again())
+}
+
 /// Queue the folder while the governor is paused, choose the mode, which starts
 /// the work, and wait until the queue is empty.
 fn index(engine: &Engine, root: RootId, mode: GovernorMode) -> Result<Outcome> {
@@ -581,8 +595,7 @@ fn index(engine: &Engine, root: RootId, mode: GovernorMode) -> Result<Outcome> {
     let status = loop {
         let status = control.status();
         let done = drained(&status) && waiter.is_finished();
-        // Full speed ends by itself when nothing is left, which is no change.
-        kept &= drained(&status) || status.governor.mode == mode;
+        kept &= mode_kept(&status, mode, || control.status());
         if done || asked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
             text.extend(serving(engine, ComponentRole::IndexingEmbedding));
             ocr.extend(serving(engine, ComponentRole::Ocr));
@@ -968,6 +981,20 @@ mod tests {
                 }
             )
         );
+    }
+
+    #[test]
+    fn full_speed_that_ends_during_a_look_was_kept() {
+        let seen = |pending, mode| {
+            let mut status = IndexStatus::default();
+            status.lanes[0].pending = pending;
+            status.governor.mode = mode;
+            status
+        };
+        let (full, default) = (GovernorMode::FullSpeed, GovernorMode::Default);
+        assert!(mode_kept(&seen(3, full), full, || unreachable!()));
+        assert!(mode_kept(&seen(1, default), full, || seen(0, default)));
+        assert!(!mode_kept(&seen(3, default), full, || seen(2, default)));
     }
 
     // The path of `--work engine`, with a stand-in for the model.

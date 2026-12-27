@@ -742,19 +742,21 @@ impl TextEmbedder for OrtTextEmbedder {
         caps.max_batch_size = hint.indexing_max_batch_size.max(1);
         caps.max_batch_tokens = hint.indexing_max_batch_tokens.max(1);
         drop(caps);
+        // The two locks in the order of `embed_passages`.
+        let mut pending = self
+            .pending_limits
+            .lock()
+            .map_err(|_| poisoned(self.provider()))?;
         let current = *self.limits.lock().map_err(|_| poisoned(self.provider()))?;
         let next = SessionLimits {
             intra_op_threads: hint.indexing_threads.max(1),
             inter_op_threads: current.inter_op_threads,
+            placement: hint.indexing_placement,
         };
-        if next != current {
-            // Rebuild the indexing session lazily before the next batch; the
-            // query session, model, and parity group are never touched.
-            *self
-                .pending_limits
-                .lock()
-                .map_err(|_| poisoned(self.provider()))? = Some(next);
-        }
+        // A changed limit rebuilds the indexing session lazily before the next
+        // batch; the query session, model, and parity group are never touched.
+        // A hint for the limits in force takes back what an earlier one left.
+        *pending = (next != current).then_some(next);
         Ok(())
     }
 
@@ -873,6 +875,7 @@ mod tests {
             SessionLimits {
                 intra_op_threads: 1,
                 inter_op_threads: 1,
+                placement: seeky_core::ThreadPlacement::default(),
             },
             None,
             seeky_core::ShapeMode::Dynamic,
@@ -1333,6 +1336,7 @@ mod tests {
                 indexing_max_batch_size: 7,
                 indexing_max_batch_tokens: 1234,
                 allow_discrete_gpu: true,
+                ..GovernorHint::default()
             })
             .expect("hint");
         assert_eq!(embedder.caps.lock().expect("caps").max_batch_size, 7);
@@ -1427,6 +1431,7 @@ mod tests {
                 indexing_max_batch_size: 16,
                 indexing_max_batch_tokens: 4096,
                 allow_discrete_gpu: false,
+                ..GovernorHint::default()
             })
             .expect("hint");
         embedder.release_indexing_session();
@@ -1461,6 +1466,60 @@ mod tests {
         assert_eq!(calls.lock().expect("calls").len(), 2);
     }
 
+    // SPEC-0005-R31: a hint and then the one in force again, both before the
+    // next batch, leave nothing to apply.
+    #[test]
+    fn a_hint_that_comes_back_leaves_nothing_pending() {
+        let rebuilds = Arc::new(Mutex::new(Vec::<SessionLimits>::new()));
+        let seen = Arc::clone(&rebuilds);
+        let (embedder, _) = embedder_with_rebuild(
+            &base_manifest_json(),
+            Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8)),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+            Arc::new(move |limits| {
+                seen.lock().expect("rebuilds").push(limits);
+                Ok(Box::new(FakeRunner::embedding(
+                    ProviderKind::Cpu,
+                    Workload::Indexing,
+                    8,
+                )))
+            }),
+        );
+        let economical = seeky_core::ThreadPlacement {
+            cores: seeky_core::CoreChoice::Efficient,
+            quality: seeky_core::ThreadQuality::Eco,
+            cpu_sets: false,
+        };
+        let hint = |indexing_threads, indexing_placement| {
+            let hint = GovernorHint {
+                indexing_threads,
+                indexing_placement,
+                ..GovernorHint::default()
+            };
+            embedder.apply_governor_hint(hint).expect("hint");
+        };
+        let embed = || {
+            embedder
+                .embed_passages(&["a"], &CancelToken::new())
+                .expect("passages");
+            rebuilds.lock().expect("rebuilds").clone()
+        };
+        // One thread without a place is what is in force.
+        hint(7, economical);
+        hint(1, seeky_core::ThreadPlacement::default());
+        assert_eq!(embed(), []);
+        // Another place alone is a change of the limits.
+        hint(1, economical);
+        let applied = embed();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].placement, economical);
+    }
+
     // SPEC-0005-R31/S2.3: a thread-hint change rebuilds the indexing session.
     #[test]
     fn governor_hint_change_rebuilds_the_indexing_session_with_new_threads() {
@@ -1490,6 +1549,7 @@ mod tests {
                 indexing_max_batch_size: 8,
                 indexing_max_batch_tokens: 2048,
                 allow_discrete_gpu: false,
+                ..GovernorHint::default()
             })
             .expect("hint");
         embedder
@@ -1858,6 +1918,7 @@ mod tests {
                     indexing_max_batch_size: passages,
                     indexing_max_batch_tokens: tokens,
                     allow_discrete_gpu: true,
+                    ..GovernorHint::default()
                 })
                 .expect("pressure hint");
             let caps = *embedder.caps.lock().expect("caps");

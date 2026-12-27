@@ -28,6 +28,8 @@ use std::sync::{
 pub(crate) struct SessionLimits {
     pub intra_op_threads: usize,
     pub inter_op_threads: usize,
+    /// Where the threads ask to run.
+    pub placement: ThreadPlacement,
 }
 
 /// Tensor payload of one named input or output.
@@ -411,6 +413,7 @@ impl OrtSessionRunner {
             limits: SessionLimits {
                 intra_op_threads: spec.intra_op_threads,
                 inter_op_threads: spec.inter_op_threads,
+                placement: spec.placement,
             },
             provider: spec.provider,
             shrink_arena: false,

@@ -5,16 +5,14 @@
 //! type lives inside `seeky-engine`, and the v1 methods are façades over it
 //! (R41). SPEC-0002 v2 §10 publishes it verbatim when the progressive API lands.
 
+use super::governor::{ModeChangeHook, NormalSpeed};
 use super::scheduler::Scheduler;
 use super::{Governor, IndexerError, JobHandle};
-use seeky_core::{GovernorMode, GovernorStatus, IndexStatus, IndexerEventReceiver, ReindexScope};
+use seeky_core::{
+    GovernorHint, GovernorMode, GovernorStatus, IndexStatus, IndexerEventReceiver, ReindexScope,
+};
 use seeky_store::{Store, WriteCommand};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-
-/// What the engine asks for after a mode change persisted (SPEC-0012-R55): a
-/// component whose provider depends on the governor hint rebuilds its session.
-type ModeChangeHook = Arc<dyn Fn() + Send + Sync>;
+use std::sync::Arc;
 
 /// The indexing control surface.
 #[derive(Clone)]
@@ -22,8 +20,6 @@ pub struct IndexControl {
     scheduler: Arc<Scheduler>,
     governor: Arc<Governor>,
     store: Store,
-    on_mode_change: Arc<Mutex<Option<ModeChangeHook>>>,
-    mode_change_rebuilds: Arc<AtomicU64>,
 }
 
 impl IndexControl {
@@ -32,16 +28,13 @@ impl IndexControl {
             scheduler,
             governor,
             store,
-            on_mode_change: Arc::new(Mutex::new(None)),
-            mode_change_rebuilds: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// Install the hook that runs after a mode change persisted (SPEC-0012-R55).
+    /// Install the hook that runs after every change of mode that can move a
+    /// session, also one that the governor makes by itself (SPEC-0012-R55).
     pub(crate) fn set_mode_change_hook(&self, hook: ModeChangeHook) {
-        if let Ok(mut slot) = self.on_mode_change.lock() {
-            *slot = Some(hook);
-        }
+        self.governor.set_mode_change_hook(hook);
     }
 
     /// Set the governor mode and persist the user's pause (SPEC-0007-R1).
@@ -54,7 +47,6 @@ impl IndexControl {
     /// `ModeRejected` for a mode this build does not support, plus typed store
     /// errors when the setting cannot be written.
     pub fn set_mode(&self, mode: GovernorMode) -> Result<GovernorStatus, IndexerError> {
-        let previous_mode = self.governor.status().mode;
         let status = self.governor.set_mode(mode)?;
         let paused = if mode == GovernorMode::Paused {
             "1"
@@ -72,30 +64,6 @@ impl IndexControl {
             // SPEC-0007 §5.6: a reconcile deferred by the pause resumes.
             self.scheduler.resume_reconcile();
         }
-        // SPEC-0012-R55, R56: a component that reads the governor hint for its
-        // provider rebuilds when it changes. Entering or leaving full speed
-        // changes the hint; resuming from `Paused` must rebuild too, because the
-        // sessions built while paused hold only R56's CPU placeholder for
-        // `Indexing`, so without this a resume would keep indexing on CPU even
-        // though `Auto` measured the pack faster. The hook itself is lazy: it
-        // drops the session and wakes the lanes, so pausing never reloads ONNX
-        // models and resuming never blocks the caller on one.
-        let previous_was_paused = previous_mode == GovernorMode::Paused;
-        let full_speed_changed = previous_mode != mode
-            && mode != GovernorMode::Paused
-            && (previous_mode == GovernorMode::FullSpeed || mode == GovernorMode::FullSpeed);
-        let resumed = previous_mode != mode && previous_was_paused && mode != GovernorMode::Paused;
-        if full_speed_changed || resumed {
-            self.mode_change_rebuilds.fetch_add(1, Ordering::SeqCst);
-            let hook = self
-                .on_mode_change
-                .lock()
-                .ok()
-                .and_then(|slot| slot.as_ref().map(Arc::clone));
-            if let Some(hook) = hook {
-                hook();
-            }
-        }
         Ok(status)
     }
 
@@ -107,7 +75,41 @@ impl IndexControl {
     #[doc(hidden)]
     #[must_use]
     pub fn mode_change_rebuilds(&self) -> u64 {
-        self.mode_change_rebuilds.load(Ordering::SeqCst)
+        self.governor.mode_change_rebuilds()
+    }
+
+    /// The constraints in force for the indexing (SPEC-0007 §4.3).
+    #[must_use]
+    pub fn hint(&self) -> GovernorHint {
+        self.governor.hint()
+    }
+
+    /// The share of the indexing work on efficient cores since the default mode
+    /// began, in percent (SPEC-0007-R78). `None` in another mode, without a
+    /// sample, and on a processor with one kind of core.
+    #[must_use]
+    pub fn efficient_core_share_percent(&self) -> Option<u8> {
+        self.governor.efficient_core_share_percent()
+    }
+
+    /// The governor, for a thread that must not keep the store open.
+    pub(crate) fn governor(&self) -> Arc<Governor> {
+        Arc::clone(&self.governor)
+    }
+
+    /// See [`Governor::changes`].
+    pub(crate) fn changes(&self) -> u64 {
+        self.governor.changes()
+    }
+
+    /// See [`Governor::announce_change`].
+    pub(crate) fn announce_change(&self) {
+        self.governor.announce_change();
+    }
+
+    /// See [`Governor::at_normal_speed`].
+    pub(crate) fn at_normal_speed(&self) -> NormalSpeed<'_> {
+        self.governor.at_normal_speed()
     }
 
     /// The governor's current state.

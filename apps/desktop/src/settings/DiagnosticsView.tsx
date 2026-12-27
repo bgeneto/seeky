@@ -428,6 +428,18 @@ export function DiagnosticsView({
                         ))}
                       </tbody>
                     </table>
+                    {detail.efficientCoreShare !== null && (
+                      <dl className="diagnostics-table">
+                        <div className="diagnostics-field">
+                          <dt>{t("settings.diagnostics.efficientCores")}</dt>
+                          <dd>
+                            {i18n.number(detail.efficientCoreShare, {
+                              style: "percent",
+                            })}
+                          </dd>
+                        </div>
+                      </dl>
+                    )}
                   </section>
                 )}
                 {detail.gpus.length > 0 && (

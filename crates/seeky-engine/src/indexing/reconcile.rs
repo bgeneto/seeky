@@ -447,6 +447,7 @@ impl ReconcileCoordinator {
             .spawn(move || {
                 let mut scope = scope;
                 loop {
+                    coordinator.governor.place_this_thread();
                     Arc::clone(&coordinator).run_locked(&scope);
                     match coordinator.claim_queued() {
                         Some(next) => scope = next,
@@ -721,7 +722,8 @@ impl ReconcileCoordinator {
             code_indexing: self.code_indexing.load(Ordering::Acquire),
             image_ocr: self.image_ocr.load(Ordering::Acquire),
         };
-        let walk = walk_root(&rules, self.config.parallelism, cancel, &self.pause)?;
+        let place = || self.governor.place_this_thread();
+        let walk = walk_root(&rules, self.config.parallelism, cancel, &self.pause, &place)?;
         span.record("files", walk.files.len());
         if !walk.unreadable.is_empty() {
             tracing::warn!(
@@ -1356,6 +1358,7 @@ fn walk_root(
     parallelism: usize,
     cancel: &AtomicBool,
     pause: &PauseGate,
+    before_each_folder: &(dyn Fn() + Sync),
 ) -> std::io::Result<WalkResult> {
     check_in_reach(rules.root)?;
     let queue = Mutex::new(QueueState {
@@ -1366,7 +1369,17 @@ fn walk_root(
     let found = Mutex::new(WalkResult::default());
     std::thread::scope(|scope| {
         for _ in 0..parallelism.clamp(1, 32) {
-            scope.spawn(|| walk_worker(rules, &queue, &ready, &found, cancel, pause));
+            scope.spawn(|| {
+                walk_worker(
+                    rules,
+                    &queue,
+                    &ready,
+                    &found,
+                    cancel,
+                    pause,
+                    before_each_folder,
+                );
+            });
         }
     });
     let mut result = found.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -1385,6 +1398,7 @@ fn walk_worker(
     found: &Mutex<WalkResult>,
     cancel: &AtomicBool,
     pause: &PauseGate,
+    before_each_folder: &(dyn Fn() + Sync),
 ) {
     loop {
         let directory = {
@@ -1411,6 +1425,7 @@ fn walk_worker(
                 state = waited.0;
             }
         };
+        before_each_folder();
         let listing = std::fs::read_dir(&directory)
             .map(|entries| {
                 rules.list(entries, cancel, |folder| {
@@ -1630,7 +1645,8 @@ mod tests {
         };
         for threads in [1, 8] {
             let cancel = AtomicBool::new(false);
-            let walk = walk_root(&rules, threads, &cancel, &PauseGate::default()).expect("walk");
+            let walk =
+                walk_root(&rules, threads, &cancel, &PauseGate::default(), &|| {}).expect("walk");
             let found: Vec<&str> = walk
                 .files
                 .iter()

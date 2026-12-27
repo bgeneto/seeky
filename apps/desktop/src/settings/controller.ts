@@ -101,7 +101,7 @@ export type SettingsState = {
   packError: MessageKey | null;
   /** Whether the user must restart to pick up the installed/removed pack. */
   packRestart: boolean;
-  /** R83: `providers.use_gpu_for_background_indexing`, default on once installed. */
+  /** R83: `providers.use_gpu_for_background_indexing`, default off. */
   useGpuForBackgroundIndexing: boolean | null;
   useGpuForBackgroundIndexingError: MessageKey | null;
   /** The one GPU-tier offer of this app session, if the engine sent one. */
@@ -532,7 +532,7 @@ export function createSettingsController(
       if (!stopped) {
         publish({
           ...state,
-          useGpuForBackgroundIndexing: true,
+          useGpuForBackgroundIndexing: false,
           useGpuForBackgroundIndexingError: null,
         });
       }

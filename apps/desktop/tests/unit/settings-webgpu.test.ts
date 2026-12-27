@@ -800,9 +800,9 @@ describe("WebGPU pack install, progress, and removal (SPEC-0014 R81)", () => {
 describe("Background indexing GPU switch (SPEC-0014 R83)", () => {
   afterEach(resetDom);
 
-  // SPEC-0014-R83: switch is hidden when pack is absent, and defaults on once
-  // the WebGPU pack is installed.
-  test("background_indexing_gpu_switch_defaults_on_when_installed", async () => {
+  // SPEC-0014-R83: switch is hidden when pack is absent, and is off by default
+  // once the WebGPU pack is installed.
+  test("background_indexing_gpu_switch_defaults_off_when_installed", async () => {
     const { view } = await mountSettings("en", {
       capabilities: withPacks([WEBGPU_PACK]),
     });
@@ -825,22 +825,22 @@ describe("Background indexing GPU switch (SPEC-0014 R83)", () => {
     });
     assert.equal(
       sw.getAttribute("aria-checked"),
-      "true",
-      "defaults on once installed",
+      "false",
+      "defaults off once installed",
     );
   });
 
   // SPEC-0014-R83: toggling persists via set_use_gpu_for_background_indexing
-  // and displays the AC-power rule hint.
-  test("background_indexing_gpu_switch_calls_engine_and_explains_ac_rule", async () => {
+  // and displays the hint with the rule.
+  test("background_indexing_gpu_switch_calls_engine_and_explains_the_rule", async () => {
     const { fake } = await mountSettings("en", {
       capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
-      useGpuForBackgroundIndexing: true,
+      useGpuForBackgroundIndexing: false,
     });
     await openSettingsPage("performance");
     assert.ok(
       screen.getByText(en["settings.packs.webgpu.backgroundIndexing.hint"]),
-      "explains AC power only unless Full speed is active",
+      "explains what happens while the switch is off and on",
     );
     const sw = screen.getByRole("switch", {
       name: en["settings.packs.webgpu.backgroundIndexing.label"],
@@ -852,8 +852,23 @@ describe("Background indexing GPU switch (SPEC-0014 R83)", () => {
       (call) => call.command === "set_use_gpu_for_background_indexing",
     );
     assert.equal(calls.length, 1);
-    assert.deepEqual(calls[0]?.args, { enabled: false });
-    assert.equal(sw.getAttribute("aria-checked"), "false");
+    assert.deepEqual(calls[0]?.args, { enabled: true });
+    assert.equal(sw.getAttribute("aria-checked"), "true");
+  });
+
+  // SPEC-0014-R83: a value that cannot be read is nothing known, so it is off.
+  test("background_indexing_gpu_switch_is_off_when_the_value_cannot_be_read", async () => {
+    const fake = fakeDesktopTransport();
+    fake.failNext(
+      "get_use_gpu_for_background_indexing",
+      new Error("unavailable"),
+    );
+    const controller = createSettingsController(
+      createDesktopApi(fake.transport),
+    );
+    controller.start();
+    await settle();
+    assert.equal(controller.getState().useGpuForBackgroundIndexing, false);
   });
 
   // SPEC-0014-R126: a refused save is not silent.
@@ -872,7 +887,7 @@ describe("Background indexing GPU switch (SPEC-0014 R83)", () => {
       });
       await userEvent.setup().click(sw);
       await settle();
-      assert.equal(sw.getAttribute("aria-checked"), "true");
+      assert.equal(sw.getAttribute("aria-checked"), "false");
       assert.equal(
         screen.getByRole("alert").textContent,
         catalog["errors.settings.backgroundGpu"],

@@ -62,3 +62,6 @@ What a release build without link-time optimization costs in size and speed is i
 
 How many threads each speed mode of indexing gets, on which cores, and what that costs in time and energy is in
 [`2026-12-27-indexing-modes/`](2026-12-27-indexing-modes/report.md).
+
+What the economical default saves in the whole engine, and what it costs in time, is in
+[`2026-12-27-economical-default/`](2026-12-27-economical-default/report.md).

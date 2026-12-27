@@ -213,6 +213,8 @@ export type DiagnosticsView = {
   chosen: ChosenEntry[];
   /** Complete per-role component routing (SPEC-0014-R104). */
   routing: RoutingRow[];
+  /** Indexing on efficient cores as a fraction of 1 (SPEC-0007-R78). */
+  efficientCoreShare: number | null;
   /** Detected physical GPUs ordered by preference (SPEC-0014-R104). */
   gpus: DetectedGpuRow[];
   /** The one GPU-tier offer this event stream carries, if any (R44). */
@@ -629,6 +631,7 @@ function speedView(
 export function diagnosticsView(
   diagnostics: ProviderDiagnostics | null,
 ): DiagnosticsView {
+  const percent = diagnostics?.efficient_core_share_percent;
   return {
     rows: diagnosticRows(diagnostics),
     chosen: latestSelections(diagnostics).map((selection) => ({
@@ -637,6 +640,7 @@ export function diagnosticsView(
       provider: providerLabel(selection.provider),
     })),
     routing: routingRows(diagnostics),
+    efficientCoreShare: percent === undefined ? null : percent / 100,
     gpus: detectedGpus(diagnostics),
     offer: offeredProvider(diagnostics),
     ...speedView(diagnostics),
@@ -739,6 +743,12 @@ export function mergeProviderDiagnostics(
   const providers = incoming.providers ?? current.providers;
   const gpus = incoming.gpus ?? current.gpus;
   const routing = incoming.routing ?? current.routing;
+  // A command read, which carries the routing, also says that there is no
+  // share any more.
+  const efficient_core_share_percent =
+    incoming.routing === undefined
+      ? current.efficient_core_share_percent
+      : incoming.efficient_core_share_percent;
   const measured_for_current_fingerprint =
     incoming.measured_for_current_fingerprint ??
     current.measured_for_current_fingerprint;
@@ -749,6 +759,9 @@ export function mergeProviderDiagnostics(
       providers,
       gpus,
       routing,
+      ...(efficient_core_share_percent !== undefined
+        ? { efficient_core_share_percent }
+        : {}),
       ...(measured_for_current_fingerprint !== undefined
         ? { measured_for_current_fingerprint }
         : {}),
@@ -760,6 +773,9 @@ export function mergeProviderDiagnostics(
     providers,
     gpus,
     routing,
+    ...(efficient_core_share_percent !== undefined
+      ? { efficient_core_share_percent }
+      : {}),
     ...(measured_for_current_fingerprint !== undefined
       ? { measured_for_current_fingerprint }
       : {}),

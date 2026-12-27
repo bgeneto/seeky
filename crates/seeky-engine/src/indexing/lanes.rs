@@ -15,7 +15,7 @@ use crate::indexing::governor::Governor;
 use seeky_core::{
     Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature, GenerationId,
     IndexJob, JobErrorKind, JobOutcome, JobState, Lane, LaneActivity, OcrFileOutcome,
-    PartialReason, TextEmbedder,
+    PartialReason, TextEmbedder, ThreadQuality,
 };
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, PassageRecord, Store,
@@ -32,6 +32,12 @@ pub(crate) const LANE_POLL: Duration = Duration::from_millis(20);
 /// Cache-missing passages one file may embed in one semantic pass (ADR-0058).
 /// The remaining passages keep the job pending and are the next pass's work.
 const SEMANTIC_CHUNKS_PER_PASS: usize = 4_000;
+
+/// How much longer a pass of extraction may take that starts in the economical
+/// place. An efficient core needs more time for the same file, and a file that
+/// misses its limit without a partial result is skipped for good
+/// (SPEC-0008-R10).
+const ECONOMICAL_DEADLINE_FACTOR: u32 = 2;
 
 /// Whether a candidate coverage would cover less of an unchanged source than
 /// the stored version. A complete candidate is never lower; a partial candidate
@@ -471,6 +477,9 @@ impl FileLaneExecutor {
             limits.start_page = coverage.next_page.unwrap_or(0);
         }
         let resumed = limits.start_char > 0 || limits.start_page > 0;
+        if self.governor.placement().quality == ThreadQuality::Eco {
+            limits.deadline *= ECONOMICAL_DEADLINE_FACTOR;
+        }
         let (cancel, _cancel_guard) = self.control.cancel_token(job);
         let extracted = tracing::info_span!("index.fast.extract").in_scope(|| {
             crate::indexer::prepare_file(
@@ -482,6 +491,7 @@ impl FileLaneExecutor {
                 self.plan.as_ref(),
             )
         });
+        self.governor.note_core(Lane::Fast);
         // Publish only against the version the extractor read. A changed
         // file stays pending so the next pass starts at its own beginning. So
         // does a pass that was told to stop, also when somebody asked for the
@@ -719,6 +729,42 @@ impl FileLaneExecutor {
         }
     }
 
+    /// The model for the windows of a job, when it fills the vector space of
+    /// the job's generation. `Err` is what becomes of the job without one.
+    fn embedder_for(
+        &self,
+        job: &IndexJob,
+        space_key: &str,
+        ocr_partial: bool,
+        ocr: Option<seeky_core::OcrJobSummary>,
+    ) -> Result<Arc<dyn TextEmbedder>, JobExecution> {
+        let Some(embedder) = (self.embedder)() else {
+            return Err(JobExecution::uncommitted(JobOutcome::Failed {
+                reason: JobErrorKind::ModelUnavailable,
+                attempts: job.attempts,
+            }));
+        };
+        // A change of model fills a new generation while the old one still has
+        // jobs. The vectors of one space never enter the other (SPEC-0006-R32),
+        // so what only the model of the old one could compute stays undone.
+        if crate::capability::model_space_key(embedder.descriptor()).as_deref() == Some(space_key) {
+            return Ok(embedder);
+        }
+        if ocr_partial {
+            // The next pages do not need the model.
+            return Err(JobExecution::progress_with(JobOutcome::Done {
+                passages: 0,
+                embedded: 0,
+                cached: 0,
+            })
+            .with_ocr(ocr));
+        }
+        Err(JobExecution::uncommitted(JobOutcome::Skipped {
+            reason: JobErrorKind::ModelUnavailable,
+        })
+        .with_ocr(ocr))
+    }
+
     fn semantic_windows_batch(
         &self,
         job: &IndexJob,
@@ -924,36 +970,13 @@ impl FileLaneExecutor {
                 ocr,
             );
         }
-        let Some(embedder) = (self.embedder)() else {
-            return super::BatchExecution::single(JobExecution::uncommitted(JobOutcome::Failed {
-                reason: JobErrorKind::ModelUnavailable,
-                attempts: job.attempts,
-            }));
+        // Read before the model is asked for, so that no change between the two
+        // is missed.
+        let mut asked_at = self.governor.changes();
+        let mut embedder = match self.embedder_for(job, &space_key, ocr_partial, ocr) {
+            Ok(embedder) => embedder,
+            Err(execution) => return super::BatchExecution::single(execution),
         };
-        // A change of model fills a new generation while the old one still has
-        // jobs. The vectors of one space never enter the other (SPEC-0006-R32),
-        // so what only the model of the old one could compute stays undone.
-        if crate::capability::model_space_key(embedder.descriptor()).as_deref()
-            != Some(space_key.as_str())
-        {
-            if ocr_partial {
-                // The next pages do not need the model.
-                return super::BatchExecution::single(
-                    JobExecution::progress_with(JobOutcome::Done {
-                        passages: 0,
-                        embedded: 0,
-                        cached: 0,
-                    })
-                    .with_ocr(ocr),
-                );
-            }
-            return super::BatchExecution::single(
-                JobExecution::uncommitted(JobOutcome::Skipped {
-                    reason: JobErrorKind::ModelUnavailable,
-                })
-                .with_ocr(ocr),
-            );
-        }
         if !cached_entries.is_empty() {
             let execution = self.commit_vectors(job, generation, cached_entries, None, false);
             if execution.interrupted || (!execution.partial && !execution.completion_committed) {
@@ -975,6 +998,17 @@ impl FileLaneExecutor {
             // already committed stay committed (SPEC-0012-R60).
             if self.control.benchmark_quiesced() {
                 return super::BatchExecution::single(JobExecution::interrupted());
+            }
+            self.governor.place_this_thread();
+            // A long file outlives a mode: full speed that began or ended can
+            // have moved the sessions of the model (SPEC-0012-R56).
+            let changes = self.governor.changes();
+            if changes != asked_at {
+                asked_at = changes;
+                embedder = match self.embedder_for(job, &space_key, ocr_partial, ocr) {
+                    Ok(embedder) => embedder,
+                    Err(execution) => return super::BatchExecution::single(execution),
+                };
             }
             // The provider is asked here, between two windows, where this
             // worker holds no session lock: a status read only copies the
@@ -1060,6 +1094,7 @@ impl FileLaneExecutor {
                     ));
                 }
             };
+            self.governor.note_core(Lane::Semantic);
             if vectors.len() != texts.len() {
                 return super::BatchExecution::single(JobExecution::uncommitted(
                     JobOutcome::Failed {
@@ -2217,6 +2252,48 @@ mod tests {
         (dir, store, root)
     }
 
+    // SPEC-0008-R10: an efficient core needs longer for the same file, so a pass
+    // that starts in the economical place gets twice the time.
+    #[test]
+    fn the_economical_place_gets_twice_the_time_for_a_file() {
+        #[derive(Default)]
+        struct Deadlines(Mutex<Vec<std::time::Duration>>);
+        impl ExtractionService for Deadlines {
+            fn recipe_versions(
+                &self,
+                _: seeky_core::DocumentFormat,
+                _: &str,
+            ) -> Option<seeky_core::RecipeVersions> {
+                None
+            }
+
+            fn extract(
+                &self,
+                _: &seeky_core::ExtractInput<'_>,
+                limits: &seeky_core::ExtractLimits,
+                _: &CancelToken,
+            ) -> Result<seeky_core::ExtractedDocument, ExtractError> {
+                self.0.lock().unwrap().push(limits.deadline);
+                Err(ExtractError::Empty)
+            }
+        }
+
+        let (dir, store, root) = recipe_store("deadline-of-a-mode");
+        let deadlines = Arc::new(Deadlines::default());
+        let executor = recipe_executor(&store, deadlines.clone());
+        for (mode, name) in [
+            (GovernorMode::Default, "economical.txt"),
+            (GovernorMode::FullSpeed, "fast.txt"),
+        ] {
+            executor.governor.set_mode(mode).unwrap();
+            std::fs::write(dir.join("corpus").join(name), "quarterly figures").unwrap();
+            executor.fast(&recipe_job(&store, &root, name));
+        }
+        let usual =
+            seeky_core::ExtractLimits::for_format(seeky_core::DocumentFormat::PlainText).deadline;
+        assert_eq!(*deadlines.0.lock().unwrap(), [usual * 2, usual]);
+    }
+
     /// Commit `old.txt` as an earlier pass left it: its real signature, one
     /// passage, `coverage`, and the stamp `stored` (`None`: a legacy row).
     fn commit_indexed(
@@ -2977,6 +3054,7 @@ mod tests {
             indexing_max_batch_size: 1,
             indexing_max_batch_tokens: 256,
             allow_discrete_gpu: false,
+            ..GovernorHint::default()
         };
         let scaled = apply_pressure_scale(hint, 50);
         assert_eq!(scaled.indexing_max_batch_size, 1);

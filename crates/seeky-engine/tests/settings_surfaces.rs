@@ -418,8 +418,12 @@ fn provider_kinds(engine: &Engine) -> Vec<ProviderKind> {
 fn set_use_gpu_for_background_indexing_persists_only() -> common::TestResult {
     let test_dir = TestDir::new("background-gpu")?;
     let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
-    assert!(engine.use_gpu_for_background_indexing());
+    assert!(!engine.use_gpu_for_background_indexing());
     let before = provider_kinds(&engine);
+    assert!(engine.set_use_gpu_for_background_indexing(true)?);
+    engine.shutdown()?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    assert!(engine.use_gpu_for_background_indexing());
     assert!(!engine.set_use_gpu_for_background_indexing(false)?);
     assert_eq!(provider_kinds(&engine), before);
     assert_eq!(

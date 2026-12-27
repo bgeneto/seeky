@@ -40,7 +40,7 @@
 //! variable selects the benchmark chunking plan only (SPEC-0008-R2, R6, R8).
 //! The as-built single-text facade was retired with WP-3.4's engine wiring.
 
-use crate::indexing::{Clock, MemoryGauge};
+use crate::indexing::{Clock, Governor, MemoryGauge};
 use seeky_core::{
     CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
     ExtractionService, FileClass, JobErrorKind, ParseStage, PartialReason,
@@ -188,6 +188,8 @@ pub struct GuardedExtraction {
     inner: Arc<dyn ExtractionService>,
     clock: Arc<dyn Clock>,
     gauge: Arc<dyn MemoryGauge>,
+    /// Places the thread of the parser.
+    governor: Option<Arc<Governor>>,
 }
 
 impl GuardedExtraction {
@@ -203,7 +205,16 @@ impl GuardedExtraction {
             inner,
             clock,
             gauge,
+            governor: None,
         }
+    }
+
+    /// Run the parser where the indexing belongs (SPEC-0007-R77). Only for the
+    /// service of the indexer: what a user waits for is never placed.
+    #[must_use]
+    pub(crate) fn placed_by(mut self, governor: Arc<Governor>) -> Self {
+        self.governor = Some(governor);
+        self
     }
 
     /// Run one extraction under the limits.
@@ -234,6 +245,7 @@ impl GuardedExtraction {
         let class = input.class;
         let limits = *limits;
         let service = Arc::clone(&self.inner);
+        let governor = self.governor.clone();
         // The parser's own token: the caller's token belongs to the job and is
         // not cancelled when the job ends, so a parser holding it would outlive
         // a timed-out job.
@@ -243,6 +255,9 @@ impl GuardedExtraction {
         let spawned = std::thread::Builder::new()
             .name("seeky-extract".to_string())
             .spawn(move || {
+                if let Some(governor) = governor {
+                    governor.place_this_thread();
+                }
                 let request = ExtractInput {
                     path: &path,
                     format,

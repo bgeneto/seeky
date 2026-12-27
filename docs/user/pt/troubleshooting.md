@@ -216,6 +216,8 @@ grande.
 
 **O que ajuda.**
 
+- Escolha **Velocidade máxima** em **Arquivos locais**. A velocidade padrão é
+  lenta de propósito, para poupar energia e deixar o computador livre para si.
 - Indexe primeiro uma subpasta mais pequena e adicione a pasta principal depois.
 - Deixe o Seeky a correr enquanto preenche a cobertura semântica; fechá-lo
   interrompe o trabalho em segundo plano.

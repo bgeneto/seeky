@@ -41,6 +41,7 @@ impl FakeRunner {
             limits: SessionLimits {
                 intra_op_threads: 1,
                 inter_op_threads: 1,
+                placement: seeky_core::ThreadPlacement::default(),
             },
             live: None,
         }

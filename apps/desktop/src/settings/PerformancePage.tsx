@@ -43,6 +43,8 @@ export function PerformancePage({
   // it is not installed yet; Optional packs stays the detailed view.
   const webgpuPack =
     packEntries(state.packs).find((pack) => pack.kind === "webgpu") ?? null;
+  // SPEC-0014-R83: off when nothing is known.
+  const backgroundGpuOn = state.useGpuForBackgroundIndexing ?? false;
   const installingWebgpu =
     state.packAction === "install" && state.packActionKind === "webgpu";
 
@@ -182,17 +184,18 @@ export function PerformancePage({
               </p>
             </div>
             <Switch
-              checked={state.useGpuForBackgroundIndexing ?? true}
+              checked={backgroundGpuOn}
               busy={state.savingSwitches.includes("backgroundGpu")}
               labelledBy="background-indexing-gpu-label"
               stateLabel={t(
-                (state.useGpuForBackgroundIndexing ?? true)
+                backgroundGpuOn
                   ? "settings.indexing.code.on"
                   : "settings.indexing.code.off",
               )}
               onToggle={() => {
-                const current = state.useGpuForBackgroundIndexing ?? true;
-                void controller.setUseGpuForBackgroundIndexing(!current);
+                void controller.setUseGpuForBackgroundIndexing(
+                  !backgroundGpuOn,
+                );
               }}
             />
           </div>

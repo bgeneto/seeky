@@ -23,11 +23,20 @@ lines, the oldest released versions move to
 
 - For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.
 - For developers: `seeky-bench perf --indexing-mode full` measures searches while Seeky indexes at full speed.
-- For developers: ADR-0125 says which threads, cores, and graphics card each speed mode of indexing uses, and ADR-0126 measures I3 at full speed. The application does not follow them yet.
+- For developers: ADR-0125 says which threads, cores, and graphics card each speed mode of indexing uses, and ADR-0126 measures I3 at full speed. ADR-0127 gives a file 40 s instead of 20 s to be read in the default mode.
 
 ### Changed
 
+- The default speed of indexing needs about half the power: a few threads, on the efficient cores where the processor has them, and no dedicated graphics card. On the measured computer a file costs a fifth less energy on top of what the idle computer needs, and a first index takes 1.4 times as long ([report](docs/benchmarks/results/2026-12-27-economical-default/report.md)); **Full speed** uses the whole computer ([ADR-0125](docs/adr/0125-the-default-is-economical-and-full-speed-is-fast.md)).
+- The switch **Use the GPU for background indexing** is now off unless you turned it on, and it also counts when WebGPU is chosen in Settings.
+- On a processor with two kinds of cores, Seeky checks that indexing really runs on the efficient ones, and names them to Windows when it does not. Diagnostics show the share.
 - Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.
+
+### Fixed
+
+- A search no longer waits about a second after you turn full speed on or off, and indexing leaves full speed completely when it ends by itself.
+- Turning **Use the GPU for background indexing** off, or another choice of the processor, now counts for the file that is being read, and OCR leaves the dedicated graphics card when the computer is unplugged.
+- Full speed no longer ends when the text of a single large file was read but the model had not started on it.
 
 ## 0.8.0 - 2026-12-27
 

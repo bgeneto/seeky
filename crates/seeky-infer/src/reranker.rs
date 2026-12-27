@@ -626,6 +626,17 @@ mod tests {
         root: &crate::test_support::TestDir,
         expected_logit: f32,
     ) -> crate::runtime::ModelRegistry {
+        recording_rerank_registry(root, expected_logit).0
+    }
+
+    /// The registry, and what it asked for each session.
+    fn recording_rerank_registry(
+        root: &crate::test_support::TestDir,
+        expected_logit: f32,
+    ) -> (
+        crate::runtime::ModelRegistry,
+        Arc<std::sync::Mutex<Vec<crate::session::SessionSpec>>>,
+    ) {
         use crate::session::SessionSpec;
         use crate::tokens::TokenizerFactory;
 
@@ -650,12 +661,14 @@ mod tests {
                 vec![1, 1],
             )))
         });
-        crate::runtime::ModelRegistry::with_factory(
+        let specs = Arc::clone(&factory.specs);
+        let registry = crate::runtime::ModelRegistry::with_factory(
             root.path().join("cache"),
             Arc::new(seeky_core::NoopEventSink),
             Arc::new(factory),
             Arc::new(FakeTokenizerFactory(tokenizer)),
-        )
+        );
+        (registry, specs)
     }
 
     // SPEC-0010-R48: a deployment without a reranker pack is a typed no-op.
@@ -693,6 +706,37 @@ mod tests {
             registry.load_rerank_pack(&embed, &seeky_core::SessionConfig::default()),
             Ok(RerankPackLoad::NotAReranker)
         ));
+    }
+
+    // SPEC-0007-R77: the reranker serves searches only, so the plan of the
+    // indexing never reaches it.
+    #[test]
+    fn query_threads_are_never_placed() {
+        let root = crate::test_support::TestDir::new("rerank-unplaced");
+        let (registry, specs) = recording_rerank_registry(&root, 0.5);
+        let (value, parity) = rerank_manifest_value(0.5);
+        let manifest = serde_json::to_string_pretty(&value).expect("manifest json");
+        let dir = crate::test_support::write_model_dir(&root, "rerank", &manifest);
+        std::fs::write(dir.join("parity_text.jsonl"), parity).expect("parity");
+        let config = seeky_core::SessionConfig {
+            indexing_intra_op_threads: 3,
+            indexing_placement: seeky_core::ThreadPlacement {
+                cores: seeky_core::CoreChoice::Efficient,
+                quality: seeky_core::ThreadQuality::Eco,
+                cpu_sets: false,
+            },
+            ..seeky_core::SessionConfig::default()
+        };
+        assert!(matches!(
+            registry.load_rerank_pack(&dir, &config),
+            Ok(RerankPackLoad::Loaded(_))
+        ));
+        let specs = specs.lock().expect("specs");
+        assert!(!specs.is_empty());
+        for spec in specs.iter() {
+            assert_eq!(spec.placement, seeky_core::ThreadPlacement::default());
+            assert_eq!(spec.intra_op_threads, config.query_intra_op_threads);
+        }
     }
 
     // SPEC-0005-R13, SPEC-0010-R48: the construction path loads a declared

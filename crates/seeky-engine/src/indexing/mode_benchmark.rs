@@ -32,6 +32,7 @@ impl SessionOptions<'_> {
     fn hint(&self) -> GovernorHint {
         GovernorHint {
             indexing_threads: self.threads,
+            indexing_placement: self.placement,
             allow_discrete_gpu: true,
             ..GovernorHint::default()
         }
@@ -40,7 +41,6 @@ impl SessionOptions<'_> {
     /// The configuration that the engine gives a component, for this provider.
     fn config(&self) -> SessionConfig {
         SessionConfig {
-            indexing_placement: self.placement,
             // A benchmark load is a probe: it reports no `ProviderSelected`
             // (SPEC-0012-R50).
             measurement: true,

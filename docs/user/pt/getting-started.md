@@ -182,6 +182,11 @@ atual, que devolve uma resposta por consulta.
 
 - **Vigilância em tempo real.** O Seeky vigia cada pasta ativa e aplica alterações
   após um pequeno atraso. Criação, edição, renomeação e eliminação são tratadas.
+- **Duas velocidades.** A velocidade padrão da indexação gasta pouca energia e
+  deixa o computador livre para si; corre nos núcleos eficientes do processador,
+  quando ele os tem. **Velocidade máxima**, em **Arquivos locais**, usa todos os
+  núcleos, e a placa gráfica quando está instalada para o Seeky e é mais rápida.
+  A velocidade máxima termina sozinha quando o índice fica em dia.
 - **Pausar e retomar.** Cada pasta tem um interruptor de vigilância. Pausar
   interrompe as atualizações automáticas; a pasta continua pesquisável com o que
   já está indexado.
@@ -232,7 +237,7 @@ separado. É uma invariante do desenho do pipeline de indexação
 |---|---|---|
 | Idioma | Predefinição do sistema, English, Português | Aplica-se de imediato; a predefinição segue o sistema |
 | Tema | Predefinição do sistema, Claro, Escuro | Exatamente dois temas; a predefinição segue o sistema |
-| Backend | Automático, CPU, WebGPU, NPU | O automático usa o CPU enquanto nenhum fornecedor for validado e medido como mais rápido. WebGPU e NPU só são usados quando escolhidos, e nenhum é necessário |
+| Backend | Automático, CPU, WebGPU, NPU | O automático usa o CPU enquanto nenhum fornecedor for validado e medido como mais rápido. Nem o WebGPU nem a NPU são necessários |
 
 Em **Configurações › Diagnósticos**, **Índice** e **Motor e caminhos** mostram o que está
 carregado e onde foram encontrados o modelo, o runtime, o PDFium e a base de

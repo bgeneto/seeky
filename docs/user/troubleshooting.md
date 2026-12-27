@@ -202,6 +202,8 @@ more on a CPU, especially for a large folder.
 
 **What helps.**
 
+- Choose **Full speed** in **Local Files**. The default speed is slow on purpose,
+  to save energy and leave the computer free for you.
 - Index a smaller subfolder first, then add the parent later.
 - Leave Seeky running while it fills semantic coverage; closing it stops the
   background work.

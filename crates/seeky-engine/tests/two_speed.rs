@@ -17,8 +17,8 @@ use common::{
 };
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, GovernorMode, InferError, JobState, Lane,
-    Modality, ModelRole, Precision, ProviderKind, ReindexScope, RelPath, TaggedVector,
-    TextEmbedder, UnitRef,
+    Modality, ModelRole, Precision, Processor, ProviderKind, ReindexScope, RelPath, TaggedVector,
+    TextEmbedder, UnitRef, thread_plan,
 };
 use seeky_engine::indexing::{ChangeKind, FileChangeEvent, ReconcileScope};
 use seeky_engine::{Engine, EngineConfig, SearchRequest, StandIns};
@@ -1818,13 +1818,13 @@ fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult 
 // R3: full speed lifts the bounds the pipeline actually uses
 // ---------------------------------------------------------------------------
 
-// SPEC-0007-R3: a user request for full speed raises the indexing thread and
-// batch bounds the pipeline hands to the fake embedder, so the same file
+// SPEC-0007-R3, R77: a user request for full speed gives indexing the threads of
+// its thread plan and raises the batch bounds the pipeline hands to the fake embedder, so the same file
 // continues in fewer, larger windows instead of finishing under the default
 // cap. The first window is computed before the mode change and is parked, which
 // makes the before/after bound observable without sleeps.
 #[test]
-fn full_speed_raises_thread_priority_and_batch_bounds() -> common::TestResult {
+fn full_speed_raises_thread_and_batch_bounds() -> common::TestResult {
     let test_dir = TestDir::new("two-speed-r3")?;
     let corpus = test_dir.join("corpus");
     write(&corpus.join("long-a.txt"), &long_document(1600))?;
@@ -1838,7 +1838,7 @@ fn full_speed_raises_thread_priority_and_batch_bounds() -> common::TestResult {
         &test_dir,
         Arc::new(FakeEmbedder::new(recorder.clone()).park_at(0, gate.clone())),
     )?;
-    let default_hint = engine.index_control().mode().hint();
+    let default_hint = engine.index_control().hint();
 
     let full_hint = std::thread::scope(
         |scope| -> Result<GovernorHint, Box<dyn std::error::Error>> {
@@ -1854,10 +1854,11 @@ fn full_speed_raises_thread_priority_and_batch_bounds() -> common::TestResult {
                 .set_mode(GovernorMode::FullSpeed)
                 .expect("full speed");
             assert_eq!(status.mode, GovernorMode::FullSpeed);
+            let full_hint = engine.index_control().hint();
             gate.release();
             let summary = index.join().expect("index thread")?;
             assert!(summary.files >= 2, "{summary:?}");
-            Ok(status.hint())
+            Ok(full_hint)
         },
     )?;
     assert!(wait_until(|| coverage_complete(&engine, 2)));
@@ -1877,10 +1878,17 @@ fn full_speed_raises_thread_priority_and_batch_bounds() -> common::TestResult {
         full_batch <= full_hint.indexing_max_batch_size,
         "the window stays inside the lifted bound: {full_batch}"
     );
-    assert!(
-        full_hint.indexing_threads > default_hint.indexing_threads,
-        "full speed raises the indexing thread bound"
-    );
+    for (mode, hint) in [
+        (GovernorMode::Default, default_hint),
+        (GovernorMode::FullSpeed, full_hint),
+    ] {
+        let plan = thread_plan(seeky_infer::cpu_topology(), mode, Processor::Cpu);
+        assert_eq!(
+            (hint.indexing_threads, hint.indexing_placement),
+            (plan.threads, plan.placement),
+            "{mode:?} takes its threads from the plan"
+        );
+    }
     assert!(
         full_hint.indexing_max_batch_tokens > default_hint.indexing_max_batch_tokens,
         "full speed raises the token bound"

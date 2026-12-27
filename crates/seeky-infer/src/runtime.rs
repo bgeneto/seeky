@@ -244,6 +244,13 @@ impl ModelRegistry {
         crate::webgpu_adapter::choices(library)
     }
 
+    /// The adapter the user chose, when the system has it; known before any
+    /// session.
+    #[must_use]
+    pub fn chosen_webgpu_adapter(&self) -> Option<&seeky_core::GpuInfo> {
+        self.webgpu_selection.selected_gpu()
+    }
+
     /// The explicit adapter after the first native session confirmed its identity.
     pub fn confirmed_webgpu_adapter(&self) -> Option<&seeky_core::GpuInfo> {
         if self.webgpu_bound.load(Ordering::Acquire) {
@@ -420,6 +427,7 @@ impl ModelRegistry {
                 SessionLimits {
                     intra_op_threads: config.indexing_intra_op_threads,
                     inter_op_threads: config.inter_op_threads,
+                    placement: config.indexing_placement,
                 },
                 config.truncation_dimension,
                 variant.shape_mode.clone(),
@@ -555,6 +563,7 @@ impl ModelRegistry {
             SessionLimits {
                 intra_op_threads: config.indexing_intra_op_threads,
                 inter_op_threads: config.inter_op_threads,
+                placement: config.indexing_placement,
             },
             config.truncation_dimension,
             variant.shape_mode.clone(),
@@ -723,6 +732,7 @@ impl ModelRegistry {
                 SessionLimits {
                     intra_op_threads: config.query_intra_op_threads,
                     inter_op_threads: config.inter_op_threads,
+                    placement: seeky_core::ThreadPlacement::default(),
                 },
                 config.truncation_dimension,
                 session,
@@ -1364,6 +1374,7 @@ impl ModelRegistry {
             let mut spec = spec.clone();
             spec.intra_op_threads = limits.intra_op_threads.max(1);
             spec.inter_op_threads = limits.inter_op_threads;
+            spec.placement = limits.placement;
             // No new session on a device that failed (SPEC-0012-R7) or that is
             // full now (R68).
             let refused = notifier.refused();
@@ -2222,6 +2233,103 @@ mod tests {
             assert!(!query.is_empty());
             for spec in query {
                 assert_eq!(spec.placement, ThreadPlacement::default());
+            }
+        }
+    }
+
+    /// A configuration as the engine makes it in `mode` on a made-up
+    /// processor: 2 performance cores with 2 threads each and 8 efficient ones.
+    fn planned_config(mode: seeky_core::GovernorMode) -> SessionConfig {
+        let cpu = |number: u8, core: u32, class: u8| seeky_core::LogicalCpu {
+            id: u32::from(number),
+            group: 0,
+            number,
+            core,
+            class,
+        };
+        let performance = (0..4).map(|number| cpu(number, u32::from(number / 2), 1));
+        let efficient = (4..12).map(|number| cpu(number, u32::from(number), 0));
+        let topology = seeky_core::CpuTopology::new(performance.chain(efficient).collect());
+        let plan = seeky_core::thread_plan(&topology, mode, seeky_core::Processor::Cpu);
+        SessionConfig {
+            indexing_intra_op_threads: plan.threads,
+            indexing_placement: plan.placement,
+            ..SessionConfig::default()
+        }
+    }
+
+    /// The indexing sessions of the text model carry the plan of `mode`, also
+    /// after they were released and built again.
+    fn assert_text_indexing_follows_the_plan(mode: seeky_core::GovernorMode, threads: usize) {
+        let planned = planned_config(mode);
+        assert_eq!(planned.indexing_intra_op_threads, threads);
+        let split = SessionConfig {
+            indexing_provider_policy: split_text_config().indexing_provider_policy,
+            provider_policy: split_text_config().provider_policy,
+            ..planned.clone()
+        };
+        for config in [planned, split] {
+            let dir = TestDir::new("planned-indexing");
+            let factory = embedding_factory();
+            let specs = Arc::clone(&factory.specs);
+            let (registry, _, _) = registry_in(&dir.path().join("ort"), factory, 512);
+            let manifest = parity_manifest(&dir, "model");
+            let embedder = registry
+                .load_text_embedder(&manifest, &config)
+                .expect("load");
+            embedder.release_indexing_session();
+            let loaded = specs.lock().expect("specs").len();
+            embedder
+                .embed_passages(&["passage"], &CancelToken::new())
+                .expect("embed");
+            let specs = specs.lock().expect("specs");
+            assert!(specs.len() > loaded, "the session is built again");
+            for spec in specs
+                .iter()
+                .filter(|spec| spec.workload == Workload::Indexing)
+            {
+                assert_eq!(spec.intra_op_threads, threads);
+                assert_eq!(spec.placement, config.indexing_placement);
+            }
+        }
+    }
+
+    // SPEC-0007-R77
+    #[test]
+    fn default_mode_places_indexing_threads() {
+        assert_text_indexing_follows_the_plan(seeky_core::GovernorMode::Default, 4);
+    }
+
+    // SPEC-0007-R77, R3
+    #[test]
+    fn full_speed_places_indexing_threads() {
+        assert_text_indexing_follows_the_plan(seeky_core::GovernorMode::FullSpeed, 10);
+    }
+
+    // SPEC-0007-R77: a search keeps its threads, without a place, in both modes.
+    #[test]
+    fn query_threads_are_never_placed() {
+        use seeky_core::GovernorMode::{Default, FullSpeed};
+        for mode in [Default, FullSpeed] {
+            for split in [false, true] {
+                let mut config = planned_config(mode);
+                if split {
+                    config.provider_policy = split_text_config().provider_policy;
+                    config.indexing_provider_policy = split_text_config().indexing_provider_policy;
+                }
+                let specs = loaded_specs("planned-query", &config);
+                let query: Vec<_> = specs
+                    .iter()
+                    .filter(|spec| spec.workload == Workload::Query)
+                    .collect();
+                assert!(!query.is_empty());
+                for spec in query {
+                    assert_eq!(spec.placement, ThreadPlacement::default());
+                    assert_eq!(
+                        spec.intra_op_threads,
+                        SessionConfig::default().query_intra_op_threads
+                    );
+                }
             }
         }
     }
