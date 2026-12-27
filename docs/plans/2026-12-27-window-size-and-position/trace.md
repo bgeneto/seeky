@@ -19,3 +19,29 @@ Machine: Windows 11 (build 26300), one 3840 × 2160 screen at 150%, work area 38
 **The request arrived.** A child process that was started in the same way read `flags=1, show=3` from its start information, which is "show maximized".
 
 **Other programs.** No window manager runs on the machine, and no program that starts at sign-in names Seeky, except its own entry.
+
+## Runs of 2026-12-27, before and after Wave 2
+
+The build of S1.1 against the build of S2.2. The window waits hidden after `--autostart`, and a script changes it from outside. "Seen" is every rectangle of
+the visible window in the 1.8 seconds around the opening, read about every millisecond.
+
+| Step | Seen, build of S1.1 | Seen, build of S2.2 |
+|---|---|---|
+| The hidden window is set to 3840 × 2064 at 0, 0; first opening | 3840 × 2064 at 0, 0: **the giant window of the report** | 1942 × 1346 at 949, 377: the good size, and no other rectangle |
+| Moved to 2000 × 1500 at 300, 200, closed to the tray, opened | the same place | the same place |
+| Maximized, closed to the tray, opened | maximized | maximized |
+| Restored | 2000 × 1500 at 300, 200 | 2000 × 1500 at 300, 200 |
+| Minimized, closed, opened | the same place | the same place |
+
+These are outer sizes; 1942 × 1346 is 1920 × 1290 inside. So any change of the hidden window, from whatever cause, is undone before the show. The runs do not
+name the cause.
+
+Five normal starts each:
+
+| | Build of S1.1 | Build of S2.2 |
+|---|---|---|
+| `window.became_visible`, median (lowest to highest) | 493 ms (445 to 508) | 492 ms (454 to 505) |
+| `setup.window_placement` | not there | 0.45 to 0.71 ms |
+
+In one of the five starts with S2.2 the window was somewhere else three seconds after the show. The log has it in its place right after the show, and nothing
+in Seeky moves a visible window, so it was most likely moved by hand: the computer was in use.

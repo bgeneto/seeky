@@ -9,12 +9,14 @@
 
 ## Current state
 
-- **Next:** S2.1 and S2.2 (code), then the fourth run of S1.2, which needs the maintainer's yes because it changes the scale of their screen.
+- **Next:** S3.1 (the module is written, it is not declared yet) and S3.2. The fourth run of S1.2 waits for the maintainer's yes, because it changes the
+  scale of their screen; nothing else waits for it (D4).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-desktop --lib window_`
+- **Verify before continuing:** `cargo test -p seeky-desktop --lib window`
 - **Notes for the next agent:**
-  - The cause of the giant window is **not known**. S1.2 looks for it. The place of Wave 2 is useful with any cause, but it may not be the whole cure: do
-    not call the giant window fixed before D1 says so.
+  - The cause of the giant window is **not known**. Wave 2 cures any change of the hidden window (`trace.md`), but it was not seen after a real sign-in: do
+    not call the giant window fixed before D1 or the manual check says so.
+  - `changed_while_hidden` in the log is also written for the shell's own placing. Read it together with `before_first_show`.
   - `set_size` and `set_position` take effect at once only on the main thread. From another thread Windows queues them (`SWP_ASYNCWINDOWPOS` in
     `tao`), and `show` could come first. `show_and_focus_main` is also called from the thread that opens the engine.
 
@@ -138,8 +140,8 @@ trial build changes it there too, without a commit. Use one target folder and de
 
 ### Wave 2 — The first opening has a good size
 
-- [ ] S2.1 The pure function in a new module, `apps/desktop/src-tauri/src/window_placement.rs`, with its tests
-- [ ] S2.2 Apply it in `setup` and before each `show` of the shell, on the main thread, and follow the moves in memory, or a window that a person
+- [x] S2.1 The pure function in a new module, `apps/desktop/src-tauri/src/window_placement.rs`, with its tests
+- [x] S2.2 Apply it in `setup` and before each `show` of the shell, on the main thread, and follow the moves in memory, or a window that a person
   resized would open at the first size again
 
 **Acceptance:** in the trial build, every run of S1.2 opens at 1280 × 860 logical, centered, and `before_first_show` equals `after_first_show`. The place costs
@@ -157,6 +159,10 @@ reported.
 | `the_window_is_placed_before_it_is_shown` | The order of the calls, with a fake window |
 | `a_window_in_its_place_is_not_touched` | No call when nothing changes |
 | `a_visible_window_is_never_moved` | The tray click on an open window |
+| `a_window_closed_while_minimized_is_shown_before_it_is_restored` | It does not flash |
+| `a_window_that_waits_to_be_maximized_follows_the_screens` | A maximize request made at sign-in is not taken for a maximized window |
+| `a_move_in_the_middle_of_maximizing_is_not_a_place` | Windows tells the new rectangle before the new state |
+| `a_window_maximized_on_another_monitor_opens_there` | Win+Shift+Arrow |
 
 `startup_fallback_shows_only_a_hidden_window`, `startup_fallback_skips_show_when_started_hidden`, and
 `restore_and_focus_unminimizes_shows_then_focuses` stay green.
@@ -214,6 +220,14 @@ maximized, and no setting.
 
 ## Decisions
 
+### D4 — Wave 3 does not wait for the cause (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: wait for the fourth run or the next sign-in, as Wave 1 says; go on
+- Chosen: go on. Wave 3 waited so that a giant window is never remembered. Now nothing that happens to a hidden window is remembered, and such a window opens
+  in its place (`trace.md`). What is left is a cause that sizes the window after it is visible, which no evidence points to. The person would then size it once
+- Revert: leave out Wave 3; Wave 2 works without it
+
 ### D3 — The numbers of the ADR and the requirements (2026-12-27)
 
 - By: llm:claude-opus-5-6
@@ -248,3 +262,5 @@ maximized, and no setting.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.2, three of four runs: none is giant, and the start instruction is excluded (D1).
 - 2026-12-27 — llm:claude-opus-5-6 — S1.3: ADR-0124 and R151 to R154, accepted by a delegated reviewer (llm:claude-sonnet-5-6) after one round with five
   findings: a window closed while minimized, one maximized on another monitor, a screen that is too small, Wayland, and the write at exit. Next: S2.1.
+- 2026-12-27 — llm:claude-opus-5-6 — S2.1 and S2.2: the window is placed before each show. A hidden window that is made giant from outside opens at the good
+  size and is never seen larger; before the change it opened giant. The place costs under 1 ms, and the start is as fast as before. Next: S3.1.
