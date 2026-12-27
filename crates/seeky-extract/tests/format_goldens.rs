@@ -954,6 +954,7 @@ fn a_page_of_a_held_pdf_is_not_a_broken_one() {
         max_pixels: 16_777_216,
         preprocessing_version: 1,
         recipe: None,
+        time: seeky_extract::USUAL_PAGE_TIME,
     };
     let render = |page| scan.render(page, &request).map(|image| image.page);
 

@@ -9,6 +9,7 @@
 mod guard;
 pub(crate) mod image;
 mod pdfium;
+mod pdfium_draw;
 mod raster;
 mod relevance;
 pub(crate) mod tiff;
@@ -27,7 +28,7 @@ pub use image::{
 pub use pdfium::PdfiumRasterizer;
 pub use raster::{
     OcrRasterConfig, PageImage, PageRasterizer, RasterAttempt, RasterError, RasterRequest,
-    pixels_for_points, rasterize_candidates,
+    USUAL_PAGE_TIME, pixels_for_points, rasterize_candidates,
 };
 pub use relevance::is_relevant_image_ocr_text;
 

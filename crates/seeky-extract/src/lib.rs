@@ -90,10 +90,11 @@ pub use ocr::{
     BoundedDecodeError, ImageDecodeCaps, ImageDecodeError, ImageDocument, LanguageDecision,
     OcrClock, OcrFailure, OcrFileOutcome, OcrGuard, OcrMemoryGauge, OcrPageOutcome,
     OcrRasterConfig, OcrStop, OcrUnavailableReason, PageImage, PageRasterizer, PdfiumRasterizer,
-    RasterAttempt, RasterError, RasterRequest, decide_language, decode_image_bounded,
-    decode_image_file, decode_image_for_recognition, fold_page_outcomes, image_page_count,
-    image_page_count_of, is_relevant_image_ocr_text, no_text_error, pixels_for_points,
-    probe_image_dimensions, rasterize_candidates, run_bounded_raster, scan_candidates,
+    RasterAttempt, RasterError, RasterRequest, USUAL_PAGE_TIME, decide_language,
+    decode_image_bounded, decode_image_file, decode_image_for_recognition, fold_page_outcomes,
+    image_page_count, image_page_count_of, is_relevant_image_ocr_text, no_text_error,
+    pixels_for_points, probe_image_dimensions, rasterize_candidates, run_bounded_raster,
+    scan_candidates,
 };
 pub use preview::read_office_preview;
 pub use recipe::recipe_versions;

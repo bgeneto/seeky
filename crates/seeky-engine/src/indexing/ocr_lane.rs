@@ -562,7 +562,7 @@ impl OcrLane {
             Err(RasterError::Unreadable(kind)) => return OcrStep::Unreadable(kind),
             // Nothing is known about the file, so the next search finds it again.
             Err(RasterError::NoReader) => return OcrStep::NotRun,
-            Err(RasterError::Render | RasterError::TooLarge) => {
+            Err(RasterError::Render | RasterError::TooLarge | RasterError::Timeout) => {
                 return self.record_terminal_outcome(
                     file_id,
                     store,
@@ -1967,6 +1967,7 @@ mod tests {
             max_pixels: 16_777_216,
             preprocessing_version: 1,
             recipe: None,
+            time: seeky_extract::USUAL_PAGE_TIME,
         };
         let page = rasterizer.render(1, &request).expect("render page 1");
         assert_eq!(page.page, 1);

@@ -1,23 +1,22 @@
 //! One-page PDF rasterization through the PDFium binding `seeky-extract`
-//! already owns (SPEC-0009-R16).
+//! already owns (SPEC-0009-R16), with a time limit for each page (R18).
 //!
 //! A document is parsed once and its pages are rendered one at a time
 //! (plan S4.3): the OCR lane renders a whole file through one rasterizer, so
 //! reopening the PDF per page would re-parse it once per page. The cache is
-//! thread-local because a `PdfDocument` holds raw PDFium handles and is
+//! thread-local because a `PdfiumDocument` holds raw PDFium handles and is
 //! therefore neither `Send` nor `Sync`; the rasterizer itself stays shareable.
 //!
 //! The driver applies the preprocessing recipe, so this renderer does not
 //! resize.
 
-use crate::formats::pdf::{open_pdf, pdfium_library};
-use crate::ocr::raster::{
-    PageImage, PageRasterizer, RasterError, RasterRequest, exceeds_pixel_cap, page_scale,
-};
+use crate::formats::pdf::pdfium_library;
+use crate::ocr::pdfium_draw::{PdfiumDocument, SLICE, rest};
+use crate::ocr::raster::{PageImage, PageRasterizer, RasterError, RasterRequest};
 use crate::read::OpenDocument;
-use pdfium_render::prelude::{PdfDocument, PdfRenderConfig};
-use seeky_core::ExtractError;
+use pdfium_render::prelude::Pdfium;
 use std::cell::RefCell;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -80,8 +79,19 @@ impl<D> DocumentSlot<D> {
 thread_local! {
     /// The document this thread is rendering, so a 100-page PDF is parsed once
     /// instead of once per page (plan S4.3).
-    static OPEN_DOCUMENT: RefCell<DocumentSlot<OpenDocument<PdfDocument<'static>>>> =
+    static OPEN_DOCUMENT: RefCell<DocumentSlot<OpenDocument<PdfiumDocument>>> =
         const { RefCell::new(DocumentSlot::new()) };
+}
+
+/// Open the PDF at `path` for drawing. PDFium reads its pages from the file when
+/// they are used.
+pub(super) fn open_document(
+    pdfium: &'static Pdfium,
+    path: &Path,
+) -> Result<OpenDocument<PdfiumDocument>, RasterError> {
+    let file = File::open(path).map_err(|error| RasterError::Unreadable(error.kind()))?;
+    OpenDocument::load(file, |file| PdfiumDocument::load(pdfium, file))
+        .map_err(RasterError::Unreadable)?
 }
 
 /// Rasterizes one PDF page at a time through PDFium.
@@ -102,26 +112,16 @@ impl PdfiumRasterizer {
     /// Run `render` with the document for this file, opened at most once.
     fn with_document<T>(
         &self,
-        render: impl FnOnce(&PdfDocument<'_>) -> Result<T, RasterError>,
+        render: impl FnOnce(&PdfiumDocument) -> Result<T, RasterError>,
     ) -> Result<T, RasterError> {
         let pdfium = pdfium_library(&self.library).map_err(|_| RasterError::NoReader)?;
-        let open = |path: &Path| {
-            open_pdf(pdfium, path).map_err(|error| match error {
-                ExtractError::Io { kind } => RasterError::Unreadable(kind),
-                _ => RasterError::Render,
-            })
-        };
-        OPEN_DOCUMENT.with(|slot| {
-            slot.borrow_mut()
-                .read(&self.pdf, open, |document| render(document))
-        })
+        let open = |path: &Path| open_document(pdfium, path);
+        OPEN_DOCUMENT.with(|slot| slot.borrow_mut().read(&self.pdf, open, render))
     }
 
     /// The page count of this file.
     fn page_count_of(&self) -> Result<u32, RasterError> {
-        self.with_document(|document| {
-            u32::try_from(document.pages().len()).map_err(|_| RasterError::Render)
-        })
+        self.with_document(PdfiumDocument::page_count)
     }
 }
 
@@ -144,63 +144,10 @@ impl PageRasterizer for PdfiumRasterizer {
         if page == 0 || request.dpi == 0 {
             return Err(RasterError::Render);
         }
-        self.with_document(|document| render_page(document, page, request))
-    }
-}
-
-/// Render one page of an already-open document.
-fn render_page(
-    document: &PdfDocument<'_>,
-    page: u32,
-    request: &RasterRequest<'_>,
-) -> Result<PageImage, RasterError> {
-    {
-        let index = i32::try_from(page.saturating_sub(1)).map_err(|_| RasterError::Render)?;
-        let pdf_page = document
-            .pages()
-            .get(index)
-            .map_err(|_| RasterError::Render)?;
-        let scale = page_scale(
-            pdf_page.width().value,
-            pdf_page.height().value,
-            request.dpi,
-            request.max_pixels,
-        )
-        .ok_or(RasterError::Render)?;
-        let rendered = pdf_page
-            .render_with_config(&PdfRenderConfig::new().scale_page_by_factor(scale))
-            .map_err(|_| RasterError::Render)?;
-        let pixel_width = u32::try_from(rendered.width()).map_err(|_| RasterError::Render)?;
-        let pixel_height = u32::try_from(rendered.height()).map_err(|_| RasterError::Render)?;
-        if pixel_width == 0
-            || pixel_height == 0
-            || exceeds_pixel_cap(pixel_width, pixel_height, request.max_pixels)
-        {
-            return Err(if pixel_width == 0 || pixel_height == 0 {
-                RasterError::Render
-            } else {
-                RasterError::TooLarge
-            });
-        }
-        let rgba = rendered.as_rgba_bytes();
-        let expected = u64::from(pixel_width)
-            .saturating_mul(u64::from(pixel_height))
-            .saturating_mul(4);
-        if u64::try_from(rgba.len()).unwrap_or(u64::MAX) != expected {
-            return Err(RasterError::Render);
-        }
-        let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
-        for pixel in rgba.as_chunks::<4>().0 {
-            rgb.extend_from_slice(&pixel[..3]);
-        }
-        PageImage::new(
-            page,
-            pixel_width,
-            pixel_height,
-            rgb,
-            request.dpi,
-            request.preprocessing_version,
-        )
+        self.with_document(|document| {
+            let (image, _slices) = document.draw(page, request, SLICE, rest)?;
+            Ok(image)
+        })
     }
 }
 

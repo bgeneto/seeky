@@ -8,6 +8,10 @@
 use seeky_core::{ImagePreprocessingSpec, Interpolation, ResizePolicy};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How long the drawing of a page usually may take (SPEC-0009-R18).
+pub const USUAL_PAGE_TIME: Duration = Duration::from_secs(20);
 
 /// Raster settings for one OCR pass. Values are the caller's configuration.
 #[derive(Clone, Debug)]
@@ -46,6 +50,7 @@ impl OcrRasterConfig {
             max_pixels: self.max_pixels_per_page,
             preprocessing_version: self.preprocessing_version,
             recipe: self.recipe.as_ref(),
+            time: USUAL_PAGE_TIME,
         }
     }
 }
@@ -61,6 +66,8 @@ pub struct RasterRequest<'a> {
     pub preprocessing_version: u32,
     /// Spatial recipe. The renderer returns a DPI raster; the driver resizes.
     pub recipe: Option<&'a ImagePreprocessingSpec>,
+    /// How long the drawing of the page may take, waiting included.
+    pub time: Duration,
 }
 
 /// One rendered page. Pixels are not included in `Debug`.
@@ -195,6 +202,8 @@ pub enum RasterError {
     NoReader,
     /// The DPI size or the recipe canvas exceeds the pixel cap.
     TooLarge,
+    /// The page took longer than its time.
+    Timeout,
 }
 
 /// One candidate's raster result. The image itself is not retained here.
@@ -615,6 +624,7 @@ mod tests {
             max_pixels: 16_777_216,
             preprocessing_version: 1,
             recipe: Some(&spec),
+            time: USUAL_PAGE_TIME,
         };
         let resized = apply_spatial_recipe(image, &request).expect("resize");
         assert_eq!((resized.width, resized.height), (4, 3));

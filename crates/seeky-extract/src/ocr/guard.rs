@@ -224,6 +224,7 @@ struct OwnedRequest {
     max_pixels: u32,
     preprocessing_version: u32,
     recipe: Option<seeky_core::ImagePreprocessingSpec>,
+    time: std::time::Duration,
 }
 
 impl OwnedRequest {
@@ -233,6 +234,7 @@ impl OwnedRequest {
             max_pixels: request.max_pixels,
             preprocessing_version: request.preprocessing_version,
             recipe: request.recipe.cloned(),
+            time: request.time,
         }
     }
 
@@ -242,6 +244,7 @@ impl OwnedRequest {
             max_pixels: self.max_pixels,
             preprocessing_version: self.preprocessing_version,
             recipe: self.recipe.as_ref(),
+            time: self.time,
         }
     }
 }

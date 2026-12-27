@@ -1076,6 +1076,7 @@ impl OcrPass {
                 }
                 Err(RasterError::TooLarge) => Err(OcrFailure::MemoryLimit),
                 Err(RasterError::Render) => Err(OcrFailure::Render),
+                Err(RasterError::Timeout) => Err(OcrFailure::Timeout),
             };
             progress.rendered = progress.rendered.saturating_add(1);
             let raster_sha256 = image.as_ref().ok().map(|image| sha256_of(&image.rgb));
