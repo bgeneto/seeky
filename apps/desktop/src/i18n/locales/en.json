@@ -461,7 +461,7 @@
   "folders.health.indexIssue.failed": "The last indexing run failed. Use Reindex to try again.",
   "folders.health.indexIssue.completedWithErrors": "The last indexing run finished with errors. View index details to see which files.",
   "folders.health.indexIssue.storeFailed": "Some changes could not be saved to the index. Seeky retries them; use Reindex if this persists.",
-  "folders.health.indexIssue.databaseDamaged": "The search index is damaged, so indexing has stopped. Your files are not affected, and search may keep working until you close Seeky. Check the disk for errors before you open Seeky again: it does not open a damaged index.",
+  "folders.health.indexIssue.databaseDamaged": "The search index is damaged, so indexing has stopped. Your files are not affected, and search may keep working until you close Seeky. Close Seeky and open it again. If the index cannot be opened then, Seeky offers to rebuild it.",
   "folders.health.indexIssue.exclusionsUnreadable": "A saved list of what to ignore can’t be read, so nothing new is indexed where it applies. Start a new list under “Ignored subfolders” here, or under “Ignore by name” in Settings.",
   "folders.supported.title": "Supported formats",
   "folders.supported.pdf.label": "PDF / EPUB",
@@ -1050,5 +1050,23 @@
   "search.tour.folder.note": "You can add or remove folders at any time under Local Files.",
   "startup.loading": "Starting Seeky…",
   "startup.failed": "Seeky could not open the search index.",
-  "startup.failedHint": "The details are in the local log. Close Seeky from the tray and try again; if it keeps failing, open the logs folder."
+  "startup.failedHint": "The details are in the local log. Close Seeky from the tray and try again; if it keeps failing, open the logs folder.",
+  "startup.damaged.title": "The search index is damaged.",
+  "startup.damaged.body": "Seeky can’t open it, but your files are not affected. Rebuild the index to use Seeky again.",
+  "startup.damaged.rebuild": "Rebuild index…",
+  "startup.rebuild.title": "Rebuild the search index?",
+  "startup.rebuild.bodyKept": "Seeky deletes the damaged index and your search history. Your folders then have to be indexed again. With many files this can take hours; keyword search comes back first. Your files on disk are not touched. Your settings and these folders are kept:",
+  "startup.rebuild.bodyUnreadable": "Seeky deletes the damaged index and your search history. It can’t read the list of your folders or your settings. Add your folders again afterwards, and check your settings, including what Seeky should ignore. Your files on disk are not touched.",
+  "startup.rebuild.more": {
+    "one": "and {count} more",
+    "other": "and {count} more"
+  },
+  "startup.rebuild.noFolders": "No folders",
+  "startup.rebuild.advice": "If this happens again, check the disk for errors.",
+  "startup.rebuild.confirm": "Delete and rebuild",
+  "startup.rebuild.cancel": "Cancel",
+  "startup.rebuild.progress": "Rebuilding the index…",
+  "startup.rebuild.indexInUse": "Another program is using the index. Close that program and try again.",
+  "startup.rebuild.diskFull": "The disk is full. Nothing was deleted. Free some space and try again.",
+  "startup.rebuild.failed": "Seeky could not rebuild the index. The details are in the local log."
 }

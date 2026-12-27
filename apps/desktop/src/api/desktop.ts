@@ -170,6 +170,8 @@ export const COMMANDS = {
   getStartedHidden: "get_started_hidden",
   // ADR-0095: resolves when the background engine open is ready.
   awaitEngineReady: "await_engine_ready",
+  // ADR-0122: offered by the startup surface for a damaged index only.
+  rebuildDamagedIndex: "rebuild_damaged_index",
 } as const;
 
 /** The events the desktop subscribes to (SPEC-0014 §4.8.2). */
@@ -399,9 +401,16 @@ export interface SettingsApi {
   getStartedHidden?(): Promise<boolean>;
   /**
    * ADR-0095: resolves when the shell finished opening the engine; rejects
-   * when the open failed. Safe to call before the engine is managed.
+   * when the open failed, with `{ code: "index-damaged", folders }` or
+   * `{ code: "failed" }` (SPEC-0014-R149). Safe to call before the engine is
+   * managed.
    */
   awaitEngineReady(): Promise<void>;
+  /**
+   * SPEC-0014-R149: rebuilds a damaged index. `withoutFolders` is that the
+   * user agreed to start without folders. Rejects with a code.
+   */
+  rebuildDamagedIndex(withoutFolders: boolean): Promise<void>;
   /** R81: live byte-level progress on `provisioning-progress` (§4.16). */
   onPackProgress?(
     listener: (progress: ProvisioningProgress) => void,
@@ -591,6 +600,11 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     ...createIndexingApi(transport),
     async awaitEngineReady() {
       await transport.invoke<void>(COMMANDS.awaitEngineReady);
+    },
+    async rebuildDamagedIndex(withoutFolders: boolean) {
+      await transport.invoke<void>(COMMANDS.rebuildDamagedIndex, {
+        withoutFolders,
+      });
     },
     async getStatus() {
       return transport.invoke<Status>(COMMANDS.getStatus);

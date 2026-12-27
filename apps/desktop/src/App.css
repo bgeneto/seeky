@@ -43,10 +43,15 @@ button {
   outline-offset: 2px;
 }
 
-.shell {
-  --workspace-gutter: 24px;
+/* The startup surface has buttons and a dialog outside the shell. */
+.shell,
+.startup-splash {
   --control-radius: 7px;
   --button-height: 34px;
+}
+
+.shell {
+  --workspace-gutter: 24px;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -4675,6 +4680,13 @@ body.resizing {
   justify-items: center;
   gap: 12px;
   text-align: center;
+}
+
+.startup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 
 .startup-error-title {

@@ -323,8 +323,8 @@ the wave. No search or indexing path changes.
 
 - [ ] S3.1 Shell: the reason of a failed start
 - [ ] S3.2 Shell: the command, and a gate that can start again
-- [ ] S3.3 Screen: states as a pure function, the button, the dialog, and the texts in en/pt
-- [ ] S3.4 The health text of a running Seeky in en/pt
+- [x] S3.3 Screen: states as a pure function, the button, the dialog, and the texts in en/pt
+- [x] S3.4 The health text of a running Seeky in en/pt
 - [ ] S3.5 User guide in en/pt, `docs/architecture/indexing.md` §4, and the manual check for
       the maintainer queue
 
@@ -461,3 +461,6 @@ Answered on 2026-12-26: (a) for all three (D1).
   passed, 0 failed. No new thread or timer (D3).
 - 2026-12-27 — llm:claude-opus-5-6 — S1.4 done (`read_kept`): seeky-store 579 passed, 0 failed. Wave 1 is
   complete; the full suite runs as CI of the branch.
+- 2026-12-27 — llm:claude-opus-5-6 — S3.3 and S3.4 done ahead of Wave 2, whose code they do not touch;
+  the shell offers nothing yet, so nobody sees the button. The command takes `withoutFolders` and
+  rejects with a bare code. An index without folders says so in the dialog.
