@@ -254,7 +254,7 @@ Search budgets use the `S` prefix; `P1`–`P8` are the product principles in
 |---|---|---|
 | I1 | Changed file lexically searchable (≤ 1 MB text), p95 after debounce | ≤ 2 s |
 | I2 | Changed file semantically searchable, idle queue | ≤ 10 s |
-| I3 | Initial semantic index of `sdc-s` (~100k passages), CPU-only | ≤ 30 min (stretch ≤ 10 min) |
+| I3 | Initial semantic index of `sdc-s` (~100k passages), CPU-only, full speed; the time of the default mode is reported beside it ([ADR-0126](../adr/0126-the-first-index-is-timed-at-full-speed.md)) | ≤ 30 min (stretch ≤ 10 min) |
 | I4 | Startup reconcile of `sdc-s` with no changes | ≤ 5 s |
 | I5 | Re-embedding on pure rename/move | 0 passages |
 

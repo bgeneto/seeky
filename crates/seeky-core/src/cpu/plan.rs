@@ -3,9 +3,8 @@
 use super::{CoreChoice, CpuTopology, ThreadPlacement, ThreadPlan, ThreadQuality};
 use crate::{GovernorMode, Processor};
 
-/// The most threads of the default mode. 4 is the first candidate of the plan
-/// 2026-12-27-economical-and-full-speed-modes; the report of its step S2.5
-/// decides it.
+/// The most threads of the default mode (ADR-0125): on the measured desktop, 6
+/// need more than the 40 % of the earlier power that the mode may use.
 const DEFAULT_MAX_THREADS: usize = 4;
 
 /// The threads for indexing work of `mode` that runs on `processor`.

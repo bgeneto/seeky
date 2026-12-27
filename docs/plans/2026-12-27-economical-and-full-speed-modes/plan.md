@@ -5,17 +5,18 @@
 - **Approved:** maintainer, in chat, 2026-12-27 (with the recommended answers to Q1 and Q2; see D1 and D2)
 - **Updated:** 2026-12-27
 - **Branch:** plan/2026-12-27-economical-and-full-speed-modes
-- **Records:** two new ADRs (the modes; the measure of I3), SPEC-0001 (§5.3), SPEC-0007 (R2, R3, R32, §4.3, §4.7, §5.8, new requirements), SPEC-0009 (R22), SPEC-0012 (R8, R9, R67), SPEC-0014 (the text of the GPU switch), SPEC-0017 (log fields)
+- **Records:** ADR-0125 (the modes), ADR-0126 (the measure of I3), SPEC-0001 (§5.3), SPEC-0003 (the CLI), SPEC-0005 (the row of I3), SPEC-0007 (R2, R3, R32, R77, R78, §4.3, §4.7, §5.8), SPEC-0009 (R22), SPEC-0012 (R8, R9, R71), SPEC-0014 (R83), SPEC-0017 (R18)
 
 ## Current state
 
-- **Next:** S2.6, the two ADRs and the amendments of the specs. The [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md) of S2.5 chose
-  4 efficient threads for the default and one thread for each physical core at full speed. Nothing in the product follows the plan yet (S3.1).
+- **Next:** S3.1. Wave 2 is done: the [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md) chose the threads, and
+  [ADR-0125](../../adr/0125-the-default-is-economical-and-full-speed-is-fast.md) and [ADR-0126](../../adr/0126-the-first-index-is-timed-at-full-speed.md) are
+  Accepted. Nothing in the product follows the plan yet: S3.1 connects it. Each step of Waves 3 and 4 gives the requirements that it finishes the word
+  Implemented back (R2, R3, R77, R78; SPEC-0009-R22; SPEC-0012-R8, R9, R71; SPEC-0014-R83; SPEC-0017-R18).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-core -p seeky-infer -p seeky-bench`
 - **Notes for the next agent:**
-  - The badge plan is in `main` with ADR-0122, SPEC-0007-R76, and SPEC-0014-R149, and `2026-12-26-rebuild-damaged-index` also wants an ADR. Look up the
-    free numbers when S2.6 starts. Line numbers in this plan are those of `f6633d09`.
+  - Line numbers in this plan are those of `f6633d09`.
   - `SessionSpec.intra_op_threads` is the CPU budget of the workload. Only `thread_settings` (`crates/seeky-infer/src/session.rs`) turns it into what a real
     session gets. Keep it so: the CPU sessions that stand in for the card, and the comparison of R67, read the budget from the same spec.
   - The image model has one session for searches and for indexing, with the settings of a search. It still spins while it indexes pictures. S3.1 must
@@ -179,7 +180,7 @@ The larger batch of full speed leaves the rules: it never had an effect, and the
 
 - An old settings file loads. A stored value of the switch stays; without one, the default mode stops using a dedicated card. The changelog says so.
 - `GovernorHint` and `GovernorCeilings` change (`cpu_share_percent` goes). An old payload with the field still loads. No Tauri command changes.
-- The measurements of `Auto` are taken again once if the thread count is part of what they compared (S2.6 decides).
+- The records of the speed test stay valid, and their key does not change. A new speed test measures the CPU with the plan of full speed (SPEC-0012-R71).
 
 ## Waves
 
@@ -206,7 +207,7 @@ inference, for text and for OCR. On the CPU, full speed is not slower than the d
   before and after differs
 - [x] S2.5 Report `docs/benchmarks/results/<date>-indexing-modes/`: today's modes and the candidates (4, 6, and 8 efficient; performance only; all), for
   text and OCR, on the CPU and the GPU, at least 3 accepted runs each; S5 in each mode. It chooses the thread counts
-- [ ] S2.6 The ADR of the modes and the amendments of the specs, and the ADR for I3 (Q1), accepted. Until their tests exist, R2, R3, and R32 lose the
+- [x] S2.6 The ADR of the modes and the amendments of the specs, and the ADR for I3 (Q1), accepted. Until their tests exist, R2, R3, and R32 lose the
   word Implemented
 
 **Acceptance:** on the hybrid desktop the report shows for each candidate where the work ran, how fast, and at what cost. Both ADRs are Accepted.
@@ -227,11 +228,15 @@ inference, for text and for OCR. On the CPU, full speed is not slower than the d
 **Acceptance:** the column "Default" of the targets, in a run of `seeky-bench modes`. A search during indexing is not slower than before.
 **Tests:** `default_mode_places_indexing_threads`, `query_threads_are_never_placed`, `a_mode_change_moves_the_lane`,
 `work_on_the_wrong_cores_adds_cpu_sets_once`, `one_class_never_adds_cpu_sets`, `default_mode_leaves_the_dedicated_card_alone`,
-`a_stored_switch_is_kept`, `old_ceilings_payload_still_loads`; `npm run i18n:check`.
+`a_stored_switch_is_kept`, `old_ceilings_payload_still_loads`, `summary_carries_the_share_on_efficient_cores`; `npm run i18n:check`;
+`background_indexing_gpu_switch_defaults_off_when_installed`, `background_indexing_gpu_switch_calls_engine_and_explains_the_rule`; and three tests that
+SPEC-0012-R9 names since v0.6 and nobody wrote: `webgpu_pack_allows_gpu_for_indexing_on_ac_when_enabled`,
+`webgpu_pack_refuses_gpu_for_indexing_on_battery_in_default_mode`, `webgpu_pack_refuses_gpu_for_indexing_when_setting_off`.
 
 ### Wave 4 — A full speed that is fast
 
-- [ ] S4.1 The plan of full speed: performance cores first, high quality of service, normal priority, the thread count of S2.5
+- [ ] S4.1 The plan of full speed: performance cores first, high quality of service, normal priority, the thread count of S2.5; the speed test
+  measures the CPU with it (SPEC-0012-R71)
 - [ ] S4.2 Take the time apart: reading, extraction, drawing, OCR, embedding, writing, waiting; on the CPU and with the GPU. Write the result here, and split S4.3
   to S4.5 into steps of one commit
 - [ ] S4.3 The semantic lane prepares the next window while the model runs
@@ -240,13 +245,15 @@ inference, for text and for OCR. On the CPU, full speed is not slower than the d
 - [ ] S4.6 Remove the larger batch of full speed (F4)
 
 **Acceptance:** the column "Full speed" of the targets. The default mode is unchanged by S4.3 to S4.5, which work only in full speed.
-**Tests:** `full_speed_places_indexing_threads`, `the_next_window_is_prepared_while_the_model_runs`, `a_prepared_window_is_dropped_when_its_file_changes`,
+**Tests:** `full_speed_places_indexing_threads`, `the_speed_test_measures_the_cpu_at_full_speed`, `full_speed_does_not_change_the_batch`,
+`the_next_window_is_prepared_while_the_model_runs`, `a_prepared_window_is_dropped_when_its_file_changes`,
 `parallel_extraction_keeps_the_order_of_priority` (property test), `parallel_extraction_respects_memory_pressure`,
 `full_speed_reads_two_pages_ahead`, `leaving_full_speed_ends_the_extra_workers`; the existing replay and crash tests of the lanes pass unchanged.
 
 ### Wave 5 — Close
 
-- [ ] S5.1 Final report on both modes against 0.7.9: time, power, energy, cores, S5, R3
+- [ ] S5.1 Final report on both modes against 0.7.9: time, power, energy, cores, S5, R3; I3 at full speed with the time of the default beside it (ADR-0126);
+  the energy of the card against 4 efficient cores for text, once the engine keeps the card at work (ADR-0125, consequences)
 - [ ] S5.2 The checks that need other machines go to the maintainer queue: a processor with one class (AMD), a hybrid notebook on battery, Windows 10
 
 **Acceptance:** each target is met, or reported as missed.
@@ -346,3 +353,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — S2.3 done. In the `hw-tests` run, a thread that only asked for EcoQoS was on an efficient core in 2,325 of 2,344 samples (99 %), without CPU Sets.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.4 done. Tried once with the real models for text, OCR, and the whole engine, on the CPU and the card. The computer was busy, so those numbers are no measurement.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.5 done: 72 accepted runs of 24 cases, and S5 in both modes. 4 efficient threads need 28 % (text) and 39 % (OCR) of the power of today's default; 6 miss the 40 %. All cores at high quality are 1.26 (text) and 1.07 (OCR) times as fast as today's default. S5 is missed in both modes (2.4 to 2.9). OCR at full speed is only 1.7 times the new default, below the target of 2; Wave 4 has to add the rest.
+- 2026-12-27 — llm:claude-opus-5-6 — S2.6 done: ADR-0125, ADR-0126, and the amendments are written and accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, ADR-0029, same-model-family limitation; twelve changes for the ADRs and four for SPEC-0003 and SPEC-0005 were made before). OCR gets no exception for the card: 12,900 to 13,900 J for 1,000 pages, against 10,300 J on 4 efficient cores. Wave 2 is accepted.

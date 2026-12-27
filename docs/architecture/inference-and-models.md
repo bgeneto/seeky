@@ -38,7 +38,7 @@ defines **how** models run, not **which** ones win.
   with KV cache) with a greedy decode loop in `seeky-infer`.
 - **Separate sessions per workload**: a latency session (batch 1, all physical
   cores, high priority) for queries; a throughput session (dynamic batches,
-  capped threads, background priority) for indexing.
+  threads and cores from the plan of the speed mode, ADR-0125) for indexing.
 - Graph optimizations enabled; optimized model caches written to the asset cache.
 - Tokenization with Hugging Face `tokenizers` (Rust), driven by the manifest
   (padding side and id, truncation, special tokens, prompts).

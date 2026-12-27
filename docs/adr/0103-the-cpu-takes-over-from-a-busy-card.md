@@ -1,6 +1,6 @@
 # ADR-0103 — The CPU takes over from a busy graphics card
 
-- **Status:** Accepted (delegated: llm:claude-opus-5-6@revision-unavailable, 2026-12-24, ADR-0029; the confirming comparison of decision 1 was added and accepted by the same reviewer before landing)
+- **Status:** Accepted (delegated: llm:claude-opus-5-6@revision-unavailable, 2026-12-24, ADR-0029; the confirming comparison of decision 1 was added and accepted by the same reviewer before landing; decision 4 superseded in part by [ADR-0125](0125-the-default-is-economical-and-full-speed-is-fast.md): in the default mode, indexing leaves a dedicated card alone)
 - **Date:** 2026-12-24
 - **Related:** [ADR-0016](0016-cpu-first-npu-ready-execution.md), [ADR-0053](0053-webgpu-replaces-cuda.md), [ADR-0061](0061-speed-test-methodology-and-auto-tie-rule.md), [ADR-0064](0064-memory-pressure-relief.md), [ADR-0100](0100-indexing-memory-goes-when-idle.md), SPEC-0012 R7, R8, R52 and R67 to R70, SPEC-0007 R68, SPEC-0014 R130, plan `2026-12-24-busy-gpu`
 

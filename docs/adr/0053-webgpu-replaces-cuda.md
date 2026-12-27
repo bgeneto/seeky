@@ -3,7 +3,8 @@
 - **Status:** Accepted (maintainer direction, 2026-11-30); decision 7's measurement and tie rule
   refined by [ADR-0061](0061-speed-test-methodology-and-auto-tie-rule.md); decisions 1, 8, and 9
   amended by [ADR-0073](0073-first-run-webgpu-and-onboarding-calibration.md)
-  (hardware-conditional first-run inclusion and onboarding calibration)
+  (hardware-conditional first-run inclusion and onboarding calibration); decision 8 superseded in part by
+  [ADR-0125](0125-the-default-is-economical-and-full-speed-is-fast.md) (the switch for background indexing is off by default)
 - **Date:** 2026-11-30
 - **Supersedes:** [ADR-0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md)
 - **Amends:** [ADR-0038](0038-release-1-0-cpu-only-npu-deferred.md) decision 1

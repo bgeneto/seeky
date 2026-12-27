@@ -157,7 +157,9 @@ length statistics. After commit, the file is lexically searchable.
   versions, renames, and generations of the same space are embedded once.
 - **Dynamic batching** by token length to minimize padding; batch size tuned per
   execution provider (CPU vs NPU static-shape buckets).
-- **Resource governor:** background thread priority; CPU share cap; preemption
+- **Resource governor:** a thread plan for each mode
+  ([ADR-0125](../adr/0125-the-default-is-economical-and-full-speed-is-fast.md)): a few
+  threads on efficient cores by default, all cores at full speed; preemption
   by interactive search (the query pool always wins); optional pause on battery;
   memory ceiling.
 - Commit vectors in batches to the active generation's vector index.
