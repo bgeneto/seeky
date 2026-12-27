@@ -1,6 +1,7 @@
 //! Loader for the accepted Seeky Desktop Corpus format (SPEC-0003 R3/R4).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -326,7 +327,8 @@ pub fn load_sdc(
     let judgment_manifest_path = judgment_set_dir.join("judgment-set.json");
     let judgment_manifest: JudgmentSetManifest = read_json(&judgment_manifest_path)?;
     validate_judgment_manifest(&judgment_manifest, &corpus_hash, split)?;
-    let judgment_set_hash = sha256_file(&judgment_manifest_path)?;
+    let judgment_set_hash =
+        judgment_set_hash(&judgment_manifest_path, &judgment_manifest.test_exposure)?;
     let supersedes = replaced_judgment_sets(judgment_set_dir)?;
 
     let split_name = match split {
@@ -579,6 +581,39 @@ fn read_unanswered(
         });
     }
     Ok(questions)
+}
+
+/// The text of a `judgment-set.json` with another value in its top-level
+/// `test_exposure` and every other byte as it was. `None` without that field.
+#[must_use]
+pub fn with_test_exposure(manifest: &str, value: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Marker<'a> {
+        test_exposure: &'a str,
+    }
+    let old = serde_json::from_str::<Marker>(manifest).ok()?.test_exposure;
+    // `serde_json` lends a string without escapes from its input, so the
+    // address of `old` says where it stands.
+    let start = old.as_ptr() as usize - manifest.as_ptr() as usize;
+    let mut changed = manifest.to_owned();
+    changed.replace_range(start..start + old.len(), value);
+    Some(changed)
+}
+
+/// The hash names the judgments, not whether the test split was read
+/// (SPEC-0003 §4.11): a set keeps it after its first exposure.
+fn judgment_set_hash(path: &Path, test_exposure: &str) -> Result<String> {
+    let mut text = fs::read_to_string(path).map_err(|error| EvalError::io(path, error))?;
+    if test_exposure == "exposed" {
+        text = with_test_exposure(&text, "unexposed").ok_or_else(|| {
+            EvalError::data(
+                "SCHEMA",
+                "judgment-set.json:test_exposure",
+                "the exposure state is not written as plain text",
+            )
+        })?;
+    }
+    Ok(sha256_hex(text.as_bytes()))
 }
 
 /// The judgment sets that the one in `judgment_set_dir` replaces, the newest
