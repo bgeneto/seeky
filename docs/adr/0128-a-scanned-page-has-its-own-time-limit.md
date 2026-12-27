@@ -48,5 +48,6 @@ forbids a limit that is chosen without a look at the slower place, but it left o
 
 Measurements in the plan `2026-12-27-ocr-page-time-limit`, on synthetic pages with a limit of 3 s: pages with many objects
 stopped at most 0.5 s after the limit. Pages with everything inside one form object stopped only when it was finished,
-after 13 s and 20 s. Two pages that ended in time had the same pixels as with one call. The share of the time that the
-sleep gives to other documents is a calculation until step S3.1 measures it.
+after 13 s and 20 s. Two pages that ended in time had the same pixels as with one call. These pages were
+drawn at 200 dpi; the application draws at 300 dpi, where they need more than twice the time. In the application, 40 PDF files
+with text took 7.3 times as long during a heavy page as alone in the default mode, and 6.0 times at full speed (step S3.1).

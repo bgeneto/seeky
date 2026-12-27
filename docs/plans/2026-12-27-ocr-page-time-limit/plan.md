@@ -1,6 +1,6 @@
 # The time limit of a scanned page works in the app
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** llm:claude-sonnet-5-6@revision-unavailable (delegated, ADR-0029; same-model-family limitation), 2026-12-27, with ADR-0128 and the two amendments, after two rounds of changes
 - **Updated:** 2026-12-27
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** the gate of wave 2 (O1, O2, and the drawing time of scans), the hw-tests, and S3.1, the proof in the app
+- **Next:** nothing; the pull request waits for the merge
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-extract ocr::`
 - **Notes for the next agent:** the measurements below come from a throw-away program; it is not in the repository
@@ -148,12 +148,60 @@ sleep, as said above.
 
 ### Wave 3 — proof in the app
 
-- [ ] S3.1 A release build of the app (with its own data folder) indexes a folder with heavy pages, scans, and text PDFs
+- [x] S3.1 A release build of the app (with its own data folder) indexes a folder with heavy pages, scans, and text PDFs
   in both modes: the heavy pages end at the limit, every other page is found, and the text PDFs are indexed while the
   heavy page is drawn. The time of a text PDF during a heavy page is at most ten times its time alone. The evidence goes
   into this plan
 
 **Acceptance:** as the step says.
+
+**Evidence (2026-12-27, Core Ultra 7 with 8 performance and 16 efficient cores, Windows 11).** A release build with its own
+identifier and its own data folder. For each mode: two PDF files with a page that would take minutes, ten scans, and 40 PDF
+files with text (12 pages each). The first try of the default mode ended early with an orderly shutdown on a
+thread that only Exit in the tray uses; it was started again from an empty index, hidden in the tray.
+
+| | Default | Full speed |
+|---|---:|---:|
+| A page of 1,000,000 curves was given up after about | 40 s | 20 s |
+| A page of 400,000 curves between two scans, given up after | 40 s | 20 s |
+| The two scans beside it (pages 1 and 3) | read and found | read and found |
+| The ten scans | read and found | read and found |
+| 40 PDF files with text, alone | 1.0 s | 1.1 s |
+| The same number while a heavy page was drawn | 7.4 s (7.3 times) | 6.8 s (6.0 times) |
+
+"Found": the search for the words of the page gave this file first, for both scans beside the heavy page and one of the ten
+in each mode; all ten have their text in the index. The log has one line for each file with a failed page, and none of the
+names of the files or folders.
+
+**The seven heavy pages at 300 dpi.** The application draws at 300 dpi; the table at the top was measured at 200 dpi, where
+the same pages need less than half the time. So the seven were drawn again as the application does, with the limit of 20 s of
+full speed, one after another on a quiet computer:
+
+| Page | Time | Result |
+|---|---:|---|
+| 20,000 curves | 4.0 s | read |
+| 200,000 curves; 1,000,000 curves; 30,000 transparent areas | 20 s | given up |
+| 3,000 transparent areas | 20 s | given up; **the old code finished it, in 30 s** (33 s on efficient cores) |
+| 3,000 transparent areas inside one form object | 29 s, one slice | read, because its last slice finished it |
+| 200,000 curves inside one form object | 31 s, one slice | read, for the same reason |
+
+So the acceptance of wave 2 holds with one difference from the table: at 300 dpi the page of 3,000 areas ends at the limit
+(D3). The price of the pauses was measured for the page of 20,000 curves: 3.3 s before and 3.6 s after on performance cores,
+4.9 s and 5.2 s on efficient ones.
+
+**The gate of wave 2.** `seeky-bench ocr` on 40 scans of one page (pictures of 200 dpi in a PDF, drawn at 300 dpi), five runs
+before and five after in turn, medians:
+
+| | Before | After |
+|---|---:|---:|
+| Drawing a page | 32.5 ms | 27.6 ms (15 % less, no page slower) |
+| O1, a page with its recognition, p95 | 576 ms | 579 ms (inside the noise: 530 to 732 before, 573 to 691 after) |
+| O2, added memory | 808 MB | 808 MB |
+
+**The tests with the real libraries** (`hw-tests`): `seeky-extract` 355 passed; `seeky-engine` 488 passed in the library and 686
+in the test programs. Two of these programs (`engine_api`, `release_assets`) check an environment without variables, so they ran
+apart from the others.
+
 **Tests:** the full hardware-free suite and the `hw-tests` of `seeky-extract` and `seeky-engine`.
 
 ## Affected files and modules
@@ -200,6 +248,16 @@ None for the maintainer.
   without a single pause. All of it is corrected
 - Revert: remove the sleep
 
+### D3 — The limit stays at 20 s, although it was judged at 200 dpi (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: keep 20 s and 40 s; raise them for the higher resolution
+- Chosen: keep them. The number comes from R18, not from the table, and only a page that needs more than 20 s of drawing is lost
+  at full speed (40 s in the default mode). Such a page has thousands of transparent areas or some 100,000 curves and no text of
+  its own, because only pages without text go to OCR. An ordinary scan needs 0.03 s. A slower computer reaches the limit with
+  lighter pages; no real file of this kind was measured
+- Revert: another number in ADR-0128 and R18
+
 ## Log
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written, with the measurements above
@@ -211,3 +269,5 @@ None for the maintainer.
   the file is opened ends that file; one line in the log for a pass with failed pages. All checks pass; next S2.3
 - 2026-12-27 — llm:claude-opus-5-6 — S2.3: the unused guard is gone, `guard.rs` is `outcome.rs` now, R18 is Implemented. All
   checks pass; next the gate and S3.1
+- 2026-12-27 — llm:claude-opus-5-6 — S3.1: proved in the application in both modes, and the gate of wave 2 holds. One page of
+  the table ends at the limit at the 300 dpi of the application (D3). Done; the merge is the maintainer's
