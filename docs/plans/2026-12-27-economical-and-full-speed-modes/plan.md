@@ -1,0 +1,288 @@
+# An economical default and a full speed that is fast
+
+- **Status:** draft
+- **Owner:** unassigned
+- **Approved:**
+- **Updated:** 2026-12-27
+- **Branch:** plan/2026-12-27-economical-and-full-speed-modes
+- **Records:** two new ADRs (the modes; the measure of I3), SPEC-0001 (§5.3), SPEC-0007 (R2, R3, R32, §4.3, §4.7, §5.8, new requirements), SPEC-0009 (R22), SPEC-0012 (R8, R9, R67), SPEC-0014 (the text of the GPU switch), SPEC-0017 (log fields)
+
+## Current state
+
+- **Next:** S1.1, after the maintainer approves the plan with answers to Q1 and Q2, and after `2026-12-27-cpu-or-gpu-badge` is in `main`.
+- **Work in progress:** none.
+- **Verify before continuing:** `cargo test -p seeky-engine --lib indexing::governor`
+- **Notes for the next agent:**
+  - The badge plan changes `governor.rs`, `lanes.rs`, `scheduler.rs`, and SPEC-0007 R2, R3, and §4.3 (its S4.1). Start from its result.
+  - It takes ADR-0122, SPEC-0007-R76, and SPEC-0014-R149, and `2026-12-26-rebuild-damaged-index` also wants an ADR. Look up the free numbers when S2.6 starts.
+  - An accelerator session and the CPU sessions that stand in for it share one `SessionSpec` (`indexing_rebuild`, `crates/seeky-infer/src/runtime.rs:1346`).
+    The thread count of S1.1 must not reach the CPU sessions: they would run on one thread, and R67 would compare the card with a slowed CPU.
+  - Measure with no build running on the machine. The first attempts of this plan were lost to builds of other agents.
+
+## Context and goal
+
+The maintainer sees no difference between the default mode and full speed. The goal they set: the default should use much less energy, CPU, and
+GPU, and full speed should make real use of the CPU and the GPU. On a hybrid processor the default should run on the efficient cores and full speed on
+the performance cores, and the solution should check where Windows really puts the work.
+
+**Measured on 2026-12-27** on one desktop (24 cores: 8 performance, 16 efficient; RTX 3090; Windows 11). Method, all runs, and limits:
+[measurements.md](measurements.md). These numbers justify the plan; they are not a benchmark report. Whole engine, same files in both modes:
+
+| | Default | Full speed |
+|---|---|---|
+| With the GPU, 2,703 files | 39.1 s | 38.2 s, 37.7 s |
+| Card, mean power | 101 W | 98 W |
+| Processor time | 215 s | 274 s, 267 s |
+| CPU only, 901 files | 13.1 s, 13.8 s | **21.5 s, 32.1 s** |
+| Processor time | 148 s, 159 s | 465 s, 586 s |
+
+**Why there is no difference:**
+
+| # | Finding | Where |
+|---|---|---|
+| F1 | The CPU-share cap has no caller outside tests. R32 is marked Implemented | `CpuShare`, `crates/seeky-engine/src/indexing/governor.rs:920` |
+| F2 | No code lowers a thread priority or asks for efficient cores. R2 and R3 are marked Implemented; the test `full_speed_raises_thread_priority_and_batch_bounds` checks no priority | `crates/seeky-engine/tests/two_speed.rs:1827` |
+| F3 | With the WebGPU pack the default mode uses the dedicated card (ADR-0053 decision 8), and an explicit WebGPU choice uses it whatever the switch says | `indexing_accelerator_allowed`, `crates/seeky-engine/src/engine.rs:1836` |
+| F4 | Full speed asks for 4 times the batch, and `inference_hint` cuts both modes to the same 128 passages (GPU) or 32 (CPU). The [batch sweep](../../benchmarks/results/2026-12-01-batch-sweep/report.md) found no gain above 128 | `crates/seeky-engine/src/indexing/lanes.rs:1416` |
+| F5 | Two OCR pages at a time in full speed: `effective_concurrency()` has no caller outside tests | `crates/seeky-engine/src/indexing/ocr.rs:742` |
+| F6 | What is left is twice the threads: one per logical processor. On the CPU that is slower | `GovernorStatus::hint`, `crates/seeky-core/src/indexing.rs:859` |
+| F7 | `physical_cores()` returns logical processors, in two places | `crates/seeky-core/src/infer.rs:757`, `crates/seeky-infer/src/provider/probe.rs:73` |
+| F8 | ONNX Runtime threads spin while they wait. With the GPU, about 11 cores do nothing but wait: one thread gives the same speed with 0.2 cores | `crates/seeky-infer/src/session.rs:308` |
+| F9 | Each lane has one worker, so the card waits for text and pages: it draws about 100 W in the engine and 230 W when it is fed | `start_threads`, `crates/seeky-engine/src/indexing/scheduler.rs:589` |
+
+**What the cores do** (text model only; one to three runs each, no spinning unless it says so):
+
+| Threads and request | Passages/s | Busy cores: performance / efficient | Processor above idle | Energy per 1,000 passages |
+|---|---:|---:|---:|---:|
+| 12, spinning, no request (default today) | 65 to 70 | 6.4 / 5.1 | 105 to 118 W | 1,540 to 1,770 J |
+| 24, spinning, no request (full speed today) | 58 to 67 | 1.1 / 9.4 (noisy) | 97 to 122 W | 1,650 to 1,810 J |
+| 12, no request | 71 | not recorded | 88 W | 1,240 J |
+| 8, performance cores | 63 | 6.3 / 1.2 | 113 W | 1,790 J |
+| 12, EcoQoS | 58 to 60 | not recorded | 74 to 80 W | 1,270 to 1,340 J |
+| 8, EcoQoS | 45 | 0 / 6.1 | no valid run | no valid run |
+| 4, EcoQoS | 29 to 30 | 0.2 / 3.1 | 29 to 30 W | 970 to 1,040 J |
+
+So Windows mixes the cores today in both modes. EcoQoS alone moves the work to the efficient cores. Four of them do about 45 % of the work per second for
+about a quarter of the power, and about 40 % less energy for each passage. Eight performance cores are nearly as fast as 12 mixed ones.
+
+**The card has no economical setting.** It draws 26 W at rest and about 107 W with 27 % use. Pauses between batches make it worse: at half the time at
+work, each passage costs twice the energy. So the default leaves the card alone; it does not use it a little.
+
+**Done means:** the targets below hold in a committed report, and Diagnostics shows on which cores the work ran.
+
+| Target | Default | Full speed |
+|---|---|---|
+| Power above idle, CPU only | at most 40 % of today's default | no limit |
+| Energy per 1,000 passages | not above today's default | reported |
+| Dedicated card | within 3 W of idle for the whole run | used, if it is the fastest |
+| Hybrid processor | at least 80 % of the indexing time on efficient cores | performance cores first |
+| Time | reported | never slower than today's default; at least 2 times the new default on the CPU, and at least 1.3 times today's default with the GPU |
+| S5 | not above today; the budget is 1.5 and was 5.6 in [Wave 6](../../benchmarks/results/2026-12-26-search-wave-6/report.md) | not above today |
+
+S2.6 may change a target only with the numbers of S2.5 beside it.
+
+## Scope and non-scope
+
+- In scope: threads, cores, and priority of all indexing work; which processor each mode may use; the work that full speed does in parallel; the
+  check of the placement; the measuring tool.
+- Not in scope:
+  - A new mode, a slider, or a setting for the number of threads. Two modes that differ are enough (ADR-0012).
+  - Placement on Linux and macOS. Both get the thread counts, the rule on the card, and the end of the spinning. macOS has quality-of-service classes
+    and Linux has affinity, but nobody can check them here. A later plan does that; the code has one place for it.
+  - The models, the batch size on the CPU, and the format of the index. No vector changes, and nothing is indexed again.
+  - Search threads. They keep today's settings in both modes.
+
+## Approach and rejected alternatives
+
+### One thread plan for each mode
+
+A pure function in `seeky-core` decides, and everything else obeys it:
+
+```text
+thread_plan(topology, mode, processor) -> { threads, cores: Efficient | Performance | Any, quality: Eco | High, spin: false }
+```
+
+`CpuTopology` lists the cores with the **efficiency class that Windows reports** (`GetSystemCpuSetInformation`). The code never looks at the brand or
+the model name, and never guesses from the position: on the measured processor the performance cores are 0, 1, 10 to 13, 22, and 23.
+
+| Processor | Default | Full speed |
+|---|---|---|
+| Two or more classes (Intel hybrid, AMD with compact cores if Windows reports them so) | A few threads on efficient cores (4 is the first candidate) | High quality of service: Windows fills the performance cores first. S2.5 decides whether efficient cores join |
+| One class (most AMD, older Intel) | The same few threads, at most half of the physical cores, with EcoQoS: the same cores at a lower clock | One thread per physical core, high quality of service |
+| Unknown | As one class, from the logical count | As one class |
+| Any, work on the GPU | Does not happen on a dedicated card | One thread, no spinning |
+
+### How a thread gets its place
+
+1. **EcoQoS first** (`SetThreadInformation`, `ThreadPowerThrottling`). On Windows 11 it moves a thread to efficient cores and also lowers the clock, so
+   one call covers hybrid processors and AMD. In the measurements it was enough: no measurable time on performance cores.
+2. **CPU Sets as a fallback** (`SetThreadSelectedCpuSets`), only when the check below finds the work on performance cores, for example on Windows 10.
+3. **Full speed says "high" explicitly.** Without it Windows may treat the threads of a minimized window as background work.
+4. **Priority below normal** in the default mode, never idle: an idle thread that holds a lock could stop a search.
+
+ONNX Runtime creates its own threads. `ort` 2.0.0-rc.15 has `with_thread_manager` for a session, so each indexing session creates them through our
+code, which sets the place before the first work. The thread of a lane also computes, so it gets the same plan. The change of mode already rebuilds the
+indexing sessions (SPEC-0012-R56), so new threads get the new plan by themselves. Search sessions, the store writer, and the interface are never
+touched.
+
+### The check: where did Windows put it?
+
+Asking is not enough, because Windows decides. There are three checks:
+
+| Where | How | What it does |
+|---|---|---|
+| CI, every machine | `thread_plan` with made-up processors: hybrid, three classes, AMD with one class, 2 cores, unknown | Proves the decision |
+| `seeky-bench modes`, and a `hw-tests` test | Runs real batches in both modes and reads the busy time of every logical processor before and after | Reports the share of each class. On a processor with one class it reports the clock and the power instead |
+| The running application | After each batch the lane reads its processor number (`GetCurrentProcessorNumberEx`, no wait and no timer) and counts it by class | If fewer than 80 % of the first 64 samples of the default mode are on efficient cores, it adds CPU Sets, once per session, and logs it. Diagnostics and the minute record show the share |
+
+The lane stands for the threads of the runtime, because all have the same plan and Windows has no call that says where another thread last ran. S2.5
+compares the two readings.
+
+### The default leaves the dedicated card alone
+
+This goes back to ADR-0025 item 3 and supersedes ADR-0053 decision 8. `providers.use_gpu_for_background_indexing` becomes `false` by default. Who turned
+it on keeps it. An integrated GPU stays under the measured rule of `Auto`. For OCR the same rule holds, but S2.5 measures it first (see Risks).
+
+### Full speed does more at the same time
+
+More threads do not help one batch: the text model gains almost nothing above 8 to 12 threads. What helps is to prepare the next work while the current one
+runs. S4.2 takes the time apart first; then, in this order and only where S4.2 shows a wait:
+
+1. The semantic lane reads and prepares the next window while the model runs.
+2. OCR draws the next page while the current one is read (R22 already allows two).
+3. The fast lane extracts several files at a time, with one writer, the same order of priority, and the memory rules of R31 and R50.
+
+The larger batch of full speed leaves the rules: it never had an effect, and the sweep shows that it would have none.
+
+### Rejected
+
+| Option | Why not |
+|---|---|
+| Connect `CpuShare` as it is | Work and pause at full clock is the expensive way to be slow. Fewer threads on efficient cores spend less for the same work. The type goes |
+| Use the card in the default mode with pauses | Twice the energy per passage at half the time (measured) |
+| Affinity masks | They forbid, also when the allowed cores are busy, and they work badly above 64 processors. CPU Sets express a preference |
+| EcoQoS for the whole process | It would slow down searches and the interface |
+| Lists of processor models, or "Intel means hybrid" | Wrong with the next model. AMD has processors with compact cores too |
+| Full speed on performance cores only | On processors with 2 performance cores it would be slower than the default. "Performance first" does what is wanted everywhere |
+
+### Compatibility
+
+- An old settings file loads. A stored value of the switch stays; without one, the default mode stops using a dedicated card. The changelog says so.
+- `GovernorHint` and `GovernorCeilings` change (`cpu_share_percent` goes). An old payload with the field still loads. No Tauri command changes.
+- The measurements of `Auto` are taken again once if the thread count is part of what they compared (S2.6 decides).
+
+## Waves
+
+### Wave 1 — Stop the waste that no mode needs
+
+No rule changes here. It can ship alone.
+
+- [ ] S1.1 A session on an accelerator gets one thread; the CPU sessions that stand in for it or are compared with it (R67) keep the thread count of the CPU
+- [ ] S1.2 Indexing sessions do not spin (`with_intra_op_spinning(false)`); search sessions stay as they are
+- [ ] S1.3 Full speed never asks for more threads than the default until S4.1, because today that is slower
+
+**Acceptance:** with the GPU, the same passages per second as before (within the spread of 3 runs) and less than 1 core of processor time during
+inference, for text and for OCR. On the CPU, full speed is not slower than the default.
+**Tests:** `accelerator_session_runs_on_one_thread`, `cpu_stand_in_keeps_the_cpu_threads`, `pace_compares_with_the_cpu_threads`
+(`// SPEC-0012-R67`), `indexing_session_does_not_spin`, `query_session_is_unchanged`, `full_speed_never_asks_for_more_threads_than_help`.
+
+### Wave 2 — Know the processor, place a thread, measure, decide
+
+- [ ] S2.1 `CpuTopology` in `seeky-core`; the reader for Windows in `seeky-infer`; the real number of physical cores in the hardware profile (F7)
+- [ ] S2.2 `thread_plan` with its table of made-up processors, not connected yet
+- [ ] S2.3 Place a thread (EcoQoS, high, CPU Sets, priority) behind one trait that does nothing on Linux and macOS; the entries in SPEC-0001 §5.3
+- [ ] S2.4 `seeky-bench modes`: one corpus, one mode, one processor; reports time, processor time per class, and passages, and marks the begin and the end
+  for the meters. A script in `tools/seeky-bench/scripts/` reads the energy counters of Windows and `nvidia-smi`, and rejects a run when the power
+  before and after differs
+- [ ] S2.5 Report `docs/benchmarks/results/<date>-indexing-modes/`: today's modes and the candidates (4, 6, and 8 efficient; performance only; all), for
+  text and OCR, on the CPU and the GPU, at least 3 accepted runs each; S5 in each mode. It chooses the thread counts
+- [ ] S2.6 The ADR of the modes and the amendments of the specs, and the ADR for I3 (Q1), accepted. Until their tests exist, R2, R3, and R32 lose the
+  word Implemented
+
+**Acceptance:** on the hybrid desktop the report shows for each candidate where the work ran, how fast, and at what cost. Both ADRs are Accepted.
+**Tests:** `cpu_sets_are_read_with_their_class` (recorded bytes of the call, also a cut and an empty answer), `physical_cores_are_not_logical_processors`,
+`default_plan_prefers_efficient_cores`, `default_plan_on_one_class_uses_few_threads`, `full_plan_prefers_performance_cores`,
+`a_processor_with_three_classes_has_a_plan`, `an_unknown_processor_has_a_plan`, `a_plan_never_exceeds_the_processor` (property test);
+`hw-tests`: `an_eco_thread_runs_on_efficient_cores` (says "skipped" on one class).
+
+### Wave 3 — The economical default
+
+- [ ] S3.1 The sessions of the text model and of OCR for indexing create their threads through the plan of the mode
+- [ ] S3.2 The threads of the lanes, the walk of the folders, and the ingest follow the plan and change with the mode
+- [ ] S3.3 The default mode does not use a dedicated card, for text and OCR; the new default of the switch; the answer to Q2
+- [ ] S3.4 The check in the running application, with the fallback to CPU Sets; the share by class in `index.summary` and in Diagnostics
+- [ ] S3.5 Remove `CpuShare` and `cpu_share_percent`
+- [ ] S3.6 The texts of the switch and of the modes in en and pt, the user guide, the changelog
+
+**Acceptance:** the column "Default" of the targets, in a run of `seeky-bench modes`. A search during indexing is not slower than before.
+**Tests:** `default_mode_places_indexing_threads`, `query_threads_are_never_placed`, `a_mode_change_moves_the_lane`,
+`work_on_the_wrong_cores_adds_cpu_sets_once`, `one_class_never_adds_cpu_sets`, `default_mode_leaves_the_dedicated_card_alone`,
+`a_stored_switch_is_kept`, `old_ceilings_payload_still_loads`; `npm run i18n:check`.
+
+### Wave 4 — A full speed that is fast
+
+- [ ] S4.1 The plan of full speed: performance cores first, high quality of service, normal priority, the thread count of S2.5
+- [ ] S4.2 Take the time apart: reading, extraction, drawing, OCR, embedding, writing, waiting; on the CPU and with the GPU. Write the result here, and split S4.3
+  to S4.5 into steps of one commit
+- [ ] S4.3 The semantic lane prepares the next window while the model runs
+- [ ] S4.4 OCR draws the next page while the current one is read (makes R22 true, F5)
+- [ ] S4.5 The fast lane extracts several files at a time
+- [ ] S4.6 Remove the larger batch of full speed (F4)
+
+**Acceptance:** the column "Full speed" of the targets. The default mode is unchanged by S4.3 to S4.5, which work only in full speed.
+**Tests:** `full_speed_places_indexing_threads`, `the_next_window_is_prepared_while_the_model_runs`, `a_prepared_window_is_dropped_when_its_file_changes`,
+`parallel_extraction_keeps_the_order_of_priority` (property test), `parallel_extraction_respects_memory_pressure`,
+`full_speed_reads_two_pages_ahead`, `leaving_full_speed_ends_the_extra_workers`; the existing replay and crash tests of the lanes pass unchanged.
+
+### Wave 5 — Close
+
+- [ ] S5.1 Final report on both modes against 0.7.9: time, power, energy, cores, S5, R3
+- [ ] S5.2 The checks that need other machines go to the maintainer queue: a processor with one class (AMD), a hybrid notebook on battery, Windows 10
+
+**Acceptance:** each target is met, or reported as missed.
+**Tests:** none new.
+
+## Affected files and modules
+
+- `crates/seeky-core/src/`: `indexing.rs`, `infer.rs`, `provider.rs`, a new module for the topology and the plan
+- `crates/seeky-infer/src/`: `session.rs`, `embedder.rs`, `runtime.rs`, `ocr.rs`, `ocr_detrec/`, `provider/probe.rs`, `provider/pace.rs`, a new module that
+  places threads
+- `crates/seeky-engine/src/`: `engine.rs`, `provider.rs`, `diagnostics.rs`, `indexing/{governor,control,lanes,scheduler,ocr,ocr_lane,reconcile}.rs`
+- `tools/seeky-bench/`: a new command and one script
+- `apps/desktop/`: `src-tauri/src/diagnostics.rs`, the page of Diagnostics, `src/i18n/locales/{en,pt}.json`
+- `docs/`: two ADRs, the specs named above, `docs/architecture/indexing.md`, `docs/user/`, `CHANGELOG.md`
+
+**Public contracts (AGENTS.md §4.2):** the default of a stored setting, `GovernorCeilings` in the status payload, fields of `index.summary` and of the
+diagnostics, a new command of `seeky-bench`. No migration of the database and no new dependency.
+
+**Overlap:** `2026-12-27-cpu-or-gpu-badge` (see Current state). Its badge will show CPU in the default mode and GPU in full speed, so this plan adds no
+sign of its own to the cards.
+
+## Risks and rollback
+
+| Risk | How it shows | What the plan does |
+|---|---|---|
+| The first index of a large folder takes much longer in the default mode, and I3 (100,000 passages in 30 minutes) is missed there | The reports of S2.5 and S5.1 | Q1. The page of the folders already offers full speed |
+| OCR on a few efficient cores is too slow, or costs more energy per page than the card | S2.5 measures joules per page | If the card costs less per page, S2.6 writes the exception into the ADR with the number |
+| A slow thread holds a lock that a search needs | S5 in the default mode | Priority below normal, never idle; no lock is held across inference (AGENTS.md §6); S5 is part of the acceptance of Wave 3 |
+| Windows ignores the request (power plan, version, tools of the vendor) | The share by class in Diagnostics | CPU Sets; then it stays as it is and is reported. The mode works on any core |
+| The measuring program sees another program | The power before and after differs | The script rejects the run |
+| Parallel extraction breaks the order, the replay, or the memory limit | Property tests, crash tests, R3 | Only in full speed; one step each, so one revert each |
+| The numbers come from one desktop | Other machines behave differently | S5.2; the plan chooses by what Windows reports and not by this processor |
+
+Rollback: Waves 1, 3, and 4 are reverts without data. The switch of the card brings back today's use of the GPU for one user without a new version.
+
+## Open questions
+
+| # | Question | Options | Recommendation | Blocks |
+|---|---|---|---|---|
+| Q1 | The default gets slower. What happens with the first index of a large folder, and with I3? | A: the default is always economical, I3 is measured in full speed on the CPU. B: the first index of a new folder starts in full speed on mains power and then goes back. C: I3 stays for the default, which then needs about 12 efficient threads here (58 passages/s; I3 needs 56) and saves about a third of the power instead of three quarters | A. It is what was asked for, and nothing starts the fans by itself. B is comfortable, but it surprises | S2.6 |
+| Q2 | Someone chose WebGPU in Settings, not Auto. May the default mode use the card for them? | A: no, the card then serves searches and full speed, and the switch "Use the GPU for background indexing" allows more. B: yes, as today; the switch works only with Auto | A. Today the switch does nothing for these people | S3.3 |
+
+## Decisions
+
+None yet.
+
+## Log
+
+- 2026-12-27 — llm:claude-opus-5-6 — plan written after measuring both modes and the placement of threads on one desktop. No product code changed.
