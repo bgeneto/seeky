@@ -787,6 +787,9 @@ pub struct SessionConfig {
     pub indexing_provider_policy: Option<ProviderPolicy>,
     pub query_intra_op_threads: usize,
     pub indexing_intra_op_threads: usize,
+    /// Where the threads of the indexing sessions ask to run. The default asks
+    /// for nothing.
+    pub indexing_placement: crate::ThreadPlacement,
     pub inter_op_threads: usize,
     pub indexing_max_batch_size: usize,
     pub indexing_max_batch_tokens: usize,
@@ -805,6 +808,7 @@ impl Default for SessionConfig {
             indexing_provider_policy: None,
             query_intra_op_threads: default_query_threads(),
             indexing_intra_op_threads: default_indexing_threads(),
+            indexing_placement: crate::ThreadPlacement::default(),
             inter_op_threads: 1,
             indexing_max_batch_size: 32,
             indexing_max_batch_tokens: 8192,

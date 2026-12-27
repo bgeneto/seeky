@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.3. S2.1 and S2.2 are done and connected to nothing but the hardware profile.
+- **Next:** S2.4. S2.1 to S2.3 are done and change no session of the product: nothing asks for a place yet (S3.1 connects the plan).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-core -p seeky-infer`
 - **Notes for the next agent:**
@@ -193,7 +193,7 @@ inference, for text and for OCR. On the CPU, full speed is not slower than the d
 
 - [x] S2.1 `CpuTopology` in `seeky-core`; the reader for Windows in `seeky-infer`; the real number of physical cores in the hardware profile (F7)
 - [x] S2.2 `thread_plan` with its table of made-up processors, not connected yet
-- [ ] S2.3 Place a thread (EcoQoS, high, CPU Sets, priority) behind one trait that does nothing on Linux and macOS; the entries in SPEC-0001 §5.3
+- [x] S2.3 Place a thread (EcoQoS, high, CPU Sets, priority) behind one trait that does nothing on Linux and macOS; the entries in SPEC-0001 §5.3
 - [ ] S2.4 `seeky-bench modes`: one corpus, one mode, one processor; reports time, processor time per class, and passages, and marks the begin and the end
   for the meters. A script in `tools/seeky-bench/scripts/` reads the energy counters of Windows and `nvidia-smi`, and rejects a run when the power
   before and after differs
@@ -281,6 +281,14 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 
 ## Decisions
 
+### D5 — How can S2.5 measure a candidate before the engine uses the plan? (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: connect the engine first (Wave 3) and measure then; give the sessions a place that nobody asks for yet
+- Chosen: the second. `SessionConfig.indexing_placement` asks for nothing by default, and then a session is built exactly as before. `seeky-bench modes`
+  fills it for text and OCR, so S2.5 measures the real models with the real threads before a default changes
+- Revert: the field and `PlacedThreads` are what S3.1 needs anyway
+
 ### D4 — Is S1.3 still right? (2026-12-27)
 
 - By: llm:claude-opus-5-6
@@ -320,3 +328,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — S1.1 and S1.2 done. Same speed; busy cores fall from 10.6 to 0.2 (text on the card), 11.9 to 8.8 (text on the CPU), and 22.4 to 4.1 (OCR on the CPU). OCR on the card already used 0.8. Section 4 of measurements.md.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.3 measured and dropped (D4). Wave 1 is accepted: processor time of the whole engine on the CPU falls from 165 s to 47 s (default) and from 458 s to 46 to 48 s (full speed), and full speed is no longer slower than the default.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.1 and S2.2 done. The desktop reports 8 performance and 16 efficient cores, and the table gives a plan to each made-up processor. Diagnostics show the physical cores instead of the logical ones (F7).
+- 2026-12-27 — llm:claude-opus-5-6 — S2.3 done. In the `hw-tests` run, a thread that only asked for EcoQoS was on an efficient core in 2,325 of 2,344 samples (99 %), without CPU Sets.

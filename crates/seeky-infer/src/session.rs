@@ -5,6 +5,7 @@
 //! a deterministic fake and `ort` never appears in a public signature.
 
 use crate::Result;
+use crate::cpu::{PlacedThreads, SystemPlacer};
 use half::f16;
 use ort::environment::Environment;
 use ort::session::{
@@ -14,7 +15,7 @@ use ort::session::{
 use ort::value::TensorRef;
 use seeky_core::{
     InferError, Precision, ProviderKind, ProviderPolicy, ShapeMode, TensorDtype, TensorSpec,
-    Workload,
+    ThreadPlacement, Workload,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -132,6 +133,9 @@ pub(crate) struct SessionSpec {
     pub file: PathBuf,
     pub intra_op_threads: usize,
     pub inter_op_threads: usize,
+    /// Where the threads that ONNX Runtime creates ask to run. The default
+    /// leaves them to the runtime.
+    pub placement: ThreadPlacement,
     pub graph_optimization: Option<String>,
     pub cache_path: Option<PathBuf>,
     pub shape_mode: ShapeMode,
@@ -347,6 +351,14 @@ impl OrtSessionRunner {
                 log_ort_error("with_inter_threads", provider, &error);
                 runtime_error(provider, -1)
             })?;
+        // Only a session that asks for a place gets threads of our own.
+        if spec.placement != ThreadPlacement::default() {
+            let threads = PlacedThreads::new(Arc::new(SystemPlacer), spec.placement);
+            builder = builder.with_thread_manager(threads).map_err(|error| {
+                log_ort_error("with_thread_manager", provider, &error);
+                runtime_error(provider, -1)
+            })?;
+        }
         if let Some(level) = optimization_level(spec.graph_optimization.as_deref()) {
             builder = builder.with_optimization_level(level).map_err(|error| {
                 log_ort_error("with_optimization_level", provider, &error);
@@ -818,6 +830,7 @@ mod tests {
             file: PathBuf::from("model.onnx"),
             intra_op_threads: 12,
             inter_op_threads: 1,
+            placement: ThreadPlacement::default(),
             graph_optimization: None,
             cache_path: None,
             shape_mode: ShapeMode::Dynamic,
@@ -918,6 +931,7 @@ mod tests {
                     file: missing.clone(),
                     intra_op_threads: 1,
                     inter_op_threads: 1,
+                    placement: ThreadPlacement::default(),
                     graph_optimization: None,
                     cache_path: None,
                     shape_mode: ShapeMode::Dynamic,
