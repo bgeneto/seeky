@@ -13,7 +13,7 @@ mod common;
 
 use common::*;
 use seeky_core::{PassageId, UnitRef};
-use seeky_store::{OcrCommit, OcrPageRecord, OcrPassageRecord, WriteCommand};
+use seeky_store::{OcrCommit, OcrPageRecord, OcrPassageRecord, StoreError, WriteCommand};
 
 /// Passage vector entries whose passage no longer exists.
 fn orphan_vectors(test_dir: &TestDir) -> i64 {
@@ -245,6 +245,12 @@ fn replacing_ocr_text_deletes_the_old_passage_vectors() -> TestResult {
             page: 1,
             text: text.to_string(),
         }],
+        version: seeky_core::FileSignature {
+            size: 0,
+            modified_ns: 0,
+        },
+        confirmed_pages: Vec::new(),
+        expected_row: None,
         replaced_pages: Vec::new(),
         doc_context: None,
     };
@@ -368,8 +374,10 @@ fn a_superseded_batch_leaves_its_job_pending() -> TestResult {
     let stale = passage_rows(&store, &root, &path);
     write_file(&store, &root, &path, "notes", "delta line\nepsilon line")?;
 
-    // The lane's batch, embedded from the replaced rows, completes the job.
-    store
+    // The lane's batch, embedded from the replaced rows, completes the job. The
+    // commit of the file gave that job a new number, so the batch finds none of
+    // its own (SPEC-0009-R40).
+    let refused = store
         .writer()
         .submit(WriteCommand::CommitEmbeddings {
             generation,
@@ -385,12 +393,14 @@ fn a_superseded_batch_leaves_its_job_pending() -> TestResult {
                 .collect(),
             jobs_done: vec![seeky_core::JobId(job)],
         })?
-        .wait()?;
+        .wait();
+    assert!(matches!(refused, Err(StoreError::StaleJob)), "{refused:?}");
 
-    let state: String =
-        raw(&test_dir).query_row("SELECT state FROM jobs WHERE id = ?1", [job], |row| {
-            row.get(0)
-        })?;
+    let state: String = raw(&test_dir).query_row(
+        "SELECT state FROM jobs WHERE lane = 'semantic'",
+        [],
+        |row| row.get(0),
+    )?;
     assert_eq!(
         state, "pending",
         "the file's current passages still need embedding"

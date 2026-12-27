@@ -107,9 +107,12 @@ pub enum WriteCommand {
     /// R20). Replaces the changed pages' prior OCR text and touches no other
     /// file, generation, channel, or instance row (R21).
     CommitOcr(crate::OcrCommit),
-    /// One-shot idempotent backfill of `files.doc_context` and ordinal-0 FTS5
-    /// for existing OCR-transcribed files (ADR-0081, SPEC-0006-R56).
-    BackfillOcrDocContext(Vec<(i64, String)>),
+    /// Replace the dates of one recognized document and number its passages
+    /// when it has no first one, if it is still as it was read
+    /// (SPEC-0006-R56).
+    RepairOcrDocContext(Box<crate::OcrDocContextRepair>),
+    /// Every recognized document had its turn of that repair.
+    MarkOcrDocContextRepaired,
     /// Mark candidate files for encoding repair (`lossy_replacements = 1` when
     /// currently `0`) and enqueue their fast-lane re-extraction jobs in one
     /// transaction (ADR-0087, SPEC-0006-R58).
@@ -324,6 +327,10 @@ pub enum WriteCommand {
     /// Remove index rows whose unit no longer exists, after a deferred page
     /// check (SPEC-0006-R61).
     PruneDeadRows,
+    /// Run the schema steps that waited for the page check (SPEC-0006-R63,
+    /// R80), each in a transaction of its own. Changes no row of a file and
+    /// does not advance `commit_seq`.
+    UpgradeSchema,
 }
 
 impl WriteCommand {
@@ -553,7 +560,10 @@ fn count_step(inner: &StoreInner, state: &mut WriterState) {
         return;
     }
     let started = Instant::now();
-    match status_rows::step(&state.conn, state.counting.pace.budget()) {
+    let step = status_rows::step(&state.conn, state.counting.pace.budget());
+    // Also when the step failed: the upgrade is the first thing it does.
+    announce_page_versions(inner, &state.conn);
+    match step {
         // Half of the time is left to whoever else wants the disk.
         Ok(true) => state.counting.schedule(started.elapsed()),
         Ok(false) => {
@@ -577,6 +587,18 @@ fn count_step(inner: &StoreInner, state: &mut WriterState) {
                 at_latest: again,
             });
         }
+    }
+}
+
+/// Tell the subscribers once that an upgrade after the open gave the store the
+/// version of each page (SPEC-0006-R80).
+fn announce_page_versions(inner: &StoreInner, conn: &Connection) {
+    if !inner.page_versions.load(Ordering::SeqCst)
+        && crate::schema::read_user_version(conn)
+            .is_ok_and(|version| version >= crate::schema::PAGE_VERSIONS_SCHEMA)
+    {
+        inner.page_versions.store(true, Ordering::SeqCst);
+        inner.emit(&StorageEvent::PageVersionsReady);
     }
 }
 
@@ -800,8 +822,9 @@ fn process_batch(
         return Vec::new();
     }
     // `PRAGMA incremental_vacuum` and `PRAGMA shrink_memory` run outside a
-    // write transaction (SPEC-0007-R54, ADR-0071), and a merge step is one of its
-    // own (SPEC-0006-R67). None changes data or advances `commit_seq`.
+    // write transaction (SPEC-0007-R54, ADR-0071), and a merge step or a schema
+    // step is one of its own (SPEC-0006-R67, R80). None changes data or advances
+    // `commit_seq`.
     let (maintenance, batch): (Vec<_>, Vec<_>) = batch.into_iter().partition(|flight| {
         matches!(
             flight.command,
@@ -810,6 +833,7 @@ fn process_batch(
                 | WriteCommand::ShrinkMemory
                 | WriteCommand::WarmHighDf
                 | WriteCommand::StampClean
+                | WriteCommand::UpgradeSchema
         )
     });
     for flight in maintenance {
@@ -837,6 +861,13 @@ fn process_batch(
                     ok = result.is_ok(),
                     "asynchronous high-DF warm finished"
                 );
+                result
+            }
+            // An upgrade never runs on unchecked pages (ADR-0117).
+            WriteCommand::UpgradeSchema if inner.checks.pages_pending() => Ok(()),
+            WriteCommand::UpgradeSchema => {
+                let result = status_rows::prepare(&state.conn);
+                announce_page_versions(inner, &state.conn);
                 result
             }
             WriteCommand::StampClean if !inner.checks.settled() => {
@@ -1439,7 +1470,7 @@ fn apply_one(
             )?;
             Ok(())
         }
-        WriteCommand::BackfillOcrDocContext(updates) => {
+        WriteCommand::RepairOcrDocContext(repair) => {
             let live = live_instances(conn)?;
             let lexical: Vec<i64> = live
                 .iter()
@@ -1448,14 +1479,23 @@ fn apply_one(
                 })
                 .map(|instance| instance.id)
                 .collect();
-            crate::ocr::backfill_doc_context(
+            delta.status.recount(repair.file_id());
+            let job = crate::ocr::repair_doc_context(
                 conn,
-                updates,
+                repair,
                 &lexical,
+                &live,
                 touched_vectors,
+                outbox,
+                &mut delta.vectors,
                 &mut delta.lexical,
-            )
+            )?;
+            match job {
+                Some(job) => enqueue_jobs(conn, &[job], delta),
+                None => Ok(()),
+            }
         }
+        WriteCommand::MarkOcrDocContextRepaired => crate::ocr::mark_doc_context_repaired(conn),
         WriteCommand::PrepareEncodingBackfill { file_ids, jobs } => {
             db::mark_files_need_encoding_repair(conn, file_ids)?;
             enqueue_jobs(conn, jobs, delta)
@@ -1722,9 +1762,10 @@ fn apply_one(
         }
         WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(conn, *pages, inner),
         // Handled in the maintenance partition, outside any write transaction.
-        WriteCommand::WarmHighDf | WriteCommand::StampClean | WriteCommand::MergeLexical { .. } => {
-            Ok(())
-        }
+        WriteCommand::WarmHighDf
+        | WriteCommand::StampClean
+        | WriteCommand::MergeLexical { .. }
+        | WriteCommand::UpgradeSchema => Ok(()),
         WriteCommand::ShrinkMemory => conn
             .execute_batch("PRAGMA shrink_memory;")
             .map_err(sqlite_to_store_error),
@@ -2402,6 +2443,8 @@ fn commit_file(
         .optional()
         .map_err(sqlite_to_store_error)?;
     if let Some(id) = existing {
+        delta.queue_changed |=
+            jobs::renew_semantic(conn, &file.root_id, &rel_path, crate::schema::now_ms())?;
         // SPEC-0009-R20: a metadata-only fast-lane update for an image-only
         // document that already carries OCR provenance must preserve its
         // `files.id`, `ocr_files`, `ocr_pages`, and `source = 'ocr'` passages

@@ -104,7 +104,7 @@ impl PdfiumRasterizer {
         &self,
         render: impl FnOnce(&PdfDocument<'_>) -> Result<T, RasterError>,
     ) -> Result<T, RasterError> {
-        let pdfium = pdfium_library(&self.library).map_err(|_| RasterError::Render)?;
+        let pdfium = pdfium_library(&self.library).map_err(|_| RasterError::NoReader)?;
         let open = |path: &Path| {
             open_pdf(pdfium, path).map_err(|error| match error {
                 ExtractError::Io { kind } => RasterError::Unreadable(kind),

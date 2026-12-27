@@ -1084,7 +1084,10 @@ fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>
 /// Queue the files whose OCR text the active OCR engine can improve
 /// (SPEC-0009-R14).
 fn reenqueue_ocr_candidates(state: &Arc<Inner>) -> Result<usize> {
-    let identity = state.ocr.active_identity();
+    let identity = state
+        .ocr
+        .active_identity()
+        .or_else(|| state.ocr.reading_identity());
     let active = identity.as_ref().map(|identity| {
         (
             identity.engine_id.as_str(),
@@ -2039,7 +2042,8 @@ fn start_backfills(state: &Inner) {
     let started = std::thread::Builder::new()
         .name("seeky-startup-backfill".into())
         .spawn(move || {
-            Engine::run_ocr_doc_context_backfill(&store);
+            Engine::run_ocr_doc_context_backfill(&store, || scheduler.is_stopping());
+            scheduler.wake();
             let _ = scheduler.reenqueue_encoding_candidates();
             // ADR-0090: one-shot re-enqueue of files skipped as `Empty` under
             // the old short-document floor (SPEC-0008-R35).
@@ -3620,6 +3624,17 @@ impl Engine {
                     }
                 });
         });
+        // The scheduler listens since it was made, so no upgrade is missed; the
+        // search for files that need OCR finds nothing before it (SPEC-0006-R80).
+        let weak = Arc::downgrade(&inner);
+        inner.scheduler.on_page_versions_ready(move || {
+            if let Some(state) = weak.upgrade()
+                && state.ocr.reading_identity().is_some()
+                && let Err(error) = reenqueue_ocr_candidates(&state)
+            {
+                tracing::warn!(error = %error, "OCR candidates were not queued after the upgrade");
+            }
+        });
         if let Some(refused) = &refused {
             inner.scheduler.wait_for_room(refused);
         }
@@ -3729,51 +3744,31 @@ impl Engine {
         Ok(engine)
     }
 
-    /// One-shot background backfill of `files.doc_context` and ordinal-0 FTS5 for
-    /// existing v12 databases with OCR-transcribed files (ADR-0081, SPEC-0006-R56).
-    fn run_ocr_doc_context_backfill(store: &Store) {
-        let files = {
-            let Ok(snapshot) = store.read() else {
-                return;
-            };
-            if !snapshot.ocr_doc_context_backfill_needed().unwrap_or(false) {
-                return;
-            }
-            match snapshot.ocr_files_missing_doc_context() {
-                Ok(files) => files,
-                Err(_) => return,
-            }
-        };
-        let mut updates: Vec<(i64, String)> = Vec::new();
-        for (file_id, _root_id, rel_path, texts) in files {
-            if crate::indexing::class_of_rel_path(&rel_path)
-                == Some(crate::indexing::FileClass::Code)
-            {
-                continue;
-            }
-            let passages: Vec<crate::indexing::OcrPassage> = texts
-                .into_iter()
-                .enumerate()
-                .map(|(idx, text)| crate::indexing::OcrPassage {
-                    page: u32::try_from(idx + 1).unwrap_or(u32::MAX),
-                    text,
+    /// Make the dates of the recognized documents of an existing database once
+    /// more from their stored text, without OCR (ADR-0081, SPEC-0006-R56).
+    fn run_ocr_doc_context_backfill(store: &Store, stop: impl Fn() -> bool) {
+        let dates = |recognized: &[seeky_store::OcrPassageRecord]| {
+            let passages: Vec<_> = recognized
+                .iter()
+                .map(|passage| crate::indexing::OcrPassage {
+                    page: passage.page,
+                    text: passage.text.clone(),
                 })
                 .collect();
-            if let Some(ctx) = crate::indexing::ocr_doc_context(&passages) {
-                updates.push((file_id.0, ctx));
-            }
-        }
-        let updated = updates.len();
-        if let Ok(pending) = store
-            .writer()
-            .submit(WriteCommand::BackfillOcrDocContext(updates))
-        {
-            let _ = pending.wait();
-            tracing::info!(
+            crate::indexing::ocr_doc_context(&passages)
+        };
+        match store.repair_ocr_doc_context(stop, dates) {
+            Ok(0) => {}
+            Ok(updated) => tracing::info!(
                 target: "seeky::startup",
                 step = "ocr_doc_context_backfill",
                 updated,
-            );
+            ),
+            Err(error) => tracing::warn!(
+                target: "seeky::startup",
+                error = %error,
+                "the dates of recognized documents are repaired at the next start"
+            ),
         }
     }
 
@@ -5045,7 +5040,16 @@ impl Engine {
         self.inner.ocr_enabled.store(enabled, Ordering::Release);
         self.inner.ocr.set_enabled(enabled);
         if enabled {
+            // Loading an engine searches for the files that wait for OCR; one
+            // that stayed loaded needs the search too (SPEC-0009-R14).
+            let loaded = self.inner.ocr.active_identity().is_some();
             self.activate_installed_ocr();
+            if loaded {
+                if let Err(error) = reenqueue_ocr_candidates(&self.inner) {
+                    tracing::warn!(error = %error, "OCR candidates were not queued");
+                }
+                self.inner.control.wake();
+            }
         }
         Ok(enabled)
     }

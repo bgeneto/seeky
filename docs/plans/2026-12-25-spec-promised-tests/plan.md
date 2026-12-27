@@ -190,10 +190,10 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F62 | A watched change, a rename, or a reindex drops a file without a word when nothing can be read about it at that moment | read | S2.16 |
 | F63 | When the disk of a folder goes away, the waiting jobs of its files end as "gone". For a scan that waits for its OCR, and for a file that has to be read once more after an update, nothing changes on the disk, so no check takes them up when the disk is back. The scans wait for the next start; the others are never taken up. A long text whose disk goes away between two passes keeps only its first part | run: a folder that is renamed away | S2.18 |
 | F64 | Two older tests read a job right after the engine ends. The watcher can have reported the file once more by then, so the job waits again and the test fails. One of them is switched off since 2026-12-09 for this reason | run: on a busy machine | not here: [D14](#decisions) |
-| F65 | The pages of a scan that older versions recorded as failed while the file could not be read stay without text, also after S2.16 | read | not here: [D12](#decisions) |
-| F66 | A scan that changes, and that is too long for one pass, keeps its old text: the first pass compares its pages, and the next one takes every stored page for a new one | run: 3 pages, one in each pass. Only the first was read again | not here: [D12](#decisions) |
-| F67 | A scan that changes while the text recognition is off keeps its old text, also after it is on again | run | not here: [D12](#decisions) |
-| F68 | A scan that loses pages keeps the text of the pages that are gone | run: 3 pages, then 2 | not here: [D12](#decisions) |
+| F65 | The pages of a scan that older versions recorded as failed while the file could not be read stay without text, also after S2.16 | read | solved by [2026-12-26-changed-scans](../2026-12-26-changed-scans/plan.md) |
+| F66 | A scan that changes, and that is too long for one pass, keeps its old text: the first pass compares its pages, and the next one takes every stored page for a new one | run: 3 pages, one in each pass. Only the first was read again | solved by [2026-12-26-changed-scans](../2026-12-26-changed-scans/plan.md) |
+| F67 | A scan that changes while the text recognition is off keeps its old text, also after it is on again | run | solved by [2026-12-26-changed-scans](../2026-12-26-changed-scans/plan.md) |
+| F68 | A scan that loses pages keeps the text of the pages that are gone | run: 3 pages, then 2 | solved by [2026-12-26-changed-scans](../2026-12-26-changed-scans/plan.md) |
 | F69 | More than single files waits for the next start when a full disk refuses it: the check of a folder, a change of the exclusions, a kind of files that is switched, and the scans that a new OCR pack can read | run | S2.17 |
 | F70 | With less than 1 GiB free, the index of a new model is given up file by file, after five tries for each, and all indexing stops for a moment each time. A build that the disk refuses to begin is not tried again before the next start. No released version has a second model | run | S2.17 |
 | F71 | When there is too little room for a changed way to split words, Seeky does not open | run | S2.17 |
@@ -470,6 +470,8 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   and SPEC-0009. None of the promised tests is about it, this plan changes no database, and the
   search plan is editing SPEC-0006. The plan is offered to the maintainer when this one ends, to
   be done before the next release.
+- Done on 2026-12-26, at the maintainer's direction, in [2026-12-26-changed-scans](../2026-12-26-changed-scans/plan.md). It stores the version of each page
+  instead of a mark: a pass that runs while its file changes would store old pages without the mark.
 - S2.18 covers F65 no more: the same mark is the place for pages that older versions gave up.
 - Revert: nothing to revert
 

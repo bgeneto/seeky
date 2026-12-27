@@ -477,6 +477,22 @@ pub(crate) fn document_signature(
         .map_err(sqlite_to_store_error)
 }
 
+pub(crate) fn file_signature(
+    conn: &Connection,
+    file_id: i64,
+) -> Result<Option<seeky_core::FileSignature>> {
+    conn.prepare_cached("SELECT size, modified_ns FROM files WHERE id = ?1")
+        .map_err(sqlite_to_store_error)?
+        .query_row(params![file_id], |row| {
+            Ok(seeky_core::FileSignature {
+                size: row.get(0)?,
+                modified_ns: row.get(1)?,
+            })
+        })
+        .optional()
+        .map_err(sqlite_to_store_error)
+}
+
 /// Committed file signatures of one root, for the startup reconcile
 /// (SPEC-0007 §5.6, R27-R28).
 ///

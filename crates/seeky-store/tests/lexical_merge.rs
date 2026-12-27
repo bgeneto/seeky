@@ -67,6 +67,12 @@ impl Corpus {
                 .into_iter()
                 .map(|text| OcrPassageRecord { page: 1, text })
                 .collect(),
+            version: seeky_core::FileSignature {
+                size: 0,
+                modified_ns: 0,
+            },
+            confirmed_pages: Vec::new(),
+            expected_row: None,
             replaced_pages: vec![1],
             doc_context: None,
         }));

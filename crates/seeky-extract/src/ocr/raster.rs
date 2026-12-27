@@ -190,6 +190,9 @@ pub enum RasterError {
     Unreadable(std::io::ErrorKind),
     /// PDFium or the page could not be rendered.
     Render,
+    /// The library that reads the pages is missing or does not load. This says
+    /// nothing about the file.
+    NoReader,
     /// The DPI size or the recipe canvas exceeds the pixel cap.
     TooLarge,
 }

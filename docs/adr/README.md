@@ -126,3 +126,4 @@ Template: [`_template.md`](_template.md).
 | [0108](0108-release-builds-without-lto.md) | Release builds do not use link-time optimization (amends ADR-0032 decision 1) | Accepted (maintainer directive, 2026-12-26; plan `2026-12-26-release-without-lto`) |
 | [0110](0110-a-release-is-checked-by-its-workflow.md) | A release is checked by its workflow alone, has a `release.json`, and every installer is built twice (amends 0042 and 0062) | Accepted (delegated review, 2026-12-26; plan `2026-12-26-one-release-tool`) |
 | [0116](0116-the-appimage-carries-system-libraries.md) | The AppImage carries the system's own libraries, also under the GPL (amends 0022 for this case only) | Accepted (maintainer directive, 2026-12-26) |
+| [0117](0117-schema-16-waits-for-the-page-check.md) | The upgrade to schema 16 waits for the page check, as the one to 15 does (extends 0096 and 0097) | Accepted (delegated review, 2026-12-26; plan `2026-12-26-changed-scans`) |

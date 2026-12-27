@@ -247,6 +247,9 @@ pub(crate) fn storage_event(event: &StorageEvent) {
             kind = ?kind,
             "index instance invalid; it will be rebuilt"
         ),
+        StorageEvent::PageVersionsReady => {
+            tracing::info!(event = "store.page_versions_ready", "store upgraded");
+        }
     }
 }
 

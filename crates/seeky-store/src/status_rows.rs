@@ -74,25 +74,35 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
     .map_err(sqlite_to_store_error)
 }
 
-/// Give the store the tables and the rules of this build. Its files are then
-/// not counted yet.
-fn prepare(conn: &Connection) -> Result<()> {
+/// Run the schema steps that may wait for the page check (SPEC-0006-R63, R80),
+/// and give the store the rules of this build. After the step to v15 or a change
+/// of the rules its files are not counted yet.
+pub(crate) fn prepare(conn: &Connection) -> Result<()> {
     let version = crate::schema::read_user_version(conn)?;
     if version < crate::schema::STATUS_ROWS_SCHEMA {
         crate::schema::migrate_v14_to_v15(conn)?;
-        tracing::info!(
-            target: "seeky::startup",
-            step = "store.schema_migrated",
-            from_version = version,
-            to_version = crate::schema::STATUS_ROWS_SCHEMA,
-            "store migrated in place"
-        );
-        Ok(())
-    } else if kept(conn)? {
-        Ok(())
-    } else {
-        transaction(conn, || start(conn))
+        migrated(version, crate::schema::STATUS_ROWS_SCHEMA);
+    } else if !kept(conn)? {
+        transaction(conn, || start(conn))?;
     }
+    if version < crate::schema::PAGE_VERSIONS_SCHEMA {
+        crate::schema::migrate_v15_to_v16(conn)?;
+        migrated(
+            version.max(crate::schema::STATUS_ROWS_SCHEMA),
+            crate::schema::PAGE_VERSIONS_SCHEMA,
+        );
+    }
+    Ok(())
+}
+
+fn migrated(from_version: u32, to_version: u32) {
+    tracing::info!(
+        target: "seeky::startup",
+        step = "store.schema_migrated",
+        from_version,
+        to_version,
+        "store migrated in place"
+    );
 }
 
 /// What the open does: the upgrade, and then one counting step, or the whole
@@ -108,7 +118,7 @@ pub(crate) fn prepare_and_count(conn: &Connection, first_step: Option<Budget>) -
     }
 }
 
-/// One step of the background count: the upgrade if it is due, some files, and
+/// One step of the background count: the upgrades if they are due, some files, and
 /// at the end the totals. Returns whether there is more to do.
 pub(crate) fn step(conn: &Connection, budget: Budget) -> Result<bool> {
     prepare(conn)?;

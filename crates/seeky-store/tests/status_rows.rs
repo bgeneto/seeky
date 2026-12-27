@@ -9,6 +9,7 @@
 mod common;
 
 use common::{TestDir, TestResult, raw};
+use seeky_core::StorageEvent;
 use seeky_store::{CountingPace, Store, StoreConfig, StoreError, TestHooks, WriteCommand};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -85,9 +86,44 @@ fn filled_store(dir: &TestDir) -> Result<Store, Box<dyn std::error::Error>> {
     Ok(store)
 }
 
+const DROP_PAGE_VERSIONS: &str = "
+    ALTER TABLE ocr_pages DROP COLUMN source_size;
+    ALTER TABLE ocr_pages DROP COLUMN source_modified_ns;
+    PRAGMA user_version = 15;";
+
+/// Turn a closed store into what schema 15 leaves behind after a clean stop.
+fn downgrade_to_v15(dir: &TestDir) -> TestResult {
+    let connection = raw(dir);
+    connection.execute_batch(DROP_PAGE_VERSIONS)?;
+    connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    drop(connection);
+    write_stamp(dir)
+}
+
+/// The same, with a table that cannot get a column, so the step to 16 fails.
+fn downgrade_to_v15_that_cannot_be_upgraded(dir: &TestDir) -> TestResult {
+    downgrade_to_v15(dir)?;
+    let connection = raw(dir);
+    connection.execute_batch(
+        "ALTER TABLE ocr_pages RENAME TO ocr_pages_kept;
+         CREATE VIEW ocr_pages AS SELECT * FROM ocr_pages_kept;
+         CREATE TRIGGER ocr_pages_delete INSTEAD OF DELETE ON ocr_pages BEGIN SELECT 1; END;
+         PRAGMA wal_checkpoint(TRUNCATE);",
+    )?;
+    drop(connection);
+    write_stamp(dir)
+}
+
+fn has_page_versions(dir: &TestDir) -> bool {
+    raw(dir)
+        .prepare("SELECT source_size, source_modified_ns FROM ocr_pages")
+        .is_ok()
+}
+
 /// Turn a closed store into what 0.7.7 leaves behind after a clean stop.
 fn downgrade_to_v14(dir: &TestDir) -> TestResult {
     let connection = raw(dir);
+    connection.execute_batch(DROP_PAGE_VERSIONS)?;
     connection.execute_batch(
         "DROP TABLE file_semantic;
          DROP TABLE root_semantic;
@@ -253,7 +289,7 @@ fn v14_store_upgrades_without_blocking_open() -> TestResult {
     let store = open_counting_checks(&dir, pace, &page_checks)?;
     assert_eq!(page_checks.load(Ordering::Relaxed), 0);
     assert!(!store.page_check_pending());
-    assert_eq!(schema_version(&dir), 15);
+    assert_eq!(schema_version(&dir), 16);
     assert_eq!(uncounted(&dir), FILES - 1, "one step of one file");
     store.shutdown()?;
 
@@ -286,7 +322,7 @@ fn v14_store_is_upgraded_after_the_deferred_page_check() -> TestResult {
     store.run_deferred_checks(|| {})?;
     command(&store)?;
     command(&store)?;
-    assert_eq!(schema_version(&dir), 15);
+    assert_eq!(schema_version(&dir), 16);
     finish_count(&store, &dir)?;
     assert_rows_match_a_new_count(store, &dir)
 }
@@ -334,9 +370,108 @@ fn failed_upgrade_opens_at_v14_and_is_tried_again() -> TestResult {
     execute_patiently(&dir, "DROP TABLE idx_jobs_backoff;")?;
     command(&store)?;
     command(&store)?;
-    assert_eq!(schema_version(&dir), 15);
+    assert_eq!(schema_version(&dir), 16);
     finish_count(&store, &dir)?;
     assert_rows_match_a_new_count(store, &dir)
+}
+
+// SPEC-0006-R80: after a clean stop at v15 the open adds the columns itself.
+#[test]
+fn a_v15_store_is_upgraded_by_the_open_after_a_clean_stop() -> TestResult {
+    let dir = TestDir::new()?;
+    filled_store(&dir)?.shutdown()?;
+    downgrade_to_v15(&dir)?;
+
+    let page_checks = Arc::new(AtomicU64::new(0));
+    let store = open_counting_checks(&dir, one_per_command(), &page_checks)?;
+    assert_eq!(page_checks.load(Ordering::Relaxed), 0);
+    assert_eq!(schema_version(&dir), 16);
+    assert!(store.page_versions_known());
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R80, R61: after an unclean stop the open does not wait, and the
+// columns are there before the caller hears that the pages are sound.
+#[test]
+fn a_v15_store_is_upgraded_after_the_deferred_page_check() -> TestResult {
+    let dir = TestDir::new()?;
+    filled_store(&dir)?.shutdown()?;
+    downgrade_to_v15(&dir)?;
+    std::fs::remove_file(dir.data_dir().join(".clean-shutdown"))?;
+
+    let store = open_paced(&dir, one_per_command())?;
+    let events = store.subscribe();
+    assert!(store.page_check_pending());
+    write(&store, &dir, FILES, 3)?;
+    command(&store)?;
+    assert_eq!(schema_version(&dir), 15, "the pages are not checked yet");
+    assert!(!store.page_versions_known());
+
+    let mut signals = 0;
+    store.run_deferred_checks(|| {
+        signals += 1;
+        assert_eq!(schema_version(&dir), 16);
+        assert!(store.page_versions_known());
+    })?;
+    assert_eq!(signals, 1);
+    command(&store)?;
+    assert!(has_page_versions(&dir));
+    let ready = events
+        .try_iter()
+        .filter(|event| *event == StorageEvent::PageVersionsReady)
+        .count();
+    assert_eq!(ready, 1);
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R80: a step that fails leaves a store at v15 that works and stops
+// with a valid stamp, and the writer tries again.
+#[test]
+fn a_failed_upgrade_to_16_is_tried_again() -> TestResult {
+    let dir = TestDir::new()?;
+    filled_store(&dir)?.shutdown()?;
+    downgrade_to_v15_that_cannot_be_upgraded(&dir)?;
+    let stamp = dir.data_dir().join(".clean-shutdown");
+
+    let store = open_paced(&dir, one_per_command())?;
+    write(&store, &dir, FILES, 3)?;
+    assert_eq!(schema_version(&dir), 15);
+    assert!(!store.page_versions_known());
+    assert_eq!(store.read()?.counts()?.documents, FILES as i64 + 1);
+    assert!(!store.root_coverage()?[0].counting, "v15 has its rows");
+    store.shutdown()?;
+    assert!(stamp.is_file());
+
+    // After an unclean stop the failed step does not count as failed recovery.
+    std::fs::remove_file(&stamp)?;
+    let store = open_paced(&dir, one_per_command())?;
+    let mut signals = 0;
+    assert!(store.run_deferred_checks(|| signals += 1)?.finished);
+    assert_eq!(signals, 1);
+    assert!(!store.page_versions_known());
+    store.shutdown()?;
+    assert!(stamp.is_file());
+
+    let page_checks = Arc::new(AtomicU64::new(0));
+    let store = open_counting_checks(&dir, one_per_command(), &page_checks)?;
+    assert_eq!(page_checks.load(Ordering::Relaxed), 0);
+    let events = store.subscribe();
+    execute_patiently(
+        &dir,
+        "BEGIN IMMEDIATE;
+         DROP VIEW ocr_pages;
+         ALTER TABLE ocr_pages_kept RENAME TO ocr_pages;
+         COMMIT;",
+    )?;
+    // Nothing is asked of the store: the writer tries again on its own.
+    while events.recv_timeout(Duration::from_secs(60))? != StorageEvent::PageVersionsReady {}
+    assert!(store.page_versions_known());
+    assert_eq!(schema_version(&dir), 16);
+    assert!(has_page_versions(&dir));
+    store.shutdown()?;
+    Ok(())
 }
 
 // SPEC-0006-R65: the cursor is stored with the rows, so a kill loses at most

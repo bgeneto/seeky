@@ -1314,6 +1314,9 @@ pub enum StorageEvent {
         /// New state.
         state: GenerationState,
     },
+    /// The upgrade to schema 16 that the open left for later is done: the store
+    /// now knows from which version of a file a page was read (SPEC-0006-R80).
+    PageVersionsReady,
 }
 
 #[cfg(test)]
