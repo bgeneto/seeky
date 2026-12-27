@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.3 and S1.4. Both plans that this one waited for are in `main`, and `main` is
+- **Next:** S1.4, then Wave 2. Both plans that this one waited for are in `main`, and `main` is
   merged into this branch.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test deferred_checks --test storage`
@@ -254,7 +254,7 @@ line to `CHANGELOG.md`.
 - [x] S1.2 Store: an open that fails on damage, also on a page that cannot be read, returns
       `Corrupt`, logs the SQLite code, and leaves the marker; a damaged index of a newer
       Seeky is reported as newer
-- [~] S1.3 Engine: the same for damage that only the engine meets, for example in `settings`
+- [x] S1.3 Engine: the same for damage that only the engine meets, for example in `settings`
       or `roots`; a failed open closes the store and its workers before it returns
 - [~] S1.4 Store: read folders, exclusions, and settings from a damaged database
 
@@ -437,6 +437,13 @@ Answered on 2026-12-26: (a) for all three (D1).
 - Checked in the review of each wave (no new thread, timer, or loop) and, before the merge, by
   `startup_open_report` before and after, and by the CPU time of an idle Seeky of both versions
 
+### D4 — An open that cannot read its folders or settings fails (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Four reads of the open (provider settings, OCR settings, time of the last indexing, folder
+  list) ignored every error, so Seeky could start as if it had no folders. They now fail the
+  open with the error as it is; only damage leads to the marker
+
 ## Log
 
 - 2026-12-26 — llm:claude-opus-5-6 — plan written. A second agent checked it against the
@@ -450,3 +457,5 @@ Answered on 2026-12-26: (a) for all three (D1).
   passed, 0 failed. A reader refused the first text of S1.1; D2 has what changed.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.1 done: ADR-0122 and the amendments of SPEC-0002, 0006, 0007,
   and 0014 are accepted by the same reader (llm:claude-sonnet-5-6) after a second reading.
+- 2026-12-27 — llm:claude-opus-5-6 — S1.3 done (`OpeningStore`, `from_settings`): seeky-engine 1,118
+  passed, 0 failed. No new thread or timer (D3).
