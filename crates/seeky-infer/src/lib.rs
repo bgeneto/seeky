@@ -8,6 +8,7 @@
 //! type appears in a public signature (SPEC-0005-R8, ADR-0019).
 
 mod benchmark;
+mod cpu;
 mod embedder;
 mod manifest;
 mod ocr;
@@ -30,6 +31,7 @@ pub mod made_up;
 #[cfg(test)]
 mod test_support;
 
+pub use cpu::cpu_topology;
 pub use manifest::{AssetLoader, RealAssets};
 pub use manifest::{
     SelectionComponent, SelectionKey, ValidatedManifest, select_variant, selection_key,

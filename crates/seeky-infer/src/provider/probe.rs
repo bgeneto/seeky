@@ -7,7 +7,8 @@
 //! [`HardwareProbe`] so the tests inject fakes.
 
 use seeky_core::{
-    CpuInfo, GpuInfo, HardwareProfile, NpuInfo, Os, PowerState, ProbeCompleteness, ProbeField,
+    CoreChoice, CpuInfo, GpuInfo, HardwareProfile, NpuInfo, Os, PowerState, ProbeCompleteness,
+    ProbeField,
 };
 
 use seeky_core::CpuIsaLevel;
@@ -59,7 +60,7 @@ pub(crate) trait HardwareProbe: Send + Sync {
     fn power(&self) -> Option<PowerState>;
 }
 
-/// The default probe: only what `std` exposes without a platform dependency.
+/// The default probe: the processor and the GPUs, as the system describes them.
 ///
 /// WP-5.1 ships no vendor device query, so NPU, GPU, and power report
 /// `Unknown` (a `Partial` profile) rather than a guess. `Auto` is CPU-only
@@ -70,14 +71,13 @@ pub(crate) struct PlatformProbe;
 
 impl HardwareProbe for PlatformProbe {
     fn cpu(&self) -> Option<CpuInfo> {
-        let logical = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let logical = u16::try_from(logical).unwrap_or(u16::MAX);
-        // The OS exposes no separate physical-core counter through `std`; the
-        // logical count is reported until a platform query lands (WP-5.2).
+        let topology = crate::cpu::cpu_topology();
+        let count = |cores: usize| u16::try_from(cores).unwrap_or(u16::MAX);
         Some(CpuInfo {
             isa: compile_time_isa(),
-            physical_cores: logical,
-            logical_cores: logical,
+            // The logical count when the system does not describe its cores.
+            physical_cores: count(topology.physical_cores(CoreChoice::Any)),
+            logical_cores: count(topology.logical_processors()),
         })
     }
 
@@ -407,6 +407,13 @@ mod tests {
             profile.probed.missing().contains(&ProbeField::Power),
             "an unsupported query is reported, never guessed"
         );
+    }
+
+    #[test]
+    fn the_probe_reports_physical_cores() {
+        let cpu = PlatformProbe.cpu().expect("the processor");
+        assert!(cpu.physical_cores >= 1);
+        assert!(cpu.physical_cores <= cpu.logical_cores, "{cpu:?}");
     }
 
     // SPEC-0012-R3

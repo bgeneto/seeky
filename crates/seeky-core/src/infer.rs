@@ -767,16 +767,16 @@ mod batch_default_tests {
     }
 }
 
-fn physical_cores() -> usize {
+fn logical_processors() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
 }
 
 fn default_query_threads() -> usize {
-    physical_cores().clamp(1, 8)
+    logical_processors().clamp(1, 8)
 }
 
 fn default_indexing_threads() -> usize {
-    (physical_cores() / 2).max(1)
+    (logical_processors() / 2).max(1)
 }
 
 /// Session and pool configuration for one loaded component.

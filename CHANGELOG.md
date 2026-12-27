@@ -28,6 +28,7 @@ lines, the oldest released versions move to
 ### Changed
 
 - Indexing keeps far fewer processor cores busy at the same speed: threads that only wait no longer spin, and with a graphics card one thread waits instead of a whole pool ([measurements](docs/plans/2026-12-27-economical-and-full-speed-modes/measurements.md)).
+- Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.
 - Dates in a search follow your own clock: `hoje` and `today` begin at your midnight, not at midnight UTC. A date filters only with a word such as `after:`, `before:`, or `date:`; `ata 2024-03-15` now searches for this text. A range (`2024-01..2024-03`) includes its last day ([ADR-0106](docs/adr/0106-every-file-can-be-found.md)).
 - RTF documents are read completely: text after a picture, or after a group that Word marks as its own, was lost. Seeky reads the RTF files again once after the update.
 - PDFs with a few bytes before their header are read, and scans with only marks on their pages go to text recognition. Seeky reads the PDFs without text again once.

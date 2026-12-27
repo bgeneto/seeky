@@ -5,6 +5,7 @@
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
 
 mod concepts;
+mod cpu;
 mod environment;
 mod evaluation;
 mod extraction;
@@ -26,6 +27,10 @@ mod session;
 mod snippet;
 mod storage;
 pub use concepts::{Concept, ConceptKind, MAX_CONCEPTS, WordStart, pieces};
+pub use cpu::{
+    CoreChoice, CpuTopology, LogicalCpu, ThreadPlacement, ThreadPlacer, ThreadPlan, ThreadQuality,
+    thread_plan,
+};
 pub use environment::{development_variable, measurement_variable};
 pub use evaluation::{
     CandidateDepths, DeliveryStage, DepthReport, DocumentMetadata, FilterApplication, FilterKind,
