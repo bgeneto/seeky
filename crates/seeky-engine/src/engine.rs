@@ -3658,7 +3658,6 @@ impl Engine {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             events_bus.clone(),
             control_channel.clone(),
             clock.clone(),

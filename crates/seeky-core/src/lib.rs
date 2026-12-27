@@ -48,8 +48,8 @@ pub use indexing::{
     GovernorStatus, IndexJob, IndexStatus, IndexerEvent, IndexerEventReceiver, JobBacklog,
     JobCounts, JobErrorKind, JobId, JobOutcome, JobState, JobTrigger, Lane, LaneActivity,
     LaneStatus, ModeChangeReason, NewJob, PartialReasonCount, PauseReason, PowerSource, Processor,
-    ProviderIdentity, RECENT_FILE_MS, ReconcileState, ReindexScope, RelPath, SMALL_FILE_BYTES,
-    SkippedReasonCount, aged_priority, band_for_change,
+    RECENT_FILE_MS, ReconcileState, ReindexScope, RelPath, SMALL_FILE_BYTES, SkippedReasonCount,
+    aged_priority, band_for_change,
 };
 pub use infer::{
     ActiveModelDescriptor, ArtifactFile, AssetKind, CancelToken, ChannelId, ColorSpace,

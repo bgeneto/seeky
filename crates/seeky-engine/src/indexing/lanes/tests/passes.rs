@@ -155,7 +155,6 @@ fn semantic_coverage_reaches_complete_over_multiple_passes() {
     let governor = Governor::new(
         GovernorCeilings::default(),
         Arc::new(crate::indexing::SystemPower),
-        Arc::new(crate::indexing::CpuOnlyProvider),
         Arc::new(crate::indexing::EventBus::default()),
         control.clone(),
         Arc::new(crate::indexing::SystemClock),

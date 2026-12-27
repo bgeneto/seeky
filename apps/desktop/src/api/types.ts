@@ -439,11 +439,6 @@ export type GovernorStatus = {
   mode: string;
   reason: string;
   power: string;
-  indexing_provider: {
-    kind: string;
-    device: string | null;
-    ep: string | null;
-  };
   ceilings: {
     cpu_share_percent: number;
     memory_ceiling_bytes: number;

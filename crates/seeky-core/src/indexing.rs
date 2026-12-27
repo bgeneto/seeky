@@ -12,7 +12,7 @@
 
 use crate::RootId;
 use crate::extraction::PartialReason;
-use crate::infer::{GovernorHint, ProviderKind};
+use crate::infer::GovernorHint;
 use crate::storage::{ChannelId, GenerationId};
 use serde::{Deserialize, Serialize};
 
@@ -785,41 +785,6 @@ impl GovernorCeilings {
     }
 }
 
-/// The provider chosen for indexing, described without a `ProviderId` type.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ProviderIdentity {
-    /// Execution provider kind.
-    pub kind: ProviderKind,
-    /// Opaque device identity, for example `"0"`.
-    pub device: Option<String>,
-    /// Opaque execution-provider identity, for example `"openvino"`.
-    pub ep: Option<String>,
-}
-
-impl Default for ProviderIdentity {
-    fn default() -> Self {
-        Self {
-            kind: ProviderKind::Cpu,
-            device: None,
-            ep: None,
-        }
-    }
-}
-
-impl ProviderIdentity {
-    /// The CPU identity.
-    #[must_use]
-    pub fn cpu() -> Self {
-        Self::default()
-    }
-
-    /// Whether this identity is a discrete GPU.
-    #[must_use]
-    pub fn is_discrete_gpu(&self) -> bool {
-        matches!(self.kind, ProviderKind::WebGpu)
-    }
-}
-
 /// Governor state as of the last transition (SPEC-0007 §4.3).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GovernorStatus {
@@ -829,8 +794,6 @@ pub struct GovernorStatus {
     pub reason: ModeChangeReason,
     /// Power source observed.
     pub power: PowerSource,
-    /// Provider chosen for indexing.
-    pub indexing_provider: ProviderIdentity,
     /// Configured ceilings.
     pub ceilings: GovernorCeilings,
     /// Whether indexing may select a discrete GPU.
@@ -843,7 +806,6 @@ impl Default for GovernorStatus {
             mode: GovernorMode::Default,
             reason: ModeChangeReason::Restart,
             power: PowerSource::Unknown,
-            indexing_provider: ProviderIdentity::cpu(),
             ceilings: GovernorCeilings::default(),
             allow_discrete_gpu: false,
         }
@@ -1473,20 +1435,6 @@ mod tests {
         };
         let json = serde_json::to_string(&working).expect("serializes");
         assert!(json.contains("\"processor\":\"gpu\""), "{json}");
-    }
-
-    // SPEC-0007-R2: a discrete-GPU identity is the WebGPU provider.
-    #[test]
-    fn provider_identity_reports_discrete_gpu() {
-        assert!(!ProviderIdentity::cpu().is_discrete_gpu());
-        assert!(
-            ProviderIdentity {
-                kind: ProviderKind::WebGpu,
-                device: Some("0".into()),
-                ep: None,
-            }
-            .is_discrete_gpu()
-        );
     }
 
     // SPEC-0007-R31: the memory ceiling defaults to the R3 budget.

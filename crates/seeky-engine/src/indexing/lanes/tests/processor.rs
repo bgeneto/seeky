@@ -142,7 +142,6 @@ fn governor_of(control: &Control) -> Arc<Governor> {
     Governor::new(
         GovernorCeilings::default(),
         Arc::new(AcPower),
-        Arc::new(crate::indexing::CpuOnlyProvider),
         Arc::new(crate::indexing::EventBus::default()),
         control.clone(),
         Arc::new(crate::indexing::SystemClock),

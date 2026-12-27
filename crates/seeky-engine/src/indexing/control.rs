@@ -239,8 +239,8 @@ impl IndexControl {
 mod tests {
     use super::*;
     use crate::indexing::{
-        Control, CpuOnlyProvider, EventBus, FakeClock, IndexMetrics, JobExecution, LaneExecutor,
-        ReconcileConfig, ReconcileCoordinator, SchedulerConfig, SystemPower, UnknownMemory,
+        Control, EventBus, FakeClock, IndexMetrics, JobExecution, LaneExecutor, ReconcileConfig,
+        ReconcileCoordinator, SchedulerConfig, SystemPower, UnknownMemory,
     };
     use seeky_core::{GovernorCeilings, IndexJob, JobOutcome};
     use seeky_store::{StoreConfig, VolumeDiskSpace};
@@ -276,7 +276,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),

@@ -1,7 +1,7 @@
 # Say on the indexing cards whether the CPU or the GPU does the work
 
-- **Status:** in progress
-- **Owner:** llm:claude-opus-5-6
+- **Status:** done
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-27 (with the answers to Q1 and Q2)
 - **Updated:** 2026-12-27
 - **Branch:** plan/2026-12-27-cpu-or-gpu-badge
@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S4.1, the removal of the field that always says `cpu`; then every check of AGENTS.md §5 and the pull request.
+- **Next:** nothing. Every step is done. The check in the application, with a real GPU, is in the maintainer queue.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-engine --lib indexing::activity_tests`
-- **Notes for the next agent:** the spec text of S4.1 is reviewed and waits in `s4.1-spec-0007.patch`; apply it with `git apply` and delete it. Do not connect the badge to `governor.indexing_provider`. That field says `cpu` always (see Context).
+- **Notes for the next agent:** none.
 
 ## Context and goal
 
@@ -148,8 +148,8 @@ at the minimum window size.
 
 ### Wave 4 — One truth in the payload
 
-- [ ] S4.1 Remove `GovernorStatus.indexing_provider`, `ProviderIdentity`, `ProviderSelector`, and `CpuOnlyProvider`; the field of the log record
-  `governor.changed`; the mirror in `api/types.ts`. Amend SPEC-0007 R2, R3, and §4.3 in the same commit (`s4.1-spec-0007.patch`)
+- [x] S4.1 Remove `GovernorStatus.indexing_provider`, `ProviderIdentity`, `ProviderSelector`, and `CpuOnlyProvider`; the field of the log record
+  `governor.changed`; the mirror in `api/types.ts`. Amend SPEC-0007 R2, R3, and §4.3 in the same commit
 
 `allow_discrete_gpu` stays: the provider selection reads it (SPEC-0012-R9). The tests that hold R2 and R3 today use a fake selector that no build has. The
 rows get the tests of the real selection in `crates/seeky-core/src/provider/tests.rs`: `default_mode_never_selects_discrete_gpu_for_indexing`,
@@ -223,3 +223,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — S1.1 done: ADR-0122, R76, and R149 accepted by a delegated review after six changes. S2 and S3 are being written.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.1 and S3.2 done: the badge, its strings, five tests (748 frontend tests pass). Seen with the real styles in both themes and languages at a narrow width, not in the application; that check is in the maintainer queue.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.1 to S2.3 done: the lanes report the processor; nine tests, 1286 tests of `seeky-core` and `seeky-engine` pass, clippy is clean. The badge now has its value.
+- 2026-12-27 — llm:claude-opus-5-6 — S4.1 done, and the plan with it: the field, its selector, and its place in the log record are gone. Three tests of the removed selector became one of the flag that stays. All hardware-free checks of AGENTS.md §5 pass: 3557 Rust tests, 748 frontend tests, clippy with and without `hw-tests`, `cargo deny`, the spec and plan checks. The tests that need hardware (`hw-tests`) were compiled and not run.
