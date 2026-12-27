@@ -10081,7 +10081,9 @@ mod tests {
         let load_finishes = Mutex::new(load_finishes);
         lane.set_engine_factory(Arc::new(move || {
             reached.send(()).expect("the test waits");
-            load_finishes.lock().expect("gate").recv().expect("opened");
+            // The first load waits for the test. A later one finds the sender gone: the pass
+            // may load again after the release.
+            let _ = load_finishes.lock().expect("gate").recv();
             Some(StandInOcr::installed("ocr/loaded"))
         }));
         // Only a load holds the slot: the install makes the lane ready, and after the
@@ -10091,13 +10093,15 @@ mod tests {
         let picture = dir.join("scan.png");
         std::fs::write(&picture, b"made up").expect("picture");
         std::thread::scope(|scope| {
+            // Dropped when an assertion fails, so that the load never keeps the test waiting.
+            let finish = finish;
             scope.spawn(|| lane.step(1, &picture, &NoRows, &seeky_core::CancelToken::new()));
             load_reached
                 .recv_timeout(Duration::from_secs(120))
                 .expect("the load started");
             let before = engine.inner.control.changes();
             release_ocr_engine(&engine.inner);
-            finish.send(()).expect("the load waits");
+            drop(finish);
             let deadline = Instant::now() + Duration::from_secs(20);
             while engine.inner.control.changes() == before {
                 assert!(Instant::now() < deadline, "nobody was told of the release");
