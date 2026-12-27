@@ -22,6 +22,114 @@ Uma mensagem semelhante aparece quando dois aprovisionamentos se sobrepõem: só
 permitido um aprovisionador por diretório de dados, e o segundo indica que está
 ocupado e tem de esperar. Não elimine `seeky.db` com o Seeky em execução.
 
+## O índice de busca está danificado
+
+**Sintoma.** Ao iniciar, o Seeky mostra “O índice de busca está danificado.” e,
+abaixo, “O Seeky não consegue abri-lo, mas seus arquivos não foram afetados.
+Reconstrua o índice para voltar a usar o Seeky.” Os botões são **Reconstruir
+índice…** e **Abrir pasta de registros**.
+
+**Causa.** Partes do arquivo que guarda o índice não podem mais ser lidas como
+foram gravadas. Um disco com defeito, uma queda de energia ou outro programa que
+alterou o arquivo podem causar isso. Seus arquivos não são alterados. O índice é
+feito a partir deles, por isso pode ser feito de novo.
+
+O Seeky não vigia o índice enquanto está parado. O dano aparece quando o Seeky
+abre o índice, ou na única verificação que ele faz depois de não ter sido fechado
+normalmente. Se essa verificação encontrar um dano, **Arquivos locais** mostra
+“O índice de busca está danificado, por isso a indexação parou. Seus arquivos não
+foram afetados, e a busca pode continuar funcionando até você fechar o Seeky.
+Feche o Seeky e abra-o de novo. Se o índice não abrir, o Seeky oferece a
+reconstrução.” Para fechar o Seeky, escolha **Sair** no menu da bandeja. Fechar a
+janela não basta.
+
+### O que o botão faz
+
+**Reconstruir índice…** abre a pergunta “Reconstruir o índice de busca?”. O Seeky
+não exclui nada até você escolher **Excluir e reconstruir**. **Cancelar** ou a
+tecla Esc fecha a pergunta. O Seeky nunca reconstrói sozinho.
+
+A pergunta diz: “O Seeky exclui o índice danificado e o seu histórico de busca.
+Depois, suas pastas precisam ser indexadas de novo. Com muitos arquivos, isso
+pode levar horas; a busca por palavras-chave volta primeiro. Seus arquivos no
+disco não são alterados. Suas configurações e estas pastas são mantidas:”. Em
+seguida vem a lista das suas pastas.
+
+Depois que você confirma, o Seeky primeiro tenta abrir o índice mais uma vez. Se
+conseguir, usa o índice como está e não exclui nada. Se não conseguir, põe um
+índice novo no lugar do danificado e abre. Enquanto isso, mostra “Reconstruindo o
+índice…”. Se o Seeky parar no meio, por exemplo numa queda de energia, a próxima
+abertura tem o índice antigo ou o novo, nunca uma mistura.
+
+| O quê | Depois da reconstrução |
+|---|---|
+| Seus arquivos no disco | Não são alterados |
+| Suas pastas, se cada uma é monitorada e as subpastas ignoradas | Ficam |
+| Suas configurações, como **Ignorar por nome**, OCR e a opção do histórico | Ficam |
+| Modelos baixados, resultados do teste de velocidade, atalho, início com o sistema, tema, idioma, registros | Ficam |
+| Histórico de busca | Excluído |
+| O índice e o texto lido dos seus arquivos, também por OCR | Excluídos e depois feitos de novo a partir dos arquivos |
+
+Depois o Seeky indexa suas pastas de novo. Com muitos arquivos, isso pode levar
+horas. A busca por palavras-chave volta primeiro; a busca por significado é a que
+mais demora. A indexação começa sozinha. Se você a tinha pausado, retome-a em
+**Arquivos locais**.
+
+### Se as pastas não puderem ser lidas
+
+Nesse caso a pergunta tem outro texto: “O Seeky exclui o índice danificado e o
+seu histórico de busca. Ele não consegue ler a lista das suas pastas nem suas
+configurações. Depois, adicione suas pastas de novo e confira suas configurações,
+inclusive o que o Seeky deve ignorar. Seus arquivos no disco não são alterados.”
+
+Aqui não são mantidas nem as pastas nem as configurações. Depois da reconstrução:
+
+1. Confira as **Configurações**. As configurações de indexação, busca e
+   desempenho voltam ao padrão. Preencha **Ignorar por nome**, em
+   **Configurações › Indexação**, antes de adicionar pastas.
+2. Adicione suas pastas de novo em **Arquivos locais**.
+3. Defina de novo as **Subpastas ignoradas** de cada pasta.
+
+Até você fazer isso, o Seeky pode indexar arquivos que antes você tinha deixado
+de fora.
+
+A pergunta também pode abrir uma segunda vez, com este texto, depois que você
+confirmou a primeira. Isso quer dizer que as pastas não puderam mais ser lidas.
+Nada foi excluído.
+
+### Se a reconstrução não acontecer
+
+| O Seeky mostra | O que fazer |
+|---|---|
+| “Outro programa está usando o índice. Feche esse programa e tente de novo.” | Feche outro programa que possa estar com o arquivo aberto, como um programa de backup, um antivírus em varredura, um visualizador de banco de dados ou um segundo Seeky. Depois escolha **Reconstruir índice…** de novo |
+| “O disco está cheio. Nada foi excluído. Libere espaço e tente de novo.” | Libere espaço no disco que guarda os dados do Seeky e tente de novo |
+| “O Seeky não conseguiu reconstruir o índice. Os detalhes estão no registro local.” | Escolha **Sair** no menu da bandeja, abra o Seeky e tente de novo. Se falhar outra vez, use **Abrir pasta de registros** e [comunique o problema](#comunicar-um-problema) |
+
+Se a tela mostrar “O Seeky não conseguiu abrir o índice de busca.”, é outro caso,
+e não há botão para reconstruir. Siga o texto dessa tela e não apague nenhum
+arquivo.
+
+### Se acontecer de novo
+
+Verifique se o disco tem erros com as ferramentas do seu sistema. Um disco com
+defeito também pode danificar o índice novo.
+
+### Guardar uma cópia do arquivo danificado
+
+Isto é opcional. A reconstrução exclui o arquivo danificado, e o Seeky não guarda
+cópia. Se você quiser uma, faça antes de confirmar:
+
+1. Escolha **Sair** no menu da bandeja.
+2. Abra a pasta de dados: `%APPDATA%\ai.seeky.desktop` no Windows,
+   `~/.local/share/ai.seeky.desktop` no Linux.
+3. Copie `seeky.db`, e todos os outros arquivos dali cujo nome começa com
+   `seeky.db`, para uma pasta fora da pasta de dados.
+4. Abra o Seeky de novo e escolha **Reconstruir índice…**.
+
+A cópia tem texto dos seus documentos e o seu histórico de busca, e pode ser
+grande. Guarde-a só para você, não a anexe a uma issue e apague-a quando não
+precisar mais.
+
 ## A pesquisa semântica não está disponível ou os resultados dizem «BM25 only»
 
 **Sintoma.** Os resultados mostram a etiqueta `BM25 only`, nenhum resultado tem a
@@ -213,6 +321,9 @@ Para reiniciar, feche primeiro o Seeky e elimine o diretório. O arranque seguin
 não tem índice nem pastas; adicione-as e indexe-as de novo. Remover uma única
 pasta em **Local Files** elimina apenas os documentos indexados dessa pasta. Ver
 [Privacidade](privacy.md) para a lista completa.
+
+Se o Seeky disser que o índice de busca está danificado, não apague o
+diretório: veja [O índice de busca está danificado](#o-índice-de-busca-está-danificado).
 
 ## Comunicar um problema
 

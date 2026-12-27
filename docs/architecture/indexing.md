@@ -225,6 +225,18 @@ key; generations with equal build keys share the instance
 | Visual pack missing/corrupt | Visual lane pauses; text lanes and text search are unaffected; repair flow offered |
 | Undecodable or oversized image | No visual unit; file stays findable by name (and OCR text, if any); health records the reason |
 
+**A damaged database.** An open that meets damage returns the same typed error,
+also for a page that cannot be read, and leaves a marker that makes the next open
+check every page. After an unclean stop, one background check reads the pages; if
+it finds damage, indexing stops for the run and health says so
+([ADR-0096](../adr/0096-background-store-verification.md)). Nothing watches the
+database while Seeky is idle. Nothing rebuilds by itself: after the user confirms
+the action on the startup screen, the folders and settings are read from the
+damaged file into a new database, with one commit point, and everything else is
+made again from the files
+([ADR-0122](../adr/0122-a-damaged-index-is-rebuilt-on-request.md),
+[SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)-R82).
+
 ## 5. Metrics (owned by the benchmark program)
 
 - Files/s and MB/s extracted per format; passages/s embedded per provider;

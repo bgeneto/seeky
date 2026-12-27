@@ -326,7 +326,7 @@ the wave. No search or indexing path changes.
 - [ ] S3.2 Shell: the command, and a gate that can start again
 - [x] S3.3 Screen: states as a pure function, the button, the dialog, and the texts in en/pt
 - [x] S3.4 The health text of a running Seeky in en/pt
-- [ ] S3.5 User guide in en/pt, `docs/architecture/indexing.md` §4, and the manual check for
+- [x] S3.5 User guide in en/pt, `docs/architecture/indexing.md` §4, and the manual check for
       the maintainer queue
 
 **Acceptance:** the user gets from a damaged index to the working app in the same window,
@@ -479,3 +479,5 @@ Answered on 2026-12-26: (a) for all three (D1).
   Linux had refused the set-up of one test of S1.4; repaired here.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.4 done: `quarantine_and_recreate` is gone; each of its three tests
   has its proof in the tests of the rebuild. seeky-store 595 passed, 0 failed.
+- 2026-12-27 — llm:claude-opus-5-6 — S3.5 done: user guide en/pt, architecture, and the manual check in the
+  maintainer queue. Its recipe for damaging a copy was not tried yet.
