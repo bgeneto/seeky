@@ -279,25 +279,17 @@ fn full_speed_places_indexing_threads() -> TestResult {
 /// The hint of a running engine on a computer with 2 performance cores of 2 threads each and
 /// 8 efficient cores.
 fn assert_indexing_is_planned(mode: GovernorMode, threads: usize, cores: CoreChoice) -> TestResult {
-    let dir = TestDir::new(&format!("plan-places-{mode:?}"))?;
-    let model = Model::new(&dir)?;
-    let stand_ins = StandIns {
-        cpu: Some(HostCpu::without_placing(hybrid())),
-        power: Some(Arc::new(Power(Mutex::new(PowerSource::Ac)))),
-        ..model.stand_ins()
-    };
-    let engine =
-        Engine::open_with_stand_ins_for_test(config(&dir), Arc::new(NoopEvents), stand_ins)?;
-    engine.index_control().set_mode(mode)?;
-    let hint = engine.index_control().hint();
+    let machine = Machine::open(&format!("plan-places-{mode:?}"))?;
+    // A file that is being read keeps full speed in force: without work it ends by itself.
+    let file = machine.start_a_long_file("long.txt", CPU)?;
+    machine.set_mode(mode)?;
+    let hint = machine.engine.index_control().hint();
+    file.gate.open();
+    file.indexing.join().unwrap();
     assert_eq!(hint.indexing_threads, threads);
     assert_eq!(hint.indexing_placement.cores, cores);
-    assert_eq!(
-        hint.indexing_placement,
-        thread_plan(&hybrid(), mode, Processor::Cpu).placement
-    );
-    engine.shutdown()?;
-    Ok(())
+    assert_eq!(hint.indexing_placement, placement_of(mode));
+    machine.close()
 }
 
 fn hybrid() -> CpuTopology {
@@ -320,10 +312,13 @@ fn a_mode_change_keeps_the_search_session() -> TestResult {
     let machine = Machine::open("plan-keeps-model")?;
     let loads = |workload| machine.model.loads(CPU, workload);
     let [queries, indexing] = [Workload::Query, Workload::Indexing].map(loads);
+    // A file that is being read keeps full speed in force: without work it ends by itself.
+    let file = machine.start_a_long_file("long.txt", CPU)?;
     machine.set_mode(GovernorMode::FullSpeed)?;
     assert_eq!(machine.engine.index_control().mode_change_rebuilds(), 1);
     assert!(machine.finds_the_first_file());
-    machine.add("second.txt", "jardim ")?;
+    file.gate.open();
+    file.indexing.join().unwrap();
     machine.wait_for_vectors();
     assert_eq!(loads(Workload::Query), queries, "the same search session");
     assert!(loads(Workload::Indexing) > indexing);
@@ -378,10 +373,12 @@ fn full_speed_that_ends_by_itself_moves_the_lane() -> TestResult {
             assert!(wait_until(|| control.mode().mode == GovernorMode::Default));
         }
         on_the_card.open();
-        assert!(wait_until(|| control.mode().mode == GovernorMode::Default));
+        // The mode reads as changed a moment before the change is complete; the hook marks
+        // its end.
+        assert!(wait_until(|| control.mode_change_rebuilds() == hooks + 1));
+        assert_eq!(control.mode().mode, GovernorMode::Default);
         assert_eq!(control.mode().reason, end);
         assert_eq!(control.hint(), economical);
-        assert_eq!(control.mode_change_rebuilds(), hooks + 1);
         // On battery the semantic lane rests.
         *machine.power.0.lock().unwrap() = PowerSource::Ac;
         file.indexing.join().unwrap();
