@@ -123,6 +123,29 @@ Mean power of the processor package during the runs, other programs included:
 | OCR, card | 50 to 59 W | 50 to 87 W |
 | OCR, CPU | 149 to 154 W | 105 to 122 W |
 
+## 5. After S1.2: the whole engine, and more threads
+
+The whole engine on the CPU, 901 files of `sdc-s` of all formats (729 have text to index; not the files of section 1), a fresh index for each run, in
+this order. Other programs were running.
+
+| Build | Mode | Time | Processor time | Busy cores |
+|---|---|---:|---:|---:|
+| before | default | 15.0 s | 165 s | 10.9 |
+| after | default | 11.6 s | 47 s | 4.0 |
+| after | full | 11.3 s | 46 s | 4.1 |
+| before | full | 21.4 s | 458 s | 21.4 |
+| after | full | 13.2 s | 48 s | 3.7 |
+| after | default | 12.5 s | 47 s | 3.8 |
+
+Threads without spinning, 3 rounds of 2.5 s, median and range. Builds of other programs ran at the same time, so the rates are lower than in section 4:
+
+| Threads | Text model, passages/s | Busy cores | OCR, pages/s | Busy cores |
+|---:|---:|---:|---:|---:|
+| 4 | | | 1.82 (1.57 to 1.91) | 2.6 |
+| 8 | 52.8 (47.7 to 57.8) | 6.2 | 2.20 (1.89 to 2.35) | 3.9 |
+| 12 | 59.3 (57.3 to 63.8) | 8.5 | 2.18 (2.05 to 2.49) | 4.5 |
+| 24 | 75.3 (73.6 to 75.4) | 14.5 | 2.43 (2.38 to 2.65) | 5.9 |
+
 ## Limits
 
 - Runs of 4 to 7 s; the counter of the whole package includes all other programs.
