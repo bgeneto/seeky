@@ -253,7 +253,8 @@ fn print_usage() {
            seeky-bench blind   --index <dir> --queries <file> --lists <file> [--config <path>] [--depth <1..=50>]\n\
            seeky-bench blind   --baseline <lists> --candidate <lists> --output <dir>\n\
            seeky-bench blind   --score <answers.json> --key <key.json>\n\
-           seeky-bench ocr     --pages <dir> --output <dir> [--repetitions <n>] [--no-text <n>] [--backend <cpu|webgpu|auto>] [--corpus <id> --config <path> --data-dir <dir>]\n\
+           seeky-bench ocr     --pages <dir> --output <dir> [--repetitions <n>] [--no-text <n>] [--backend <cpu|webgpu|auto>] [--corpus <id> --config <path> --data-dir <dir>] [--text-dir <empty dir>]\n\
+                               --text-dir writes the recognized text of each page under its number, outside every Git repository; for public test pages only. Without it no text is written.\n\
            seeky-bench idle    --config <path> --data-dir <empty dir> --output <dir> [--seconds <n>] [--samples <n>] [--soak-seconds <n>]\n\
            seeky-bench modes   --work <text|ocr> --backend <cpu|webgpu> --threads <n> [--cores <any|efficient|performance>] [--quality <system|eco|high>] [--cpu-sets] [--seconds <1..=120>] [--pages <dir>] --output <dir>\n\
            seeky-bench modes   --work engine --backend <cpu|webgpu> --mode <default|full> --folder <dir> --data-dir <empty dir> --output <dir>\n\
@@ -808,12 +809,14 @@ fn command_ocr(paths: &BenchPaths, args: &[String]) -> Result<()> {
         "--queries",
         "--search-repetitions",
         "--backend",
+        "--text-dir",
     ];
     common_metadata_allowed(&mut allowed);
     let parsed = parse_flags(args, &allowed)?;
     let options = ocr::OcrOptions {
         pages: PathBuf::from(parsed.required("--pages")?),
         output: PathBuf::from(parsed.required("--output")?),
+        text_dir: parsed.value("--text-dir").map(PathBuf::from),
         repetitions: match parsed.value("--repetitions") {
             Some(value) => perf::parse_positive("--repetitions", value, 1_000)?,
             None => 5,

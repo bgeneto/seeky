@@ -21,6 +21,7 @@ lines, the oldest released versions move to
 
 ### Added
 
+- For developers: `seeky-bench ocr --text-dir` writes the recognized text of public test pages, and `ocr_compare` in `tools/model-export` scores OCR models on 420 pages in six languages.
 - For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.
 - For developers: `seeky-bench perf --indexing-mode full` measures searches while Seeky indexes at full speed.
 - For developers: ADR-0125 says which threads, cores, and graphics card each speed mode of indexing uses, and ADR-0126 measures I3 at full speed. ADR-0127 gives a file 40 s instead of 20 s to be read in the default mode.
