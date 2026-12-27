@@ -577,10 +577,29 @@ export function FoldersView({
                     }),
                   })}
                 </span>
-                {activity && (
-                  <span className="lane-activity">
-                    {t(activity.key, activity.values)}
-                  </span>
+                {(activity || lane.processor) && (
+                  <div className="lane-work">
+                    {activity && (
+                      <span className="lane-activity">
+                        {t(activity.key, activity.values)}
+                      </span>
+                    )}
+                    {/* A label, not a control (SPEC-0014-R149). The sentence
+                        is the tooltip and the screen reader's text. */}
+                    {lane.processor && (
+                      <span className="pill muted lane-processor">
+                        <span
+                          aria-hidden="true"
+                          title={t(lane.processor.hintKey)}
+                        >
+                          {t(lane.processor.labelKey)}
+                        </span>
+                        <span className="sr-only">
+                          {t(lane.processor.hintKey)}
+                        </span>
+                      </span>
+                    )}
+                  </div>
                 )}
                 {eta && <span className="lane-eta">{eta}</span>}
                 {lane.pausedKey && (

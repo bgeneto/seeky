@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1 to S2.3 in the engine and S3.1, S3.2 on the screen: both are being written in the working tree, in separate files.
+- **Next:** S2.1 to S2.3 in the engine, being written in the working tree. The screen (S3) is ready and shows nothing until the engine sends the field.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-engine --lib indexing::activity_tests`
 - **Notes for the next agent:** the spec text of S4.1 is reviewed and waits in `s4.1-spec-0007.patch`; apply it with `git apply` and delete it. Do not connect the badge to `governor.indexing_provider`. That field says `cpu` always (see Context).
@@ -129,8 +129,8 @@ The tests of R49 stay as they are. No benchmark: no budget can change.
 
 ### Wave 3 — The screen shows it
 
-- [ ] S3.1 `processor` in `api/types.ts` and in `laneView` (`indexing/status.ts`); an unknown or absent value gives `null`
-- [ ] S3.2 The badge in `FoldersView.tsx`, with the existing `.pill` style and the theme tokens; the strings in en and pt; `CHANGELOG.md`; the manual
+- [x] S3.1 `processor` in `api/types.ts` and in `laneView` (`indexing/status.ts`); an unknown or absent value gives `null`
+- [x] S3.2 The badge in `FoldersView.tsx`, with the existing `.pill` style and the theme tokens; the strings in en and pt; `CHANGELOG.md`; the manual
   check in the maintainer queue. R149 becomes Implemented
 
 | Key | en | pt |
@@ -221,3 +221,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — plan written, from a report of the maintainer and a read of the code. Nothing was run in the application.
 - 2026-12-27 — maintainer — approved; Q1: no, Q2: yes. llm:claude-opus-5-6 starts S1.1.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.1 done: ADR-0122, R76, and R149 accepted by a delegated review after six changes. S2 and S3 are being written.
+- 2026-12-27 — llm:claude-opus-5-6 — S3.1 and S3.2 done: the badge, its strings, five tests (748 frontend tests pass). Seen with the real styles in both themes and languages at a narrow width, not in the application; that check is in the maintainer queue.
