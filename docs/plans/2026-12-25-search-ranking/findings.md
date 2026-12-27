@@ -166,6 +166,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C63 | A confirmation on the closed half could never be finished with two systems: the first exposure changed the hash of the judgment set, and one completed system closed the confirmation for the others. My run also hid the ledger from Git, so the check for a clean tree did not see it; SPEC-0003 §4.11 wants it committed between two runs | E | S4.12 (corrected; the ledger is in the repository) |
 | C64 | SPEC-0003 §4.11 and the tool differed in three points: a system whose run failed after the exposure could never be resumed, a new confirmation was accepted while another was not complete, and the hash that a declaration needs for the closed half was printed nowhere | P | corrected with C66, before the pull request of Wave 4 |
 | C65 | The option `length.dense_min_tokens` refuses a whole search when one passage has a negative cosine. It is older than this plan and off by default | P | S8.5: the option leaves (ADR-0118) |
+| C69 | On the copy of the real index the slowest searches ask for a code with a number: up to 0.4 s, nearly all of it in the full text | M | S6.10 measured it; plan `2026-12-27-very-large-indexes`, S1.1 |
 | C66 | A search without a letter or digit (`???`, one emoji) failed while the search by meaning is on: the new score made no row for a query without a word. Found by the independent reader of Wave 4 | P | corrected with a test, before the pull request of Wave 4 |
 
 ## D. Speed and wasted work
@@ -202,6 +203,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | E8 | It helped today's order (words of the content in first place: 21 → 39 %). On the new score it takes away 1.2 points on average when it is added, and 9.7 when it replaces the order | M | S4.10, S7.3 |
 | E9 | The blocking search keeps its read snapshot while the reranker works; whoever clears the history waits. The screen uses sessions, which do not | M | S7.2 |
 | E10 | On WebGPU a call of the reranker takes at least 10 pairs, whatever the configuration says, and no spec said so | M | S1.10: SPEC-0010-R45 says it |
+| E13 | With the time limit, a small computer gives the reranker to about one search in ten: after a slow try it is skipped for 8 searches, then tried again (SPEC-0010-R67) | M | **No**: that is how the rule works. The reranker is off by default and adds 0.7 points (ADR-0119) |
 | E11 | With the reranker on, the same search can give another order: when the computer is busy, the time limit (S6) skips the reranker or cuts what it reads. 187 questions asked again got other places; without the limit, 127 questions got the same places in 8 rounds of 8 | M | S1.7: a measurement of the order has no limit. S7.1 counts how often the limit skips it, S7.3 decides with it |
 | E12 | The time limit of the reranker (500 ms, S6) counted from the start of its own stage and not from the submission of the query, so a search could take longer than S6 | M | S7.2 |
 
