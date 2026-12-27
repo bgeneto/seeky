@@ -84,6 +84,11 @@ impl IndexControl {
         self.governor.hint()
     }
 
+    /// See [`Governor::announce_change`].
+    pub(crate) fn announce_change(&self) {
+        self.governor.announce_change();
+    }
+
     /// See [`Governor::at_normal_speed`].
     pub(crate) fn at_normal_speed(&self) -> NormalSpeed<'_> {
         self.governor.at_normal_speed()

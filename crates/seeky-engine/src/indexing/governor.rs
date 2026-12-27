@@ -226,9 +226,9 @@ impl Drop for NormalSpeed<'_> {
     }
 }
 
-/// Runs when full speed began or ended, or a pause ended: the sessions of the
-/// indexing may belong elsewhere now (SPEC-0012-R55, R56). It may run on a lane
-/// thread, so it returns at once.
+/// Runs when full speed began or ended, a pause ended, or the power source
+/// changed: the sessions of the indexing may belong elsewhere now
+/// (SPEC-0012-R9, R55, R56). It may run on a lane thread, so it returns at once.
 pub(crate) type ModeChangeHook = Arc<dyn Fn() + Send + Sync>;
 
 /// The governor.
@@ -242,7 +242,7 @@ pub struct Governor {
     power_poll: PowerPoll,
     cpu: HostCpu,
     mode_change_hook: Mutex<Option<ModeChangeHook>>,
-    /// How often the hook was due.
+    /// How often a change of the mode ran the hook.
     mode_change_rebuilds: AtomicU64,
     /// Published changes so far. Work that keeps a session over many windows or
     /// pages compares it, to know when to ask for the session again.
@@ -327,9 +327,17 @@ impl Governor {
         self.mode_change_rebuilds.load(Ordering::SeqCst)
     }
 
-    /// How many changes of the mode or of the power source were published.
+    /// How many changes were published: of the mode, of the power source, and
+    /// those that [`Self::announce_change`] tells.
     pub(crate) fn changes(&self) -> u64 {
         self.changes.load(Ordering::SeqCst)
+    }
+
+    /// A setting moved a session of the indexing: work that keeps one over many
+    /// windows or pages asks for it again (SPEC-0012-R56).
+    pub(crate) fn announce_change(&self) {
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        self.control.wake();
     }
 
     /// Where the threads of the indexing belong in the mode in force.
@@ -437,7 +445,7 @@ impl Governor {
             // start on battery (§5.1). Only the lane pause follows the mode.
             (previous, apply_energy(&mut state, observed, observed))
         };
-        let status = self.publish(previous, mode);
+        let status = self.publish(previous, mode, false);
         if lanes_changed {
             self.emit_lane_pauses();
         }
@@ -459,7 +467,7 @@ impl Governor {
             let lanes_changed = apply_energy(&mut state, power, power);
             (state.status.mode, lanes_changed)
         };
-        self.publish(GovernorMode::FullSpeed, mode);
+        self.publish(GovernorMode::FullSpeed, mode, false);
         if lanes_changed {
             self.emit_lane_pauses();
         }
@@ -473,7 +481,7 @@ impl Governor {
     /// change to it emits typed lane events.
     pub fn refresh_power(&self) -> GovernorStatus {
         let observed = self.power.current();
-        let (status_changed, mode_before, mode, lanes_changed) = {
+        let (power_changed, mode_before, mode, lanes_changed) = {
             let Ok(mut state) = self.state.write() else {
                 return self.status();
             };
@@ -481,15 +489,10 @@ impl Governor {
             let mode_before = state.status.mode;
             let lanes_changed = apply_energy(&mut state, previous, observed);
             let mode = state.status.mode;
-            (
-                previous != observed || mode != mode_before,
-                mode_before,
-                mode,
-                lanes_changed,
-            )
+            (previous != observed, mode_before, mode, lanes_changed)
         };
-        let status = if status_changed {
-            self.publish(mode_before, mode)
+        let status = if power_changed || mode != mode_before {
+            self.publish(mode_before, mode, power_changed)
         } else {
             self.status()
         };
@@ -952,13 +955,21 @@ impl Governor {
     /// Recompute the discrete-GPU constraint, emit the mode event, let the
     /// sessions follow, and wake the lanes. Called after every state change,
     /// without a lock of the governor held.
-    fn publish(&self, previous: GovernorMode, mode: GovernorMode) -> GovernorStatus {
+    fn publish(
+        &self,
+        previous: GovernorMode,
+        mode: GovernorMode,
+        power_changed: bool,
+    ) -> GovernorStatus {
         self.recompute_discrete_gpu();
         let status = self.status();
         self.emit_mode_changed(&status);
-        // Full speed began or ended, or a pause ended. A pause changes no
-        // session: the lanes rest (SPEC-0012-R56).
-        if previous != mode && mode != GovernorMode::Paused {
+        // Full speed began or ended, a pause ended, or the computer was plugged
+        // in or out. A pause changes no session: the lanes rest (SPEC-0012-R56).
+        if (previous != mode || power_changed) && mode != GovernorMode::Paused {
+            if previous != mode {
+                self.mode_change_rebuilds.fetch_add(1, Ordering::SeqCst);
+            }
             self.run_mode_change_hook();
         }
         // After the hook: a lane that sees the new count asks for its session
@@ -969,7 +980,6 @@ impl Governor {
     }
 
     fn run_mode_change_hook(&self) {
-        self.mode_change_rebuilds.fetch_add(1, Ordering::SeqCst);
         let hook = self
             .mode_change_hook
             .lock()

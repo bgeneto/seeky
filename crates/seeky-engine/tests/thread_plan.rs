@@ -9,13 +9,16 @@
 mod common;
 
 use common::model::{Gate, Model, Step};
+use common::ocr::{CountingOcrEngine, ocr_lane};
 use common::{NoopEvents, TestDir, TestResult, config, wait_until};
 use seeky_core::{
-    CoreChoice, CpuTopology, GovernorMode, LogicalCpu, ModeChangeReason, PowerSource, Processor,
-    ProviderKind, ProviderPolicy, RelPath, SearchHit, SearchRequest, ThreadPlacement, ThreadPlacer,
-    Workload, thread_plan,
+    CoreChoice, CpuTopology, GovernorMode, LogicalCpu, ModeChangeReason, OcrEngine, PowerSource,
+    Processor, ProviderKind, ProviderPolicy, RelPath, SearchHit, SearchRequest, ThreadPlacement,
+    ThreadPlacer, Workload, thread_plan,
 };
-use seeky_engine::indexing::{ChangeKind, FileChangeEvent, HostCpu, PowerStatus, ReconcileScope};
+use seeky_engine::indexing::{
+    ChangeKind, FileChangeEvent, HostCpu, OcrRunConfig, PowerStatus, ReconcileScope,
+};
 use seeky_engine::{Engine, StandIns};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -491,4 +494,78 @@ fn the_load_that_a_search_can_wait_for_runs_at_normal_speed() -> TestResult {
         machine.asks.wait_for(&[SEMANTIC], economical);
     }
     machine.close()
+}
+
+// SPEC-0012-R9, R56: the switch for the card reaches a file that is being read: its next window
+// runs where the switch says.
+#[test]
+fn turning_the_switch_off_moves_a_long_file_off_the_card() -> TestResult {
+    let machine = Machine::open_with_a_card("plan-switch-off")?;
+    machine.engine.set_use_gpu_for_background_indexing(true)?;
+    let file = machine.start_a_long_file("long.txt", CARD)?;
+    let on_the_cpu = machine.model.hold(Step::Run, CPU, Workload::Indexing);
+    machine.engine.set_use_gpu_for_background_indexing(false)?;
+    file.gate.open();
+    on_the_cpu.wait_until_reached();
+    assert_eq!(
+        machine.engine.index_control().mode().mode,
+        GovernorMode::Default
+    );
+    let on_the_card = machine.texts(CARD);
+    on_the_cpu.open();
+    file.indexing.join().unwrap();
+    machine.wait_for_vectors();
+    assert_eq!(machine.texts(CARD), on_the_card, "the rest is on the CPU");
+    machine.close()
+}
+
+fn an_ocr_engine() -> Arc<dyn OcrEngine> {
+    Arc::new(CountingOcrEngine::new("made up"))
+}
+
+// SPEC-0012-R9, R56: what the card may do changes when the computer is unplugged or plugged
+// in, so the OCR engine of the time before goes, also in the same mode.
+#[test]
+fn losing_the_power_moves_ocr_off_the_card() -> TestResult {
+    let dir = TestDir::new("plan-ocr-power")?;
+    let model = Model::new(&dir)?;
+    let power = Arc::new(Power(Mutex::new(PowerSource::Ac)));
+    let ocr = ocr_lane(OcrRunConfig::default());
+    ocr.set_engine_factory(Arc::new(|| Some(an_ocr_engine())));
+    let stand_ins = StandIns {
+        ocr: Some(Arc::clone(&ocr)),
+        power: Some(Arc::clone(&power) as Arc<dyn PowerStatus>),
+        ..model.stand_ins()
+    };
+    let engine =
+        Engine::open_with_stand_ins_for_test(config(&dir), Arc::new(NoopEvents), stand_ins)?;
+    let folder = dir.join("folder");
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(folder.join("first.txt"), "fatura ")?;
+    engine.index_path(&folder)?;
+    let change = FileChangeEvent {
+        root_id: engine.list_roots()?[0].id.clone(),
+        rel_path: RelPath("first.txt".into()),
+        kind: ChangeKind::Modified,
+        observed_at_ms: 0,
+        file_key: None,
+    };
+
+    for source in [PowerSource::Battery, PowerSource::Ac] {
+        ocr.install(an_ocr_engine());
+        *power.0.lock().unwrap() = source;
+        // A lane reads the power source when it wakes, at most once a second.
+        assert!(
+            wait_until(|| {
+                engine.submit_index_change_for_test(change.clone());
+                ocr.active_provider().is_none()
+            }),
+            "{source:?}: the engine stays loaded"
+        );
+        let control = engine.index_control();
+        assert_eq!(control.mode().mode, GovernorMode::Default);
+        assert_eq!(control.mode_change_rebuilds(), 0, "the mode did not change");
+    }
+    engine.shutdown()?;
+    Ok(())
 }

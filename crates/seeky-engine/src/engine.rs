@@ -1325,9 +1325,9 @@ fn build_installed_ocr_engine(
 }
 
 /// Let the sessions of the indexing follow a change of mode (SPEC-0012-R55,
-/// R56): full speed began or ended, or a pause ended. It may run on a lane
-/// thread, so it loads nothing and waits for nothing. Nothing here persists a
-/// mode.
+/// R56): full speed began or ended, a pause ended, or the power source changed.
+/// It may run on a lane thread, so it loads nothing and waits for nothing.
+/// Nothing here persists a mode.
 fn follow_mode_change(state: &Inner) {
     reselect_text_model(state);
     release_ocr_engine(state);
@@ -5319,6 +5319,10 @@ impl Engine {
         // the flag actually changed (SPEC-0012-R49).
         if changed && self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
+        }
+        // Last, so that a file that is being read now finds both of them.
+        if changed {
+            self.inner.control.announce_change();
         }
         Ok(enabled)
     }
