@@ -46,7 +46,6 @@ pub(crate) fn governor_changed(status: &GovernorStatus) {
         mode = status.mode.as_str(),
         reason = status.reason.as_str(),
         power = ?status.power,
-        indexing_provider = ?status.indexing_provider.kind,
         allow_discrete_gpu = status.allow_discrete_gpu,
         "governor changed"
     );

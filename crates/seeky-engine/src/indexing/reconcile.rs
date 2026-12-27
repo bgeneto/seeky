@@ -1467,7 +1467,7 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            use crate::indexing::{Clock, Control, CpuOnlyProvider, SystemPower};
+            use crate::indexing::{Clock, Control, SystemPower};
             let dir =
                 std::env::temp_dir().join(format!("seeky-reconcile-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -1483,7 +1483,6 @@ mod tests {
             let governor = Governor::new(
                 seeky_core::GovernorCeilings::default(),
                 Arc::new(SystemPower),
-                Arc::new(CpuOnlyProvider),
                 events.clone(),
                 control.clone(),
                 clock.clone(),

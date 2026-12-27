@@ -1938,6 +1938,14 @@ body.resizing {
   font-size: 11px;
 }
 
+/* The activity line and its CPU or GPU badge, which wraps below a long one. */
+.lane-work {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 6px;
+}
+
 .capability-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));

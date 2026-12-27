@@ -10,7 +10,7 @@
 //! preempts them or their scope is cancelled (R6, R12).
 
 use super::batching::plan_window;
-use super::{Control, IndexMetrics, JobExecution, JobKey, LaneExecutor};
+use super::{Control, IndexMetrics, JobExecution, JobKey, LaneExecutor, LaneWork};
 use crate::indexing::governor::Governor;
 use seeky_core::{
     Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature, GenerationId,
@@ -976,12 +976,18 @@ impl FileLaneExecutor {
             if self.control.benchmark_quiesced() {
                 return super::BatchExecution::single(JobExecution::interrupted());
             }
-            activity.set(Some(LaneActivity::Embedding {
-                done: u32::try_from(cursor)
-                    .unwrap_or(u32::MAX)
-                    .saturating_add(hits)
-                    .saturating_add(u32::try_from(skipped).unwrap_or(u32::MAX)),
-                total: u32::try_from(passages.len()).unwrap_or(u32::MAX),
+            // The provider is asked here, between two windows, where this
+            // worker holds no session lock: a status read only copies the
+            // answer (SPEC-0007-R76).
+            activity.set(Some(LaneWork {
+                activity: LaneActivity::Embedding {
+                    done: u32::try_from(cursor)
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(hits)
+                        .saturating_add(u32::try_from(skipped).unwrap_or(u32::MAX)),
+                    total: u32::try_from(passages.len()).unwrap_or(u32::MAX),
+                },
+                processor: embedder.indexing_provider().processor(),
             }));
             let hint = self.sync_embedder_hint(embedder.as_ref(), self.governor.hint());
             let max_window = hint.indexing_max_batch_size.max(1);
@@ -1783,6 +1789,7 @@ mod tests {
 
     mod outcomes;
     mod passes;
+    mod processor;
 
     const EXTRACTION_RANGES: [&str; 4] = [
         "Atlas marks the beginning of this synthetic document for search.",
@@ -1909,7 +1916,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             Arc::new(crate::indexing::EventBus::default()),
             control.clone(),
             Arc::new(crate::indexing::SystemClock),
@@ -2258,7 +2264,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             Arc::new(crate::indexing::EventBus::default()),
             control.clone(),
             Arc::new(crate::indexing::SystemClock),
@@ -2638,7 +2643,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             Arc::new(crate::indexing::EventBus::default()),
             control.clone(),
             Arc::new(crate::indexing::SystemClock),
@@ -2819,7 +2823,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             Arc::new(crate::indexing::EventBus::default()),
             control.clone(),
             Arc::new(crate::indexing::SystemClock),
@@ -2875,7 +2878,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             Arc::new(crate::indexing::EventBus::default()),
             control.clone(),
             Arc::new(crate::indexing::SystemClock),
@@ -2932,7 +2934,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             Arc::new(crate::indexing::EventBus::default()),
             control.clone(),
             Arc::new(crate::indexing::SystemClock),
@@ -3005,7 +3006,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             Arc::new(crate::indexing::EventBus::default()),
             control.clone(),
             Arc::new(crate::indexing::SystemClock),
@@ -3255,7 +3255,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             Arc::new(crate::indexing::EventBus::default()),
             control.clone(),
             Arc::new(crate::indexing::SystemClock),
@@ -3439,7 +3438,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             Arc::new(crate::indexing::EventBus::default()),
             control.clone(),
             Arc::new(crate::indexing::SystemClock),
@@ -3692,7 +3690,6 @@ mod tests {
             let governor = Governor::new(
                 GovernorCeilings::default(),
                 Arc::new(crate::indexing::SystemPower),
-                Arc::new(crate::indexing::CpuOnlyProvider),
                 Arc::new(crate::indexing::EventBus::default()),
                 control.clone(),
                 Arc::new(crate::indexing::SystemClock),
@@ -3827,7 +3824,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             Arc::new(crate::indexing::EventBus::default()),
             control.clone(),
             Arc::new(crate::indexing::SystemClock),
@@ -4008,7 +4004,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             Arc::new(crate::indexing::EventBus::default()),
             control.clone(),
             Arc::new(crate::indexing::SystemClock),

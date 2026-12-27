@@ -10,7 +10,7 @@ use super::energy::{PowerPoll, decide_energy};
 use super::{Clock, Control, EventBus, IndexerError};
 use seeky_core::{
     GovernorCeilings, GovernorHint, GovernorMode, GovernorStatus, IndexerEvent, Lane, LaneStatus,
-    ModeChangeReason, PauseReason, PowerSource, ProviderIdentity,
+    ModeChangeReason, PauseReason, PowerSource,
 };
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -172,7 +172,6 @@ struct GovernorState {
 pub struct Governor {
     state: RwLock<GovernorState>,
     power: Arc<dyn PowerStatus>,
-    providers: Arc<dyn ProviderSelector>,
     events: Arc<EventBus>,
     control: Control,
     clock: Arc<dyn Clock>,
@@ -188,7 +187,6 @@ impl Governor {
     pub(crate) fn new(
         ceilings: GovernorCeilings,
         power: Arc<dyn PowerStatus>,
-        providers: Arc<dyn ProviderSelector>,
         events: Arc<EventBus>,
         control: Control,
         clock: Arc<dyn Clock>,
@@ -206,9 +204,8 @@ impl Governor {
             power: observed,
             ceilings,
             allow_discrete_gpu: false,
-            indexing_provider: ProviderIdentity::cpu(),
         };
-        let governor = Arc::new(Self {
+        Arc::new(Self {
             state: RwLock::new(GovernorState {
                 status,
                 paused_by_user: start_paused,
@@ -224,14 +221,11 @@ impl Governor {
                 crawl_window_active: false,
             }),
             power,
-            providers,
             events,
             control,
             clock,
             power_poll: PowerPoll::default(),
-        });
-        governor.recompute_provider();
-        governor
+        })
     }
 
     /// The current state.
@@ -804,27 +798,23 @@ impl Governor {
         self.state.write().map_err(|_| IndexerError::ModeRejected)
     }
 
-    /// Recompute the provider constraint, emit the mode event, and wake the
+    /// Recompute the discrete-GPU constraint, emit the mode event, and wake the
     /// lanes. Called after every state change.
     fn publish(&self) -> GovernorStatus {
-        self.recompute_provider();
+        self.recompute_discrete_gpu();
         let status = self.status();
         self.emit_mode_changed(&status);
         self.control.wake();
         status
     }
 
-    fn recompute_provider(&self) {
+    fn recompute_discrete_gpu(&self) {
         let Ok(mut state) = self.state.write() else {
             return;
         };
-        // `full_speed` may use the fastest validated provisioned provider; every
-        // other mode forbids a discrete GPU for indexing (SPEC-0007-R2, R3).
-        let power = state.status.power;
-        let allow = state.status.mode == GovernorMode::FullSpeed;
-        let identity = self.providers.select(state.status.mode, power, allow);
-        state.status.allow_discrete_gpu = allow;
-        state.status.indexing_provider = identity;
+        // Only `full_speed` sets the flag (SPEC-0007-R2, R3). Without it the
+        // provider layer decides by its own rule (SPEC-0012-R9).
+        state.status.allow_discrete_gpu = state.status.mode == GovernorMode::FullSpeed;
     }
 
     fn emit_mode_changed(&self, status: &GovernorStatus) {
@@ -878,37 +868,6 @@ fn lane_index(lane: Lane) -> usize {
         Lane::Semantic => 1,
         Lane::Visual => 2,
     }
-}
-
-/// Default provider selector: the CPU only, which is what the as-built engine
-/// provisions (SPEC-0012 owns a measured choice later).
-#[derive(Debug, Default)]
-pub struct CpuOnlyProvider;
-
-impl ProviderSelector for CpuOnlyProvider {
-    fn select(
-        &self,
-        _mode: GovernorMode,
-        _power: PowerSource,
-        allow_discrete_gpu: bool,
-    ) -> ProviderIdentity {
-        // The flag is honoured; without a discrete-GPU provider there is nothing
-        // to select, so the CPU identity is returned either way.
-        let _ = allow_discrete_gpu;
-        ProviderIdentity::cpu()
-    }
-}
-
-/// Where the governor gets the selected identity from (SPEC-0007 §4.3,
-/// SPEC-0012 owns the measured choice).
-pub trait ProviderSelector: Send + Sync {
-    /// The provider identity to report for indexing.
-    fn select(
-        &self,
-        mode: GovernorMode,
-        power: PowerSource,
-        allow_discrete_gpu: bool,
-    ) -> ProviderIdentity;
 }
 
 /// A token bucket over one measurement window (SPEC-0007-R32).
@@ -983,35 +942,6 @@ mod tests {
         }
     }
 
-    /// A selector that honours `allow_discrete_gpu` and reports a discrete GPU
-    /// whenever it is allowed, so a governor that leaks the flag is caught.
-    struct FakeProviders;
-
-    impl ProviderSelector for FakeProviders {
-        fn select(
-            &self,
-            mode: GovernorMode,
-            power: PowerSource,
-            allow_discrete_gpu: bool,
-        ) -> ProviderIdentity {
-            if allow_discrete_gpu && mode == GovernorMode::FullSpeed {
-                return ProviderIdentity {
-                    kind: seeky_core::ProviderKind::WebGpu,
-                    device: Some("0".into()),
-                    ep: None,
-                };
-            }
-            if power.is_battery() {
-                return ProviderIdentity {
-                    kind: seeky_core::ProviderKind::OpenVino,
-                    device: None,
-                    ep: Some("openvino".into()),
-                };
-            }
-            ProviderIdentity::cpu()
-        }
-    }
-
     fn build_governor(
         power: Arc<dyn PowerStatus>,
         start_paused: bool,
@@ -1020,7 +950,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             power,
-            Arc::new(FakeProviders),
             events.clone(),
             Control::new(),
             Arc::new(SystemClock),
@@ -1056,38 +985,23 @@ mod tests {
         assert_eq!(second.status().reason, ModeChangeReason::Restart);
     }
 
-    // SPEC-0007-R2: default never selects a discrete GPU.
+    // SPEC-0007-R2, SPEC-0007-R3
     #[test]
-    fn default_mode_never_selects_discrete_gpu() {
-        let (governor, _) = build_governor(ac(), false);
-        assert!(!governor.status().allow_discrete_gpu);
-        assert!(!governor.status().indexing_provider.is_discrete_gpu());
-        assert!(!governor.hint().allow_discrete_gpu);
-    }
-
-    // SPEC-0007-R2: on battery the governor prefers an efficient provider.
-    #[test]
-    fn battery_prefers_efficient_provider() {
-        let power = FakePower(std::sync::Mutex::new(PowerSource::Battery));
-        let (governor, _) = build_governor(Arc::new(power), false);
-        assert_eq!(governor.status().power, PowerSource::Battery);
-        assert!(!governor.hint().allow_discrete_gpu);
-        assert!(!governor.status().indexing_provider.is_discrete_gpu());
-        assert_eq!(
-            governor.status().indexing_provider.ep.as_deref(),
-            Some("openvino")
-        );
-    }
-
-    // SPEC-0007-R3: full speed allows the fastest validated provider.
-    #[test]
-    fn full_speed_allows_fastest_validated_provider() {
+    fn the_governor_allows_a_discrete_gpu_only_at_full_speed() {
+        // Default, on mains power and on battery.
+        for source in [PowerSource::Ac, PowerSource::Battery] {
+            let power = FakePower(std::sync::Mutex::new(source));
+            let (governor, _) = build_governor(Arc::new(power), false);
+            assert_eq!(governor.status().mode, GovernorMode::Default);
+            assert_eq!(governor.status().power, source);
+            assert!(!governor.status().allow_discrete_gpu);
+            assert!(!governor.hint().allow_discrete_gpu);
+        }
         let (governor, _) = build_governor(ac(), false);
         let status = governor
             .set_mode(GovernorMode::FullSpeed)
             .expect("full speed");
         assert!(status.allow_discrete_gpu);
-        assert!(status.indexing_provider.is_discrete_gpu());
         assert!(governor.hint().allow_discrete_gpu);
         assert!(
             governor.hint().indexing_max_batch_size
@@ -1364,7 +1278,6 @@ mod tests {
                 ..GovernorCeilings::default()
             },
             power.clone(),
-            Arc::new(FakeProviders),
             events,
             Control::new(),
             Arc::new(SystemClock),
@@ -1389,7 +1302,6 @@ mod tests {
                 ..GovernorCeilings::default()
             },
             power,
-            Arc::new(FakeProviders),
             events.clone(),
             Control::new(),
             clock,

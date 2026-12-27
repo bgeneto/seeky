@@ -3692,7 +3692,6 @@ impl Engine {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             events_bus.clone(),
             control_channel.clone(),
             clock.clone(),
@@ -3756,7 +3755,7 @@ impl Engine {
                     }),
                     report_activity: Arc::new({
                         let control = control_channel.clone();
-                        move |activity| control.set_activity(Lane::Semantic, activity)
+                        move |work| control.set_activity(Lane::Semantic, work)
                     }),
                     benchmark_quiesced: Arc::new({
                         let control = control_channel.clone();
