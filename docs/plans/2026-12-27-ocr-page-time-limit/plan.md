@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.3: remove the code of `guard.rs` that only tests used; R18 to Implemented; the changelog
+- **Next:** the gate of wave 2 (O1, O2, and the drawing time of scans), the hw-tests, and S3.1, the proof in the app
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-extract ocr::`
 - **Notes for the next agent:** the measurements below come from a throw-away program; it is not in the repository
@@ -126,7 +126,7 @@ the rule that ADR-0127 has for the text extraction. That ADR left out OCR; its l
 - [x] S2.2 The engine gives each page its time by the mode, counts a page over it as `Failed { Timeout }`, and contains a
   panic of a page. A pass with failed pages writes one line to the log: how many pages failed for which reason, no name
   and no path
-- [ ] S2.3 `guard.rs` loses the code that only tests used; the index of the specs and the changelog
+- [x] S2.3 `guard.rs` loses the code that only tests used; the index of the specs and the changelog
 
 **Gate:** O1 (time for a page) and O2 (memory) of `seeky-bench ocr`, before and after on the same pages; the change must
 stay inside the noise of repeated runs for O1 and must not raise the peak for O2.
@@ -209,3 +209,5 @@ None for the maintainer.
   asks for the first time, so waiting for the lock does not use them up. All checks pass (3,733 tests); next S2.2
 - 2026-12-27 — llm:claude-opus-5-6 — S2.2: 20 s or 40 s by the mode, asked for each page; a panic ends the page, and one while
   the file is opened ends that file; one line in the log for a pass with failed pages. All checks pass; next S2.3
+- 2026-12-27 — llm:claude-opus-5-6 — S2.3: the unused guard is gone, `guard.rs` is `outcome.rs` now, R18 is Implemented. All
+  checks pass; next the gate and S3.1

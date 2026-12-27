@@ -138,11 +138,6 @@ impl PageImage {
         image.tracker = Some(flight.enter());
         Ok(image)
     }
-
-    #[must_use]
-    pub fn byte_len(&self) -> u64 {
-        u64::try_from(self.rgb.len()).unwrap_or(u64::MAX)
-    }
 }
 
 /// Counts live [`PageImage`] values for the concurrency tests.
@@ -230,19 +225,6 @@ pub trait PageRasterizer: Send + Sync {
     fn page_count(&self) -> Result<u32, RasterError>;
 }
 
-/// What one candidate step produced. `E` is the file-level abort of the guard.
-pub(crate) enum RasterStep<E> {
-    Ready(PageImage),
-    Failed(RasterError),
-    Stop(E),
-}
-
-/// Attempts plus an optional file-level stop.
-pub(crate) struct RasterDrive<E> {
-    pub attempts: Vec<RasterAttempt>,
-    pub stopped: Option<E>,
-}
-
 /// Rasterize only `candidates`, one page per call, holding at most
 /// `config.concurrency` images.
 pub fn rasterize_candidates(
@@ -250,58 +232,29 @@ pub fn rasterize_candidates(
     candidates: &[u32],
     rasterizer: &dyn PageRasterizer,
     config: &OcrRasterConfig,
-    on_page: impl FnMut(&PageImage),
-) -> Vec<RasterAttempt> {
-    drive_candidates(
-        pages,
-        candidates,
-        config,
-        |page, request| -> RasterStep<()> {
-            match rasterizer.render(page, request) {
-                Ok(image) => RasterStep::Ready(image),
-                Err(error) => RasterStep::Failed(error),
-            }
-        },
-        on_page,
-    )
-    .attempts
-}
-
-pub(crate) fn drive_candidates<E>(
-    pages: &[u32],
-    candidates: &[u32],
-    config: &OcrRasterConfig,
-    mut step: impl FnMut(u32, &RasterRequest<'_>) -> RasterStep<E>,
     mut on_page: impl FnMut(&PageImage),
-) -> RasterDrive<E> {
+) -> Vec<RasterAttempt> {
     let request = config.request();
     let slots = usize::from(config.concurrency.max(1));
     let mut held: Vec<PageImage> = Vec::new();
-    let mut drive = RasterDrive {
-        attempts: Vec::new(),
-        stopped: None,
-    };
+    let mut attempts = Vec::new();
     for page in selected_pages(pages, candidates) {
         while held.len() >= slots {
             held.remove(0);
         }
-        match step(page, &request) {
-            RasterStep::Stop(error) => {
-                drive.stopped = Some(error);
-                break;
+        let drawn = rasterizer
+            .render(page, &request)
+            .and_then(|image| apply_spatial_recipe(image, &request));
+        match drawn {
+            Ok(image) => {
+                on_page(&image);
+                attempts.push(RasterAttempt::Rendered { page });
+                held.push(image);
             }
-            RasterStep::Failed(error) => drive.attempts.push(RasterAttempt::Failed { page, error }),
-            RasterStep::Ready(image) => match apply_spatial_recipe(image, &request) {
-                Ok(image) => {
-                    on_page(&image);
-                    drive.attempts.push(RasterAttempt::Rendered { page });
-                    held.push(image);
-                }
-                Err(error) => drive.attempts.push(RasterAttempt::Failed { page, error }),
-            },
+            Err(error) => attempts.push(RasterAttempt::Failed { page, error }),
         }
     }
-    drive
+    attempts
 }
 
 fn selected_pages(pages: &[u32], candidates: &[u32]) -> Vec<u32> {
@@ -505,8 +458,6 @@ fn place_on_canvas(image: &image::RgbImage, width: u32, height: u32) -> image::R
 #[derive(Debug, Default)]
 pub(crate) struct RecordingRasterizer {
     pub pages: Mutex<Vec<u32>>,
-    pub dpis: Mutex<Vec<u16>>,
-    pub recipes: Mutex<Vec<Option<String>>>,
     pub flight: Option<Arc<Flight>>,
 }
 
@@ -520,14 +471,6 @@ impl PageRasterizer for RecordingRasterizer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(page);
-        self.dpis
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(request.dpi);
-        self.recipes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(request.recipe.map(|recipe| recipe.recipe_id.clone()));
         let rgb = vec![9, 8, 7];
         if let Some(flight) = &self.flight {
             PageImage::tracked(
