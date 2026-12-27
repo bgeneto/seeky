@@ -10,14 +10,15 @@ mod common;
 
 use common::{NoopEvents, TestDir, TestResult, config};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, GovernorHint, GovernorMode, ImageInput, InferError,
-    Modality, ModelRole, OcrCapabilityIdentity, OcrEngine, OcrPageText, Precision, ProviderKind,
-    SearchRequest, TaggedVector, TextEmbedder,
+    ActiveModelDescriptor, CancelToken, DocumentFormat, ExtractRecipe, FileSignature, GovernorHint,
+    GovernorMode, ImageInput, InferError, Modality, ModelRole, OcrCapabilityIdentity, OcrEngine,
+    OcrPageText, Precision, ProviderKind, SearchRequest, TaggedVector, TextEmbedder,
 };
 use seeky_engine::Engine;
 use seeky_engine::indexing::{
     DocumentRasterizers, NoMemoryPressure, OcrLane, OcrPassHooks, OcrRunConfig, SystemClock,
 };
+use seeky_store::{FileRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -220,6 +221,14 @@ fn open_test_engine(test_dir: &TestDir) -> (Engine, Arc<PixelKeyedOcrEngine>) {
     (engine, ocr)
 }
 
+fn open_store(test_dir: &TestDir) -> Result<Store, Box<dyn std::error::Error>> {
+    let data = config(test_dir).data_dir;
+    Ok(Store::open(
+        StoreConfig::new(data.clone()),
+        Arc::new(VolumeDiskSpace::new(data)),
+    )?)
+}
+
 fn wait_for_idle(engine: &Engine) {
     let control = engine.index_control();
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -370,6 +379,90 @@ fn disabling_image_ocr_removes_image_entries_only() -> TestResult {
         after_lease.hits
     );
     engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R62, SPEC-0009-R20: an update may ask for every image to be read once
+// more. What the OCR found stays, and no image goes through the OCR again.
+#[test]
+fn an_image_that_is_read_once_more_keeps_its_ocr_text() -> TestResult {
+    let test_dir = TestDir::new("img-ocr-recipe")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(corpus.join("bill.bmp"), make_bmp(160, 160, 220, 40, 40))?;
+    std::fs::write(corpus.join("photo.bmp"), make_bmp(160, 160, 30, 120, 200))?;
+    let (engine, ocr) = open_test_engine(&test_dir);
+    engine.set_image_ocr(true)?;
+    common::settle_class_changes(&engine);
+    engine.index_path(&corpus)?;
+    wait_for_idle(&engine);
+    assert_eq!(ocr.calls(), 2);
+    engine.shutdown()?;
+
+    let image = |version| {
+        Some(ExtractRecipe {
+            format: DocumentFormat::Image,
+            version,
+        })
+    };
+    let names = ["bill", "photo"];
+    // As an older version left them.
+    let store = open_store(&test_dir)?;
+    let root = store.read()?.list_roots()?.remove(0);
+    for name in names {
+        let path = std::path::Path::new(&root.path).join(format!("{name}.bmp"));
+        let sig = FileSignature::from_metadata(&std::fs::metadata(&path)?);
+        let file = FileRecord {
+            root_id: root.id.clone(),
+            path,
+            title: name.into(),
+            ext: "bmp".into(),
+            size: sig.size,
+            modified: sig.modified_ns / 1_000_000_000,
+            modified_ns: sig.modified_ns,
+            file_key: None,
+            language: None,
+            doc_context: None,
+            lossy_replacements: 0,
+            extract_recipe: image(1),
+            content: String::new(),
+        };
+        let command = WriteCommand::CommitFile {
+            file,
+            passages: Vec::new(),
+            jobs_done: Vec::new(),
+        };
+        store.writer().submit(command)?.wait()?;
+    }
+    let command = WriteCommand::RecordRootExtractRecipes {
+        root_id: root.id.clone(),
+        recipes: "{}".into(),
+    };
+    store.writer().submit(command)?.wait()?;
+    store.shutdown()?;
+
+    let (engine, ocr) = open_test_engine(&test_dir);
+    engine
+        .index_control()
+        .wait_for_reconcile(Duration::from_secs(60))
+        .expect("the check of the start");
+    wait_for_idle(&engine);
+    assert_eq!(ocr.calls(), 0, "no image goes through the OCR again");
+    let hits = engine.search(&search_req("Fatura energia eletrica"))?.hits;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].path.ends_with("bill.bmp"));
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    for name in names {
+        let file = snapshot
+            .file_id_by_rel_path(&root.id, &format!("{name}.bmp"))?
+            .expect(name);
+        assert_eq!(snapshot.file_extract_recipe(file)?, image(2), "{name}");
+    }
+    drop(snapshot);
+    store.shutdown()?;
     Ok(())
 }
 

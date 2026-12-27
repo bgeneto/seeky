@@ -16,8 +16,8 @@
 use super::Clock;
 use super::ocr::{
     OcrActiveIdentity, OcrAvailability, OcrAvailabilitySignal, OcrEngineSlot, OcrFileProvenance,
-    OcrMemorySignal, OcrOutcome, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore,
-    OcrRunConfig, OcrWrite, RasterPages,
+    OcrInterrupt, OcrMemorySignal, OcrOutcome, OcrPass, OcrPassHooks, OcrPassRequest,
+    OcrProvenanceStore, OcrRunConfig, OcrWrite, RasterPages,
 };
 use seeky_core::{
     CancelToken, GovernorMode, ImageOcrFilterConfig, OcrEngine, OcrFailure, OcrFileOutcome,
@@ -53,9 +53,13 @@ pub trait OcrRasterizers: Send + Sync {
         true
     }
 
-    /// The document's page renderer and its page count, or `None` when this
-    /// build cannot rasterize the document at all.
-    fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)>;
+    /// The document's page renderer and its page count.
+    ///
+    /// # Errors
+    ///
+    /// [`RasterError::Unreadable`] when the file cannot be read right now, and
+    /// any other error when this build cannot rasterize the document at all.
+    fn rasterizer(&self, path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError>;
 }
 
 /// The production source: PDFium for a PDF, nothing for anything else.
@@ -83,14 +87,12 @@ impl OcrRasterizers for PdfiumPages {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
     }
 
-    fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-        if !self.supports_path(path) {
-            return None;
-        }
-        let library = self.library.clone()?;
+    fn rasterizer(&self, path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+        let library = self.library.clone().filter(|_| self.supports_path(path));
+        let library = library.ok_or(RasterError::Render)?;
         let rasterizer = PdfiumRasterizer::new(library, path.to_path_buf());
-        let count = rasterizer.page_count().ok()?;
-        Some((Arc::new(rasterizer) as Arc<dyn PageRasterizer>, count))
+        let count = rasterizer.page_count()?;
+        Ok((Arc::new(rasterizer), count))
     }
 }
 
@@ -125,11 +127,12 @@ impl PageRasterizer for ImagePageRasterizer {
         if page != 1 {
             return Err(RasterError::Render);
         }
-        let metadata = std::fs::metadata(&self.path).map_err(|_| RasterError::Render)?;
+        let unreadable = |error: std::io::Error| RasterError::Unreadable(error.kind());
+        let metadata = std::fs::metadata(&self.path).map_err(unreadable)?;
         if metadata.len() > ImageDecodeCaps::PROVISIONAL_MAX_BYTES {
             return Err(RasterError::TooLarge);
         }
-        let bytes = std::fs::read(&self.path).map_err(|_| RasterError::Render)?;
+        let bytes = std::fs::read(&self.path).map_err(unreadable)?;
         let caps = ImageDecodeCaps {
             max_pixels: request.max_pixels,
             max_bytes: ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
@@ -139,6 +142,7 @@ impl PageRasterizer for ImagePageRasterizer {
             ImageDecodeError::UnsupportedImage | ImageDecodeError::DecodeFailed => {
                 RasterError::Render
             }
+            ImageDecodeError::Unreadable(kind) => RasterError::Unreadable(kind),
         })?;
         PageImage::new(
             1,
@@ -159,14 +163,11 @@ impl OcrRasterizers for ImagePages {
         is_supported_image_path(path)
     }
 
-    fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+    fn rasterizer(&self, path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
         if !self.supports_path(path) {
-            return None;
+            return Err(RasterError::Render);
         }
-        Some((
-            Arc::new(ImagePageRasterizer::new(path.to_path_buf())) as Arc<dyn PageRasterizer>,
-            1,
-        ))
+        Ok((Arc::new(ImagePageRasterizer::new(path.to_path_buf())), 1))
     }
 }
 
@@ -193,7 +194,7 @@ impl OcrRasterizers for DocumentRasterizers {
         self.pdfium.supports_path(path) || self.images.supports_path(path)
     }
 
-    fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+    fn rasterizer(&self, path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
         if self.pdfium.supports_path(path) {
             self.pdfium.rasterizer(path)
         } else {
@@ -250,6 +251,9 @@ pub enum OcrStep {
     /// The pass stopped before a page because the governor paused or the work
     /// was cancelled: the job stays pending (R22, R25).
     Deferred,
+    /// The file cannot be read right now. Nothing is recorded about it, and the
+    /// caller tries again later (SPEC-0007-R10).
+    Unreadable(std::io::ErrorKind),
     /// `commit_ocr` failed with a store error; caller must defer with backoff
     /// instead of settling the job as `Skipped { Empty }`.
     StoreFailed,
@@ -500,7 +504,8 @@ impl OcrLane {
             return OcrStep::NotRun;
         }
         let (rasterizer, count) = match self.rasterizers.rasterizer(path) {
-            None => {
+            Err(RasterError::Unreadable(kind)) => return OcrStep::Unreadable(kind),
+            Err(RasterError::Render | RasterError::TooLarge) => {
                 return self.record_terminal_outcome(
                     file_id,
                     store,
@@ -509,14 +514,14 @@ impl OcrLane {
                     },
                 );
             }
-            Some((_, 0)) => {
+            Ok((_, 0)) => {
                 return self.record_terminal_outcome(
                     file_id,
                     store,
                     OcrFileOutcome::Ocred { pages: 0 },
                 );
             }
-            Some(pair) => pair,
+            Ok(pair) => pair,
         };
         let pages: Vec<u32> = (1..=count).collect();
         // Every page is a candidate because the file has no text layer at all;
@@ -545,6 +550,9 @@ impl OcrLane {
             self.pass
                 .run_with_image_filter(request, !content_changed, image_filter.as_ref());
         match outcome {
+            OcrOutcome::Deferred {
+                interrupt: OcrInterrupt::Unreadable(kind),
+            } => OcrStep::Unreadable(kind),
             OcrOutcome::Deferred { .. } => OcrStep::Deferred,
             OcrOutcome::Finished(finished) if finished.store_failed => OcrStep::StoreFailed,
             OcrOutcome::Finished(finished) => OcrStep::Ran(finished.summary),
@@ -648,8 +656,8 @@ mod tests {
     }
     struct OnePageRasterizers;
     impl OcrRasterizers for OnePageRasterizers {
-        fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-            Some((Arc::new(OnePageRasterizer), 1))
+        fn rasterizer(&self, _path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+            Ok((Arc::new(OnePageRasterizer), 1))
         }
     }
     struct FixedOcrEngine(OcrCapabilityIdentity);
@@ -918,14 +926,20 @@ mod tests {
     fn unrasterizable_or_zero_page_supported_file_records_terminal_provenance() {
         struct FailingRasterizers;
         impl OcrRasterizers for FailingRasterizers {
-            fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-                None
+            fn rasterizer(
+                &self,
+                _path: &Path,
+            ) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+                Err(RasterError::Render)
             }
         }
         struct ZeroPageRasterizers;
         impl OcrRasterizers for ZeroPageRasterizers {
-            fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-                Some((Arc::new(OnePageRasterizer), 0))
+            fn rasterizer(
+                &self,
+                _path: &Path,
+            ) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+                Ok((Arc::new(OnePageRasterizer), 0))
             }
         }
         struct RecordingStore {
@@ -1398,8 +1412,11 @@ mod tests {
             fn supports_path(&self, _path: &Path) -> bool {
                 true
             }
-            fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-                None
+            fn rasterizer(
+                &self,
+                _path: &Path,
+            ) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+                Err(RasterError::Render)
             }
         }
         struct RecordingStore {
@@ -1518,7 +1535,16 @@ mod tests {
         assert_eq!(page.page, 1);
         assert_eq!((page.width, page.height), (2, 2));
         assert_eq!(page.rgb.len(), 12);
-        let _ = std::fs::remove_file(&img_path);
+
+        // SPEC-0009 §5.6: a picture without a picture in it is broken; about one
+        // that cannot be read nothing is known.
+        std::fs::write(&img_path, "no picture").expect("write");
+        let broken = rasterizer.render(1, &request).map(|_| ());
+        assert_eq!(broken, Err(RasterError::Render));
+        std::fs::remove_file(&img_path).expect("remove");
+        let gone = rasterizer.render(1, &request).map(|_| ());
+        let kind = std::io::ErrorKind::NotFound;
+        assert_eq!(gone, Err(RasterError::Unreadable(kind)));
     }
 
     // SPEC-0009-R38 (ADR-0078 D2): irrelevant / short OCR text on a standalone

@@ -79,7 +79,6 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::MoveFile { .. }
         | WriteCommand::RenamePrefix { .. }
         | WriteCommand::RecordRootExtractRecipes { .. }
-        | WriteCommand::PruneMissing { .. }
         | WriteCommand::PruneJobs { .. }
         | WriteCommand::PruneDeadRows
         | WriteCommand::FinishJob { .. }

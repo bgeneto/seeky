@@ -185,6 +185,9 @@ impl Drop for FlightGuard {
 /// Why one page was not rasterized. No path and no pixels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RasterError {
+    /// The file cannot be read right now: another program holds it, or its disk
+    /// went away. This says nothing about the page.
+    Unreadable(std::io::ErrorKind),
     /// PDFium or the page could not be rendered.
     Render,
     /// The DPI size or the recipe canvas exceeds the pixel cap.

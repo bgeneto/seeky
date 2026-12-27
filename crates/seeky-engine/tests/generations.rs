@@ -12,12 +12,13 @@
 
 mod common;
 
+use common::volume::{GIB, Volume};
 use common::{NoopEvents, TestDir, config};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
-    ProviderKind, TaggedVector, TextEmbedder, UnitRef,
+    ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, PauseReason,
+    Precision, ProviderKind, TaggedVector, TextEmbedder, UnitRef,
 };
-use seeky_engine::{Engine, SearchRequest};
+use seeky_engine::{Engine, SearchRequest, StandIns, TestWatchEvent};
 use seeky_store::{
     BackendDefaults, FileRecord, GenerationId, GenerationRecipe, Store, StoreConfig,
     TEXT_CHUNKING_KEY, TEXT_INPUT_RECIPE_VERSION, VectorChoice, VolumeDiskSpace, WriteCommand,
@@ -404,6 +405,146 @@ fn search_continues_through_model_swap() -> common::TestResult {
             })
             .is_ok_and(|response| response.semantic_used)
     }));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R39, SPEC-0007-R33: the disk has no room for the index of a new model.
+// The model is loaded all the same, the old index answers, the user sees what waits,
+// and the build goes on by itself when there is room.
+#[test]
+fn the_index_of_a_new_model_waits_for_room() -> common::TestResult {
+    type Happens = fn(&Volume);
+    let low: Happens = |volume| volume.free.store(GIB - 1, Ordering::SeqCst);
+    let waits = Some(PauseReason::DiskFull);
+    // Only a full disk stops the other files too.
+    for (what, runs, happens, paused) in [
+        ("low before it begins", false, low, [None, waits, None]),
+        ("low while it runs", true, low, [None, waits, None]),
+        (
+            "full right after it began",
+            false,
+            |volume| volume.refuse_after(1),
+            [waits, waits, None],
+        ),
+    ] {
+        let test_dir = TestDir::new("generations-no-room")?;
+        let corpus = test_dir.join("corpus");
+        write(&corpus.join("one.txt"), "The first note is about renewal.")?;
+        let embedder = |space: &str| {
+            let descriptor = FakeEmbedder::descriptor(space, ProviderKind::Cpu, Precision::Fp32);
+            FakeEmbedder::new(Arc::default(), descriptor)
+        };
+        let volume = Volume::new();
+        let stand_ins = StandIns {
+            embedder: Some(Arc::new(embedder("fake/space-a"))),
+            volume: Some((Arc::new(volume.clone()), volume.hooks())),
+            ..StandIns::default()
+        };
+        let engine = Engine::open_with_stand_ins_for_test(
+            config(&test_dir),
+            Arc::new(NoopEvents),
+            stand_ins,
+        )?;
+        engine.index_path(&corpus)?;
+        let lanes = || engine.index_control().status().lanes;
+        assert!(wait_until(|| lanes().iter().all(|lane| lane.pending == 0)));
+        let before = active_of(&engine);
+        // No commit of the start is still to come.
+        let _ = engine.store_commit_seq_for_test();
+
+        let gate = Gate::new();
+        if !runs {
+            happens(&volume);
+        }
+        let model = Arc::new(embedder("fake/space-b").gated(gate.clone()));
+        engine.install_embedder_for_test(model)?;
+        if runs {
+            assert!(gate.wait_entered(Duration::from_secs(30)), "{what}");
+            happens(&volume);
+        }
+        gate.release();
+        let now = || lanes().map(|lane| lane.paused);
+        assert!(wait_until(|| now() == paused), "{what}: {:?}", lanes());
+        let search = || {
+            engine.search(&SearchRequest {
+                query: "renewal".into(),
+                limit: Some(5),
+            })
+        };
+        assert_eq!(search()?.hits.len(), 1, "{what}");
+        assert_eq!(active_of(&engine), before, "{what}");
+
+        volume.make_room();
+        // The end of a search wakes the lanes, which look at the disk.
+        search()?;
+        assert!(wait_until(|| active_of(&engine) != before), "{what}");
+        assert!(search()?.semantic_used, "{what}");
+        assert_eq!(now(), [None; 3], "{what}");
+        assert_eq!(lanes().map(|lane| lane.failed), [0; 3], "{what}");
+        engine.shutdown()?;
+    }
+    Ok(())
+}
+
+// SPEC-0006-R34, SPEC-0007-R21: a file that is new or that changes while a build
+// runs gets its vectors in the generation being built too, so that the build
+// ends without a restart.
+#[test]
+fn files_that_change_during_a_build_reach_the_new_generation() -> common::TestResult {
+    let test_dir = TestDir::new("generations-change-during-build")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus.join("one.txt"), "The first note is about renewal.")?;
+    write(
+        &corpus.join("two.txt"),
+        "The second note is about a budget.",
+    )?;
+    let recorder = Arc::new(Recorder::default());
+    let embedder = |space: &str| {
+        let descriptor = FakeEmbedder::descriptor(space, ProviderKind::Cpu, Precision::Fp32);
+        FakeEmbedder::new(recorder.clone(), descriptor)
+    };
+    let engine = Engine::open_with_embedder_for_test(
+        config(&test_dir),
+        Arc::new(NoopEvents),
+        Arc::new(embedder("fake/space-a")),
+    )?;
+    let root = engine.add_root(&corpus)?;
+    engine.set_root_watching(&root.id, false)?;
+    engine.index_path(&corpus)?;
+    let idle = || {
+        let lanes = engine.index_control().status().lanes;
+        lanes[0].pending + lanes[1].pending == 0
+    };
+    assert!(wait_until(idle), "{:?}", engine.index_control().status());
+    let before = active_of(&engine);
+
+    let gate = Gate::new();
+    engine.install_embedder_for_test(Arc::new(embedder("fake/space-b").gated(gate.clone())))?;
+    assert!(gate.wait_entered(Duration::from_secs(30)), "the build runs");
+    let watched = Path::new(&root.path);
+    write(
+        &watched.join("one.txt"),
+        "The first note is now about an office atlas.",
+    )?;
+    write(&watched.join("three.txt"), "The third note is new.")?;
+    engine.submit_watch_events_for_test(
+        &root.id,
+        vec![
+            TestWatchEvent::Modify(watched.join("one.txt")),
+            TestWatchEvent::Create(watched.join("three.txt")),
+        ],
+    )?;
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(30)));
+    assert!(wait_until(|| engine.index_control().status().lanes[0]
+        .pending
+        == 0));
+    gate.release();
+    assert!(
+        wait_until(|| active_of(&engine) != before),
+        "the build ends: {:?}",
+        engine.index_control().status()
+    );
     engine.shutdown()?;
     Ok(())
 }

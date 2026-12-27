@@ -24,7 +24,6 @@ use seeky_core::{
     Modality, NewJob, RootId, StoreComponent,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
@@ -269,13 +268,6 @@ pub enum WriteCommand {
         /// Most orphan records (or backfilled cache rows) per batch.
         limit: u32,
     },
-    /// Delete the files of one root that are not in `keep`.
-    PruneMissing {
-        /// Root identifier.
-        root_id: String,
-        /// Absolute paths that still exist.
-        keep: Vec<PathBuf>,
-    },
     /// Return up to `pages` freelist pages to the filesystem (SPEC-0007-R54).
     /// Issued by idle maintenance after a cache-orphan sweep or generation GC;
     /// `auto_vacuum = INCREMENTAL` is set when a v11 database is created.
@@ -345,7 +337,6 @@ impl WriteCommand {
             Self::CacheEmbeddings { entries, .. } => 1 + entries.len(),
             Self::EnqueueJobs(jobs) => 1 + jobs.len(),
             Self::Settings(pairs) => 1 + pairs.len(),
-            Self::PruneMissing { keep, .. } => 1 + keep.len(),
             Self::RemovePaths { rel_paths, .. } => 1 + rel_paths.len(),
             _ => 1,
         }
@@ -1698,10 +1689,6 @@ fn apply_one(
             );
             Ok(())
         }
-        WriteCommand::PruneMissing { root_id, keep } => {
-            delta.queue_changed = true;
-            prune_missing(conn, root_id, keep, touched, touched_vectors, outbox, delta)
-        }
         WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(conn, *pages, inner),
         // Handled in the maintenance partition, outside any write transaction.
         WriteCommand::WarmHighDf | WriteCommand::StampClean | WriteCommand::MergeLexical { .. } => {
@@ -2988,37 +2975,6 @@ fn delete_file_with(
     delta.files -= i64::try_from(deleted).unwrap_or(0);
     delta.passages -= i64::try_from(passages.len()).unwrap_or(0);
     touched.insert(file_id);
-    Ok(())
-}
-
-fn prune_missing(
-    conn: &Connection,
-    root_id: &str,
-    keep: &[PathBuf],
-    touched: &mut BTreeSet<i64>,
-    touched_vectors: &mut BTreeSet<i64>,
-    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
-    delta: &mut UnitDelta,
-) -> Result<()> {
-    let keep: std::collections::HashSet<String> = keep
-        .iter()
-        .map(|path| path.to_string_lossy().to_string())
-        .collect();
-    let existing: Vec<(i64, String)> = {
-        let mut statement = conn
-            .prepare("SELECT id, path FROM files WHERE root_id = ?1")
-            .map_err(sqlite_to_store_error)?;
-        statement
-            .query_map(params![root_id], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?
-    };
-    for (id, path) in existing {
-        if !keep.contains(&path) {
-            delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
-        }
-    }
     Ok(())
 }
 

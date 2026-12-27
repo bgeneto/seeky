@@ -911,11 +911,19 @@ struct Handle {
 /// and would keep a sender clone alive, so the thread would never exit.
 pub(crate) struct RegistryGuard {
     key: PathBuf,
+    readers: Arc<crate::reader::ReaderPool>,
 }
 
 impl Drop for RegistryGuard {
     fn drop(&mut self) {
-        registry().remove(&self.key);
+        let mut open = registry();
+        // The entry can be that of a store that was opened after this one.
+        if open
+            .get(&self.key)
+            .is_some_and(|handle| Arc::ptr_eq(&handle.readers, &self.readers))
+        {
+            open.remove(&self.key);
+        }
     }
 }
 
@@ -939,14 +947,15 @@ pub(crate) fn install(
     db_path: &Path,
 ) -> Arc<RegistryGuard> {
     let key = canonical_key(db_path);
+    let readers = Arc::clone(&inner.readers);
     registry().insert(
         key.clone(),
         Handle {
             writer: writer.clone(),
-            readers: Arc::clone(&inner.readers),
+            readers: Arc::clone(&readers),
         },
     );
-    Arc::new(RegistryGuard { key })
+    Arc::new(RegistryGuard { key, readers })
 }
 
 fn lookup(db_path: &Path) -> Result<(WriterHandle, Arc<crate::reader::ReaderPool>)> {
@@ -2058,6 +2067,22 @@ mod tests {
         open_dir(dir.path()).shutdown().unwrap();
         assert!(!due(&db));
         absent(dir.path(), needle);
+    }
+
+    // A task that still ends can hold a store that was shut down. When it lets
+    // go, the history of the store that was opened next goes on.
+    #[test]
+    fn a_store_that_ends_late_leaves_the_history_of_the_next_one() {
+        let _hooks = Hooks;
+        let (dir, store, db) = fresh();
+        let held = store.clone();
+        store.shutdown().unwrap();
+        let next = open_dir(dir.path());
+        drop(held);
+        record_history(&db, "next-7f3a9c2e", empty_history_filter_json(), 1).unwrap();
+        assert_eq!(list_history(&db).unwrap().len(), 1);
+        next.shutdown().unwrap();
+        assert!(matches!(list_history(&db), Err(StoreError::WriterClosed)));
     }
 
     // SPEC-0002-R55

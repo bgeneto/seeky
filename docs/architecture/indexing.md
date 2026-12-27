@@ -215,7 +215,8 @@ key; generations with equal build keys share the instance
 | Embedding failure | Retry with backoff; document stays lexically searchable |
 | Crash or power loss | Replay durable jobs; derived indexes verified by generation markers |
 | Watcher failure | Mark root degraded; fall back to periodic reconcile; surface in health |
-| Disk full | Pause indexing; keep serving search; actionable message |
+| Disk full | Pause indexing and say why; keep serving search; go on by itself when there is room, and look at every folder again |
+| Too little room for a new generation | Only its build waits; the active one serves |
 | Model assets missing/corrupt | Semantic lane pauses; lexical lane continues; repair flow offered |
 | Visual pack missing/corrupt | Visual lane pauses; text lanes and text search are unaffected; repair flow offered |
 | Undecodable or oversized image | No visual unit; file stays findable by name (and OCR text, if any); health records the reason |

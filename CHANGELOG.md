@@ -24,6 +24,21 @@ lines, the oldest released versions move to
 - Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
 - For contributors: the check of the tests that the specs promise (`tools/spec-tests`) also reads the Verification column of each requirement and the test tables of an extension. A test name that stands only there must exist too.
 
+### Fixed
+
+- **Reindex** no longer empties the index of a folder that is out of reach, such as an external disk that is not plugged in: its files stay in the search, and Seeky says that the scan did not finish. The files of a subfolder that Seeky may not read stay too. **Reindex all folders** goes on with the other folders.
+- A file that arrives, or that a program saves again, while Seeky checks its folder stays in the search. Until now the check could take it out until the next start.
+- Opening an index again in the same process no longer loses its search history; two tests failed at times for this reason.
+- On Linux, ejecting a disk while Seeky watches it no longer takes its files out of the search.
+- **Reindex all folders** goes on when you remove one of them meanwhile; until now it stopped with an error. Removing a folder during its first scan no longer slows down the indexing of the others, and a folder that answers late (a network drive) can no longer take a file of the next folder out of the search. A reindex gives its memory back when it ends.
+- A reindex waits for the files that Seeky tries again. Until now it could end with an error for a file that was in the search a moment later.
+- When very many files arrive in an indexed folder at once (more than about 10,000), Seeky looks through the folder once in place of noting each file by itself. Its memory no longer grows with the number of files that arrive.
+- A file that Seeky cannot read for a moment, because another program holds it or its disk is away, is tried again, also a scanned page that waits for its text recognition. Until now it could stay out of the search until the next start, and a scanned page could stay without text for good. When access to a file is denied, Seeky says so.
+- When a disk or a network folder goes away while Seeky reads its files, the next check of the folder goes on with what is missing: scans that wait for their text recognition, the rest of a long document, and files that an update reads once more. Until now some of them stayed without their text for good.
+- A full disk no longer makes Seeky miss files. What arrives, changes, or leaves while there is no room is taken in by itself as soon as there is some; until now that needed a restart. A model that was just loaded stays in use.
+- A spreadsheet or an image that another program holds while Seeky reads it is no longer called damaged, and a spreadsheet with the wrong extension (an `.xlsx` named `.xls`) is read. After the update, Seeky reads the spreadsheets and images once more, in the background.
+- For contributors: a change of the embedding model ends without a restart, also when files arrive or leave meanwhile, and a model no longer writes vectors into the index of another one. No released version has a second model.
+
 ## 0.7.9 - 2026-12-24
 
 ### Added

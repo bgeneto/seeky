@@ -16,13 +16,18 @@ pub const fn recipe_version(format: DocumentFormat) -> u32 {
     match format {
         // 2: `e552dfec` keeps the space between formatted runs; `pptx` also
         // `ba7eb5fb`, which drops slide-number and date placeholders.
-        DocumentFormat::Docx | DocumentFormat::Pptx | DocumentFormat::Odt => 2,
+        DocumentFormat::Docx
+        | DocumentFormat::Pptx
+        | DocumentFormat::Odt
+        // 2: 0.7.9 and earlier builds recorded a file that another program held as
+        // damaged, and a spreadsheet with the wrong extension too.
+        | DocumentFormat::Xlsx
+        | DocumentFormat::Xls
+        | DocumentFormat::Image => 2,
         DocumentFormat::PlainText
         | DocumentFormat::Markdown
         | DocumentFormat::Html
         | DocumentFormat::Pdf
-        | DocumentFormat::Xlsx
-        | DocumentFormat::Xls
         | DocumentFormat::Ods
         | DocumentFormat::Odp
         | DocumentFormat::Rtf
@@ -37,8 +42,7 @@ pub const fn recipe_version(format: DocumentFormat) -> u32 {
         | DocumentFormat::Toml
         | DocumentFormat::Rst
         | DocumentFormat::Log
-        | DocumentFormat::CodeText
-        | DocumentFormat::Image => 1,
+        | DocumentFormat::CodeText => 1,
     }
 }
 
@@ -54,23 +58,25 @@ mod tests {
         }
     }
 
-    // SPEC-0008-R36, ADR-0091 decision 7
+    // SPEC-0008-R36: each bump makes every installation read all the files of the
+    // format again, so this list only grows on purpose.
     #[test]
-    fn initial_recipe_table_bumps_only_docx_pptx_odt() {
-        let bumped: Vec<DocumentFormat> = DocumentFormat::ALL
+    fn recipe_table_bumps_only_the_formats_of_the_spec() {
+        let bumped: Vec<(DocumentFormat, u32)> = DocumentFormat::ALL
             .into_iter()
-            .filter(|format| recipe_version(*format) != 1)
+            .map(|format| (format, recipe_version(format)))
+            .filter(|(_, version)| *version != 1)
             .collect();
         assert_eq!(
             bumped,
             vec![
-                DocumentFormat::Docx,
-                DocumentFormat::Pptx,
-                DocumentFormat::Odt
+                (DocumentFormat::Docx, 2),
+                (DocumentFormat::Xlsx, 2),
+                (DocumentFormat::Xls, 2),
+                (DocumentFormat::Pptx, 2),
+                (DocumentFormat::Odt, 2),
+                (DocumentFormat::Image, 2),
             ]
         );
-        for format in &bumped {
-            assert_eq!(recipe_version(*format), 2, "{format:?}");
-        }
     }
 }

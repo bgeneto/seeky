@@ -430,6 +430,7 @@ pub(crate) fn begin_generation(
             params![id],
         )
         .map_err(sqlite_to_store_error)?;
+        crate::jobs::settle_unused(conn)?;
         events.push(StorageEvent::GenerationStateChanged {
             channel: channel.clone(),
             generation: GenerationId(id),
@@ -816,6 +817,7 @@ pub(crate) fn promote(
             params![crate::db::now_secs(), active],
         )
         .map_err(sqlite_to_store_error)?;
+        crate::jobs::settle_unused(conn)?;
     }
     conn.execute(
         "UPDATE generations SET state = 'active', promoted_at = ?1 WHERE id = ?2",
@@ -859,6 +861,7 @@ pub(crate) fn abandon(conn: &Connection, generation: GenerationId) -> Result<Vec
             GenerationConflict::NotBuilding(generation),
         ));
     }
+    crate::jobs::settle_unused(conn)?;
     let channel: String = conn
         .query_row(
             "SELECT channel_id FROM generations WHERE id = ?1",

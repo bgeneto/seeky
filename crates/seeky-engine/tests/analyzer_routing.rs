@@ -11,9 +11,15 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, lexical_engine};
-use seeky_engine::{AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting, SearchRequest};
+use common::volume::{GIB, Volume};
+use common::{NoopEvents, TestDir, config, lexical_engine};
+use seeky_core::PauseReason;
+use seeky_engine::{
+    AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting, Engine, SearchRequest, StandIns,
+};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 const ENGLISH_A: &str = "The renewal contract was not signed by the company, but the deadline \
                          for the answer is thirty days and the amount does not change.";
@@ -139,6 +145,82 @@ fn uniform_policy_starts_no_build() -> common::TestResult {
 
     engine.shutdown()?;
     Ok(())
+}
+
+// SPEC-0006-R39, SPEC-0007-R33: a changed analyzer needs a new generation, and the
+// disk has no room for one. The engine opens and searches all the same, and the change
+// follows when there is room.
+#[test]
+fn a_changed_analyzer_waits_for_room() -> common::TestResult {
+    type Happens = fn(&Volume);
+    let low: Happens = |volume| volume.free.store(GIB - 1, Ordering::SeqCst);
+    let waits = Some(PauseReason::DiskFull);
+    let full: Happens = |volume| volume.refuse_after(0);
+    for (what, checked, happens, paused) in [
+        ("low", true, low, [None, waits, None]),
+        ("low, unchecked pages", false, low, [None, waits, None]),
+        ("full", true, full, [waits, waits, None]),
+    ] {
+        let test_dir = TestDir::new("analyzer-no-room")?;
+        write_corpus(
+            &test_dir,
+            &[("renewal.txt", ENGLISH_A), ("notice.txt", ENGLISH_B)],
+        )?;
+        let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+        engine.index_path(&test_dir.join("corpus"))?;
+        engine.apply_analyzer_policy(AnalyzerPolicy::ByDocumentLanguage)?;
+        let english = active_text_generation(&engine)?;
+        engine.shutdown()?;
+        if !checked {
+            // As if a kill had ended it.
+            std::fs::remove_file(test_dir.join("data").join(".clean-shutdown"))?;
+        }
+
+        // The next start wants the neutral analyzer again.
+        let volume = Volume::new();
+        happens(&volume);
+        let stand_ins = StandIns {
+            volume: Some((Arc::new(volume.clone()), volume.hooks())),
+            ..StandIns::default()
+        };
+        let engine = Engine::open_with_stand_ins_for_test(
+            config(&test_dir),
+            Arc::new(NoopEvents),
+            stand_ins,
+        )?;
+        let now = || {
+            engine
+                .index_control()
+                .status()
+                .lanes
+                .map(|lane| lane.paused)
+        };
+        assert!(wait_until(|| now() == paused), "{what}: {:?}", now());
+        assert!(hits_for(&engine, "renewing")? >= 1, "{what}: as before");
+        assert_eq!(active_text_generation(&engine)?, english, "{what}");
+
+        volume.make_room();
+        // The end of a search wakes the lanes, which look at the disk.
+        hits_for(&engine, "renewing")?;
+        let active = || active_text_generation(&engine).expect("a generation");
+        assert!(wait_until(|| active() != english), "{what}");
+        assert_eq!(hits_for(&engine, "renewing")?, 0, "{what}: neutral");
+        assert_eq!(now(), [None; 3], "{what}");
+        engine.shutdown()?;
+    }
+    Ok(())
+}
+
+/// The deadline is for a hang: a loaded machine can be very slow.
+fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::yield_now();
+    }
+    condition()
 }
 
 fn active_text_generation(

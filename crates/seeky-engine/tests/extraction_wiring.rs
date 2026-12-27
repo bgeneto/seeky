@@ -4,6 +4,7 @@
 //!   and is findable by a word it contains (R2, SPEC-0007-R15);
 //! - an `Empty` or `ImageOnly` document keeps a file row and a typed reason
 //!   (R8);
+//! - a document that another program holds is read again later (SPEC-0007-R10);
 //! - source files are classified from Appendix A and stay out of the index
 //!   while `index.code_indexing` is off (R6, SPEC-0007-R40);
 //! - the fast-lane commit carries SPEC-0008-R21's versioned token estimate
@@ -16,12 +17,16 @@ mod common;
 
 use common::{TestDir, lexical_engine, write_stored_zip};
 use seeky_core::{
-    DocumentFormat, FileClass, GenerationId, IndexSummary, Lane, SearchRequest, classify_extension,
-    supported_formats,
+    CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
+    ExtractionService, FileClass, GenerationId, IndexSummary, Lane, SearchRequest,
+    classify_extension, supported_formats,
 };
+use seeky_engine::Engine;
 use seeky_store::{Store, StoreConfig, VolumeDiskSpace};
+use std::collections::HashMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 struct Fixture {
     name: &'static str,
@@ -224,7 +229,7 @@ fn every_document_format_indexes_and_is_findable() -> common::TestResult {
     let engine = if pdfium {
         // The normal engine retains the resolved PDFium library. The
         // hardware-free lexical-only constructor disables it by design.
-        seeky_engine::Engine::open_with_provider_paths_for_test(
+        Engine::open_with_provider_paths_for_test(
             common::config(&test_dir),
             events,
             None,
@@ -235,23 +240,7 @@ fn every_document_format_indexes_and_is_findable() -> common::TestResult {
         lexical_engine(&test_dir, events)?
     };
     let summary = engine.index_path(&corpus)?;
-    let mut missing = Vec::new();
-    for fixture in FIXTURES {
-        if fixture.needs_pdfium && !pdfium {
-            continue;
-        }
-        let response = engine.search(&SearchRequest {
-            query: fixture.marker.to_string(),
-            limit: Some(10),
-        })?;
-        if !response
-            .hits
-            .iter()
-            .any(|hit| hit.path.ends_with(fixture.name))
-        {
-            missing.push(format!("{} ({:?})", fixture.name, fixture.format));
-        }
-    }
+    let missing = not_findable(&engine, pdfium)?;
     assert!(missing.is_empty(), "not findable: {missing:?}; {summary:?}");
     engine.shutdown()?;
 
@@ -270,6 +259,110 @@ fn every_document_format_indexes_and_is_findable() -> common::TestResult {
         assert_eq!(job.state, seeky_core::JobState::Skipped);
         assert_eq!(job.last_error, Some(seeky_core::JobErrorKind::Unsupported));
         store.shutdown()?;
+    }
+    Ok(())
+}
+
+/// The fixtures that a search for their word does not find.
+fn not_findable(engine: &Engine, pdfium: bool) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut missing = Vec::new();
+    for fixture in FIXTURES {
+        if fixture.needs_pdfium && !pdfium {
+            continue;
+        }
+        let response = engine.search(&SearchRequest {
+            query: fixture.marker.to_string(),
+            limit: Some(10),
+        })?;
+        if !response
+            .hits
+            .iter()
+            .any(|hit| hit.path.ends_with(fixture.name))
+        {
+            missing.push(format!("{} ({:?})", fixture.name, fixture.format));
+        }
+    }
+    Ok(missing)
+}
+
+/// The product's extraction, while another program holds each file until it was
+/// read once.
+struct HeldAtFirst {
+    extraction: seeky_extract::InProcessExtraction,
+    held: Mutex<HashMap<String, File>>,
+    /// Each file that was read, and the error that it gave.
+    reads: Mutex<Vec<(String, Option<ExtractError>)>>,
+}
+
+impl ExtractionService for HeldAtFirst {
+    fn extract(
+        &self,
+        input: &ExtractInput<'_>,
+        limits: &ExtractLimits,
+        cancel: &CancelToken,
+    ) -> Result<ExtractedDocument, ExtractError> {
+        let name = input.path.file_name().expect("a name").to_string_lossy();
+        let held = self.held.lock().expect("held files").remove(&*name);
+        let read = if held.is_some() && !cfg!(windows) {
+            // Only Windows lets a program keep the others out of a file.
+            let kind = std::io::ErrorKind::ResourceBusy;
+            Err(ExtractError::Io { kind })
+        } else {
+            self.extraction.extract(input, limits, cancel)
+        };
+        let error = read.as_ref().err().copied();
+        self.reads.lock().expect("reads").push((name.into(), error));
+        read
+    }
+
+    fn recipe_version(&self, format: DocumentFormat) -> Option<u32> {
+        self.extraction.recipe_version(format)
+    }
+}
+
+/// Hold a file as a program does that lets nobody else read it.
+fn hold(path: &Path) -> std::io::Result<File> {
+    let mut alone = File::options();
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut alone, 0);
+    alone.read(true).open(path)
+}
+
+// SPEC-0007-R10, R36: a file that another program holds is neither damaged nor given
+// up, whatever its format. It is in the index as soon as it can be read.
+#[test]
+fn a_held_file_of_every_format_is_read_again() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-held")?;
+    let corpus = test_dir.join("corpus");
+    copy_corpus(&corpus)?;
+    let mut held = HashMap::new();
+    for fixture in FIXTURES {
+        held.insert(fixture.name.to_owned(), hold(&corpus.join(fixture.name))?);
+    }
+    let extraction = Arc::new(HeldAtFirst {
+        extraction: seeky_extract::InProcessExtraction::new(),
+        held: Mutex::new(held),
+        reads: Mutex::new(Vec::new()),
+    });
+    let engine = Engine::open_lexical_with_extraction_for_test(
+        common::config(&test_dir),
+        Arc::new(common::NoopEvents),
+        extraction.clone(),
+    )?;
+    let summary = engine.index_path(&corpus)?;
+    let missing = not_findable(&engine, false)?;
+    assert!(missing.is_empty(), "not findable: {missing:?}; {summary:?}");
+    engine.shutdown()?;
+
+    let reads = extraction.reads.lock().expect("reads");
+    for fixture in FIXTURES.iter().filter(|fixture| !fixture.needs_pdfium) {
+        let of_this_one = reads.iter().filter(|(name, _)| name == fixture.name);
+        let answers = of_this_one.map(|(_, error)| *error).collect::<Vec<_>>();
+        assert!(
+            matches!(answers[..], [Some(ExtractError::Io { .. }), None]),
+            "{}: {answers:?}",
+            fixture.name
+        );
     }
     Ok(())
 }

@@ -1057,7 +1057,8 @@ impl ReadSnapshot {
         })
     }
 
-    /// The active text generation's recipe (SPEC-0006 §4.3).
+    /// The recipe that the text channel is to serve (SPEC-0006 §4.3): the one of
+    /// its build, or else the active one.
     ///
     /// Analyzer routing (SPEC-0008-R16) rewrites only the recipe's `lexical`
     /// member, so every other component — embedding space, chunking, filename,
@@ -1072,7 +1073,8 @@ impl ReadSnapshot {
             connection
                 .query_row(
                     "SELECT recipe FROM generations
-                     WHERE channel_id = 'text' AND state = 'active'",
+                     WHERE channel_id = 'text' AND state IN ('active', 'building')
+                     ORDER BY state = 'building' DESC",
                     [],
                     |row| row.get(0),
                 )
@@ -1317,6 +1319,16 @@ impl ReadSnapshot {
         })
     }
 
+    /// The ended jobs of one root that found out nothing about their file
+    /// (SPEC-0007-R75).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn unread_jobs(&self, root_id: &str) -> Result<Vec<seeky_core::IndexJob>> {
+        self.with(|connection| crate::jobs::unread(connection, root_id))
+    }
+
     /// The generations in `building` state, by id: the background rebuilds
     /// the semantic lane fills behind the active backlog (SPEC-0007-R21).
     ///
@@ -1360,7 +1372,9 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn rebuild_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
-        self.with(|connection| crate::db::rebuild_targets(connection, generation, false))
+        self.with(|connection| {
+            crate::db::rebuild_targets(connection, generation, crate::db::Targets::All)
+        })
     }
 
     /// Rebuild targets without a pending semantic job for this generation.
@@ -1369,7 +1383,22 @@ impl ReadSnapshot {
     ///
     /// A typed SQLite read failure.
     pub fn backfill_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
-        self.with(|connection| crate::db::rebuild_targets(connection, generation, true))
+        self.with(|connection| {
+            crate::db::rebuild_targets(connection, generation, crate::db::Targets::Unqueued)
+        })
+    }
+
+    /// Backfill targets that no ended job of this generation saw as they are
+    /// now: the files that are new or that changed after the generation's build
+    /// began, never one that was tried and cannot get a vector (SPEC-0007-R21).
+    ///
+    /// # Errors
+    ///
+    /// A typed SQLite read failure.
+    pub fn untried_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
+        self.with(|connection| {
+            crate::db::rebuild_targets(connection, generation, crate::db::Targets::Untried)
+        })
     }
 }
 

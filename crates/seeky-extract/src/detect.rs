@@ -5,6 +5,7 @@
 //! extracted with the detected format or refused with a typed error, and it is
 //! never handed to the wrong parser.
 
+use crate::read::{io_error, readable};
 use crate::xml::{Event, Events, local_name};
 use seeky_core::{DocumentFormat, ExtractError, ParseStage};
 use std::io::Read;
@@ -21,11 +22,10 @@ const ODF_ROOT_PROBE_BYTES: u64 = 4_096;
 ///
 /// `declared` is the extension's format. A recognised container signature wins;
 /// a format whose signature is mandatory and does not match is `Malformed` at
-/// the open stage rather than being given to another parser.
+/// the open stage rather than being given to another parser. A file that cannot
+/// be read is `Io`: nothing is known about its content.
 pub fn detect(path: &Path, declared: DocumentFormat) -> Result<DocumentFormat, ExtractError> {
-    let Some(signature) = signature(path) else {
-        return Ok(declared);
-    };
+    let signature = signature(path)?;
     if let Some(detected) = by_signature(path, &signature, declared)? {
         return Ok(detected);
     }
@@ -56,11 +56,13 @@ const fn requires_signature(format: DocumentFormat) -> bool {
     )
 }
 
-fn signature(path: &Path) -> Option<Vec<u8>> {
-    let file = std::fs::File::open(path).ok()?;
+fn signature(path: &Path) -> Result<Vec<u8>, ExtractError> {
+    let file = std::fs::File::open(path).map_err(|error| io_error(&error))?;
     let mut bytes = Vec::with_capacity(usize::try_from(SIGNATURE_BYTES).unwrap_or(0));
-    file.take(SIGNATURE_BYTES).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    file.take(SIGNATURE_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io_error(&error))?;
+    Ok(bytes)
 }
 
 fn by_signature(
@@ -72,7 +74,7 @@ fn by_signature(
         return Ok(Some(DocumentFormat::Pdf));
     }
     if signature.starts_with(b"PK\x03\x04") {
-        return Ok(zip_kind(path));
+        return zip_kind(path);
     }
     if signature.starts_with(b"{\\rtf") {
         return Ok(Some(DocumentFormat::Rtf));
@@ -106,23 +108,25 @@ fn has_mbox_from_header(signature: &[u8]) -> bool {
 }
 
 /// Distinguish the ZIP-based containers by their discriminator entry.
-fn zip_kind(path: &Path) -> Option<DocumentFormat> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
-    if let Ok(entry) = archive.by_name("mimetype") {
+fn zip_kind(path: &Path) -> Result<Option<DocumentFormat>, ExtractError> {
+    let file = std::fs::File::open(path).map_err(|error| io_error(&error))?;
+    let Some(mut archive) = readable(zip::ZipArchive::new(file))? else {
+        return Ok(None);
+    };
+    if let Some(entry) = readable(archive.by_name("mimetype"))? {
         let mut mimetype = String::new();
-        if entry.take(256).read_to_string(&mut mimetype).is_ok() {
+        if readable(entry.take(256).read_to_string(&mut mimetype))?.is_some() {
             if mimetype.contains("epub") {
-                return Some(DocumentFormat::Epub);
+                return Ok(Some(DocumentFormat::Epub));
             }
             if mimetype.contains("opendocument.text") {
-                return Some(DocumentFormat::Odt);
+                return Ok(Some(DocumentFormat::Odt));
             }
             if mimetype.contains("opendocument.spreadsheet") {
-                return Some(DocumentFormat::Ods);
+                return Ok(Some(DocumentFormat::Ods));
             }
             if mimetype.contains("opendocument.presentation") {
-                return Some(DocumentFormat::Odp);
+                return Ok(Some(DocumentFormat::Odp));
             }
         }
     }
@@ -133,33 +137,36 @@ fn zip_kind(path: &Path) -> Option<DocumentFormat> {
     let has = |needle: &str| names.iter().any(|name| name == needle);
     if has("[Content_Types].xml") {
         if names.iter().any(|name| name.starts_with("word/")) {
-            return Some(DocumentFormat::Docx);
+            return Ok(Some(DocumentFormat::Docx));
         }
         if names.iter().any(|name| name.starts_with("xl/")) {
-            return Some(DocumentFormat::Xlsx);
+            return Ok(Some(DocumentFormat::Xlsx));
         }
         if names.iter().any(|name| name.starts_with("ppt/")) {
-            return Some(DocumentFormat::Pptx);
+            return Ok(Some(DocumentFormat::Pptx));
         }
     }
     if has("content.xml") {
         return odf_root_kind(&mut archive);
     }
     if has("META-INF/container.xml") {
-        return Some(DocumentFormat::Epub);
+        return Ok(Some(DocumentFormat::Epub));
     }
-    None
+    Ok(None)
 }
 
 /// Probe a bounded prefix of `content.xml` to distinguish ODF text,
 /// spreadsheet, and presentation documents when `mimetype` is absent.
-fn odf_root_kind(archive: &mut zip::ZipArchive<std::fs::File>) -> Option<DocumentFormat> {
-    let entry = archive.by_name("content.xml").ok()?;
+fn odf_root_kind(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+) -> Result<Option<DocumentFormat>, ExtractError> {
+    let Some(entry) = readable(archive.by_name("content.xml"))? else {
+        return Ok(None);
+    };
     let mut bytes = Vec::with_capacity(usize::try_from(ODF_ROOT_PROBE_BYTES).unwrap_or(0));
-    entry
-        .take(ODF_ROOT_PROBE_BYTES)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    if readable(entry.take(ODF_ROOT_PROBE_BYTES).read_to_end(&mut bytes))?.is_none() {
+        return Ok(None);
+    }
     let prefix = String::from_utf8_lossy(&bytes);
     let mut in_body = false;
     for event in Events::new(&prefix) {
@@ -174,13 +181,13 @@ fn odf_root_kind(archive: &mut zip::ZipArchive<std::fs::File>) -> Option<Documen
                     continue;
                 }
                 match name {
-                    "office:spreadsheet" => return Some(DocumentFormat::Ods),
-                    "office:presentation" => return Some(DocumentFormat::Odp),
-                    "office:text" => return Some(DocumentFormat::Odt),
+                    "office:spreadsheet" => return Ok(Some(DocumentFormat::Ods)),
+                    "office:presentation" => return Ok(Some(DocumentFormat::Odp)),
+                    "office:text" => return Ok(Some(DocumentFormat::Odt)),
                     _ if in_body => match local_name(name) {
-                        "spreadsheet" => return Some(DocumentFormat::Ods),
-                        "presentation" => return Some(DocumentFormat::Odp),
-                        "text" => return Some(DocumentFormat::Odt),
+                        "spreadsheet" => return Ok(Some(DocumentFormat::Ods)),
+                        "presentation" => return Ok(Some(DocumentFormat::Odp)),
+                        "text" => return Ok(Some(DocumentFormat::Odt)),
                         _ => {}
                     },
                     _ => {}
@@ -194,7 +201,7 @@ fn odf_root_kind(archive: &mut zip::ZipArchive<std::fs::File>) -> Option<Documen
             Event::Text(_) => {}
         }
     }
-    None
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -259,6 +266,19 @@ mod tests {
         let detected = detect(&path, DocumentFormat::Docx).expect("detected");
         assert_ne!(detected, DocumentFormat::Docx);
         assert_eq!(detected, DocumentFormat::Pdf);
+    }
+
+    // SPEC-0008-R3: a file that nobody could look into gets no format by its extension.
+    #[test]
+    fn the_format_of_an_unreadable_file_is_not_guessed() {
+        let path = scratch("gone.xls", b"PK\x03\x04");
+        std::fs::remove_file(&path).expect("remove");
+        assert_eq!(
+            detect(&path, DocumentFormat::Xls),
+            Err(ExtractError::Io {
+                kind: std::io::ErrorKind::NotFound
+            })
+        );
     }
 
     // SPEC-0008-R3: a text file without a signature keeps its extension.

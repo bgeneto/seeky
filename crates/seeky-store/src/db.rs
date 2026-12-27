@@ -3734,6 +3734,18 @@ pub(crate) fn vector_instances(conn: &Connection, generation: i64) -> Result<Vec
         .map_err(sqlite_to_store_error)
 }
 
+/// Which files without a vector [`rebuild_targets`] lists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Targets {
+    /// All of them.
+    All,
+    /// Those with no pending semantic job in the generation.
+    Unqueued,
+    /// Of those, the ones that no ended job of the generation saw as they are
+    /// now, so a file that cannot get a vector is not tried for ever.
+    Untried,
+}
+
 /// Files whose passages still lack a vector in one generation (SPEC-0006-R38).
 ///
 /// Returns `(root_id, rel_path)` pairs, sorted. A file counts when at least one
@@ -3744,11 +3756,19 @@ pub(crate) fn vector_instances(conn: &Connection, generation: i64) -> Result<Vec
 /// A `FileClass::Code` file whose semantic job is `done` is not a target: its
 /// pure-body passages were intentionally skipped by the distiller (ADR-0075,
 /// SPEC-0008-R31) and must not be re-enqueued forever.
+///
+/// What a job says about a file holds until another job of the same file is
+/// queued or ends, in any lane or generation: only a job changes the passages.
 pub(crate) fn rebuild_targets(
     conn: &Connection,
     generation: seeky_core::GenerationId,
-    exclude_pending: bool,
+    targets: Targets,
 ) -> Result<Vec<(String, String)>> {
+    let targets = match targets {
+        Targets::All => 0,
+        Targets::Unqueued => 1,
+        Targets::Untried => 2,
+    };
     let mut statement = conn
         .prepare_cached(
             // One probe per passage on the `vector_entries` primary key
@@ -3759,6 +3779,11 @@ pub(crate) fn rebuild_targets(
                     EXISTS (SELECT 1 FROM jobs j
                             WHERE j.root_id = f.root_id AND j.rel_path = f.rel_path
                               AND j.lane = 'semantic' AND j.state = 'done'
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM jobs later
+                                  WHERE later.root_id = j.root_id
+                                    AND later.rel_path = j.rel_path
+                                    AND later.updated_seq > j.updated_seq)
                               AND (j.generation_id = ?1
                                    OR (j.generation_id = 0
                                        AND EXISTS (
@@ -3778,7 +3803,12 @@ pub(crate) fn rebuild_targets(
                AND (?2 = 0 OR NOT EXISTS (
                    SELECT 1 FROM jobs j
                    WHERE j.root_id = f.root_id AND j.rel_path = f.rel_path
-                     AND j.lane = 'semantic' AND j.generation_id = ?1 AND j.state = 'pending'))
+                     AND j.lane = 'semantic' AND j.generation_id = ?1
+                     AND (j.state = 'pending'
+                          OR (?2 = 2 AND NOT EXISTS (
+                              SELECT 1 FROM jobs later
+                              WHERE later.root_id = j.root_id AND later.rel_path = j.rel_path
+                                AND later.updated_seq > j.updated_seq)))))
                AND EXISTS (
                  SELECT 1 FROM passages pending
                  WHERE pending.file_id = f.id AND pending.chunking_id = g.chunking_id
@@ -3795,7 +3825,7 @@ pub(crate) fn rebuild_targets(
         )
         .map_err(sqlite_to_store_error)?;
     let rows = statement
-        .query_map(params![generation.0, exclude_pending], |row| {
+        .query_map(params![generation.0, targets], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,

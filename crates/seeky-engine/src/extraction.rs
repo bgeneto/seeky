@@ -371,7 +371,18 @@ pub fn job_error_kind(error: ExtractError) -> JobErrorKind {
         // shutdown that cancelled it has finished (SPEC-0007-R12).
         ExtractError::Cancelled => JobErrorKind::Busy,
         ExtractError::WorkerExited { .. } => JobErrorKind::Busy,
-        ExtractError::Io { .. } => JobErrorKind::Io,
+        ExtractError::Io { kind } => io_error_kind(kind),
+    }
+}
+
+/// What an error of the system means for a file. Access that is denied stays so
+/// until somebody changes it; a file that another program holds, or a disk that
+/// does not answer, can work a moment later (SPEC-0007 §5.2).
+#[must_use]
+pub(crate) fn io_error_kind(kind: std::io::ErrorKind) -> JobErrorKind {
+    match kind {
+        std::io::ErrorKind::PermissionDenied => JobErrorKind::PermissionDenied,
+        _ => JobErrorKind::Io,
     }
 }
 
@@ -1007,13 +1018,22 @@ mod tests {
                 ExtractError::Io {
                     kind: std::io::ErrorKind::PermissionDenied,
                 },
+                JobErrorKind::PermissionDenied,
+            ),
+            // A file that another program holds has no name of its own there.
+            (
+                ExtractError::Io {
+                    kind: std::io::ErrorKind::Other,
+                },
                 JobErrorKind::Io,
             ),
         ];
         for (error, expected) in pairs {
             assert_eq!(job_error_kind(error), expected, "{error:?}");
         }
-        // Timeout and MemoryLimit are permanent (§4.2, §7 Q14); I/O is not.
+        // Timeout, MemoryLimit, and denied access are permanent (§4.2, §7 Q14);
+        // any other I/O is not.
+        assert!(!JobErrorKind::PermissionDenied.is_transient());
         assert!(!JobErrorKind::Timeout.is_transient());
         assert!(!JobErrorKind::MemoryLimit.is_transient());
         assert!(!JobErrorKind::Panic.is_transient());
