@@ -9,9 +9,10 @@
 
 ## Current state
 
-- **Next:** S2.4. S2.1 to S2.3 are done and change no session of the product: nothing asks for a place yet (S3.1 connects the plan).
+- **Next:** S2.5, the measurements. They need a quiet computer for a long time, so ask the maintainer for the moment first. S2.1 to S2.4 are done and
+  change nothing in the product: no session asks for a place yet (S3.1 connects the plan).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-core -p seeky-infer`
+- **Verify before continuing:** `cargo test -p seeky-core -p seeky-infer -p seeky-bench`
 - **Notes for the next agent:**
   - The badge plan is in `main` with ADR-0122, SPEC-0007-R76, and SPEC-0014-R149, and `2026-12-26-rebuild-damaged-index` also wants an ADR. Look up the
     free numbers when S2.6 starts. Line numbers in this plan are those of `f6633d09`.
@@ -19,6 +20,10 @@
     session gets. Keep it so: the CPU sessions that stand in for the card, and the comparison of R67, read the budget from the same spec.
   - The image model has one session for searches and for indexing, with the settings of a search. It still spins while it indexes pictures. S3.1 must
     look at it if a visual pack exists by then.
+  - S2.5 uses `tools/seeky-bench/scripts/modes.py` with a release build of `seeky-bench` and a list of cases. Its limit of 60 W at rest rejects every run
+    while another program builds. `--work engine` measures the modes of the product as they are; `--work text` and `ocr` measure a candidate (D5).
+  - On a processor with one class `modes` reports the power but not the clock that the table of the checks promises. The desktop here cannot show whether
+    that is needed. Decide it when S5.2 has such a computer.
   - Measure with no build running on the machine. The first attempts of this plan were lost to builds of other agents.
 
 ## Context and goal
@@ -194,7 +199,7 @@ inference, for text and for OCR. On the CPU, full speed is not slower than the d
 - [x] S2.1 `CpuTopology` in `seeky-core`; the reader for Windows in `seeky-infer`; the real number of physical cores in the hardware profile (F7)
 - [x] S2.2 `thread_plan` with its table of made-up processors, not connected yet
 - [x] S2.3 Place a thread (EcoQoS, high, CPU Sets, priority) behind one trait that does nothing on Linux and macOS; the entries in SPEC-0001 §5.3
-- [ ] S2.4 `seeky-bench modes`: one corpus, one mode, one processor; reports time, processor time per class, and passages, and marks the begin and the end
+- [x] S2.4 `seeky-bench modes`: one corpus, one mode, one processor; reports time, processor time per class, and passages, and marks the begin and the end
   for the meters. A script in `tools/seeky-bench/scripts/` reads the energy counters of Windows and `nvidia-smi`, and rejects a run when the power
   before and after differs
 - [ ] S2.5 Report `docs/benchmarks/results/<date>-indexing-modes/`: today's modes and the candidates (4, 6, and 8 efficient; performance only; all), for
@@ -329,3 +334,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — S1.3 measured and dropped (D4). Wave 1 is accepted: processor time of the whole engine on the CPU falls from 165 s to 47 s (default) and from 458 s to 46 to 48 s (full speed), and full speed is no longer slower than the default.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.1 and S2.2 done. The desktop reports 8 performance and 16 efficient cores, and the table gives a plan to each made-up processor. Diagnostics show the physical cores instead of the logical ones (F7).
 - 2026-12-27 — llm:claude-opus-5-6 — S2.3 done. In the `hw-tests` run, a thread that only asked for EcoQoS was on an efficient core in 2,325 of 2,344 samples (99 %), without CPU Sets.
+- 2026-12-27 — llm:claude-opus-5-6 — S2.4 done. Tried once with the real models for text, OCR, and the whole engine, on the CPU and the card. The computer was busy, so those numbers are no measurement.

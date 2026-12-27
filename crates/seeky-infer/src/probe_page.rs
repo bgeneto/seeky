@@ -134,6 +134,14 @@ pub(crate) fn render_page() -> Vec<u8> {
     page
 }
 
+/// Width, height, and RGB8 bytes of the probe page, for `seeky-bench modes`,
+/// which recognizes the same page as the speed test.
+#[doc(hidden)]
+#[must_use]
+pub fn speed_test_page() -> (u32, u32, Vec<u8>) {
+    (PAGE_WIDTH, PAGE_HEIGHT, render_page())
+}
+
 /// Draw one line of text with its top-left corner at `(left, top)`, clipping to
 /// the page so a longer line degrades to a shorter one instead of panicking.
 fn draw_line(page: &mut [u8], left: u32, top: u32, text: &str) {
