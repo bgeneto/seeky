@@ -3101,7 +3101,8 @@ pub(crate) fn vector_instances(conn: &Connection, generation: i64) -> Result<Vec
 ///
 /// A `FileClass::Code` file whose semantic job is `done` is not a target: its
 /// pure-body passages were intentionally skipped by the distiller (ADR-0075,
-/// SPEC-0008-R31) and must not be re-enqueued forever.
+/// SPEC-0008-R31) and must not be re-enqueued forever. A data file is never a
+/// target (SPEC-0006-R81).
 pub(crate) fn rebuild_targets(
     conn: &Connection,
     generation: seeky_core::GenerationId,
@@ -3167,7 +3168,8 @@ pub(crate) fn rebuild_targets(
     Ok(rows
         .into_iter()
         .filter(|(_, _, extension, semantic_done)| {
-            !(*semantic_done && is_code_extension(extension))
+            !(seeky_core::is_data_extension(extension)
+                || *semantic_done && is_code_extension(extension))
         })
         .map(|(root_id, rel_path, _, _)| (root_id, rel_path))
         .collect())

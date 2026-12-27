@@ -1029,7 +1029,8 @@ impl Drop for RunGuard<'_> {
 }
 
 /// The jobs one difference needs: the fast lane always, and the active text
-/// generation's semantic lane when one is live (SPEC-0007 §5.2-§5.3).
+/// generation's semantic lane when one is live (SPEC-0007 §5.2-§5.3) and the
+/// file gets vectors (SPEC-0007-R17).
 pub(super) fn jobs_for(
     root_id: &str,
     rel_path: &RelPath,
@@ -1047,7 +1048,9 @@ pub(super) fn jobs_for(
         generation: GenerationId(0),
         enqueued_at_ms: now_ms,
     }];
-    if let Some(generation) = generation {
+    if let Some(generation) =
+        generation.filter(|_| !super::ingress::is_data_path(rel_path.as_str()))
+    {
         jobs.push(NewJob {
             root_id: root_id.to_string(),
             rel_path: rel_path.clone(),
@@ -1064,7 +1067,8 @@ pub(super) fn jobs_for(
 /// Of the jobs for the new path of a renamed file, those to arm: the job of the
 /// old path still waits, or it ended only because the file had already left
 /// that path. Any other ended job moved with the file, and arming it again
-/// would run it again (SPEC-0007-R52).
+/// would run it again (SPEC-0007-R52). A data file never had a semantic job, so
+/// one that is now of another kind gets it (SPEC-0007-R17).
 pub(super) fn jobs_to_arm_again(
     snapshot: &ReadSnapshot,
     (old_root, old_rel_path): (&str, &str),
@@ -1073,9 +1077,13 @@ pub(super) fn jobs_to_arm_again(
     let mut again = Vec::with_capacity(jobs.len());
     for job in jobs {
         let old = snapshot.job_row(old_root, old_rel_path, job.lane, job.generation)?;
-        if old.is_some_and(|old| {
-            old.state == JobState::Pending || old.last_error == Some(JobErrorKind::Vanished)
-        }) {
+        let never_had_one =
+            job.lane == Lane::Semantic && super::ingress::is_data_path(old_rel_path);
+        if never_had_one
+            || old.is_some_and(|old| {
+                old.state == JobState::Pending || old.last_error == Some(JobErrorKind::Vanished)
+            })
+        {
             again.push(job);
         }
     }
@@ -1631,6 +1639,47 @@ mod tests {
             ..observed
         };
         assert!(signature_matches(&stored, &no_key));
+    }
+
+    // SPEC-0007-R17: the walk pairs a rename also across extensions. A data file
+    // had no semantic job, so none of the old path says that one is due. The
+    // Windows walk reads no identity, so the pairing itself is not run here.
+    #[test]
+    fn a_data_file_renamed_to_text_is_due_a_semantic_job() {
+        let dir = std::env::temp_dir().join(format!(
+            "seeky-reconcile-data-rename-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.join("data")),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .expect("store");
+        let snapshot = store.read().expect("read");
+        let lanes_due = |old: &str, new: &str| {
+            let jobs = jobs_for(
+                "root",
+                &RelPath(new.to_owned()),
+                JobTrigger::Watcher,
+                BAND_RECONCILE,
+                Some(GenerationId(1)),
+                0,
+            );
+            jobs_to_arm_again(&snapshot, ("root", old), jobs)
+                .expect("jobs")
+                .iter()
+                .map(|job| job.lane)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(lanes_due("report.json", "report.txt"), [Lane::Semantic]);
+        assert_eq!(lanes_due("notes.txt", "plan.txt"), []);
+        assert_eq!(lanes_due("report.json", "export.csv"), []);
+        drop(snapshot);
+        store.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // SPEC-0007-R27: sub-second timestamp noise does not re-index a file.

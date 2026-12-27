@@ -346,6 +346,14 @@ pub enum WriteCommand {
     /// Remove index rows whose unit no longer exists, after a deferred page
     /// check (SPEC-0006-R61).
     PruneDeadRows,
+    /// Remove at most `max_entries` vector entries of data files, which an
+    /// older version made (SPEC-0006-R81). [`crate::Store::data_vectors_left`]
+    /// says whether some are left. While not every file has its status row, it
+    /// makes rows instead.
+    RemoveDataVectors {
+        /// Entries after which the step ends.
+        max_entries: usize,
+    },
 }
 
 impl WriteCommand {
@@ -361,6 +369,8 @@ impl WriteCommand {
             Self::Settings(pairs) => 1 + pairs.len(),
             Self::PruneMissing { keep, .. } => 1 + keep.len(),
             Self::RemovePaths { rel_paths, .. } => 1 + rel_paths.len(),
+            // So that two of these never share a transaction.
+            Self::RemoveDataVectors { max_entries } => *max_entries,
             _ => 1,
         }
     }
@@ -1794,6 +1804,17 @@ fn apply_one(
         WriteCommand::RebuildLexicalInstance(instance) => {
             crate::schema::recreate_lexical_instance(conn, *instance, &|| inner.checks.cancelled())
         }
+        // It reads the rows and the vectors, so it waits for the page check
+        // (SPEC-0007-R64).
+        WriteCommand::RemoveDataVectors { .. } if inner.checks.pages_pending() => Ok(()),
+        WriteCommand::RemoveDataVectors { max_entries } => {
+            if status_rows::kept(conn)?
+                && status_rows::count_files(conn, inner.hooks.counting.budget())?
+            {
+                remove_data_vectors(conn, *max_entries, touched_vectors, outbox, delta)?;
+            }
+            Ok(())
+        }
         WriteCommand::PruneDeadRows => {
             let pruned = db::prune_dead_vectors(conn)?;
             delta.recount = pruned > 0;
@@ -2849,6 +2870,55 @@ fn prune_removed_embedding_cache(
         }
         crate::cache_orphans::prune_if_unreferenced(conn, space_key, embed_key)?;
         crate::cache_orphans::forget(conn, space_key, embed_key)?;
+    }
+    Ok(())
+}
+
+/// Delete the vectors of data files, at most `max_entries` of them, the way
+/// every removed vector goes: outbox, counts, cache keys, status rows.
+fn remove_data_vectors(
+    conn: &Connection,
+    max_entries: usize,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
+) -> Result<()> {
+    let live = live_instances(conn)?;
+    let vector_instances = all_vector_instances(conn)?;
+    // A passage has at most one entry in each instance.
+    let mut room = (max_entries / vector_instances.len().max(1)).max(1);
+    for (generation, file) in status_rows::data_files_with_vectors(conn, room)? {
+        if room == 0 {
+            break;
+        }
+        let passages: Vec<i64> = conn
+            .prepare_cached(&format!("{} LIMIT ?3", db::INDEXED_PASSAGES_SQL))
+            .and_then(|mut statement| {
+                statement
+                    .query_map(
+                        params![generation, file, i64::try_from(room).unwrap_or(i64::MAX)],
+                        |row| row.get(0),
+                    )?
+                    .collect()
+            })
+            .map_err(sqlite_to_store_error)?;
+        for &passage in &passages {
+            delete_unit_vectors_tracked(
+                conn,
+                UnitKind::Passage,
+                passage,
+                &live,
+                &vector_instances,
+                touched_vectors,
+                outbox,
+                &mut delta.vectors,
+                None,
+            )?;
+        }
+        room = room.saturating_sub(passages.len());
+        // Also when the row named vectors that are gone: it is then corrected,
+        // and the file is not asked again.
+        delta.status.recount(file);
     }
     Ok(())
 }

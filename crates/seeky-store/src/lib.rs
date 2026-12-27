@@ -64,7 +64,7 @@ pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
     NoTextRecord, PassageRecord, PassageView, StaleSelector, UnitKind,
 };
-pub use derived_sets::DerivedSet;
+pub use derived_sets::{DATA_VECTOR_BATCH, DerivedSet};
 pub use exit::StoreShutdown;
 pub use file_texts::FileText;
 

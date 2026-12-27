@@ -672,6 +672,41 @@ fn kind_of(kind: &str) -> Result<IndexKind> {
     }
 }
 
+/// What the promotion gate compares of one component (SPEC-0006-R35): its
+/// units, and of a vector component without the passages of data files. A new
+/// model makes none for them, while an older version left some in the active
+/// generation.
+fn comparable_units(conn: &Connection, component: &ComponentRow) -> Result<i64> {
+    let units = component_units(conn, component)?;
+    if component.kind != "vector" {
+        return Ok(units);
+    }
+    Ok(units - data_file_vectors(conn, component.id)?)
+}
+
+/// The vector entries of one instance that are passages of data files.
+fn data_file_vectors(conn: &Connection, instance: i64) -> Result<i64> {
+    let extensions = vec!["?"; seeky_core::DATA_EXTENSIONS.len()].join(",");
+    let mut parameters: Vec<&dyn rusqlite::ToSql> = vec![&instance];
+    parameters.extend(
+        seeky_core::DATA_EXTENSIONS
+            .iter()
+            .map(|extension| extension as &dyn rusqlite::ToSql),
+    );
+    conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM files f
+             CROSS JOIN passages p ON p.file_id = f.id
+             JOIN vector_entries ve ON ve.instance_id = ? AND ve.unit_kind = 'passage'
+                                   AND ve.unit_id = p.id
+             WHERE lower(f.ext) IN ({extensions})"
+        ),
+        parameters.as_slice(),
+        |row| row.get(0),
+    )
+    .map_err(sqlite_to_store_error)
+}
+
 /// Real unit count of one component as SQLite holds it (SPEC-0006-R35).
 ///
 /// The recorded `units` column is a summary refreshed by the writer; promotion
@@ -805,7 +840,7 @@ pub(crate) fn promote(
                     GenerationConflict::BelowCoverage(generation),
                 ));
             };
-            if component_units(conn, candidate)? < component_units(conn, &expected)? {
+            if comparable_units(conn, candidate)? < comparable_units(conn, &expected)? {
                 return Err(StoreError::GenerationConflict(
                     GenerationConflict::BelowCoverage(generation),
                 ));

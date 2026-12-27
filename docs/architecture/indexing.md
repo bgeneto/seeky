@@ -161,6 +161,10 @@ length statistics. After commit, the file is lexically searchable.
   by interactive search (the query pool always wins); optional pause on battery;
   memory ceiling.
 - Commit vectors in batches to the active generation's vector index.
+- **Data files get no vectors** (`json`, `xml`, `csv`, `log`, and others:
+  [ADR-0116](../adr/0116-data-files-are-found-by-their-words.md)). They are
+  found by their text and name, and count as complete. Vectors that an older
+  version made for them leave in the background after an update.
 - **Per-pass semantic budget** ([ADR-0058](../adr/0058-large-document-work-budgets.md)):
   one file embeds at most 4,000 cache-missing passages per pass; the job stays
   pending and the next pass continues with the remaining passages. The fast

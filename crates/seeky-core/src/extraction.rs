@@ -1228,6 +1228,21 @@ pub const SUPPORTED_EXTENSIONS: &[ExtensionEntry] = &[
     },
 ];
 
+/// The data files of Appendix A (SPEC-0008-R39, ADR-0116): they are found by
+/// their words, so they get no vector. The only list; every layer asks
+/// [`is_data_extension`].
+pub const DATA_EXTENSIONS: &[&str] = &[
+    "json", "jsonl", "xml", "yaml", "yml", "toml", "csv", "tsv", "log",
+];
+
+/// Whether a file extension (without a dot, any case) is one of a data file.
+#[must_use]
+pub fn is_data_extension(extension: &str) -> bool {
+    DATA_EXTENSIONS
+        .iter()
+        .any(|data| extension.eq_ignore_ascii_case(data))
+}
+
 /// Classify a file extension (without a dot, any case) with Appendix A.
 ///
 /// `None` means the extension is outside the supported table, so the file is
@@ -2307,6 +2322,24 @@ mod tests {
             "gif", "avif", "heic", "mp3", "mp4", "mkv", "db", "sqlite", "env",
         ] {
             assert_eq!(classify_extension(extension), None, "extension {extension}");
+        }
+    }
+
+    // SPEC-0008-R39: a data file is a document that is read like every other
+    // one of its format; only its vectors are left out.
+    #[test]
+    fn every_data_extension_is_a_supported_document() {
+        for extension in DATA_EXTENSIONS {
+            let (_, class) = classify_extension(extension).expect("in Appendix A");
+            assert_eq!(class, FileClass::Document, "extension {extension}");
+            assert!(is_data_extension(extension), "extension {extension}");
+            assert!(
+                is_data_extension(&extension.to_ascii_uppercase()),
+                "extension {extension} in capitals"
+            );
+        }
+        for extension in ["txt", "md", "pdf", "docx", "xlsx", "ods", "rs", "js", ""] {
+            assert!(!is_data_extension(extension), "extension {extension}");
         }
     }
 

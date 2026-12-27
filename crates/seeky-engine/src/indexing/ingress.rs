@@ -53,6 +53,14 @@ pub fn class_of_rel_path(rel_path: &str) -> Option<FileClass> {
     class_of_ext(&ext)
 }
 
+/// Whether the file at this path gets no vector (SPEC-0008-R39).
+#[must_use]
+pub(crate) fn is_data_path(rel_path: &str) -> bool {
+    let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| seeky_core::is_data_extension(extension))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

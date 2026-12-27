@@ -2067,6 +2067,10 @@ fn start_backfills(state: &Inner) {
             if let Err(error) = scheduler.repair_file_identities() {
                 tracing::warn!(error = %error, "the file identities were not repaired; the next start tries again");
             }
+            // Last: the other steps are short, and this one can take a while.
+            if let Err(error) = scheduler.remove_data_vectors() {
+                tracing::warn!(error = %error, "vectors of data files are left; the next start goes on");
+            }
         });
 }
 
@@ -5661,7 +5665,8 @@ impl Engine {
             Ok(!snapshot.ocr_doc_context_backfill_needed()?
                 && !snapshot.encoding_backfill_needed()?
                 && !snapshot.short_document_backfill_needed()?
-                && !snapshot.file_identity_repair_needed()?)
+                && !snapshot.file_identity_repair_needed()?
+                && !self.inner.store.data_vectors_left()?)
         };
         let deadline = Instant::now() + timeout;
         while !matches!(marked(), Ok(true)) {

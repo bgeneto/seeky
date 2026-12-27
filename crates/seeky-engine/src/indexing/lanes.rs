@@ -1633,6 +1633,9 @@ pub fn embedding_input(heading_path: Option<&str>, text: &str) -> String {
 
 /// The embedding preimages of one file's passages for the semantic lane.
 ///
+/// A data file has none (ADR-0116): a job that an older version left for it
+/// ends without a call of the model.
+///
 /// Document files keep the as-built heading path plus text. A `FileClass::Code`
 /// file is distilled (ADR-0075): a passage with comments, docstrings, or
 /// declarations gets the distilled input, a pure-body passage is omitted
@@ -1645,6 +1648,9 @@ fn semantic_inputs(
     passages: &[FilePassage],
     doc_context: Option<&str>,
 ) -> Vec<Option<String>> {
+    if super::ingress::is_data_path(rel_path) {
+        return vec![None; passages.len()];
+    }
     if super::ingress::class_of_rel_path(rel_path) != Some(super::ingress::FileClass::Code) {
         return passages
             .iter()

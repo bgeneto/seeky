@@ -1184,6 +1184,23 @@ impl Scheduler {
         Ok(())
     }
 
+    /// Remove the vectors that an older version made of data files
+    /// (SPEC-0006-R81). One transaction at a time, so that waiting writes go
+    /// between them; what an exit leaves undone follows the next open.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub(crate) fn remove_data_vectors(&self) -> Result<(), IndexerError> {
+        while !self.is_stopping()
+            && self
+                .inner
+                .store
+                .remove_data_vectors(seeky_store::DATA_VECTOR_BATCH)?
+        {}
+        Ok(())
+    }
+
     /// Let the open scopes go of paths whose jobs were removed, so a caller
     /// that waits for a scope does not wait for them.
     pub(crate) fn on_paths_removed(

@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** S8.4, data files without vectors (ADR-0116); Wave 7 waits for the measurements of S7.1.
+- **Next:** the report of Wave 8, after Wave 7 is merged into this branch. S8.2 waits for the maintainer (queue).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -479,11 +479,11 @@ for new indexing; a tie keeps what exists.
   finalists again. Run the three as they would be delivered (license first, ADR-0022). Another
   winner supersedes ADR-0043 and ADR-0048
 - [x] S8.3 No vectors for minified and generated code
-- [ ] S8.4 Data and configuration files with and without vectors, and the recipe that turns code
+- [x] S8.4 Data and configuration files with and without vectors, and the recipe that turns code
   into comments and declarations: quality, size, indexing time
 - [x] S8.5 Hidden context of documents and of recognized text, diversity, very short passages,
   and the factor for repeated text: keep, change, or remove each
-- [ ] S8.6 The ADRs, and how an existing index changes in the background without a gap. The
+- [x] S8.6 The ADRs, and how an existing index changes in the background without a gap. The
   reader of docx then also keeps the hyphen that must not break (B25)
 
 **Acceptance:** one report with every comparison and its interval.
@@ -1574,3 +1574,8 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S8.1, S8.3, S8.5 (D40): today's window stays, minified code needs no rule, and
   diversity by MMR and the length corrections leave the code (about 4,400 lines less). The limit of shown passages and
   two stages leave with them, because they never ran in the application. No result changes. Next: S8.4.
+- 2026-12-26 — llm:claude-opus-5-6 — S8.4 and S8.6 (ADR-0116). Data files get no vectors, and an older index loses them
+  in the background. On a copy of a real index 308,243 of 597,600 vectors left in 45 seconds, in 155 steps of 0.3 s
+  (median) and 1.1 s at most, and the vector file went from 272 to 139 MB. The database keeps its size until the rule of
+  ADR-0065 drops the stored copies. No result of the golden lists moved. A renamed data file that is now text gets its
+  vectors. Next: the report.

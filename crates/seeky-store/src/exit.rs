@@ -83,6 +83,7 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::PruneMissing { .. }
         | WriteCommand::PruneJobs { .. }
         | WriteCommand::PruneDeadRows
+        | WriteCommand::RemoveDataVectors { .. }
         | WriteCommand::FinishJob { .. }
         | WriteCommand::DeferJob { .. }
         | WriteCommand::ReleaseDeferredJobs { .. }
