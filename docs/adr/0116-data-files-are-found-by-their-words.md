@@ -57,7 +57,8 @@ On the copy of a real index (2,948 questions made by rule) it is a tie: the righ
 - **What is lost:** a data file that a person describes in other words than its own ("the settings of the printer" for a file with
   `spooler`) is not found by meaning any more. The same holds for a question in one language and a data file with
   sentences in another, for example the translations of a program. Measured after the decision: of the four questions of
-  `sdc-context-dev-v1` that ask for a table in other words, three lose it from the first ten. The name and the folder still count.
+  `sdc-context-dev-v1` that ask for a table in other words, three lose it from the first ten. How much a question in
+  another language loses is still not measured. The name and the folder still count.
 - An older version of Seeky that opens the index afterwards sees files without vectors and embeds them again. Nothing breaks.
 - The order of some searches changes, so the version of the order rises.
 

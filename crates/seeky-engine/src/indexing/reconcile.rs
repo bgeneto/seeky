@@ -1323,13 +1323,18 @@ fn walk_worker(
         let mut local_unreadable = Vec::new();
         match std::fs::read_dir(&directory) {
             Ok(entries) => {
-                for entry in entries.flatten() {
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        local_unreadable.push(directory.clone());
+                        continue;
+                    };
                     if cancel.load(Ordering::SeqCst) {
                         break;
                     }
                     local_count += 1;
                     let path = entry.path();
                     let Ok(file_type) = entry.file_type() else {
+                        local_unreadable.push(path);
                         continue;
                     };
                     let relative = crate::indexer::relative_rel_path(root, &path);
@@ -1361,8 +1366,14 @@ fn walk_worker(
                     {
                         continue;
                     }
-                    let Ok(metadata) = entry.metadata() else {
-                        continue;
+                    let metadata = match entry.metadata() {
+                        Ok(metadata) => metadata,
+                        Err(error) => {
+                            if error.kind() != std::io::ErrorKind::NotFound {
+                                local_unreadable.push(path);
+                            }
+                            continue;
+                        }
                     };
                     if crate::indexer::is_hidden_metadata(&metadata) {
                         continue;

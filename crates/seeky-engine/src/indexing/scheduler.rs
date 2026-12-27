@@ -1487,6 +1487,10 @@ fn ingest_change(inner: &Arc<Inner>, change: FileChangeEvent) -> Result<(), Inde
     let Some(root) = inner.store.read()?.get_root(&change.root_id)? else {
         return Ok(());
     };
+    if super::reconcile::check_root(Path::new(&root.path)).is_err() {
+        // SPEC-0007-R27: with the whole root away, nobody knows what is gone.
+        return Ok(());
+    }
     match change.kind {
         ChangeKind::Removed => {
             remove_path(inner, &root, &change.rel_path)?;
@@ -1610,7 +1614,10 @@ fn move_path(inner: &Arc<Inner>, change: &CrossRootMove) -> Result<(), IndexerEr
         _ => (None, Vec::new()),
     };
     let Some(id) = file else {
-        remove_path(inner, &from_root, from)?;
+        // SPEC-0007-R27, as in `ingest_change`.
+        if super::reconcile::check_root(Path::new(&from_root.path)).is_ok() {
+            remove_path(inner, &from_root, from)?;
+        }
         return accept_path(inner, &to_root, to, JobTrigger::Watcher, at, None);
     };
     inner

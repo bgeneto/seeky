@@ -861,8 +861,22 @@ fn a_change_below_a_root_that_is_not_there_removes_nothing() -> common::TestResu
             })
             .map(seeky_engine::indexing::JobHandle::wait)
     };
+    let report = |kind| {
+        engine.submit_index_change_for_test(FileChangeEvent {
+            root_id: root.id.clone(),
+            rel_path: RelPath("river.txt".to_string()),
+            kind,
+            observed_at_ms: seeky_engine::indexing::now_ms(),
+            file_key: None,
+        });
+        engine.wait_for_changes_for_test(Duration::from_secs(30))
+    };
+    let renamed = || ChangeKind::Renamed {
+        from: RelPath("river.txt".to_string()),
+    };
     std::fs::rename(&folder, test_dir.join("unplugged"))?;
     index_river()?;
+    assert!(report(ChangeKind::Removed) && report(renamed()));
     assert!(engine.file_id_for_test(&root.id, "river.txt")?.is_some());
 
     std::fs::rename(test_dir.join("unplugged"), &folder)?;

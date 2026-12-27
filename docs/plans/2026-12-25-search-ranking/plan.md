@@ -1625,3 +1625,7 @@ report of Wave 8 say what is lost.
   below a root that is gone. Four errors were put back, and each fails a test.
 - 2026-12-26 — llm:claude-opus-5-6 — The final runs of all sets found the price of Wave 8: tables asked for in other
   words (D42).
+- 2026-12-27 — llm:claude-opus-5-6 — S10.1: an independent reader found that a reported removal or rename below a root
+  that is gone still removed its file. The extended test `a_change_below_a_root_that_is_not_there_removes_nothing` fails
+  without the correction and passes with it. A scan also took a file for missing when only its entry could not be read;
+  that is corrected too, by reading the code, without a test of its own.
