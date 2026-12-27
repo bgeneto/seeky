@@ -24,6 +24,7 @@ mod log_commands;
 #[cfg(test)]
 mod log_privacy_tests;
 mod logging;
+mod main_window;
 mod preview;
 mod projections;
 mod sessions;
@@ -31,9 +32,15 @@ mod shortcut;
 mod startup;
 mod system_info;
 mod tray;
+mod window_geometry;
+mod window_placement;
+mod window_state;
 
+use main_window::MainWindow;
 use sessions::{CancelOutcome, SearchFilters, SessionRegistry};
 use startup::{EngineStart, StartupFailure, StartupGate, StartupPhase};
+use window_geometry::{FirstShow, Point};
+use window_state::WindowStateFile;
 
 struct TauriEvents {
     app: AppHandle,
@@ -624,6 +631,35 @@ fn show_if_hidden_for_launch(window: &impl StartupWindow, started_hidden: bool) 
     show_if_hidden(window)
 }
 
+/// Places and shows a window that the frontend never showed: only one that is
+/// still hidden, and not after a launch into the tray. Main thread only.
+fn force_startup_show(app: &AppHandle, app_started: Instant, started_hidden: bool) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if started_hidden || StartupWindow::is_visible(&window) {
+        return;
+    }
+    // An unknown visibility is not claimed: it may not be the first show.
+    let first_show = !window.is_visible().unwrap_or(true) && tray::claim_first_show(app);
+    if first_show {
+        window_geometry::record_webview_window(Point::BeforeFirstShow, &window);
+    }
+    if let Some(main) = app.try_state::<MainWindow>() {
+        main.place(&window);
+    }
+    let forced = show_if_hidden_for_launch(&window, started_hidden);
+    if first_show {
+        window_geometry::record_webview_window(Point::AfterFirstShow, &window);
+    }
+    tracing::info!(
+        target: "seeky::startup",
+        step = "window.fallback_show",
+        forced,
+        since_run_ms = app_started.elapsed().as_millis() as u64,
+    );
+}
+
 fn spawn_startup_show_fallback(app: AppHandle, app_started: Instant, started_hidden: bool) {
     std::thread::spawn(move || {
         if started_hidden {
@@ -646,18 +682,19 @@ fn spawn_startup_show_fallback(app: AppHandle, app_started: Instant, started_hid
                     step = "window.became_visible",
                     since_run_ms = app_started.elapsed().as_millis() as u64,
                 );
+                if tray::claim_first_show(&app) {
+                    window_geometry::record_webview_window(Point::AfterFirstShow, &window);
+                }
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        if !shown_by_frontend && let Some(window) = app.get_webview_window("main") {
-            let forced = show_if_hidden_for_launch(&window, started_hidden);
-            tracing::info!(
-                target: "seeky::startup",
-                step = "window.fallback_show",
-                forced,
-                since_run_ms = app_started.elapsed().as_millis() as u64,
-            );
+        if !shown_by_frontend {
+            // Placing and showing belong to the main thread (SPEC-0014-R151).
+            let shell = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                force_startup_show(&shell, app_started, started_hidden);
+            });
         }
     });
 }
@@ -871,6 +908,25 @@ pub fn run() {
             app.manage(gate.clone());
             app.manage(autostart::StartupMode { started_hidden });
             app.manage(Arc::new(SessionRegistry::default()));
+            app.manage(FirstShow::default());
+            let window = app.get_webview_window("main");
+            if let Some(window) = &window {
+                window_geometry::record_webview_window(Point::Created, window);
+            }
+            // SPEC-0014-R151/R154: what the last run wrote down places the
+            // window; the frontend cannot show it before setup ends.
+            let step = Instant::now();
+            let window_state = WindowStateFile::new(data_dir.clone());
+            app.manage(MainWindow::new(window_state.load()));
+            app.manage(window_state);
+            if let Some(window) = &window {
+                app.state::<MainWindow>().place(window);
+                tracing::info!(
+                    target: "seeky::startup",
+                    step = "setup.window_placement",
+                    elapsed_ms = step.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
             spawn_startup_show_fallback(app.handle().clone(), app_started, started_hidden);
             // SPEC-0014-R88/R89: OS file-type icons, cached per extension.
             let step = Instant::now();
@@ -1009,7 +1065,7 @@ pub fn run() {
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
         ) {
             app.state::<tray::AppExit>()
-                .close_once(|| tray::close_engine(app));
+                .close_once(|| tray::close_app(app));
         }
     });
 }

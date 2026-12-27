@@ -5,6 +5,8 @@
 //! icon restores the window; right-clicking opens the context menu (Open,
 //! Add folder, Settings, Pause/Resume indexing, Exit).
 
+use crate::main_window::{self, Change, MainWindow, PlacedWindow};
+use crate::window_geometry::{self, FirstShow, Geometry, Point};
 use anyhow::Context;
 use seeky_engine::{Engine, GovernorMode, IndexerEvent};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -112,7 +114,7 @@ fn is_portuguese_env() -> bool {
 
 /// The three window operations required to bring a hidden or minimized main
 /// window back to the foreground (faked in tests).
-trait RestoreWindow {
+pub(crate) trait RestoreWindow {
     fn unminimize(&self);
     fn show(&self);
     fn set_focus(&self);
@@ -136,6 +138,20 @@ fn restore_and_focus(window: &impl RestoreWindow) {
     window.unminimize();
     window.show();
     window.set_focus();
+}
+
+/// SPEC-0014-R151: the window gets its place first, then it is shown.
+pub(crate) fn place_and_restore(main: &MainWindow, window: &(impl PlacedWindow + RestoreWindow)) {
+    // Closed while minimized: restoring it while hidden would show it and hide
+    // it again. It is shown minimized, and the system restores it to its place.
+    if !PlacedWindow::is_visible(window) && window.is_minimized() {
+        window.show();
+        window.unminimize();
+        window.set_focus();
+        return;
+    }
+    main.place(window);
+    restore_and_focus(window);
 }
 
 /// The app's one way out, shared by the tray's Exit and the event loop's exit.
@@ -182,9 +198,21 @@ impl AppExit {
     }
 }
 
+/// What both ways out run, once.
+pub(crate) fn close_app(app: &AppHandle) {
+    close_in_order(|| main_window::save_main(app), || close_engine(app));
+}
+
+/// SPEC-0014-R154: the window's place is written first, because the engine's
+/// shutdown can take seconds.
+fn close_in_order(save_window: impl FnOnce(), shut_down: impl FnOnce()) {
+    save_window();
+    shut_down();
+}
+
 /// Close the engine, then let the queued log lines reach the file
 /// (SPEC-0017 §5).
-pub(crate) fn close_engine(app: &AppHandle) {
+fn close_engine(app: &AppHandle) {
     if let Some(engine) = app.try_state::<Engine>() {
         let _ = engine.inner().clone().shutdown();
     }
@@ -202,20 +230,45 @@ fn exit_from_tray(app: &AppHandle) {
                 let _ = tray.set_visible(false);
             }
         },
-        move || close_engine(&closing),
+        move || close_app(&closing),
         move || leaving.exit(0),
     );
 }
 
-/// Show, unminimize, and focus the main window, unless the app is on its way
-/// out: the shortcut and a second launch still reach a closing app.
+/// Place, show, unminimize, and focus the main window, unless the app is on its
+/// way out: the shortcut and a second launch still reach a closing app.
+///
+/// All of it runs on the main thread (at once when already there): from another
+/// thread the system queues changes of size, and the show could overtake them.
 pub(crate) fn show_and_focus_main(app: &AppHandle) {
+    let shell = app.clone();
+    let _ = app.run_on_main_thread(move || show_main_here(&shell));
+}
+
+fn show_main_here(app: &AppHandle) {
     if app.state::<AppExit>().is_leaving() {
         return;
     }
     if let Some(window) = app.get_webview_window("main") {
-        restore_and_focus(&window);
+        // Only a hidden window has its first show still to come.
+        let first_show = !window.is_visible().unwrap_or(true) && claim_first_show(app);
+        if first_show {
+            window_geometry::record_webview_window(Point::BeforeFirstShow, &window);
+        }
+        match app.try_state::<MainWindow>() {
+            Some(main) => place_and_restore(&main, &window),
+            None => restore_and_focus(&window),
+        }
+        if first_show {
+            window_geometry::record_webview_window(Point::AfterFirstShow, &window);
+        }
     }
+}
+
+/// Whether the caller is the one that records the first show of this run.
+pub(crate) fn claim_first_show(app: &AppHandle) -> bool {
+    app.try_state::<FirstShow>()
+        .is_some_and(|first_show| first_show.claim())
 }
 
 /// The tray's Pause/Resume menu item, kept so its label can follow the
@@ -258,14 +311,40 @@ pub(crate) fn follow_index_event(app: &AppHandle, event: &IndexerEvent) {
     }
 }
 
+/// SPEC-0014-R154: writes the window's place, off the main thread.
+fn save_window_in_background(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || main_window::save_main(&app));
+}
+
 /// Mandatory close-to-tray handler: closing the main window hides it instead of
 /// exiting so real-time file monitoring continues uninterrupted.
 pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
-    if let WindowEvent::CloseRequested { api, .. } = event
-        && window.label() == "main"
-    {
-        api.prevent_close();
-        let _ = window.hide();
+    if window.label() != "main" {
+        return;
+    }
+    // SPEC-0014-R153: what a person does with the window is remembered.
+    match event {
+        WindowEvent::Moved(_) => main_window::follow_main(window.app_handle(), Change::Moved),
+        WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. } => {
+            main_window::follow_main(window.app_handle(), Change::Settled);
+        }
+        _ => {}
+    }
+    match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let _ = window.hide();
+            save_window_in_background(window.app_handle());
+        }
+        WindowEvent::Focused(false) => save_window_in_background(window.app_handle()),
+        // Something sizes a window that nobody sees: worth a record.
+        WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_)
+            if !window.is_visible().unwrap_or(true) =>
+        {
+            window_geometry::record(Point::ChangedWhileHidden, &Geometry::read(window));
+        }
+        _ => {}
     }
 }
 
@@ -450,6 +529,49 @@ mod tests {
             Err(RecvTimeoutError::Disconnected),
             "nothing else happened"
         );
+    }
+
+    // SPEC-0014-R154
+    #[test]
+    fn the_last_place_is_written_before_the_app_ends() {
+        use crate::window_placement::Remembered;
+        use crate::window_state::{WindowStateFile, tests::TempDir};
+        use std::sync::mpsc::channel;
+
+        const LAST: Remembered = Remembered {
+            width: 1200.0,
+            height: 800.0,
+            x: 100,
+            y: 90,
+            maximized: false,
+        };
+        let dir = TempDir::new("exit");
+        let data_dir = dir.0.clone();
+        let on_disk = move || WindowStateFile::new(data_dir.clone()).load();
+        let at_shutdown = on_disk.clone();
+        let main = MainWindow::new(Some(LAST));
+        let file = WindowStateFile::new(dir.0.clone());
+        let exit = AppExit::default();
+        let (events, seen) = channel();
+        let shut = events.clone();
+
+        exit.start(
+            || {},
+            move || {
+                close_in_order(
+                    || main.save(&file),
+                    || shut.send(("shut down", at_shutdown())).unwrap(),
+                );
+            },
+            move || events.send(("left", on_disk())).unwrap(),
+        );
+        assert_eq!(seen.recv().unwrap(), ("shut down", Some(LAST)));
+        assert_eq!(seen.recv().unwrap(), ("left", Some(LAST)));
+
+        // The event loop's own exit writes nothing more.
+        exit.close_once(|| {
+            close_in_order(|| panic!("written twice"), || panic!("shut down twice"));
+        });
     }
 
     #[test]

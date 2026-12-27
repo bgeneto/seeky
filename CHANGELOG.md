@@ -105,6 +105,8 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- Seeky opens its window where you left it, with the same size, also after Exit and after a new start with Windows. Until now it opened at the first size each time ([ADR-0124](docs/adr/0124-the-window-is-placed-before-it-is-shown.md)).
+- A window that waited in the tray since the start of Windows no longer opens over the whole screen: it gets its size and position before it is shown.
 - Seeky no longer starts as if it had no folders when it cannot read them from its index; it says
   that the index could not be opened.
 - The tray menu offers "Resume indexing" whenever indexing is paused. Until now it kept saying "Pause indexing" after a pause from the window.
