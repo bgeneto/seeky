@@ -75,6 +75,7 @@ pub struct ModelRegistry {
     paces: Arc<Paces>,
     /// The memory of the card that a session would use (SPEC-0012-R68).
     card: CardReader,
+    probe: Arc<dyn HardwareProbe>,
     stand_in: Arc<CpuStandInState>,
     provider: Arc<ProviderLayer>,
     provider_events: Arc<DiagnosticsLog>,
@@ -142,6 +143,7 @@ impl ModelRegistry {
             fallbacks: Arc::new(Mutex::new(HashSet::new())),
             paces: Arc::new(Paces::new(system_clock())),
             card,
+            probe: Arc::new(PlatformProbe),
             stand_in: Arc::default(),
             provider,
             provider_events,
@@ -154,7 +156,7 @@ impl ModelRegistry {
 
     /// Test constructor: no ORT library, injectable sessions and tokenizers.
     #[doc(hidden)]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "made-up-sessions"))]
     pub(crate) fn with_factory(
         cache_dir: PathBuf,
         events: Arc<dyn InferEventSink>,
@@ -178,6 +180,7 @@ impl ModelRegistry {
             fallbacks: Arc::new(Mutex::new(HashSet::new())),
             paces: Arc::new(Paces::new(system_clock())),
             card: Arc::new(|| None),
+            probe: Arc::new(PlatformProbe),
             stand_in: Arc::default(),
             provider,
             provider_events,
@@ -211,8 +214,7 @@ impl ModelRegistry {
 
     /// Probe the hardware profile in-process (SPEC-0012-R3).
     pub fn detect_hardware(&self) -> HardwareProfile {
-        self.provider
-            .detect(Arc::new(PlatformProbe) as Arc<dyn HardwareProbe>)
+        self.provider.detect(Arc::clone(&self.probe))
     }
 
     /// Make a WebGPU plugin installed after this registry started usable
@@ -333,6 +335,11 @@ impl ModelRegistry {
     #[cfg(test)]
     pub(crate) fn set_card_reader(&mut self, card: CardReader) {
         self.card = card;
+    }
+
+    #[cfg(feature = "made-up-sessions")]
+    pub(crate) fn set_probe(&mut self, probe: Arc<dyn HardwareProbe>) {
+        self.probe = probe;
     }
 
     /// Load only the text component; never opens or stats vision assets (R22).

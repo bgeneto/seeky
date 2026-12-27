@@ -1,14 +1,16 @@
-//! Repository-state inspections for the Gety removal (SPEC-0013-R22, R23, R24).
+//! Repository-state inspections (SPEC-0013-R22, R23, R24, R27, R29).
 //!
 //! These tests read the committed tree and assert what it does *not* contain:
 //! executable references to another application's installation, bundled model
-//! weights or an OpenVINO IR, and a Git LFS rule for a model. They are
-//! hardware-free, hermetic (no network, no writes), and run in CI.
+//! weights or an OpenVINO IR, a Git LFS rule for a model, a question for an
+//! account or a key, and a self-update. They are hardware-free, hermetic (no
+//! network, no writes), and run in CI.
 //!
 //! Prose is deliberately out of scope: `NOTICE.md`, `docs/research/`, and the
 //! validation records describe the historical research provenance, and only
 //! code and build configuration can resolve a path at runtime.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The repository root, two levels above this crate.
@@ -200,4 +202,171 @@ fn no_model_lfs_rule() {
         attributes.contains("crates/seeky-extract/fuzz/corpus/**/*.bin filter=lfs"),
         "the fuzz-corpus LFS rule keeps existing corpus blobs resolvable"
     );
+}
+
+/// A committed file, with the line ends of the repository.
+fn read(relative: impl AsRef<Path>) -> String {
+    let path = repository_root().join(&relative);
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", relative.as_ref().display()))
+        .replace("\r\n", "\n")
+}
+
+/// Every file of a folder with one of the extensions, in small letters and without Rust tests.
+fn code_in(folder: &str, extensions: &[&str]) -> Vec<(String, String)> {
+    let root = repository_root();
+    let mut found = Vec::new();
+    walk_files(&root.join(folder), &mut |path| {
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        let path = path.strip_prefix(&root).expect("a path of the repository");
+        let is_test = path.components().any(|part| part.as_os_str() == "tests")
+            || path.file_name().is_some_and(|name| name == "tests.rs");
+        if is_test || !extension.is_some_and(|extension| extensions.contains(&extension)) {
+            return;
+        }
+        let text = read(path);
+        let code = text.split("#[cfg(test)]\nmod tests").next();
+        found.push((
+            path.display().to_string(),
+            code.unwrap_or_default().to_lowercase(),
+        ));
+    });
+    assert!(!found.is_empty(), "nothing to look at in {folder}");
+    found
+}
+
+// SPEC-0013-R23: in the status line and in the index.
+#[test]
+fn adr_0007_is_marked_deprecated() {
+    let record = read("docs/adr/0007-temporary-lfs-model-asset.md");
+    let status = record
+        .lines()
+        .find(|line| line.starts_with("- **Status:**"));
+    let status = status.expect("a status line");
+    assert!(status.starts_with("- **Status:** Deprecated"), "{status}");
+    let index = read("docs/adr/README.md");
+    let row = index.lines().find(|line| line.starts_with("| [0007]"));
+    let row = row.expect("a row in the index");
+    let status = row.trim_end_matches([' ', '|']).rsplit('|').next();
+    assert!(
+        status.is_some_and(|status| status.trim().starts_with("Deprecated")),
+        "{row}"
+    );
+}
+
+// SPEC-0013-R27: neither a text, nor a field, nor a download asks who the user is.
+#[test]
+fn no_account_or_key_prompt_in_provisioning() {
+    // Three texts say that there is no account; the others are about the login of the computer.
+    let allowed = [
+        "settings.privacy.body",
+        "settings.about.description",
+        "search.tour.welcome.local.body",
+        "settings.autostart.",
+    ];
+    let words = [
+        "account", "accounts", "login", "password", "conta", "contas", "senha",
+    ];
+    let phrases = [
+        "sign in",
+        "sign up",
+        "log in",
+        "license key",
+        "licence key",
+        "product key",
+        "activation",
+        "email address",
+        "your email",
+        "chave de licença",
+        "chave do produto",
+        "ativação",
+        "endereço de e-mail",
+        "seu e-mail",
+    ];
+    for language in ["en", "pt"] {
+        let catalog = read(format!("apps/desktop/src/i18n/locales/{language}.json"));
+        // Some texts have a form for one and another for many.
+        let texts: BTreeMap<String, serde_json::Value> =
+            serde_json::from_str(&catalog).expect("a catalog");
+        assert!(texts.keys().any(|key| key.starts_with("provisioning.")));
+        for (key, text) in texts {
+            let text = text.to_string().to_lowercase();
+            let mut parts = text.split(|part: char| !part.is_alphabetic());
+            let asks = parts.any(|part| words.contains(&part))
+                || phrases.iter().any(|phrase| text.contains(phrase));
+            assert!(
+                !asks || allowed.iter().any(|start| key.starts_with(start)),
+                "{language} {key}: {text}"
+            );
+        }
+    }
+
+    let mut fields = 0;
+    for (path, code) in code_in("apps/desktop/src", &["tsx"]) {
+        fields += code.matches("<input").count();
+        for kind in [
+            "\"password\"",
+            "\"email\"",
+            "\"username\"",
+            "\"one-time-code\"",
+        ] {
+            assert!(!code.contains(kind), "{path}: {kind}");
+        }
+    }
+    assert!(fields > 0, "the screens have fields");
+
+    for (path, code) in code_in("crates/seeky-provision/src", &["rs"]) {
+        for header in [
+            "authorization",
+            "bearer",
+            "basic_auth",
+            "set-cookie",
+            "api_key",
+            "api-key",
+        ] {
+            assert!(!code.contains(header), "{path}: {header}");
+        }
+    }
+}
+
+// SPEC-0013-R29: only the installer replaces the program.
+#[test]
+fn no_self_update_of_app_binary() {
+    let packages = [
+        ("Cargo.lock", "\nname = \"tauri\"\n"),
+        (
+            "apps/desktop/package-lock.json",
+            "\"node_modules/@tauri-apps/api\"",
+        ),
+    ];
+    for (lock, expected) in packages {
+        let lock_file = read(lock);
+        assert!(
+            lock_file.contains(expected),
+            "{lock} names the packages of the app"
+        );
+        for package in [
+            "updater",
+            "self_update",
+            "self-update",
+            "self-replace",
+            "velopack",
+        ] {
+            assert!(!lock_file.contains(package), "{lock}: {package}");
+        }
+    }
+    for (path, settings) in code_in("apps/desktop/src-tauri", &["json"]) {
+        assert!(!settings.contains("updater"), "{path}");
+    }
+    for folder in [
+        "crates/seeky-provision/src",
+        "crates/seeky-engine/src",
+        "apps/desktop/src-tauri/src",
+    ] {
+        for (path, code) in code_in(folder, &["rs"]) {
+            for step in ["current_exe", "msiexec", "self_replace", "updater"] {
+                assert!(!code.contains(step), "{path}: {step}");
+            }
+        }
+    }
 }

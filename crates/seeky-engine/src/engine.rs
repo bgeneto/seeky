@@ -220,11 +220,18 @@ pub struct EngineConfig {
     pub resource_dir: Option<PathBuf>,
 }
 
+/// Makes the registry of a test, which tells its events to the engine.
+#[doc(hidden)]
+pub type MakeRegistry =
+    Box<dyn Fn(Arc<dyn seeky_core::InferEventSink>) -> ModelRegistry + Send + Sync>;
+
 /// What a hardware-free test puts in the place of the real thing.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct StandIns {
     pub embedder: Option<Arc<dyn TextEmbedder>>,
+    /// The folder of the text model, and what makes the registry that loads it.
+    pub models: Option<(PathBuf, MakeRegistry)>,
     pub ocr: Option<Arc<crate::indexing::OcrLane>>,
     pub extraction: Option<Arc<dyn ExtractionService>>,
     /// The volume of the index, and the hooks of its store.
@@ -458,6 +465,8 @@ struct Inner {
     /// providers and reported fallbacks must survive a policy change, so the
     /// engine creates it once instead of once per model load.
     provider_registry: Mutex<Option<Arc<ModelRegistry>>>,
+    /// Only a test has one.
+    make_registry: Option<MakeRegistry>,
     /// Written by the registry; empty until it starts (SPEC-0012-R70).
     cpu_stand_in: std::sync::OnceLock<Arc<seeky_core::CpuStandInState>>,
     /// Whether the last load of the text model asked for an accelerator.
@@ -1455,24 +1464,11 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
         attach_installed_webgpu(state, &registry);
         return Ok(registry);
     }
-    let ort_lib = state
-        .ort_lib
-        .clone()
-        .or_else(|| provisioning(state).and_then(|link| link.runtime_library()))
-        .ok_or(EngineError::AssetUnavailable(ASSET_RUNTIME))?;
-    let webgpu_library = state
-        .webgpu_lib
-        .clone()
-        .or_else(|| provisioning(state).and_then(|link| link.webgpu_library()));
-    let registry = Arc::new(ModelRegistry::init_with_webgpu_preference(
-        OrtRuntimeConfig {
-            ort_library_path: ort_lib.clone(),
-            cache_dir: state.cache_dir.clone(),
-            webgpu_library_path: webgpu_library,
-        },
-        Arc::clone(&state.text_model_use) as Arc<dyn seeky_core::InferEventSink>,
-        state.startup_webgpu_adapter.as_deref(),
-    )?);
+    let events = Arc::clone(&state.text_model_use) as Arc<dyn seeky_core::InferEventSink>;
+    let registry = Arc::new(match &state.make_registry {
+        Some(make) => make(events),
+        None => runtime_registry(state, events)?,
+    });
     registry
         .set_provider_event_sink(Arc::clone(&state.provider_events) as Arc<dyn ProviderEventSink>);
     // SPEC-0012-R3, §5.2: probe once when the provider layer comes up. A failed
@@ -1491,6 +1487,31 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
     let _ = state.cpu_stand_in.set(registry.cpu_stand_in());
     *slot = Some(Arc::clone(&registry));
     Ok(registry)
+}
+
+/// The registry over the installed ONNX Runtime.
+fn runtime_registry(
+    state: &Inner,
+    events: Arc<dyn seeky_core::InferEventSink>,
+) -> Result<ModelRegistry> {
+    let ort_library_path = state
+        .ort_lib
+        .clone()
+        .or_else(|| provisioning(state).and_then(|link| link.runtime_library()))
+        .ok_or(EngineError::AssetUnavailable(ASSET_RUNTIME))?;
+    let webgpu_library_path = state
+        .webgpu_lib
+        .clone()
+        .or_else(|| provisioning(state).and_then(|link| link.webgpu_library()));
+    Ok(ModelRegistry::init_with_webgpu_preference(
+        OrtRuntimeConfig {
+            ort_library_path,
+            cache_dir: state.cache_dir.clone(),
+            webgpu_library_path,
+        },
+        events,
+        state.startup_webgpu_adapter.as_deref(),
+    )?)
 }
 
 /// Hand a WebGPU pack installed after the registry started to the registry,
@@ -3032,7 +3053,7 @@ impl Engine {
         stand_ins: StandIns,
     ) -> Result<Engine> {
         let mut resolved = config.resolve()?;
-        let lexical = stand_ins.embedder.is_none();
+        let lexical = stand_ins.embedder.is_none() && stand_ins.models.is_none();
         if lexical {
             resolved.model_dir = None;
             resolved.ort_lib = None;
@@ -3160,24 +3181,30 @@ impl Engine {
     }
 
     fn open_resolved_with(
-        config: ResolvedEngineConfig,
+        mut config: ResolvedEngineConfig,
         events: Arc<dyn EngineEvents>,
         test_lexical: bool,
         stand_ins: StandIns,
     ) -> Result<Engine> {
         let StandIns {
             embedder: injected_embedder,
+            models,
             ocr: injected_ocr,
             extraction: injected_extraction,
             volume,
         } = stand_ins;
         // The memory that other programs leave free decides nothing in a test with a
         // made-up model.
-        let memory: Arc<dyn crate::indexing::MemoryGauge> = if injected_embedder.is_some() {
+        let made_up = injected_embedder.is_some() || models.is_some();
+        let memory: Arc<dyn crate::indexing::MemoryGauge> = if made_up {
             Arc::new(crate::indexing::UnknownMemory)
         } else {
             Arc::new(crate::extraction::ProcessMemory)
         };
+        let make_registry = models.map(|(model_dir, make)| {
+            config.model_dir = Some(model_dir);
+            make
+        });
         let mut phases = OpenPhases::start();
         std::fs::create_dir_all(&config.data_dir).ok();
         // R13: the instance lock is taken before the store is opened, so a
@@ -3535,6 +3562,7 @@ impl Engine {
             gpu_picker: Mutex::default(),
             provider_events: Arc::new(ProviderEvents::default()),
             provider_registry: Mutex::new(None),
+            make_registry,
             cpu_stand_in: std::sync::OnceLock::new(),
             text_asks_accelerator: AtomicBool::new(false),
             provider_profile: RwLock::new(None),

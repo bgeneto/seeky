@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
+pub mod model;
 pub mod ocr;
 #[path = "../../src/indexing/fake_volume.rs"]
 pub mod volume;
