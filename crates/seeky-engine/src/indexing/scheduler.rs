@@ -3504,17 +3504,21 @@ fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
         .read()
         .ok()
         .and_then(|snapshot| snapshot.job_backlog().ok());
-    let idle = backlog.is_none_or(|backlog| {
-        let slot = &backlog[lane_slot(lane)];
-        slot.pending == 0 && slot.in_backoff == 0
-    }) && inner
-        .in_flight
-        .lock()
-        .map(|ids| {
-            !ids.values()
-                .any(|(in_flight_lane, _)| *in_flight_lane == lane)
+    let waits = |lane| {
+        backlog.as_ref().is_some_and(|backlog| {
+            let slot = &backlog[lane_slot(lane)];
+            slot.pending > 0 || slot.in_backoff > 0
         })
-        .unwrap_or(false);
+    };
+    let idle = !waits(lane)
+        && inner
+            .in_flight
+            .lock()
+            .map(|ids| {
+                !ids.values()
+                    .any(|(in_flight_lane, _)| *in_flight_lane == lane)
+            })
+            .unwrap_or(false);
     if !idle {
         return;
     }
@@ -3534,10 +3538,17 @@ fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
         return;
     }
     drained[index] = true;
+    // The last commit of the fast lane can queue work that the semantic lane, at
+    // rest until then, has not claimed yet. Its backlog is not drained.
+    let semantic_waits = lane == Lane::Fast && waits(Lane::Semantic);
+    if semantic_waits {
+        drained[lane_slot(Lane::Semantic)] = false;
+    }
     let mut both = drained[0] && drained[1];
     drop(drained);
-    if both {
-        // The stamp and the merge of the semantic lane wait for both.
+    if both || semantic_waits {
+        // The stamp and the merge of the semantic lane wait for both. A lane that
+        // did the waiting work since the look has to say again that it is idle.
         inner.control.wake();
     }
     // Files whose fast jobs were queued before the first semantic generation
@@ -7133,6 +7144,16 @@ mod tests {
             !scheduler.inner.drained.lock().unwrap()[lane_slot(Lane::Semantic)],
             "semantic lane must be marked non-drained after backfill queues work"
         );
+
+        // SPEC-0007-R4: full speed waits for that job too, when the semantic lane
+        // was at rest and has not claimed it yet.
+        let governor = &scheduler.inner.governor;
+        governor
+            .set_mode(seeky_core::GovernorMode::FullSpeed)
+            .unwrap();
+        *scheduler.inner.drained.lock().unwrap() = [false, true, true];
+        mark_drained(&scheduler.inner, Lane::Fast);
+        assert_eq!(governor.status().mode, seeky_core::GovernorMode::FullSpeed);
 
         store.shutdown()?;
         Ok(())

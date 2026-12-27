@@ -31,6 +31,10 @@ lines, the oldest released versions move to
 - The switch **Use the GPU for background indexing** is now off unless you turned it on, and it also counts when WebGPU is chosen in Settings.
 - Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.
 
+### Fixed
+
+- Full speed no longer ends when the text of a single large file was read but the model had not started on it.
+
 ## 0.8.0 - 2026-12-27
 
 ### Added
