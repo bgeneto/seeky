@@ -1,15 +1,15 @@
 # Say on the indexing cards whether the CPU or the GPU does the work
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** llm:claude-opus-5-6
+- **Approved:** maintainer, 2026-12-27 (with the answers to Q1 and Q2)
 - **Updated:** 2026-12-27
 - **Branch:** plan/2026-12-27-cpu-or-gpu-badge
 - **Records:** ADR-0122 (amends one consequence of ADR-0012), SPEC-0007 (R76; R2, R3 and §4.3 in Wave 4), SPEC-0014 (R149, §4.8.1)
 
 ## Current state
 
-- **Next:** S1.1, after the maintainer or a reviewer approves the plan and answers Q1 and Q2.
+- **Next:** S1.1: write ADR-0122 and the two spec amendments, and have them reviewed.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-engine --lib indexing::activity_tests`
 - **Notes for the next agent:** do not connect the badge to `governor.indexing_provider`. That field says `cpu` always (see Context).
@@ -146,7 +146,7 @@ at the minimum window size.
 `no_badge_without_a_processor`, `an_unknown_processor_has_no_badge`, `the_badge_stands_alone_without_an_activity`,
 `the_badge_says_its_sentence_to_a_screen_reader`; `lane_activity_line_keeps_the_engine_rate` stays unchanged; `npm run i18n:check`, `npm run theme:check`.
 
-### Wave 4 — One truth in the payload (only if Q2 is yes)
+### Wave 4 — One truth in the payload
 
 - [ ] S4.1 Remove `GovernorStatus.indexing_provider`, `ProviderIdentity`, `ProviderSelector`, and `CpuOnlyProvider`; the field of the log record
   `governor.changed`; the mirror in `api/types.ts`. Amend SPEC-0007 R2, R3, and §4.3 in the same commit, after review
@@ -182,13 +182,26 @@ Rollback: each wave is a revert. No format, setting, or stored value changes.
 
 ## Open questions
 
-| # | Question | Options | Recommendation | Blocks |
-|---|---|---|---|---|
-| Q1 | Does the tooltip name the graphics card? | No: it points to Diagnostics; yes: "GPU · <name>" | No. The name needs a second source in the status payload, which §4.8.1 forbids, or a read of the diagnostics from this page. It helps only with two cards | S1.1 |
-| Q2 | Does the field that always says `cpu` leave (Wave 4)? | Yes; keep it and write in the spec that it is not used | Yes. Beside the new field it would contradict it in the same payload, and the log is wrong today when the GPU indexes | Wave 4 |
+None. Q1 and Q2 were answered with the approval (D1, D2).
 
 ## Decisions
+
+### D2 — Does the field that always says `cpu` leave? (2026-12-27)
+
+- By: maintainer
+- Options: remove `governor.indexing_provider` (Wave 4); keep it and write in the spec that it is not used
+- Chosen: remove it. Beside the new field it would contradict it in the same payload, and the log is wrong today when the GPU indexes
+- Revert: revert S4.1
+
+### D1 — Does the tooltip name the graphics card? (2026-12-27)
+
+- By: maintainer
+- Options: no, it points to Diagnostics; yes, "GPU · <name>"
+- Chosen: no. The name needs a second source in the status payload, which SPEC-0014 §4.8.1 forbids, or a read of the diagnostics from this page. It
+  helps only with two cards
+- Revert: a new plan with a source for the name
 
 ## Log
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written, from a report of the maintainer and a read of the code. Nothing was run in the application.
+- 2026-12-27 — maintainer — approved; Q1: no, Q2: yes. llm:claude-opus-5-6 starts S1.1.
