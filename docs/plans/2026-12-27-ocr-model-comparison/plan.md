@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1, the quality of the eight rows, twice
+- **Next:** S1.4, the files in floating point; S2.1, the quality of the eight rows, twice
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-bench ocr`; `python -m pytest tests/test_ocr_compare.py` in `tools/model-export`
 - **Notes for the next agent:** the downloaded models and test sets are not in the repository (ADR-0022)
@@ -138,9 +138,11 @@ these hold:
    the finding, not the model.
 7. **The graphics card** (added by D3, before the first run on a card). At full speed on WebGPU, the arm reads at least as many
    pages per second as `current` on the same card (up to 5 % less counts as equal), median of three accepted runs, and its
-   text from the card passes condition 1 against the text of `current` from the processor. If the INT8 files miss this, the
-   same models without their quantization steps may be tried as files for the card only; they have to meet all of it, and the
-   report says that the pack would need them.
+   text from the card passes condition 1 against the text of `current` from the processor. Three kinds of files are
+   measured on the card in any case: INT8 as published, and the same models without their quantization steps in FP32
+   (`sumo-fp32`) and FP16 (`sumo-fp16`). One kind has to meet all of it; when it is not INT8, the report says that the pack would
+   need files for the card only. `current-fp16` is measured too and decides nothing: it shows what the current model would gain
+   from the same change.
 
 If no arm passes, the current model stays, and the report says which condition failed.
 
@@ -161,19 +163,22 @@ If no arm passes, the current model stays, and the report says which condition f
 - [x] S1.3 `ocr-compare` in `tools/model-export`: `fetch` (models, books, and forms at fixed hashes), `packs` (the
   seven manifests), `pages` (the sets with their text), and `score` (the tables with intervals)
 
+- [ ] S1.4 `ocr_compare packs` also writes `sumo-fp32`, `sumo-fp16`, and `current-fp16`, made from the published files (D3)
+
 **Acceptance:** two runs of `pages` give the same files; `score` gives the same numbers for the same texts; no committed file
 holds a page or a text of the forms.
 **Tests:** `text_of_a_page_is_written_only_when_asked` (also: `results.json` holds no text), `text_files_carry_no_file_name`,
 `a_text_folder_in_a_repository_or_with_files_is_refused` (Rust); `test_ocr_compare.py`: a download with another hash is refused, the
 packs name the right hashes and characters, the degraded pages are the same twice, the tenth picture is matched with the
-tenth page, a missing text is an error, the list for the energy has 30 pages and every set, an exact text scores 0 % CER and 100 F1, the order of words does not change the F1, a
+tenth page, a missing text is an error, a small quantized graph without its quantization steps gives
+the same numbers within one step and has no such step left, its FP16 form keeps FP32 at its ends, the list for the energy has 30 pages and every set, an exact text scores 0 % CER and 100 F1, the order of words does not change the F1, a
 paired interval contains zero for equal arms.
 
 ### Wave 2 — runs and report
 
 - [ ] S2.1 Quality of the eight rows on all sets, twice
 - [ ] S2.2 Time, energy, and memory
-- [ ] S2.4 The graphics card, before S2.3: speed, energy, and text of `current` and `sumo` (condition 7)
+- [ ] S2.4 The graphics card, before S2.3: speed, energy, and text of `current` and `sumo` in each kind of file (condition 7)
 - [ ] S2.3 The report `docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md`, `candidates.md`, the changelog, and the
   question to the maintainer when an arm deserves one
 
@@ -222,7 +227,9 @@ None before the runs.
 - Options: keep condition 4; accept a model for the Latin script
 - Chosen: the characters outside the Latin script (Chinese, Japanese, Greek) may go; more precision and speed are a reason to
   replace the model, if it is also fast on the graphics card. So the loss of condition 4 no longer stops `sumo`; the report still
-  lists it. Condition 7 and step S2.4 are new. The number in condition 7 is from llm:claude-opus-5-6
+  lists it. Condition 7 and steps S1.4 and S2.4 are new. The number in condition 7 is from llm:claude-opus-5-6
+- The maintainer expects floating point to be faster than INT8 on a card, so all kinds of files are measured. A first try on the
+  card, with other programs running, had only shown that INT8 works there
 - Revert: the maintainer
 
 ## Log
@@ -235,3 +242,4 @@ None before the runs.
   after the push of S1.1, which fixed the rules, and a few minutes before this commit, with the same files; next S2.1
 - 2026-12-27 — llm:claude-opus-5-6 — D3: the maintainer accepts the loss of the other scripts and asks for the graphics card;
   condition 7 written before the first run on a card
+- 2026-12-27 — llm:claude-opus-5-6 — D3 extended: INT8, FP32, and FP16 are all measured on the card; S1.4 added
