@@ -205,17 +205,19 @@ mod tests {
     // SPEC-0010-R93
     #[test]
     fn an_old_ranking_config_is_refused_by_name() {
-        let failure = over_shipped(&json!({"version": 3})).expect_err("an old document");
+        let failure = over_shipped(&json!({"version": 4})).expect_err("an old document");
         assert_eq!(failure.code, 2);
         assert!(
-            failure.message.contains("ranking version must be 4"),
+            failure.message.contains("ranking version must be 5"),
             "{}",
             failure.message
         );
-        let ranking = over_shipped(&json!({"version": 4, "score": {"saturation": 0.5}}))
+        let ranking = over_shipped(&json!({"version": 5, "score": {"saturation": 0.5}}))
             .expect("the score is a section of the ranking");
         assert_eq!(ranking.score.saturation, 0.5);
-        // The knobs of the order that the score replaced, and one that never was.
+        // The knobs of the order that the score replaced, those of MMR, of the
+        // length corrections, and of the passage limit (ADR-0118), and one that
+        // never was.
         for (section, knob) in [
             (json!({"fusion": {"k": 30}}), "`fusion.k`"),
             (json!({"score": {"enabled": true}}), "`score.enabled`"),
@@ -227,6 +229,29 @@ mod tests {
                 json!({"query": {"identifier_context": "required"}}),
                 "`query.identifier_context`",
             ),
+            (
+                json!({"diversity": {"enabled": false}}),
+                "`diversity.enabled`",
+            ),
+            (json!({"diversity": {"lambda": 0.8}}), "`diversity.lambda`"),
+            (
+                json!({"diversity": {"min_rel_ratio": 0.25}}),
+                "`diversity.min_rel_ratio`",
+            ),
+            (
+                json!({"diversity": {"fallback_similarity": "none"}}),
+                "`diversity.fallback_similarity`",
+            ),
+            (
+                json!({"length": {"dense_min_tokens": 16}}),
+                "`length.dense_min_tokens`",
+            ),
+            (json!({"length": {"buckets": []}}), "`length.buckets`"),
+            (
+                json!({"diversity": {"passages_per_document": 3}}),
+                "`diversity.passages_per_document`",
+            ),
+            (json!({"diversity": {}}), "`diversity`"),
             (json!({"score": {"weight": 1}}), "`score.weight`"),
         ] {
             let failure = over_shipped(&section).expect_err("no knob");

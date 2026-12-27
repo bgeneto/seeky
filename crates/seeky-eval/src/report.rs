@@ -2264,6 +2264,55 @@ mod tests {
     }
 
     #[test]
+    fn a_report_that_names_ended_stages_is_still_read() {
+        // ADR-0118 ended the stages `length` and `diversify`. The reports of
+        // before name them, and `report` and `compare` still read those.
+        let stages = ["length", "diversify"].map(|stage| {
+            let latency = StageLatency {
+                samples: 30,
+                p50: 1.0,
+                p95: 2.0,
+            };
+            (stage.to_owned(), latency)
+        });
+        let mut report = quality_report();
+        report.performance = Some(PerformanceReport {
+            tier: "T2".to_owned(),
+            qualifies_for_budget: false,
+            search: vec![SearchMeasurement {
+                stage: "refined".to_owned(),
+                condition: "warm_idle".to_owned(),
+                queries: 30,
+                repetitions: 1,
+                latency_ms: LatencyMetrics {
+                    p50: 12.0,
+                    p95: 20.0,
+                    p99: 21.0,
+                    ci95: BTreeMap::new(),
+                },
+                stage_latency_ms: Some(BTreeMap::from(stages)),
+            }],
+            query_embedding: None,
+            indexing: None,
+            time_to_searchable: None,
+            interference_ratio: None,
+            resources: None,
+            startup: None,
+            distribution: None,
+            ocr: None,
+            visual: None,
+            energy: None,
+            warnings: Vec::new(),
+        });
+        let written = serde_json::to_string(&report).unwrap();
+        let read: Report = serde_json::from_str(&written).unwrap();
+        read.validate().unwrap();
+        let markdown = render_markdown(&read);
+        assert!(markdown.contains("| length | 30 | 1.000 | 2.000 |"));
+        assert!(markdown.contains("| diversify | 30 | 1.000 | 2.000 |"));
+    }
+
+    #[test]
     fn report_writers_write_valid_deterministic_artifacts() {
         let report = quality_report();
         let dir = tempfile::TempDir::new().unwrap();

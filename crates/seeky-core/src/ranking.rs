@@ -18,9 +18,10 @@ use serde::{Deserialize, Serialize};
 ///
 /// Version 2 adds the SPEC-0011 snippet keys to [`SnippetConfig`], version 3
 /// the section `score` (ADR-0110), version 4
-/// `candidate.passages_per_document` (ADR-0112) and `rerank.with_name`. A field
-/// added, removed, or retyped bumps this value, a value change never does.
-pub const RANKING_CONFIG_VERSION: u32 = 4;
+/// `candidate.passages_per_document` (ADR-0112) and `rerank.with_name`. Version 5
+/// drops MMR and the length corrections (ADR-0118). A field added, removed, or
+/// retyped bumps this value, a value change never does.
+pub const RANKING_CONFIG_VERSION: u32 = 5;
 
 /// Floor of the configured rerank depth, in pairs (SPEC-0010-R44; ADR-0027
 /// decision 3).
@@ -59,12 +60,10 @@ pub struct RankingConfig {
     pub document: DocumentConfig,
     /// Near-duplicate and boilerplate controls.
     pub dedupe: DedupeConfig,
-    /// BM25, dense, and cross-encoder length correction.
+    /// BM25 length parameters.
     pub length: LengthConfig,
     /// Progressive reranking depth and budget.
     pub rerank: RerankConfig,
-    /// MMR diversity and the final per-document passage limit.
-    pub diversity: DiversityConfig,
     /// Snippet stage: scorer, window bounds, work caps (SPEC-0011).
     pub snippets: SnippetConfig,
     /// Query analysis, filters, and class rules (WP-4.2).
@@ -86,7 +85,6 @@ impl Default for RankingConfig {
             dedupe: DedupeConfig::default(),
             length: LengthConfig::default(),
             rerank: RerankConfig::default(),
-            diversity: DiversityConfig::default(),
             snippets: SnippetConfig::default(),
             query: QueryConfig::default(),
             score: ScoreConfig::default(),
@@ -172,10 +170,7 @@ impl Default for DedupeConfig {
     }
 }
 
-/// Length-bias correction configuration (§5.4; WP-4.6).
-///
-/// Every correction is off at this spec version: `dense_min_tokens` is unset and
-/// the buckets are neutral (R38).
+/// BM25 length parameters (§4.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LengthConfig {
     /// BM25 `k1` of the generation's analyzer family.
@@ -186,16 +181,6 @@ pub struct LengthConfig {
     pub bm25_k1: f64,
     /// BM25 `b` of the generation's analyzer family; see [`Self::bm25_k1`].
     pub bm25_b: f64,
-    /// Enables the dense length calibration; `None` keeps it off (R35, R38).
-    ///
-    /// R35 applies the bucket factor to *each* dense candidate once this gate is
-    /// set, so the field is the switch, not a per-candidate threshold: with a
-    /// value set, every candidate's raw dense score is multiplied by the factor
-    /// of its token bucket before the dense ranking is formed. `None` is the
-    /// shipped state and the identity.
-    pub dense_min_tokens: Option<usize>,
-    /// Length buckets with their score factor.
-    pub buckets: Vec<LengthBucket>,
 }
 
 impl Default for LengthConfig {
@@ -203,25 +188,8 @@ impl Default for LengthConfig {
         Self {
             bm25_k1: 1.2,
             bm25_b: 0.75,
-            dense_min_tokens: None,
-            buckets: [32, 64, 128, 256, 512, 1024, 2048]
-                .into_iter()
-                .map(|tokens| LengthBucket {
-                    tokens,
-                    factor: 1.0,
-                })
-                .collect(),
         }
     }
-}
-
-/// One length bucket: an upper token bound and its score factor.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LengthBucket {
-    /// Upper bound of the bucket in tokens.
-    pub tokens: usize,
-    /// Multiplier applied inside the bucket; `1.0` is neutral.
-    pub factor: f64,
 }
 
 /// Reranker configuration (§5.5; ADR-0027; WP-4.8).
@@ -272,73 +240,6 @@ impl Default for RerankConfig {
             with_name: false,
         }
     }
-}
-
-/// MMR diversity configuration (§5.6; WP-4.9).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DiversityConfig {
-    /// Whether MMR runs.
-    pub enabled: bool,
-    /// MMR relevance weight.
-    pub lambda: f64,
-    /// Relevance floor as a fraction of the best candidate's relevance.
-    pub min_rel_ratio: f64,
-    /// Maximum passages shown per document in the final result (R53).
-    pub passages_per_document: usize,
-    /// Similarity used when document vectors are unavailable.
-    pub fallback_similarity: SimilarityFallback,
-}
-
-impl Default for DiversityConfig {
-    fn default() -> Self {
-        Self {
-            // ADR-0051: MMR is off in the 1.0 progressive default. The Q1
-            // re-run on `sdc-v2` dev measured the old 0.25 floor 1.74 points
-            // below off (95 % CI [0.82, 2.83]) and 12.63 points below off on
-            // the mixed category; floor 0 is identical to off. Keeping the
-            // mechanism available behind the config costs nothing and leaves
-            // WP-4.9 reversible.
-            enabled: false,
-            lambda: 0.8,
-            min_rel_ratio: 0.25,
-            passages_per_document: 3,
-            fallback_similarity: SimilarityFallback::JaccardShingles,
-        }
-    }
-}
-
-impl DiversityConfig {
-    /// The WP-4.9 **candidate**: λ 0.8 with the relevance floor removed.
-    ///
-    /// The diversity report measured the initial `min_rel_ratio = 0.25` at a
-    /// 1.56-point exploratory cost (above Q7's 1.0-point limit) and the same
-    /// arm with the floor at 0.0 at 0.87 points, with distinct relevant@10
-    /// moving in the right direction
-    /// (`docs/benchmarks/results/2026-11-29-mmr/report.md` §4–§5). This
-    /// constructor is the reproducible value the report runs. The Q1 re-run
-    /// found floor 0 identical to MMR off (ADR-0051), so the 1.0 default keeps
-    /// `enabled = false`; when diversity is enabled, the §4.2 value 0.25 is
-    /// still the default floor.
-    #[must_use]
-    pub fn floor_zero_candidate() -> Self {
-        Self {
-            enabled: true,
-            min_rel_ratio: 0.0,
-            ..Self::default()
-        }
-    }
-}
-
-/// Fallback document similarity when the active generation has no vectors.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SimilarityFallback {
-    /// Jaccard of passage shingle sets; the default (R51).
-    #[default]
-    JaccardShingles,
-    /// No penalty; the spec's `none` value.
-    #[serde(rename = "none")]
-    NoPenalty,
 }
 
 /// Snippet stage configuration (SPEC-0011 §4.2; WP-4.10).
@@ -545,7 +446,6 @@ impl RankingConfig {
         self.dedupe.validate()?;
         self.length.validate()?;
         self.rerank.validate()?;
-        self.diversity.validate()?;
         self.snippets.validate()?;
         self.query.validate()?;
         self.score.validate()?;
@@ -595,22 +495,6 @@ impl LengthConfig {
         if !is_ratio(self.bm25_b) {
             return Err(invalid("length.bm25_b"));
         }
-        if let Some(tokens) = self.dense_min_tokens
-            && tokens == 0
-        {
-            return Err(invalid("length.dense_min_tokens"));
-        }
-        if self.buckets.is_empty() {
-            return Err(invalid("length.buckets"));
-        }
-        for bucket in &self.buckets {
-            if bucket.tokens == 0 {
-                return Err(invalid("length.buckets.tokens"));
-            }
-            if !is_non_negative(bucket.factor) {
-                return Err(invalid("length.buckets.factor"));
-            }
-        }
         Ok(())
     }
 }
@@ -655,21 +539,6 @@ impl RerankConfig {
         }
         if !is_ratio(self.weight) {
             return Err(invalid("rerank.weight"));
-        }
-        Ok(())
-    }
-}
-
-impl DiversityConfig {
-    fn validate(&self) -> Result<(), RankingConfigError> {
-        if !is_ratio(self.lambda) {
-            return Err(invalid("diversity.lambda"));
-        }
-        if !is_ratio(self.min_rel_ratio) {
-            return Err(invalid("diversity.min_rel_ratio"));
-        }
-        if self.passages_per_document == 0 {
-            return Err(invalid("diversity.passages_per_document"));
         }
         Ok(())
     }
@@ -782,7 +651,6 @@ impl RankingConfig {
         let mut fields = vec![
             ("candidate", self.candidate.canonical()),
             ("dedupe", self.dedupe.canonical()),
-            ("diversity", self.diversity.canonical()),
             ("document", self.document.canonical()),
             ("length", self.length.canonical()),
             ("query", self.query.canonical()),
@@ -891,20 +759,6 @@ impl LengthConfig {
         object(vec![
             ("bm25_b", number(self.bm25_b)),
             ("bm25_k1", number(self.bm25_k1)),
-            ("buckets", array(&self.buckets, LengthBucket::canonical)),
-            (
-                "dense_min_tokens",
-                optional_integer(self.dense_min_tokens.and_then(|v| u64::try_from(v).ok())),
-            ),
-        ])
-    }
-}
-
-impl LengthBucket {
-    fn canonical(&self) -> String {
-        object(vec![
-            ("factor", number(self.factor)),
-            ("tokens", integer(self.tokens)),
         ])
     }
 }
@@ -926,18 +780,6 @@ impl RerankConfig {
             ("token_budget", integer(self.token_budget)),
             ("weight", number(self.weight)),
             ("with_name", boolean(self.with_name)),
-        ])
-    }
-}
-
-impl DiversityConfig {
-    fn canonical(&self) -> String {
-        object(vec![
-            ("enabled", boolean(self.enabled)),
-            ("fallback_similarity", enum_name(self.fallback_similarity)),
-            ("lambda", number(self.lambda)),
-            ("min_rel_ratio", number(self.min_rel_ratio)),
-            ("passages_per_document", integer(self.passages_per_document)),
         ])
     }
 }
@@ -1060,15 +902,6 @@ impl WireName for FilenameScoring {
         match self {
             Self::Substring => "substring",
             Self::Scored => "scored",
-        }
-    }
-}
-
-impl WireName for SimilarityFallback {
-    fn wire(self) -> &'static str {
-        match self {
-            Self::JaccardShingles => "jaccard_shingles",
-            Self::NoPenalty => "none",
         }
     }
 }
@@ -1447,7 +1280,7 @@ pub enum MaxStage {
     Instant,
     /// Dense retrieval, the score, document layer.
     Hybrid,
-    /// Diversity and snippets.
+    /// Snippets.
     Refined,
 }
 
@@ -1463,9 +1296,9 @@ pub enum Emission {
     Instant,
     /// Dense retrieval, the score, document layer.
     Hybrid,
-    /// Diversity and snippets.
+    /// Snippets.
     Refined,
-    /// Rerank, reaggregate, diversify.
+    /// Rerank and reaggregate.
     Reranked,
 }
 
@@ -1488,15 +1321,10 @@ impl Emission {
                 RankingStage::Fuse,
                 RankingStage::Document,
                 RankingStage::Dedupe,
-                RankingStage::Length,
                 RankingStage::Snippets,
             ],
-            Self::Refined => &[RankingStage::Diversify, RankingStage::Snippets],
-            Self::Reranked => &[
-                RankingStage::Rerank,
-                RankingStage::Reaggregate,
-                RankingStage::Diversify,
-            ],
+            Self::Refined => &[RankingStage::Snippets],
+            Self::Reranked => &[RankingStage::Rerank, RankingStage::Reaggregate],
         }
     }
 }
@@ -1515,30 +1343,24 @@ pub enum RankingStage {
     Document,
     /// Near-duplicate collapsing.
     Dedupe,
-    /// Length-bias correction.
-    Length,
     /// Cross-encoder reranking.
     Rerank,
     /// Document re-aggregation over reranked evidence.
     Reaggregate,
-    /// MMR diversity and final limits.
-    Diversify,
     /// Snippet extraction.
     Snippets,
 }
 
 impl RankingStage {
     /// Every stage, in declaration order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 8] = [
         Self::Analyze,
         Self::Retrieve,
         Self::Fuse,
         Self::Document,
         Self::Dedupe,
-        Self::Length,
         Self::Rerank,
         Self::Reaggregate,
-        Self::Diversify,
         Self::Snippets,
     ];
 
@@ -1551,10 +1373,8 @@ impl RankingStage {
             Self::Fuse => "fuse",
             Self::Document => "document",
             Self::Dedupe => "dedupe",
-            Self::Length => "length",
             Self::Rerank => "rerank",
             Self::Reaggregate => "reaggregate",
-            Self::Diversify => "diversify",
             Self::Snippets => "snippets",
         }
     }
@@ -1822,7 +1642,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "3ed056337d96ae9ff79dfaea211f26caaac10c574547f0f4ddd3c79f23556df0";
+        "a370d479b05d2d0f6f4276a0471c3eded04c3acb0c4446f19d365889ee422e0d";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -1863,17 +1683,6 @@ mod tests {
         assert_eq!(config.dedupe.boilerplate_factor, 0.5);
         assert_eq!(config.length.bm25_k1, 1.2);
         assert_eq!(config.length.bm25_b, 0.75);
-        assert_eq!(config.length.dense_min_tokens, None);
-        assert_eq!(
-            config.length.buckets,
-            [32, 64, 128, 256, 512, 1024, 2048]
-                .into_iter()
-                .map(|tokens| LengthBucket {
-                    tokens,
-                    factor: 1.0
-                })
-                .collect::<Vec<_>>()
-        );
         // WP-4.8 / U5 (D-0177): reranking is opt-in (default-off) with the 10x1 profile.
         assert!(!config.rerank.enabled);
         assert_eq!(config.rerank.documents, 10);
@@ -1890,15 +1699,6 @@ mod tests {
         // R44: the configured depth keeps the ADR-0027 ten-pair floor.
         assert!(config.rerank.max_pairs >= RERANK_PAIR_FLOOR);
         assert!(config.rerank.documents * config.rerank.passages_per_document >= RERANK_PAIR_FLOOR);
-        // ADR-0051: MMR is off in the 1.0 progressive default.
-        assert!(!config.diversity.enabled);
-        assert_eq!(config.diversity.lambda, 0.8);
-        assert_eq!(config.diversity.min_rel_ratio, 0.25);
-        assert_eq!(config.diversity.passages_per_document, 3);
-        assert_eq!(
-            config.diversity.fallback_similarity,
-            SimilarityFallback::JaccardShingles
-        );
         assert!(config.snippets.enabled);
         assert_eq!(config.snippets.engine, SnippetEngineKind::Heuristic);
         assert_eq!(config.snippets.window_min_chars, 200);
@@ -1920,50 +1720,6 @@ mod tests {
         assert!(config.query.class_rules.identifier_requires_no_phrase);
         assert_eq!(config.filename_scoring, FilenameScoring::Scored);
         config.validate().expect("defaults are valid");
-    }
-
-    #[test]
-    fn length_corrections_are_off_by_default() {
-        // SPEC-0010-R38 (defaults only; the WP-4.6 report owns enabling them).
-        let config = RankingConfig::default();
-        assert_eq!(config.length.dense_min_tokens, None);
-        assert!(
-            config
-                .length
-                .buckets
-                .iter()
-                .all(|bucket| bucket.factor == 1.0)
-        );
-    }
-
-    #[test]
-    fn mmr_floor_zero_candidate_is_expressed_by_config_not_the_default() {
-        // SPEC-0010-R52, R57: the WP-4.9 report's floor-0 arm is a selectable
-        // value, and the default keeps the §4.2 initial 0.25.
-        let default = DiversityConfig::default();
-        assert_eq!(default.min_rel_ratio, 0.25);
-        let candidate = DiversityConfig::floor_zero_candidate();
-        assert_eq!(candidate.min_rel_ratio, 0.0);
-        assert_eq!(candidate.lambda, default.lambda);
-        assert_eq!(
-            candidate.passages_per_document,
-            default.passages_per_document
-        );
-        assert_eq!(candidate.fallback_similarity, default.fallback_similarity);
-        // A zero floor is inside the documented `[0, 1]` range (R3).
-        let config = RankingConfig {
-            diversity: candidate,
-            ..RankingConfig::default()
-        };
-        config.validate().expect("the floor-0 candidate is valid");
-        // The value is observable in the canonical config the run record
-        // carries (R4), and the default row still says 0.25 (R57).
-        assert!(config.canonical_json().contains("\"min_rel_ratio\":0"));
-        assert!(
-            RankingConfig::default()
-                .canonical_json()
-                .contains("\"min_rel_ratio\":0.25")
-        );
     }
 
     #[test]
@@ -1993,14 +1749,6 @@ mod tests {
             }),
             ("length.bm25_k1", |c| c.length.bm25_k1 = -1.0),
             ("length.bm25_b", |c| c.length.bm25_b = 1.5),
-            ("length.dense_min_tokens", |c| {
-                c.length.dense_min_tokens = Some(0);
-            }),
-            ("length.buckets", |c| c.length.buckets.clear()),
-            ("length.buckets.tokens", |c| c.length.buckets[0].tokens = 0),
-            ("length.buckets.factor", |c| {
-                c.length.buckets[3].factor = -1.0;
-            }),
             ("rerank.documents", |c| c.rerank.documents = 0),
             ("rerank.passages_per_document", |c| {
                 c.rerank.passages_per_document = 0;
@@ -2031,13 +1779,6 @@ mod tests {
             ("rerank.weight", |c| c.rerank.weight = -0.1),
             ("rerank.weight", |c| c.rerank.weight = 1.5),
             ("rerank.weight", |c| c.rerank.weight = f64::NAN),
-            ("diversity.lambda", |c| c.diversity.lambda = 1.5),
-            ("diversity.min_rel_ratio", |c| {
-                c.diversity.min_rel_ratio = -0.1;
-            }),
-            ("diversity.passages_per_document", |c| {
-                c.diversity.passages_per_document = 0;
-            }),
             ("snippets.window_min_chars", |c| {
                 c.snippets.window_min_chars = 0;
             }),
@@ -2220,15 +1961,13 @@ mod tests {
         assert!(json.contains("\"document\":{\"passages_per_document\":8}"));
         assert!(json.contains("\"simhash_hamming_threshold\":null"));
         assert!(json.contains("\"date_locales\":[\"pt\",\"en\"]"));
-        assert!(json.contains("\"fallback_similarity\":\"jaccard_shingles\""));
-        assert!(json.contains("\"buckets\":[{\"factor\":1,\"tokens\":32},"));
+        assert!(json.contains("\"length\":{\"bm25_b\":0.75,\"bm25_k1\":1.2}"));
         assert!(!json.contains("\r"));
         assert!(!json.contains('\n'));
         // Sorted top-level keys.
         let order: Vec<&str> = [
             "candidate",
             "dedupe",
-            "diversity",
             "document",
             "length",
             "query",
@@ -2276,7 +2015,6 @@ mod tests {
         // SPEC-0010-R4: a value change moves the hash; a clone does not.
         let base = RankingConfig::default();
         let mutations: Vec<fn(&mut RankingConfig)> = vec![
-            |c| c.diversity.lambda = 0.79,
             |c| c.candidate.lexical = 80,
             |c| c.document.passages_per_document = 7,
             |c| c.score.name_weight = 12_345.0,
@@ -2284,7 +2022,7 @@ mod tests {
             |c| c.rerank.skip_margin = Some(0.5),
             |c| c.rerank.weight = 0.5,
             |c| c.rerank.with_name = true,
-            |c| c.length.buckets[0].factor = 0.9,
+            |c| c.length.bm25_b = 0.7,
             |c| c.query.date_locales = vec![DateLocale::En],
             |c| c.snippets.enabled = false,
             |c| c.snippets.engine = SnippetEngineKind::BiEncoder,
@@ -2372,13 +2110,10 @@ mod tests {
             Emission::Hybrid.stages().last(),
             Some(&RankingStage::Snippets)
         );
+        assert_eq!(Emission::Refined.stages(), &[RankingStage::Snippets]);
         assert_eq!(
             Emission::Reranked.stages(),
-            &[
-                RankingStage::Rerank,
-                RankingStage::Reaggregate,
-                RankingStage::Diversify
-            ]
+            &[RankingStage::Rerank, RankingStage::Reaggregate]
         );
     }
 

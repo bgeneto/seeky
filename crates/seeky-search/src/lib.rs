@@ -9,8 +9,8 @@
 //! The retrieval path is composed of the stage modules of SPEC-0010 §4.1:
 //! `query/` analyzes, `retrieve/` runs the first-stage retrievers, `score/`
 //! gives each candidate its one score and orders them, `document/` joins copies,
-//! groups, and dedupes, `rerank.rs` and `diversity.rs` are the later-stage
-//! seams, and `pipeline.rs` is the only place that knows the stage order.
+//! groups, and dedupes, `rerank.rs` is the later-stage seam, and `pipeline.rs`
+//! is the only place that knows the stage order.
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -113,7 +113,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// changed stands in `docs/benchmarks/decisions.md`.
 pub const PIPELINE_VERSION: u32 = 17;
 
-mod diversity;
 mod document;
 mod outcome;
 mod pipeline;
@@ -124,13 +123,11 @@ mod retrieve;
 pub mod score;
 mod snippet;
 
-pub use diversity::{DiversityInput, DiversityOutcome, SimilarityUsed, diversify};
 pub use document::Candidate as PassageCandidate;
-pub use document::length as length_bias;
 pub use document::{
     Candidate, CollapseOutcome, CollapseReason, CollapseReport, DedupeOutcome, DocumentGroup,
-    DocumentLayerReport, DuplicateCluster, LengthBiasReport, LengthBucketRow, collapse_documents,
-    dedupe_passages, down_weight_boilerplate,
+    DocumentLayerReport, DuplicateCluster, collapse_documents, dedupe_passages,
+    down_weight_boilerplate,
 };
 pub use outcome::{HitSources, RankingOutcome, SearchResult};
 pub use pipeline::{

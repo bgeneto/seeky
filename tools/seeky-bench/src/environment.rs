@@ -812,7 +812,6 @@ mod tests {
         for ranking in [&dense, &filename] {
             assert_eq!(ranking["dedupe"]["enabled"], json!(false));
             assert_eq!(ranking["rerank"]["enabled"], json!(false));
-            assert_eq!(ranking["diversity"]["enabled"], json!(false));
         }
         assert_ne!(dense, filename);
     }

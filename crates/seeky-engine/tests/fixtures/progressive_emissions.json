@@ -110,7 +110,7 @@
       "stage": "instant"
     },
     {
-      "events": "stage:retrieve:DisabledByConfig:None:Some(0),stage:fuse:Enabled:Some(4):Some(3),stage:document:Enabled:Some(3):Some(3),stage:dedupe:DisabledByConfig:Some(3):Some(3),stage:length:DisabledByConfig:Some(3):Some(3),stage:snippets:Enabled:Some(3):Some(3)",
+      "events": "stage:retrieve:DisabledByConfig:None:Some(0),stage:fuse:Enabled:Some(4):Some(3),stage:document:Enabled:Some(3):Some(3),stage:dedupe:DisabledByConfig:Some(3):Some(3),stage:snippets:Enabled:Some(3):Some(3)",
       "hits": [
         {
           "end": 90,
@@ -219,7 +219,7 @@
       "stage": "hybrid"
     },
     {
-      "events": "stage:diversify:DisabledByConfig:Some(3):Some(3),stage:snippets:Enabled:Some(3):Some(3)",
+      "events": "stage:snippets:Enabled:Some(3):Some(3)",
       "hits": [
         {
           "end": 90,

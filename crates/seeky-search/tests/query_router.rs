@@ -544,20 +544,17 @@ fn quoted_phrase_result_is_never_dropped() {
 
 #[test]
 fn quoted_phrase_matches_survive_every_ranking_stage() {
-    // SPEC-0010-R14: dedupe and diversity toggles cannot remove the match.
+    // SPEC-0010-R14: dedupe does not remove the match.
     let fixture = Fixture::new();
     let query = "\"needle phrase\" annual budget report";
     for dedupe in [false, true] {
-        for diversity in [false, true] {
-            let mut config = RankingConfig::default();
-            config.dedupe.enabled = dedupe;
-            config.diversity.enabled = diversity;
-            let outcome = fixture.run(query, &config, &fixture.environment());
-            assert!(
-                outcome.hits.iter().any(|hit| hit.chunk_id == 3),
-                "dedupe={dedupe} diversity={diversity}"
-            );
-        }
+        let mut config = RankingConfig::default();
+        config.dedupe.enabled = dedupe;
+        let outcome = fixture.run(query, &config, &fixture.environment());
+        assert!(
+            outcome.hits.iter().any(|hit| hit.chunk_id == 3),
+            "dedupe={dedupe}"
+        );
     }
 }
 
@@ -660,11 +657,6 @@ fn identifier_class_stops_before_refined_and_never_reranks() {
     let events = outcomes(&outcome);
     assert!(events.contains(&(
         "refined",
-        RankingStage::Diversify,
-        StageSwitch::SkippedByQueryClass
-    )));
-    assert!(events.contains(&(
-        "refined",
         RankingStage::Snippets,
         StageSwitch::SkippedByQueryClass
     )));
@@ -678,7 +670,7 @@ fn identifier_class_stops_before_refined_and_never_reranks() {
         !events
             .iter()
             .any(|(emission, stage, _)| *emission == "reranked"
-                && matches!(stage, RankingStage::Reaggregate | RankingStage::Diversify))
+                && *stage == RankingStage::Reaggregate)
     );
     // SPEC-0002-R80: the list of this class has its line of text, made as the
     // Hybrid list makes it.

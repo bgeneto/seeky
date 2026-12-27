@@ -86,7 +86,6 @@ fn smallest_ranking() -> RankingConfig {
     config.candidate.dense = 80;
     config.dedupe.enabled = false;
     config.rerank.enabled = false;
-    config.diversity.enabled = false;
     config
 }
 
@@ -573,7 +572,7 @@ fn all_stage_occurrences(updates: &[SearchUpdate]) -> BTreeMap<&'static str, usi
     counts
 }
 
-/// SPEC-0002-R30: only Retrieve, Document, Diversify, and Snippets repeat.
+/// SPEC-0002-R30: only Retrieve, Document, and Snippets repeat.
 #[test]
 fn stage_repeats_only_where_spec_0010_names_them() -> TestResult {
     let test_dir = TestDir::new("stage-repeats")?;
@@ -582,7 +581,7 @@ fn stage_repeats_only_where_spec_0010_names_them() -> TestResult {
         drain(&engine.start_search(&request("needle", None), &interactive())?);
     for (label, count) in all_stage_occurrences(&updates) {
         let allowed = match label {
-            "retrieve" | "document" | "diversify" => 2,
+            "retrieve" | "document" => 2,
             "snippets" => 3,
             _ => 1,
         };
@@ -650,27 +649,6 @@ fn document_repeats_in_instant_and_hybrid_only() -> TestResult {
 
 /// SPEC-0002-R30
 #[test]
-fn diversify_repeats_in_refined_and_reranked_only() -> TestResult {
-    let test_dir = TestDir::new("diversify-once")?;
-    let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
-    let (updates, _outcome) =
-        drain(&engine.start_search(&request("needle", None), &interactive())?);
-    let mut emissions = Vec::new();
-    for update in &updates {
-        if event_stages(update)
-            .iter()
-            .any(|(label, _)| *label == "diversify")
-        {
-            emissions.push(update.stage);
-        }
-    }
-    assert_eq!(emissions, vec![Emission::Refined]);
-    engine.shutdown()?;
-    Ok(())
-}
-
-/// SPEC-0002-R30
-#[test]
 fn event_emission_matches_the_update_stage() -> TestResult {
     let test_dir = TestDir::new("event-emission")?;
     let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
@@ -701,11 +679,9 @@ fn stage_events_match_spec_0010_order() -> TestResult {
         ),
         (
             Emission::Hybrid,
-            vec![
-                "retrieve", "fuse", "document", "dedupe", "length", "snippets",
-            ],
+            vec!["retrieve", "fuse", "document", "dedupe", "snippets"],
         ),
-        (Emission::Refined, vec!["diversify", "snippets"]),
+        (Emission::Refined, vec!["snippets"]),
     ]);
     for update in &updates {
         if let Some(expected) = expected.get(&update.stage) {
@@ -2339,10 +2315,12 @@ fn invalid_ranking_config_names_the_field_and_changes_nothing() -> TestResult {
     let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
     let before = engine.config_snapshot()?.sha256();
     let mut config = engine.ranking_config();
-    config.diversity.lambda = 2.0;
+    config.rerank.weight = 1.5;
     let error = engine.set_ranking_config(config).unwrap_err();
     match error {
-        EngineError::InvalidInput(message) => assert_eq!(message, "diversity.lambda"),
+        EngineError::InvalidInput(message) => {
+            assert_eq!(message, "rerank.weight");
+        }
         other => panic!("expected InvalidInput, got {other:?}"),
     }
     assert_eq!(before, engine.config_snapshot()?.sha256());
@@ -3850,8 +3828,8 @@ fn tier2_rerank_upgrade_reuses_refined_handoff_without_running_retrieval() -> Te
 
 /// S3.3: one short-lived read snapshot per emission phase.
 ///
-/// With the shipped ranking configuration (document layer, dedupe, and
-/// diversity enabled) a query reads the store for retrieval, hydration, digest
+/// With the shipped ranking configuration (document layer and dedupe
+/// enabled) a query reads the store for retrieval, hydration, digest
 /// lookups, vectors, and frequencies; they share the phase snapshot instead of
 /// opening a WAL transaction each.
 #[test]

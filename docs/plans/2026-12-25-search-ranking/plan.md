@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** the measurements of S7.1, then the ADR of S7.3.
+- **Next:** S8.4, data files without vectors (ADR-0116); Wave 7 waits for the measurements of S7.1.
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -473,22 +473,24 @@ The first numbers (−1.2 points on average) say that it stays off by default.
 Each step is a comparison on the ruler of Wave 1. A change needs its own ADR, because it asks
 for new indexing; a tie keeps what exists.
 
-- [ ] S8.1 Size of the passages: the window of today, `structure-384-48`, `structure-256-32`.
+- [x] S8.1 Size of the passages: the window of today, `structure-384-48`, `structure-256-32`.
   This does S5.2 to S5.4 of `2026-12-05-sota-vector-and-storage-engine`
 - [ ] S8.2 Embedding model: ADR-0048 made today's model final without running the two other
   finalists again. Run the three as they would be delivered (license first, ADR-0022). Another
   winner supersedes ADR-0043 and ADR-0048
-- [ ] S8.3 No vectors for minified and generated code
+- [x] S8.3 No vectors for minified and generated code
 - [ ] S8.4 Data and configuration files with and without vectors, and the recipe that turns code
   into comments and declarations: quality, size, indexing time
-- [ ] S8.5 Hidden context of documents and of recognized text, diversity, very short passages,
+- [x] S8.5 Hidden context of documents and of recognized text, diversity, very short passages,
   and the factor for repeated text: keep, change, or remove each
 - [ ] S8.6 The ADRs, and how an existing index changes in the background without a gap. The
   reader of docx then also keeps the hyphen that must not break (B25)
 
 **Acceptance:** one report with every comparison and its interval.
 **Gates:** Q1 to Q3; I3, R3, R4, and D2.
-**Tests:** `minified_code_gets_no_vectors`, `a_new_recipe_keeps_the_old_one_serving`.
+**Tests** (D40): `a_data_file_gets_no_vectors`,
+`an_old_index_loses_the_vectors_of_data_files_and_embeds_nothing`,
+`a_search_answers_while_these_vectors_leave`.
 
 ### Wave 9 — A question in one language, a document in the other
 
@@ -1141,6 +1143,26 @@ for new indexing; a tie keeps what exists.
 - So this is stricter than the rule of D37, never looser. Half B was not read and stays good for a later try. What is left
   as a limit of the product: a question in one language, with the answer only in the other, among many alike files.
 
+### D40 — What Wave 8 decides (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- All on `sdc-desk-v1` `dev` (988 questions), against Wave 6, nDCG@10 (87.4) with the 95 % interval. The report of this wave has the tables.
+- **S8.1, the window of today stays.** `structure-384-48` −5.4 [−6.5, −4.3], `structure-256-32` −5.3 [−6.3, −4.2]. The index grows from 524 to 716 and
+  755 MB, and indexing on this computer from 46 to 77 and 134 minutes. The score was fitted with the window of today and was not fitted again
+  for the others, so these numbers say what a change would do now, not which window is best by nature. The size and the time decide the same.
+- **S8.2 waits for the maintainer.** The files of the two other finalists are not on this computer, and a download needs their word (queue).
+- **S8.3, closed.** Minified code has 840 of the 597,600 vectors of the copy of a real index, 0.14 %. A rule and its errors cost more than they give.
+- **S8.4, adopted for the cost** ([ADR-0116](../../adr/0116-data-files-are-found-by-their-words.md)): data files get no vectors. +0.7 [+0.3, +1.2], and a tie
+  on the copy of a real index. The recipe for source code stays: one index was made with whole code instead of comments and declarations and
+  without the hidden context. Over all questions it changes nothing (0.0 [−0.5, +0.4]), and code questions gain +3.9 [−3.5, +11.4], a tie.
+- **S8.5** ([ADR-0118](../../adr/0118-two-options-that-gain-nothing-leave.md)): diversity by MMR and the length corrections leave. The factor for repeated text
+  and the hidden context (the same index as in S8.4) stay, because a tie keeps what exists.
+- **S8.6:** the hyphen of docx (B25) is not worth reading every DOCX of everybody again: none of the 1,121 files of the copy has it. It goes in with the next
+  change of that reader.
+- The tests of this wave change with its decisions. `minified_code_gets_no_vectors` and `a_new_recipe_keeps_the_old_one_serving` have nothing
+  left to prove; `a_data_file_gets_no_vectors`, `an_old_index_loses_the_vectors_of_data_files_and_embeds_nothing`, and
+  `a_search_answers_while_these_vectors_leave` take their place.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1549,3 +1571,6 @@ for new indexing; a tie keeps what exists.
   D38 has the true one and the second and last three.
 - 2026-12-26 — llm:claude-opus-5-6 — Wave 9 is closed (D39): no candidate helps on the desk set, and the only one that
   holds Q2 costs conceptual questions. Half B was not read.
+- 2026-12-26 — llm:claude-opus-5-6 — S8.1, S8.3, S8.5 (D40): today's window stays, minified code needs no rule, and
+  diversity by MMR and the length corrections leave the code (about 4,400 lines less). The limit of shown passages and
+  two stages leave with them, because they never ran in the application. No result changes. Next: S8.4.

@@ -4,7 +4,7 @@
   "backend": "cpu",
   "semantic": false,
   "ranking": {
-    "version": 4,
+    "version": 5,
     "candidate": {
       "filename": 100,
       "lexical": 100,
@@ -25,38 +25,7 @@
     },
     "length": {
       "bm25_k1": 1.2,
-      "bm25_b": 0.75,
-      "dense_min_tokens": null,
-      "buckets": [
-        {
-          "tokens": 32,
-          "factor": 1.0
-        },
-        {
-          "tokens": 64,
-          "factor": 1.0
-        },
-        {
-          "tokens": 128,
-          "factor": 1.0
-        },
-        {
-          "tokens": 256,
-          "factor": 1.0
-        },
-        {
-          "tokens": 512,
-          "factor": 1.0
-        },
-        {
-          "tokens": 1024,
-          "factor": 1.0
-        },
-        {
-          "tokens": 2048,
-          "factor": 1.0
-        }
-      ]
+      "bm25_b": 0.75
     },
     "rerank": {
       "enabled": false,
@@ -68,13 +37,6 @@
       "skip_margin": null,
       "cache_capacity": 1024,
       "latency_budget_ms": null
-    },
-    "diversity": {
-      "enabled": false,
-      "lambda": 0.8,
-      "min_rel_ratio": 0.25,
-      "passages_per_document": 3,
-      "fallback_similarity": "jaccard_shingles"
     },
     "snippets": {
       "enabled": true,

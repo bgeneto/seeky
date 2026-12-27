@@ -465,9 +465,9 @@ pub enum DeliveryStage {
     Instant,
     /// Dense retrieval, the score, document layer.
     Hybrid,
-    /// Diversity and snippets.
+    /// Snippets.
     Refined,
-    /// Rerank, reaggregate, diversify.
+    /// Rerank and reaggregate.
     Reranked,
 }
 
@@ -511,14 +511,10 @@ pub enum SearchStage {
     Document,
     /// Passage and document near-duplicate collapsing.
     Dedupe,
-    /// Length-bias correction.
-    Length,
     /// Cross-encoder reranking.
     Rerank,
     /// Document re-aggregation over reranked evidence.
     Reaggregate,
-    /// MMR diversity.
-    Diversify,
     /// Snippet construction.
     Snippets,
 }

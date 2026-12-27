@@ -1,8 +1,8 @@
 //! The words of a query in a text: the marks, and the one matcher that finds
 //! them (ADR-0109 decision 10, SPEC-0002-R76, SPEC-0010-R78).
 //!
-//! The snippet, the term coverage of a document, the diversity of the results,
-//! and the previews of PDF and HTML use this matcher. Markdown and Office use a
+//! The snippet, the term coverage of a document, and the previews of PDF and
+//! HTML use this matcher. Markdown and Office use a
 //! second one in TypeScript. Both pass `tests/fixtures/marks.json`.
 
 use crate::is_combining_mark;

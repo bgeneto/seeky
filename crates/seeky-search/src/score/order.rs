@@ -3,7 +3,7 @@
 //! tie. Nothing sorts again after it.
 
 use crate::document::DocumentGroup;
-use seeky_core::{ChunkContext, DocId, UnitPlace, UnitRef, path_quality_cmp};
+use seeky_core::{ChunkContext, UnitPlace, UnitRef, path_quality_cmp};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -168,50 +168,6 @@ pub(crate) fn results(
         .collect()
 }
 
-/// Run `diversify` on each run of documents with one number of codes, so that
-/// it moves no document past one with more or fewer codes, and drops none that
-/// has a code (R88). It gets the documents of a run, the places that are left
-/// of `depth`, and the documents that it must keep.
-pub(crate) fn within_codes(
-    documents: Vec<DocumentGroup>,
-    keys: &Keys,
-    depth: usize,
-    protected: &HashSet<DocId>,
-    diversify: impl Fn(Vec<DocumentGroup>, usize, &HashSet<DocId>) -> Vec<DocumentGroup>,
-) -> Vec<DocumentGroup> {
-    let codes = |document: &DocumentGroup| {
-        document
-            .candidates
-            .first()
-            .map_or(0, |best| keys.codes(best.unit))
-    };
-    let mut kept = protected.clone();
-    kept.extend(
-        documents
-            .iter()
-            .filter(|document| codes(document) > 0)
-            .map(|document| document.doc_id.clone()),
-    );
-    let mut ordered = Vec::with_capacity(documents.len());
-    let mut rest = documents;
-    while let Some(first) = rest.first() {
-        let number = codes(first);
-        let end = rest
-            .iter()
-            .position(|document| codes(document) != number)
-            .unwrap_or(rest.len());
-        let later = rest.split_off(end);
-        let left = depth.saturating_sub(ordered.len());
-        if left == 0 {
-            ordered.append(&mut rest);
-        } else {
-            ordered.extend(diversify(rest, left, &kept));
-        }
-        rest = later;
-    }
-    ordered
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,27 +288,6 @@ mod tests {
             }
             assert_eq!(ordered(shuffled), first);
         }
-    }
-
-    /// SPEC-0010-R88: diversity moves only documents with one number of codes,
-    /// and keeps every one that has a code.
-    #[test]
-    fn diversity_stays_within_a_number_of_codes() {
-        let mut keys = Keys::default();
-        for (id, codes) in [(1, 2), (2, 1), (3, 1), (4, 0), (5, 0)] {
-            keys.insert(unit(id), Key::of(&passage(id, "d"), None, codes));
-        }
-        let documents: Vec<DocumentGroup> = [1, 2, 3, 4, 5]
-            .map(|id| document(&format!("d{id}"), &[(id, 0.5)]))
-            .into();
-        let ordered = within_codes(documents, &keys, 10, &HashSet::new(), |mut run, _, kept| {
-            assert!(run.iter().all(|document| kept.contains(&document.doc_id)
-                == ["d1", "d2", "d3"].contains(&document.doc_id.as_str())));
-            run.reverse();
-            run
-        });
-        let order: Vec<&str> = ordered.iter().map(|d| d.doc_id.as_str()).collect();
-        assert_eq!(order, ["d1", "d3", "d2", "d5", "d4"]);
     }
 
     /// SPEC-0010-R87, R88: the comparator is a total order, and the codes come

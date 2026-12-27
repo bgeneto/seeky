@@ -51,8 +51,8 @@ query
   │      near-duplicate collapsing · a document is worth its best candidate
   │                         ═══ Stage "Hybrid" emitted ═══
   │
-  ├─ 3. Diversity and presentation
-  │      diversity (MMR, off by default) · final per-document limits ·
+  ├─ 3. Presentation
+  │      final per-document limits ·
   │      extractive snippets + highlights · locators
   │                         ═══ Stage "Refined" emitted ═══
   │
@@ -193,13 +193,10 @@ passages add nothing. Equal scores are ordered as in §4.1.
   bake-off justifies its cost (ADR-0023).
 - Optionally offloaded to the NPU when validated.
 
-### 6.2 Diversity
+### 6.2 Passages of one document
 
-- Cross-document diversity with MMR over document vectors (mean of passage
-  vectors), off by default:
-  `MMR(d) = λ·rel(d) − (1−λ)·max_sim(d, selected)`, `λ = 0.8`.
-  Diversity never promotes an irrelevant document to fill a quota, and reorders
-  only files with the same number of codes.
+- There is no choice of documents by how much they differ: it took right files out of the list
+  ([ADR-0118](../adr/0118-two-options-that-gain-nothing-leave.md)).
 - Final per-document passage limit: **3** shown passages, and only when they
   cover different aspects.
 
@@ -227,7 +224,7 @@ never compresses, summarizes, or rewrites.
 |---|---|---|
 | Instant | Analysis, filename, lexical, score without meaning, copies, grouping, snippets | S1 in methodology |
 | Hybrid | + dense, score with meaning, document layer | S2 |
-| Refined | + diversity, snippets | S3 |
+| Refined | + limit of passages per document, snippets | S3 |
 | Reranked | + cross-encoder added to the score, reordered in place ([ADR-0027](../adr/0027-progressive-reranking-budget.md)) | S6 |
 
 Performance techniques required by design: resident models; query embedding in
@@ -253,7 +250,6 @@ All knobs live in one versioned `RankingConfig`
 | Passages per document kept | 8 |
 | Reranker (off): documents / passages of each / pairs per call | 10 / 1 / 10 |
 | Reranker passage token budget / weight | 512 / 0.35 |
-| MMR `λ` (diversity off) | 0.8 |
 | Passages shown per document | 3 |
 | SimHash Hamming / passage cosine threshold | unset (exact hash only) |
 
@@ -275,9 +271,8 @@ All knobs live in one versioned `RankingConfig`
 | `query/` | Normalization, concepts, classification, filter and Boolean parsing |
 | `retrieve/` | Filename, lexical, and dense adapters over the `seeky-core` index traits |
 | `score.rs`, `score/` | The relevance score: counts, candidates, order, why a result is there |
-| `document/` | Copies, grouping, dedupe, length correction |
+| `document/` | Copies, grouping, dedupe |
 | `rerank.rs` | Cross-encoder orchestration, budgets, caching, fail-open |
-| `diversity.rs` | MMR, final limits |
 | `snippet/` | Sentence segmentation, scoring, highlighting, locators |
 | `pipeline.rs` | Stage orchestration, cancellation |
 | `progressive.rs`, `outcome.rs` | Progressive emission, result and diagnostics types |

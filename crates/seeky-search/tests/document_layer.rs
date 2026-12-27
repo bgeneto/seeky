@@ -435,7 +435,6 @@ fn base() -> RankingConfig {
     let mut config = RankingConfig::default();
     config.dedupe.enabled = false;
     config.rerank.enabled = false;
-    config.diversity.enabled = false;
     config.snippets.enabled = false;
     config
 }

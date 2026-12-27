@@ -28,7 +28,7 @@
 | **Embedding input recipe** | Exactly what text is embedded for a passage (heading path + passage text; never the filename) |
 | **Embedding cache** | Content-addressed store `hash(recipe output) → vector`, so copies, renames, and unchanged passages are never re-embedded |
 | **Reconcile** | Startup/resume comparison of the filesystem with stored signatures to catch offline changes |
-| **Instant / Hybrid / Refined** | Progressive search stages: filename+lexical; + dense, meaning in the score, document layer; + diversity, snippets. Reranking follows as `Reranked` |
+| **Instant / Hybrid / Refined** | Progressive search stages: filename+lexical; + dense, meaning in the score, document layer; + limit of passages per document, snippets. Reranking follows as `Reranked` |
 | **Query routing** | Deterministic classification of a query (navigational, identifier, mixed) that only sets its stage budget |
 | **BM25** | Lexical ranking with term-frequency saturation and length normalization |
 | **Dense retrieval** | Search by embedding similarity (bi-encoder) |
@@ -39,7 +39,6 @@
 | **Cross-encoder / reranker** | Model reading `(query, passage)` jointly; accurate but expensive; used on a bounded set |
 | **Document aggregation** | Turning passage evidence into a document score; since 2026-12-26 a document is worth its best candidate |
 | **Near-duplicate collapsing** | Grouping copies/versions/boilerplate so one canonical result appears |
-| **MMR** | Maximal Marginal Relevance: diversity-aware selection |
 | **Length-bias correction** | Calibrations so long or very short texts do not win unfairly |
 | **Snippet engine** | Query-aware extractive selection of original sentences for display — the search-engine "pruner"; never rewrites text |
 | **Matryoshka (MRL)** | Embeddings that remain useful when truncated to fewer dimensions |

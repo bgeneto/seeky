@@ -102,13 +102,13 @@ pub use provision::{
     coverage_ratio, sha256_from_hex, sha256_hex,
 };
 pub use ranking::{
-    CosineRange, DateLocale, DedupeConfig, DedupeReport, DegradeReason, DiversityConfig,
-    DocumentConfig, Emission, FilterFragment, LengthBucket, LengthConfig, MaxStage, QueryAnalysis,
-    QueryClass, QueryClassRules, QueryConfig, QueryRule, RANKING_CONFIG_VERSION, RERANK_PAIR_FLOOR,
-    RankedHit, RankedOutcome, RankingCandidateDepths, RankingConfig, RankingConfigError,
-    RankingDiagnostics, RankingEvent, RankingStage, RerankConfig, RerankOutcome, ResultScore,
-    RetrieverRank, S6_RERANK_BUDGET_MS, ScoreConfig, ScoreDiagnostics, SimilarityFallback,
-    SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch, TypedFilter, sha256_hex_bytes,
+    CosineRange, DateLocale, DedupeConfig, DedupeReport, DegradeReason, DocumentConfig, Emission,
+    FilterFragment, LengthConfig, MaxStage, QueryAnalysis, QueryClass, QueryClassRules,
+    QueryConfig, QueryRule, RANKING_CONFIG_VERSION, RERANK_PAIR_FLOOR, RankedHit, RankedOutcome,
+    RankingCandidateDepths, RankingConfig, RankingConfigError, RankingDiagnostics, RankingEvent,
+    RankingStage, RerankConfig, RerankOutcome, ResultScore, RetrieverRank, S6_RERANK_BUDGET_MS,
+    ScoreConfig, ScoreDiagnostics, SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch,
+    TypedFilter, sha256_hex_bytes,
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;

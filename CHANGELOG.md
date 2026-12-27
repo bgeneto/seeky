@@ -57,6 +57,7 @@ lines, the oldest released versions move to
 - Results appear without waiting for the model. A search that you replace by typing on stops at once and no longer makes the search busy, and Enter does not start again a search that is running.
 - Equal passages share one place among the candidates, and one document takes at most 8, so more different files are compared. A search for common words only reads the newest 20,000 passages that have one of them.
 - The time limit of the reranker counts from the start of the search and no longer from the start of its own step.
+- Two ranking options that were off and gained nothing are gone, and the telemetry of a search has two stages less ([ADR-0118](docs/adr/0118-two-options-that-gain-nothing-leave.md)).
 - For contributors: `seeky-bench score-inputs`, `usual-range`, and `score-fit` fit the new score on the `dev` half of a judged set. The fit first shows that it gives the same order as the engine.
 - Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
 - For contributors: the engine has one search, the one of the application, from every entry point. The ranking of the prototype, which `seeky-bench` measured by default, is gone, and the golden files hold the order of the application (`PIPELINE_VERSION` 3). Numbers of older reports about the order of results have expired ([decisions](docs/benchmarks/decisions.md), [ADR-0105](docs/adr/0105-a-measurement-names-what-it-measured-and-expires.md)).

@@ -102,7 +102,6 @@ fn measured_ranking(mut ranking: RankingConfig, reranker: bool) -> Result<Rankin
     }
     // A replay orders as the application does without these stages.
     let refused = [
-        (ranking.diversity.enabled, "diversity.enabled"),
         (
             ranking.dedupe.simhash_hamming_threshold.is_some(),
             "dedupe.simhash_hamming_threshold",

@@ -116,7 +116,6 @@ mod tests {
         let configured = LengthConfig {
             bm25_k1: 0.9,
             bm25_b: 0.4,
-            ..LengthConfig::default()
         };
         for length in [configured, LengthConfig::default()] {
             retrieve(

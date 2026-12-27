@@ -562,16 +562,16 @@ fn known_item_with_an_identifier_orders_the_item_first() {
     let query = "documento Contrato de Prestação de Serviços — Cooperativa Delta CT-2019-01291";
     let outcome = fixture.run(query, &RankingConfig::default());
     assert_eq!(outcome.analysis.class, QueryClass::Identifier);
-    // An identifier query never reaches MMR.
+    // An identifier query skips the Refined stages.
     assert!(
         outcome.events.iter().any(|event| matches!(
             event,
             RankingEvent::Stage(stage)
                 if stage.emission == Emission::Refined
-                    && stage.stage == RankingStage::Diversify
+                    && stage.stage == RankingStage::Snippets
                     && stage.switch == StageSwitch::SkippedByQueryClass
         )),
-        "the identifier budget must skip MMR"
+        "the identifier budget must skip the Refined snippets"
     );
     let recorded = fixture.lexical.last_query().expect("lexical query");
     assert!(

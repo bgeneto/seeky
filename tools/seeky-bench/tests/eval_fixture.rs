@@ -552,15 +552,15 @@ fn out_of_range_ranking_config_fails_before_search() {
     let fixture = support::build();
     let data = fixture.data_dir("ranking-range");
     let mut ranking = lexical_only_ranking();
-    ranking["diversity"]["lambda"] = json!(2.0);
+    ranking["rerank"]["weight"] = json!(1.5);
     let config_path = ranking_config_file(&fixture, "lexical-bad.json", false, &ranking);
     let config = environment::load_run_config(&config_path).expect("shape loads");
     let Err(failure) = EngineAdapter::open(&data, &config) else {
-        panic!("an out-of-range diversity.lambda must be rejected");
+        panic!("an out-of-range rerank.weight must be rejected");
     };
     assert_eq!(failure.code, 2);
     assert!(
-        failure.message.contains("diversity.lambda"),
+        failure.message.contains("rerank.weight"),
         "{}",
         failure.message
     );

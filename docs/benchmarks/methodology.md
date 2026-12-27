@@ -31,7 +31,7 @@ candidates.
 | Vector stores and quantization | Flat vs HNSW; f32/int8/binary; rescoring depth |
 | Relevance score | Values of `score.*`; weight of the reranker |
 | Chunking | Size, overlap, structure awareness, contextual headers |
-| Ranking stages | Aggregation, dedupe, diversity, length correction, routing (ablations) |
+| Ranking stages | Aggregation, dedupe, routing (ablations) |
 | Execution providers | CPU threading; NPU providers per vendor |
 | System | Indexing throughput, time-to-searchable, interference, memory, disk, startup, download size |
 
@@ -166,7 +166,7 @@ OCR CER/WER are measured against exact source text.
 | Snippet evidence-hit rate, span F1 | snippet | Snippet engine |
 | Duplicate rate@10 | document | Dedupe |
 | Distinct relevant@10 / α-nDCG@10 | document | Diversity |
-| Length-bias error by length bucket | document | Length correction |
+| Length-bias error by length bucket | document | Length of a text in the score |
 | Recall@k vs exact search | vector | Quantization/ANN fidelity |
 | CER / WER, reading-order accuracy | OCR | OCR engines |
 | Hallucination rate (inserted words; text on no-text images; repetition loops) | OCR | Hard gate O4 |
@@ -243,7 +243,7 @@ Search budgets use the `S` prefix; `P1`–`P8` are the product principles in
 |---|---|---|
 | S1 | Instant stage (filename + lexical), p95 | ≤ 30 ms |
 | S2 | Hybrid stage (+ dense, relevance score, document layer), p95 | ≤ 120 ms |
-| S3 | Refined stage (+ diversity, snippets; reranking is S6), p95 | ≤ 400 ms |
+| S3 | Refined stage (+ limit of passages per document, snippets; reranking is S6), p95 | ≤ 400 ms |
 | S4 | Stale-query cancellation | ≤ 5 ms |
 | S5 | Interference ratio (S2 under indexing ÷ idle) | ≤ 1.5 |
 | S6 | Reranked refinement at the default depth, from query submission, p95 ([ADR-0027](../adr/0027-progressive-reranking-budget.md), amended by [ADR-0081](../adr/0081-rerank-reaggregation-s6-budget-and-ocr-context.md)) | ≤ 500 ms |
