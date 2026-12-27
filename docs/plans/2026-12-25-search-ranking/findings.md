@@ -110,7 +110,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | C7 | `sdc-v1`, `sdc-v2` and `sdc-v3` ask the same questions; counted three times, their intervals are too narrow | R M | S1.1, S1.14 |
 | C8 | The test sets do not look like a real desk | U M | S1.5, S1.6, S1.15, S1.16 |
 | C9 | There is no safe way to measure on the maintainer's own index | U | S1.7 |
-| C10 | Searches made from the documents favor text; a person must judge | M | S1.8, S4.12 |
+| C10 | Searches made from the documents favor text; a person must judge | M | S1.8, S4.13 |
 | C11 | The history does not know which result was opened | M R | **No** for now: ADR-0045 forbids it, to protect the user. S1.7 and S1.8 give the evidence without it (open question 1) |
 | C12 | 84 tests that specs promise do not exist; two of the defects above are in that list | M | S1.10 for the eight of search, S1.11 and S1.17 for the 29 of the evaluation. The other 47 are of other areas: **No** here, they need their own plan |
 | C13 | No comparison with other products, so "the best" is not shown | M | **No** here: a person must install and run them. Maintainer queue, after Wave 4 |
