@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1, the second reading of the `authors` row (the seven arms are read twice); then S2.2 and S2.4
+- **Next:** S2.2 and S2.4, time and energy on a quiet computer (the texts from the card are read)
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-bench ocr`; `python -m pytest tests/test_ocr_compare.py` in `tools/model-export`
 - **Notes for the next agent:** the downloaded models and test sets are not in the repository (ADR-0022)
@@ -176,7 +176,7 @@ paired interval contains zero for equal arms.
 
 ### Wave 2 — runs and report
 
-- [ ] S2.1 Quality of the eight rows on all sets, twice
+- [x] S2.1 Quality of the eight rows on all sets, twice
 - [ ] S2.2 Time, energy, and memory
 - [ ] S2.4 The graphics card, before S2.3: speed, energy, and text of `current` and `sumo` in each kind of file (condition 7)
 - [ ] S2.3 The report `docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md`, `candidates.md`, the changelog, and the
@@ -245,3 +245,5 @@ None before the runs.
 - 2026-12-27 — llm:claude-opus-5-6 — D3 extended: INT8, FP32, and FP16 are all measured on the card; S1.4 added
 - 2026-12-27 — llm:claude-opus-5-6 — S1.4: the three packs in floating point; `score` takes the texts from the card
   (`card-<arm>`); 22 tests of `ocr_compare` pass. The seven packs from before are the same byte for byte
+- 2026-12-27 — llm:claude-opus-5-6 — S2.1: all eight rows read twice, 420 pages each; no text differs between the two readings.
+  Condition 1: `sumo` passes in all six languages, `current-1280`, `sumo-1280`, and `sumo-det` fail; next S2.2 and S2.4
