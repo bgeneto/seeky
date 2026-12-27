@@ -1,0 +1,206 @@
+# SumoOCR tiny against the current OCR model
+
+- **Status:** in progress
+- **Owner:** llm:claude-opus-5-6
+- **Approved:** llm:claude-sonnet-5-6@revision-unavailable (delegated, ADR-0029; same-model-family limitation), 2026-12-27, after two rounds of changes
+- **Updated:** 2026-12-27
+- **Branch:** `plan/2026-12-27-ocr-model-comparison`
+- **Records:** none. A change of the default model would need its own plan and ADR
+
+## Current state
+
+- **Next:** S1.2 and S1.3, the tools, tests first
+- **Work in progress:** none
+- **Verify before continuing:** `cargo test -p seeky-bench ocr`
+- **Notes for the next agent:** the downloaded models and test sets are not in the repository (ADR-0022)
+
+## Context and goal
+
+The maintainer asked for a comparison of the new model `docsumo/sumoOCR-tiny` with PP-OCRv6 tiny, which Seeky ships
+(ADR-0049). Its authors changed the recognizer of PP-OCRv6 tiny for documents and store the detector and the recognizer
+in INT8, 1.9 MB together (Seeky's pack has 6.2 MB). They report, on one core of an Apple M4, 3.55 pages/s against 1.31,
+and a word F1 that is 0.7 to 4.8 points higher on four public test sets.
+
+These numbers do not answer the question for Seeky:
+
+- The slower row is the old recognizer in FP32 on OpenVINO, with a larger page for the detector. The authors' own FP32 build
+  reaches 2.20 pages/s, so part of the difference is the number format and the size of the page, not the model.
+- INT8 gains depend on the processor. The authors measured no x86 computer.
+- Seeky has its own code around the models: page size, cutting of lines, batches.
+- The new recognizer has 758 characters, only Latin script. The current one has 6,906, with Chinese and Greek
+  characters.
+
+**Outcome:** a report that says, for Seeky as it is shipped and on x86, how the models differ in quality, time, energy,
+memory, and languages, with a recommendation for the maintainer.
+
+## Stage 0: paper screen (checked at the source, 2026-12-27)
+
+| Item | Finding |
+|---|---|
+| Source | <https://huggingface.co/docsumo/sumoOCR-tiny>, revision `09471fb1612668491f9904a14e0407e76d7aaae8` |
+| License | Apache-2.0 (LICENSE and NOTICE read; the NOTICE credits PaddleOCR, Apache-2.0): allowed by ADR-0022 |
+| Training data | internal documents of the authors, public documents of the USA and the EU, lines made with sentences of Tatoeba (CC BY 2.0 FR). None of the test sets used here |
+| Files | `det.onnx` 752,617 bytes (`78bed245…`), `rec.onnx` 1,148,133 bytes (`8db35a61…`), `rec.classes.json` |
+| Languages | English and 14 other European languages in Latin script, Portuguese among them |
+| Runtime | ONNX Runtime; the same two steps as PP-OCRv6, so Seeky's engine runs it with another manifest |
+| Package of the authors | the Python files of the same revision, Apache-2.0; read before the first run |
+
+Test sets that are only downloaded (a script gets them at fixed hashes; no committed file holds their pages or their text):
+
+| Set | Source | Terms, read at the source on 2026-12-27 |
+|---|---|---|
+| XFUND 1.0, validation part | <https://github.com/doc-analysis/XFUND/releases/tag/v1.0> | CC BY-NC-SA 4.0 (README) |
+| FUNSD, test part | <https://guillaumejaume.github.io/FUNSD/> | non-commercial research and education ([terms](https://guillaumejaume.github.io/FUNSD/work/)) |
+
+## Scope and non-scope
+
+- In scope: a way for `seeky-bench ocr` to write the recognized text; a tool that prepares pages with known text and
+  scores the results; the runs; the report; the row in `candidates.md`.
+- Not in scope: a change of the default model, of the asset pack, or of the engine. Nothing is published.
+
+## Approach and rejected alternatives
+
+**Every arm runs in Seeky's engine** through a manifest of its own, because the methodology asks for models as deployed (§8).
+
+| Arm | Detector | Recognizer | Longest side of the page | Lowest score of a line |
+|---|---|---|---:|---:|
+| `current` | PP-OCRv6 FP32 | PP-OCRv6 FP32 | 2,000 | 0.5 |
+| `current-1280` | PP-OCRv6 FP32 | PP-OCRv6 FP32 | 1,280 | 0.5 |
+| `sumo` | INT8 | SumoOCR INT8 | 2,000 | 0.85 |
+| `sumo-1280` | INT8 | SumoOCR INT8 | 1,280 | 0.85 |
+| `sumo-det` | INT8 | PP-OCRv6 FP32 | 2,000 | 0.5 |
+| `sumo-rec` | PP-OCRv6 FP32 | SumoOCR INT8 | 2,000 | 0.85 |
+| `sumo-050` (only described, never chosen) | INT8 | SumoOCR INT8 | 2,000 | 0.5 |
+
+The rest of each recipe comes from the owner of the model:
+
+| Part | PP-OCRv6 | SumoOCR |
+|---|---|---|
+| Detector: thresholds for a pixel, a box, and the growth of a box | 0.2 / 0.4 / 1.4 | 0.3 / 0.4 / 1.6 |
+| Detector: colours | BGR, mean and deviation of ImageNet | BGR, 0.5 and 0.5 |
+| Recognizer: height of a line | 48 px | 40 px |
+| Recognizer: colours | BGR, 0.5 and 0.5 | the same |
+| Characters | 6,906 | 758 |
+| The same in both, from Seeky's recipe | shortest side of the detector at least 736 px, sides in steps of 32, dilation, at most 3,000 boxes of at least 3 px, lines at least 320 px wide |
+
+The arms with 1,280 separate the effect of a smaller page from that of the model. The mixed arms say which model brings the
+gain; `sumo-det` keeps all characters. Seeky cuts the lines from the reduced page, the authors from the full one, and they add
+three rules of their own (a second look at small print, turned pages, a bias for spaces). So one more row, **`authors`**, runs
+their package on the same pages. It shows how much of a difference comes from the code around the model. It has no time in the
+report, and nothing is decided with it.
+
+**Pages with known text.** Nothing is tuned on them:
+
+| Set | Pages | Source |
+|---|---:|---|
+| `print-clean`, `print-scan`, `print-poor` | 40 each: 8 in Portuguese, English, Spanish, French, German | public-domain books, rendered by the tool that made the set of 2026-11-29, other pages of the book in each set; the two worse sets add skew, blur, noise, less resolution, and JPEG |
+| `forms-pt`, `-es`, `-fr`, `-de`, `-it` | 50 each | XFUND validation part, real scanned forms; CC BY-NC-SA 4.0, only downloaded for this measurement |
+| `forms-en` | 50 | FUNSD test part, real scanned forms; only for research, only downloaded for this measurement |
+| `no-text` | 60 | made by `seeky-bench ocr --no-text` |
+
+ADR-0022 allows such test sets when they are downloaded by a script and never enter the repository. The recognized text of
+forms does not enter it either, only the numbers.
+
+The set has no photos of documents, tables with known cells, or several columns, and the effect on search is not measured. So
+this is a screening and a measurement as deployed (stages A and B), not the confirmation that a new default would need.
+
+**Scores.** CER and WER for the printed pages (NFC, one space), with and without diacritics. Word F1 without regard to order for
+the forms, because they have no single order of reading; the main number counts case, and the number without case stands
+beside it to compare with the authors. Inserted words on the clean pages (O4). Each arm is compared with `current` on the
+same pages, with a 95 % interval of a paired bootstrap over pages (10,000 draws, fixed seed; the draw keeps the number of
+pages of each printed set). A second run of each arm must give
+the same text.
+
+**Energy, time, memory.** On this computer (Core Ultra 7, Windows), for the arms `current`, `current-1280`, `sumo`, `sumo-1280`, and
+`sumo-det`, with one fixed list of 30 pages (every 14th of the 420 pages of the printed sets and of the forms, in the order of their
+names, so that every set has a part): `seeky-bench modes --work ocr` with the threads and cores of the default mode and of full speed, three accepted
+runs in random order, and `seeky-bench ocr` for the time of a page and the peak of memory. WebGPU is only looked at
+when an arm passes, before anybody would adopt it.
+
+### What decides, fixed before the first run
+
+The arms `current-1280`, `sumo`, `sumo-1280`, and `sumo-det` are judged. An arm can be recommended as a replacement when all of
+these hold:
+
+1. **Quality.** Two numbers count for each language: the CER of the printed pages (the three sets together, 24 pages) and the
+   word F1 of the forms with case (50 pages). For Portuguese and English, the 95 % interval of the difference to `current` must
+   stay above a loss of 0.5 CER points and of 1.0 F1 points. For Spanish, French, and German (and the forms in Italian) an arm
+   fails only when the whole interval lies beyond that loss. Every other number is reported and decides nothing.
+2. **Energy.** At least 25 % less energy of the processor package above rest for a page in the default mode, median of
+   three accepted runs.
+3. **No invented text** (O4): at most 0.5 % inserted words on the clean pages, and at most 1 % of the pages without text
+   give text. With 60 pages that means none.
+4. **Languages (P5).** No character is lost that the current recognizer reads. The report lists the difference by script. An
+   arm that loses some can only be offered to the maintainer as a decision with its price, never recommended as a plain
+   replacement.
+5. **Budgets.** O1 and O2 are met.
+6. **The gain is the model's.** `sumo-1280` must also pass 1 and 2 against `current-1280`. Otherwise the smaller page is
+   the finding, not the model.
+
+If no arm passes, the current model stays, and the report says which condition failed.
+
+| Alternative | Why not |
+|---|---|
+| Compare the published numbers | Another processor, another runtime, another pipeline |
+| Run both in the authors' package | Says nothing about the engine that Seeky ships |
+| Only rendered pages, as in 2026-11-29 | All models are near 99 % there; the authors claim their gain on real scans |
+
+## Waves
+
+### Wave 1 — tools
+
+- [x] S1.1 This plan and the row in `candidates.md`
+- [ ] S1.2 `seeky-bench ocr --text-dir <folder>` writes the text of each page under its number, for public test pages only.
+  Without it, the command writes no text, as before. It refuses a folder that has files or that lies inside a Git worktree.
+  The comment and the help that promise no text say so
+- [ ] S1.3 `ocr-compare` in `tools/model-export`: `fetch` (models, books, and forms at fixed hashes), `packs` (the
+  seven manifests), `pages` (the sets with their text), and `score` (the tables with intervals)
+
+**Acceptance:** two runs of `pages` give the same files; `score` gives the same numbers for the same texts; no committed file
+holds a page or a text of the forms.
+**Tests:** `text_of_a_page_is_written_only_when_asked` (also: `results.json` holds no text), `text_files_carry_no_file_name`,
+`a_text_folder_in_a_repository_or_with_files_is_refused` (Rust); `test_ocr_compare.py`: a download with another hash is refused, the
+packs name the right hashes and characters, the degraded pages are the same twice, the tenth picture is matched with the
+tenth page, a missing text is an error, the list for the energy has 30 pages and every set, an exact text scores 0 % CER and 100 F1, the order of words does not change the F1, a
+paired interval contains zero for equal arms.
+
+### Wave 2 — runs and report
+
+- [ ] S2.1 Quality of the eight rows on all sets, twice
+- [ ] S2.2 Time, energy, and memory
+- [ ] S2.3 The report `docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md`, `candidates.md`, the changelog, and the
+  question to the maintainer when an arm deserves one
+
+**Acceptance:** every number in the report comes from a file next to it; every condition above has an answer.
+**Tests:** none beyond the checks of the repository.
+
+## Affected files and modules
+
+`tools/seeky-bench/src/{ocr.rs, main.rs}`, `tools/model-export/src/seeky_model_export/{ocr_compare.py (new), cli.py}` and
+its tests, `docs/benchmarks/`, `CHANGELOG.md`. Public contracts: one new, optional flag of `seeky-bench ocr`.
+
+## Risks and rollback
+
+- The INT8 graph may give other numbers on x86 processors without VNNI, where some kernels saturate. The report names the processor.
+- The test sets have errors of their own. They are the same for every arm, so differences count, not single values.
+- Rollback: revert; nothing that ships changes.
+
+## Open questions
+
+None before the runs.
+
+## Decisions
+
+### D1 — What the acceptance review changed (2026-12-27)
+
+- By: llm:claude-opus-5-6, after the review of llm:claude-sonnet-5-6
+- Options: the rules of the first draft; stricter ones
+- Chosen: the stricter ones, before the first run on a test page. The recipe of each arm and its lowest score of a line are
+  fixed, two numbers per language decide with a margin instead of about 40, energy decides and not "time or energy", and a
+  gain of a smaller page does not count for the model
+- Revert: not after the first run
+
+## Log
+
+- 2026-12-27 — llm:claude-opus-5-6 — plan written after the paper screen; changed after the review (D1)
+- 2026-12-27 — llm:claude-opus-5-6 — S1.1: accepted; next S1.2 and S1.3

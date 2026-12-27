@@ -119,6 +119,7 @@ available only in GGUF, priced under the runtime-cost rule.
 | Candidate | Type | Size | License | Tier / role | Formats and engine paths | Notes |
 |---|---|---|---|---|---|---|
 | PP-OCRv5 mobile det + rec / PP-OCRv6 rec via `oar-ocr` | det + rec | v5 det 4.7 MB + Latin rec 14 MB; v6 rec tiny/small/medium 4.4/20.4/73.3 MB | Apache-2.0 (verified) | CPU: baseline; **WP-0.6 proxy** | Official Paddle inference → `paddle2onnx` / ONNX; `oar-ocr` 0.11 runs PP-OCRv4–v6 on ONNX Runtime | Latin incl. pt; sizes and export path verified on 2026-11-27 |
+| SumoOCR tiny (`docsumo/sumoOCR-tiny`) | det + rec | INT8 det 0.75 MB + rec 1.15 MB | Apache-2.0 (LICENSE and NOTICE read) | CPU: challenger | Official ONNX, INT8 QDQ, opset 20; the engine of PP-OCRv6 runs it with another manifest | Revision `09471fb`, checked 2026-12-27; PP-OCRv6 tiny with a recognizer tuned for documents; 758 characters, Latin script only (the current one also reads Chinese and Greek); vendor numbers are from an Apple M4; comparison in plan `2026-12-27-ocr-model-comparison` |
 | Windows.Media.Ocr | OS-native | 0 MB | OS component | CPU: challenger | OS API (no engine to ship) | Windows only; language packs |
 | Apple Vision text recognition | OS-native | 0 MB | OS component | CPU: challenger | OS API (no engine to ship) | macOS only |
 | Tesseract 5 | det + rec (LSTM) | small | Apache-2.0 | CPU: challenger | Own engine (C/C++ library); priced under the runtime-cost rule | Broad languages |
