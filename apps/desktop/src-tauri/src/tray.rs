@@ -6,7 +6,7 @@
 //! Settings, Pause/Resume indexing, Exit).
 
 use anyhow::Context;
-use seeky_engine::{Engine, GovernorMode};
+use seeky_engine::{Engine, GovernorMode, IndexerEvent};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -73,6 +73,17 @@ pub(crate) fn tray_labels(portuguese: bool) -> TrayLabels {
             pause: "Pause indexing",
             resume: "Resume indexing",
             exit: "Exit",
+        }
+    }
+}
+
+impl TrayLabels {
+    /// The Pause/Resume item names what a click does in `mode`.
+    fn toggle_pause(self, mode: GovernorMode) -> &'static str {
+        if mode == GovernorMode::Paused {
+            self.resume
+        } else {
+            self.pause
         }
     }
 }
@@ -197,8 +208,8 @@ pub(crate) fn show_and_focus_main(app: &AppHandle) {
     }
 }
 
-/// The tray's Pause/Resume menu item, kept so the engine-ready path can align
-/// its label with the governor it loaded (ADR-0095).
+/// The tray's Pause/Resume menu item, kept so its label can follow the
+/// governor: when the engine is ready (ADR-0095), and on each change of mode.
 pub(crate) struct TrayPauseItem(pub(crate) MenuItem<tauri::Wry>);
 
 /// ADR-0095: the tray is created before the engine opens, so its Pause/Resume
@@ -208,13 +219,33 @@ pub(crate) fn refresh_pause_label(app: &AppHandle) {
     let Some(item) = app.try_state::<TrayPauseItem>() else {
         return;
     };
-    let paused = app
+    let mode = app
         .try_state::<Engine>()
-        .is_some_and(|engine| engine.index_control().mode().mode == GovernorMode::Paused);
-    let labels = tray_labels(is_portuguese_env());
+        .map_or(GovernorMode::Default, |engine| {
+            engine.index_control().mode().mode
+        });
     let _ = item
         .0
-        .set_text(if paused { labels.resume } else { labels.pause });
+        .set_text(tray_labels(is_portuguese_env()).toggle_pause(mode));
+}
+
+/// The new Pause/Resume label when `event` changes the mode. The window, the
+/// tray, and the engine itself can all change it, so the label follows the
+/// engine's event and not the click.
+pub(crate) fn pause_label_after(event: &IndexerEvent, labels: TrayLabels) -> Option<&'static str> {
+    match event {
+        IndexerEvent::ModeChanged { status, .. } => Some(labels.toggle_pause(status.mode)),
+        _ => None,
+    }
+}
+
+/// Keep the tray's Pause/Resume label in step with the engine.
+pub(crate) fn follow_index_event(app: &AppHandle, event: &IndexerEvent) {
+    if let Some(label) = pause_label_after(event, tray_labels(is_portuguese_env()))
+        && let Some(item) = app.try_state::<TrayPauseItem>()
+    {
+        let _ = item.0.set_text(label);
+    }
 }
 
 /// Mandatory close-to-tray handler: closing the main window hides it instead of
@@ -231,21 +262,17 @@ pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
 /// Build and attach the system tray icon and context menu.
 pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
     let labels = tray_labels(is_portuguese_env());
-    let paused = app
-        .try_state::<Engine>()
-        .is_some_and(|engine| engine.index_control().mode().mode == GovernorMode::Paused);
 
     let open_item = MenuItem::with_id(app, MENU_OPEN_ID, labels.open, true, None::<&str>)
         .context("build tray Open menu item")?;
     let settings_item =
         MenuItem::with_id(app, MENU_SETTINGS_ID, labels.settings, true, None::<&str>)
             .context("build tray Settings menu item")?;
-    let toggle_label = if paused { labels.resume } else { labels.pause };
+    // ADR-0095: there is no engine yet; `refresh_pause_label` corrects the
+    // label of a paused app when it is ready.
     let toggle_item =
-        MenuItem::with_id(app, MENU_TOGGLE_PAUSE_ID, toggle_label, true, None::<&str>)
+        MenuItem::with_id(app, MENU_TOGGLE_PAUSE_ID, labels.pause, true, None::<&str>)
             .context("build tray Pause/Resume menu item")?;
-    // ADR-0095: keep the item so the engine-ready path can correct a paused
-    // app's label after the tray was created before the engine.
     app.manage(TrayPauseItem(toggle_item.clone()));
     let separator = PredefinedMenuItem::separator(app).context("build tray separator")?;
     let exit_item = MenuItem::with_id(app, MENU_EXIT_ID, labels.exit, true, None::<&str>)
@@ -263,7 +290,6 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
     )
     .context("build tray context menu")?;
 
-    let toggle_handle = toggle_item.clone();
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Seeky")
         .menu(&menu)
@@ -278,9 +304,9 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
                 Some(TrayAction::TogglePause) => {
                     if let Some(engine) = app.try_state::<Engine>() {
                         let engine = engine.inner().clone();
-                        let toggle_handle = toggle_handle.clone();
                         tauri::async_runtime::spawn(async move {
-                            let result = crate::run_settings_change(
+                            // The label follows the engine's event.
+                            let _ = crate::run_settings_change(
                                 crate::SettingsLane::Mode,
                                 "tray_toggle_pause",
                                 move || {
@@ -298,14 +324,6 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
                                 },
                             )
                             .await;
-                            if let Ok(status) = result {
-                                let next_label = if status.mode == GovernorMode::Paused {
-                                    labels.resume
-                                } else {
-                                    labels.pause
-                                };
-                                let _ = toggle_handle.set_text(next_label);
-                            }
                         });
                     }
                 }
