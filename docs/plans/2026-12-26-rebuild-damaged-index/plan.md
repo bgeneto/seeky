@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S2.5, then S3.1 and S3.2. Both plans that this one waited for are in `main`, and `main` is
+- **Next:** S3.1 and S3.2, then the checks before the merge (D3). Both plans that this one waited for are in `main`, and `main` is
   merged into this branch.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test deferred_checks --test storage`
@@ -286,7 +286,7 @@ Gate: R5. An open without damage does nothing new.
 - [x] S2.3 Store: the open finishes a committed rebuild and deletes leftovers
 - [x] S2.4 Remove `quarantine_and_recreate`; its tests move to the rebuild, and the test names
       in SPEC-0006 and SPEC-0002 change in the same commit
-- [~] S2.5 Engine: `damaged_index` and `rebuild_damaged_index` under `index.lock`, with typed
+- [x] S2.5 Engine: `damaged_index` and `rebuild_damaged_index` under `index.lock`, with typed
       errors and one log event without names
 
 **Acceptance:** stopped after any step, the next open finds the complete old index or the
@@ -481,3 +481,5 @@ Answered on 2026-12-26: (a) for all three (D1).
   has its proof in the tests of the rebuild. seeky-store 595 passed, 0 failed.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.5 done: user guide en/pt, architecture, and the manual check in the
   maintainer queue. Its recipe for damaging a copy was not tried yet.
+- 2026-12-27 — llm:claude-opus-5-6 — S2.5 done (`Engine::damaged_index`, `Engine::rebuild_damaged_index`):
+  seeky-engine 1,127 passed, 0 failed. The hardware-free tests of S2.1 to S2.3 pass on Linux in CI.

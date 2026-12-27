@@ -22,6 +22,7 @@ mod meaning;
 mod measurement;
 mod preview;
 mod provider;
+mod rebuild;
 pub mod rerank;
 mod session;
 mod shutdown;
@@ -49,6 +50,7 @@ pub use exclusions::{
 pub use history::{SearchHistoryEntry, SearchHistoryId};
 pub use measurement::IndexedFile;
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
+pub use rebuild::RebuildFailure;
 pub use rerank::{
     PackLoad, RegistryRerankLoader, RerankAbsence, RerankFailure, RerankPackConfig,
     RerankPackLoader, RerankStatus, RerankerCache,

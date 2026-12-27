@@ -2201,6 +2201,15 @@ fn start_backfills(state: &Inner) {
     }
 }
 
+/// The store of the index in `data_dir`, as the open and the rebuild of a
+/// damaged index configure it.
+pub(crate) fn store_config(data_dir: &Path) -> StoreConfig {
+    StoreConfig {
+        one_reading: one_reading(),
+        ..StoreConfig::new(data_dir)
+    }
+}
+
 /// The least that one reading of a supported format gives (SPEC-0006-R71).
 fn one_reading() -> seeky_store::OneReading {
     seeky_core::SUPPORTED_EXTENSIONS
@@ -3550,8 +3559,7 @@ impl Engine {
         let store = Store::open_with(
             StoreConfig {
                 defer_checks: background == Background::Run,
-                one_reading: one_reading(),
-                ..StoreConfig::new(config.data_dir.clone())
+                ..store_config(&config.data_dir)
             },
             disk,
             hooks,
