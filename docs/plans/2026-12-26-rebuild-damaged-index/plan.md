@@ -1,6 +1,6 @@
 # Rebuild a damaged index from the startup screen
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer, in chat, 2026-12-26 (with the recommended answers to Q1 to Q3; see D1)
 - **Updated:** 2026-12-27
@@ -11,14 +11,10 @@
 
 ## Current state
 
-- **Next:** the checks before the merge (D3) and the pull request. Both plans that this one waited for are in `main`, and `main` is
-  merged into this branch.
+- **Next:** nothing. The check on the built app is in the maintainer queue.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-store --test deferred_checks --test storage`
-- **Notes for the next agent:** the plan was written before the merge, so check line and
-  requirement numbers. Free ones: ADR-0123, SPEC-0006-R82, SPEC-0014-R150. Use synthetic
-  stores only, never the data folder of the user. `tests/deferred_checks.rs` has helpers
-  that kill a store and damage a table.
+- **Verify before continuing:** `cargo test -p seeky-store --test rebuild`
+- **Notes for the next agent:** none
 
 ## Context and goal
 
@@ -499,3 +495,8 @@ Answered on 2026-12-26: (a) for all three (D1).
   keeps the folders that it had (SPEC-0014-R150).
 - 2026-12-27 — llm:claude-opus-5-6 — an independent reader refused the code; its findings are repaired (D6).
   Store 600 passed, shell 108 passed, 0 failed.
+- 2026-12-27 — llm:claude-opus-5-6 — D3 measured, `main` (`0bfe6a1f`) and this branch (`e61597ed`) at the
+  same time on one desktop, release builds. Idle for 300 s with 200 files and the text model
+  (`seeky-bench idle`): 15 ms of processor time before, 16 ms after; 0.07 wake-ups a second in both.
+  Open (`startup_open_report`, 20 opens each, up to 2,000 files): 4.1 ms and 4.7 ms on average, single
+  values from 3 to 8 ms in both. One run on a machine in use. Plan done.
