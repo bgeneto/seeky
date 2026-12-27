@@ -5,7 +5,7 @@
 | Work package / spec | Plan [2026-12-25-search-ranking](../../../plans/2026-12-25-search-ranking/plan.md), Wave 10, step S10.2 |
 | Hypothesis | The right file is in the index already; one order made of evidence puts it first |
 | Gate(s) | Q2, Q3, S1 to S5, R1, R3, R5 |
-| Decision | The right file comes first far more often, on the public set and on the copy of a real index. **S5 is missed.** Ideas in other words and scans do not gain. The goal of the plan is not shown completely: the blind pairs are not judged |
+| Decision | The right file comes first far more often, on the public set and on the copy of a real index. **S5 is missed.** Ideas in other words and scans do not gain. The 30 blind pairs allow the change (16 to 12) and are weak evidence |
 | Commit | Before: the application at the end of Wave 1 (built at `40d7a586`); Wave 1 did not change what a search finds. After: `02d6327f` |
 | Config hash | the ranking that ships with each commit, no reranker |
 | Hardware tier | Quality: T2 workstation, Windows, CPU only. Times: T1-emulated (processors 0 to 7) |
@@ -111,14 +111,13 @@ and 450 ms for the test queries; 67.5, 113, and 177 ms for the searches of the h
 
 - No person has checked the grades. Models checked them, and they do not always agree.
 - The questions of the desk check are made by rule from the files themselves. Real searches are less exact, so 92 % is not how often a person finds a file.
-- **The 30 blind pairs of real searches are not judged yet** (S4.13). They are the only check by the person who uses the application.
+- **The 30 blind pairs of real searches are weak evidence** (S4.13). The maintainer found the new list better in 16, the old one in 12, and 2 equal (sign test, p = 0.57). The new list was on the left in 22 of them, and the left one was chosen more often; with equal weight for both sides the new list has 48 %, a tie.
 - R2 was not measured, and an index of 4.6 million passages does not hold S2 ([Wave 6](../2026-12-26-search-wave-6/report.md)).
-- Two other embedding models were not compared (S8.2). Both items are with the maintainer.
+- Two other embedding models were not compared (S8.2); the maintainer refused the run.
 
 ## 4. Decision and follow-ups
 
-- Every line of [`findings.md`](../../../plans/2026-12-25-search-ranking/findings.md) was compared with the state of its step. Each one is done or refused with its reason,
-  except C10 (the blind pairs) and F2 (the embedding models), which wait for the maintainer.
+- Every line of [`findings.md`](../../../plans/2026-12-25-search-ranking/findings.md) was compared with the state of its step. Each one is done or refused with its reason.
 - S5 and the very large index stay open: [2026-12-27-very-large-indexes](../../../plans/2026-12-27-very-large-indexes/plan.md) (draft) has the second one.
 
 ## 5. Reproduction

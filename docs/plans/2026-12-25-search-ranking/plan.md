@@ -1,6 +1,6 @@
 # Search that finds and orders like a person expects
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-25
 - **Updated:** 2026-12-27
@@ -12,9 +12,8 @@
 
 ## Current state
 
-- **Next:** The pull request of `plan/2026-12-25-search-ranking-land` into `main` waits for the maintainer: the blind
-  pairs (S4.13, D36) and the label `smoke-rebaseline`. After it S8.2, the two other embedding models, which also wait
-  for the maintainer (queue). No other step is open.
+- **Next:** Nothing. Every step is done or closed. What stays open has its own place: very large indexes in the draft
+  plan `2026-12-27-very-large-indexes`, S5 in the final report, and the manual checks in the queue.
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -375,7 +374,8 @@ other tests that SPEC-0002, SPEC-0010, and SPEC-0014 name for these steps.
   weights by type, unused signals. The baseline of the CI moves as in S1.3
 - [x] S4.12 Report: `sdc-desk` (`test`, once), the old sets, the desk check, and the gates; make the
   30 blind pairs
-- [ ] S4.13 The maintainer judges the 30 blind pairs, before the pull request of this wave is merged (D36)
+- [x] S4.13 The maintainer judges the 30 blind pairs, before the pull request of this wave is merged (D36).
+  New list better in 16, old one in 12, 2 equal (D45)
 
 **Acceptance:** on `sdc-desk` better than today outside the interval, and no kind of query
 beyond Q2; the desk check agrees; in the blind pairs the new list is not preferred less often
@@ -478,7 +478,7 @@ for new indexing; a tie keeps what exists.
 
 - [x] S8.1 Size of the passages: the window of today, `structure-384-48`, `structure-256-32`.
   This does S5.2 to S5.4 of `2026-12-05-sota-vector-and-storage-engine`
-- [ ] S8.2 Embedding model: ADR-0048 made today's model final without running the two other
+- [x] S8.2 (closed, not run: the maintainer refused it, D46) Embedding model: ADR-0048 made today's model final without running the two other
   finalists again. Run the three as they would be delivered (license first, ADR-0022). Another
   winner supersedes ADR-0043 and ADR-0048
 - [x] S8.3 No vectors for minified and generated code
@@ -1212,6 +1212,27 @@ report of Wave 8 say what is lost.
   (`rounding_a_score_moves_no_result`). It is written again
 - Revert: the merge commit of that pull request
 
+### D45 — The blind pairs allow the new default, and prove little (2026-12-27)
+
+- By: llm:claude-opus-5-6, on the 30 answers of the maintainer
+- The new list was better in 16 pairs, the old one in 12, and 2 were equal. The rule was written before: the new list is
+  not preferred less often than the old one. It holds, so the default changes
+- It is weak evidence. Chance alone gives such a difference often (two-sided sign test, p = 0.57). And the sides were not
+  even: the page draws each side alone, and the new list was on the left in 22 of 30. The left list was chosen in 19 of the
+  28 decided pairs. With the new list on the left it won 14 of 21; on the right, 2 of 7. The mean of the two shares is 48 %,
+  a tie. So the pairs neither confirm nor refute the numbers of the desk check
+- The lists are those of Wave 4. The waves after it changed the numbers of the copy of the real index by less than one point
+- The rule was not changed after the answers were known. `seeky-bench blind` has to give each side half of the pairs before
+  it is used again (finding C71)
+
+### D46 — The two other embedding models are not compared (2026-12-27)
+
+- By: the maintainer
+- `bekko-a25m` and `granite-97m-r2` are not downloaded, and `bekko-a8m` stays. In the older runs, as delivered, both were
+  behind it on `beir-scifact` (66.42 and 65.54 against 71.99, ADR-0048), and `granite` was about seven times slower on
+  the CPU. Another winner would make every index new
+- What stays unknown: whether one of them is better with the new order
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1691,3 +1712,6 @@ report of Wave 8 say what is lost.
   (`a_failed_page_is_tried_again_although_the_file_was_touched`): a good result of a page was refused when the index
   reached the read version of the file during the pass, and the page was recognized twice. Repaired in the store,
   SPEC-0009 v0.16; 630 runs without a failure.
+- 2026-12-27 — llm:claude-opus-5-6 — S4.13: the maintainer judged the 30 pairs: 16 for the new list, 12 for the old one,
+  2 equal. The rule holds; the evidence is weak (D45). S8.2: refused by the maintainer (D46). The maintainer allowed the
+  label `smoke-rebaseline`. Every step is done or closed, so the plan is done.
