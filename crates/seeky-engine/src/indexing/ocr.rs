@@ -688,6 +688,9 @@ pub struct OcrPassHooks {
     /// Puts the thread of the pass where the indexing belongs, before each page
     /// (SPEC-0007-R77).
     pub place_thread: Arc<dyn Fn() + Send + Sync>,
+    /// Notes on which kind of core the thread of the pass ran, after each page
+    /// that the engine read (SPEC-0007-R78).
+    pub note_core: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Default for OcrPassHooks {
@@ -698,6 +701,7 @@ impl Default for OcrPassHooks {
             benchmark_quiesced: Arc::new(|| false),
             governor_changes: Arc::new(|| 0),
             place_thread: Arc::new(|| {}),
+            note_core: Arc::new(|| {}),
         }
     }
 }
@@ -1087,6 +1091,7 @@ impl OcrPass {
                             )
                             .map_err(|interrupt| self.interrupted(interrupt))?,
                     }
+                    (self.hooks.note_core)();
                 }
             }
         }

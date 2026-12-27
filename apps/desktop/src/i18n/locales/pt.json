@@ -871,6 +871,7 @@
   "settings.diagnostics.routingStatus": "Status",
   "settings.diagnostics.routingModel": "Modelo",
   "settings.diagnostics.routingDevice": "Dispositivo",
+  "settings.diagnostics.efficientCores": "Indexação nos núcleos eficientes",
   "settings.diagnostics.role.queryEmbedding": "Embedding de busca",
   "settings.diagnostics.role.indexingEmbedding": "Embedding de indexação",
   "settings.diagnostics.role.reranking": "Reordenação (reranking)",

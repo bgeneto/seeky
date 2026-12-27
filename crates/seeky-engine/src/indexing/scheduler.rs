@@ -3682,6 +3682,7 @@ fn diagnostics_tick(inner: &Arc<Inner>) {
             mode: governor.mode.as_str(),
             power: format!("{:?}", governor.power),
             rss_bytes: inner.memory.used_bytes(),
+            cores: inner.governor.core_samples(),
         };
         if let Some(summary) = diagnostics.summary.observe(&input) {
             crate::diagnostics::index_summary(&summary);

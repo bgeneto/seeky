@@ -84,6 +84,14 @@ impl IndexControl {
         self.governor.hint()
     }
 
+    /// The share of the indexing work on efficient cores since the default mode
+    /// began, in percent (SPEC-0007-R78). `None` in another mode, without a
+    /// sample, and on a processor with one kind of core.
+    #[must_use]
+    pub fn efficient_core_share_percent(&self) -> Option<u8> {
+        self.governor.efficient_core_share_percent()
+    }
+
     /// See [`Governor::announce_change`].
     pub(crate) fn announce_change(&self) {
         self.governor.announce_change();

@@ -761,6 +761,11 @@ export type ProviderDiagnostics = {
   /** Complete per-role component routing snapshot (SPEC-0012-R62). */
   routing?: ComponentRoutingEntry[];
   /**
+   * The share of the indexing work on efficient cores since the default mode
+   * began (SPEC-0007-R78). Absent when there is none.
+   */
+  efficient_core_share_percent?: number;
+  /**
    * Whether a measurement for this machine's current runtime tuple already
    * exists for an installed component role (ADR-0073 decisions 7 and 9).
    *

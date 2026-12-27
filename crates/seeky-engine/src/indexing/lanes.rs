@@ -491,6 +491,7 @@ impl FileLaneExecutor {
                 self.plan.as_ref(),
             )
         });
+        self.governor.note_core(Lane::Fast);
         // Publish only against the version the extractor read. A changed
         // file stays pending so the next pass starts at its own beginning. So
         // does a pass that was told to stop, also when somebody asked for the
@@ -1093,6 +1094,7 @@ impl FileLaneExecutor {
                     ));
                 }
             };
+            self.governor.note_core(Lane::Semantic);
             if vectors.len() != texts.len() {
                 return super::BatchExecution::single(JobExecution::uncommitted(
                     JobOutcome::Failed {

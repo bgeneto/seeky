@@ -981,6 +981,35 @@ fn ocr_pass_takes_its_place_before_each_page() {
     assert_eq!(placed.load(Ordering::SeqCst), 3);
 }
 
+// SPEC-0007-R78: the pass notes its core after each page that the engine read, and not for
+// a page that is stored already.
+#[test]
+fn ocr_pass_notes_its_core_after_each_page() {
+    let noted = Arc::new(AtomicUsize::new(0));
+    let hooks = OcrPassHooks {
+        note_core: Arc::new({
+            let noted = Arc::clone(&noted);
+            move || {
+                noted.fetch_add(1, Ordering::SeqCst);
+            }
+        }),
+        ..OcrPassHooks::default()
+    };
+    let harness = Harness::with_mode_hooks(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        steady(GovernorMode::Default),
+        hooks,
+        None,
+    );
+    let store = FakeStore::default();
+    let source = FakePages::new();
+    finished(harness.run_with(1, &[1, 2, 3], &[0, 0, 0], Some("en"), &source, &store));
+    assert_eq!(noted.load(Ordering::SeqCst), 3);
+    finished(harness.run_with(1, &[1, 2, 3], &[0, 0, 0], Some("en"), &source, &store));
+    assert_eq!(noted.load(Ordering::SeqCst), 3);
+}
+
 // SPEC-0012-R60, SPEC-0009-R34: the speed-test guard is not the user's pause;
 // a pass that sees it between pages commits the pages done and keeps the rest.
 #[test]

@@ -48,24 +48,28 @@ const SEMANTIC: &str = "seeky-index-semantic";
 
 /// Every place that a thread asked for, with the name of the thread.
 #[derive(Default)]
-struct Asks(Mutex<Vec<(String, ThreadPlacement)>>);
+struct Asks {
+    places: Mutex<Vec<(String, ThreadPlacement)>>,
+    /// The kind of core that every thread is told it runs on; none at first.
+    core: Mutex<Option<CoreChoice>>,
+}
 
 impl ThreadPlacer for Asks {
     fn place(&self, placement: ThreadPlacement) -> bool {
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("walk").to_string();
-        self.0.lock().unwrap().push((name, placement));
+        self.places.lock().unwrap().push((name, placement));
         true
     }
 
     fn current_core(&self) -> Option<CoreChoice> {
-        None
+        *self.core.lock().unwrap()
     }
 }
 
 impl Asks {
     fn last(&self, thread: &str) -> Option<ThreadPlacement> {
-        let asks = self.0.lock().unwrap();
+        let asks = self.places.lock().unwrap();
         let mut latest_first = asks.iter().rev();
         latest_first
             .find(|(name, _)| name == thread)
@@ -78,12 +82,12 @@ impl Asks {
                 .iter()
                 .all(|thread| self.last(thread) == Some(placement))),
             "{placement:?} for {threads:?}: {:?}",
-            self.0.lock().unwrap()
+            self.places.lock().unwrap()
         );
     }
 
     fn threads(&self) -> Vec<String> {
-        let asks = self.0.lock().unwrap();
+        let asks = self.places.lock().unwrap();
         asks.iter().map(|(name, _)| name.clone()).collect()
     }
 }
@@ -445,6 +449,34 @@ fn a_mode_change_moves_the_lane() -> TestResult {
     machine.submit("seventh.txt")?;
     machine.asks.wait_for(&INDEXING_THREADS, economical);
     machine.wait_for_vectors();
+    machine.close()
+}
+
+// SPEC-0007-R78: the lanes of a running engine find their work on performance cores. The
+// efficient cores are then named to the threads, and to a session that existed already.
+#[test]
+fn work_on_performance_cores_names_the_efficient_ones() -> TestResult {
+    let machine = Machine::open("plan-checks-cores")?;
+    let control = machine.engine.index_control();
+    let sessions = || machine.model.loads(CPU, Workload::Indexing);
+    let before = sessions();
+    *machine.asks.core.lock().unwrap() = Some(CoreChoice::Performance);
+    // Each file is one sample of the fast lane at least.
+    for number in 0..70 {
+        let path = machine.folder.join(format!("{number}.txt"));
+        std::fs::write(path, format!("clima {number}"))?;
+    }
+    machine.engine.index_path(&machine.folder)?;
+    machine.wait_for_vectors();
+    let named = control.hint().indexing_placement;
+    assert!(named.cpu_sets);
+    assert_eq!(control.efficient_core_share_percent(), Some(0));
+
+    machine.add("after.txt", "jardim ")?;
+    machine.wait_for_vectors();
+    assert_eq!(machine.asks.last(SEMANTIC), Some(named));
+    assert!(sessions() > before, "the indexing session was built again");
+    assert_eq!(control.mode_change_rebuilds(), 0, "the mode did not change");
     machine.close()
 }
 

@@ -8,6 +8,7 @@
 
 mod batching;
 mod control;
+mod core_share;
 mod energy;
 #[cfg(any(test, feature = "bench-ocr"))]
 #[doc(hidden)]
@@ -38,6 +39,9 @@ pub(crate) mod scheduler;
 
 pub use batching::{Window, plan_window};
 pub use control::IndexControl;
+pub(crate) use core_share::CoreSamples;
+#[cfg(test)]
+pub(crate) use core_share::CoreShare;
 pub use energy::{
     EnergyDecision, POWER_POLL_INTERVAL_MS, PowerPoll, SystemPower, classify_windows_power,
     decide_energy,

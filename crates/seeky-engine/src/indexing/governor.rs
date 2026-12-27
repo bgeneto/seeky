@@ -6,6 +6,7 @@
 //! reindex (SPEC-0007-R7, ADR-0025): a mode change produces a typed event and a
 //! [`seeky_core::GovernorHint`], nothing else.
 
+use super::core_share::{CoreSamples, CoreShare};
 use super::energy::{PowerPoll, decide_energy};
 use super::{Clock, Control, EventBus, IndexerError};
 use seeky_core::{
@@ -169,6 +170,8 @@ struct GovernorState {
     pressure_cooldown_until_ms: Option<i64>,
     /// True while one crawl-mode micro-window has been granted (ADR-0071).
     crawl_window_active: bool,
+    /// Where the lanes ran in the default mode (SPEC-0007-R78).
+    cores: CoreShare,
 }
 
 /// The processor that runs the indexing: what it is made of, and how a thread
@@ -226,9 +229,10 @@ impl Drop for NormalSpeed<'_> {
     }
 }
 
-/// Runs when full speed began or ended, a pause ended, or the power source
-/// changed: the sessions of the indexing may belong elsewhere now
-/// (SPEC-0012-R9, R55, R56). It may run on a lane thread, so it returns at once.
+/// Runs when full speed began or ended, a pause ended, the power source
+/// changed, or the cores are to be named: the sessions of the indexing may
+/// belong elsewhere now (SPEC-0007-R78, SPEC-0012-R9, R55, R56). It may run on a
+/// lane thread, so it returns at once.
 pub(crate) type ModeChangeHook = Arc<dyn Fn() + Send + Sync>;
 
 /// The governor.
@@ -304,6 +308,7 @@ impl Governor {
                 pressure_cooldown_ms: INITIAL_PRESSURE_COOLDOWN_MS,
                 pressure_cooldown_until_ms: None,
                 crawl_window_active: false,
+                cores: CoreShare::default(),
             }),
             power,
             events,
@@ -343,11 +348,68 @@ impl Governor {
     /// Where the threads of the indexing belong in the mode in force.
     #[must_use]
     pub fn placement(&self) -> ThreadPlacement {
-        let mode = self
-            .state
+        self.state.read().map_or_else(
+            |_| self.placement_in(GovernorMode::Default, false),
+            |state| self.placement_in(state.status.mode, state.cores.cpu_sets()),
+        )
+    }
+
+    /// The place of the thread plan of `mode`. `cpu_sets` is what the lanes
+    /// found in the default mode, and holds for that mode only (SPEC-0007-R78).
+    fn placement_in(&self, mode: GovernorMode, cpu_sets: bool) -> ThreadPlacement {
+        let mut placement = thread_plan(&self.cpu.topology, mode, Processor::Cpu).placement;
+        placement.cpu_sets |= cpu_sets && mode == GovernorMode::Default;
+        placement
+    }
+
+    /// A lane notes on which kind of core it ran, after each batch, page, or file
+    /// (SPEC-0007-R78). Only the default mode on a processor with two kinds of
+    /// cores asks the system.
+    pub(crate) fn note_core(&self, lane: Lane) {
+        if !self.cpu.topology.is_hybrid() || self.mode() != GovernorMode::Default {
+            return;
+        }
+        let Some(core) = self.cpu.placer.current_core() else {
+            return;
+        };
+        let too_few = {
+            let Ok(mut state) = self.state.write() else {
+                return;
+            };
+            if state.status.mode != GovernorMode::Default {
+                return;
+            }
+            state.cores.add(lane, core == CoreChoice::Efficient)
+        };
+        if let Some(percent) = too_few {
+            crate::diagnostics::cpu_sets_named(percent);
+            // As after a change of mode: sessions that exist are built again.
+            self.run_mode_change_hook();
+            self.announce_change();
+        }
+    }
+
+    /// The samples of each lane since the engine started: fast, semantic, visual.
+    pub(crate) fn core_samples(&self) -> [CoreSamples; 3] {
+        self.state
             .read()
-            .map_or(GovernorMode::Default, |state| state.status.mode);
-        thread_plan(&self.cpu.topology, mode, Processor::Cpu).placement
+            .map(|state| state.cores.lanes())
+            .unwrap_or_default()
+    }
+
+    /// The share of the work on efficient cores since the default mode began, in
+    /// percent; `None` in another mode or without a sample (SPEC-0007-R78).
+    pub(crate) fn efficient_core_share_percent(&self) -> Option<u8> {
+        let state = self.state.read().ok()?;
+        (state.status.mode == GovernorMode::Default)
+            .then(|| state.cores.mode_percent())
+            .flatten()
+    }
+
+    fn mode(&self) -> GovernorMode {
+        self.state
+            .read()
+            .map_or(GovernorMode::Default, |state| state.status.mode)
     }
 
     /// Asks the system to run the calling thread where the indexing belongs
@@ -399,11 +461,21 @@ impl Governor {
     #[must_use]
     pub fn hint(&self) -> GovernorHint {
         let topology = &self.cpu.topology;
-        let (mut hint, crawl) = self
+        let (mut hint, crawl, placement) = self
             .state
             .read()
-            .map(|state| (state.status.hint(topology), state.crawl_window_active))
-            .unwrap_or_else(|_| (GovernorStatus::default().hint(topology), false));
+            .map(|state| {
+                (
+                    state.status.hint(topology),
+                    state.crawl_window_active,
+                    self.placement_in(state.status.mode, state.cores.cpu_sets()),
+                )
+            })
+            .unwrap_or_else(|_| {
+                let placement = self.placement_in(GovernorMode::Default, false);
+                (GovernorStatus::default().hint(topology), false, placement)
+            });
+        hint.indexing_placement = placement;
         if crawl {
             hint.indexing_max_batch_size = hint.indexing_max_batch_size.min(CRAWL_MAX_BATCH_SIZE);
             hint.indexing_max_batch_tokens =
@@ -961,7 +1033,7 @@ impl Governor {
         mode: GovernorMode,
         power_changed: bool,
     ) -> GovernorStatus {
-        self.recompute_discrete_gpu();
+        self.follow_the_mode(previous);
         let status = self.status();
         self.emit_mode_changed(&status);
         // Full speed began or ended, a pause ended, or the computer was plugged
@@ -990,13 +1062,17 @@ impl Governor {
         }
     }
 
-    fn recompute_discrete_gpu(&self) {
+    /// What the mode in force means for the rest of the state.
+    fn follow_the_mode(&self, previous: GovernorMode) {
         let Ok(mut state) = self.state.write() else {
             return;
         };
         // Only `full_speed` sets the flag (SPEC-0007-R2, R3). Without it the
         // provider layer decides by its own rule (SPEC-0012-R9).
         state.status.allow_discrete_gpu = state.status.mode == GovernorMode::FullSpeed;
+        if previous != state.status.mode && state.status.mode == GovernorMode::Default {
+            state.cores.start_mode();
+        }
     }
 
     fn emit_mode_changed(&self, status: &GovernorStatus) {
@@ -1055,8 +1131,9 @@ fn lane_index(lane: Lane) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostics::capture::{capture, named as events_named};
     use crate::indexing::{FakeClock, SystemClock};
-    use seeky_core::BatteryBehavior;
+    use seeky_core::{BatteryBehavior, LogicalCpu};
 
     struct FakePower(std::sync::Mutex<PowerSource>);
 
@@ -1087,6 +1164,172 @@ mod tests {
 
     fn ac() -> Arc<dyn PowerStatus> {
         Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)))
+    }
+
+    /// A placer that says what `answer` holds, and counts the questions.
+    struct Cores {
+        answer: Mutex<Option<CoreChoice>>,
+        questions: AtomicU64,
+    }
+
+    impl ThreadPlacer for Cores {
+        fn place(&self, _placement: ThreadPlacement) -> bool {
+            true
+        }
+
+        fn current_core(&self) -> Option<CoreChoice> {
+            self.questions.fetch_add(1, Ordering::SeqCst);
+            *self.answer.lock().expect("answer")
+        }
+    }
+
+    /// A governor on a made-up processor with one core of each class of `classes`.
+    fn governor_on(classes: &[u8]) -> (Arc<Governor>, Arc<Cores>, Arc<AtomicU64>) {
+        let cpus = (0..).zip(classes).map(|(number, &class)| LogicalCpu {
+            id: u32::from(number),
+            group: 0,
+            number,
+            core: u32::from(number),
+            class,
+        });
+        let placer = Arc::new(Cores {
+            answer: Mutex::new(Some(CoreChoice::Performance)),
+            questions: AtomicU64::new(0),
+        });
+        let governor = Governor::with_cpu(
+            GovernorCeilings::default(),
+            ac(),
+            Arc::new(EventBus::default()),
+            Control::new(),
+            Arc::new(SystemClock),
+            false,
+            HostCpu {
+                topology: CpuTopology::new(cpus.collect()),
+                placer: placer.clone(),
+            },
+        );
+        let rebuilds = Arc::new(AtomicU64::new(0));
+        let counted = rebuilds.clone();
+        governor.set_mode_change_hook(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        (governor, placer, rebuilds)
+    }
+
+    fn work(governor: &Governor, cores: &Cores, core: CoreChoice, samples: usize) {
+        *cores.answer.lock().expect("answer") = Some(core);
+        for _ in 0..samples {
+            governor.note_core(Lane::Semantic);
+        }
+    }
+
+    fn named(governor: &Governor) -> bool {
+        let placement = governor.placement();
+        assert_eq!(governor.hint().indexing_placement, placement);
+        placement.cpu_sets
+    }
+
+    // SPEC-0007-R78: fewer than 80 % of the first 64 samples on efficient cores
+    // name these cores, once, and the sessions are built again.
+    #[test]
+    fn work_on_the_wrong_cores_adds_cpu_sets_once() {
+        let (governor, cores, rebuilds) = governor_on(&[1, 1, 0, 0]);
+        let changes = governor.changes();
+        let events = capture(|| {
+            work(&governor, &cores, CoreChoice::Efficient, 51);
+            work(&governor, &cores, CoreChoice::Performance, 12);
+            assert!(!named(&governor), "63 samples decide nothing");
+            work(&governor, &cores, CoreChoice::Performance, 200);
+        });
+        assert!(named(&governor));
+        assert_eq!(governor.placement().cores, CoreChoice::Efficient);
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
+        assert_eq!(governor.changes(), changes + 1);
+        assert_eq!(
+            governor.mode_change_rebuilds(),
+            0,
+            "the mode did not change"
+        );
+        let logged = events_named(&events, "index.cpu_sets");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].get("efficient_cores"), Some("79"));
+
+        // With 80 % or more the question is closed until the mode begins again.
+        let (governor, cores, rebuilds) = governor_on(&[1, 1, 0, 0]);
+        work(&governor, &cores, CoreChoice::Efficient, 52);
+        work(&governor, &cores, CoreChoice::Performance, 200);
+        assert!(!named(&governor));
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+    }
+
+    // SPEC-0007-R78: a processor with one kind of core is never asked.
+    #[test]
+    fn one_class_never_adds_cpu_sets() {
+        for classes in [&[0_u8, 0, 0, 0][..], &[]] {
+            let (governor, cores, rebuilds) = governor_on(classes);
+            work(&governor, &cores, CoreChoice::Performance, 200);
+            assert!(!named(&governor));
+            assert_eq!(cores.questions.load(Ordering::SeqCst), 0);
+            assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+            assert_eq!(governor.efficient_core_share_percent(), None);
+        }
+    }
+
+    // SPEC-0007-R78: the count begins again with each default mode, and full
+    // speed and a pause ask the system nothing.
+    #[test]
+    fn a_new_default_mode_counts_the_cores_again() {
+        let (governor, cores, _) = governor_on(&[1, 1, 0, 0]);
+        let ends: [&dyn Fn(); 3] = [
+            &|| {
+                governor.set_mode(GovernorMode::Default).expect("default");
+            },
+            &|| {
+                assert!(governor.on_backlogs_drained());
+            },
+            &|| {
+                governor.set_mode(GovernorMode::Paused).expect("paused");
+                governor.set_mode(GovernorMode::Default).expect("default");
+            },
+        ];
+        for back_to_default in ends {
+            work(&governor, &cores, CoreChoice::Performance, 64);
+            assert!(named(&governor));
+            assert_eq!(governor.efficient_core_share_percent(), Some(0));
+
+            governor
+                .set_mode(GovernorMode::FullSpeed)
+                .expect("full speed");
+            assert!(!named(&governor));
+            let asked = cores.questions.load(Ordering::SeqCst);
+            work(&governor, &cores, CoreChoice::Performance, 1);
+            assert_eq!(cores.questions.load(Ordering::SeqCst), asked);
+            assert_eq!(governor.efficient_core_share_percent(), None);
+
+            back_to_default();
+            assert!(!named(&governor));
+            assert_eq!(governor.efficient_core_share_percent(), None);
+            work(&governor, &cores, CoreChoice::Efficient, 1);
+            assert_eq!(governor.efficient_core_share_percent(), Some(100));
+            // Ends this default mode, so that the next turn begins its own.
+            governor
+                .set_mode(GovernorMode::FullSpeed)
+                .expect("full speed");
+            governor.set_mode(GovernorMode::Default).expect("default");
+        }
+    }
+
+    // SPEC-0007-R78: an answer that the system does not give is no sample.
+    #[test]
+    fn a_core_of_no_known_kind_is_no_sample() {
+        let (governor, cores, _) = governor_on(&[1, 0]);
+        *cores.answer.lock().expect("answer") = None;
+        for _ in 0..100 {
+            governor.note_core(Lane::Fast);
+        }
+        assert_eq!(cores.questions.load(Ordering::SeqCst), 100);
+        assert_eq!(governor.efficient_core_share_percent(), None);
+        assert!(!named(&governor));
     }
 
     // SPEC-0007-R1: a session starts in default, or in paused when the user

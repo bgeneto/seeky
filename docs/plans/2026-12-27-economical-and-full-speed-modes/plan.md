@@ -9,11 +9,11 @@
 
 ## Current state
 
-- **Next:** S3.4, then the end of the wave: measure it, test the application, and open the pull request. S3.1, S3.2, S3.3, S3.5, and S3.6 are done, so all
-  indexing work follows the thread plan. Wave 2 chose the threads in its [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md), and
+- **Next:** the end of Wave 3: measure it, test the application, and open the pull request. Then Wave 4. All steps of Wave 3 are done, so all indexing work
+  follows the thread plan, and the lanes check where it runs. Wave 2 chose the threads in its [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md), and
   [ADR-0125](../../adr/0125-the-default-is-economical-and-full-speed-is-fast.md), [ADR-0126](../../adr/0126-the-first-index-is-timed-at-full-speed.md), and
-  [ADR-0127](../../adr/0127-a-slower-core-gets-more-time-for-a-file.md) are Accepted. These requirements are still Open: R78 and SPEC-0017-R18 (S3.4),
-  SPEC-0012-R71 (S4.1), R3 (S4.6), and SPEC-0009-R22.
+  [ADR-0127](../../adr/0127-a-slower-core-gets-more-time-for-a-file.md) are Accepted. These requirements are still Open: SPEC-0012-R71 (S4.1), SPEC-0007-R3
+  (S4.6), and SPEC-0009-R22.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-core -p seeky-infer -p seeky-bench`
 - **Notes for the next agent:**
@@ -228,7 +228,7 @@ inference, for text and for OCR. On the CPU, full speed is not slower than the d
 - [x] S3.1 The sessions of the text model and of OCR for indexing create their threads through the plan of the mode
 - [x] S3.2 The threads of the lanes, the walk of the folders, and the ingest follow the plan and change with the mode
 - [x] S3.3 The default mode does not use a dedicated card, for text and OCR; the new default of the switch; the answer to Q2
-- [ ] S3.4 The check in the running application, with the fallback to CPU Sets; the share by class in `index.summary` and in Diagnostics
+- [x] S3.4 The check in the running application, with the fallback to CPU Sets; the share by class in `index.summary` and in Diagnostics
 - [x] S3.5 Remove `CpuShare` and `cpu_share_percent`
 - [x] S3.6 The texts of the switch and of the modes in en and pt, the user guide, the changelog
 
@@ -393,3 +393,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — S3.6 done before S3.1: the texts, the guide, and the changelog describe Wave 3 as it lands in `main`, in one PR. The texts of the share in Diagnostics belong to S3.4. The look at both themes and both languages in the application comes with the test of the wave.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.1 done. A made-up card in the tests shows both changes of provider, also in the middle of a long file and when full speed ends by itself. Two older faults came up and are repaired: a hint that was taken back before the next batch still counted, and full speed could end when the fast lane was done and the semantic lane had not claimed its first job yet, for example with one large file.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.2 done. The lanes, the reconcile, the walkers, the ingest, and the thread of the parser ask for their place before each piece of work, and the system hears only of a new place. A load that a search may wait for runs at normal speed, and a file has 40 s in the economical place (ADR-0127). The review of the specs found that the switch of the card and a change of the power source did not reach running work; both do now. Three tests of S3.1 depended on luck, because full speed ends by itself without work; they hold a file at work now.
+- 2026-12-27 — llm:claude-opus-5-6 — S3.4 done. A lane notes its kind of core after each batch, page, or file, only in the default mode and only on a processor with two kinds. When the first 64 samples are not good enough, the cores are named once, and the hook of a mode change builds the sessions again, because an OCR engine that exists is replaced only that way. Diagnostics shows the share in the default mode, and nothing at full speed or during a pause.

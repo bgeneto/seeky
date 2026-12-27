@@ -3920,6 +3920,10 @@ impl Engine {
                         let governor = governor.clone();
                         move || governor.place_this_thread()
                     }),
+                    note_core: Arc::new({
+                        let governor = governor.clone();
+                        move || governor.note_core(Lane::Semantic)
+                    }),
                 },
             ))
         });
