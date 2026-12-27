@@ -441,7 +441,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 - [x] S6.7 A search for common words only, whatever their number, reads the newest 20,000 passages
 - [x] S6.8 A search with a filter reads only the best passages
 - [x] S6.9 Measure the 40 ms outside the full text by stage, and remove the copies of texts
-- [ ] S6.10 Report S1 to S5 on the tier of the gates, the desk copy (median, p95, maximum), and
+- [x] S6.10 Report S1 to S5 on the tier of the gates, the desk copy (median, p95, maximum), and
   the synthetic index of 4.6 million passages, by stage. If the vector scan alone breaks S2
   there, approximate search gets its own plan; if another stage does, it gets a step in this wave
 
@@ -456,12 +456,12 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 
 ### Wave 7 — A reranker that adds
 
-- [ ] S7.1 Compare, within S6: 10, 20, 30 documents; one or two passages; with and without the
+- [x] S7.1 Compare, within S6: 10, 20, 30 documents; one or two passages; with and without the
   name and folder in what it reads. The order is measured without the time limit (D20). Then count,
   on the emulated T1 machine and on a busy one, how many searches the limit leaves without it (E11)
 - [x] S7.2 The promised tests of SPEC-0010-R45 and R49, for the new rule. The blocking search
   gives its snapshot back before the reranker, as a session does
-- [ ] S7.3 ADR: on or off by default, by gate Q6 (at least 3.0 points, significant, within S6)
+- [x] S7.3 ADR: on or off by default, by gate Q6 (at least 3.0 points, significant, within S6)
 
 **Acceptance:** with the reranker on, no kind of query is worse than without it, beyond Q2.
 The first numbers (−1.2 points on average) say that it stays off by default.
@@ -1182,6 +1182,17 @@ for files of up to 2 or 4 passages. Each brings the tables back and loses 4.0 po
 breaks Q2; no vectors at all loses 1.3 there and gains 0.7 over all 988 questions. So the rule stays. The ADR and the
 report of Wave 8 say what is lost.
 
+### D43 — An index of millions of passages gets its own plan, for the vectors and for the full text (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- S6.10 says: if the search by meaning alone breaks S2 on the synthetic index of 4.6 million passages, approximate search gets
+  its own plan; if another stage breaks it, that stage gets a step in Wave 6. Both break it: the vectors need 173 ms, and the full
+  text 216 to 280 ms (p95) for words of the content. The limit is 120 ms.
+- Options: a step for the full text in this wave; both parts in one new plan.
+- Chosen: one new plan, `2026-12-27-very-large-indexes` (draft). This departs from the words of S6.10. Both parts need the same large
+  index to be measured, one without the other does not reach the limit, and the copy of the real index, 7 times smaller, is within it.
+- Revert: give the full text a step in this wave.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1629,3 +1640,17 @@ report of Wave 8 say what is lost.
   that is gone still removed its file. The extended test `a_change_below_a_root_that_is_not_there_removes_nothing` fails
   without the correction and passes with it. A scan also took a file for missing when only its entry could not be read;
   that is corrected too, by reading the code, without a test of its own.
+- 2026-12-27 — llm:claude-opus-5-6 — The [report of Wave 8](../../benchmarks/results/2026-12-26-search-wave-8/report.md)
+  with every comparison and its interval. Smaller passages lose more than 5 points. Data files without vectors: +0.7
+  points on `sdc-desk-v1` and half of the vectors on the copy of the real index; three of four questions that ask for a
+  table in other words lose it. Next: Wave 10.
+- 2026-12-27 — llm:claude-opus-5-6 — S6.10: the [report of Wave
+  6](../../benchmarks/results/2026-12-26-search-wave-6/report.md). No set changes beyond its interval. While Seeky
+  indexes, p95 of the hybrid stage is 92 ms and was 169, and S5 is still missed (5.6, limit 1.5). On the copy of the
+  real index p95 is 98 ms, below both earlier values, and the maximum is 405 ms, above that of the history. An index of
+  4.6 million passages does not hold S2 (D43).
+- 2026-12-27 — llm:claude-opus-5-6 — S7.1 and S7.3: the [report of Wave
+  7](../../benchmarks/results/2026-12-26-search-wave-7/report.md) and ADR-0119, accepted after an independent reading.
+  The reranker adds 0.7 points [0.2, 1.3]; gate Q6 asks for 3. The reader found that the times came from a busy computer
+  and with an option that the application does not use, so they were read again: median 454 to 777 ms and p95 624 to
+  1,141 ms in four rounds, limit 500 ms. It stays off by default.
