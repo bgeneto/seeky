@@ -29,7 +29,7 @@ import payload
 
 # D1 (SPEC-0015-R5, ADR-0062).
 INSTALLER_BUDGET_BYTES = 200_000_000
-# The kinds of installer that may differ between two builds as a whole, and why (ADR-0110).
+# The kinds of installer that may differ between two builds as a whole, and why (ADR-0120).
 DECLARED: dict[str, str] = dict.fromkeys(
     ("msi", "nsis", "deb", "rpm"), "the packer writes the time of the build"
 )

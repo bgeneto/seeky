@@ -1,17 +1,56 @@
 // Markdown preview pure helpers & DOM tests (SPEC-0014-R120, ADR-0088).
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { afterEach, describe, test } from "node:test";
 import { createElement } from "react";
 import { waitFor } from "@testing-library/react";
 
+import type { Mark } from "../../src/api/types.ts";
 import {
+  createMarker,
   parseMarkdownBlocks,
-  splitFoldedHighlights,
 } from "../../src/preview/markdown.ts";
 import { MarkdownPreview } from "../../src/preview/MarkdownPreview.tsx";
 import { renderLocalized, resetDom } from "../support/render.tsx";
 
+function mark(text: string): Mark {
+  return { text, start: false };
+}
+
+type Example = {
+  name: string;
+  marks: Mark[];
+  text?: string;
+  /** The text nodes of a preview, each matched by itself. */
+  parts?: string[];
+  marked: string[];
+};
+
 describe("markdown preview pure helpers (SPEC-0014 R120)", () => {
+  // SPEC-0002-R76: the engine's matcher passes the same file.
+  test("marks_follow_the_shared_examples", async () => {
+    const examples = JSON.parse(
+      await readFile(
+        new URL(
+          "../../../../crates/seeky-core/tests/fixtures/marks.json",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    ) as Example[];
+    assert.ok(examples.length > 0);
+    for (const example of examples) {
+      const split = createMarker(example.marks);
+      const parts = example.parts ?? [example.text ?? ""];
+      const found = parts.flatMap((part) => {
+        const segments = split(part);
+        assert.equal(segments.map((s) => s.text).join(""), part, example.name);
+        return segments.filter((s) => s.highlighted).map((s) => s.text);
+      });
+      assert.deepEqual(found, example.marked, example.name);
+    }
+  });
+
   test("parses GFM tables, task lists, code blocks, and headings", () => {
     const md = [
       "# Heading One",
@@ -113,10 +152,8 @@ describe("markdown preview pure helpers (SPEC-0014 R120)", () => {
   });
 
   test("splits folded highlights across accents, case, and German sharp s", () => {
-    const segs = splitFoldedHighlights("O Orçamento na Straße é anual.", [
-      "orcamento",
-      "STRASSE",
-    ]);
+    const split = createMarker([mark("orcamento"), mark("STRASSE")]);
+    const segs = split("O Orçamento na Straße é anual.");
     assert.deepEqual(
       segs.filter((s) => s.highlighted).map((s) => s.text),
       ["Orçamento", "Straße"],
@@ -153,7 +190,7 @@ describe("MarkdownPreview component (SPEC-0014 R120)", () => {
           truncated: false,
           bytes_read: content.length,
         }),
-        highlightTerms: [],
+        marks: [],
         onSwitchToText: () => undefined,
         onFailed: () => undefined,
       }),
@@ -200,7 +237,7 @@ describe("MarkdownPreview component (SPEC-0014 R120)", () => {
           truncated: false,
           bytes_read: content.length,
         }),
-        highlightTerms: [],
+        marks: [],
         onSwitchToText: () => undefined,
         onFailed: () => undefined,
       }),
@@ -245,7 +282,7 @@ describe("MarkdownPreview component (SPEC-0014 R120)", () => {
           truncated: false,
           bytes_read: content.length,
         }),
-        highlightTerms: [],
+        marks: [],
         onSwitchToText: () => undefined,
         onFailed: () => undefined,
       }),
@@ -270,6 +307,35 @@ describe("MarkdownPreview component (SPEC-0014 R120)", () => {
   });
 
   // SPEC-0014-R120
+  test("markdown_preview_marks_a_plural_and_no_part_of_a_word", async () => {
+    const view = renderLocalized(
+      createElement(MarkdownPreview, {
+        docId: "md-5",
+        fetchMarkdown: async () => ({
+          kind: "markdown",
+          content: "Os **contratos**, o atacado e a data.",
+          truncated: false,
+          bytes_read: 40,
+        }),
+        marks: [mark("contratos"), mark("ata")],
+        onSwitchToText: () => undefined,
+        onFailed: () => undefined,
+      }),
+      "en",
+    );
+
+    await waitFor(() => {
+      assert.ok(view.container.querySelector("mark.snippet-hit"));
+    });
+    assert.deepEqual(
+      Array.from(view.container.querySelectorAll("mark.snippet-hit")).map(
+        (m) => m.textContent,
+      ),
+      ["contratos"],
+    );
+  });
+
+  // SPEC-0014-R120
   test("markdown_preview_highlights_folded_terms_across_inline_nodes", async () => {
     const content =
       "O **Orçamento** anual e o *orcamento* em `orcamento_2026` estão prontos.";
@@ -283,7 +349,7 @@ describe("MarkdownPreview component (SPEC-0014 R120)", () => {
           truncated: true,
           bytes_read: 512 * 1024,
         }),
-        highlightTerms: ["orcamento"],
+        marks: [mark("orcamento")],
         onSwitchToText: () => undefined,
         onFailed: () => undefined,
       }),

@@ -287,7 +287,8 @@ pub fn commit_all(fixture: &Fixture, message: &str) {
     assert!(status.success(), "git commit failed");
 }
 
-/// Rewrite the dev queries with an extra malformed filter and refresh hashes.
+/// Rewrite the dev queries with one more query and refresh hashes. A `null`
+/// `filters` gives a query without structured filters.
 #[allow(clippy::needless_pass_by_value)]
 pub fn add_dev_query(fixture: &Fixture, id: &str, text: &str, filters: serde_json::Value) {
     let dataset = fixture.dataset_dir();
@@ -304,10 +305,11 @@ pub fn add_dev_query(fixture: &Fixture, id: &str, text: &str, filters: serde_jso
         };
         dev_queries.push_str(&format!("{row}\n"));
     }
-    dev_queries.push_str(&format!(
-        "{}\n",
-        serde_json::json!({"_id": id, "text": text, "metadata": {"filters": filters}})
-    ));
+    let mut added = serde_json::json!({"_id": id, "text": text});
+    if !filters.is_null() {
+        added["metadata"] = serde_json::json!({"filters": filters});
+    }
+    dev_queries.push_str(&format!("{added}\n"));
     write(&dataset.join("data/queries.dev.jsonl"), &dev_queries);
 
     let manifest_path = dataset.join("manifest.json");

@@ -16,7 +16,7 @@ use seeky_engine::indexing::{
     DocumentRasterizers, NoMemoryPressure, OcrLane, OcrPassHooks, OcrRunConfig, SystemClock,
 };
 use seeky_engine::{
-    Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress, PreviewInfo, PreviewKind,
+    Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress, Mark, PreviewInfo, PreviewKind,
     PreviewOffice, SearchRequest,
 };
 use std::path::PathBuf;
@@ -227,14 +227,92 @@ fn wait_for_idle(engine: &Engine) {
     }
 }
 
+fn mark(text: &str) -> Mark {
+    Mark {
+        text: text.into(),
+        start: false,
+    }
+}
+
 fn search_query(engine: &Engine, query: &str) -> Vec<seeky_core::SearchHit> {
     engine
         .search(&SearchRequest {
             query: query.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
+            typing: false,
         })
         .expect("search")
         .hits
+}
+
+// SPEC-0009-R17, ADR-0107: a picture with text and a hit has a preview, also
+// when the recognizer got it reduced.
+#[test]
+fn the_preview_shows_a_picture_above_the_limit_of_the_recognizer() {
+    let root = temp_dir("large-picture");
+    let (engine, docs_dir) = open_ocr_test_engine(&root);
+    std::fs::write(
+        docs_dir.join("plan.bmp"),
+        // 25 million pixels: more bytes than a decoder for the recognizer's
+        // limit may take.
+        common::one_color_bmp(5_000, 5_000, [220, 40, 40]),
+    )
+    .expect("write bmp");
+    engine.set_image_ocr(true).expect("enable image ocr");
+    common::settle_class_changes(&engine);
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let hits = search_query(&engine, "blueprint");
+    let id = &hits.first().expect("picture hit").doc_id;
+    let page = engine
+        .preview_page(id, 1, 100)
+        .expect("render")
+        .expect("a page");
+    assert_eq!((page.width, page.height), (100, 100));
+
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// SPEC-0009-R39, SPEC-0002-R64 and R65
+#[test]
+fn the_preview_shows_the_page_of_a_tiff() {
+    let root = temp_dir("tiff-pages");
+    let (engine, docs_dir) = open_ocr_test_engine(&root);
+    let colours = [[200, 10, 10], [10, 200, 10], [10, 10, 200]];
+    std::fs::write(
+        docs_dir.join("scan.tif"),
+        common::tiff_of(&colours.map(Some)),
+    )
+    .expect("write tiff");
+    engine.set_image_ocr(true).expect("enable image ocr");
+    common::settle_class_changes(&engine);
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let hits = search_query(&engine, "blueprint");
+    let id = &hits.first().expect("picture hit").doc_id;
+    assert_eq!(
+        engine.preview_info(id).expect("info"),
+        Some(PreviewInfo {
+            kind: PreviewKind::Image,
+            pages: Some(3),
+        })
+    );
+    // A page outside the range is the nearest one.
+    for (asked, shown) in [(1, 1), (2, 2), (3, 3), (0, 1), (99, 3)] {
+        let page = engine
+            .preview_page(id, asked, 100)
+            .expect("render")
+            .expect("a page");
+        assert_eq!((page.page, page.page_count), (shown, 3), "asked {asked}");
+        assert_eq!(page.rgb[..3], colours[shown as usize - 1], "asked {asked}");
+    }
+
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 // SPEC-0002-R64
@@ -390,6 +468,7 @@ fn preview_page_does_not_log_terms_text_or_paths() {
 
     let capture = LogCapture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _all = common::keep_log_statements_on();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let img_hits = search_query(&engine, "blueprint");
@@ -400,7 +479,7 @@ fn preview_page_does_not_log_terms_text_or_paths() {
         .doc_id;
     let _ = engine.preview_info(img_id);
     let _ = engine.preview_page(img_id, 1, 800);
-    let _ = engine.preview_page_highlights(img_id, 1, &["CONFIDENTIAL_QUERY_TERM_888".to_string()]);
+    let _ = engine.preview_page_highlights(img_id, 1, &[mark("CONFIDENTIAL_QUERY_TERM_888")]);
 
     let txt_hits = search_query(&engine, "ULTRA_SECRET_BODY_CONTENT_999");
     let txt_hit = txt_hits
@@ -415,11 +494,8 @@ fn preview_page_does_not_log_terms_text_or_paths() {
         None,
     );
     let _ = engine.preview_page(&txt_hit.doc_id, 1, 800);
-    let _ = engine.preview_page_highlights(
-        &txt_hit.doc_id,
-        1,
-        &["CONFIDENTIAL_QUERY_TERM_888".to_string()],
-    );
+    let _ =
+        engine.preview_page_highlights(&txt_hit.doc_id, 1, &[mark("CONFIDENTIAL_QUERY_TERM_888")]);
 
     let logged = capture.0.lock().expect("logs").join("\n");
     for forbidden in [
@@ -436,6 +512,188 @@ fn preview_page_does_not_log_terms_text_or_paths() {
     }
 
     drop(_guard);
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// SPEC-0002-R76, SPEC-0017: a mark is text of the query.
+#[test]
+fn marks_are_never_logged() {
+    let root = temp_dir("marks_privacy");
+    let (engine, docs_dir) = open_lexical_test_engine(&root);
+    std::fs::write(
+        docs_dir.join("report.html"),
+        "<p>SecretMarkWord111 and more.</p>",
+    )
+    .expect("write html");
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let capture = LogCapture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _all = common::keep_log_statements_on();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let hits = search_query(&engine, "SecretMarkWord111");
+    let doc_id = &hits.first().expect("html hit").doc_id;
+    let marks = [mark("secretmarkword111")];
+    let preview = engine
+        .preview_html(doc_id, &marks, Some("SecretMarkWord111 and more."), None)
+        .expect("preview_html")
+        .expect("html preview");
+    assert_eq!(preview.match_count, 1);
+    assert!(preview.has_passage);
+    engine
+        .preview_page_highlights(doc_id, 1, &marks)
+        .expect("highlights");
+
+    let logged = capture.0.lock().expect("logs").join("\n");
+    // The preview was logged, and the word is in none of its lines.
+    assert!(logged.contains("mark_count=1"), "{logged}");
+    assert!(
+        !logged.to_lowercase().contains("secretmarkword111"),
+        "{logged}"
+    );
+
+    drop(_guard);
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The folded words of a text, with one space between them.
+fn folded_words(text: &str) -> String {
+    seeky_core::fold(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The final update of a session for `query`, with a bounded wait per step.
+fn final_update(engine: &Engine, query: &str) -> seeky_engine::SearchUpdate {
+    let request = SearchRequest {
+        query: query.to_string(),
+        limit: Some(50),
+        utc_offset_minutes: None,
+        typing: false,
+    };
+    let session = engine
+        .start_search(&request, &seeky_engine::SearchSessionOptions::default())
+        .expect("session");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "the session did not finish");
+        match session.next_timeout(Duration::from_millis(50)) {
+            seeky_engine::SearchPoll::Update(update) if update.is_final => return *update,
+            seeky_engine::SearchPoll::Finished(_) => panic!("no final update"),
+            _ => {}
+        }
+    }
+}
+
+// SPEC-0010-R78, SPEC-0002-R76, SPEC-0011-R9: the full text, the snippet, and
+// the preview find the same forms of the words of a query.
+#[test]
+fn search_snippet_and_preview_agree_on_every_form() {
+    const FILES: [&str; 16] = [
+        "O contrato foi assinado.",
+        "Os contratos foram arquivados.",
+        "A reunião foi ontem.",
+        "As reuniões são longas.",
+        "O ORÇAMENTO seguiu.",
+        "Dois orcamentos chegaram.",
+        "Ver NotaFiscal123 anexa.",
+        "Peça XT-6578 em estoque.",
+        "Peça XT 6578 em falta.",
+        "Casos de covid-19 caíram.",
+        "A garantia acabou.",
+        "Um boleto vencido.",
+        "Vários boletos pagos.",
+        "Segue a ata assinada.",
+        "Informe a data certa.",
+        "Guardamos as atas antigas.",
+    ];
+    // A query, and the files that the full text finds for it, by number.
+    let cases: [(&str, &[usize]); 12] = [
+        ("contrato", &[0, 1]),
+        ("Contratos", &[0, 1]),
+        ("reunião", &[2, 3]),
+        ("REUNIOES", &[2, 3]),
+        ("orçamento", &[4, 5]),
+        ("NotaFiscal123", &[6]),
+        ("XT-6578", &[7, 8]),
+        ("XT 6578", &[7, 8]),
+        ("covid-19", &[9]),
+        ("garant", &[10]),
+        ("\"boleto\"", &[11]),
+        ("ata", &[13, 15]),
+    ];
+
+    let root = temp_dir("every_form");
+    let (engine, docs_dir) = open_lexical_test_engine(&root);
+    for (number, text) in FILES.iter().enumerate() {
+        // The names hold none of the words, so only the full text finds them.
+        std::fs::write(
+            docs_dir.join(format!("f{number:02}.html")),
+            format!("<p>{text}</p><p>zzall</p>"),
+        )
+        .expect("write html");
+    }
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let number_of = |path: &str| -> usize {
+        let name = std::path::Path::new(path)
+            .file_stem()
+            .expect("a name")
+            .to_string_lossy();
+        name[1..].parse().expect("a number")
+    };
+    let mut doc_ids = vec![String::new(); FILES.len()];
+    for hit in final_update(&engine, "zzall").response.hits {
+        doc_ids[number_of(&hit.path)] = hit.doc_id;
+    }
+    assert!(doc_ids.iter().all(|id| !id.is_empty()), "{doc_ids:?}");
+
+    for (query, expected) in cases {
+        let update = final_update(&engine, query);
+        let mut found: Vec<usize> = update
+            .response
+            .hits
+            .iter()
+            .map(|hit| number_of(&hit.path))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, expected, "{query}");
+
+        assert_eq!(update.snippets.len(), expected.len(), "{query}");
+        for snippet in &update.snippets {
+            let text = &update.response.hits[snippet.hit_index].snippet;
+            assert!(!snippet.highlights.is_empty(), "{query}: {text}");
+            for highlight in &snippet.highlights {
+                let marked =
+                    folded_words(&text[highlight.start_utf8 as usize..highlight.end_utf8 as usize]);
+                assert!(
+                    update.marks.iter().any(|mark| marked == mark.text
+                        || (mark.start && marked.starts_with(&mark.text))),
+                    "{query}: {marked} is no form of the query"
+                );
+            }
+        }
+        for (number, doc_id) in doc_ids.iter().enumerate() {
+            let preview = engine
+                .preview_html(doc_id, &update.marks, None, None)
+                .expect("preview_html")
+                .expect("an html preview");
+            assert_eq!(
+                preview.match_count > 0,
+                expected.contains(&number),
+                "{query}: {}",
+                FILES[number]
+            );
+        }
+    }
+
     engine.shutdown().expect("shutdown");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -549,6 +807,7 @@ fn preview_markdown_and_html_never_log_paths_terms_or_content() {
 
     let capture = LogCapture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _all = common::keep_log_statements_on();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let md_hits = search_query(&engine, "ULTRA_SECRET_MD_BODY_666");
@@ -567,7 +826,7 @@ fn preview_markdown_and_html_never_log_paths_terms_or_content() {
     // Non-matching kind returns None cleanly.
     assert!(
         engine
-            .preview_html(md_id, &["CONFIDENTIAL_TERM_333".to_string()], None)
+            .preview_html(md_id, &[mark("CONFIDENTIAL_TERM_333")], None, None)
             .expect("html on md")
             .is_none()
     );
@@ -581,13 +840,15 @@ fn preview_markdown_and_html_never_log_paths_terms_or_content() {
     let html_preview = engine
         .preview_html(
             html_id,
-            &["CONFIDENTIAL_TERM_333".to_string(), "orcamento".to_string()],
+            &[mark("CONFIDENTIAL_TERM_333"), mark("orcamento")],
+            Some("ULTRA_SECRET_HTML_BODY_444 and Orçamento"),
             None,
         )
         .expect("preview_html")
         .expect("html preview Some");
     assert!(!html_preview.truncated);
     assert!(html_preview.has_first_hit);
+    assert!(html_preview.has_passage);
     assert_eq!(html_preview.match_count, 1);
     assert!(!html_preview.html.contains("<script"));
     assert!(html_preview.html.contains("id=\"seeky-first-hit\""));
@@ -808,6 +1069,7 @@ fn preview_office_never_logs_paths_or_content_and_redacts_debug() {
 
     let capture = LogCapture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _all = common::keep_log_statements_on();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let docx_hits = search_query(&engine, "ULTRA_SECRET_DOCX_CONTENT_222");

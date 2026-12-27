@@ -7,9 +7,8 @@
 | Governs | Workspace layout, engine API, process and concurrency model, storage layout |
 | Related | [ADR-0015](../adr/0015-engine-first-architecture.md), [indexing](indexing.md), [retrieval engine](retrieval-engine.md), [inference and models](inference-and-models.md), [provisioning](distribution-and-provisioning.md) |
 
-This document describes the **target**. The as-built PoC (the Tauri crate in
-`apps/desktop`, moving into `crates/` during Phase 0) is described in [`../../apps/desktop/README.md`](../../apps/desktop/README.md);
-the implementation plan moves it to this architecture without behavior loss.
+This document describes the built engine. The desktop shell around it is described in
+[`../../apps/desktop/README.md`](../../apps/desktop/README.md).
 
 ## 1. Design stance
 
@@ -31,7 +30,7 @@ Five subsystems, mirroring the reference architecture for semantic file search:
 | 1 | Filesystem intelligence | Scan, watch, reconcile, change detection, exclusions | `seeky-engine` |
 | 2 | Document intelligence | Extraction, normalization, language ID, OCR, chunking, visual-unit selection, source offsets | `seeky-extract` |
 | 3 | Indexing engine | Metadata, lexical, filename, vector indexes; embedding cache; embedding channels and generations | `seeky-store`, `seeky-infer` |
-| 4 | Neural retrieval engine | Query analysis, candidate generation, fusion, reranking, document ranking | `seeky-search`, `seeky-infer` |
+| 4 | Neural retrieval engine | Query analysis, candidate generation, relevance score, reranking, document ranking | `seeky-search`, `seeky-infer` |
 | 5 | Semantic presentation | Extractive snippets, highlights, locators, result shaping | `seeky-search` |
 
 ## 2. Repository and workspace layout (target)
@@ -44,7 +43,7 @@ crates/
   seeky-infer/             ONNX Runtime sessions, EP selection, tokenizers, model registry
   seeky-store/             SQLite metadata/migrations, job queue, embedding cache,
                            LexicalIndex / FilenameIndex / VectorIndex implementations
-  seeky-search/            query analysis, retrieval, fusion, ranking stages, snippets
+  seeky-search/            query analysis, retrieval, scoring, ranking stages, snippets
   seeky-engine/            Engine façade, scheduler, watcher, reconcile, pipeline, status
   seeky-provision/         asset manifest, downloader, verifier, asset cache
   seeky-eval/              dataset loaders, qrels, metrics, statistics, report writer
@@ -115,9 +114,9 @@ through the same stages.
 | Stage | Contents | Typical trigger |
 |---|---|---|
 | `Instant` | Filename/path + lexical results, document-grouped | Always first |
-| `Hybrid` | + dense retrieval, fusion, and the full document layer (aggregation, dedupe, collapse, length) | When semantic capability is active |
-| `Refined` | + diversity and snippets over the current ordering | When the budget reaches it |
-| `Reranked` | + cross-encoder reranking, re-aggregation, and final diversity; replaces the Refined ordering | When a reranker and its budget allow |
+| `Hybrid` | + dense retrieval, the score with meaning, and the full document layer (copies, grouping, dedupe, collapse) | When semantic capability is active |
+| `Refined` | + snippets over the current ordering | When the budget reaches it |
+| `Reranked` | + cross-encoder reranking, added to the score; replaces the Refined ordering | When a reranker and its budget allow |
 
 Each update carries the full ordered result list (not a diff), the query
 generation number, stage timings, and capability flags. A newer query cancels
@@ -192,7 +191,7 @@ Core tables in `seeky.db` (detailed in the storage spec):
 | `models` | Installed model manifests and verification state |
 | `settings` | Key/value user settings |
 
-Schema v11 uses 8 KiB pages and incremental auto-vacuum. Passage text is stored
+Since schema v11 the database uses 8 KiB pages and incremental auto-vacuum. Passage text is stored
 once as `text_zstd`; the lexical index is a contentless-delete FTS5 table whose
 text is rebuilt from those passages, so there is no `file_contents` copy. The
 dense backend is the external `flat-int8-mmap` component: immutable, checksummed

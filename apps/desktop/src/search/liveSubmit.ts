@@ -130,8 +130,8 @@ export function isIncompleteQuery(draft: string): boolean {
   // Dangling Boolean operator at the end of the query: `foo AND`, `bar OR`, `baz NOT`
   if (/(?:^|\s)(?:AND|OR|NOT)$/i.test(trimmed)) return true;
 
-  // Dangling sign or field prefix: `foo +`, `foo -`, `ext:`, `in:`, `after:`, `before:`, `size:`
-  if (/(?:^|\s)(?:[+-]|(?:ext|in|after|before|size):)$/i.test(trimmed)) {
+  // Dangling sign or field prefix: `foo +`, `foo -`, `ext:`, `in:`, `after:`, `before:`, `date:`
+  if (/(?:^|\s)(?:[+-]|(?:ext|in|after|before|date):)$/i.test(trimmed)) {
     return true;
   }
 

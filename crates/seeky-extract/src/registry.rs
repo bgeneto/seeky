@@ -14,7 +14,7 @@ use crate::ocr;
 use seeky_core::{
     Block, BlockKind, CancelToken, Coverage, DocumentFormat, ExtractError, ExtractInput,
     ExtractLimits, ExtractedDocument, ExtractionService, ExtractionStats, Extractor, FileClass,
-    LanguageGuess, LanguageIdentifier, Locator, ParseStage, PartialReason,
+    LanguageGuess, LanguageIdentifier, Locator, ParseStage, PartialReason, RecipeVersions,
 };
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -161,9 +161,9 @@ impl ExtractionService for InProcessExtraction {
         }
     }
 
-    fn recipe_version(&self, format: DocumentFormat) -> Option<u32> {
+    fn recipe_versions(&self, format: DocumentFormat, extension: &str) -> Option<RecipeVersions> {
         self.find(format)
-            .map(|_| crate::recipe::recipe_version(format))
+            .map(|_| crate::recipe::recipe_versions(format, extension))
     }
 }
 
@@ -373,11 +373,20 @@ mod tests {
     #[test]
     fn recipe_version_is_none_for_a_format_the_service_cannot_extract() {
         let service = InProcessExtraction::new();
-        assert_eq!(service.recipe_version(DocumentFormat::Pdf), None);
-        assert_eq!(service.recipe_version(DocumentFormat::Docx), Some(2));
-        assert_eq!(service.recipe_version(DocumentFormat::PlainText), Some(1));
+        assert_eq!(service.recipe_versions(DocumentFormat::Pdf, "pdf"), None);
+        assert_eq!(
+            service.recipe_versions(DocumentFormat::Docx, "docx"),
+            Some(RecipeVersions::same(2))
+        );
+        assert_eq!(
+            service.recipe_versions(DocumentFormat::PlainText, "txt"),
+            Some(RecipeVersions::same(1))
+        );
         let with_pdfium = InProcessExtraction::with_pdfium(PathBuf::from("pdfium-not-loaded"));
-        assert_eq!(with_pdfium.recipe_version(DocumentFormat::Pdf), Some(1));
+        assert_eq!(
+            with_pdfium.recipe_versions(DocumentFormat::Pdf, "pdf"),
+            Some(crate::recipe::recipe_versions(DocumentFormat::Pdf, "pdf"))
+        );
     }
 
     #[test]

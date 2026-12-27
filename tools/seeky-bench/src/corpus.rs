@@ -143,9 +143,12 @@ struct BeirSplit {
 /// Resolve a corpus ID.
 pub fn resolve(paths: &BenchPaths, id: &str, code_enabled: bool) -> Result<Corpus> {
     match id {
-        "sdc-smoke" | "sdc-s" | "sdc-m" | "code-semantic-distill" | "sdc-context-dev" => {
-            resolve_sdc(paths, id, code_enabled)
-        }
+        "sdc-smoke"
+        | "sdc-s"
+        | "sdc-m"
+        | "sdc-desk"
+        | "code-semantic-distill"
+        | "sdc-context-dev" => resolve_sdc(paths, id, code_enabled),
         _ => resolve_beir(paths, id, code_enabled),
     }
 }
@@ -186,6 +189,7 @@ fn resolve_sdc(paths: &BenchPaths, id: &str, code_enabled: bool) -> Result<Corpu
     }
     let judgment_set = match id {
         "sdc-smoke" => "sdc-smoke-v1",
+        "sdc-desk" => "sdc-desk-v1",
         "code-semantic-distill" => "code-semantic-distill-v1",
         "sdc-context-dev" => "sdc-context-dev-v1",
         _ => "sdc-v1",
@@ -547,7 +551,7 @@ impl PerfDataset {
             return Err(Failure::dataset("perf only measures the dev split"));
         }
         Ok(Self {
-            info: crate::dataset_info(dataset, visibility),
+            info: seeky_eval::DatasetInfo::of(dataset, visibility),
             queries: dataset
                 .queries()
                 .iter()
@@ -713,7 +717,10 @@ pub fn load_perf_queries_file(
             fingerprint,
             judgment_set_id,
             judgment_set_hash: queries_file_sha256,
+            supersedes: Vec::new(),
             query_count: canonical_rows.len() as u64,
+            distinct_questions: Some(canonical_rows.len() as u64),
+            kinds: BTreeMap::new(),
             query_set_sha256,
             visibility: corpus.visibility.clone(),
         },
@@ -745,6 +752,36 @@ mod tests {
                 .judgment_dir
                 .as_deref()
                 .is_some_and(|dir| dir.ends_with("code-semantic-distill-v1")),
+            "{:?}",
+            corpus.judgment_dir
+        );
+    }
+
+    // SPEC-0004-R28: the desk corpus is generated on demand and resolves like
+    // the other SDC corpora, with its own judgment set.
+    #[test]
+    fn the_desk_corpus_resolves_like_the_other_sdc_corpora() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = dir.path().join("bench/corpora/sdc/sdc-desk");
+        for label in ["files/documents", "files/code"] {
+            std::fs::create_dir_all(root.join(label)).expect("corpus root");
+        }
+        std::fs::write(
+            root.join("manifest.json"),
+            r#"{"schema_version":1,"corpus_id":"sdc-desk","corpus_hash":"0",
+                "default_roots":["files/documents"],
+                "code_enabled_roots":["files/documents","files/code"]}"#,
+        )
+        .expect("manifest");
+        let paths = BenchPaths::at(dir.path().to_path_buf());
+
+        let corpus = resolve(&paths, "sdc-desk", false).expect("desk corpus");
+        assert_eq!(corpus.root_labels, ["files/documents".to_string()]);
+        assert!(
+            corpus
+                .judgment_dir
+                .as_deref()
+                .is_some_and(|dir| dir.ends_with("sdc-desk-v1")),
             "{:?}",
             corpus.judgment_dir
         );

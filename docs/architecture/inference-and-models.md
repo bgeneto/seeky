@@ -16,7 +16,7 @@ defines **how** models run, not **which** ones win.
 | Component | Trait (`seeky-core`) | Required for | Default state |
 |---|---|---|---|
 | Embedding model | `Embedder` | Semantic retrieval | On after provisioning |
-| Reranker | `Reranker` | Refined stage | On if it passes its gate on CPU; otherwise NPU-only or off |
+| Reranker | `Reranker` | Reranked stage | Off by default ([ADR-0119](../adr/0119-the-reranker-stays-off-by-default.md)); a setting turns it on |
 | Snippet scorer (pruner slot) | `SnippetScorer` | Snippet quality | Heuristic baseline; model only if a bake-off wins |
 | OCR (detection + recognition pipeline, or a transcription model under [ADR-0021](../adr/0021-no-generative-models-in-product.md)) | `OcrEngine` | Scanned PDFs/images | Optional asset pack (CPU); GPU pack only if justified |
 | Learned sparse encoder | `SparseEncoder` | Gated retriever | Off unless it wins its bake-off |
@@ -191,8 +191,8 @@ token_budget = 280                    # visual soft tokens, for models that feed
   exists; a visual channel exists only in a specialized design (a unified model
   embeds images into the text channel's space). Rebuilding one channel never
   rebuilds another. Raw scores from different modalities are never compared,
-  even inside one shared space (modality gap); fusion works on ranks or
-  calibrated scores.
+  even inside one shared space (modality gap); a visual channel needs its own
+  scaling before it enters the relevance score (ADR-0110).
 - The provisioner knows which generation recipe the database expects; if its
   model is missing, the semantic lane pauses with a repair action while lexical
   search continues ([ADR-0018](../adr/0018-lexical-first-availability.md)).

@@ -26,11 +26,11 @@ use seeky_core::{
 };
 use seeky_extract::{
     ImageDecodeCaps, ImageDecodeError, PageImage, PageRasterizer, PdfiumRasterizer, RasterError,
-    RasterRequest, decode_image_file,
+    RasterRequest, decode_image_for_recognition, image_page_count, image_page_count_of,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Rebuilds the installed OCR engine after a release (plan S4.4).
 ///
@@ -106,27 +106,33 @@ pub(crate) fn is_supported_image_path(path: &Path) -> bool {
         .is_some_and(|(_, class)| class == seeky_core::FileClass::Image)
 }
 
-/// One-page rasterizer for standalone image files (SPEC-0009-R17, R38).
+/// Whether the image file has pages after the first: only a TIFF can.
+fn has_more_pages(path: &Path) -> bool {
+    is_supported_image_path(path)
+        && image_page_count(path, ImageDecodeCaps::PROVISIONAL_MAX_BYTES) > 1
+}
+
+/// Rasterizer for standalone image files (SPEC-0009-R17, R38, R39): one page,
+/// or the pages of a TIFF.
 pub struct ImagePageRasterizer {
     path: PathBuf,
+    /// The bytes of the file, read once for all its pages.
+    bytes: OnceLock<Vec<u8>>,
 }
 
 impl ImagePageRasterizer {
     /// Bind to a single image file on disk.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-}
-
-impl PageRasterizer for ImagePageRasterizer {
-    fn page_count(&self) -> Result<u32, RasterError> {
-        Ok(1)
+        Self {
+            path,
+            bytes: OnceLock::new(),
+        }
     }
 
-    fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
-        if page != 1 {
-            return Err(RasterError::Render);
+    fn bytes(&self) -> Result<&[u8], RasterError> {
+        if let Some(bytes) = self.bytes.get() {
+            return Ok(bytes);
         }
         let unreadable = |error: std::io::Error| RasterError::Unreadable(error.kind());
         let metadata = std::fs::metadata(&self.path).map_err(unreadable)?;
@@ -134,19 +140,39 @@ impl PageRasterizer for ImagePageRasterizer {
             return Err(RasterError::TooLarge);
         }
         let bytes = std::fs::read(&self.path).map_err(unreadable)?;
+        Ok(self.bytes.get_or_init(|| bytes))
+    }
+}
+
+impl PageRasterizer for ImagePageRasterizer {
+    fn page_count(&self) -> Result<u32, RasterError> {
+        // A file that cannot be read is not a file of one page: the stored pages
+        // after the first would leave (SPEC-0009-R40).
+        match self.bytes() {
+            Ok(bytes) => Ok(image_page_count_of(bytes)),
+            // The render says what is wrong with a file over the cap.
+            Err(RasterError::TooLarge) => Ok(1),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+        let bytes = self.bytes()?;
         let caps = ImageDecodeCaps {
             max_pixels: request.max_pixels,
             max_bytes: ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
         };
-        let doc = decode_image_file(&bytes, &caps).map_err(|err| match err {
-            ImageDecodeError::ImageTooLarge => RasterError::TooLarge,
-            ImageDecodeError::UnsupportedImage | ImageDecodeError::DecodeFailed => {
-                RasterError::Render
-            }
-            ImageDecodeError::Unreadable(kind) => RasterError::Unreadable(kind),
-        })?;
+        let decoded = ImageOcrFilterConfig::DEFAULT_MAX_DECODED_PIXELS;
+        let doc =
+            decode_image_for_recognition(bytes, page, &caps, decoded).map_err(|err| match err {
+                ImageDecodeError::ImageTooLarge => RasterError::TooLarge,
+                ImageDecodeError::UnsupportedImage | ImageDecodeError::DecodeFailed => {
+                    RasterError::Render
+                }
+                ImageDecodeError::Unreadable(kind) => RasterError::Unreadable(kind),
+            })?;
         PageImage::new(
-            1,
+            page,
             doc.width,
             doc.height,
             doc.rgb,
@@ -168,7 +194,9 @@ impl OcrRasterizers for ImagePages {
         if !self.supports_path(path) {
             return Err(RasterError::Render);
         }
-        Ok((Arc::new(ImagePageRasterizer::new(path.to_path_buf())), 1))
+        let rasterizer = ImagePageRasterizer::new(path.to_path_buf());
+        let pages = rasterizer.page_count()?;
+        Ok((Arc::new(rasterizer), pages))
     }
 }
 
@@ -211,7 +239,7 @@ impl OcrRasterizers for DocumentRasterizers {
 /// gauge pauses the semantic lane the step runs on. An unknown gauge reads `0`
 /// and never presses, so a platform without a safe resident-bytes source keeps
 /// today's behaviour instead of fabricating pressure.
-pub struct CeilingPressure<G: super::MemoryGauge> {
+pub struct CeilingPressure<G: super::MemoryGauge + ?Sized> {
     used: Arc<G>,
     /// Read on every check, so the dynamic host-RAM ceiling the governor
     /// recomputes as it observes the host applies here too (ADR-0071). A fixed
@@ -219,7 +247,7 @@ pub struct CeilingPressure<G: super::MemoryGauge> {
     ceiling: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
-impl<G: super::MemoryGauge> CeilingPressure<G> {
+impl<G: super::MemoryGauge + ?Sized> CeilingPressure<G> {
     /// A signal over one gauge and a fixed ceiling.
     #[must_use]
     pub fn new(used: Arc<G>, ceiling: u64) -> Self {
@@ -236,7 +264,7 @@ impl<G: super::MemoryGauge> CeilingPressure<G> {
     }
 }
 
-impl<G: super::MemoryGauge> OcrMemorySignal for CeilingPressure<G> {
+impl<G: super::MemoryGauge + ?Sized> OcrMemorySignal for CeilingPressure<G> {
     fn under_pressure(&self) -> bool {
         let ceiling = (self.ceiling)();
         ceiling > 0 && self.used.used_bytes() > ceiling
@@ -376,11 +404,18 @@ impl OcrLane {
     /// Release the loaded OCR engine when it has been idle for
     /// `ocr.session_idle_seconds` (SPEC-0009-R26).
     pub fn release_if_idle(&self) -> bool {
-        if !self.pass.idle_elapsed() {
-            return false;
-        }
-        let cached = self.pass.release_now();
-        self.drop_installed() || cached
+        // Asked and dropped under one lock: an engine that is installed after
+        // the answer stays.
+        let dropped = {
+            let Ok(mut installed) = self.installed.lock() else {
+                return false;
+            };
+            if !self.pass.idle_elapsed() {
+                return false;
+            }
+            self.take_reloadable(&mut installed)
+        };
+        self.pass.release_now() || dropped
     }
 
     /// Milliseconds until [`Self::release_if_idle`] has something to release.
@@ -413,13 +448,15 @@ impl OcrLane {
     /// The next job rebuilds one through the factory; with no factory there is
     /// nothing to reload from, so the engine stays installed.
     fn drop_installed(&self) -> bool {
-        let has_factory = self.factory.lock().is_ok_and(|factory| factory.is_some());
-        if !has_factory {
-            return false;
-        }
         self.installed
             .lock()
-            .is_ok_and(|mut stored| stored.take().is_some())
+            .is_ok_and(|mut installed| self.take_reloadable(&mut installed))
+    }
+
+    /// [`Self::drop_installed`] for a caller that holds the engine.
+    fn take_reloadable(&self, installed: &mut Option<Arc<dyn OcrEngine>>) -> bool {
+        let has_factory = self.factory.lock().is_ok_and(|factory| factory.is_some());
+        has_factory && installed.take().is_some()
     }
 
     /// Install the engine a capability transition made available (R14).
@@ -431,14 +468,14 @@ impl OcrLane {
         if let Ok(mut last_identity) = self.last_identity.lock() {
             *last_identity = Some(identity);
         }
+        // The idle time starts before the engine can be seen, so that an idle
+        // release never finds a new engine with the old time (R26).
+        self.pass.touch_last_used();
         if let Ok(mut installed) = self.installed.lock() {
             *installed = Some(engine);
         }
         // A cached load failure belongs to the previous engine (R27).
         self.pass.reset_engine_failure();
-        // Start the idle timer from install time so an unused engine is
-        // released only after `ocr.session_idle_seconds` elapses (R26).
-        self.pass.touch_last_used();
         self.ready.store(true, Ordering::SeqCst);
     }
 
@@ -506,8 +543,11 @@ impl OcrLane {
             return OcrStep::NotRun;
         }
         match settled(store, file_id, self.reading_identity().as_ref()) {
-            Ok(Some(summary)) => return OcrStep::Ran(summary),
-            Ok(None) => {}
+            // An older version read only the first page of a TIFF (R39).
+            Ok(Some(summary)) if summary.pages_total != 1 || !has_more_pages(path) => {
+                return OcrStep::Ran(summary);
+            }
+            Ok(_) => {}
             Err(OcrReadError) => return OcrStep::StoreFailed,
         }
         let (rasterizer, count) = match self.rasterizers.rasterizer(path) {
@@ -532,6 +572,11 @@ impl OcrLane {
             }
             Ok(pair) => pair,
         };
+        match self.note_more_pages(file_id, store, count) {
+            Ok(()) => {}
+            Err(OcrWriteError::Stale) => return OcrStep::Stale,
+            Err(OcrWriteError::Store) => return OcrStep::StoreFailed,
+        }
         let pages: Vec<u32> = (1..=count).collect();
         // Every page is a candidate because the file has no text layer at all;
         // a page with committed OCR text is reused by the pass's own rule (R20).
@@ -568,6 +613,53 @@ impl OcrLane {
             OcrOutcome::Finished(finished) if finished.store_failed => OcrStep::StoreFailed,
             OcrOutcome::Finished(finished) => OcrStep::Ran(finished.summary),
         }
+    }
+
+    /// A file with more pages than its stored recognition knows counts as
+    /// unfinished from here on (SPEC-0009-R39). This is written also when no
+    /// engine can run now, so that the file is found when one can (R14).
+    fn note_more_pages(
+        &self,
+        file_id: i64,
+        store: &dyn OcrProvenanceStore,
+        pages: u32,
+    ) -> Result<(), OcrWriteError> {
+        let Ok(row) = store.read_file_row(file_id) else {
+            return Err(OcrWriteError::Store);
+        };
+        let Some(row) = row else {
+            return Ok(());
+        };
+        // A row without pages is a file that could not be opened at all.
+        if row.pages_total <= 0 || row.pages_total >= i64::from(pages) {
+            return Ok(());
+        }
+        let pages_ocred = u32::try_from(row.pages_ocred).unwrap_or(0);
+        // A commit replaces the dates of a scan, so it carries those of the
+        // stored pages (SPEC-0006-R56).
+        let Ok(mut rows) = store.read_page_rows(file_id) else {
+            return Err(OcrWriteError::Store);
+        };
+        let doc_context = dates_after_commit(take_stored_texts(&mut rows), &[], &[]);
+        store.commit_ocr(OcrWrite {
+            file_id,
+            file: OcrFileProvenance {
+                engine_id: row.engine_id,
+                engine_revision: row.engine_revision,
+                preprocessing_version: u32::try_from(row.preprocessing_version).unwrap_or(0),
+                outcome: Some(OcrFileOutcome::PartialOcred {
+                    pages: pages_ocred,
+                    pages_skipped: 0,
+                }),
+                pages_total: pages,
+                pages_ocred,
+            },
+            pages: Vec::new(),
+            passages: Vec::new(),
+            replaced_pages: Vec::new(),
+            confirmed_pages: Vec::new(),
+            doc_context,
+        })
     }
 
     /// Persist a terminal `ocr_files` row when a supported document has zero
@@ -1153,40 +1245,45 @@ mod tests {
         assert_eq!(step, OcrStep::Stale);
     }
 
+    /// A store with one dated page of a scan, and `row` for the file.
+    struct DatedPages {
+        row: Option<RawOcrFileRow>,
+        writes: Mutex<Vec<OcrWrite>>,
+    }
+    impl OcrProvenanceStore for DatedPages {
+        fn file_version(&self) -> FileSignature {
+            VERSION
+        }
+
+        fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+            Ok(self.row.clone())
+        }
+        fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+            Ok({
+                vec![RawOcrPageRow {
+                    page: 1,
+                    mean_confidence: None,
+                    raster_sha256: vec![1; 32],
+                    text_sha256: vec![2; 32],
+                    characters: 15,
+                    stored_text: Some("Invoice 10/2025".into()),
+                    engine_id: "engine".into(),
+                    engine_revision: "1".into(),
+                    preprocessing_version: 1,
+                    source: Some(VERSION),
+                }]
+            })
+        }
+        fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+            self.writes.lock().expect("writes").push(write);
+            Ok(())
+        }
+    }
+
     // SPEC-0006-R56: a commit that stores no page keeps the dates of the pages
     // that the file has.
     #[test]
     fn a_terminal_outcome_keeps_the_dates_of_the_stored_pages() {
-        struct DatedPages(Mutex<Vec<OcrWrite>>);
-        impl OcrProvenanceStore for DatedPages {
-            fn file_version(&self) -> FileSignature {
-                VERSION
-            }
-
-            fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
-                Ok(None)
-            }
-            fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
-                Ok({
-                    vec![RawOcrPageRow {
-                        page: 1,
-                        mean_confidence: None,
-                        raster_sha256: vec![1; 32],
-                        text_sha256: vec![2; 32],
-                        characters: 15,
-                        stored_text: Some("Invoice 10/2025".into()),
-                        engine_id: "engine".into(),
-                        engine_revision: "1".into(),
-                        preprocessing_version: 1,
-                        source: Some(VERSION),
-                    }]
-                })
-            }
-            fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
-                self.0.lock().expect("writes").push(write);
-                Ok(())
-            }
-        }
         struct NoPages;
         impl OcrRasterizers for NoPages {
             fn rasterizer(
@@ -1208,10 +1305,43 @@ mod tests {
             asset_id: "fake".into(),
             revision: "r1".into(),
         })));
-        let store = DatedPages(Mutex::new(Vec::new()));
+        let store = DatedPages {
+            row: None,
+            writes: Mutex::new(Vec::new()),
+        };
         lane.step(1, Path::new("scan.pdf"), &store, &CancelToken::new());
 
-        let writes = store.0.lock().expect("writes");
+        let writes = store.writes.lock().expect("writes");
+        let dates = writes[0].doc_context.as_deref().unwrap_or_default();
+        assert!(dates.contains("2025-10"), "{dates:?}");
+    }
+
+    // SPEC-0006-R56, SPEC-0009-R39: so does the commit that only notes that the
+    // file has more pages than its recognition knows.
+    #[test]
+    fn noting_more_pages_keeps_the_dates_of_the_stored_pages() {
+        let lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(ImagePages),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        let store = DatedPages {
+            row: Some(RawOcrFileRow {
+                engine_id: "engine".into(),
+                engine_revision: "1".into(),
+                preprocessing_version: 1,
+                outcome: "ocred".into(),
+                pages_total: 1,
+                pages_ocred: 1,
+            }),
+            writes: Mutex::new(Vec::new()),
+        };
+        lane.note_more_pages(1, &store, 2).expect("noted");
+
+        let writes = store.writes.lock().expect("writes");
         let dates = writes[0].doc_context.as_deref().unwrap_or_default();
         assert!(dates.contains("2025-10"), "{dates:?}");
     }
@@ -1443,6 +1573,84 @@ mod tests {
         assert!(bare.active_identity().is_some());
         assert_eq!(drops.load(Ordering::SeqCst), 3, "nothing was dropped");
         assert_eq!(installed.engine_id, "ocr/installed");
+    }
+
+    /// Runs one action at the next read of the time, so that a test can put
+    /// it between two steps of the lane.
+    #[derive(Default)]
+    struct HookClock {
+        next: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl Clock for HookClock {
+        fn now_ms(&self) -> i64 {
+            let action = self.next.lock().unwrap().take();
+            if let Some(action) = action {
+                action();
+            }
+            10_000
+        }
+    }
+
+    // SPEC-0009-R26: the idle time of an engine starts when it is installed.
+    // An idle release that runs at the same time must leave it: a factory that
+    // finds no pack brings nothing back, and every later picture stays unread.
+    #[test]
+    fn an_idle_release_during_an_install_keeps_the_new_engine() {
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let never_used = |clock: &Arc<HookClock>| {
+            let lane = OcrLane::production(
+                OcrRunConfig {
+                    session_idle_seconds: 1,
+                    ..OcrRunConfig::default()
+                },
+                Arc::new(OnePageRasterizers),
+                clock.clone(),
+                Arc::new(NoMemoryPressure),
+                Arc::new(|| GovernorMode::Default),
+                OcrPassHooks::default(),
+            );
+            lane.set_engine_factory(Arc::new(|| None));
+            Arc::new(lane)
+        };
+
+        // The release runs while the install reads the time.
+        let clock = Arc::new(HookClock::default());
+        let lane = never_used(&clock);
+        let releasing = Arc::clone(&lane);
+        *clock.next.lock().unwrap() = Some(Box::new(move || {
+            releasing.release_if_idle();
+        }));
+        lane.install(droppable_engine("ocr/first", &drops, &calls));
+        assert!(lane.active_identity().is_some(), "released in its install");
+
+        // The install runs while the release asks how long the lane was idle.
+        let clock = Arc::new(HookClock::default());
+        let lane = never_used(&clock);
+        let installing = Arc::clone(&lane);
+        let engine = droppable_engine("ocr/second", &drops, &calls);
+        let waiting = Arc::new(Mutex::new(None));
+        let installer = Arc::clone(&waiting);
+        *clock.next.lock().unwrap() = Some(Box::new(move || {
+            // A release that holds the engine while it asks makes the install
+            // wait, so the install needs a thread of its own then.
+            if installing.installed.try_lock().is_ok() {
+                installing.install(engine);
+            } else {
+                let install = std::thread::spawn(move || installing.install(engine));
+                *installer.lock().unwrap() = Some(install);
+            }
+        }));
+        lane.release_if_idle();
+        if let Some(install) = waiting.lock().unwrap().take() {
+            install.join().unwrap();
+        }
+        assert!(
+            lane.active_identity().is_some(),
+            "released after its install"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
     }
 
     // SPEC-0009-R26: `release_if_idle` and `release_on_pressure` must drop
@@ -1687,14 +1895,30 @@ mod tests {
         assert_eq!(page.rgb.len(), 12);
 
         // SPEC-0009 §5.6: a picture without a picture in it is broken; about one
-        // that cannot be read nothing is known.
+        // that cannot be read nothing is known. A rasterizer reads its file
+        // once, so each new state of the file has its own.
         std::fs::write(&img_path, "no picture").expect("write");
+        let rasterizer = ImagePageRasterizer::new(img_path.clone());
         let broken = rasterizer.render(1, &request).map(|_| ());
         assert_eq!(broken, Err(RasterError::Render));
         std::fs::remove_file(&img_path).expect("remove");
+        let rasterizer = ImagePageRasterizer::new(img_path.clone());
         let gone = rasterizer.render(1, &request).map(|_| ());
         let kind = std::io::ErrorKind::NotFound;
         assert_eq!(gone, Err(RasterError::Unreadable(kind)));
+    }
+
+    // SPEC-0009-R40: a file that cannot be read is not a file of one page, whose
+    // other stored pages would leave.
+    #[test]
+    fn an_image_that_cannot_be_read_has_no_page_count() {
+        let missing = std::env::temp_dir().join(format!(
+            "seeky-ocr-no-page-count-{}.tif",
+            std::process::id()
+        ));
+        let count = ImagePageRasterizer::new(missing).page_count();
+        let kind = std::io::ErrorKind::NotFound;
+        assert_eq!(count, Err(RasterError::Unreadable(kind)));
     }
 
     // SPEC-0009-R38 (ADR-0078 D2): irrelevant / short OCR text on a standalone

@@ -4731,6 +4731,7 @@ dependencies = [
  "calamine",
  "chardetng",
  "encoding_rs",
+ "fax",
  "image",
  "pdfium-render",
  "proptest",
@@ -4738,6 +4739,7 @@ dependencies = [
  "seeky-core",
  "serde_json",
  "thiserror 2.0.21",
+ "tiff",
  "zip",
 ]
 
@@ -4793,6 +4795,7 @@ name = "seeky-search"
 version = "0.7.9"
 dependencies = [
  "seeky-core",
+ "serde",
  "thiserror 2.0.21",
  "tracing",
  "unicode-segmentation",

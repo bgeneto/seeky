@@ -2,7 +2,7 @@
 
 What the [Release workflow](../../.github/workflows/release.yml) runs to check, describe, and
 publish a version ([SPEC-0015](../../docs/specs/SPEC-0015-release-packaging-and-signing.md),
-[ADR-0110](../../docs/adr/0110-a-release-is-checked-by-its-workflow.md)). Python 3.12 without other
+[ADR-0120](../../docs/adr/0120-a-release-is-checked-by-its-workflow.md)). Python 3.12 without other
 packages; never shipped.
 
 | Script | What it does |
@@ -36,7 +36,7 @@ The log of the job says what is wrong; nothing is public yet.
   Whoever adds one decides that Seeky may have it.
 - **The two builds differ:** if the message names two versions of the image, start *all* jobs again;
   the failed job alone would compare the same files. Otherwise look for what wrote the difference.
-  Only what a packer writes can be declared, with its evidence, in ADR-0110.
+  Only what a packer writes can be declared, with its evidence, in ADR-0120.
 
 ## Tests
 

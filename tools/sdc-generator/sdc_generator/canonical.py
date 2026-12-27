@@ -28,7 +28,19 @@ FORMATS = (
     "md",
     "txt",
     "code",
+    # The desk corpus only (SPEC-0004-R28).
+    "json",
+    "xml",
+    "csv",
+    "yaml",
+    "toml",
+    "log",
+    "picture",
+    "empty-pdf",
 )
+# A picture without words and a PDF with one empty page: only their name says
+# what they are. They have no block, no passage, and no extraction truth.
+TEXTLESS_FORMATS = ("picture", "empty-pdf")
 
 MEDIA_TYPES = {
     "pdf": "application/pdf",
@@ -45,6 +57,14 @@ MEDIA_TYPES = {
     "md": "text/markdown",
     "txt": "text/plain",
     "code": "text/plain",
+    "json": "application/json",
+    "xml": "application/xml",
+    "csv": "text/csv",
+    "yaml": "application/yaml",
+    "toml": "application/toml",
+    "log": "text/plain",
+    "picture": "image/png",
+    "empty-pdf": "application/pdf",
 }
 
 EXTENSIONS = {
@@ -61,6 +81,14 @@ EXTENSIONS = {
     "eml": ".eml",
     "md": ".md",
     "txt": ".txt",
+    "json": ".json",
+    "xml": ".xml",
+    "csv": ".csv",
+    "yaml": ".yaml",
+    "toml": ".toml",
+    "log": ".log",
+    "picture": ".png",
+    "empty-pdf": ".pdf",
 }
 
 SEPARATOR = "\n\n"
@@ -159,16 +187,17 @@ class Document:
         return self.file_class == "source_code"
 
     def passages(self) -> list[Passage]:
-        text = self.text
+        # Encoded once: a long file has thousands of blocks.
+        encoded = self.text.encode("utf-8")
         passages: list[Passage] = []
         offset = 0
         previous_end = -1
         for block in self.blocks:
-            encoded_length = len(block.text.encode("utf-8"))
+            block_bytes = block.text.encode("utf-8")
+            encoded_length = len(block_bytes)
             if offset < previous_end:
                 raise ValueError(f"overlapping passages in {self.doc_id}")
-            passage_text = text.encode("utf-8")[offset : offset + encoded_length]
-            if passage_text.decode("utf-8") != block.text:
+            if encoded[offset : offset + encoded_length] != block_bytes:
                 raise ValueError(f"passage offset drift in {self.doc_id}/{block.block_id}")
             locator = dict(block.locator)
             locator["block_id"] = block.block_id
@@ -179,7 +208,7 @@ class Document:
                     text=block.text,
                     start_utf8=offset,
                     end_utf8=offset + encoded_length,
-                    text_sha256=sha256_bytes(block.text.encode("utf-8")),
+                    text_sha256=sha256_bytes(block_bytes),
                     kind=block.kind,
                     locator=locator,
                     boilerplate_family_id=block.boilerplate_family_id,

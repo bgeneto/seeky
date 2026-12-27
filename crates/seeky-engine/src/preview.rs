@@ -2,7 +2,9 @@
 //! (SPEC-0002-R64, R65, ADR-0084).
 
 use crate::shutdown::join_within;
-use seeky_core::{PREVIEW_MAX_PIXELS, PreviewPage, PreviewPageHighlights};
+use seeky_core::{
+    ImageOcrFilterConfig, Mark, PREVIEW_MAX_PIXELS, PreviewPage, PreviewPageHighlights,
+};
 use seeky_extract::ImageDecodeCaps;
 use seeky_extract::preview::image::preview_image_file;
 use seeky_extract::preview::pdf::PdfPreviewSession;
@@ -29,11 +31,12 @@ enum PreviewJob {
         library: PathBuf,
         path: PathBuf,
         page: u32,
-        terms: Vec<String>,
+        marks: Vec<Mark>,
         reply: mpsc::SyncSender<Option<PreviewPageHighlights>>,
     },
     ImageRender {
         path: PathBuf,
+        page: u32,
         max_width: u32,
         max_pixels: u32,
         reply: mpsc::SyncSender<Option<PreviewPage>>,
@@ -114,7 +117,7 @@ impl PreviewWorker {
         library: PathBuf,
         path: PathBuf,
         page: u32,
-        terms: Vec<String>,
+        marks: Vec<Mark>,
     ) -> Option<PreviewPageHighlights> {
         let tx = self.sender()?;
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
@@ -122,7 +125,7 @@ impl PreviewWorker {
             library,
             path,
             page,
-            terms,
+            marks,
             reply: reply_tx,
         })
         .ok()?;
@@ -132,6 +135,7 @@ impl PreviewWorker {
     pub(crate) fn render_image(
         &self,
         path: PathBuf,
+        page: u32,
         max_width: u32,
         max_pixels: u32,
     ) -> Option<PreviewPage> {
@@ -139,6 +143,7 @@ impl PreviewWorker {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         tx.send(PreviewJob::ImageRender {
             path,
+            page,
             max_width,
             max_pixels,
             reply: reply_tx,
@@ -165,7 +170,12 @@ impl Drop for PreviewWorker {
 
 fn run_worker(rx: &mpsc::Receiver<PreviewJob>) {
     let mut pdf_session = PdfPreviewSession::new();
-    let image_caps = ImageDecodeCaps::provisional();
+    // Every picture that recognition reads has a preview; what is given out
+    // keeps its own limit (ADR-0107).
+    let image_caps = ImageDecodeCaps {
+        max_pixels: ImageOcrFilterConfig::DEFAULT_MAX_DECODED_PIXELS,
+        ..ImageDecodeCaps::provisional()
+    };
     while let Ok(job) = rx.recv() {
         match job {
             PreviewJob::PdfPageCount {
@@ -192,20 +202,21 @@ fn run_worker(rx: &mpsc::Receiver<PreviewJob>) {
                 library,
                 path,
                 page,
-                terms,
+                marks,
                 reply,
             } => {
-                let highlights = pdf_session.page_highlights(&library, &path, page, &terms);
+                let highlights = pdf_session.page_highlights(&library, &path, page, &marks);
                 let _ = reply.send(highlights);
             }
             PreviewJob::ImageRender {
                 path,
+                page,
                 max_width,
                 max_pixels,
                 reply,
             } => {
                 let capped = max_pixels.min(PREVIEW_MAX_PIXELS);
-                let rendered = preview_image_file(&path, max_width, capped, &image_caps);
+                let rendered = preview_image_file(&path, page, max_width, capped, &image_caps);
                 let _ = reply.send(rendered);
             }
             PreviewJob::Shutdown => break,

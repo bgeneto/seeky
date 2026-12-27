@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use seeky_core::{
     FileId, FileSet, FilenameQuery, LexicalQuery, Modality, PassageId, QueryVector, UnitFilter,
-    UnitRef,
+    UnitRef, WordStart,
 };
 use seeky_store::WriteCommand;
 
@@ -55,20 +55,20 @@ fn large_file_set_exceeding_sqlite_variable_limit_does_not_fail_search() -> Test
         .lexical()?
         .expect("lexical")
         .search(
-            &LexicalQuery {
-                text: "quarterly".into(),
-            },
+            &LexicalQuery::of_words("quarterly", WordStart::Never),
             filter,
             10,
         )
-        .expect("lexical search with >32766 allowed files must succeed");
+        .expect("lexical search with >32766 allowed files must succeed")
+        .passages;
     assert_eq!(lexical.len(), 1);
 
     let filename = snapshot
         .filename()?
         .expect("filename")
         .search(&FilenameQuery::substring("target"), filter, 10)
-        .expect("filename search with >32766 allowed files must succeed");
+        .expect("filename search with >32766 allowed files must succeed")
+        .files;
     assert_eq!(filename.len(), 1);
 
     let vector_index = snapshot.vector(Modality::Text)?.expect("vector");
@@ -156,17 +156,13 @@ fn hydration_batches_passage_reads() -> TestResult {
                 .ok()
                 .and_then(|files| files.into_iter().next())
         })
-        .filter_map(|file| {
-            seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[file])
-                .ok()
-                .and_then(|mut passages| passages.pop().flatten())
-        })
+        .filter_map(|file| common::first_passage(&snapshot, file).ok().flatten())
         .collect();
     assert_eq!(ids.len(), 80);
     let hydrated = seeky_core::Hydration::hydrate(&snapshot, &ids)?;
     assert_eq!(hydrated.len(), 80);
-    assert_eq!(hydrated[0].chunk_id, ids[0].0);
-    assert_eq!(hydrated[79].chunk_id, ids[79].0);
+    assert_eq!(hydrated[0].unit.passage(), Some(ids[0]));
+    assert_eq!(hydrated[79].unit.passage(), Some(ids[79]));
     Ok(())
 }
 

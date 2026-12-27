@@ -37,7 +37,7 @@ def system_of(kind: str) -> str:
 def committed(name: str) -> Any:
     return json.loads((support.REPO_ROOT / name).read_text(encoding="utf-8"))
 
-# What ADR-0110 lets differ inside an installer: its table names each with its evidence.
+# What ADR-0120 lets differ inside an installer: its table names each with its evidence.
 MADE = {"msi": {"*.msi"}}
 
 

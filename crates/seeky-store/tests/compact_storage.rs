@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use seeky_core::{Bm25Parameters, Coverage, LexicalQuery, UnitFilter};
+use seeky_core::{Bm25Parameters, Coverage, LexicalQuery, UnitFilter, WordStart};
 use seeky_store::WriteCommand;
 
 fn scalar<T>(connection: &rusqlite::Connection, sql: &str) -> T
@@ -79,32 +79,13 @@ fn contentless_delete_fts5_deletes_rebuilds_and_scores_custom_bm25() -> TestResu
         "renewal contract renewal budget",
     )?;
 
-    let query = LexicalQuery {
-        text: "\"renew\"*".to_string(),
-    };
+    let mut query = LexicalQuery::of_words("renew", WordStart::Typing);
     let snapshot = store.read()?;
     let lexical = snapshot.lexical()?.expect("lexical index");
-    let default_hits = lexical.search(&query, UnitFilter::All, 10)?;
+    let default_hits = lexical.search(&query, UnitFilter::All, 10)?.passages;
     assert_eq!(default_hits.len(), 1);
-    let explicit = lexical.search_with_bm25(
-        &query,
-        Some(Bm25Parameters::FTS5_DEFAULT),
-        UnitFilter::All,
-        10,
-    )?;
-    assert_eq!(explicit.len(), 1);
-    assert!(
-        (default_hits[0].score - explicit[0].score).abs() < 1e-9,
-        "the Rust term counter matches FTS5 for the default pair: {} vs {}",
-        default_hits[0].score,
-        explicit[0].score
-    );
-    let tuned = lexical.search_with_bm25(
-        &query,
-        Some(Bm25Parameters { k1: 0.0, b: 0.0 }),
-        UnitFilter::All,
-        10,
-    )?;
+    query.bm25 = Bm25Parameters { k1: 0.0, b: 0.0 };
+    let tuned = lexical.search(&query, UnitFilter::All, 10)?.passages;
     assert_eq!(tuned.len(), 1);
     assert!(tuned[0].score.is_finite() && tuned[0].score > 0.0);
     drop(snapshot);
@@ -123,6 +104,7 @@ fn contentless_delete_fts5_deletes_rebuilds_and_scores_custom_bm25() -> TestResu
             .lexical()?
             .expect("lexical")
             .search(&query, UnitFilter::All, 10)?
+            .passages
             .is_empty(),
         "contentless DELETE removes the row"
     );
@@ -149,6 +131,7 @@ fn contentless_delete_fts5_deletes_rebuilds_and_scores_custom_bm25() -> TestResu
             .lexical()?
             .expect("lexical")
             .search(&query, UnitFilter::All, 10)?
+            .passages
             .is_empty()
     );
     drop(snapshot);
@@ -162,6 +145,7 @@ fn contentless_delete_fts5_deletes_rebuilds_and_scores_custom_bm25() -> TestResu
             .lexical()?
             .expect("lexical")
             .search(&query, UnitFilter::All, 10)?
+            .passages
             .len(),
         1,
         "the rebuild streams decompressed passages"

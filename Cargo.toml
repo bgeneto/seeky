@@ -27,6 +27,11 @@ chardetng = "0.1.17"
 # only in the non-shipping tools/seeky-publish.
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
 encoding_rs = "0.8.44"
+# The CCITT fax codes and the TIFF decoder, for the pages of a TIFF that `image`
+# does not read (ADR-0106). Both MIT; in the lock already through `image`, with
+# these versions.
+fax = "0.2.7"
+tiff = "0.11.3"
 # Filename bake-off challenger (WP-2.8), off by default: Unlicense/MIT and
 # dependency-free; prefix enumeration and the Levenshtein automaton are what
 # the in-memory alternatives would otherwise have to reimplement.

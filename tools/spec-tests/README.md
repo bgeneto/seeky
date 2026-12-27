@@ -13,8 +13,9 @@ python tools/spec-tests/spec_tests.py --json
 A spec names its tests in two places: the tables of §6.1, and the Verification
 column of each requirement row. A name is **enforced** when at least one
 requirement it verifies is `Implemented`. It must then exist as code: a Rust
-`fn name`, a Rust integration test target `tests/name.rs`, a Python `def name`,
-or a quoted test title in `test(...)` / `it(...)`, where a `${variable}` stands
+`fn name`, a Rust integration test target `tests/name.rs`, a fuzz target
+`fuzz/fuzz_targets/name.rs` with its `[[bin]]` in the `Cargo.toml` of that fuzz
+folder, a Python `def name`, or a quoted test title in `test(...)` / `it(...)`, where a `${variable}` stands
 for any word. A mention in prose or a comment does not count.
 
 A name of three or more words in backticks is always taken for a test, except in

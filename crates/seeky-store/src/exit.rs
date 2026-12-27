@@ -73,6 +73,7 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::PrepareEncodingBackfill { .. }
         | WriteCommand::MarkEncodingBackfillDone
         | WriteCommand::MarkShortDocumentBackfillDone
+        | WriteCommand::RepairFileIdentities { .. }
         | WriteCommand::DeleteFile(_)
         | WriteCommand::RemovePath { .. }
         | WriteCommand::RemovePaths { .. }
@@ -82,6 +83,7 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::RecordRootExtractRecipes { .. }
         | WriteCommand::PruneJobs { .. }
         | WriteCommand::PruneDeadRows
+        | WriteCommand::RemoveDataVectors { .. }
         | WriteCommand::UpgradeSchema
         | WriteCommand::FinishJob { .. }
         | WriteCommand::DeferJob { .. }
@@ -99,7 +101,7 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::MergeLexical { .. }
         | WriteCommand::IncrementalVacuum { .. }
         | WriteCommand::ShrinkMemory
-        | WriteCommand::WarmHighDf
+        | WriteCommand::WarmHighDf { .. }
         | WriteCommand::StampClean => None,
     }
 }

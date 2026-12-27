@@ -1,6 +1,6 @@
 # ADR-0082 — Configurable desktop search result limit
 
-- **Status:** Accepted (maintainer directive, 2026-12-07)
+- **Status:** Accepted (maintainer directive, 2026-12-07); [ADR-0111](0111-the-screen-says-what-happened.md) adds "Show more"; the setting is for the first rows
 - **Date:** 2026-12-07
 - **Related:** [ADR-0012](0012-two-themes-minimal-ui-en-pt.md),
   [SPEC-0014-R113](../specs/SPEC-0014-desktop-experience.md),

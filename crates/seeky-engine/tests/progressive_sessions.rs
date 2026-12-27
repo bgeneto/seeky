@@ -12,18 +12,20 @@ use common::{NoopEvents, TestDir, lexical_engine};
 use proptest::prelude::*;
 use proptest::test_runner::{Config as ProptestConfig, RngSeed, TestRunner};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, CrossEncoderReranker, Emission, GovernorHint, InferError,
-    Modality, ModelRole, Precision, ProviderKind, RankingConfig, RerankOptions, TaggedVector,
-    TextEmbedder,
+    ActiveModelDescriptor, CancelToken, CrossEncoderReranker, Emission, GovernorHint, HitUnit,
+    InferError, Modality, ModelRole, NoTextReason, OutputActivation, Precision, ProviderKind,
+    RankingConfig, RerankOptions, StageSwitch, TaggedVector, TextEmbedder,
 };
 use seeky_engine::{
-    Engine, EngineConfig, EngineError, SearchHit, SearchPoll, SearchRequest, SearchSession,
-    SearchSessionOptions, SearchUpdate, SessionId, SessionMessage, SessionOutcome, Supersession,
+    Engine, EngineConfig, EngineError, SearchHit, SearchOptions, SearchPoll, SearchRequest,
+    SearchSession, SearchSessionOptions, SearchStage, SearchUpdate, SessionId, SessionMessage,
+    SessionOutcome, Supersession,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -44,13 +46,22 @@ fn write(root: &Path, relative: &str, content: &str) -> Result<PathBuf, Box<dyn 
     Ok(path)
 }
 
+/// An engine whose one-time work of the first start is over. Its commits would
+/// drop the state that an upgrade starts from (SPEC-0002-R28), and one of them
+/// queues the files without text again.
+fn started_engine(test_dir: &TestDir) -> Result<Engine, Box<dyn Error>> {
+    let engine = lexical_engine(test_dir, Arc::new(NoopEvents))?;
+    assert!(engine.wait_for_backfills_for_test(Duration::from_secs(60)));
+    Ok(engine)
+}
+
 fn corpus(test_dir: &TestDir, files: &[(&str, &str)]) -> Result<(Engine, PathBuf), Box<dyn Error>> {
     let root = test_dir.join("corpus");
     std::fs::create_dir_all(&root)?;
     for (relative, content) in files {
         write(&root, relative, content)?;
     }
-    let engine = lexical_engine(test_dir, Arc::new(NoopEvents))?;
+    let engine = started_engine(test_dir)?;
     engine.index_path(&root)?;
     Ok((engine, root))
 }
@@ -59,6 +70,8 @@ fn request(query: &str, limit: Option<usize>) -> SearchRequest {
     SearchRequest {
         query: query.to_string(),
         limit,
+        utc_offset_minutes: None,
+        typing: false,
     }
 }
 
@@ -73,17 +86,15 @@ fn superseding() -> SearchSessionOptions {
     }
 }
 
-/// The v1-equivalent ranking configuration: the sonly way a session compares
-/// with the frozen `Engine::search` path (SPEC-0002-R37).
-fn v1_equivalent() -> RankingConfig {
+/// No optional stage: the smallest pipeline, for the tests that are about the
+/// session and not about the ranking.
+fn smallest_ranking() -> RankingConfig {
     let mut config = RankingConfig::default();
     config.candidate.filename = 40;
     config.candidate.lexical = 80;
     config.candidate.dense = 80;
-    config.document.enabled = false;
     config.dedupe.enabled = false;
     config.rerank.enabled = false;
-    config.diversity.enabled = false;
     config
 }
 
@@ -133,11 +144,7 @@ fn hit_key(hit: &SearchHit) -> String {
 }
 
 fn wait_until(condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + DEADLINE;
-    while !condition() {
-        assert!(Instant::now() < deadline, "condition not met in time");
-        std::thread::yield_now();
-    }
+    assert!(common::wait_until(condition), "condition not met in time");
 }
 
 /// SPEC-0002-R26
@@ -289,7 +296,7 @@ fn instant_is_always_the_first_emission() -> TestResult {
         &test_dir,
         &[("a.txt", NEEDLE), ("b.txt", &format!("{NEEDLE} b"))],
     )?;
-    engine.set_ranking_config(v1_equivalent())?;
+    engine.set_ranking_config(smallest_ranking())?;
     for query in ["needle", "zzyzx quaternion"] {
         let (updates, _outcome) =
             drain(&engine.start_search(&request(query, None), &interactive())?);
@@ -310,7 +317,7 @@ fn emissions_follow_the_stage_budget() -> TestResult {
         &test_dir,
         &[("a.txt", NEEDLE), ("b.txt", &format!("{NEEDLE} b"))],
     )?;
-    engine.set_ranking_config(v1_equivalent())?;
+    engine.set_ranking_config(smallest_ranking())?;
     let cases = [
         (Some(Emission::Instant), vec![Emission::Instant]),
         (
@@ -350,7 +357,7 @@ fn stop_after_only_lowers_the_budget() -> TestResult {
             ("b.txt", NEEDLE),
         ],
     )?;
-    engine.set_ranking_config(v1_equivalent())?;
+    engine.set_ranking_config(smallest_ranking())?;
     // An identifier-shaped query's class budget stops at Hybrid; asking for
     // Reranked cannot raise it.
     let options = SearchSessionOptions {
@@ -437,7 +444,7 @@ fn each_update_carries_the_full_list() -> TestResult {
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect();
     let (engine, _root) = corpus(&test_dir, &refs)?;
-    engine.set_ranking_config(v1_equivalent())?;
+    engine.set_ranking_config(smallest_ranking())?;
     let (updates, _outcome) =
         drain(&engine.start_search(&request("needle", Some(5)), &interactive())?);
     for update in &updates {
@@ -574,7 +581,7 @@ fn all_stage_occurrences(updates: &[SearchUpdate]) -> BTreeMap<&'static str, usi
     counts
 }
 
-/// SPEC-0002-R30: only Retrieve, Document, and Diversify repeat.
+/// SPEC-0002-R30: only Retrieve, Document, and Snippets repeat.
 #[test]
 fn stage_repeats_only_where_spec_0010_names_them() -> TestResult {
     let test_dir = TestDir::new("stage-repeats")?;
@@ -583,11 +590,26 @@ fn stage_repeats_only_where_spec_0010_names_them() -> TestResult {
         drain(&engine.start_search(&request("needle", None), &interactive())?);
     for (label, count) in all_stage_occurrences(&updates) {
         let allowed = match label {
-            "retrieve" | "document" | "diversify" => 2,
+            "retrieve" | "document" => 2,
+            "snippets" => 3,
             _ => 1,
         };
         assert!(count <= allowed, "{label} ran {count} times");
     }
+    // SPEC-0002-R80: each list of this pass makes its line of text.
+    let with_snippets: Vec<Emission> = updates
+        .iter()
+        .filter(|update| {
+            event_stages(update)
+                .iter()
+                .any(|(label, _)| *label == "snippets")
+        })
+        .map(|update| update.stage)
+        .collect();
+    assert_eq!(
+        with_snippets,
+        vec![Emission::Instant, Emission::Hybrid, Emission::Refined]
+    );
     engine.shutdown()?;
     Ok(())
 }
@@ -636,27 +658,6 @@ fn document_repeats_in_instant_and_hybrid_only() -> TestResult {
 
 /// SPEC-0002-R30
 #[test]
-fn diversify_repeats_in_refined_and_reranked_only() -> TestResult {
-    let test_dir = TestDir::new("diversify-once")?;
-    let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
-    let (updates, _outcome) =
-        drain(&engine.start_search(&request("needle", None), &interactive())?);
-    let mut emissions = Vec::new();
-    for update in &updates {
-        if event_stages(update)
-            .iter()
-            .any(|(label, _)| *label == "diversify")
-        {
-            emissions.push(update.stage);
-        }
-    }
-    assert_eq!(emissions, vec![Emission::Refined]);
-    engine.shutdown()?;
-    Ok(())
-}
-
-/// SPEC-0002-R30
-#[test]
 fn event_emission_matches_the_update_stage() -> TestResult {
     let test_dir = TestDir::new("event-emission")?;
     let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
@@ -681,12 +682,15 @@ fn stage_events_match_spec_0010_order() -> TestResult {
     let (updates, _outcome) =
         drain(&engine.start_search(&request("needle", None), &interactive())?);
     let expected = BTreeMap::from([
-        (Emission::Instant, vec!["analyze", "retrieve", "document"]),
+        (
+            Emission::Instant,
+            vec!["analyze", "retrieve", "document", "snippets"],
+        ),
         (
             Emission::Hybrid,
-            vec!["retrieve", "fuse", "document", "dedupe", "length"],
+            vec!["retrieve", "fuse", "document", "dedupe", "snippets"],
         ),
-        (Emission::Refined, vec!["diversify", "snippets"]),
+        (Emission::Refined, vec!["snippets"]),
     ]);
     for update in &updates {
         if let Some(expected) = expected.get(&update.stage) {
@@ -701,12 +705,15 @@ fn stage_events_match_spec_0010_order() -> TestResult {
     Ok(())
 }
 
-/// SPEC-0002-R31: a stalled consumer does not block the writer.
+/// SPEC-0002-R31: a stalled consumer does not block the writer, and its search
+/// holds no read of the store.
 #[test]
 fn stalled_consumer_does_not_block_the_writer() -> TestResult {
     let test_dir = TestDir::new("stalled-writer")?;
-    let (engine, root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
-    let _stalled = engine.start_search(&request("needle", None), &interactive())?;
+    let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
+    let stalled = engine.start_search(&request("needle", None), &interactive())?;
+    // No list is taken, so the hand-off fills up and the worker waits.
+    wait_until(|| stalled.waiting_updates_for_test() == 2 && engine.open_snapshots_for_test() == 0);
     // A second root's index write must complete while the first session is
     // stalled on its full hand-off queue.
     let extra = test_dir.join("extra");
@@ -719,7 +726,42 @@ fn stalled_consumer_does_not_block_the_writer() -> TestResult {
     });
     let result = rx.recv_timeout(DEADLINE).expect("writer finished");
     assert!(result.is_ok(), "{result:?}");
-    let _ = root;
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R31: no read of the store is open while the model embeds the
+/// query, before and after the first list is taken.
+#[test]
+fn a_running_embedding_holds_no_read() -> TestResult {
+    let test_dir = TestDir::new("embedding-read")?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    write(&root, "a.txt", NEEDLE)?;
+    let (model, blocked, release) = BlockingEmbedder::new();
+    let engine = Engine::open_with_embedder_for_test(
+        EngineConfig {
+            data_dir: test_dir.join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+        Arc::new(model),
+    )?;
+    engine.index_path(&root)?;
+    let session = engine.start_search(&request("needle", None), &interactive())?;
+    assert!(blocked.recv_timeout(DEADLINE).is_ok(), "the model is asked");
+    // The model is asked beside the first searches (R82). After the quick list
+    // the worker only waits for the vector.
+    wait_until(|| session.waiting_updates_for_test() == 1);
+    wait_until(|| engine.open_snapshots_for_test() == 0);
+    let SearchPoll::Update(first) = session.next_timeout(DEADLINE) else {
+        panic!("the first list");
+    };
+    assert_eq!(first.stage, Emission::Instant);
+    wait_until(|| engine.open_snapshots_for_test() == 0);
+    release.send(())?;
+    let (_, outcome) = drain(&session);
+    assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
     engine.shutdown()?;
     Ok(())
 }
@@ -1054,6 +1096,68 @@ fn empty_results_are_a_successful_emission() -> TestResult {
     Ok(())
 }
 
+/// A transparent picture of one pixel.
+const ONE_PIXEL_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\
+\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\x0dIDATx\x9cc\0\x01\0\0\x05\0\x01\x0d\x0a\x2d\xb4\
+\0\0\0\0IEND\xaeB`\x82";
+
+// SPEC-0010-R71, SPEC-0006-R72, SPEC-0002-R71: a picture without text and an
+// empty file are found by their names, among documents, in the first list and
+// in the final one, with and without a reranker.
+#[test]
+fn a_file_without_text_is_found_by_its_name() -> TestResult {
+    let test_dir = TestDir::new("file-without-text")?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("recibo ferias.png"), ONE_PIXEL_PNG)?;
+    write(&root, "recibo vazio.txt", "")?;
+    for index in 0..4 {
+        let text = format!("O recibo do contrato numero {index} foi entregue hoje.");
+        write(&root, &format!("doc-{index}.txt"), &text)?;
+    }
+    let engine = started_engine(&test_dir)?;
+    engine.set_image_ocr(true)?;
+    common::settle_class_changes(&engine);
+    engine.index_path(&root)?;
+
+    for reranked in [false, true] {
+        let mut config = RankingConfig::default();
+        config.rerank.enabled = reranked;
+        // The limit of time of the reranker is not what this test is about.
+        config.rerank.latency_budget_ms = Some(60_000);
+        engine.set_ranking_config(config)?;
+        engine.set_reranker_for_test(
+            reranked.then(|| Arc::new(RecordingReranker::new()) as Arc<dyn CrossEncoderReranker>),
+        );
+        let (updates, _) = drain(&engine.start_search(&request("recibo", None), &interactive())?);
+        let first = updates.first().ok_or("the first list")?;
+        let last = updates.last().ok_or("the final list")?;
+        assert_eq!(first.stage, Emission::Instant);
+        assert!(last.is_final);
+        assert_eq!(last.stage == Emission::Reranked, reranked);
+        for update in [first, last] {
+            let hits = &update.response.hits;
+            assert_eq!(hits.len(), 6, "{:?}", update.stage);
+            for (name, reason) in [
+                ("recibo ferias.png", NoTextReason::PictureTooSmall),
+                ("recibo vazio.txt", NoTextReason::Empty),
+            ] {
+                let hit = hits
+                    .iter()
+                    .find(|hit| Path::new(&hit.path).ends_with(name))
+                    .ok_or(name)?;
+                assert_eq!(hit.unit, Some(HitUnit::File), "{name}");
+                assert_eq!(hit.no_text, Some(reason), "{name}: {:?}", update.stage);
+                assert_eq!((hit.chunk_id, hit.start, hit.end), (0, 0, 0));
+                assert!(hit.snippet.is_empty());
+            }
+            assert_eq!(hits.iter().filter(|hit| hit.unit.is_none()).count(), 4);
+        }
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// SPEC-0002-R35: a stage panic terminates the session and keeps the engine.
 #[test]
 fn stage_panic_terminates_without_poisoning_the_engine() -> TestResult {
@@ -1081,8 +1185,19 @@ fn stage_panic_terminates_without_poisoning_the_engine() -> TestResult {
         }
         other => panic!("expected a typed failure, got {other:?}"),
     }
-    // The engine stays usable.
-    assert!(engine.search(&request("needle", Some(5))).is_ok());
+    // A blocking search has no earlier list to keep, so it gives the typed
+    // error. The panic never reaches the caller.
+    let blocking = engine.search(&request("needle", Some(5)));
+    assert!(
+        matches!(&blocking, Err(EngineError::Internal(message)) if message == "stage panic"),
+        "{blocking:?}"
+    );
+    // The engine stays usable: without the broken model both work.
+    engine.set_reranker_for_test(None);
+    let (updates, outcome) = drain(&engine.start_search(&request("needle", None), &interactive())?);
+    assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
+    assert!(!updates.is_empty());
+    assert!(!engine.search(&request("needle", Some(5)))?.hits.is_empty());
     engine.shutdown()?;
     Ok(())
 }
@@ -1167,6 +1282,8 @@ fn session_metadata_contains_no_query_or_path() -> TestResult {
         &SearchRequest {
             query: "query-sentinel-needle".into(),
             limit: None,
+            utc_offset_minutes: None,
+            typing: false,
         },
         &SearchSessionOptions {
             search: seeky_engine::SearchOptions {
@@ -1343,7 +1460,7 @@ fn final_emission_equals_blocking_ranking_pass() -> TestResult {
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect();
     let (engine, _root) = corpus(&test_dir, &refs)?;
-    engine.set_ranking_config(v1_equivalent())?;
+    engine.set_ranking_config(smallest_ranking())?;
     let (updates, _outcome) =
         drain(&engine.start_search(&request("needle", Some(10)), &interactive())?);
     let progressive = &updates.last().expect("a final emission").response.hits;
@@ -1353,30 +1470,294 @@ fn final_emission_equals_blocking_ranking_pass() -> TestResult {
     Ok(())
 }
 
+/// An engine with a fake model over files that reach every rule of the ranking:
+/// a file with several passages, an exact copy, matches by name only, and a
+/// type that a typed filter can select.
+fn mixed_corpus(test_dir: &TestDir, model: CountingEmbedder) -> Result<Engine, Box<dyn Error>> {
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    let long = format!(
+        "{}\n\n{}",
+        NEEDLE.repeat(40),
+        "invoice AB-1234 needle ".repeat(80)
+    );
+    for (relative, content) in [
+        ("long.txt", long.as_str()),
+        (
+            "first/report.txt",
+            "The needle report of the invoice AB-1234 for March.",
+        ),
+        (
+            "second/report.txt",
+            "The needle report of the invoice AB-1234 for March.",
+        ),
+        (
+            "needle-notes.md",
+            "Nothing here repeats the word of the name.",
+        ),
+        ("plain.md", NEEDLE),
+        (
+            "other.txt",
+            "A text about something else, with one needle at the end.",
+        ),
+    ] {
+        write(&root, relative, content)?;
+    }
+    let engine = Engine::open_with_embedder_for_test(
+        EngineConfig {
+            data_dir: test_dir.join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+        Arc::new(model),
+    )?;
+    engine.index_path(&root)?;
+    Ok(engine)
+}
+
+fn evaluation() -> seeky_engine::SearchOptions {
+    seeky_engine::SearchOptions {
+        mode: seeky_engine::SearchMode::Evaluation,
+        ..Default::default()
+    }
+}
+
+/// Text files that hold the word of the question often, and two Markdown files
+/// that hold it once in a long text. No list of four candidates has a Markdown
+/// file, in text, in names, or in meaning.
+fn crowded_corpus(test_dir: &TestDir) -> Result<Engine, Box<dyn Error>> {
+    let root = test_dir.join("corpus");
+    for number in 0..12 {
+        write(
+            &root,
+            &format!("note-{number}.txt"),
+            &format!("needle needle needle, note {number}"),
+        )?;
+    }
+    let engine = Engine::open_with_embedder_for_test(
+        EngineConfig {
+            data_dir: test_dir.join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+        Arc::new(CountingEmbedder::new()),
+    )?;
+    engine.index_path(&root)?;
+    // Indexed later, so that their passages lose every tie of the fake model.
+    let filler = "Other matters of the year are told here at length. ".repeat(6);
+    for name in ["first", "second"] {
+        write(
+            &root,
+            &format!("{name}.md"),
+            &format!("{filler}The {name} needle."),
+        )?;
+    }
+    engine.index_path(&root)?;
+    let mut ranking = RankingConfig::default();
+    ranking.candidate.filename = 4;
+    ranking.candidate.lexical = 4;
+    ranking.candidate.dense = 4;
+    engine.set_ranking_config(ranking)?;
+    Ok(engine)
+}
+
+fn file_names(hits: &[seeky_core::SearchHit]) -> Vec<String> {
+    let mut names: Vec<String> = hits
+        .iter()
+        .filter_map(|hit| Path::new(&hit.path).file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn markdown_only() -> seeky_engine::MetadataFilter {
+    seeky_engine::MetadataFilter {
+        extensions: vec!["md".into()],
+        ..Default::default()
+    }
+}
+
+/// SPEC-0010-R17: a filter that is typed acts before each index cuts its list,
+/// so a file that no list held is found, from the first emission on.
+#[test]
+fn a_typed_filter_finds_what_no_candidate_list_held() -> TestResult {
+    let test_dir = TestDir::new("typed-filter-deep")?;
+    let engine = crowded_corpus(&test_dir)?;
+    let without = engine.search(&request("needle", Some(20)))?;
+    assert!(
+        file_names(&without.hits)
+            .iter()
+            .all(|name| name.ends_with(".txt")),
+        "the fixture must keep the Markdown files out of every list"
+    );
+
+    let typed = request("needle ext:md", Some(20));
+    let (updates, outcome) = drain(&engine.start_search(&typed, &interactive())?);
+    assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
+    assert!(
+        updates.len() > 1,
+        "an instant list comes before the last one"
+    );
+    for update in &updates {
+        assert_eq!(file_names(&update.response.hits), ["first.md", "second.md"]);
+    }
+    let ranked = engine.search_with(&typed, &evaluation())?;
+    assert_eq!(file_names(&ranked.response.hits), ["first.md", "second.md"]);
+    let report = ranked.filter.expect("filter report");
+    assert_eq!(report.mode, seeky_engine::FilterMode::Pushdown);
+    assert_eq!(
+        (report.examined, report.matched, report.returned),
+        (2, 2, 2)
+    );
+    assert!(!report.possibly_incomplete);
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R17: a filter is one thing, however the person gives it.
+#[test]
+fn a_typed_filter_and_a_filter_of_the_screen_give_the_same_list() -> TestResult {
+    let test_dir = TestDir::new("typed-filter-screen")?;
+    let engine = crowded_corpus(&test_dir)?;
+    let typed = request("needle ext:md", Some(20));
+    let plain = request("needle", Some(20));
+
+    let typed_outcome = engine.search_with(&typed, &evaluation())?;
+    let screen_outcome = engine.search_with(
+        &plain,
+        &seeky_engine::SearchOptions {
+            filters: Some(markdown_only()),
+            ..evaluation()
+        },
+    )?;
+    assert_eq!(screen_outcome.response.hits.len(), 2);
+    assert_eq!(
+        hits_json(&typed_outcome.response.hits),
+        hits_json(&screen_outcome.response.hits)
+    );
+    assert_eq!(typed_outcome.filter, screen_outcome.filter);
+
+    let (typed_updates, _) = drain(&engine.start_search(&typed, &interactive())?);
+    let screen_session = SearchSessionOptions {
+        search: seeky_engine::SearchOptions {
+            filters: Some(markdown_only()),
+            ..Default::default()
+        },
+        ..SearchSessionOptions::default()
+    };
+    let (screen_updates, _) = drain(&engine.start_search(&plain, &screen_session)?);
+    assert_eq!(typed_updates.len(), screen_updates.len());
+    for (typed, screen) in typed_updates.iter().zip(&screen_updates) {
+        assert_eq!(
+            hits_json(&typed.response.hits),
+            hits_json(&screen.response.hits)
+        );
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R69: the engine holds one ranking, and every entry point runs it.
+#[test]
+fn every_entry_point_returns_the_list_of_the_session() -> TestResult {
+    let test_dir = TestDir::new("one-search")?;
+    let engine = mixed_corpus(&test_dir, CountingEmbedder::new())?;
+    for query in [
+        "needle",
+        "needle report",
+        "invoice AB-1234 march",
+        "what does the needle report say about march",
+        "ext:md needle",
+        "report.txt",
+        "zzyzx quaternion",
+    ] {
+        let wanted = request(query, Some(20));
+        let (updates, outcome) = drain(&engine.start_search(&wanted, &interactive())?);
+        assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
+        let session = hits_json(&updates.last().expect("a final emission").response.hits);
+        assert_eq!(
+            session,
+            hits_json(&engine.search(&wanted)?.hits),
+            "search differs for {query:?}"
+        );
+        for options in [seeky_engine::SearchOptions::default(), evaluation()] {
+            assert_eq!(
+                session,
+                hits_json(&engine.search_with(&wanted, &options)?.response.hits),
+                "search_with differs for {query:?} in {:?}",
+                options.mode
+            );
+            assert_eq!(
+                session,
+                hits_json(
+                    &engine
+                        .search_ranked(&wanted, &options)?
+                        .outcome
+                        .response
+                        .hits
+                ),
+                "search_ranked differs for {query:?} in {:?}",
+                options.mode
+            );
+        }
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R69, SPEC-0010-R17: the model reads the question, never the filter
+/// that was typed with it.
+#[test]
+fn a_typed_filter_is_not_embedded_on_any_entry_point() -> TestResult {
+    let test_dir = TestDir::new("typed-filter-text")?;
+    let model = CountingEmbedder::new();
+    let queries = model.queries.clone();
+    let engine = mixed_corpus(&test_dir, model)?;
+    engine.set_query_cache(seeky_engine::QueryCacheConfig {
+        enabled: false,
+        capacity: 8,
+    })?;
+    // A folder and a relative date need the roots and the clock of the engine.
+    // Each filter lets a file pass: a search with no file asks no model.
+    for query in ["ext:md needle", "needle in:first", "needle this year"] {
+        queries.lock().unwrap().clear();
+        let wanted = request(query, Some(10));
+        let _ = drain(&engine.start_search(&wanted, &interactive())?);
+        let _ = engine.search(&wanted)?;
+        let _ = engine.search_with(&wanted, &evaluation())?;
+        let _ = engine.search_ranked(&wanted, &evaluation())?;
+        assert_eq!(*queries.lock().unwrap(), vec!["needle"; 4], "{query:?}");
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// SPEC-0002-R37
 #[test]
 fn final_emission_tie_order_is_total_and_stable() -> TestResult {
     let test_dir = TestDir::new("tie-order")?;
-    let files: Vec<(String, String)> = (0..10)
-        .map(|index| (format!("tie-{index}.txt"), format!("{NEEDLE} {index}")))
-        .collect();
-    let refs: Vec<(&str, &str)> = files
-        .iter()
-        .map(|(name, text)| (name.as_str(), text.as_str()))
-        .collect();
-    let (engine, _root) = corpus(&test_dir, &refs)?;
-    engine.set_ranking_config(v1_equivalent())?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    // One time of change for all, so that the path orders equal scores (R89).
+    let changed = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for index in 0..10 {
+        let name = format!("tie-{index}.txt");
+        write(&root, &name, &format!("{NEEDLE} {index}"))?;
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(&name))?
+            .set_times(std::fs::FileTimes::new().set_modified(changed))?;
+    }
+    let engine = started_engine(&test_dir)?;
+    engine.index_path(&root)?;
+    engine.set_ranking_config(smallest_ranking())?;
     let first = engine.search(&request("needle", Some(10)))?;
     let second = engine.search(&request("needle", Some(10)))?;
     assert_eq!(hits_json(&first.hits), hits_json(&second.hits));
     for window in first.hits.windows(2) {
         let (left, right) = (&window[0], &window[1]);
-        assert!(
-            left.score > right.score
-                || (left.score == right.score
-                    && (left.doc_id.clone(), left.start, left.end, left.chunk_id)
-                        <= (right.doc_id.clone(), right.start, right.end, right.chunk_id))
-        );
+        assert!(left.score > right.score || (left.score == right.score && left.path < right.path));
     }
     engine.shutdown()?;
     Ok(())
@@ -1466,6 +1847,134 @@ fn timing_decisions_are_reported_not_implicit() -> TestResult {
         "the skipped rerank is reported: {:?}",
         last.events
     );
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// The snippet stage of one update, as its events report it.
+fn snippet_switch(update: &SearchUpdate) -> Option<StageSwitch> {
+    update.events.iter().find_map(|event| match event {
+        seeky_core::RankingEvent::Stage(stage)
+            if stage.stage == seeky_core::RankingStage::Snippets =>
+        {
+            Some(stage.switch)
+        }
+        _ => None,
+    })
+}
+
+/// SPEC-0002-R80, SPEC-0011-R30: every update has the line of text of its hits,
+/// up to `snippets.max_results`, and none with snippets switched off.
+#[test]
+fn every_emission_carries_its_snippets() -> TestResult {
+    let test_dir = TestDir::new("snippets-every-emission")?;
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("a.txt", &format!("{NEEDLE} alpha")),
+            ("b.txt", &format!("{NEEDLE} beta")),
+            ("c.txt", &format!("{NEEDLE} gamma")),
+            ("needle empty.txt", ""),
+        ],
+    )?;
+    let options = SearchSessionOptions {
+        search: SearchOptions {
+            telemetry: true,
+            ..Default::default()
+        },
+        ..SearchSessionOptions::default()
+    };
+    for (reranked, enabled, max_results) in [
+        (false, true, 50),
+        (true, true, 50),
+        (false, true, 2),
+        (true, false, 50),
+    ] {
+        let mut config = RankingConfig::default();
+        config.rerank.enabled = reranked;
+        config.snippets.enabled = enabled;
+        config.snippets.max_results = max_results;
+        engine.set_ranking_config(config)?;
+        engine.set_reranker_for_test(
+            reranked.then(|| Arc::new(RecordingReranker::new()) as Arc<dyn CrossEncoderReranker>),
+        );
+        let (updates, _) = drain(&engine.start_search(&request("needle", None), &options)?);
+        let mut expected_lists = vec![Emission::Instant, Emission::Hybrid, Emission::Refined];
+        if reranked {
+            expected_lists.push(Emission::Reranked);
+        }
+        assert_eq!(stages(&updates), expected_lists);
+        for update in &updates {
+            let case = (update.stage, reranked, enabled, max_results);
+            let hits = &update.response.hits;
+            let with_text = hits.iter().filter(|hit| hit.unit.is_none()).count();
+            assert_eq!(with_text, 3, "{case:?}");
+            let expected = if enabled {
+                with_text.min(max_results)
+            } else {
+                0
+            };
+            assert_eq!(update.snippets.len(), expected, "{case:?}");
+            let shown = hits.iter().filter(|hit| !hit.snippet.is_empty()).count();
+            assert_eq!(shown, expected, "{case:?}");
+            for snippet in &update.snippets {
+                let hit = &hits[snippet.hit_index];
+                assert!(!hit.snippet.is_empty(), "{case:?}");
+                assert!(!snippet.highlights.is_empty(), "{case:?}");
+            }
+            // The reranked list reports no snippet stage of its own.
+            if update.stage == Emission::Reranked {
+                continue;
+            }
+            assert_eq!(
+                snippet_switch(update),
+                Some(if enabled {
+                    StageSwitch::Enabled
+                } else {
+                    StageSwitch::DisabledByConfig
+                }),
+                "{case:?}"
+            );
+            let timed = update
+                .telemetry
+                .as_ref()
+                .ok_or("telemetry")?
+                .stages
+                .iter()
+                .any(|stage| stage.stage == SearchStage::Snippets);
+            if update.stage != Emission::Refined {
+                assert_eq!(timed, enabled, "{case:?}");
+            }
+        }
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R80, SPEC-0010 §5.1: a code ends at `Hybrid` and still has its
+/// line of text, the same in the session and in the blocking search.
+#[test]
+fn an_identifier_query_has_snippets_in_its_last_list() -> TestResult {
+    let test_dir = TestDir::new("snippets-identifier")?;
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("invoice.txt", "The invoice INV20240017 was paid in March."),
+            ("other.txt", &format!("{NEEDLE} alpha")),
+        ],
+    )?;
+    let query = request("INV20240017", None);
+    let (updates, _) = drain(&engine.start_search(&query, &interactive())?);
+    assert_eq!(stages(&updates), vec![Emission::Instant, Emission::Hybrid]);
+    let last = updates.last().ok_or("the final list")?;
+    assert!(last.is_final);
+    assert_eq!(last.response.hits.len(), 1);
+    assert!(last.response.hits[0].snippet.contains("INV20240017"));
+    assert_eq!(last.snippets.len(), 1);
+    assert!(!last.snippets[0].highlights.is_empty());
+
+    let blocking = engine.search(&query)?;
+    assert_eq!(blocking.hits[0].snippet, last.response.hits[0].snippet);
     engine.shutdown()?;
     Ok(())
 }
@@ -1775,7 +2284,7 @@ fn config_snapshot_v2_has_no_duplicate_ranking_keys() -> TestResult {
             "{key} must live under ranking.config"
         );
     }
-    assert!(value["ranking"]["config"]["fusion"].is_object());
+    assert!(value["ranking"]["config"]["score"].is_object());
     assert!(value["ranking"]["config"]["snippets"].is_object());
     engine.shutdown()?;
     Ok(())
@@ -1815,10 +2324,12 @@ fn invalid_ranking_config_names_the_field_and_changes_nothing() -> TestResult {
     let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
     let before = engine.config_snapshot()?.sha256();
     let mut config = engine.ranking_config();
-    config.fusion.k = 0.0;
+    config.rerank.weight = 1.5;
     let error = engine.set_ranking_config(config).unwrap_err();
     match error {
-        EngineError::InvalidInput(message) => assert_eq!(message, "fusion.k"),
+        EngineError::InvalidInput(message) => {
+            assert_eq!(message, "rerank.weight");
+        }
         other => panic!("expected InvalidInput, got {other:?}"),
     }
     assert_eq!(before, engine.config_snapshot()?.sha256());
@@ -2006,21 +2517,64 @@ fn shutdown_joins_session_workers_within_the_budget() -> TestResult {
 }
 
 /// SPEC-0002-R48
+///
+/// The reranker works until the shutdown cancels the session. A session that
+/// is over before the shutdown still delivers what it queued (R35), so this
+/// one must not be able to end by itself.
 #[test]
 fn no_update_after_shutdown_begins() -> TestResult {
     let test_dir = TestDir::new("shutdown-no-update")?;
     let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
+    let mut config = smallest_ranking();
+    config.rerank.enabled = true;
+    engine.set_ranking_config(config)?;
+    let reranker = Arc::new(UntilCancelledReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "until-cancelled-reranker"),
+        entered: AtomicBool::new(false),
+    });
+    engine.set_reranker_for_test(Some(Arc::clone(&reranker) as Arc<dyn CrossEncoderReranker>));
+
     let session = engine.start_search(&request("needle", None), &interactive())?;
     let SearchPoll::Update(_) = session.next_timeout(DEADLINE) else {
         panic!("an update");
     };
+    // The later updates are queued now, and one more is still to come.
+    wait_until(|| reranker.entered.load(Ordering::SeqCst));
     engine.shutdown()?;
     match session.next() {
         SearchPoll::Update(_) => panic!("an update after shutdown"),
-        SearchPoll::Finished(_) => {}
+        SearchPoll::Finished(outcome) => {
+            assert!(
+                matches!(*outcome, SessionOutcome::Cancelled { .. }),
+                "{outcome:?}"
+            );
+        }
         SearchPoll::Timeout => panic!("shutdown publishes an outcome"),
     }
     Ok(())
+}
+
+/// A reranker that answers only when its session is cancelled.
+struct UntilCancelledReranker {
+    descriptor: ActiveModelDescriptor,
+    entered: AtomicBool,
+}
+
+impl CrossEncoderReranker for UntilCancelledReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        self.entered.store(true, Ordering::SeqCst);
+        wait_until(|| cancel.is_cancelled());
+        Ok(passages.iter().map(|_| 0.5).collect())
+    }
 }
 
 /// SPEC-0002-R48: a worker stuck inside a model call yields a typed failure.
@@ -2059,6 +2613,108 @@ fn shutdown_timeout_is_a_typed_failure() -> TestResult {
         SearchPoll::Update(_) => panic!("an update after shutdown"),
         SearchPoll::Timeout => panic!("the outcome is published"),
     }
+    Ok(())
+}
+
+/// An engine with `model` over one file that has the needle.
+fn needle_engine(test_dir: &TestDir, model: BlockingEmbedder) -> Result<Engine, Box<dyn Error>> {
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    write(&root, "a.txt", NEEDLE)?;
+    let engine = Engine::open_with_embedder_for_test(
+        EngineConfig {
+            data_dir: test_dir.join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+        Arc::new(model),
+    )?;
+    engine.index_path(&root)?;
+    Ok(engine)
+}
+
+fn final_of(session: &SearchSession) -> SearchUpdate {
+    let (mut updates, outcome) = drain(session);
+    assert!(
+        matches!(*outcome, SessionOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    updates.pop().expect("a final list")
+}
+
+/// SPEC-0002-R82: the quick list does not wait for the model.
+#[test]
+fn the_quick_list_does_not_wait_for_the_model() -> TestResult {
+    let test_dir = TestDir::new("quick-without-model")?;
+    let (model, blocked, release) = BlockingEmbedder::new();
+    let engine = needle_engine(&test_dir, model)?;
+    let session = engine.start_search(&request("needle", None), &interactive())?;
+    assert!(blocked.recv_timeout(DEADLINE).is_ok(), "the model is asked");
+
+    // The model is inside its call until it is released below.
+    let SearchPoll::Update(quick) = session.next_timeout(DEADLINE) else {
+        panic!("the quick list");
+    };
+    assert_eq!(quick.stage, Emission::Instant);
+    assert!(!quick.response.hits.is_empty());
+    assert!(!quick.response.semantic_used);
+
+    release.send(())?;
+    assert!(final_of(&session).response.semantic_used);
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R83: replaced searches do not count for the limit of eight, also
+/// while they wait for the model.
+#[test]
+fn replaced_searches_do_not_make_the_engine_busy() -> TestResult {
+    let test_dir = TestDir::new("replaced-not-busy")?;
+    let (model, blocked, release) = BlockingEmbedder::new();
+    let calls = Arc::clone(&model.calls);
+    let engine = needle_engine(&test_dir, model)?;
+    let mut newest = engine.start_search(&request("needle 0", None), &superseding())?;
+    assert!(blocked.recv_timeout(DEADLINE).is_ok(), "the model is asked");
+
+    for replaced in 1..=12 {
+        newest = engine.start_search(
+            &request(&format!("needle {replaced}"), None),
+            &superseding(),
+        )?;
+        wait_until(|| engine.session_workers_waiting_for_model_for_test() == replaced);
+    }
+    assert_eq!(engine.session_live_workers_for_test(), 13);
+
+    drop(release);
+    assert!(final_of(&newest).response.semantic_used);
+    wait_until(|| engine.session_live_workers_for_test() == 0);
+    // The first and the last. The others were replaced before their turn.
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R83: a search that waits for the model and is replaced makes no
+/// call when its turn comes.
+#[test]
+fn a_superseded_search_starts_no_model_call() -> TestResult {
+    let test_dir = TestDir::new("superseded-no-call")?;
+    let (model, blocked, release) = BlockingEmbedder::new();
+    let calls = Arc::clone(&model.calls);
+    let engine = needle_engine(&test_dir, model)?;
+    let _first = engine.start_search(&request("needle one", None), &superseding())?;
+    assert!(blocked.recv_timeout(DEADLINE).is_ok(), "the model is asked");
+    let _second = engine.start_search(&request("needle two", None), &superseding())?;
+    wait_until(|| engine.session_workers_waiting_for_model_for_test() == 1);
+    let third = engine.start_search(&request("needle three", None), &superseding())?;
+    wait_until(|| engine.session_workers_waiting_for_model_for_test() == 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    drop(release);
+    assert!(final_of(&third).response.semantic_used);
+    wait_until(|| engine.session_live_workers_for_test() == 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "not the second search");
+    engine.shutdown()?;
     Ok(())
 }
 
@@ -2205,7 +2861,7 @@ fn progressive_and_blocking_agree_with_a_fake_model() -> TestResult {
         Arc::new(CountingEmbedder::new()),
     )?;
     engine.index_path(&root)?;
-    engine.set_ranking_config(v1_equivalent())?;
+    engine.set_ranking_config(smallest_ranking())?;
     let (updates, outcome) =
         drain(&engine.start_search(&request("needle", Some(10)), &interactive())?);
     assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
@@ -2476,7 +3132,7 @@ fn session_emissions_match_the_committed_fixture() -> TestResult {
             ),
         ],
     )?;
-    engine.set_ranking_config(v1_equivalent())?;
+    engine.set_ranking_config(smallest_ranking())?;
     let (updates, _) = drain(&engine.start_search(&request("needle alpha", None), &interactive())?);
     let projection = fixture_projection(&updates);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2579,6 +3235,8 @@ struct BlockingEmbedder {
     descriptor: ActiveModelDescriptor,
     blocked: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>,
     release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+    /// How often the model was asked for a query.
+    calls: Arc<AtomicUsize>,
 }
 
 impl BlockingEmbedder {
@@ -2594,6 +3252,7 @@ impl BlockingEmbedder {
                 descriptor: fake_descriptor(ModelRole::Embedding, "blocking-embedder"),
                 blocked: Arc::new(Mutex::new(Some(blocked_tx))),
                 release: Arc::new(Mutex::new(release_rx)),
+                calls: Arc::default(),
             },
             blocked_rx,
             release_tx,
@@ -2609,6 +3268,7 @@ impl TextEmbedder for BlockingEmbedder {
         8
     }
     fn embed_query(&self, _text: &str) -> Result<TaggedVector, InferError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(notify) = self.blocked.lock().unwrap().take() {
             let _ = notify.send(());
         }
@@ -2686,6 +3346,188 @@ impl CrossEncoderReranker for RecordingReranker {
     }
 }
 
+/// A reranker that holds its first call until the test releases it.
+struct HoldingReranker {
+    descriptor: ActiveModelDescriptor,
+    calls: AtomicUsize,
+    holding: AtomicBool,
+    entered: Sender<()>,
+    release: Mutex<Receiver<()>>,
+}
+
+impl CrossEncoderReranker for HoldingReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.holding.store(true, Ordering::SeqCst);
+            let _ = self.entered.send(());
+            // The test sends, or drops its sender when it fails. The limit
+            // only guards against a hang.
+            let _ = self.release.lock().unwrap().recv_timeout(DEADLINE * 3);
+            self.holding.store(false, Ordering::SeqCst);
+        }
+        Ok(passages.iter().map(|_| 0.5).collect())
+    }
+}
+
+/// SPEC-0010-R45: the reranker call of a session holds no lock or read
+/// snapshot that another search or a store write needs.
+#[test]
+fn search_completes_while_reranker_holds_a_barrier() -> TestResult {
+    let test_dir = TestDir::new("rerank-barrier")?;
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("a.txt", NEEDLE),
+            ("b.txt", &format!("{NEEDLE} b")),
+            ("c.txt", &format!("{NEEDLE} c")),
+        ],
+    )?;
+    let mut config = smallest_ranking();
+    config.rerank.enabled = true;
+    engine.set_ranking_config(config)?;
+    let (entered, has_entered) = channel();
+    let (release, released) = channel();
+    let reranker = Arc::new(HoldingReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "holding-reranker"),
+        calls: AtomicUsize::new(0),
+        holding: AtomicBool::new(false),
+        entered,
+        release: Mutex::new(released),
+    });
+    engine.set_reranker_for_test(Some(Arc::clone(&reranker) as Arc<dyn CrossEncoderReranker>));
+
+    let held = engine.start_search(&request("needle", None), &interactive())?;
+    // Take every update before the reranked one, so that the session does not
+    // wait at delivery instead of in the reranker.
+    loop {
+        let SearchPoll::Update(update) = held.next_timeout(DEADLINE) else {
+            panic!("an update before the reranked one");
+        };
+        if update.stage == Emission::Refined {
+            break;
+        }
+    }
+    has_entered.recv_timeout(DEADLINE)?;
+
+    let (done, searched) = channel();
+    let other = engine.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(other.search(&request("needle", None)));
+    });
+    let response = searched.recv_timeout(DEADLINE)??;
+    let mut names: Vec<&str> = response
+        .hits
+        .iter()
+        .filter_map(|hit| Path::new(&hit.path).file_name()?.to_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a.txt", "b.txt", "c.txt"]);
+
+    // The write is the history of a search. Its deletion truncates the log,
+    // which also waits for every read snapshot. Indexing a file would show no
+    // lock: the indexing lanes park while a query runs (SPEC-0007-R6).
+    let (done, written) = channel();
+    let writer = engine.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(
+            writer
+                .record_search("needle", None)
+                .and_then(|_| writer.clear_search_history()),
+        );
+    });
+    written.recv_timeout(DEADLINE)??;
+    assert!(
+        reranker.holding.load(Ordering::SeqCst),
+        "the first call was still held while the search and the write ran"
+    );
+
+    release.send(())?;
+    let (updates, outcome) = drain(&held);
+    assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
+    assert_eq!(updates.last().expect("final").stage, Emission::Reranked);
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R45: the reranker call of a blocking search holds no lock or read
+/// snapshot that another search or a store write needs.
+#[test]
+fn search_completes_while_reranker_holds_a_barrier_blocking() -> TestResult {
+    let test_dir = TestDir::new("rerank-barrier")?;
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("a.txt", NEEDLE),
+            ("b.txt", &format!("{NEEDLE} b")),
+            ("c.txt", &format!("{NEEDLE} c")),
+        ],
+    )?;
+    let mut config = smallest_ranking();
+    config.rerank.enabled = true;
+    engine.set_ranking_config(config)?;
+    let (entered, has_entered) = channel();
+    let (release, released) = channel();
+    let reranker = Arc::new(HoldingReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "holding-reranker"),
+        calls: AtomicUsize::new(0),
+        holding: AtomicBool::new(false),
+        entered,
+        release: Mutex::new(released),
+    });
+    engine.set_reranker_for_test(Some(Arc::clone(&reranker) as Arc<dyn CrossEncoderReranker>));
+
+    // The blocking call is the one that is held.
+    let holder = engine.clone();
+    let held = std::thread::spawn(move || holder.search(&request("needle", None)));
+    has_entered.recv_timeout(DEADLINE)?;
+
+    let (done, searched) = channel();
+    let other = engine.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(other.search(&request("needle", None)));
+    });
+    let response = searched.recv_timeout(DEADLINE)??;
+    let mut names: Vec<&str> = response
+        .hits
+        .iter()
+        .filter_map(|hit| Path::new(&hit.path).file_name()?.to_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a.txt", "b.txt", "c.txt"]);
+
+    // The write is the history of a search. Its deletion truncates the log,
+    // which also waits for every read snapshot. Indexing a file would show no
+    // lock: the indexing lanes park while a query runs (SPEC-0007-R6).
+    let (done, written) = channel();
+    let writer = engine.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(
+            writer
+                .record_search("needle", None)
+                .and_then(|_| writer.clear_search_history()),
+        );
+    });
+    written.recv_timeout(DEADLINE)??;
+    assert!(
+        reranker.holding.load(Ordering::SeqCst),
+        "the first call was still held while the search and the write ran"
+    );
+
+    release.send(())?;
+    held.join().expect("the held search")?;
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// Regression: `LeasedLexical` must forward `matching_files` so progressive
 /// `start_search` applies cross-chunk Boolean exclusion (`A -B`) just like
 /// `search_ranked`.
@@ -2724,6 +3566,204 @@ fn start_search_enforces_cross_chunk_boolean_exclusion() -> TestResult {
     Ok(())
 }
 
+/// Puts the passages with the word `promoted` first.
+struct PromotingReranker {
+    descriptor: ActiveModelDescriptor,
+}
+
+impl CrossEncoderReranker for PromotingReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+    fn output_activation(&self) -> OutputActivation {
+        OutputActivation::Sigmoid
+    }
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        Ok(passages
+            .iter()
+            .map(|passage| {
+                if passage.contains("promoted") {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn an_upgrade_of_a_session_names_the_copies_of_a_result_that_it_brings_up() -> TestResult {
+    // SPEC-0010-R76, SPEC-0002-R73: the upgrade opens no store, so the first
+    // pass hands on what it says about the copies, also of a result that it
+    // did not show itself.
+    let test_dir = TestDir::new("two-tier-copies")?;
+    let promoted = "The promoted contract names one needle among many ordinary words.";
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("top.txt", "needle needle needle needle"),
+            ("contract.txt", promoted),
+            ("copy/contract.txt", promoted),
+        ],
+    )?;
+    let mut config = smallest_ranking();
+    config.rerank.enabled = true;
+    // More than any two scores differ, so the reranker has its say (R91).
+    config.rerank.weight = 1.0;
+    config.dedupe.enabled = true;
+    engine.set_ranking_config(config)?;
+    engine.set_reranker_for_test(Some(Arc::new(PromotingReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "promoting-reranker"),
+    })));
+    let tier1 = SearchSessionOptions {
+        stop_after: Some(Emission::Refined),
+        ..SearchSessionOptions::default()
+    };
+    let shown = |updates: &[SearchUpdate]| -> SearchHit {
+        updates.last().expect("final update").response.hits[0].clone()
+    };
+
+    let (first, _) = drain(&engine.start_search(&request("needle", Some(1)), &tier1)?);
+    let (upgrade, _) = drain(&engine.start_search(&request("needle", Some(1)), &interactive())?);
+    let (full, _) = drain(&engine.start_search(&request("needle", Some(1)), &interactive())?);
+
+    assert_eq!(shown(&first).title, "top", "the fixture orders it first");
+    assert!(is_single_reranked(&upgrade), "{:?}", stages(&upgrade));
+    for hit in [shown(&upgrade), shown(&full)] {
+        assert_eq!(hit.title, "contract");
+        let copies = hit.copies.expect("it has a copy");
+        assert_eq!((copies.count, copies.files.len()), (1, 1));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_blocking_search_names_the_copies_of_a_result_that_the_reranker_brings_up() -> TestResult {
+    // SPEC-0010-R45, R76: the blocking search gives its reads back before the
+    // model, so it reads what it says about the copies before that, also of a
+    // result that it would not show without the model.
+    let test_dir = TestDir::new("blocking-copies")?;
+    let promoted = "The promoted contract names one needle among many ordinary words.";
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("top.txt", "needle needle needle needle"),
+            ("contract.txt", promoted),
+            ("copy/contract.txt", promoted),
+        ],
+    )?;
+    let mut config = smallest_ranking();
+    config.rerank.enabled = true;
+    config.rerank.weight = 1.0;
+    config.dedupe.enabled = true;
+    engine.set_ranking_config(config)?;
+    engine.set_reranker_for_test(Some(Arc::new(PromotingReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "promoting-reranker"),
+    })));
+
+    let response = engine.search(&request("needle", Some(1)))?;
+
+    let hit = &response.hits[0];
+    assert_eq!(hit.title, "contract", "the model brought it up");
+    let copies = hit.copies.as_ref().expect("it has a copy");
+    assert_eq!((copies.count, copies.files.len()), (1, 1));
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// Keeps every text that it is asked to read.
+struct KeepingReranker {
+    descriptor: ActiveModelDescriptor,
+    read: Mutex<Vec<String>>,
+}
+
+impl CrossEncoderReranker for KeepingReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        let mut read = self.read.lock().unwrap();
+        read.extend(passages.iter().map(|passage| (*passage).to_string()));
+        Ok(passages.iter().map(|_| 0.5).collect())
+    }
+}
+
+#[test]
+fn every_path_lets_the_reranker_read_the_name_below_the_registered_folder() -> TestResult {
+    // The blocking search, a session, and the upgrade of a session give the
+    // model the same line. No folder above the registered one is in it.
+    let test_dir = TestDir::new("rerank-names")?;
+    let (engine, _root) = corpus(&test_dir, &[("reports/2026/budget plan.txt", NEEDLE)])?;
+    let mut config = smallest_ranking();
+    config.rerank.enabled = true;
+    config.rerank.with_name = true;
+    engine.set_ranking_config(config.clone())?;
+    let reranker = Arc::new(KeepingReranker {
+        descriptor: fake_descriptor(ModelRole::Rerank, "keeping-reranker"),
+        read: Mutex::new(Vec::new()),
+    });
+    engine.set_reranker_for_test(Some(Arc::clone(&reranker) as Arc<dyn CrossEncoderReranker>));
+    let taken = || std::mem::take(&mut *reranker.read.lock().unwrap());
+    let expected = [format!("reports/2026/budget plan\n{}", NEEDLE.trim_end())];
+
+    engine.search(&request("needle", None))?;
+    assert_eq!(taken(), expected, "blocking");
+
+    // Another query, so that no score of the cache answers.
+    drain(&engine.start_search(&request("benchmark", None), &interactive())?);
+    assert_eq!(taken(), expected, "session");
+
+    let tier1 = SearchSessionOptions {
+        stop_after: Some(Emission::Refined),
+        ..SearchSessionOptions::default()
+    };
+    drain(&engine.start_search(&request("lexical retrieval", None), &tier1)?);
+    let (upgrade, _) =
+        drain(&engine.start_search(&request("lexical retrieval", None), &interactive())?);
+    assert!(is_single_reranked(&upgrade), "{:?}", stages(&upgrade));
+    assert_eq!(taken(), expected, "upgrade");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0002-R77: the upgrade reads no query of its own, and names the filters
+// that the pass it upgrades read.
+#[test]
+fn a_reranked_upgrade_names_the_typed_filters() -> TestResult {
+    let test_dir = TestDir::new("two-tier-typed")?;
+    let (engine, _root) = corpus(&test_dir, &[("a.txt", NEEDLE)])?;
+    let mut config = smallest_ranking();
+    config.rerank.enabled = true;
+    engine.set_ranking_config(config)?;
+    engine.set_reranker_for_test(Some(Arc::new(RecordingReranker::new())));
+    let tier1 = SearchSessionOptions {
+        stop_after: Some(Emission::Refined),
+        ..SearchSessionOptions::default()
+    };
+    let query = request("needle ext:txt", None);
+    let (first, _) = drain(&engine.start_search(&query, &tier1)?);
+    let (upgrade, _) = drain(&engine.start_search(&query, &interactive())?);
+    assert!(is_single_reranked(&upgrade), "{:?}", stages(&upgrade));
+    let named = &first.last().expect("final update").typed_filters;
+    assert_eq!(named.len(), 1);
+    assert_eq!((named[0].start_utf8, named[0].end_utf8), (7, 14));
+    assert_eq!(&upgrade[0].typed_filters, named);
+    Ok(())
+}
+
 /// Whether one session's update sequence is the single reranked emission of a
 /// handoff hit (SPEC-0002-R28).
 fn is_single_reranked(updates: &[SearchUpdate]) -> bool {
@@ -2748,7 +3788,7 @@ fn tier2_rerank_upgrade_reuses_refined_handoff_without_running_retrieval() -> Te
             ("c.txt", &format!("{NEEDLE} c")),
         ],
     )?;
-    let mut config = v1_equivalent();
+    let mut config = smallest_ranking();
     config.rerank.enabled = true;
     engine.set_ranking_config(config)?;
     let reranker = Arc::new(RecordingReranker::new());
@@ -2840,8 +3880,8 @@ fn tier2_rerank_upgrade_reuses_refined_handoff_without_running_retrieval() -> Te
 
 /// S3.3: one short-lived read snapshot per emission phase.
 ///
-/// With the shipped ranking configuration (document layer, dedupe, and
-/// diversity enabled) a query reads the store for retrieval, hydration, digest
+/// With the shipped ranking configuration (document layer and dedupe
+/// enabled) a query reads the store for retrieval, hydration, digest
 /// lookups, vectors, and frequencies; they share the phase snapshot instead of
 /// opening a WAL transaction each.
 #[test]

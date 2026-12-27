@@ -49,7 +49,7 @@ LINUX = (
     "usr/share/icons/hicolor/32x32/apps/seeky.png",
 )
 # The AppImage brings WebKitGTK and GTK of the builder along, with all that they need (ADR-0062).
-# They may be under the GPL, as `libjbig` is (ADR-0116).
+# They may be under the GPL, as `libjbig` is (ADR-0121).
 FROM_THE_BUILDER = (
     ".DirIcon",
     "AppRun",

@@ -151,8 +151,9 @@ fn ids(
 ) -> Result<Vec<FileId>, Box<dyn std::error::Error>> {
     Ok(index
         .search(&FilenameQuery::substring(query), UnitFilter::All, limit)?
+        .files
         .into_iter()
-        .map(|hit| hit.unit)
+        .map(|hit| hit.file)
         .collect())
 }
 
@@ -273,7 +274,8 @@ fn coverage(dir: &TestDir, store: &Store) -> TestResult {
 fn assert_contract(index: &dyn FilenameIndex, query: &str, limit: usize) {
     let hits = index
         .search(&FilenameQuery::substring(query), UnitFilter::All, limit)
-        .expect("search");
+        .expect("search")
+        .files;
     assert!(hits.len() <= limit, "{hits:?} exceeds {limit}");
     for hit in &hits {
         assert!(hit.score.is_finite(), "non-finite score: {hits:?}");
@@ -282,7 +284,7 @@ fn assert_contract(index: &dyn FilenameIndex, query: &str, limit: usize) {
         let order = pair[1]
             .score
             .total_cmp(&pair[0].score)
-            .then_with(|| pair[0].unit.cmp(&pair[1].unit));
+            .then_with(|| pair[0].file.cmp(&pair[1].file));
         assert_ne!(
             order,
             std::cmp::Ordering::Greater,
@@ -291,7 +293,8 @@ fn assert_contract(index: &dyn FilenameIndex, query: &str, limit: usize) {
     }
     let again = index
         .search(&FilenameQuery::substring(query), UnitFilter::All, limit)
-        .expect("search");
+        .expect("search")
+        .files;
     assert_eq!(hits, again, "identical input must agree");
 }
 
@@ -404,20 +407,23 @@ fn every_filename_challenger_pushes_down_top_k_of_allowed_units() -> TestResult 
     let files = documents_of(&harness.store)?;
     let allowed = FileSet::new(vec![files[4].file, files[5].file]);
     for backend in &harness.backends {
-        let unfiltered =
-            backend
-                .index
-                .search(&FilenameQuery::substring("alpha"), UnitFilter::All, 20)?;
-        let pushed = backend.index.search(
-            &FilenameQuery::substring("alpha"),
-            UnitFilter::Files(&allowed),
-            2,
-        )?;
+        let unfiltered = backend
+            .index
+            .search(&FilenameQuery::substring("alpha"), UnitFilter::All, 20)?
+            .files;
+        let pushed = backend
+            .index
+            .search(
+                &FilenameQuery::substring("alpha"),
+                UnitFilter::Files(&allowed),
+                2,
+            )?
+            .files;
         assert_eq!(pushed.len(), 2, "{}", backend.name);
         let expected: Vec<_> = unfiltered
             .iter()
             .copied()
-            .filter(|hit| allowed.contains(hit.unit))
+            .filter(|hit| allowed.contains(hit.file))
             .take(2)
             .collect();
         assert_eq!(pushed, expected, "{} is not a push-down", backend.name);
@@ -433,6 +439,7 @@ fn every_filename_challenger_pushes_down_top_k_of_allowed_units() -> TestResult 
                     UnitFilter::Files(&empty),
                     5,
                 )?
+                .files
                 .is_empty()
         );
     }

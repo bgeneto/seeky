@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "name": "app-no-reranker",
+  "backend": "cpu",
+  "semantic": true,
+  "ranking": {
+    "rerank": {
+      "enabled": false
+    }
+  }
+}

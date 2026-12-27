@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .derive import digest, parse_iso_utc
+from .derive import digest, parse_iso_utc, unit_float
+from .desk_names import _unaccented
 from .errors import (
     IO_ERROR,
     OUTPUT_EXISTS,
@@ -55,6 +56,37 @@ SET_STATES = ("draft", "split_frozen", "frozen")
 RECORD_STATES = ("draft", "verified", "adjudicated", "rejected")
 EXPOSURES = ("unexposed", "exposed", "not-applicable")
 ORIGINS = ("run", "known_target", "manual")
+# SPEC-0004 section 4.5, the closed table of kinds: kind -> (category, answer).
+KINDS = {
+    "name": ("filename_partial", "family"),
+    "no_text": ("filename_partial", "family"),
+    "name_and_detail": ("known_item", "family"),
+    "title": ("known_item", "family"),
+    "title_and_detail": ("known_item", "family"),
+    "folder": ("known_item", "file"),
+    "copies": ("known_item", "file"),
+    "scan": ("known_item", "family"),
+    "data": ("known_item", "family"),
+    "quotes_and_minus": ("known_item", "family"),
+    "other_languages": ("known_item", "family"),
+    "content": ("needle_in_haystack", "family"),
+    "number_swapped": ("needle_in_haystack", "family"),
+    "function_words": ("needle_in_haystack", "family"),
+    "code_number": ("exact_identifier", "family"),
+    "typed_filter": ("mixed_semantic_metadata", "family"),
+    "conceptual": ("conceptual", "family"),
+    "two_languages": ("cross_language", "family"),
+    "code": ("code_search", "family"),
+}
+# The kind of a question without an answer (R32), which has a file of its own.
+NO_ANSWER = "no_answer"
+ANSWERS = ("file", "family")
+NEGATIVE_REASONS = ("subject_missing", "value_changed")
+# SPEC-0004-R31: of each kind in each split, and without an answer in each split.
+FAMILY_SET_MINIMUM = 50
+# SPEC-0004-R31: questions in each split for each of the two main languages.
+FAMILY_SET_LANGUAGE_MINIMUM = 200
+MAIN_LANGUAGES = {"pt": "Portuguese", "en": "English"}
 # SPEC-0004-R24: pool every system's documents and passages through depth 20.
 POOL_DEPTH = 20
 
@@ -113,9 +145,12 @@ POOL_KEYS = {
     "rank",
     "corpus_hash",
 }
+NEGATIVE_KEYS = {"_id", "text", "language", "kind", "reason", "split", "provenance"}
 PROVENANCE_KEYS = {"drafted_by", "verified_by", "state", "adjudicated_by"}
 LLM_PROVENANCE_KEY = "llm_prompt_sha256"
 TOOL_PROVENANCE_KEY = "tool_config_sha256"
+# The reviewers who disagree with a verified record, until a third one decides.
+DISPUTE_KEY = "disputed_by"
 FILTER_KEYS = {
     "extensions",
     "modified_after",
@@ -131,6 +166,8 @@ DRAFT_FILES = (
     "qrels.draft.passages.jsonl",
     "pools.draft.jsonl",
 )
+NEGATIVE_DRAFT_FILE = "negative_queries.draft.jsonl"
+NEGATIVE_PUBLISHED_FILES = tuple(f"negative_queries.{split}.jsonl" for split in SPLITS)
 DRAFT_ROOT_SUFFIX = ("bench", "qrels", "sdc", "drafts")
 _BCP47 = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$")
 _HUMAN = re.compile(r"^human:\S+$")
@@ -147,7 +184,12 @@ TOOL_DRAFT_CATEGORIES = frozenset(
         "code_search",
     }
 )
+# The kinds with a pool (SPEC-0004 5.6). The others ask for one known file.
+POOLED_KINDS = ("conceptual", "two_languages", "code")
+# The tool of the one rule that grades a pooled file, always 0 (SPEC-0004 5.6).
+_POOL_RULE_TOOL = "tool:pool-drafter@"
 _LABEL = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
+_EMPTY_TEXT_SHA256 = sha256_bytes(b"")
 
 
 @dataclass(frozen=True)
@@ -162,6 +204,8 @@ class _Corpus:
     corpus_hash: str
     documents: dict[str, str]
     passages: dict[str, tuple[str, str, str]]
+    # Document ID -> content_sha256, which only a split by family reads.
+    contents: dict[str, Any]
 
 
 def _bad(message: str, *, file: str, line: int | None = None, field: str | None = None) -> None:
@@ -269,7 +313,10 @@ def _load_manifest(root: Path) -> dict[str, Any]:
 
 def _check_manifest(manifest: dict[str, Any], root: Path) -> None:
     file = "judgment-set.json"
-    _check_keys(manifest, SET_MANIFEST_KEYS, file=file, optional=frozenset({"excluded_queries"}))
+    optional = frozenset({"excluded_queries", "split_by", "negative_query_counts"})
+    _check_keys(manifest, SET_MANIFEST_KEYS, file=file, optional=optional)
+    if "split_by" in manifest and manifest["split_by"] != "family":
+        _bad('split_by is "family" or absent', file=file, field="split_by")
     if manifest["schema_version"] != 1:
         _bad("unsupported schema_version", file=file, field="schema_version")
     set_id = _require_str(manifest["judgment_set_id"], "judgment_set_id", file=file)
@@ -297,12 +344,15 @@ def _check_manifest(manifest: dict[str, Any], root: Path) -> None:
             file=file,
             field="compatible_corpus_hashes",
         )
-    counts = manifest["query_counts"]
-    if not isinstance(counts, dict) or set(counts) != set(SPLITS):
-        _bad("query_counts must name dev and test", file=file, field="query_counts")
-    for split in SPLITS:
-        if not _is_int(counts[split]) or counts[split] < 0:
-            _bad("query_counts values must be non-negative integers", file=file, field="query_counts")
+    for name in ("query_counts", "negative_query_counts"):
+        if name not in manifest:
+            continue
+        counts = manifest[name]
+        if not isinstance(counts, dict) or set(counts) != set(SPLITS):
+            _bad(f"{name} must name dev and test", file=file, field=name)
+        for split in SPLITS:
+            if not _is_int(counts[split]) or counts[split] < 0:
+                _bad(f"{name} values must be non-negative integers", file=file, field=name)
     for name in ("query_file_sha256", "file_sha256"):
         mapping = manifest[name]
         if not isinstance(mapping, dict):
@@ -341,12 +391,22 @@ def _check_manifest(manifest: dict[str, Any], root: Path) -> None:
             _bad("a frozen manifest must record file hashes", file=file, field="state")
 
 
-def _load_draft(root: Path, *, require_qrels: bool) -> dict[str, list[_Row]]:
-    allowed = {"judgment-set.json", "reviewers.json", *DRAFT_FILES}
+def _load_draft(
+    root: Path, manifest: dict[str, Any], *, require_qrels: bool
+) -> dict[str, list[_Row]]:
+    allowed = {"judgment-set.json", "reviewers.json", *DRAFT_FILES, NEGATIVE_DRAFT_FILE}
     for entry in root.iterdir():
         if entry.name not in allowed:
             _bad(f"unexpected entry in the draft: {entry.name}", file="judgment-set.json")
+    if (root / NEGATIVE_DRAFT_FILE).is_file() != ("negative_query_counts" in manifest):
+        _bad(
+            f"a draft has {NEGATIVE_DRAFT_FILE} exactly when its manifest has "
+            "negative_query_counts",
+            file="judgment-set.json",
+            field="negative_query_counts",
+        )
     return {
+        "negatives": _read_rows(root / NEGATIVE_DRAFT_FILE, NEGATIVE_DRAFT_FILE, required=False),
         "queries": _read_rows(root / DRAFT_FILES[0], DRAFT_FILES[0], required=True),
         "documents": _read_rows(
             root / DRAFT_FILES[1], DRAFT_FILES[1], required=require_qrels
@@ -358,7 +418,7 @@ def _load_draft(root: Path, *, require_qrels: bool) -> dict[str, list[_Row]]:
     }
 
 
-def _published_names(smoke: bool) -> list[str]:
+def _published_names(smoke: bool, negatives: bool) -> list[str]:
     names = [
         "queries.dev.jsonl",
         "qrels.dev.documents.jsonl",
@@ -374,12 +434,19 @@ def _published_names(smoke: bool) -> list[str]:
                 "pools.test.jsonl",
             ]
         )
+    if negatives:
+        names.extend(NEGATIVE_PUBLISHED_FILES)
     return names
 
 
 def _load_frozen(root: Path, manifest: dict[str, Any]) -> dict[str, list[_Row]]:
-    names = _published_names(_is_smoke(manifest))
+    negatives = "negative_query_counts" in manifest
+    names = _published_names(_is_smoke(manifest), negatives)
     allowed = {"judgment-set.json", "reviewers.json", *names}
+    if not negatives:
+        # An older set has a file of this name with other fields, which no hash
+        # pins (SPEC-0004 section 4.7). It is not read.
+        allowed.update(NEGATIVE_PUBLISHED_FILES)
     actual = {entry.name for entry in root.iterdir()}
     missing = sorted(set(names) - actual)
     extra = sorted(actual - allowed)
@@ -388,9 +455,17 @@ def _load_frozen(root: Path, manifest: dict[str, Any]) -> dict[str, list[_Row]]:
             f"frozen layout mismatch: missing={missing} extra={extra}",
             file="judgment-set.json",
         )
-    result: dict[str, list[_Row]] = {"queries": [], "documents": [], "passages": [], "pools": []}
+    result: dict[str, list[_Row]] = {
+        "queries": [],
+        "negatives": [],
+        "documents": [],
+        "passages": [],
+        "pools": [],
+    }
     for name in names:
-        if name.startswith("queries."):
+        if name.startswith("negative_queries."):
+            result["negatives"].extend(_read_rows(root / name, name, required=True))
+        elif name.startswith("queries."):
             result["queries"].extend(_read_rows(root / name, name, required=True))
         elif name.endswith(".documents.jsonl"):
             result["documents"].extend(_read_rows(root / name, name, required=True))
@@ -420,6 +495,7 @@ def _load_corpus(root: Path) -> _Corpus:
                 file=name,
             )
     documents: dict[str, str] = {}
+    contents: dict[str, Any] = {}
     for number, row in enumerate(read_jsonl_file(root / "corpus.jsonl", display="corpus.jsonl"), start=1):
         if not isinstance(row, dict) or not isinstance(row.get("_id"), str):
             _bad("corpus row needs a string _id", file="corpus.jsonl", line=number)
@@ -433,6 +509,7 @@ def _load_corpus(root: Path) -> _Corpus:
         if row["_id"] in documents:
             _bad("duplicate corpus document ID", file="corpus.jsonl", line=number)
         documents[row["_id"]] = expected
+        contents[row["_id"]] = metadata.get("content_sha256")
     passages: dict[str, tuple[str, str, str]] = {}
     for number, row in enumerate(read_jsonl_file(root / "passages.jsonl", display="passages.jsonl"), start=1):
         if not isinstance(row, dict) or not isinstance(row.get("_id"), str):
@@ -449,7 +526,9 @@ def _load_corpus(root: Path) -> _Corpus:
         if row["_id"] in passages:
             _bad("duplicate passage ID", file="passages.jsonl", line=number)
         passages[row["_id"]] = (document_id, expected, text)
-    return _Corpus(corpus_hash=corpus_hash, documents=documents, passages=passages)
+    return _Corpus(
+        corpus_hash=corpus_hash, documents=documents, passages=passages, contents=contents
+    )
 
 
 def _check_compatible(manifest: dict[str, Any], corpus: _Corpus) -> None:
@@ -471,7 +550,7 @@ def _validate_provenance(
 ) -> dict[str, Any]:
     if not isinstance(value, dict):
         _prov("provenance must be an object", file=file, line=line, field=field)
-    unknown = set(value) - PROVENANCE_KEYS - {LLM_PROVENANCE_KEY, TOOL_PROVENANCE_KEY}
+    unknown = set(value) - PROVENANCE_KEYS - {LLM_PROVENANCE_KEY, TOOL_PROVENANCE_KEY, DISPUTE_KEY}
     if unknown:
         _bad(f"unknown provenance field(s): {sorted(unknown)}", file=file, line=line, field=field)
     missing = PROVENANCE_KEYS - set(value)
@@ -528,7 +607,44 @@ def _validate_provenance(
             _prov("adjudication needs two distinct reviewers", file=file, line=line, field="verified_by")
     elif adjudicated_by is not None:
         _prov("adjudicated_by must be null unless state is adjudicated", file=file, line=line, field="adjudicated_by")
+    if DISPUTE_KEY in value:
+        disputed_by = value[DISPUTE_KEY]
+        if not (
+            isinstance(disputed_by, list)
+            and disputed_by
+            and all(_is_reviewer(item) for item in disputed_by)
+            and len(set(disputed_by)) == len(disputed_by)
+            and not set(disputed_by) & set(verified_by)
+        ):
+            _prov(
+                "disputed_by must name distinct reviewers who did not verify the record",
+                file=file,
+                line=line,
+                field=DISPUTE_KEY,
+            )
+        if state != "verified":
+            _prov("disputed_by is valid only on a verified record", file=file, line=line, field=DISPUTE_KEY)
     return value
+
+
+def _require_agreement(rows: Iterable[_Row]) -> None:
+    """SPEC-0004 5.5: a disagreement is adjudicated before it enters a frozen set."""
+
+    disputed = [
+        row
+        for row in rows
+        if isinstance(row.data.get("provenance"), dict) and DISPUTE_KEY in row.data["provenance"]
+    ]
+    if not disputed:
+        return
+    questions = sorted({str(row.data.get("query_id", row.data.get("_id"))) for row in disputed})
+    _ineligible(
+        f"reviewers disagree on {len(questions)} question(s), and a third one has not decided: "
+        + ", ".join(questions),
+        file=disputed[0].file,
+        line=disputed[0].line,
+        field=f"provenance.{DISPUTE_KEY}",
+    )
 
 
 def _require_eligible(provenance: dict[str, Any], *, file: str, line: int | None = None) -> None:
@@ -541,10 +657,17 @@ def _require_eligible(provenance: dict[str, Any], *, file: str, line: int | None
         )
 
 
-def _validate_filters(value: Any, *, category: str, file: str, line: int) -> None:
+def _validate_filters(
+    value: Any, *, category: str, kind: str | None, file: str, line: int
+) -> None:
     if category != "mixed_semantic_metadata":
         if value is not None:
             _bad("filters must be null outside mixed_semantic_metadata", file=file, line=line, field="filters")
+        return
+    # SPEC-0004-R30: the person types this filter, so it is part of the text.
+    if kind == "typed_filter":
+        if value is not None:
+            _bad("filters must be null for the kind typed_filter", file=file, line=line, field="filters")
         return
     if not isinstance(value, dict) or not value:
         _bad(
@@ -583,9 +706,10 @@ def _validate_filters(value: Any, *, category: str, file: str, line: int) -> Non
         _bad("min_bytes must not exceed max_bytes", file=file, line=line, field="filters")
 
 
-def _validate_query_row(row: _Row, manifest: dict[str, Any]) -> None:
+def _validate_question(row: _Row) -> None:
+    """The fields that every question has, with or without an answer."""
+
     data = row.data
-    _check_keys(data, QUERY_KEYS, file=row.file, line=row.line)
     _require_str(data["_id"], "_id", file=row.file, line=row.line)
     if not data["_id"].isascii():
         _bad("query _id must be ASCII", file=row.file, line=row.line, field="_id")
@@ -593,6 +717,56 @@ def _validate_query_row(row: _Row, manifest: dict[str, Any]) -> None:
     language = _require_str(data["language"], "language", file=row.file, line=row.line)
     if not _BCP47.match(language):
         _bad("language must be BCP-47", file=row.file, line=row.line, field="language")
+    if data["split"] not in SPLITS:
+        _bad("unknown split", file=row.file, line=row.line, field="split")
+    file_split = _file_split(row.file)
+    if file_split is not None and data["split"] != file_split:
+        _bad("query split disagrees with the file split", file=row.file, line=row.line, field="split")
+
+
+def _validate_kind(row: _Row) -> str | None:
+    """The kind and the answer of a question (SPEC-0004-R30), as the loader
+    of the evaluator reads them."""
+
+    data = row.data
+    kind = data.get("kind")
+    answer = data.get("answer")
+    if kind == NO_ANSWER:
+        _bad(
+            f"a question without an answer belongs in negative_{row.file}",
+            file=row.file,
+            line=row.line,
+            field="kind",
+        )
+    if kind is not None and (not isinstance(kind, str) or kind not in KINDS):
+        _bad(f"unknown kind: {kind!r}", file=row.file, line=row.line, field="kind")
+    if answer is not None and answer not in ANSWERS:
+        _bad(f"unknown answer: {answer!r}", file=row.file, line=row.line, field="answer")
+    if kind is not None:
+        category, unit = KINDS[kind]
+        if data["category"] != category:
+            _bad(
+                f"a question of the kind {kind} belongs to the category {category}",
+                file=row.file,
+                line=row.line,
+                field="category",
+            )
+        if (answer or "file") != unit:
+            _bad(
+                f'a question of the kind {kind} has answer = "{unit}"',
+                file=row.file,
+                line=row.line,
+                field="answer",
+            )
+    return kind
+
+
+def _validate_query_row(row: _Row, manifest: dict[str, Any]) -> None:
+    data = row.data
+    _check_keys(
+        data, QUERY_KEYS, file=row.file, line=row.line, optional=frozenset({"kind", "answer"})
+    )
+    _validate_question(row)
     targets = data["target_languages"]
     if not isinstance(targets, list) or not targets or not all(
         isinstance(item, str) and _BCP47.match(item) for item in targets
@@ -606,21 +780,37 @@ def _validate_query_row(row: _Row, manifest: dict[str, Any]) -> None:
         _bad("unknown configuration", file=row.file, line=row.line, field="configuration")
     if data["category"] == "code_search" and data["configuration"] != "code_enabled":
         _bad("code_search queries require configuration = code_enabled", file=row.file, line=row.line, field="configuration")
-    if data["split"] not in SPLITS:
-        _bad("unknown split", file=row.file, line=row.line, field="split")
-    file_split = _file_split(row.file)
-    if file_split is not None and data["split"] != file_split:
-        _bad("query split disagrees with the file split", file=row.file, line=row.line, field="split")
-    _validate_filters(data["filters"], category=data["category"], file=row.file, line=row.line)
+    if "split_by" in manifest:
+        for name in ("kind", "answer"):
+            if data.get(name) is None:
+                _bad(
+                    "a question of a set split by family needs a kind and an answer",
+                    file=row.file,
+                    line=row.line,
+                    field=name,
+                )
+    kind = _validate_kind(row)
+    _validate_filters(
+        data["filters"], category=data["category"], kind=kind, file=row.file, line=row.line
+    )
     _validate_provenance(data["provenance"], file=row.file, line=row.line)
     _check_tool_scope(data["provenance"], data, file=row.file, line=row.line)
 
 
 def _check_tool_scope(
-    provenance: dict[str, Any], query: dict[str, Any], *, file: str, line: int | None
+    provenance: dict[str, Any],
+    query: dict[str, Any],
+    *,
+    file: str,
+    line: int | None,
+    pooled_zero: bool = False,
 ) -> None:
-    """Keep tool drafts out of semantic paraphrase and pt<->en (SPEC-0004 4.6)."""
-    if not str(provenance["drafted_by"]).startswith("tool:"):
+    """Keep tool drafts out of semantic paraphrase and pt<->en (SPEC-0004 4.6).
+
+    ``pooled_zero``: a grade 0 of a pooled file, which the pool rule may write.
+    """
+    drafted_by = str(provenance["drafted_by"])
+    if not drafted_by.startswith("tool:") or (pooled_zero and drafted_by.startswith(_POOL_RULE_TOOL)):
         return
     if query["category"] not in TOOL_DRAFT_CATEGORIES or query["language_slice"] == "cross_lingual":
         _bad(
@@ -639,6 +829,37 @@ def _validate_queries(rows: list[_Row], manifest: dict[str, Any]) -> dict[str, d
         _validate_query_row(row, manifest)
         queries[row.data["_id"]] = row.data
     return queries
+
+
+def negative_split(question_id: str, split_seed: str) -> str:
+    """The split of a question without an answer, which has no target (R32).
+
+    It is drawn from the ID alone, so it stays when other questions are removed.
+    """
+
+    return "dev" if unit_float(split_seed, "negative-query-split", question_id) < 0.5 else "test"
+
+
+def _validate_negatives(
+    rows: list[_Row], manifest: dict[str, Any], queries: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    _check_ordering(rows, lambda data: (data["_id"],), "queries must be sorted by _id without duplicates")
+    negatives: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        data = row.data
+        _check_keys(data, NEGATIVE_KEYS, file=row.file, line=row.line)
+        _validate_question(row)
+        if data["kind"] != NO_ANSWER:
+            _bad(f"kind must be {NO_ANSWER}", file=row.file, line=row.line, field="kind")
+        if data["reason"] not in NEGATIVE_REASONS:
+            _bad("unknown reason", file=row.file, line=row.line, field="reason")
+        if data["split"] != negative_split(data["_id"], manifest["split_seed"]):
+            _bad("split is not the one that the ID gives", file=row.file, line=row.line, field="split")
+        if data["_id"] in queries:
+            _bad("the ID is also a query of the set", file=row.file, line=row.line, field="_id")
+        _validate_provenance(data["provenance"], file=row.file, line=row.line)
+        negatives[data["_id"]] = data
+    return negatives
 
 
 def _file_split(name: str) -> str | None:
@@ -726,12 +947,19 @@ def _validate_document_qrels(
     corpus: _Corpus | None,
     passage_grades: dict[tuple[str, str, str], int],
     passage_ids: set[tuple[str, str, str]],
+    pools: list[_Row],
 ) -> set[tuple[str, str]]:
     _check_ordering(
         rows,
         lambda data: (data["query_id"], data["document_id"]),
         "document qrels must be sorted by query and document without duplicates",
     )
+    # Read before the pool rows are validated, so any value must do.
+    known = {
+        (str(row.data.get("query_id")), str(row.data.get("document_id")))
+        for row in pools
+        if row.data.get("origin") == "known_target"
+    }
     judged: set[tuple[str, str]] = set()
     for row in rows:
         data = row.data
@@ -752,7 +980,12 @@ def _validate_document_qrels(
             _bad("evidence_passage_ids must be distinct", file=row.file, line=row.line, field="evidence_passage_ids")
         if grade == 0 and evidence:
             _bad("grade 0 must not carry evidence passages", file=row.file, line=row.line, field="evidence_passage_ids")
-        if grade in (2, 3) and not evidence:
+        # The hash of the empty text marks a file without text (R28): its name
+        # is the evidence. Publishing has no corpus to ask for the format.
+        without_text = data["document_text_sha256"] == _EMPTY_TEXT_SHA256
+        if without_text and evidence:
+            _bad("a file without text has no evidence passage to cite", file=row.file, line=row.line, field="evidence_passage_ids")
+        if grade in (2, 3) and not evidence and not without_text:
             _bad("grades 2 and 3 need at least one evidence passage", file=row.file, line=row.line, field="evidence_passage_ids")
         if corpus is not None:
             expected = corpus.documents.get(document_id)
@@ -776,7 +1009,13 @@ def _validate_document_qrels(
         if any(not isinstance(label, str) or not _LABEL.match(label) for label in labels):
             _bad("subtopic labels must be ASCII snake_case", file=row.file, line=row.line, field="subtopic_labels")
         _validate_provenance(data["provenance"], file=row.file, line=row.line)
-        _check_tool_scope(data["provenance"], query, file=row.file, line=row.line)
+        pooled_zero = (
+            grade == 0
+            and "split_by" in manifest
+            and query.get("kind") in POOLED_KINDS
+            and (data["query_id"], document_id) not in known
+        )
+        _check_tool_scope(data["provenance"], query, file=row.file, line=row.line, pooled_zero=pooled_zero)
         judged.add((data["query_id"], document_id))
     return judged
 
@@ -1096,12 +1335,165 @@ def _validate_assignment(
             )
 
 
+def family_splits(contents: dict[str, str], split_seed: str) -> dict[str, str]:
+    """Document ID -> split of its family (SPEC-0004 section 5.4).
+
+    ``contents`` maps every document of the corpus to its ``content_sha256``.
+    The smallest document ID of a family is its key.
+    """
+
+    keys: dict[str, str] = {}
+    for document_id in sorted(contents):
+        keys.setdefault(contents[document_id], document_id)
+    ordered = sorted(
+        keys.values(), key=lambda key: (digest(split_seed, "desk-family-split", key), key)
+    )
+    splits = {key: SPLITS[position % 2] for position, key in enumerate(ordered)}
+    return {document_id: splits[keys[content]] for document_id, content in contents.items()}
+
+
+def _validate_family_split(
+    queries: dict[str, dict[str, Any]],
+    manifest: dict[str, Any],
+    documents: list[_Row],
+    pools: list[_Row],
+    corpus: _Corpus,
+    *,
+    file: str,
+) -> None:
+    """No family of files is a target in both splits (SPEC-0004-R31)."""
+
+    if not all(_is_hex(value) for value in corpus.contents.values()):
+        _bad("every corpus row needs content_sha256", file="corpus.jsonl", field="content_sha256")
+    splits = family_splits(corpus.contents, manifest["split_seed"])
+    grades: dict[str, dict[str, int]] = {}
+    for row in documents:
+        if row.data["provenance"]["state"] != "rejected":
+            grades.setdefault(row.data["query_id"], {})[row.data["document_id"]] = row.data["grade"]
+    known: dict[str, set[str]] = {}
+    for row in pools:
+        targets = known.setdefault(row.data["query_id"], set())
+        if row.data["origin"] == "known_target":
+            targets.add(row.data["document_id"])
+    for query in _eligible_queries(queries):
+        query_id = query["_id"]
+        judged = grades.get(query_id, {})
+        # A pooled question judges other relevant files too: only the known
+        # one was what it was made from.
+        targets = known.get(query_id)
+        if targets is None:
+            targets = {document_id for document_id, grade in judged.items() if grade > 0}
+        if not targets:
+            _bad(f"query {query_id} has no target", file=file, field="split")
+        for document_id in sorted(targets):
+            if splits[document_id] != query["split"]:
+                _bad(
+                    f"query {query_id} has the target {document_id}, whose family is in the other split",
+                    file=file,
+                    field="split",
+                )
+        if query["answer"] != "family":
+            continue
+        by_family: dict[str, int] = {}
+        for document_id, grade in judged.items():
+            if by_family.setdefault(corpus.contents[document_id], grade) != grade:
+                _bad(
+                    f"query {query_id} needs one grade for the files of one family",
+                    file=file,
+                    field="grade",
+                )
+
+
+def _validate_split(
+    queries: dict[str, dict[str, Any]],
+    manifest: dict[str, Any],
+    documents: list[_Row],
+    pools: list[_Row],
+    corpus: _Corpus | None,
+    *,
+    file: str,
+) -> None:
+    if "split_by" in manifest:
+        _validate_family_split(queries, manifest, documents, pools, corpus, file=file)
+    else:
+        _validate_assignment(queries, manifest, file=file)
+
+
+def _question_text(text: str) -> str:
+    """A question without regard to case, accents, and spaces."""
+
+    return "".join(_unaccented(text.casefold()).split())
+
+
+def _validate_family_minima(
+    queries: dict[str, dict[str, Any]],
+    negatives: dict[str, dict[str, Any]],
+    *,
+    file: str,
+) -> None:
+    included = _eligible_queries(queries)
+    without_answer = _eligible_queries(negatives)
+    counts = {(kind, split): 0 for kind in KINDS for split in SPLITS}
+    for query in included:
+        counts[query["kind"], query["split"]] += 1
+    for (kind, split), count in counts.items():
+        if count < FAMILY_SET_MINIMUM:
+            _bad(
+                f"minimum not met for {kind} in {split}: {count} < {FAMILY_SET_MINIMUM}",
+                file=file,
+                field="kind",
+            )
+    fewest = min(counts, key=counts.__getitem__)
+    most = max(counts, key=counts.__getitem__)
+    if counts[fewest] != counts[most]:
+        _bad(
+            "every kind needs one number of questions in both splits: "
+            f"{most[0]} has {counts[most]} in {most[1]}, "
+            f"{fewest[0]} has {counts[fewest]} in {fewest[1]}",
+            file=file,
+            field="kind",
+        )
+    for language_slice, language in MAIN_LANGUAGES.items():
+        for split in SPLITS:
+            count = sum(
+                1 for query in included if (query["language_slice"], query["split"]) == (language_slice, split)
+            )
+            if count < FAMILY_SET_LANGUAGE_MINIMUM:
+                _bad(
+                    f"minimum not met for {language} in {split}: {count} < {FAMILY_SET_LANGUAGE_MINIMUM}",
+                    file=file,
+                    field="language_slice",
+                )
+    seen: dict[str, str] = {}
+    for question in included + without_answer:
+        first = seen.setdefault(_question_text(question["text"]), question["_id"])
+        if first != question["_id"]:
+            _bad(
+                f"queries {first} and {question['_id']} have the same text",
+                file=file,
+                field="text",
+            )
+    for split in SPLITS:
+        count = sum(1 for question in without_answer if question["split"] == split)
+        if count < FAMILY_SET_MINIMUM:
+            _bad(
+                f"minimum not met for questions without an answer in {split}: "
+                f"{count} < {FAMILY_SET_MINIMUM}",
+                file=file,
+                field="split",
+            )
+
+
 def _validate_minima(
     queries: dict[str, dict[str, Any]],
     manifest: dict[str, Any],
+    negatives: dict[str, dict[str, Any]],
     *,
     file: str = "queries.draft.jsonl",
 ) -> None:
+    if "split_by" in manifest:
+        _validate_family_minima(queries, negatives, file=file)
+        return
     included = _eligible_queries(queries)
     if manifest.get("excluded_queries"):
         # A recorded exclusion is a disclosed coverage reduction; the minima
@@ -1199,6 +1591,34 @@ def _split_query_rows(
     }
 
 
+def _split_negative_rows(
+    negatives: dict[str, dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    included = sorted(_eligible_queries(negatives), key=lambda row: row["_id"])
+    return {split: [row for row in included if row["split"] == split] for split in SPLITS}
+
+
+def _split_counts(questions: dict[str, dict[str, Any]]) -> dict[str, int]:
+    included = _eligible_queries(questions)
+    return {split: sum(1 for row in included if row["split"] == split) for split in SPLITS}
+
+
+def _query_digests(
+    queries: dict[str, dict[str, Any]],
+    negatives: dict[str, dict[str, Any]],
+    manifest: dict[str, Any],
+) -> dict[str, str]:
+    """What ``query_file_sha256`` freezes: the bytes that publication writes."""
+
+    rows = _split_query_rows(queries, manifest)
+    if "negative_query_counts" in manifest:
+        rows |= {
+            f"negative.{split}": split_rows
+            for split, split_rows in _split_negative_rows(negatives).items()
+        }
+    return {key: sha256_bytes(jsonl_bytes(value)) for key, value in rows.items()}
+
+
 def _document_qrel_key(data: dict[str, Any]) -> tuple[Any, ...]:
     return (data["query_id"], data["document_id"])
 
@@ -1218,23 +1638,20 @@ def _pool_key(data: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def _validate_query_hashes(
-    queries: dict[str, dict[str, Any]], manifest: dict[str, Any]
-) -> dict[str, str]:
-    computed = {
-        split: sha256_bytes(jsonl_bytes(rows))
-        for split, rows in _split_query_rows(queries, manifest).items()
-    }
-    if computed != manifest["query_file_sha256"]:
+    queries: dict[str, dict[str, Any]],
+    negatives: dict[str, dict[str, Any]],
+    manifest: dict[str, Any],
+) -> None:
+    if _query_digests(queries, negatives, manifest) != manifest["query_file_sha256"]:
         _bad(
             "query_file_sha256 does not match the frozen query membership",
             file="judgment-set.json",
             field="query_file_sha256",
         )
-    return computed
 
 
 def _validate_file_hashes(root: Path, manifest: dict[str, Any]) -> None:
-    expected = set(_published_names(_is_smoke(manifest)))
+    expected = set(_published_names(_is_smoke(manifest), "negative_query_counts" in manifest))
     if set(manifest["file_sha256"]) != expected:
         _bad(
             "file_sha256 must name exactly the published JSONL files",
@@ -1275,6 +1692,7 @@ def _check_reviewers(root: Path, rows: Iterable[dict[str, Any]]) -> None:
         humans = [provenance["drafted_by"], *provenance["verified_by"]]
         if provenance["adjudicated_by"] is not None:
             humans.append(provenance["adjudicated_by"])
+        humans.extend(provenance.get(DISPUTE_KEY, []))
         for human in humans:
             if not human.startswith("human:"):
                 continue
@@ -1338,44 +1756,40 @@ def validate_judgment_set(
     if state == "frozen":
         names = _load_frozen(root, manifest)
     else:
-        names = _load_draft(root, require_qrels=False)
+        names = _load_draft(root, manifest, require_qrels=False)
 
     queries = _validate_queries(names["queries"], manifest)
+    negatives = _validate_negatives(names["negatives"], manifest, queries)
     if state == "split_frozen":
-        for row in names["queries"]:
+        for row in names["queries"] + names["negatives"]:
             if row.data["provenance"]["state"] != "rejected":
                 _require_eligible(row.data["provenance"], file=row.file, line=row.line)
     passage_grades, passage_ids = _validate_passage_qrels(
         names["passages"], manifest, queries, corpus
     )
     document_judged = _validate_document_qrels(
-        names["documents"], manifest, queries, corpus, passage_grades, passage_ids
+        names["documents"], manifest, queries, corpus, passage_grades, passage_ids, names["pools"]
     )
     _validate_pools(names["pools"], manifest, queries, corpus)
-    _check_reviewers(
-        root,
-        [
-            row.data
-            for row in names["queries"] + names["documents"] + names["passages"]
-        ],
-    )
+    records = names["queries"] + names["negatives"] + names["documents"] + names["passages"]
+    _check_reviewers(root, [row.data for row in records])
 
     if state in ("split_frozen", "frozen"):
         aggregate_file = "judgment-set.json" if state == "frozen" else "queries.draft.jsonl"
-        _validate_assignment(queries, manifest, file=aggregate_file)
-        _validate_minima(queries, manifest, file=aggregate_file)
-        _validate_query_hashes(queries, manifest)
+        _validate_split(
+            queries, manifest, names["documents"], names["pools"], corpus, file=aggregate_file
+        )
+        _validate_minima(queries, manifest, negatives, file=aggregate_file)
+        _validate_query_hashes(queries, negatives, manifest)
         _validate_pool_panel(manifest, queries, names["pools"])
-        actual_counts = {
-            split: sum(1 for query in _eligible_queries(queries) if query["split"] == split)
-            for split in SPLITS
-        }
-        if manifest["query_counts"] != actual_counts:
-            _bad("query_counts do not match the query records", file="judgment-set.json", field="query_counts")
+        for name, questions in (("query_counts", queries), ("negative_query_counts", negatives)):
+            if name in manifest and manifest[name] != _split_counts(questions):
+                _bad(f"{name} do not match the query records", file="judgment-set.json", field=name)
     if state == "frozen":
         _validate_file_hashes(root, manifest)
         _check_pool_coverage(names["pools"], document_judged, passage_ids)
-        for row in names["queries"] + names["documents"] + names["passages"]:
+        _require_agreement(records)
+        for row in records:
             if row.data["provenance"]["state"] == "rejected":
                 _ineligible("a frozen set must omit rejected records", file=row.file, line=row.line)
             _require_eligible(row.data["provenance"], file=row.file, line=row.line)
@@ -1383,7 +1797,7 @@ def validate_judgment_set(
     unjudged = unjudged_pool_rows(
         [row.data for row in names["pools"]], document_judged, passage_ids
     )
-    return _summary(
+    summary = _summary(
         manifest,
         queries,
         names["documents"],
@@ -1391,6 +1805,9 @@ def validate_judgment_set(
         names["pools"],
         unjudged=len(unjudged),
     )
+    if "negative_query_counts" in manifest:
+        summary["negative_queries"] = len(_eligible_queries(negatives))
+    return summary
 
 
 def _validate_pool_panel(
@@ -1444,7 +1861,23 @@ def _validate_exposure(manifest: dict[str, Any]) -> None:
         _bad("a full set test_exposure must be unexposed or exposed", file="judgment-set.json", field="test_exposure")
 
 
-def freeze_split(draft_dir: Path) -> dict[str, Any]:
+def _family_corpus(manifest: dict[str, Any], corpus_root: Path | None) -> _Corpus | None:
+    """The corpus that a set split by family is checked against; else none."""
+
+    if "split_by" not in manifest:
+        return None
+    if corpus_root is None:
+        _bad(
+            "a set split by family needs the corpus: pass --corpus <dir>",
+            file="judgment-set.json",
+            field="split_by",
+        )
+    corpus = _load_corpus(Path(corpus_root))
+    _check_compatible(manifest, corpus)
+    return corpus
+
+
+def freeze_split(draft_dir: Path, corpus_root: Path | None = None) -> dict[str, Any]:
     """Freeze query membership and intended splits (SPEC-0004 section 5.4)."""
 
     root = Path(draft_dir)
@@ -1452,36 +1885,45 @@ def freeze_split(draft_dir: Path) -> dict[str, Any]:
     _check_manifest(manifest, root)
     if manifest["state"] != "draft":
         _bad("freeze-split requires state = draft", file="judgment-set.json", field="state")
-    names = _load_draft(root, require_qrels=False)
+    corpus = _family_corpus(manifest, corpus_root)
+    names = _load_draft(root, manifest, require_qrels=False)
     queries = _validate_queries(names["queries"], manifest)
-    for row in names["queries"]:
+    negatives = _validate_negatives(names["negatives"], manifest, queries)
+    for row in names["queries"] + names["negatives"]:
         if row.data["provenance"]["state"] != "rejected":
             _require_eligible(row.data["provenance"], file=row.file, line=row.line)
-    _validate_assignment(queries, manifest)
-    _validate_minima(queries, manifest)
+    if corpus is not None:
+        # The targets of the questions come from the judgments.
+        passage_grades, passage_ids = _validate_passage_qrels(
+            names["passages"], manifest, queries, corpus
+        )
+        _validate_document_qrels(
+            names["documents"], manifest, queries, corpus, passage_grades, passage_ids, names["pools"]
+        )
+    _require_agreement(names["queries"] + names["negatives"] + names["documents"] + names["passages"])
+    _validate_split(
+        queries, manifest, names["documents"], [], corpus, file="queries.draft.jsonl"
+    )
+    _validate_minima(queries, manifest, negatives)
     if names["pools"]:
         _ineligible(
             "split freeze must precede run pooling",
             file=names["pools"][0].file,
             line=names["pools"][0].line,
         )
-    _check_reviewers(root, [row.data for row in names["queries"]])
-    split_rows = _split_query_rows(queries, manifest)
+    _check_reviewers(root, [row.data for row in names["queries"] + names["negatives"]])
     frozen = dict(manifest)
     frozen["state"] = "split_frozen"
-    frozen["query_counts"] = {
-        split: sum(1 for query in _eligible_queries(queries) if query["split"] == split)
-        for split in SPLITS
-    }
-    frozen["query_file_sha256"] = {
-        split: sha256_bytes(jsonl_bytes(rows)) for split, rows in split_rows.items()
-    }
+    frozen["query_counts"] = _split_counts(queries)
+    if "negative_query_counts" in manifest:
+        frozen["negative_query_counts"] = _split_counts(negatives)
+    frozen["query_file_sha256"] = _query_digests(queries, negatives, manifest)
     frozen["file_sha256"] = {}
     write_json_file(root / "judgment-set.json", frozen)
     return _summary(frozen, queries, [], [], [])
 
 
-def publish(draft_dir: Path, output_dir: Path) -> str:
+def publish(draft_dir: Path, output_dir: Path, corpus_root: Path | None = None) -> str:
     """Publish a split-frozen draft as an immutable frozen judgment set."""
 
     root = Path(draft_dir)
@@ -1496,30 +1938,41 @@ def publish(draft_dir: Path, output_dir: Path) -> str:
             file="judgment-set.json",
             field="state",
         )
-    names = _load_draft(root, require_qrels=True)
+    corpus = _family_corpus(manifest, corpus_root)
+    names = _load_draft(root, manifest, require_qrels=True)
     queries = _validate_queries(names["queries"], manifest)
-    for row in names["queries"]:
+    negatives = _validate_negatives(names["negatives"], manifest, queries)
+    for row in names["queries"] + names["negatives"]:
         state = row.data["provenance"]["state"]
         if state != "rejected":
             _require_eligible(row.data["provenance"], file=row.file, line=row.line)
     passage_grades, passage_ids = _validate_passage_qrels(
-        names["passages"], manifest, queries, None
+        names["passages"], manifest, queries, corpus
     )
     _validate_document_qrels(
-        names["documents"], manifest, queries, None, passage_grades, passage_ids
+        names["documents"], manifest, queries, corpus, passage_grades, passage_ids, names["pools"]
     )
-    _validate_pools(names["pools"], manifest, queries, None)
+    _validate_pools(names["pools"], manifest, queries, corpus)
+    _require_agreement(names["queries"] + names["negatives"] + names["documents"] + names["passages"])
     _check_reviewers(
         root,
-        [row.data for row in names["queries"] + names["documents"] + names["passages"]],
+        [
+            row.data
+            for row in names["queries"]
+            + names["negatives"]
+            + names["documents"]
+            + names["passages"]
+        ],
     )
     for row in names["documents"] + names["passages"]:
         state = row.data["provenance"]["state"]
         if state != "rejected":
             _require_eligible(row.data["provenance"], file=row.file, line=row.line)
-    _validate_assignment(queries, manifest)
-    _validate_minima(queries, manifest)
-    _validate_query_hashes(queries, manifest)
+    _validate_split(
+        queries, manifest, names["documents"], names["pools"], corpus, file="queries.draft.jsonl"
+    )
+    _validate_minima(queries, manifest, negatives)
+    _validate_query_hashes(queries, negatives, manifest)
     _validate_pool_panel({**manifest, "state": "frozen"}, queries, names["pools"])
 
     split_rows = _split_query_rows(queries, manifest)
@@ -1590,10 +2043,11 @@ def publish(draft_dir: Path, output_dir: Path) -> str:
 
     frozen = dict(manifest)
     frozen["state"] = "frozen"
-    frozen["query_counts"] = {
-        split: sum(1 for query in _eligible_queries(queries) if query["split"] == split)
-        for split in SPLITS
-    }
+    frozen["query_counts"] = _split_counts(queries)
+    if "negative_query_counts" in manifest:
+        for split, rows in _split_negative_rows(negatives).items():
+            files[f"negative_queries.{split}.jsonl"] = jsonl_bytes(rows)
+        frozen["negative_query_counts"] = _split_counts(negatives)
     frozen["file_sha256"] = {name: sha256_bytes(data) for name, data in files.items()}
     frozen["test_exposure"] = "not-applicable" if _is_smoke(manifest) else "unexposed"
 
@@ -1622,3 +2076,89 @@ def publish(draft_dir: Path, output_dir: Path) -> str:
             file=output.name,
         ) from exc
     return sha256_bytes(pretty_json_bytes(frozen))
+
+
+def _turn(question_id: str) -> tuple[int, str]:
+    """The place of a question in the order in which ``trim`` keeps them."""
+
+    number = re.search(r"\d*$", question_id).group()
+    return int(number or 0), question_id
+
+
+def trim(draft_dir: Path, *, per_kind: int | None = None) -> dict[str, Any]:
+    """Cut a reviewed draft to one number of questions of each kind (R31).
+
+    Each kind keeps in each split its first accepted questions, ordered by the
+    number at the end of the ID and then by the ID. So do the questions without
+    an answer: their reasons take turns. Nothing that stays is changed.
+    """
+
+    root = Path(draft_dir)
+    manifest = _load_manifest(root)
+    _check_manifest(manifest, root)
+    if manifest["state"] != "draft":
+        _bad("trim requires state = draft", file="judgment-set.json", field="state")
+    if "split_by" not in manifest:
+        _bad("trim works on a set split by family", file="judgment-set.json", field="split_by")
+    if per_kind is not None and per_kind < 1:
+        _bad("--per-kind must be 1 or more", file="judgment-set.json")
+    names = _load_draft(root, manifest, require_qrels=False)
+    queries = _validate_queries(names["queries"], manifest)
+    negatives = _validate_negatives(names["negatives"], manifest, queries)
+    passage_grades, passage_ids = _validate_passage_qrels(
+        names["passages"], manifest, queries, None
+    )
+    _validate_document_qrels(
+        names["documents"], manifest, queries, None, passage_grades, passage_ids, names["pools"]
+    )
+    _validate_pools(names["pools"], manifest, queries, None)
+    _require_agreement(names["queries"] + names["negatives"] + names["documents"] + names["passages"])
+
+    accepted: dict[tuple[str, str], list[str]] = {
+        (kind, split): [] for kind in KINDS for split in SPLITS
+    }
+    for question in [*queries.values(), *negatives.values()]:
+        if question["provenance"]["state"] in ("verified", "adjudicated"):
+            accepted.setdefault((question["kind"], question["split"]), []).append(question["_id"])
+    # A number below the smallest group of such a set would cut every kind to a
+    # set that no `freeze-split` accepts. A smaller one, for a trial, is asked for.
+    number = per_kind or max(
+        FAMILY_SET_MINIMUM, min(len(accepted[kind, split]) for kind in KINDS for split in SPLITS)
+    )
+    for kind in KINDS:
+        for split in SPLITS:
+            if len(accepted[kind, split]) < number:
+                _bad(
+                    f"{kind} has {len(accepted[kind, split])} accepted question(s) in {split}, "
+                    f"fewer than {number}",
+                    file="queries.draft.jsonl",
+                    field="kind",
+                )
+    kept = {
+        question_id
+        for ids in accepted.values()
+        for question_id in sorted(ids, key=_turn)[:number]
+    }
+
+    # The questions go last: after a stop in between, no row names a question
+    # that is gone, and a second run finishes the work.
+    for part, name, key in (
+        ("documents", DRAFT_FILES[1], "query_id"),
+        ("passages", DRAFT_FILES[2], "query_id"),
+        ("pools", DRAFT_FILES[3], "query_id"),
+        ("negatives", NEGATIVE_DRAFT_FILE, "_id"),
+        ("queries", DRAFT_FILES[0], "_id"),
+    ):
+        if (root / name).is_file():
+            write_bytes(
+                root / name,
+                jsonl_bytes(row.data for row in names[part] if row.data[key] in kept),
+            )
+    return {
+        "judgment_set_id": manifest["judgment_set_id"],
+        "per_kind": number,
+        "kept": len(kept & set(queries)),
+        "removed": len(set(queries) - kept),
+        "negative_kept": len(kept & set(negatives)),
+        "negative_removed": len(set(negatives) - kept),
+    }

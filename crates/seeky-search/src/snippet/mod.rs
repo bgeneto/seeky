@@ -18,7 +18,7 @@
 //! 2. the active [`seeky_core::SnippetScorer`] scores at most
 //!    `max_sentences_examined` of them, failing open to the heuristic (R16, R26);
 //! 3. [`window`] picks and clips the window in characters (R6);
-//! 4. [`highlight`] maps folded matches back to the original byte ranges (R9);
+//! 4. [`highlight`] takes the places of the words of the query in the passage (R9);
 //! 5. the snippet is emitted with a locator carried through unchanged (R21).
 
 mod offsets;
@@ -37,7 +37,7 @@ pub use scorer::{
 
 use seeky_core::{
     CancelToken, DegradeReason, Highlight, InferError, PassageSpan, Snippet, SnippetConfig,
-    SnippetError, SnippetOptions, SnippetRequest, SnippetScorer, SnippetStrategy,
+    SnippetError, SnippetOptions, SnippetQuery, SnippetRequest, SnippetScorer, SnippetStrategy,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -160,10 +160,16 @@ pub fn extract(
     }
 
     let (scores, strategy, degraded) =
-        score_sentences(request.query, &sentence_texts, options, config)?;
+        score_sentences(&request.query, &sentence_texts, options, config)?;
 
-    let content = scorer::content_keys(request.lexical_keys);
-    let found = highlight::matches(&chars, &content, config.highlight_folded);
+    // R3: every edge of a highlight and of the window is a grapheme boundary.
+    let boundaries = grapheme_boundaries(passage_text);
+    let found = highlight::matches(
+        request.query.words,
+        &chars,
+        &boundaries,
+        config.highlight_folded,
+    );
     let first_match = found.first().map(|hit| hit.start);
     let selected = window::select(
         &chars,
@@ -174,9 +180,7 @@ pub fn extract(
         first_match,
     );
 
-    // R3: window edges are grapheme boundaries; a combining mark, a jamo
-    // syllable, or a ZWJ sequence is never split.
-    let boundaries = grapheme_boundaries(passage_text);
+    // A combining mark, a jamo syllable, or a ZWJ sequence is never split.
     let char_len = u32::try_from(chars.len()).unwrap_or(u32::MAX);
     let window_start = grapheme_floor(&boundaries, selected.start);
     let window_end = grapheme_ceil(&boundaries, selected.end).min(char_len);
@@ -225,8 +229,6 @@ pub fn extract(
             kind: hit.kind,
         });
     }
-    highlights.sort_by_key(|highlight| (highlight.start_utf8, highlight.end_utf8));
-    highlights.dedup_by_key(|highlight| (highlight.start_utf8, highlight.end_utf8));
 
     let snippet = Snippet {
         start_utf8: u32::try_from(snippet_start).unwrap_or(u32::MAX),
@@ -252,8 +254,7 @@ pub fn extract(
 ///
 /// [`SnippetError::Cancelled`] only.
 pub fn extract_many(
-    query: &str,
-    lexical_keys: &[String],
+    query: SnippetQuery<'_>,
     items: &[PassageInput<'_>],
     depth: usize,
     options: &ExtractOptions<'_>,
@@ -282,7 +283,6 @@ pub fn extract_many(
         poll(options.cancel)?;
         let request = SnippetRequest {
             query,
-            lexical_keys,
             document_text: item.document_text,
             passage: &item.passage,
             passage_rank: item.passage_rank,
@@ -323,7 +323,7 @@ pub fn extract_many(
 
 /// Score the candidate sentences with the configured scorer, failing open.
 fn score_sentences(
-    query: &str,
+    query: &SnippetQuery<'_>,
     sentences: &[&str],
     options: &ExtractOptions<'_>,
     config: &SnippetConfig,

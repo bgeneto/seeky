@@ -119,6 +119,8 @@ fn indexer_spans_contain_no_sentinels() -> TestResult {
     let search = SearchRequest {
         query: "private words".into(),
         limit: None,
+        utc_offset_minutes: None,
+        typing: false,
     };
 
     // Both lanes read every file, and the last pages are those of the scan.

@@ -11,17 +11,19 @@
 #![deny(unsafe_code)]
 
 mod analyzer;
-mod bm25;
 mod cache_orphans;
 mod checks;
 mod codec;
 mod db;
+mod derived_sets;
 mod error;
+mod evidence;
 mod exit;
+mod file_texts;
 #[cfg(feature = "filename-challenger")]
 mod filename_challenger;
 mod flat_vector;
-mod function_words;
+mod fold;
 mod generations;
 mod high_df;
 mod history;
@@ -29,6 +31,7 @@ mod index;
 pub mod jobs;
 mod lexical_merge;
 mod mmap;
+mod names;
 mod ocr;
 mod page_check;
 mod reader;
@@ -46,6 +49,7 @@ mod vector_challenger;
 mod writer;
 
 use rusqlite::Connection;
+use seeky_core::function_words;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
@@ -58,9 +62,11 @@ pub use analyzer::{
 pub use checks::CheckReport;
 pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
-    PassageRecord, PassageView, StaleSelector, UnitKind,
+    NoTextRecord, PassageRecord, PassageView, StaleSelector, UnitKind,
 };
+pub use derived_sets::{DATA_VECTOR_BATCH, DerivedSet};
 pub use exit::StoreShutdown;
+pub use file_texts::FileText;
 
 /// Fold a filename or filename query term with the store's shared R45 fold
 /// (NFC, Unicode lowercase, Latin diacritics stripped, non-Latin scripts
@@ -68,7 +74,7 @@ pub use exit::StoreShutdown;
 #[must_use]
 pub fn fold_filename_text(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
-    bm25::fold_into(text, &mut folded);
+    fold::fold_into(text, &mut folded);
     folded
 }
 #[cfg(feature = "filename-challenger")]
@@ -282,7 +288,33 @@ pub struct StoreConfig {
     /// Open without the checks that read the whole index; the caller runs
     /// [`Store::run_deferred_checks`] afterwards (ADR-0096).
     pub defer_checks: bool,
+    /// What one reading of a document gives at most, which the repair of the
+    /// identities of an older index asks (SPEC-0006-R71).
+    pub one_reading: OneReading,
 }
+
+/// What one reading of a document gives at most; a document beyond it was read
+/// in parts. Whoever extracts passes its limits: the store has none of its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OneReading {
+    /// Characters of text.
+    pub max_chars: u64,
+    /// Pages.
+    pub max_pages: u32,
+}
+
+impl Default for OneReading {
+    fn default() -> Self {
+        Self {
+            max_chars: u64::MAX,
+            max_pages: u32::MAX,
+        }
+    }
+}
+
+/// Files that one transaction of the repair of the identities does at most, so
+/// that a commit of the indexer waits only briefly.
+pub const FILE_IDENTITY_BATCH: usize = 256;
 
 impl Default for StoreConfig {
     fn default() -> Self {
@@ -295,6 +327,7 @@ impl Default for StoreConfig {
             min_free_bytes: 1024 * 1024 * 1024,
             backends: BackendDefaults::default(),
             defer_checks: false,
+            one_reading: OneReading::default(),
         }
     }
 }
@@ -405,10 +438,17 @@ pub struct TestHooks {
     /// Minimum corpus size for high-DF pruning (ADR-0070). `None` keeps the
     /// shipped 1,000 passages. Test seam only.
     pub high_df_min_passages: Option<u64>,
+    /// Passages that a search for common words only reads (SPEC-0010-R95).
+    /// `None` keeps the shipped 20,000. Test seam only.
+    pub common_words_passages: Option<usize>,
     /// Counts the `PRAGMA incremental_vacuum` statements the writer issues, so
     /// a test can prove the bounded vacuum is not redundant (SPEC-0007-R54).
     /// Test seam only.
     pub vacuum_statements: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Pages that the writer frees right after a removal (SPEC-0007-R54).
+    /// `None` keeps the shipped 4,096; `0` leaves them all to the idle tick.
+    /// Test seam only.
+    pub vacuum_after_delete_pages: Option<u32>,
     /// Counts `fts5vocab` high-DF scans the writer performs. A startup test
     /// asserts that a valid persisted memo needs zero scans.
     /// Test seam only.
@@ -616,7 +656,7 @@ pub(crate) struct StoreInner {
     pub(crate) high_df: high_df::HighDfCache,
     /// Snapshot-pinned folded filename table for `FilenameScoring::Scored`
     /// (ADR-0083 Decision 5).
-    pub(crate) folded_filenames: db::FoldedFilenameCache,
+    pub(crate) folded_filenames: names::NameTableCache,
     pub(crate) hooks: TestHooks,
     /// Checks this open still owes (ADR-0096).
     pub(crate) checks: checks::Checks,
@@ -1007,7 +1047,12 @@ impl Store {
                 .high_df_min_passages
                 .unwrap_or(high_df::MIN_PASSAGES_FOR_PRUNING),
         )
-        .with_scan_counter(hooks.high_df_scans.clone());
+        .with_scan_counter(hooks.high_df_scans.clone())
+        .with_common_words_passages(
+            hooks
+                .common_words_passages
+                .unwrap_or(high_df::COMMON_WORDS_PASSAGES),
+        );
         let high_df_started = std::time::Instant::now();
         let loaded_memos = match high_df.load_persisted(&connection) {
             Ok(loaded) => loaded,
@@ -1063,7 +1108,7 @@ impl Store {
             external: hooks.external.clone(),
             backend_counts,
             high_df,
-            folded_filenames: db::FoldedFilenameCache::default(),
+            folded_filenames: names::NameTableCache::default(),
             hooks,
             checks: checks::Checks::new(pages_deferred, lexical_deferred),
             history_deleted: Arc::new(AtomicBool::new(history_deleted_on_open)),
@@ -1112,7 +1157,9 @@ impl Store {
     /// Does nothing while the page check is owed; the check asks again when it
     /// passes (SPEC-0006-R61).
     pub fn warm_high_df(&self) {
-        let _ = self.writer.submit(WriteCommand::WarmHighDf);
+        let _ = self
+            .writer
+            .submit(WriteCommand::WarmHighDf { exact: false });
     }
 
     /// Checkpoint the database and refresh the clean-shutdown stamp (ADR-0095).
@@ -1223,6 +1270,14 @@ impl Store {
             commit_seq,
             &self.inner.folded_filenames,
         ))
+    }
+
+    /// Read snapshots that are open now, so that a test can see that a search
+    /// holds none (SPEC-0002-R31; not a public contract).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn open_snapshots(&self) -> usize {
+        self.inner.readers.open_snapshots.load(Ordering::Relaxed)
     }
 
     /// Monotonic counter bumped whenever job-queue membership or ordering
@@ -2142,7 +2197,8 @@ mod memory_relief_tests {
                 seeky_core::UnitFilter::All,
                 10,
             )
-            .expect("old search");
+            .expect("old search")
+            .files;
         assert_eq!(old_hits.len(), 1);
         assert!(store.inner.folded_filenames.is_populated());
 
@@ -2157,7 +2213,8 @@ mod memory_relief_tests {
                 seeky_core::UnitFilter::All,
                 10,
             )
-            .expect("new search");
+            .expect("new search")
+            .files;
         assert_eq!(new_hits.len(), 2);
 
         // Old snapshot still sees only its committed state (1 file), even after
@@ -2171,7 +2228,8 @@ mod memory_relief_tests {
                 seeky_core::UnitFilter::All,
                 10,
             )
-            .expect("old search again");
+            .expect("old search again")
+            .files;
         assert_eq!(old_hits_again.len(), 1);
 
         drop(old_snap);

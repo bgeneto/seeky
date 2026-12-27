@@ -1,13 +1,12 @@
 // Adaptive intent-aware live search and two-tier rerank gating
-// (SPEC-0014-R23 v0.20, SPEC-0014-R75). Every timer test uses an injected
+// (SPEC-0014-R23 v0.20, SPEC-0014-R147). Every timer test uses an injected
 // deterministic clock and scheduler — zero wall-clock sleeps.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { createDesktopApi } from "../../src/api/desktop.ts";
+import { createDesktopApi, utcOffsetMinutes } from "../../src/api/desktop.ts";
 import type { SearchUpdate } from "../../src/api/types.ts";
 import { createSearchController } from "../../src/search/controller.ts";
-import { SEARCH_HISTORY_DWELL_MS } from "../../src/search/historyCommit.ts";
 import {
   LIVE_SUBMIT_CONFIG,
   initialLiveSubmitState,
@@ -229,7 +228,6 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
       "in:",
       "after:",
       "before:",
-      "size:",
     ]) {
       assert.equal(
         isIncompleteQuery(draft),
@@ -251,6 +249,145 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
         `expected complete: ${JSON.stringify(draft)}`,
       );
     }
+  });
+
+  test("a_date_word_without_a_value_holds_the_search", () => {
+    // SPEC-0014-R133: the value of the word is still to come.
+    for (const draft of [
+      "report date:",
+      "report Date:",
+      "after:",
+      "report before:",
+      "report in:",
+      "report ext:",
+    ]) {
+      const planned = planLiveSubmit(initialLiveSubmitState(), {
+        draft,
+        kind: "type",
+        filtersKey: "null",
+        rerankEnabled: false,
+        nowMs: 1000,
+      });
+      assert.deepEqual(planned.intent, { kind: "none" }, draft);
+    }
+    // No `size:` filter exists, so nothing waits for its value.
+    for (const draft of ["report date:2024", "report 2024-03-01", "size:"]) {
+      assert.equal(isIncompleteQuery(draft), false, draft);
+    }
+  });
+
+  test("a_search_sends_the_offset_from_utc", async (t) => {
+    // SPEC-0014-R133, SPEC-0002-R72. `getTimezoneOffset` counts to the west,
+    // the engine counts to the east.
+    let toTheWest = 180;
+    t.mock.method(Date.prototype, "getTimezoneOffset", () => toTheWest);
+    const fake = fakeDesktopTransport();
+    const api = createDesktopApi(fake.transport);
+    const request = { query: "report", limit: 10, filters: null };
+    await api.startSearch(request, () => {});
+    // The offset of that moment, not of the start of the app.
+    toTheWest = -330;
+    await api.startSearch(request, () => {});
+    toTheWest = 0;
+    await api.startSearch(request, () => {});
+    assert.deepEqual(
+      fake.invocations
+        .filter((call) => call.command === "start_search")
+        .map((call) => call.args?.utcOffsetMinutes),
+      [-180, 330, 0],
+    );
+    assert.equal(utcOffsetMinutes(new Date()), 0);
+  });
+
+  test("only_a_search_that_starts_by_itself_says_typing", async () => {
+    // SPEC-0014-R135.
+    const fake = fakeDesktopTransport({ searchHistoryEnabled: true });
+    const api = createDesktopApi(fake.transport);
+    const clock = createFakeClock(1000);
+    let rerankOn = true;
+    const controller = createSearchController(api, {
+      nowMs: clock.nowMs,
+      schedule: clock.schedule,
+      isRerankEnabled: () => rerankOn,
+    });
+    controller.start();
+    const sent = () =>
+      fake.invocations
+        .filter((call) => call.command === "start_search")
+        .map((call) => [call.args?.query, call.args?.typing ?? false]);
+    let session = 0;
+    const settle = async () => {
+      clock.advance(1000);
+      await Promise.resolve();
+    };
+    const refined = async () => {
+      session += 1;
+      fake.emitSearch(
+        sent().length - 1,
+        makeUpdate({
+          session_id: session,
+          sequence: 1,
+          stage: "refined",
+          hits: [makeHit("a", 1)],
+          is_final: true,
+        }),
+      );
+      await Promise.resolve();
+      await settle();
+    };
+
+    // The person writes; the pass of the reranker says the same.
+    controller.inputDraft("contr", "typing");
+    await settle();
+    await refined();
+    assert.deepEqual(sent(), [
+      ["contr", true],
+      ["contr", true],
+    ]);
+
+    // A deletion is writing too. A space at the end ends the word.
+    rerankOn = false;
+    controller.inputDraft("cont", "delete");
+    await settle();
+    controller.inputDraft("nota ", "typing");
+    await settle();
+    // A pasted text is complete.
+    controller.inputDraft("aluguel", "paste");
+    await settle();
+    assert.deepEqual(sent().slice(2), [
+      ["cont", true],
+      ["nota", false],
+      ["aluguel", false],
+    ]);
+
+    // Enter, the history, a change of filters, and a repetition say nothing.
+    const before = sent().length;
+    // Another text: Enter does not start the running search again (R148).
+    controller.setDraft("alugueis");
+    await controller.submit();
+    await controller.activateHistory({
+      id: "1",
+      query: "recibo",
+      filters: {},
+      recorded_at_ms: 0,
+    });
+    await controller.setFilterDraft({
+      ...controller.getState().filterDraft,
+      extensions: ["pdf"],
+    });
+    fake.emitSearch(sent().length - 1, {
+      session_id: 99,
+      cause: "internal",
+    });
+    await controller.retry();
+    const explicit = sent().slice(before);
+    assert.equal(explicit.length, 4);
+    assert.deepEqual(
+      explicit.map(([, typing]) => typing),
+      [false, false, false, false],
+    );
+
+    controller.stop();
   });
 
   test("two_tier_live_search_gates_rerank_until_settle", async () => {
@@ -501,7 +638,7 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
     controller.stop();
   });
 
-  test("auto_submit_records_history_only_after_dwell_or_reveal", async () => {
+  test("auto_submit_records_history_only_after_an_action", async () => {
     const fake = fakeDesktopTransport({ searchHistoryEnabled: true });
     const api = createDesktopApi(fake.transport);
     const clock = createFakeClock(5000);
@@ -534,8 +671,14 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
       "auto submit never records on admission",
     );
 
-    // Waiting past dwell records once.
-    clock.advance(SEARCH_HISTORY_DWELL_MS + 10);
+    // No time records it; an action on a result does.
+    clock.advance(60_000);
+    await Promise.resolve();
+    assert.equal(
+      fake.invocations.filter((c) => c.command === "record_search").length,
+      0,
+    );
+    controller.recordAction(controller.getState().shown);
     await Promise.resolve();
     const recorded = fake.invocations.filter(
       (c) => c.command === "record_search",
@@ -561,7 +704,7 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
       fake.invocations.filter((c) => c.command === "record_search").length,
       1,
     );
-    controller.recordReveal();
+    controller.recordAction(controller.getState().shown);
     await Promise.resolve();
     assert.equal(
       fake.invocations.filter((c) => c.command === "record_search").length,

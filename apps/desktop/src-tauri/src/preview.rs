@@ -1,13 +1,14 @@
 //! Narrow Tauri shell commands for document preview (SPEC-0002 §13, SPEC-0014 §3.13).
 //!
-//! Every command takes only IDs and primitives — never paths, queries, or
-//! document text.
+//! Every command takes only IDs and primitives, never paths. The marks and the
+//! passage of a preview are text of the query and of a document: they are never
+//! logged.
 
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
 use seeky_engine::{
-    PreviewHtml, PreviewInfo, PreviewOffice, PreviewPage, PreviewPageHighlights, PreviewSource,
-    TextContextWindow,
+    Mark, PreviewHtml, PreviewInfo, PreviewOffice, PreviewPage, PreviewPageHighlights,
+    PreviewSource, TextContextWindow,
 };
 use tauri::State;
 use tauri::ipc::Response;
@@ -76,12 +77,12 @@ pub(crate) async fn get_preview_page_highlights(
     state: State<'_, Engine>,
     id: String,
     page: u32,
-    terms: Vec<String>,
+    marks: Vec<Mark>,
 ) -> Result<Option<PreviewPageHighlights>, String> {
     let engine = state.inner().clone();
     run_blocking("get_preview_page_highlights", move || {
         engine
-            .preview_page_highlights(&id, page, &terms)
+            .preview_page_highlights(&id, page, &marks)
             .map_err(|error| error.to_string())
     })
     .await
@@ -106,13 +107,14 @@ pub(crate) async fn get_preview_markdown(
 pub(crate) async fn get_preview_html(
     state: State<'_, Engine>,
     id: String,
-    terms: Vec<String>,
+    marks: Vec<Mark>,
     max_bytes: Option<usize>,
+    passage: Option<String>,
 ) -> Result<Option<PreviewHtml>, String> {
     let engine = state.inner().clone();
     run_blocking("get_preview_html", move || {
         engine
-            .preview_html(&id, &terms, max_bytes)
+            .preview_html(&id, &marks, passage.as_deref(), max_bytes)
             .map_err(|error| error.to_string())
     })
     .await
@@ -242,6 +244,8 @@ mod tests {
                     .search(&seeky_engine::SearchRequest {
                         query: "page".to_string(),
                         limit: Some(5),
+                        utc_offset_minutes: None,
+                        typing: false,
                     })
                     .expect("search");
                 if let Some(hit) = res.hits.first() {
@@ -278,7 +282,14 @@ mod tests {
 
         // Also exercise PDFium highlight extraction on page 1.
         let _ = engine
-            .preview_page_highlights(&doc_id, 1, &["page".to_string()])
+            .preview_page_highlights(
+                &doc_id,
+                1,
+                &[Mark {
+                    text: "page".into(),
+                    start: false,
+                }],
+            )
             .expect("highlights");
 
         tracing::info!(

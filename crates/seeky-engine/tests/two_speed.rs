@@ -12,7 +12,9 @@
 mod common;
 
 use common::volume::Volume;
-use common::{GatedExtraction, NoopEvents, TestDir, config, lexical_engine, write_documents};
+use common::{
+    GatedExtraction, NoopEvents, TestDir, config, lexical_engine, wait_until, write_documents,
+};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, GovernorMode, InferError, JobState, Lane,
     Modality, ModelRole, Precision, ProviderKind, ReindexScope, RelPath, TaggedVector,
@@ -215,18 +217,6 @@ impl TextEmbedder for FakeEmbedder {
 // Harness
 // ---------------------------------------------------------------------------
 
-/// The deadline is for a hang: a loaded machine can be very slow.
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
-
 fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -386,6 +376,8 @@ fn lexical_only_engine_makes_files_findable() -> common::TestResult {
     let by_name = engine.search(&SearchRequest {
         query: "contrato alfa".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         by_name
@@ -398,6 +390,8 @@ fn lexical_only_engine_makes_files_findable() -> common::TestResult {
     let by_words = engine.search(&SearchRequest {
         query: "orçamento aprovado".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         by_words
@@ -449,6 +443,8 @@ fn fast_commit_makes_file_findable_by_name_and_words() -> common::TestResult {
         let by_name = engine.search(&SearchRequest {
             query: "renewal beta".into(),
             limit: Some(5),
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             by_name
@@ -460,6 +456,8 @@ fn fast_commit_makes_file_findable_by_name_and_words() -> common::TestResult {
         let by_words = engine.search(&SearchRequest {
             query: "written notice".into(),
             limit: Some(5),
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             by_words
@@ -676,6 +674,8 @@ fn search_completes_while_semantic_batch_is_embedding() -> common::TestResult {
             let result = search_engine.search(&SearchRequest {
                 query: "written notice".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
+                typing: false,
             });
             let _ = sender.send(result);
         });
@@ -821,6 +821,7 @@ fn companions_commit_in_single_transaction_and_emit_job_finished() -> common::Te
                 .iter()
                 .any(|coverage| coverage.files_total >= 4)
     }));
+    assert!(engine.wait_for_backfills_for_test(Duration::from_secs(20)));
     let before = engine.store_commit_seq_for_test();
     gate.release();
     assert!(wait_until(|| coverage_complete(&engine, 4)));
@@ -1100,6 +1101,8 @@ fn queued_batch_yields_to_interactive_query() -> common::TestResult {
             let _ = query_done.send(search_engine.search(&SearchRequest {
                 query: "renewal".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
+                typing: false,
             }));
         });
         assert!(query_gate.wait_entered(Duration::from_secs(20)));
@@ -1643,6 +1646,8 @@ fn kill_during_fast_commit_replays_job() -> common::TestResult {
     let response = engine.search(&SearchRequest {
         query: "renewal".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(!response.hits.is_empty(), "the replayed commit indexes it");
     engine.shutdown()?;
@@ -2221,6 +2226,8 @@ fn deleted_file_is_absent_from_the_next_snapshot() -> common::TestResult {
         let request = SearchRequest {
             query: query.into(),
             limit: Some(20),
+            utc_offset_minutes: None,
+            typing: false,
         };
         let hits = engine.search(&request)?.hits;
         Ok(hits.iter().any(|hit| hit.path.ends_with("beta.txt")))
@@ -2310,6 +2317,8 @@ fn disk_full_pauses_indexing_and_search_continues() -> common::TestResult {
             let request = SearchRequest {
                 query: query.into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
+                typing: false,
             };
             let hits = engine.search(&request)?.hits;
             Ok(hits.iter().any(|hit| hit.path.contains(query)))
@@ -2357,6 +2366,8 @@ fn partial_semantic_coverage_keeps_lexical_results() -> common::TestResult {
         let request = SearchRequest {
             query: "zirconita".into(),
             limit: Some(5),
+            utc_offset_minutes: None,
+            typing: false,
         };
         let hits = engine.search(&request)?.hits;
         Ok(hits.iter().any(|hit| hit.snippet.contains("zirconita")))

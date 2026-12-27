@@ -73,8 +73,12 @@ impl Reader {
 }
 
 impl ExtractionService for Reader {
-    fn recipe_version(&self, _format: DocumentFormat) -> Option<u32> {
-        Some(self.recipe)
+    fn recipe_versions(
+        &self,
+        _format: DocumentFormat,
+        _extension: &str,
+    ) -> Option<seeky_core::RecipeVersions> {
+        Some(seeky_core::RecipeVersions::same(self.recipe))
     }
 
     fn extract(
@@ -139,6 +143,8 @@ fn finds(engine: &Engine, word: &str) -> bool {
     let request = SearchRequest {
         query: word.to_string(),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     };
     !engine.search(&request).unwrap().hits.is_empty()
 }

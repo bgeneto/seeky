@@ -120,7 +120,9 @@ fn engine_shutdown_has_one_deadline() {
     let watchers = engine.inner.watcher.watchers.lock().expect("lock");
 
     let budget = Duration::from_secs(2);
-    let events = capture(|| engine.shutdown_with_budget(budget));
+    let events = capture(|| {
+        assert!(engine.shutdown_with_budget(budget));
+    });
 
     let waited = |name: &str| {
         let steps = named(&events, "index.shutdown");
@@ -138,6 +140,28 @@ fn engine_shutdown_has_one_deadline() {
     drop(watchers);
     drop(engine);
     dir.open().shutdown().expect("the lock is free");
+}
+
+// A measuring tool opens or deletes the folder next, so it waits longer than the
+// application does at its exit.
+#[test]
+fn a_tool_waits_for_the_end_of_the_exit() {
+    let dir = Scratch::new("tool-exit");
+    let engine = dir.open();
+    let (release, thread) = stuck_thread();
+    *engine.inner.store_checks.lock().expect("lock") = Some(thread);
+    let of_the_application = SchedulerConfig::default().shutdown_budget_ms;
+
+    let started = Instant::now();
+    let exit = std::thread::spawn(move || engine.shutdown_and_wait());
+    while started.elapsed() < Duration::from_millis(of_the_application + 500) {
+        assert!(!exit.is_finished(), "left the worker behind");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(release);
+
+    exit.join().expect("no panic").expect("closed");
+    dir.open().shutdown_and_wait().expect("the lock is free");
 }
 
 // SPEC-0007-R67: the steps after a failed one still run, down to the lock.

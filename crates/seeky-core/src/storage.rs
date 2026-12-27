@@ -13,6 +13,9 @@
 use serde::{Deserialize, Serialize};
 
 pub use crate::infer::{ChannelId, Metric, Modality, SpaceRecipe};
+use crate::{Concept, ConceptKind, WordStart};
+use std::fmt;
+use std::sync::Arc;
 
 /// Internal, stable file identifier (renames keep it).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -256,8 +259,8 @@ impl FileSet {
 /// (SPEC-0006 section 4.5).
 #[derive(Clone, Debug)]
 pub struct ChunkContext {
-    /// Passage identifier.
-    pub chunk_id: i64,
+    /// The unit that this context belongs to.
+    pub unit: UnitRef,
     /// Public opaque document identifier.
     pub doc_id: String,
     /// File title.
@@ -327,6 +330,9 @@ pub enum UnitRef {
     Passage(PassageId),
     /// A visual unit of an image-modality channel.
     Visual(VisualUnitId),
+    /// A file without a passage, found by its name (SPEC-0006-R72). It is a
+    /// result of the text path: it has a name, but no text and no vector.
+    File(FileId),
 }
 
 impl UnitRef {
@@ -334,8 +340,30 @@ impl UnitRef {
     #[must_use]
     pub fn modality(self) -> Modality {
         match self {
-            Self::Passage(_) => Modality::Text,
+            Self::Passage(_) | Self::File(_) => Modality::Text,
             Self::Visual(_) => Modality::Image,
+        }
+    }
+
+    /// The passage of this unit, or `None` for every other kind of unit.
+    ///
+    /// Digests, vectors, and hydration exist for passages only, and are asked
+    /// for through this.
+    #[must_use]
+    pub fn passage(self) -> Option<PassageId> {
+        match self {
+            Self::Passage(id) => Some(id),
+            Self::Visual(_) | Self::File(_) => None,
+        }
+    }
+
+    /// The file of a unit without a passage, or `None` for every other kind of
+    /// unit.
+    #[must_use]
+    pub fn file(self) -> Option<FileId> {
+        match self {
+            Self::File(id) => Some(id),
+            Self::Passage(_) | Self::Visual(_) => None,
         }
     }
 
@@ -345,7 +373,98 @@ impl UnitRef {
         match self {
             Self::Passage(id) => id.0,
             Self::Visual(id) => id.0,
+            Self::File(id) => id.0,
         }
+    }
+}
+
+/// One file that the filename index returns (SPEC-0006-R72).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NameHit {
+    /// The file of the name.
+    pub file: FileId,
+    /// The first passage of the file, or [`UnitRef::File`] when it has none.
+    pub unit: UnitRef,
+    /// Finite score; higher is better.
+    pub score: f32,
+}
+
+/// What a search by names found.
+#[derive(Clone, Default)]
+pub struct NameAnswer {
+    /// Best first (SPEC-0006-R21).
+    pub files: Vec<NameHit>,
+    /// What the search read, kept for the score. `None` from a backend that
+    /// cannot give it (a fake, the substring mode, a challenger).
+    pub evidence: Option<std::sync::Arc<dyn NameEvidence>>,
+}
+
+/// An answer with nothing kept for the score.
+impl From<Vec<NameHit>> for NameAnswer {
+    fn from(files: Vec<NameHit>) -> Self {
+        Self {
+            files,
+            evidence: None,
+        }
+    }
+}
+
+/// Only how much was found (SPEC-0017).
+impl fmt::Debug for NameAnswer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NameAnswer")
+            .field("files", &self.files.len())
+            .field("evidence", &self.evidence.is_some())
+            .finish()
+    }
+}
+
+/// What the names have of the words of one search, for any file of the index,
+/// also one that the search did not return (SPEC-0006-R75). It answers from the
+/// state that the search read.
+pub trait NameEvidence: Send + Sync {
+    /// The counts of `files`, in the order in which they are asked. A file that
+    /// the names do not have gets zeros.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn counts(&self, files: &[FileId]) -> Result<NameCounts, IndexError>;
+}
+
+/// The counts of names and folders for one query (SPEC-0006-R75). A concept is
+/// one of [`FilenameQuery::concepts`].
+#[derive(Clone, Default, PartialEq)]
+pub struct NameCounts {
+    /// Files of the index.
+    pub files: u64,
+    /// Average number of words of a file name without its extension; 0 without
+    /// a file.
+    pub average_words: f64,
+    /// Files of the index that have a passage.
+    pub files_with_text: u64,
+    /// For each concept, in the order of the query, the files whose name or
+    /// folders have it.
+    pub with: Vec<u64>,
+    /// For each asked file, the words of its name without the extension.
+    pub words: Vec<u32>,
+    /// For each asked file and concept, the words of its name that have it: one
+    /// row of `with.len()` numbers for each file.
+    pub in_names: Vec<u32>,
+    /// The same for its folders below the registered folder.
+    pub in_folders: Vec<u32>,
+}
+
+/// Only how many files and concepts the counts are of (SPEC-0017).
+impl fmt::Debug for NameCounts {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NameCounts")
+            .field("files", &self.files)
+            .field("asked", &self.words.len())
+            .field("concepts", &self.with.len())
+            .finish()
     }
 }
 
@@ -372,8 +491,8 @@ pub enum RetrieverKind {
 
 /// Provenance of one first-stage ranking (SPEC-0006-R30).
 ///
-/// Fusion consumes ranks, so a ranking is tagged with where it came from
-/// instead of carrying raw scores that are not comparable across modalities.
+/// A ranking is tagged with where it came from: raw scores are not comparable
+/// across modalities.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct RankingTag {
     /// Retriever that produced the ranking.
@@ -382,42 +501,6 @@ pub struct RankingTag {
     pub channel: ChannelId,
     /// Modality of the ranked units.
     pub modality: Modality,
-}
-
-/// One ranked unit list; only order is normative (SPEC-0006-R27, R30).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TaggedRanking {
-    /// Where the ranking came from.
-    pub tag: RankingTag,
-    /// Units in rank order, best first.
-    pub units: Vec<UnitRef>,
-}
-
-impl TaggedRanking {
-    /// Build a ranking from backend hits, discarding their raw scores.
-    ///
-    /// Scores from different instances (and never from different modalities)
-    /// are not comparable, so fusion keeps only the order the backend
-    /// established (ADR-0023 decision 1.5).
-    #[must_use]
-    pub fn from_scored(tag: RankingTag, hits: &[Scored<UnitRef>]) -> Self {
-        Self {
-            tag,
-            units: hits.iter().map(|hit| hit.unit).collect(),
-        }
-    }
-
-    /// Number of ranked units.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.units.len()
-    }
-
-    /// Whether the ranking is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.units.is_empty()
-    }
 }
 
 /// The units a retrieval may return (SPEC-0006-R22).
@@ -462,28 +545,188 @@ pub struct VectorSpace {
     pub metric: Metric,
 }
 
-/// A normalized lexical query (SPEC-0006 section 4.4).
-#[derive(Clone, Debug)]
+/// The words of a query for the full text (SPEC-0006 section 4.4).
+#[derive(Clone)]
 pub struct LexicalQuery {
-    /// Backend query text; never logged.
-    pub text: String,
+    /// The words with their forms (SPEC-0010-R78), at most
+    /// [`crate::MAX_CONCEPTS`]. Text of the query: never logged.
+    pub concepts: Vec<Concept>,
+    /// The function words that are no concept, folded (SPEC-0010-R81).
+    pub function_words: Vec<String>,
+    /// `k1` and `b` of the scorer (SPEC-0010-R34).
+    pub bm25: Bm25Parameters,
+    /// No limit for common words (ADR-0070, ADR-0104): every word is searched,
+    /// as it is written. For a measurement only; a search of the application
+    /// never sets it.
+    pub every_word: bool,
+    /// The query has a quoted phrase or a strict operator: every passage that
+    /// has one of the words is read, also when all words are common
+    /// (SPEC-0010-R95).
+    pub exact: bool,
+}
+
+impl LexicalQuery {
+    /// A query of the words of `words`, cut at white space: each one is a
+    /// concept with itself as its only form, and every one has `start`. The
+    /// words are taken as folded. For tests and tools; a search takes its
+    /// concepts from the analyzer.
+    #[must_use]
+    pub fn of_words(words: &str, start: WordStart) -> Self {
+        Self {
+            concepts: words
+                .split_whitespace()
+                .map(|word| Concept {
+                    word: word.to_string(),
+                    forms: vec![word.to_string()],
+                    kind: ConceptKind::Word,
+                    start,
+                })
+                .collect(),
+            function_words: Vec::new(),
+            bm25: Bm25Parameters::FTS5_DEFAULT,
+            every_word: false,
+            exact: false,
+        }
+    }
+}
+
+/// The text of the query stays out of logs (SPEC-0017).
+impl fmt::Debug for LexicalQuery {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LexicalQuery")
+            .field("concepts", &self.concepts)
+            .field("function_words", &self.function_words.len())
+            .field("bm25", &self.bm25)
+            .field("every_word", &self.every_word)
+            .field("exact", &self.exact)
+            .finish()
+    }
+}
+
+/// What a search by text read of the words of a query, kept for the score
+/// (SPEC-0006-R76). It holds no read of the store (SPEC-0002-R31): the counts
+/// of the search are in memory, so a later commit changes nothing of them.
+/// Which passages a file has it asks `reader`, so that is as the reader sees
+/// it.
+pub trait TextEvidence: Send + Sync {
+    /// The counts of `passages` and of `files`, each in the order in which
+    /// they are asked. A passage that the search did not match gives `None`,
+    /// and a file that the reader does not have gives zeros.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn counts(
+        &self,
+        passages: &[PassageId],
+        files: &[FileId],
+        reader: &dyn Hydration,
+    ) -> Result<TextCounts, IndexError>;
+
+    /// Every passage of `files` that the search read a word of the query in,
+    /// in no order. One statement for all files, not one for each. A backend
+    /// without this keeps the default: a result then shows the passage that it
+    /// has.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn word_passages(
+        &self,
+        files: &[FileId],
+        reader: &dyn Hydration,
+    ) -> Result<Vec<WordPassage>, IndexError> {
+        let _ = (files, reader);
+        Ok(Vec::new())
+    }
+
+    /// The search read only the newest passages that have one of the words,
+    /// and more passages have one (SPEC-0010-R95). A passage without counts
+    /// may then have the words.
+    fn left_unread(&self) -> bool {
+        false
+    }
+}
+
+/// One passage that has a word of a query.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WordPassage {
+    pub passage: PassageId,
+    pub file: FileId,
+    /// Its number in its file.
+    pub ordinal: u32,
+    /// The places of each concept of the query, in its order.
+    pub counts: Vec<u32>,
+}
+
+/// The counts of the words of a query in passages and files.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextCounts {
+    /// Passages of the instance, matched or not.
+    pub passages: u64,
+    /// Their average length in tokens; 0 without a passage.
+    pub average_tokens: f64,
+    /// For each concept of the query, in its order, the passages that have one
+    /// of its forms; `None` when the search left the word out
+    /// (SPEC-0010-R63) or could not ask for it (shorter than the tokenizer
+    /// matches).
+    pub with: Vec<Option<u64>>,
+    /// For each asked passage its length in tokens; `None` when the search did
+    /// not match it.
+    pub tokens: Vec<Option<u32>>,
+    /// The places of each concept in each asked passage: row by row,
+    /// `with.len()` numbers each.
+    pub in_passages: Vec<u32>,
+    /// For each asked file the number of its passages in the chunking that the
+    /// instance indexes; 0 for a file without text.
+    pub file_passages: Vec<u32>,
+    /// The places of each concept in all passages of each asked file, row by
+    /// row like `in_passages`.
+    pub in_files: Vec<u32>,
+}
+
+/// What a lexical search found.
+#[derive(Clone, Default)]
+pub struct LexicalAnswer {
+    /// Best first (SPEC-0006-R21).
+    pub passages: Vec<Scored<PassageId>>,
+    /// For each concept of the query, in its order, whether its start was
+    /// searched (SPEC-0006-R74).
+    pub by_start: Vec<bool>,
+    /// The counts of the words, when the backend keeps them (SPEC-0006-R76).
+    pub evidence: Option<Arc<dyn TextEvidence>>,
+}
+
+/// Only how much there is, never the counts (SPEC-0017).
+impl fmt::Debug for LexicalAnswer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LexicalAnswer")
+            .field("passages", &self.passages.len())
+            .field("by_start", &self.by_start)
+            .field("evidence", &self.evidence.is_some())
+            .finish()
+    }
 }
 
 /// A strict Boolean/phrase predicate over indexed documents (ADR-0055, SPEC-0010-R59).
 ///
 /// Terms match whole case- and diacritic-folded tokens at document scope;
-/// phrases match contiguous folded token sequences within a passage.
+/// phrases match contiguous folded token sequences within a passage. A term is
+/// kept as typed, because the full text keeps some letters that the fold writes
+/// out (SPEC-0006-R45): each reader folds it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "op")]
 pub enum BooleanExpr {
-    /// Whole folded token present in at least one passage of the document.
+    /// Whole token present in at least one passage of the document.
     Term {
-        /// Folded token; never logged.
+        /// Token as typed; never logged.
         term: String,
     },
-    /// Contiguous sequence of folded tokens present in at least one passage.
+    /// Contiguous sequence of tokens present in at least one passage.
     Phrase {
-        /// Folded tokens in order; never logged.
+        /// Tokens as typed, in order; never logged.
         terms: Vec<String>,
     },
     /// Every child expression must hold for the document.
@@ -524,10 +767,15 @@ impl FilenameScoring {
 }
 
 /// A filename/path query (SPEC-0006 section 4.4).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FilenameQuery {
-    /// Raw query text; the backend tokenizes it.
+    /// The text of the query. The `substring` mode matches it. The `scored`
+    /// mode reads it only for the bonus of an equal stem and of an equal
+    /// extension.
     pub text: String,
+    /// The words of the query with their forms (SPEC-0010-R78). The `scored`
+    /// mode matches these and splits no text.
+    pub concepts: Vec<crate::Concept>,
     /// Scoring mode for `sql-filename` (SPEC-0006-R23, R57; ADR-0083).
     /// External challengers ignore this field.
     pub scoring: FilenameScoring,
@@ -539,17 +787,52 @@ impl FilenameQuery {
     pub fn substring(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            concepts: Vec::new(),
             scoring: FilenameScoring::Substring,
         }
     }
 
-    /// Build a filename query with [`FilenameScoring::Scored`] (SPEC-0006-R57).
+    /// A [`FilenameScoring::Scored`] query of plain words, for tests and tools:
+    /// each word, which holds no sign, is one concept with no other form. The
+    /// analyzer of `seeky-search` reads the query of a person.
     #[must_use]
-    pub fn scored(text: impl Into<String>) -> Self {
+    pub fn scored(words: impl Into<String>) -> Self {
+        let text = words.into();
+        let concepts = text
+            .split_whitespace()
+            .map(|word| {
+                let form = crate::fold(word);
+                let start =
+                    if form.chars().nth(1).is_some() && form.chars().any(char::is_alphabetic) {
+                        crate::WordStart::WhenAlone
+                    } else {
+                        crate::WordStart::Never
+                    };
+                crate::Concept {
+                    word: word.to_owned(),
+                    forms: vec![form],
+                    kind: crate::ConceptKind::Word,
+                    start,
+                }
+            })
+            .collect();
         Self {
-            text: text.into(),
+            text,
+            concepts,
             scoring: FilenameScoring::Scored,
         }
+    }
+}
+
+/// The text of the query stays out of logs (SPEC-0017).
+impl fmt::Debug for FilenameQuery {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FilenameQuery")
+            .field("text_len", &self.text.len())
+            .field("concepts", &self.concepts)
+            .field("scoring", &self.scoring)
+            .finish()
     }
 }
 
@@ -567,9 +850,7 @@ pub struct QueryVector<'a> {
 ///
 /// The values are configuration, per analyzer family, and never a backend
 /// default: a backend that cannot honor a non-default pair fails with
-/// [`IndexError::Backend`] instead of silently substituting its own constants;
-/// the shipped SQLite backend returns [`IndexError::InvalidBm25Parameters`] for
-/// a query form it cannot decompose.
+/// [`IndexError::Backend`] instead of silently substituting its own constants.
 /// The query-time carrier is the reversible choice — it changes no stored data
 /// and starts no generation rebuild — while the same values recorded in a
 /// generation build key would turn every tuning point into a new index.
@@ -613,50 +894,20 @@ pub trait LexicalIndex: Send + Sync {
     /// Identity and capabilities of this instance.
     fn descriptor(&self) -> &BackendDescriptor;
 
-    /// At most `limit` passages, best first (SPEC-0006-R21).
-    ///
-    /// # Errors
-    ///
-    /// The typed index failures of SPEC-0006 section 4.6.
-    fn search(
-        &self,
-        query: &LexicalQuery,
-        filter: UnitFilter<'_>,
-        limit: usize,
-    ) -> Result<Vec<Scored<PassageId>>, IndexError>;
-
-    /// The same ranking with explicit BM25 `k1`/`b` (SPEC-0010-R34).
-    ///
-    /// `None` or [`Bm25Parameters::FTS5_DEFAULT`] runs the backend's as-built
-    /// scorer, so the default path is byte-identical. A non-default pair must be
-    /// honored; a backend that cannot honor it returns a typed error —
-    /// [`IndexError::InvalidBm25Parameters`] for the shipped SQLite backend, or
-    /// [`IndexError::Backend`] with a non-zero code for another backend — rather
-    /// than overriding the caller's values with its own constants.
+    /// At most `limit` passages, best first (SPEC-0006-R21), scored with the
+    /// `k1` and `b` of the query. A backend that cannot honor the pair returns
+    /// a typed error and never uses other values (SPEC-0010-R34).
     ///
     /// # Errors
     ///
     /// The typed index failures of SPEC-0006 section 4.6 and
     /// [`IndexError::InvalidBm25Parameters`].
-    fn search_with_bm25(
+    fn search(
         &self,
         query: &LexicalQuery,
-        bm25: Option<Bm25Parameters>,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<PassageId>>, IndexError> {
-        match bm25 {
-            None => self.search(query, filter, limit),
-            Some(parameters) if parameters.is_default() => self.search(query, filter, limit),
-            Some(parameters) => {
-                parameters.validate()?;
-                Err(IndexError::Backend {
-                    backend: self.descriptor().backend,
-                    code: 1,
-                })
-            }
-        }
-    }
+    ) -> Result<LexicalAnswer, IndexError>;
 
     /// Resolve the exact set of documents matching a strict Boolean/phrase
     /// predicate at document scope (ADR-0055, SPEC-0010-R61).
@@ -679,13 +930,14 @@ pub trait LexicalIndex: Send + Sync {
 
 /// Filename/path retrieval over files (SPEC-0006-R20).
 ///
-/// A file hit is mapped to its ordinal-0 passage by the caller so the fused
+/// A file hit is mapped to its ordinal-0 passage by the caller so the
 /// ranking stays in one unit space (SPEC-0006-R23).
 pub trait FilenameIndex: Send + Sync {
     /// Identity and capabilities of this instance.
     fn descriptor(&self) -> &BackendDescriptor;
 
-    /// At most `limit` files, best first (SPEC-0006-R21).
+    /// At most `limit` files, best first (SPEC-0006-R21), with what the search
+    /// read of the names when the backend can give it (R75).
     ///
     /// # Errors
     ///
@@ -695,7 +947,7 @@ pub trait FilenameIndex: Send + Sync {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError>;
+    ) -> Result<NameAnswer, IndexError>;
 }
 
 /// Dense retrieval inside exactly one embedding space (SPEC-0006-R20, R27).
@@ -718,6 +970,18 @@ pub trait VectorIndex: Send + Sync {
         filter: UnitFilter<'_>,
         limit: usize,
     ) -> Result<Vec<Scored<UnitRef>>, IndexError>;
+
+    /// For each of `units`, whether the instance has its vector, in their order
+    /// and asked once for all of them (SPEC-0010-R86). `None` when the backend
+    /// cannot say; the score then takes it that a passage has one.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn has_vectors(&self, units: &[UnitRef]) -> Result<Option<Vec<bool>>, IndexError> {
+        let _ = units;
+        Ok(None)
+    }
 }
 
 /// One prepared passage change (writer side, SPEC-0006 section 4.4).
@@ -842,12 +1106,92 @@ pub trait VectorIndexWriter: Send {
     fn applied_through(&self) -> ChangeSeq;
 }
 
+/// Where a unit stands in the index (SPEC-0010-R84, R89).
+#[derive(Clone, Eq, PartialEq)]
+pub struct UnitPlace {
+    /// The unit.
+    pub unit: UnitRef,
+    /// Its file.
+    pub file: FileId,
+    /// The number of the passage in its file; 0 for a file without text.
+    pub ordinal: u32,
+    /// The path below the root, with `/`.
+    pub rel_path: String,
+    /// The recorded hash of the text of a passage, when the index has one.
+    pub text_hash: Option<[u8; 32]>,
+}
+
+/// The path stays out of logs (SPEC-0017).
+impl fmt::Debug for UnitPlace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UnitPlace")
+            .field("unit", &self.unit)
+            .field("file", &self.file)
+            .field("ordinal", &self.ordinal)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Hydration seam the search pipeline uses after first-stage retrieval
 /// (SPEC-0006 section 4.5, R11).
 ///
 /// This is not first-stage retrieval: the store implements it for a read
 /// snapshot so the search crate never sees SQL or a `rusqlite` type (R20).
 pub trait Hydration {
+    /// Let go of the reads of the store that are kept from one call to the
+    /// next. A search calls this before it waits for the model (SPEC-0002-R31).
+    /// A store that keeps none keeps the default.
+    fn release_reads(&self) {}
+
+    /// Where each of `units` stands: its file, for a passage its ordinal and
+    /// the recorded hash of its text, and the path below the root. It reads no
+    /// text. One statement for passages and one for files, not one for each
+    /// unit. A unit that the snapshot does not have is left
+    /// out. A store without this keeps the default: the score then has no
+    /// counts of names and of whole files.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures.
+    fn places(&self, units: &[UnitRef]) -> Result<Vec<UnitPlace>, StoreError> {
+        let _ = units;
+        Ok(Vec::new())
+    }
+
+    /// The passages of `files` in the chunking that the index instance
+    /// `instance` holds, each with its file, in no order and in one statement
+    /// (SPEC-0006-R76). With very many files the answer can also have passages
+    /// of other files. A store without this keeps the default: the score then
+    /// has no counts of whole files.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures.
+    fn file_passages(
+        &self,
+        files: &FileSet,
+        instance: i64,
+    ) -> Result<Vec<(PassageId, FileId)>, StoreError> {
+        let _ = (files, instance);
+        Ok(Vec::new())
+    }
+
+    /// [`Self::file_passages`], each also with its number in its file. It is a
+    /// read of its own because the numbers are not in the index of the files.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures.
+    fn numbered_file_passages(
+        &self,
+        files: &FileSet,
+        instance: i64,
+    ) -> Result<Vec<(PassageId, FileId, u32)>, StoreError> {
+        let _ = (files, instance);
+        Ok(Vec::new())
+    }
+
     /// Passage contexts in input order; units absent from the snapshot are
     /// dropped (R11).
     ///
@@ -856,14 +1200,23 @@ pub trait Hydration {
     /// Typed store failures; malformed rows report `Corrupt`.
     fn hydrate(&self, ids: &[PassageId]) -> Result<Vec<ChunkContext>, StoreError>;
 
-    /// The ordinal-0 passage of each file, in input order; `None` when the
-    /// snapshot cannot resolve one (filename channel, R23).
+    /// The context of each file as a unit of its own ([`UnitRef::File`]), in
+    /// input order: its record and its coverage, with no text, page, offsets,
+    /// or locator. Files absent from the snapshot are dropped.
     ///
     /// # Errors
     ///
     /// Typed store failures; malformed rows report `Corrupt`.
-    fn ordinal_zero_passages(&self, files: &[FileId])
-    -> Result<Vec<Option<PassageId>>, StoreError>;
+    fn hydrate_files(&self, files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError>;
+
+    /// The files that match a filter. The pipeline asks before it searches, so
+    /// that a filter typed in the query acts before each retriever cuts its
+    /// list (SPEC-0010-R17).
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures.
+    fn matching_files(&self, filter: &crate::ResolvedFilter) -> Result<FileSet, StoreError>;
 }
 
 /// One passage's recorded content digest, the near-duplicate key of
@@ -909,8 +1262,37 @@ pub struct DocumentDigest {
     pub duplicate_cluster: Option<String>,
 }
 
+/// How many of the other copies of a result are named (SPEC-0002-R73).
+pub const COPIES_NAMED: usize = 20;
+
+/// The files with one identity (SPEC-0006-R71) that a question about some units
+/// reached (SPEC-0010-R76).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CopyGroup {
+    /// Each asked unit of these files with the unit of the shown file that
+    /// stands for it: `None` when the shown file has no equal passage.
+    pub units: Vec<(UnitRef, Option<UnitRef>)>,
+    /// How many files of the asked units are not the shown one.
+    pub joined: usize,
+    /// How many files other than the shown one the request may return.
+    pub others: usize,
+    /// The first [`COPIES_NAMED`] of them, the best first.
+    pub named: Vec<FileId>,
+}
+
+/// The order of two root-relative paths by their quality (SPEC-0010-R28): fewer
+/// components, then fewer bytes, then byte-wise.
+#[must_use]
+pub fn path_quality_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    let components = |path: &str| path.split('/').filter(|part| !part.is_empty()).count();
+    components(left)
+        .cmp(&components(right))
+        .then_with(|| left.len().cmp(&right.len()))
+        .then_with(|| left.cmp(right))
+}
+
 /// Read-only near-duplicate seam the dedupe stage needs
-/// (SPEC-0010 R28–R32).
+/// (SPEC-0010 R28–R32, R76).
 ///
 /// Like [`Hydration`], this keeps SQL and `rusqlite` types out of
 /// `seeky-search` (SPEC-0006-R20). Every method has an empty default so a
@@ -936,6 +1318,26 @@ pub trait DedupeHydration {
     /// Typed store failures; malformed rows report `Corrupt`.
     fn document_digests(&self, documents: &[String]) -> Result<Vec<DocumentDigest>, StoreError> {
         let _ = documents;
+        Ok(Vec::new())
+    }
+
+    /// The copies among the files of `units` (SPEC-0010-R76).
+    ///
+    /// `units` are those of the lists of a pass, the best placed first.
+    /// `names` is the query as the filename index gets it, and `files` the set
+    /// that the request may return (`None` is every file). A file that has no
+    /// other file with its identity is in no group.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures; malformed rows report `Corrupt`.
+    fn copy_groups(
+        &self,
+        names: &FilenameQuery,
+        units: &[UnitRef],
+        files: Option<&FileSet>,
+    ) -> Result<Vec<CopyGroup>, StoreError> {
+        let _ = (names, units, files);
         Ok(Vec::new())
     }
 
@@ -1195,6 +1597,10 @@ pub enum IndexError {
         /// Backend-specific error code.
         code: i32,
     },
+    /// The search that the read belongs to was cancelled. Nothing is wrong
+    /// with the index (SPEC-0006-R78).
+    #[error("index read cancelled")]
+    Cancelled,
     /// BM25 `k1`/`b` are outside their documented range, or the backend cannot
     /// honor an explicit pair for this query form (SPEC-0010-R34).
     #[error("BM25 parameters are invalid or unsupported for this query")]
@@ -1258,6 +1664,10 @@ pub enum StoreError {
     /// A commit named a job that a removal or another owner already finished.
     #[error("job is no longer pending")]
     StaleJob,
+    /// The search that the read belongs to was cancelled. Nothing is wrong
+    /// with the store (SPEC-0006-R78).
+    #[error("read cancelled")]
+    Cancelled,
     /// A SQLite failure, reduced to its extended result code.
     #[error("sqlite error code {0}")]
     Sqlite(i32),
@@ -1322,6 +1732,14 @@ pub enum StorageEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filename_query_shows_no_text() {
+        let query = FilenameQuery::scored("contrato 2024");
+        let shown = format!("{query:?}");
+        assert!(!shown.contains("contrato"), "{shown}");
+        assert!(!shown.contains("2024"), "{shown}");
+    }
 
     #[test]
     fn change_seq_advances_and_saturates() {
@@ -1415,12 +1833,12 @@ mod tests {
             _query: &LexicalQuery,
             filter: UnitFilter<'_>,
             limit: usize,
-        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+        ) -> Result<LexicalAnswer, IndexError> {
             let allowed = match filter {
                 UnitFilter::All => Vec::new(),
                 UnitFilter::Files(files) => files.ids().to_vec(),
             };
-            Ok(allowed
+            let passages = allowed
                 .iter()
                 .take(limit)
                 .enumerate()
@@ -1428,7 +1846,12 @@ mod tests {
                     unit: PassageId(file.0),
                     score: 1.0 / (index as f32 + 1.0),
                 })
-                .collect())
+                .collect();
+            Ok(LexicalAnswer {
+                passages,
+                by_start: Vec::new(),
+                evidence: None,
+            })
         }
     }
 
@@ -1446,17 +1869,58 @@ mod tests {
         };
         let files = FileSet::new(vec![FileId(3), FileId(1), FileId(3)]);
         assert_eq!(files.ids(), [FileId(1), FileId(3)]);
+        let query = LexicalQuery::of_words("x", WordStart::Never);
         let hits = backend
-            .search(
-                &LexicalQuery { text: "x".into() },
-                UnitFilter::Files(&files),
-                10,
-            )
-            .expect("search");
+            .search(&query, UnitFilter::Files(&files), 10)
+            .expect("search")
+            .passages;
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].unit, PassageId(1));
         assert!(hits.windows(2).all(|pair| pair[0].score >= pair[1].score));
         assert_eq!(backend.descriptor().kind, IndexKind::Lexical);
+    }
+
+    // SPEC-0010-R34: a bad pair is never clamped.
+    #[test]
+    fn out_of_range_parameters_are_rejected() {
+        for (k1, b) in [
+            (-0.1, 0.75),
+            (f64::NAN, 0.75),
+            (1.2, -0.1),
+            (1.2, 1.1),
+            (1.2, f64::INFINITY),
+        ] {
+            let parameters = Bm25Parameters { k1, b };
+            assert!(parameters.validate().is_err(), "{parameters:?}");
+        }
+        assert!(Bm25Parameters::FTS5_DEFAULT.validate().is_ok());
+    }
+
+    // SPEC-0017: the evidence holds the counts of files.
+    #[test]
+    fn debug_of_a_lexical_answer_says_only_how_much_there_is() {
+        let answer = LexicalAnswer {
+            passages: vec![Scored {
+                unit: PassageId(7041),
+                score: 1.5,
+            }],
+            by_start: vec![true],
+            evidence: None,
+        };
+        assert_eq!(
+            format!("{answer:?}"),
+            "LexicalAnswer { passages: 1, by_start: [true], evidence: false }"
+        );
+    }
+
+    #[test]
+    fn debug_of_a_lexical_query_prints_no_text() {
+        // SPEC-0017.
+        let mut query = LexicalQuery::of_words("contrato", WordStart::Typing);
+        query.function_words = vec!["sobre".into()];
+        let shown = format!("{query:?}");
+        assert!(!shown.contains("contrato"), "{shown}");
+        assert!(!shown.contains("sobre"), "{shown}");
     }
 
     #[test]
@@ -1491,6 +1955,13 @@ mod tests {
         assert_eq!(UnitRef::Visual(VisualUnitId(2)).id(), 2);
     }
 
+    // ADR-0106: what only a passage has is asked for through this.
+    #[test]
+    fn only_a_passage_unit_has_a_passage() {
+        assert_eq!(UnitRef::Passage(PassageId(7)).passage(), Some(PassageId(7)));
+        assert_eq!(UnitRef::Visual(VisualUnitId(7)).passage(), None);
+    }
+
     // SPEC-0006-R25: the visual-unit vocabulary is closed and round-trips.
     #[test]
     fn visual_unit_kind_round_trips() {
@@ -1503,54 +1974,6 @@ mod tests {
             assert_eq!(VisualUnitKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(VisualUnitKind::parse("video"), None);
-    }
-
-    // SPEC-0006-R30: fusion keeps order and discards raw scores.
-    #[test]
-    fn tagged_ranking_keeps_only_ranks() {
-        let tag = RankingTag {
-            retriever: RetrieverKind::Dense,
-            channel: ChannelId::visual(),
-            modality: Modality::Image,
-        };
-        let first = TaggedRanking::from_scored(
-            tag.clone(),
-            &[
-                Scored {
-                    unit: UnitRef::Visual(VisualUnitId(9)),
-                    score: 0.9,
-                },
-                Scored {
-                    unit: UnitRef::Visual(VisualUnitId(4)),
-                    score: 0.1,
-                },
-            ],
-        );
-        let rescaled = TaggedRanking::from_scored(
-            tag.clone(),
-            &[
-                Scored {
-                    unit: UnitRef::Visual(VisualUnitId(9)),
-                    score: 1.0e6,
-                },
-                Scored {
-                    unit: UnitRef::Visual(VisualUnitId(4)),
-                    score: -3.5,
-                },
-            ],
-        );
-        assert_eq!(first, rescaled);
-        assert_eq!(
-            first.units,
-            vec![
-                UnitRef::Visual(VisualUnitId(9)),
-                UnitRef::Visual(VisualUnitId(4))
-            ]
-        );
-        assert_eq!(first.len(), 2);
-        assert!(!first.is_empty());
-        assert_eq!(first.tag.retriever, RetrieverKind::Dense);
-        assert_eq!(first.tag.modality, Modality::Image);
     }
 
     // SPEC-0006-R25: a visual unit carries its locator, size, and hash.

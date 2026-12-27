@@ -5,7 +5,7 @@
 - **Approved:** delegated reviewer, a separate agent that wrote none of it (llm:claude-opus-5-6, ADR-0029), 2026-12-26, after two rounds
 - **Updated:** 2026-12-26
 - **Branch:** `plan/2026-12-26-one-release-tool`, on top of `plan/2026-12-25-spec-promised-tests-release`
-- **Records:** ADR-0110 (amends ADR-0062 decision 5 and one consequence of ADR-0042); SPEC-0015 v0.10 ([table](#what-happens-to-each-requirement))
+- **Records:** ADR-0120 (amends ADR-0062 decision 5 and one consequence of ADR-0042); SPEC-0015 v0.10 ([table](#what-happens-to-each-requirement))
 
 ## Current state
 
@@ -38,11 +38,11 @@ was built twice and compared.
   the old tool would call, and the findings F82 and F88 of the other plan, which waited for this one.
 - Not in scope: the signature code of `seeky-provision` that the client still has (SPEC-0013);
   signing the installers; the requirements of SPEC-0015 that are `Open` and need a person or an
-  inspection (R3, R4, R13, R15, R19); the GPL library in the AppImage (since accepted: ADR-0116).
+  inspection (R3, R4, R13, R15, R19); the GPL library in the AppImage (since accepted: ADR-0121).
 
 ## Approach and rejected alternatives
 
-**Remove the old tool, and move what is worth keeping into the workflow** ([ADR-0110](../../adr/0110-a-release-is-checked-by-its-workflow.md)).
+**Remove the old tool, and move what is worth keeping into the workflow** ([ADR-0120](../../adr/0120-a-release-is-checked-by-its-workflow.md)).
 
 - `record.py` measures the installers (today a script inside the workflow file) and writes
   `release.json` next to `SHA256SUMS.txt`: version, commit, builds with their tools and images, files
@@ -61,7 +61,7 @@ For the `.deb` and the `.rpm` the list also has what they tell the system: needs
 script stops the release at once, because Seeky has none. The job `assemble` compares the lists:
 
 - everything in the list must be equal; what is not, or is in one build only, stops the release;
-- only ADR-0110 can declare a difference, of the installer as a whole or of a file that the packer
+- only ADR-0120 can declare a difference, of the installer as a whole or of a file that the packer
   itself makes (the database that `msiexec` leaves in the folder is the installer again). The record
   then says so and names the cause; it never says `reproduced`;
 - when the two machines had different versions of the image, the message says so.
@@ -102,7 +102,7 @@ Rejected:
 
 ### Wave 1 — The workflow writes and checks what the spec promises (F11)
 
-- [x] S1.1 ADR-0110
+- [x] S1.1 ADR-0120
 - [x] S1.2 `record.py measure` replaces the two inline scripts of the bundle job; the budget is
   one constant (R5). Same result as today, plus the tools and the digests of the lock files (R10)
 - [x] S1.3 `assemble` writes `release.json`; it is uploaded and verified with the other files (R1,
@@ -126,7 +126,7 @@ that run the code of the workflow; `spec_tests.py --check` passes with no new li
 - [x] S2.2 The matrix builds each system twice, and `assemble` compares them (R35). The second build
   is not published
 - [x] S2.3 The program that packs the AppImage has a fixed digest (F88), or the reason why not
-- [x] S2.4 A trial on GitHub. Each difference is removed, or declared with its cause in ADR-0110
+- [x] S2.4 A trial on GitHub. Each difference is removed, or declared with its cause in ADR-0120
 - [x] S2.6 What the whole suite showed under load: F106, F107, and F108 of the other plan
 - [x] S2.5 The trial is green on the last commit
 
@@ -139,7 +139,7 @@ that run the code of the workflow; `spec_tests.py --check` passes with no new li
 ## Affected files and modules
 
 `tools/seeky-release/`, `.github/workflows/release.yml`, `docs/specs/SPEC-0015-*.md` and its row in
-the index, `docs/adr/0110-*.md` and its row, the status lines of ADR-0042 and ADR-0062, `crates/seeky-provision/{src/lib.rs,src/trust_report.rs,
+the index, `docs/adr/0120-*.md` and its row, the status lines of ADR-0042 and ADR-0062, `crates/seeky-provision/{src/lib.rs,src/trust_report.rs,
 examples/release_trust.rs,tests/release_trust.rs}`, `tools/seeky-pdfium/{README.md,fetch_pdfium.py,
 tests/}` (they name the old settings), `.github/workflows/ci.yml` (one step), `README.md`,
 `docs/architecture/distribution-and-provisioning.md` (one line), `CHANGELOG.md`, and the table of findings of the
@@ -159,7 +159,7 @@ command, format, or setting changes.)
 - **The second build costs time of the builders**, not of the person who waits: both run at the
   same time. The repository is public, so it costs no money.
 - **The rule is weaker on paper**: no release asks for a report of each budget any more. No release
-  ever did. ADR-0110 says where they are checked.
+  ever did. ADR-0120 says where they are checked.
 - Rollback: revert the commits of a wave. No stored data and no program is touched.
 
 ## Open questions
@@ -172,7 +172,7 @@ None that stops the work.
 
 - By: llm:claude-opus-5-6, after a reviewer who did not write the plan
 - Nine changes were asked for, and all are made. The ones that weigh most: the two decisions that
-  ADR-0110 amends are named; 1.0 still needs every budget and gate; the comparison also sees links,
+  ADR-0120 amends are named; 1.0 still needs every budget and gate; the comparison also sees links,
   rights, and what a package tells the system; and each file of the models is looked for, not only
   the page that should have them.
 - One is made in another way: two versions of the image do not stop a release by themselves. Equal
@@ -203,7 +203,7 @@ None that stops the work.
 
 - 2026-12-26 — llm:claude-opus-5-6 — plan written.
 - 2026-12-26 — llm:claude-opus-5-6 — approved after two rounds of review: nine changes, then six
-  in the text. S1.1 done: ADR-0110 is accepted by the same reviewer. Next: S1.2, S1.3, and S2.1.
+  in the text. S1.1 done: ADR-0120 is accepted by the same reviewer. Next: S1.2, S1.3, and S2.1.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.2, S1.3, S2.1, and S2.2 done, by two other agents, and
   reviewed here. `record.py` measures each installer, compares the two builds, and writes
   `release.json`; `payload.py` lists what is in each installer. The rules were broken one by
@@ -221,11 +221,11 @@ None that stops the work.
 - 2026-12-26 — llm:claude-opus-5-6 — S2.6 done: F106, F107, and F108 are corrected. 1,040 runs
   of the tests of the full disk under load failed 22 times before and never after. The whole
   suite passes: 2,942 tests. The first trial that built everything twice (51978302736) found one
-  difference, in the tables of the MSI. It is declared in ADR-0110 with its cause; the AppImage
+  difference, in the tables of the MSI. It is declared in ADR-0120 with its cause; the AppImage
   was the same as a whole
 - 2026-12-26 — llm:claude-opus-5-6 — S2.4 done: the second trial (51981704546) is green. The
   AppImage is the same as a whole. The other four differ only as a whole, in the times that
-  their packers write, and ADR-0110 names each. CI on Windows failed once in an older test that
+  their packers write, and ADR-0120 names each. CI on Windows failed once in an older test that
   took a lane without its turn for one without work (F108); it waits for the end of the work now
 - 2026-12-26 — llm:claude-opus-5-6 — S2.5 is not done: the third trial (51983877191) found two
   differences. The AppImage was the same in the second trial only because both machines came
@@ -240,4 +240,4 @@ None that stops the work.
   that did not close its store (F111): 279 failures of 300 runs under load before, none after
 - 2026-12-26 — llm:claude-opus-5-6 — S2.5 done, and the plan with it. On 62ca0632 the trial
   (51996270259) and the whole CI (51996284127) are green. The AppImage is the same as a whole;
-  the other four differ only as ADR-0110 says
+  the other four differ only as ADR-0120 says

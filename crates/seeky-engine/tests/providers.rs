@@ -96,6 +96,8 @@ fn best(engine: &Engine, mixture: &Mixture, number: usize) -> Result<[String; 2]
     let request = SearchRequest {
         query: format!("{}q{number}", words(mixture, 0)),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     };
     let by_session = || -> Result<String, Box<dyn Error>> {
         let session = engine.start_search(&request, &SearchSessionOptions::default())?;
@@ -313,6 +315,8 @@ fn ranked(engine: &Engine, files: &[(String, Mixture)]) -> Result<Vec<Vec<f64>>,
         let request = SearchRequest {
             query: words(question, 0),
             limit: Some(100),
+            utc_offset_minutes: None,
+            typing: false,
         };
         let answer = names(&engine.search_with(&request, &options)?.response);
         let mixtures = answer.iter().map(|name| {

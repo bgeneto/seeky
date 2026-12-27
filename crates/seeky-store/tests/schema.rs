@@ -180,6 +180,8 @@ fn older_known_schema_is_recreated_cleanly_at_open() -> TestResult {
     // SPEC-0006-R2/R6 (ADR-0066, plan 2026-12-06 D4): a pre-release v10 store
     // is recreated in place, not migrated and not copied aside.
     let test_dir = TestDir::new()?;
+    // A store that is only dropped closes its database on the writer thread, and
+    // Windows does not delete a file that is open.
     open(&test_dir)?.shutdown()?;
     {
         let connection = raw(&test_dir);

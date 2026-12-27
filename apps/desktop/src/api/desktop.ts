@@ -5,7 +5,8 @@
 // (SPEC-0014 §4.14).
 //
 // The search surface is exactly the WP-4.3/v2 session contract (R18):
-//   start_search(query, limit, filters, channel) -> SessionId (on admission)
+//   start_search(query, limit, filters, utc_offset_minutes, typing, channel)
+//     -> SessionId (on admission)
 //   cancel_search(session_id) -> "cancelled" | "already_finished"
 //   get_capabilities() -> ProvisionCapabilities
 // The channel carries the SPEC-0002 v2.1 `SessionMessage` union: the v1
@@ -49,6 +50,7 @@ import type {
   StartSearchRequest,
   TextContextWindow,
   ThirdPartyNotices,
+  Mark,
 } from "./types.ts";
 import { capabilitiesOf, packsOf, sessionFailureCause } from "./types.ts";
 import type {
@@ -210,9 +212,6 @@ export interface SearchApi {
    * `UnknownSession`, which the view treats as already terminal (R27).
    */
   cancelSearch(sessionId: SessionId): Promise<CancelOutcome>;
-  getCapabilities(): Promise<ProvisionCapabilities>;
-  /** Re-read the capability state after the engine announces a change. */
-  onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
   /** Tray context menu "Settings" item opens the Settings view. */
   onTrayOpenSettings?(listener: () => void): Promise<Unsubscribe>;
   /** Global shortcut pressed: switch to Search and focus the query input. */
@@ -446,7 +445,7 @@ export interface DesktopApi
   getPreviewPageHighlights?(
     id: string,
     page: number,
-    terms: string[],
+    marks: Mark[],
   ): Promise<PreviewPageHighlights | null>;
   getPreviewMarkdown?(
     id: string,
@@ -454,8 +453,9 @@ export interface DesktopApi
   ): Promise<PreviewSource | null>;
   getPreviewHtml?(
     id: string,
-    terms: string[],
+    marks: Mark[],
     maxBytes?: number,
+    passage?: string,
   ): Promise<PreviewHtml | null>;
   /**
    * Bounded structured Office/ODF preview (SPEC-0002-R68, ADR-0089): the
@@ -549,6 +549,14 @@ export function parseSessionMessage(value: unknown): SessionMessage | null {
     return value as SearchUpdate;
   }
   return null;
+}
+
+/**
+ * Minutes from UTC to the local time at `at`, positive to the east, as the
+ * engine counts them (SPEC-0002-R72). `getTimezoneOffset` counts the other way.
+ */
+export function utcOffsetMinutes(at: Date): number {
+  return 0 - at.getTimezoneOffset();
 }
 
 /**
@@ -646,10 +654,10 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       if (reply instanceof ArrayBuffer) return new Uint8Array(reply);
       return new Uint8Array(0);
     },
-    async getPreviewPageHighlights(id, page, terms) {
+    async getPreviewPageHighlights(id, page, marks) {
       const reply = await transport.invoke<PreviewPageHighlights | null>(
         COMMANDS.getPreviewPageHighlights,
-        { id, page, terms },
+        { id, page, marks },
       );
       return reply ?? null;
     },
@@ -660,10 +668,10 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       );
       return reply ?? null;
     },
-    async getPreviewHtml(id, terms, maxBytes) {
+    async getPreviewHtml(id, marks, maxBytes, passage) {
       const reply = await transport.invoke<PreviewHtml | null>(
         COMMANDS.getPreviewHtml,
-        { id, terms, maxBytes: maxBytes ?? null },
+        { id, marks, maxBytes: maxBytes ?? null, passage: passage ?? null },
       );
       return reply ?? null;
     },
@@ -748,7 +756,10 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         query: request.query,
         limit: request.limit,
         filters: request.filters,
+        // Taken here, so every search sends the offset of its own moment.
+        utcOffsetMinutes: utcOffsetMinutes(new Date()),
         ...(request.stopAfter != null ? { stopAfter: request.stopAfter } : {}),
+        ...(request.typing === true ? { typing: true } : {}),
         channel,
       });
       const id = normaliseSessionId(result);

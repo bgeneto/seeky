@@ -300,6 +300,27 @@ pub(crate) fn reocr_candidates(
     Ok(rows)
 }
 
+/// What a file forgets when a reading replaces a stale recipe stamp
+/// (SPEC-0009-R33, ADR-0107): a recognition that failed as a whole, and every
+/// page that failed. A recognition that loses a page is unfinished, so
+/// [`reocr_candidates`] finds the file when recognition comes later.
+pub(crate) fn forget_failures(conn: &Connection, file_id: i64) -> Result<()> {
+    let run = |sql: &str| {
+        conn.execute(sql, params![file_id])
+            .map_err(sqlite_to_store_error)
+    };
+    run(
+        "DELETE FROM ocr_files WHERE file_id = ?1 AND outcome = 'failed'
+           AND NOT EXISTS (SELECT 1 FROM ocr_pages WHERE file_id = ?1)",
+    )?;
+    // A page that failed has no text hash: the recognition lane writes zeros,
+    // which no SHA-256 is.
+    if run("DELETE FROM ocr_pages WHERE file_id = ?1 AND text_sha256 = zeroblob(32)")? > 0 {
+        run("UPDATE ocr_files SET outcome = 'partial_ocred' WHERE file_id = ?1")?;
+    }
+    Ok(())
+}
+
 /// Write one file's OCR result in the caller's transaction.
 ///
 /// `lexical` is every live in-SQLite lexical instance, so the new passages are
@@ -307,7 +328,6 @@ pub(crate) fn reocr_candidates(
 /// copies the outbox must refresh (SPEC-0006-R17, SPEC-0007-R22). A replaced
 /// passage's vectors go with it (`live`, `outbox`), so the new text never
 /// inherits the old text's vector through a reused passage id.
-///
 /// Returns by how much the number of passages grew; `vector_deltas` gets the
 /// vectors that went, per instance. A result of a file that changed since the
 /// pass started is refused with `StaleJob` (SPEC-0009-R40).
@@ -351,6 +371,7 @@ pub(crate) fn commit(
     }
     let chunking_id = active_text_chunking(conn)?;
     let previous_first = first_passage(conn, commit.file_id)?;
+    let mut removed = false;
 
     // 1. Remove the prior OCR text of the pages this commit replaces or
     //    records, in the rows and in every lexical copy, so the file never
@@ -398,6 +419,7 @@ pub(crate) fn commit(
             conn.execute("DELETE FROM passages WHERE id = ?1", params![id])
                 .map_err(sqlite_to_store_error)?;
             added -= 1;
+            removed = true;
         }
     }
     for page in &commit.replaced_pages {
@@ -477,6 +499,10 @@ pub(crate) fn commit(
         vector_deltas,
         deletes,
     )?;
+    // A commit that changes no passage leaves the identity of a native text.
+    if removed || !commit.passages.is_empty() {
+        db::write_passage_identity(conn, chunking_id, commit.file_id)?;
+    }
 
     // 3. The provenance rows: the file row is replaced, each page row is
     //    replaced in place because `(file_id, page)` is its key.
@@ -575,12 +601,18 @@ pub(crate) fn commit(
 }
 
 /// Refuse a result that was read from a file which the index has since replaced
-/// or dropped.
+/// or dropped. A row that has reached, meanwhile, the version that the pass read
+/// from the disk is no replacement: the file did not change, and the result is of
+/// it. It is refused all the same when that version has a text of its own, which
+/// the result would repeat.
 fn require_same_file(conn: &Connection, commit: &OcrCommit) -> Result<()> {
     let Some(expected) = commit.expected_row else {
         return Ok(());
     };
-    if db::file_signature(conn, commit.file_id)? == Some(expected) {
+    let row = db::file_signature(conn, commit.file_id)?;
+    if row == Some(expected)
+        || (row == Some(commit.version) && !has_own_text(conn, commit.file_id)?)
+    {
         Ok(())
     } else {
         Err(crate::StoreError::StaleJob)
@@ -921,7 +953,13 @@ pub(crate) fn repair_doc_context(
     let previous_first = first_passage(conn, file_id)?;
     let first = match previous_first {
         Some(id) => Some(id),
-        None => number_in_page_order(conn, file_id, active_text_chunking(conn)?)?,
+        None => {
+            let chunking_id = active_text_chunking(conn)?;
+            let first = number_in_page_order(conn, file_id, chunking_id)?;
+            // The identity follows the order of the passages (SPEC-0006-R71).
+            db::write_passage_identity(conn, chunking_id, file_id)?;
+            first
+        }
     };
     let renewed = renew_first_passages(
         conn,
@@ -1106,4 +1144,64 @@ fn rewrite_full_text(
         touched.insert(*instance);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SPEC-0009-R33: only what failed is forgotten, and only a file that lost
+    /// a page is unfinished.
+    #[test]
+    fn a_new_reading_forgets_only_what_failed() {
+        const FAILED: [u8; 32] = [0; 32];
+        const READ: [u8; 32] = [7; 32];
+        /// The outcome before, the pages, the outcome after, and the pages left.
+        type Case = (&'static str, &'static [[u8; 32]], Option<&'static str>, i64);
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ocr_files (file_id INTEGER PRIMARY KEY, outcome TEXT NOT NULL);
+             CREATE TABLE ocr_pages (file_id INTEGER NOT NULL, text_sha256 BLOB NOT NULL);",
+        )
+        .unwrap();
+        let cases: [Case; 5] = [
+            ("unavailable", &[], Some("unavailable"), 0),
+            ("failed", &[], None, 0),
+            ("failed", &[FAILED], Some("partial_ocred"), 0),
+            ("ocred", &[READ, FAILED], Some("partial_ocred"), 1),
+            ("ocred", &[READ], Some("ocred"), 1),
+        ];
+        for (file, (before, pages, after, left)) in (1_i64..).zip(cases) {
+            conn.execute(
+                "INSERT INTO ocr_files VALUES (?1, ?2)",
+                params![file, before],
+            )
+            .unwrap();
+            for page in pages {
+                conn.execute("INSERT INTO ocr_pages VALUES (?1, ?2)", params![file, page])
+                    .unwrap();
+            }
+            forget_failures(&conn, file).unwrap();
+            let outcome: Option<String> = conn
+                .query_row(
+                    "SELECT outcome FROM ocr_files WHERE file_id = ?1",
+                    params![file],
+                    |row| row.get(0),
+                )
+                .optional()
+                .unwrap();
+            let kept: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM ocr_pages WHERE file_id = ?1",
+                    params![file],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                (outcome.as_deref(), kept),
+                (after, left),
+                "{before}, {pages:?}"
+            );
+        }
+    }
 }

@@ -423,6 +423,7 @@ impl ModelRegistry {
                 },
                 config.truncation_dimension,
                 variant.shape_mode.clone(),
+                manifest.manifest().usual_cosine_range,
             );
             match self.verify_parity(
                 manifest,
@@ -557,6 +558,7 @@ impl ModelRegistry {
             },
             config.truncation_dimension,
             variant.shape_mode.clone(),
+            manifest.manifest().usual_cosine_range,
         );
         embedder.set_indexing_provider(indexing_provider);
         for (workload, provider, armed) in [
@@ -782,15 +784,7 @@ impl ModelRegistry {
             return Ok(RerankPackLoad::NoManifest);
         }
         let manifest = self.inspect_manifest(dir, false)?;
-        let declares_reranker = manifest.manifest().role == seeky_core::ModelRole::Rerank
-            && manifest.manifest().components.iter().any(|component| {
-                component
-                    .io
-                    .outputs
-                    .iter()
-                    .any(|tensor| tensor.role == TensorRole::Logits)
-            });
-        if !declares_reranker {
+        if !declares_reranker(&manifest) {
             return Ok(RerankPackLoad::NotAReranker);
         }
         Ok(RerankPackLoad::Loaded(
@@ -1717,11 +1711,37 @@ pub fn describe_model(
     let component = manifest
         .text_component()
         .ok_or(InferError::ComponentNotFound { component: "text" })?;
+    describe_component(&manifest, component, policy, config)
+}
+
+/// As [`describe_model`], for the cross-encoder of the reranker pack in `dir`.
+/// `None` when the folder holds no reranker.
+pub fn describe_rerank_pack(
+    dir: &Path,
+    policy: seeky_core::ProviderPolicy,
+    config: &seeky_core::SessionConfig,
+) -> Result<Option<ActiveModelDescriptor>> {
+    if !dir.join("model.json").is_file() {
+        return Ok(None);
+    }
+    let manifest = inspect_manifest(dir, config.allow_review_required_license)?;
+    if !declares_reranker(&manifest) {
+        return Ok(None);
+    }
+    describe_component(&manifest, rerank_component(&manifest)?, policy, config).map(Some)
+}
+
+fn describe_component(
+    manifest: &ValidatedManifest,
+    component: &ComponentSpec,
+    policy: seeky_core::ProviderPolicy,
+    config: &seeky_core::SessionConfig,
+) -> Result<ActiveModelDescriptor> {
     for provider in provider_candidates(policy) {
         let Some(variant) = select_variant(component, provider) else {
             continue;
         };
-        verify_component_files(&manifest, component, variant)?;
+        verify_component_files(manifest, component, variant)?;
         if let Some(requested) = config.truncation_dimension
             && !component.io.truncatable_to.contains(&requested)
         {
@@ -1908,6 +1928,18 @@ fn device_fingerprint() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// Whether the manifest is that of a reranker with a cross-encoder.
+fn declares_reranker(manifest: &ValidatedManifest) -> bool {
+    manifest.manifest().role == seeky_core::ModelRole::Rerank
+        && manifest.manifest().components.iter().any(|component| {
+            component
+                .io
+                .outputs
+                .iter()
+                .any(|tensor| tensor.role == TensorRole::Logits)
+        })
+}
+
 fn rerank_component(manifest: &ValidatedManifest) -> Result<&ComponentSpec> {
     let by_name = manifest
         .manifest()
@@ -2030,6 +2062,27 @@ mod tests {
                 8,
             )))
         })
+    }
+
+    // SPEC-0010-R86
+    #[test]
+    fn both_ways_of_loading_give_the_usual_cosine_range_of_the_manifest() {
+        let dir = TestDir::new("usual-cosine-range");
+        let (registry, _, _) = registry_in(&dir.path().join("ort"), embedding_factory(), 512);
+        let model_dir = crate::test_support::write_fake_parity_model(&dir, "model");
+        add_openvino_variant(&model_dir);
+        let path = model_dir.join("model.json");
+        let text = std::fs::read_to_string(&path).expect("manifest");
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        value["usual_cosine_range"] = serde_json::json!(0.2);
+        std::fs::write(&path, value.to_string()).expect("write manifest");
+        let manifest = inspect_manifest(&model_dir, false).expect("manifest");
+        for config in [SessionConfig::default(), split_text_config()] {
+            let embedder = registry
+                .load_text_embedder(&manifest, &config)
+                .expect("load");
+            assert_eq!(embedder.usual_cosine_range(), Some(0.2));
+        }
     }
 
     // SPEC-0012-R53
@@ -3779,6 +3832,41 @@ mod tests {
             sink.events().first(),
             Some(ProviderEvent::HardwareDetected { .. })
         ));
+    }
+
+    // SPEC-0012-R11, R10
+    #[test]
+    fn a_gpu_tier_offer_is_retained_and_forwarded() {
+        // A folder of its own: the offer of the tier is remembered on disk.
+        let dir = TestDir::new("provider-events");
+        let (registry, _, _) = registry_in(
+            &dir.path().join("ort"),
+            FakeFactory::new(|spec: &SessionSpec| {
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }),
+            512,
+        );
+        let sink = Arc::new(CaptureProviderSink::default());
+        registry.set_provider_event_sink(Arc::clone(&sink) as Arc<dyn ProviderEventSink>);
+        registry.provider.detect(Arc::new(StaticProbe {
+            profile: gpu_profile(),
+        }));
+        for events in [registry.provider_diagnostics().events, sink.events()] {
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [
+                        ProviderEvent::HardwareDetected { .. },
+                        ProviderEvent::GpuTierOffered { .. }
+                    ]
+                ),
+                "{events:?}"
+            );
+        }
     }
 
     /// A probe that blocks until the test releases it.

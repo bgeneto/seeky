@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v0.5 is a maintainer revision (2026-11-30) for [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md): asset trust is the manifest compiled into the build, not an Ed25519 key set; v0.6 (2026-12-04, maintainer) raises D1 to 200 MB ([ADR-0062](../adr/0062-installer-budget-200-mb.md)), sets the Linux minimum to Ubuntu 24.04 ([ADR-0063](../adr/0063-linux-minimum-ubuntu-24-04.md)), drops the signing, notarization, and clean-machine obligations, and removes the Windows ARM64 artifact; v0.7 (2026-12-05, maintainer) adds the Linux RPM artifact, removes macOS from the public matrix, and makes a `v<version>` tag build and publish the release ([ADR-0072](../adr/0072-linux-packages-and-tag-releases.md)); v0.8 (2026-12-06, maintainer) clarifies the site update trigger and the manual release path ([ADR-0074](../adr/0074-release-site-trigger.md)); v0.9 (2026-12-26, maintainer) says what the release workflow really checks, and splits the second build from R11 into the open R35 (plan `2026-12-25-spec-promised-tests`); v0.10 (2026-12-26) leaves only what the release workflow does ([ADR-0110](../adr/0110-a-release-is-checked-by-its-workflow.md)): a `release.json` for each release, two builds that are compared, and no checklist over a folder of evidence |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v0.5 is a maintainer revision (2026-11-30) for [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md): asset trust is the manifest compiled into the build, not an Ed25519 key set; v0.6 (2026-12-04, maintainer) raises D1 to 200 MB ([ADR-0062](../adr/0062-installer-budget-200-mb.md)), sets the Linux minimum to Ubuntu 24.04 ([ADR-0063](../adr/0063-linux-minimum-ubuntu-24-04.md)), drops the signing, notarization, and clean-machine obligations, and removes the Windows ARM64 artifact; v0.7 (2026-12-05, maintainer) adds the Linux RPM artifact, removes macOS from the public matrix, and makes a `v<version>` tag build and publish the release ([ADR-0072](../adr/0072-linux-packages-and-tag-releases.md)); v0.8 (2026-12-06, maintainer) clarifies the site update trigger and the manual release path ([ADR-0074](../adr/0074-release-site-trigger.md)); v0.9 (2026-12-26, maintainer) says what the release workflow really checks, and splits the second build from R11 into the open R35 (plan `2026-12-25-spec-promised-tests`); v0.10 (2026-12-26) leaves only what the release workflow does ([ADR-0120](../adr/0120-a-release-is-checked-by-its-workflow.md)): a `release.json` for each release, two builds that are compared, and no checklist over a folder of evidence |
 | Version | 0.10 |
 | Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 9 — WP-9.1, WP-9.2 (WP-9.3 documentation and WP-9.4 GA gate are out of scope) |
@@ -51,7 +51,7 @@ project, means that a tag is enough: the workflow builds each installer twice,
 looks inside, refuses whatever this spec forbids, and publishes the files with a
 record of where they came from. Budgets and quality gates are measured when a
 change can move them and for a milestone such as 1.0, not again for each release
-(ADR-0110).
+(ADR-0120).
 
 ## 2. Scope
 
@@ -96,7 +96,7 @@ change can move them and for a milestone such as 1.0, not again for each release
   - user documentation (WP-9.3) and the 1.0 GA gate with the T0/T1 budget matrix
     (WP-9.4);
   - when budgets and quality gates are measured: AGENTS.md §4.3 and §8, and the
-    methodology §10 for a milestone such as 1.0 (ADR-0110);
+    methodology §10 for a milestone such as 1.0 (ADR-0120);
   - clean-VM validation on a physical or virtual machine — not a 1.0 requirement
     (2026-12-04 decision); if it is ever run, WP-6.6 and its successors are
     maintainer work, and this spec does not run it;
@@ -112,7 +112,7 @@ change can move them and for a milestone such as 1.0, not again for each release
 
 Status: `Open` → `Implemented` → `Verified` (gate passed, report linked), or
 `Retired`. A requirement is `Implemented` only when the release workflow does
-what it says (ADR-0110). The number of a retired one is not used again. Verification names follow §6: `unit` and `integration` are agent-run
+what it says (ADR-0120). The number of a retired one is not used again. Verification names follow §6: `unit` and `integration` are agent-run
 tests of the release tooling or of a built artifact; `inspection` is a review
 step; `gate` is a §6.2 budget; `[human]` is maintainer-only and is excluded from
 agent tests.
@@ -137,7 +137,7 @@ agent tests.
 | SPEC-0015-R9 | The release workflow shall compute the SHA-256 and byte count of every artifact from the file, and compute it again after each step that moves the file between machines; any mismatch shall fail the release. The tool itself — never the platform `sha256sum` — shall write `SHA256SUMS.txt` with one `<64 lowercase hex>  <file name>` line per artifact and one for `release.json`, sorted by file name, with no directory component and no binary marker. | integration `release_workflow_fails_closed`; integration `sha256sums_is_sorted_and_path_free` | Implemented (v0.10) |
 | SPEC-0015-R10 | The release record shall describe one `builds[]` entry per (OS, architecture) build — `windows-x86_64` and `linux-x86_64` — each naming its target triple, the Rust/Node/npm/Python versions, the SHA-256 of each committed lockfile, the builder (workflow path, run identifier, image label, and image version), and the package formats; every artifact shall reference exactly one build entry and every build entry shall produce at least one artifact. A missing field, a build twice, or an artifact without a build shall fail the release, and no value shall identify a person or a local machine. | unit `builds_cover_every_target_and_every_artifact`; unit `provenance_fields_are_complete`; unit `release_record_omits_host_paths_and_identifiers` | Implemented (v0.10) |
 | SPEC-0015-R11 | The build shall set `SOURCE_DATE_EPOCH` from the commit time and shall write neither the folders of the builder nor the time of the build into the program; the release workflow shall check both in each installer before it can be downloaded. The times that the packers write into their own formats are described in §5.3. | integration `artifacts_contain_no_build_paths_or_wall_clock_timestamps` | Implemented (WP-9.1) |
-| SPEC-0015-R35 | The release workflow shall build each installer twice from the same commit, on two machines with the same image label and the same tools, and compare the two before anything is published. Every file, link, and right to run a file inside an installer shall be equal in both, and so shall what the `.deb` and the `.rpm` tell the system. Only the installer as a whole, or a file that the packer itself makes, may differ, and only when ADR-0110 declares it with its cause. The record shall say for each artifact `reproduced` (byte-identical) or `declared_differences` with the cause. Any other difference, a file that only one build has, or a missing second build shall fail the release. The programs that pack the AppImage, and the first bytes that they put into it, shall come from addresses with a version and shall have the digests that the repository names. No `.deb` or `.rpm` shall run a script. Only the first build shall be published. | unit `the_list_has_links_rights_and_what_the_system_is_told`; unit `a_script_of_a_package_is_refused`; unit `rebuild_comparison_classifies_identical_and_differs`; unit `undeclared_rebuild_difference_fails`; unit `a_changed_packer_is_refused`; unit `the_check_notices_what_tauri_added`; unit `the_order_of_the_md5sums_is_no_difference`; unit `the_folders_of_gtk_have_the_time_of_the_commit`; integration `reproducibility_is_recorded_per_build`; integration `release_workflow_builds_twice_for_comparison` | Implemented (v0.10) |
+| SPEC-0015-R35 | The release workflow shall build each installer twice from the same commit, on two machines with the same image label and the same tools, and compare the two before anything is published. Every file, link, and right to run a file inside an installer shall be equal in both, and so shall what the `.deb` and the `.rpm` tell the system. Only the installer as a whole, or a file that the packer itself makes, may differ, and only when ADR-0120 declares it with its cause. The record shall say for each artifact `reproduced` (byte-identical) or `declared_differences` with the cause. Any other difference, a file that only one build has, or a missing second build shall fail the release. The programs that pack the AppImage, and the first bytes that they put into it, shall come from addresses with a version and shall have the digests that the repository names. No `.deb` or `.rpm` shall run a script. Only the first build shall be published. | unit `the_list_has_links_rights_and_what_the_system_is_told`; unit `a_script_of_a_package_is_refused`; unit `rebuild_comparison_classifies_identical_and_differs`; unit `undeclared_rebuild_difference_fails`; unit `a_changed_packer_is_refused`; unit `the_check_notices_what_tauri_added`; unit `the_order_of_the_md5sums_is_no_difference`; unit `the_folders_of_gtk_have_the_time_of_the_commit`; integration `reproducibility_is_recorded_per_build`; integration `release_workflow_builds_twice_for_comparison` | Implemented (v0.10) |
 
 ### 3.3 WP-9.1 — signing and key custody
 
@@ -147,7 +147,7 @@ agent tests.
 | SPEC-0015-R13 | The repository, the shipped artifacts, the build logs, and any developer machine shall contain no private signing key, code-signing certificate with its private key, release write token, or account token; signing shall run only in CI from secrets, no automated step shall generate a key or certificate, and key generation, custody, rotation, revocation, certificate acquisition, and the first signed publish shall be maintainer actions. | inspection `no_signing_material_in_repository_or_artifacts` (key-pattern and certificate scan in CI); inspection `signing_job_uses_only_ci_secrets`; inspection `no_key_or_certificate_generation_step`; `[human]` §6.4 item 1 | Open |
 | SPEC-0015-R14 | Every artifact shall carry an explicit signature state. Today the only one is `unsigned` with a reason; an unknown, absent, or invented state shall fail the release, and the notes shall say that the file is not signed. A signed artifact needs a change of this spec first (§5.9). | integration `signature_state_must_be_declared`; unit `release_notes_state_signature_status` | Implemented (v0.10) |
 | SPEC-0015-R15 | Build jobs that produce the application binary shall hold neither a release write token nor an installer certificate outside the signing job. The asset publish job (SPEC-0013-R5) shall hold only its own `contents: write` token and no installer certificate. No job and no secret scope shall hold both classes, so a compromised build cannot publish assets and a compromised publish cannot sign installers. | inspection `build_jobs_have_no_publish_or_signing_secrets`; inspection `no_job_holds_both_secret_classes` | Open |
-| SPEC-0015-R16 | Timestamps and the expiry of a signing certificate. No artifact is signed, and there is no certificate (R14). The plan that brings one writes new requirements (§5.9). | none | Retired (v0.10, ADR-0110) |
+| SPEC-0015-R16 | Timestamps and the expiry of a signing certificate. No artifact is signed, and there is no certificate (R14). The plan that brings one writes new requirements (§5.9). | none | Retired (v0.10, ADR-0120) |
 
 ### 3.4 WP-9.1/WP-9.2 — boundaries with provisioning, updates, and packs
 
@@ -163,15 +163,15 @@ agent tests.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0015-R22 | One offline command over committed evidence, with one item per requirement. The workflow checks a release (R33). | none | Retired (v0.10, ADR-0110) |
-| SPEC-0015-R23 | A report of every budget for the commit of a release. Budgets are measured when a change can move them and for each milestone, such as 1.0 (AGENTS.md §8, methodology §10); D1 is measured for each release (R5). | none | Retired (v0.10, ADR-0110) |
-| SPEC-0015-R24 | A recorded decision of every quality gate for the commit of a release. Quality gates are decided when a change can move them and for each milestone, such as 1.0 (methodology §10); the smoke gate is green for the commit of each release (R34), and a claim in the notes needs a report (R27). | none | Retired (v0.10, ADR-0110) |
+| SPEC-0015-R22 | One offline command over committed evidence, with one item per requirement. The workflow checks a release (R33). | none | Retired (v0.10, ADR-0120) |
+| SPEC-0015-R23 | A report of every budget for the commit of a release. Budgets are measured when a change can move them and for each milestone, such as 1.0 (AGENTS.md §8, methodology §10); D1 is measured for each release (R5). | none | Retired (v0.10, ADR-0120) |
+| SPEC-0015-R24 | A recorded decision of every quality gate for the commit of a release. Quality gates are decided when a change can move them and for each milestone, such as 1.0 (methodology §10); the smoke gate is green for the commit of each release (R34), and a claim in the notes needs a report (R27). | none | Retired (v0.10, ADR-0120) |
 | SPEC-0015-R25 | Every shipped dependency and every advertised asset shall pass ADR-0022 (for an asset, SPEC-0013-R25), and `cargo deny check` shall be green for the commit of the release. The build shall write the third-party notices of both sets (SPEC-0013-R26) for the installers, and an installer without them shall fail the release. | integration `cargo_deny_licenses_green_at_tag`; integration `no_installer_leaves_the_builder_unseen` | Implemented (v0.10) |
 | SPEC-0015-R26 | No unignored advisory shall affect a shipped Rust crate, and every ignore of `deny.toml` shall say why it is there and until when. A release shall refuse an ignore whose last day is over, while the CI of each commit only asks that each one has a reason and a last day. | integration `deny_ignores_have_justification_and_expiry`; integration `cargo_deny_licenses_green_at_tag` | Implemented (v0.10) |
 | SPEC-0015-R36 | Before a release, somebody shall have looked for known defects of the native libraries that `cargo deny` does not see — PDFium, which the installer contains, and the ONNX Runtime with its execution providers, which the manifest names — and the review shall name the version, the date, and the open advisories. An unmitigated critical or high one shall fail the release. | inspection `native_runtime_review_is_required` | Open (v0.10, taken from R26: nobody does it) |
 | SPEC-0015-R27 | The release notes shall exist in English and Portuguese, state the version, the supported systems, the signature status of each artifact, and that no account, key, telemetry, or document upload is involved, and shall make no performance or quality claim that does not link a committed report; an unbacked claim shall fail the release. | unit `both_languages_name_the_version_and_promise_privacy`; unit `release_notes_claims_match_reports`; unit `release_notes_state_signature_status` | Implemented (v0.10) |
-| SPEC-0015-R28 | What the checklist asked of artifacts, provenance, and the rebuild. R1, R9, R10, R14, and R35 ask it of the workflow. | none | Retired (v0.10, ADR-0110) |
-| SPEC-0015-R29 | The check of the asset manifest through a helper program. The manifest of the commit is the one that is compiled in (R17). | none | Retired (v0.10, ADR-0110) |
+| SPEC-0015-R28 | What the checklist asked of artifacts, provenance, and the rebuild. R1, R9, R10, R14, and R35 ask it of the workflow. | none | Retired (v0.10, ADR-0120) |
+| SPEC-0015-R29 | The check of the asset manifest through a helper program. The manifest of the commit is the one that is compiled in (R17). | none | Retired (v0.10, ADR-0120) |
 | SPEC-0015-R30 | Before an installer can be downloaded, the release workflow shall scan the program and its pages for an enabled development override and for any telemetry, analytics, crash-upload, or update endpoint, and every address in them shall be on a reviewed list. It shall scan Seeky's own files in the installer (not PDFium, and not what the packer adds) for secret patterns (private-key blocks, tokens, CI credential names). A `.env` file is refused like every unexpected file (R2). The record and the notes shall be searched for the same patterns and for folders of the builder. Any hit shall fail the release. | unit `release_record_omits_host_paths_and_identifiers`; integration `built_artifact_has_no_telemetry_or_update_endpoint`; integration `dev_overrides_absent_from_release`; integration `no_installer_leaves_the_builder_unseen` | Implemented (WP-9.2) |
 | SPEC-0015-R31 | The release shall publish the installers with `SHA256SUMS.txt` and `release.json`, and the notes as the text of the release. A published release shall be immutable: nothing of it is uploaded again or changed under the same version, and a correction shall be a new version. | integration `tag_push_publishes_verified_artifacts`; integration `release_workflow_fails_closed` | Implemented (v0.10) |
 | SPEC-0015-R32 | Whatever stops a release shall end the job with a message that says what is wrong and in which file or build, and nothing shall be published. The message shall print no secret and no content of a document. | integration `release_workflow_fails_closed`; integration `installer_excludes_development_tooling` | Implemented (v0.10) |
@@ -301,7 +301,7 @@ The example has one build and one artifact of each kind. Rules:
   program, PDFium, and the notices among them; what the packer adds is compared
   between the builds (R35) and not listed.
 - `reproducibility.status` is `reproduced` or `declared_differences`; the second
-  has the `cause` (ADR-0110).
+  has the `cause` (ADR-0120).
 - No folder of the builder, user name, or machine name appears in any field;
   `builder.image` is a public label (R7).
 
@@ -327,7 +327,7 @@ Linux the digest is only as trustworthy as the channel that delivered it (R14,
 
 ### 4.4 Retired
 
-The checklist record (v0.10, ADR-0110).
+The checklist record (v0.10, ADR-0120).
 
 ### 4.5 `tools/seeky-release` surface
 
@@ -360,7 +360,7 @@ say what it is (R32). The help text of each file has its commands.
 
 ### 4.7 Retired
 
-The folder `releases/` (v0.10, ADR-0110). The record is published with the
+The folder `releases/` (v0.10, ADR-0120). The record is published with the
 release and is made from the commit that it names.
 
 ### 4.8 Fixed values
@@ -370,11 +370,11 @@ release and is made from the commit that it names.
 | D1 | `record.py`; a test compares it with `seeky-provision` | 200,000,000 bytes (ADR-0062) |
 | kinds of installer, for whom, and what each one needs | `tag_release.py`, `record.py` | §4.1 |
 | files that an installer may contain, addresses that the program may contain | `payload.py` | R2, R30 |
-| kinds of installer, and files that the packer makes, that may differ between two builds, with the cause | `record.py` | the table of ADR-0110 |
+| kinds of installer, and files that the packer makes, that may differ between two builds, with the cause | `record.py` | the table of ADR-0120 |
 
 ### 4.9 Retired
 
-The release-trust helper of `seeky-provision` (v0.10, ADR-0110).
+The release-trust helper of `seeky-provision` (v0.10, ADR-0120).
 
 ## 5. Behavior details
 
@@ -461,7 +461,7 @@ Consequences, stated so an implementer cannot invert them:
 
 ### 5.4 Retired
 
-The evaluation of the checklist (v0.10, ADR-0110).
+The evaluation of the checklist (v0.10, ADR-0120).
 
 ### 5.5 Signature states and what may be claimed
 
@@ -624,7 +624,7 @@ No fixture contains a real certificate, token, or document.
 | Gate | Dataset/split | Tier | Threshold | Baseline report |
 |---|---|---|---|---|
 | D1 (installer size) | each artifact of §4.1, measured after bundling PDFium and notices | per build platform | ≤ 200,000,000 bytes per artifact (ADR-0062) | `docs/benchmarks/results/<date>-release-d1/summary.md` (WP-9.1) |
-| Rebuild equality (R35) | two builds of one commit with one image label | per artifact | each of Seeky's own files equal; everything else byte-identical, or a cause declared in ADR-0110 | `release.json`, `artifacts[].reproducibility` |
+| Rebuild equality (R35) | two builds of one commit with one image label | per artifact | each of Seeky's own files equal; everything else byte-identical, or a cause declared in ADR-0120 | `release.json`, `artifacts[].reproducibility` |
 
 **Status.** D1 was measured on 2026-11-30 for the whole matrix: Windows MSI
 11,599,872 B, NSIS 8,408,055 B, macOS DMG 10,094,006 B and 10,818,142 B, and the
@@ -685,12 +685,12 @@ Excluded from agent tests (ADR-0029 decision 5); what waits is in
 | ID | Question / risk | Owner, when | Blocking? |
 |---|---|---|---|
 | Q1 | **WebView2 and D1.** Windows needs the Evergreen WebView2 runtime. Bundling a fixed-version runtime is ~150 MB and cannot fit D1; the NSIS bootstrapper would need the network during install, which R3 forbids. Recommendation: declare Evergreen as an OS prerequisite (present on supported Windows 10/11 by default), fail with one actionable sentence when absent, and record any gap as a user report, since 1.0 has no clean-machine check. | WP-9.1 + maintainer, before WP-9.4 | No (recorded; R3/R6 carry the behavior) |
-| Q2 | **Bundler determinism.** Resolved by R35: every installer is built twice, each of Seeky's own files must be equal, and ADR-0110 names what a packer may make differently. That another version of a packer gives the same bytes is not claimed. | v0.10 | No (resolved) |
+| Q2 | **Bundler determinism.** Resolved by R35: every installer is built twice, each of Seeky's own files must be equal, and ADR-0120 names what a packer may make differently. That another version of a packer gives the same bytes is not claimed. | v0.10 | No (resolved) |
 | Q3 | **macOS is not in the public release matrix** (v0.7, ADR-0072). Local builds remain possible but no DMG is built, signed, notarized, or published. If macOS returns, it needs its own verification plan, signing decision, and spec amendment. | maintainer | No |
 | Q4 | **Linux signing.** Neither the AppImage, the `.deb`, nor the `.rpm` has an OS-level signature in 1.0. A GPG key or a repository would be a new key and a new distribution channel; recommendation: unsigned with a declared digest, revisit if a Linux repository is added. | maintainer | No |
 | Q5 | **Where the release record lives.** On the page of the release, next to the installers (R31). It is made from the commit that it names, and GitHub keeps it with the files. | v0.10 | No (resolved) |
 | Q6 | **Byte convention.** D1 says "25 MB"; SPEC-0015 fixed 25,000,000 bytes, and ADR-0062 now sets D1 at 200,000,000 decimal bytes in one constant of the release scripts (§4.8). D2, O3, and V3 keep their own locked values. | budgets ADR + WP-9.1 | No |
-| Q7 | **D2** is measured and decided by SPEC-0013; no release measures it again (ADR-0110). | v0.10 | No (resolved) |
+| Q7 | **D2** is measured and decided by SPEC-0013; no release measures it again (ADR-0120). | v0.10 | No (resolved) |
 | Q8 | **"Update manifest" reading.** The brief's "update/notice manifest" is satisfied by `release.json` plus `SHA256SUMS.txt` and the notes published with a release, and the notices in each installer; the app does not consume it in 1.0. If an in-app updater is wanted, architecture §10 requires a signed-updater ADR first, and the trust boundary of §5.2 must be extended. | orchestrator + maintainer | No (resolved by R20) |
 | Q9 | **The bundle configuration and the release contract** agree since WP-6.4; a test reads the configuration (R2, R8). | v0.10 | No (resolved) |
 | Q10 | **A record for each release.** The workflow writes and publishes it (R7, R31). The first real release is the evidence for `Verified`. | the next release | No |
@@ -709,7 +709,7 @@ Excluded from agent tests (ADR-0029 decision 5); what waits is in
 
 | Version | Date | Change |
 |---|---|---|
-| 0.10 | 2026-12-26 | The release workflow is the only thing that checks a release ([ADR-0110](../adr/0110-a-release-is-checked-by-its-workflow.md), plan `2026-12-26-one-release-tool`). R7, R10, R31, §4.2: each release publishes a `release.json` of a simpler form; no earlier release had one. R35: each installer is built twice and compared. R17, R18: the record names the asset manifest, and a tag waits until its assets are public. R5, R8, R9, R12, R14, R21, R25, R26, R27, R30, R32 say what the workflow does and name tests of it. Retired: R16, R22, R23, R24, R28, R29, and §4.4, §4.7, §4.9, §5.4, with the tool `seeky_release.py` that no release used. R36 is new and Open: the look for known defects of PDFium and of the ONNX Runtime, taken from R26. Also §1, §2, §4.5, §4.8, §5.1, §5.3, §5.7, §5.9, §6, and Q2, Q5, Q7, Q9 to Q11 |
+| 0.10 | 2026-12-26 | The release workflow is the only thing that checks a release ([ADR-0120](../adr/0120-a-release-is-checked-by-its-workflow.md), plan `2026-12-26-one-release-tool`). R7, R10, R31, §4.2: each release publishes a `release.json` of a simpler form; no earlier release had one. R35: each installer is built twice and compared. R17, R18: the record names the asset manifest, and a tag waits until its assets are public. R5, R8, R9, R12, R14, R21, R25, R26, R27, R30, R32 say what the workflow does and name tests of it. Retired: R16, R22, R23, R24, R28, R29, and §4.4, §4.7, §4.9, §5.4, with the tool `seeky_release.py` that no release used. R36 is new and Open: the look for known defects of PDFium and of the ONNX Runtime, taken from R26. Also §1, §2, §4.5, §4.8, §5.1, §5.3, §5.7, §5.9, §6, and Q2, Q5, Q7, Q9 to Q11 |
 | 0.9 | 2026-12-26 | The spec says what the release workflow really checks (plan `2026-12-25-spec-promised-tests`). R2: an installer with a file that is not on the expected list fails the release, and what the packers add is named. R6 and §4.1: the AppImage contains WebKitGTK and GTK (ADR-0062). R11: only what is done, no folder of the builder and no time of the build in the program. R35 is new and Open: the second build and the comparison, taken from R11. R20 is Implemented. R26: a release refuses an exception of `deny.toml` that is over. R28: the rebuild comparison is now R35. R30: who scans what; an address needs a place on a reviewed list. R33: a trial without a tag publishes nothing; neither an older version nor a moved tag is published. R34: both workflows, which runs count, a smoke gate that compares nothing fails, and fixed builder images. Also §2, §4.8, §5.1 step 2, §5.3, §6.1 (test kinds and three new rows), §6.2, Q2, and Q10. Accepted with the plan (maintainer directive, 2026-12-26) |
 | 0.8 | 2026-12-06 | Maintainer correction for [ADR-0074](../adr/0074-release-site-trigger.md) (amending [ADR-0072](../adr/0072-linux-packages-and-tag-releases.md) decision 4): a tag-triggered Release run ends after publishing and its completion starts the site workflow through `workflow_run` on the default branch; a manual application release is rendered by dispatching the site workflow with the tag. The `github-pages` environment only allows `main`, and a manual `gh release create` does not emit a release event that can deploy Pages. R33 and §5.1 step 7 are reworded; no matrix, artifact, version, or budget change. |
 | 0.7 | 2026-12-05 | Maintainer revision for [ADR-0072](../adr/0072-linux-packages-and-tag-releases.md): the public matrix becomes Windows x86_64 (MSI, NSIS) and Linux x86_64 (AppImage, `.deb`, `.rpm`); macOS leaves the matrix; a `v<version>` tag builds, verifies, and publishes the release and then updates the site (R33 supersedes the manual-publication rule; R34 requires the tag workflow to check green CI). Requirement changes: R1 and R10 drop macOS and add `.rpm`; R6 adds the `.rpm` `Requires` declaration and drops the macOS webview sentence; R33 and R34 are rewritten. Also §4.1 (matrix and note), §4.2 (Linux command), §4.3 (`SHA256SUMS` example), §4.4 (dependency lists), §4.8, §5.1 step 3, §5.5, §5.9, §6.1, §6.3, §6.4, Q2-Q4. |

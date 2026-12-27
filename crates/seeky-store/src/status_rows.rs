@@ -26,9 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 /// Version of the rules that make a row. Raise it when a row would come out
-/// different for the same stored data, also when the list of source-code
-/// extensions changes: every store then counts its files again.
-pub(crate) const RULES_VERSION: &str = "2";
+/// different for the same stored data, also when the list of source-code or of
+/// data extensions changes: every store then counts its files again.
+pub(crate) const RULES_VERSION: &str = "3";
 
 /// `store_meta` key of the version that made the stored rows.
 pub(crate) const RULES_VERSION_KEY: &str = "status_rows_version";
@@ -241,6 +241,8 @@ struct FileFacts {
     root_id: String,
     rel_path: String,
     code: bool,
+    /// Gets no vector (SPEC-0008-R39).
+    data: bool,
     /// Has a passage in any chunking.
     has_passages: bool,
     coverage: Option<(bool, Option<String>)>,
@@ -268,10 +270,12 @@ fn file_facts(conn: &Connection, file: i64) -> Result<Option<FileFacts>> {
             .query_row([file], |row| {
                 let complete: Option<bool> = row.get(4)?;
                 let reason: Option<String> = row.get(5)?;
+                let extension = row.get_ref(2)?.as_str()?;
                 Ok(FileFacts {
                     root_id: row.get(0)?,
                     rel_path: row.get(1)?,
-                    code: db::is_code_extension(row.get_ref(2)?.as_str()?),
+                    code: db::is_code_extension(extension),
+                    data: seeky_core::is_data_extension(extension),
                     has_passages: row.get(3)?,
                     coverage: complete.map(|complete| (complete, reason)),
                     ocr_outcome: row.get(6)?,
@@ -295,8 +299,9 @@ struct Row {
 
 impl Row {
     /// The passages that have a vector or still owe one. A finished source file
-    /// owes none for what the lane left out (ADR-0075), so a folder of code
-    /// reaches 100 % (SPEC-0013-R19).
+    /// owes none for what the lane left out (ADR-0075), and a data file owes
+    /// none at all (ADR-0116), so a folder of them reaches 100 %
+    /// (SPEC-0013-R19).
     fn owed(&self) -> i64 {
         if self.complete {
             self.embedded
@@ -329,10 +334,13 @@ fn row_of(
     } else {
         file.skipped.clone()
     };
-    let complete = !generation.instances.is_empty()
-        && passages > 0
-        && (embedded >= passages
-            || (file.code && semantic_job_done(conn, generation, file, embedded > 0)?));
+    // A data file waits for no vector, so for no model either
+    // (SPEC-0006-R81).
+    let complete = passages > 0
+        && (file.data
+            || !generation.instances.is_empty()
+                && (embedded >= passages
+                    || (file.code && semantic_job_done(conn, generation, file, embedded > 0)?)));
     Ok(Row {
         passages,
         embedded,
@@ -659,6 +667,44 @@ pub(crate) fn forget_generation(conn: &Connection, generation: i64) -> Result<()
         .map_err(sqlite_to_store_error)?;
     }
     Ok(())
+}
+
+/// Up to `limit` `(generation, file)` pairs of live generations whose row says
+/// that a data file has vectors: what an older version left (SPEC-0006-R81).
+/// Read from the rows, so it never walks the vectors.
+pub(crate) fn data_files_with_vectors(conn: &Connection, limit: usize) -> Result<Vec<(i64, i64)>> {
+    let extensions = vec!["?"; seeky_core::DATA_EXTENSIONS.len()].join(",");
+    conn.prepare_cached(&format!(
+        "SELECT s.generation_id, s.file_id
+         FROM generations g
+         CROSS JOIN file_semantic s ON s.generation_id = g.id
+         JOIN files f ON f.id = s.file_id AND f.root_id = s.root_id
+         WHERE g.state IN ('active', 'building') AND s.embedded > 0
+           AND lower(f.ext) IN ({extensions})
+         LIMIT {limit}"
+    ))
+    .and_then(|mut statement| {
+        statement
+            .query_map(
+                rusqlite::params_from_iter(seeky_core::DATA_EXTENSIONS),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .collect()
+    })
+    .map_err(sqlite_to_store_error)
+}
+
+/// Whether vectors of data files are left, or may be: the rows name them only
+/// when every file has its row. `false` for a store without the rows of this
+/// build; the next open makes them.
+pub(crate) fn data_vectors_left(conn: &Connection) -> Result<bool> {
+    if !kept(conn)? {
+        return Ok(false);
+    }
+    let uncounted = live_generations(conn)?
+        .iter()
+        .any(|generation| generation.counted_through.is_some());
+    Ok(uncounted || !data_files_with_vectors(conn, 1)?.is_empty())
 }
 
 /// How long one counting step may take.

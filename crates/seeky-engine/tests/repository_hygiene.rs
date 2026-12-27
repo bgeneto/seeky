@@ -10,6 +10,9 @@
 //! validation records describe the historical research provenance, and only
 //! code and build configuration can resolve a path at runtime.
 
+mod common;
+
+use common::TestDir;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -39,8 +42,24 @@ const SCANNED_EXTENSIONS: &[&str] = &[
     "sh", "bat", "cmd", "py",
 ];
 
+/// The corpora that `sdc-generator` writes. Git ignores them, so they are not
+/// part of the committed tree.
+fn generated_corpora(root: &Path) -> Vec<PathBuf> {
+    let corpora = root.join("bench/corpora/sdc");
+    std::fs::read_to_string(corpora.join(".gitignore"))
+        .expect("the list of generated corpora is committed")
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix('/'))
+        .map(|name| corpora.join(name))
+        .collect()
+}
+
 fn walk_files(root: &Path, visit: &mut dyn FnMut(&Path)) {
-    let Ok(entries) = std::fs::read_dir(root) else {
+    walk_below(root, &generated_corpora(root), visit);
+}
+
+fn walk_below(folder: &Path, generated: &[PathBuf], visit: &mut dyn FnMut(&Path)) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
     let mut entries: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
@@ -51,8 +70,8 @@ fn walk_files(root: &Path, visit: &mut dyn FnMut(&Path)) {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         if path.is_dir() {
-            if !SKIPPED_DIRECTORIES.contains(&name.as_str()) {
-                walk_files(&path, visit);
+            if !SKIPPED_DIRECTORIES.contains(&name.as_str()) && !generated.contains(&path) {
+                walk_below(&path, generated, visit);
             }
             continue;
         }
@@ -174,6 +193,28 @@ fn no_model_weights_or_ir_in_git() {
     );
 }
 
+#[test]
+fn a_generated_corpus_is_not_part_of_the_tree() {
+    let root = TestDir::new("hygiene-tree").expect("folder");
+    let corpora = root.0.join("bench/corpora/sdc");
+    for corpus in ["made", "committed"] {
+        std::fs::create_dir_all(corpora.join(corpus)).expect("corpus");
+        std::fs::write(corpora.join(corpus).join("data.xml"), "<a/>").expect("file");
+    }
+    std::fs::write(corpora.join(".gitignore"), "# note\nmade/\n*.tmp\n").expect("list");
+
+    let mut seen = Vec::new();
+    walk_files(&root.0, &mut |path| seen.push(path.to_path_buf()));
+
+    assert_eq!(
+        seen,
+        [
+            corpora.join(".gitignore"),
+            corpora.join("committed/data.xml")
+        ]
+    );
+}
+
 // SPEC-0013-R23: no Git LFS rule tracks a model artifact.
 #[test]
 fn no_model_lfs_rule() {
@@ -216,7 +257,7 @@ fn read(relative: impl AsRef<Path>) -> String {
 fn code_in(folder: &str, extensions: &[&str]) -> Vec<(String, String)> {
     let root = repository_root();
     let mut found = Vec::new();
-    walk_files(&root.join(folder), &mut |path| {
+    walk_below(&root.join(folder), &generated_corpora(&root), &mut |path| {
         let extension = path.extension().and_then(|extension| extension.to_str());
         let path = path.strip_prefix(&root).expect("a path of the repository");
         let is_test = path.components().any(|part| part.as_os_str() == "tests")
@@ -257,11 +298,13 @@ fn adr_0007_is_marked_deprecated() {
 // SPEC-0013-R27: neither a text, nor a field, nor a download asks who the user is.
 #[test]
 fn no_account_or_key_prompt_in_provisioning() {
-    // Three texts say that there is no account; the others are about the login of the computer.
+    // Three texts say that there is no account; one is about a file that has a password; the
+    // others are about the login of the computer.
     let allowed = [
         "settings.privacy.body",
         "settings.about.description",
         "search.tour.welcome.local.body",
+        "search.noText.password",
         "settings.autostart.",
     ];
     let words = [

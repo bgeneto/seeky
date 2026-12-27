@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "source_set_id": "desk-public-v1",
+  "redistribution_class": "sharealike-extension",
+  "items": [
+    {
+      "source_item_id": "mldr-pt-v1",
+      "origin": "dataset",
+      "dataset_id": "mldr-pt",
+      "language": "pt",
+      "fingerprint": "471e4f47af3cca3559de978c77736ee5ffdbf4ac5618893fb340b97eb96bb7c9",
+      "corpus_sha256": "4ebb4f421afa897a35b95b6c0390fea20a4d42b2d0fd114684f41ee9b25f87f3",
+      "license": {
+        "id": "CC-BY-SA-4.0",
+        "text_url": "https://huggingface.co/datasets/Shitao/MLDR/raw/d67138e705d963e346253a80e59676ddb418810a/README.md",
+        "text_sha256": "6e86f341c878310299c0bea404e7941fba4d499da07476c0fc3780210b90a97c",
+        "attribution": "Text of the Portuguese Wikipedia by its contributors, CC BY-SA 4.0, as prepared in the MLDR dataset.",
+        "notice_path": "notices/desk-public-v1.txt"
+      }
+    },
+    {
+      "source_item_id": "mldr-en-v1",
+      "origin": "dataset",
+      "dataset_id": "mldr-en",
+      "language": "en",
+      "fingerprint": "98470904b91a28235e0d928c0a37b1090991349b3f4e9babf8c327b10c2709cb",
+      "corpus_sha256": "e684a1bb0def9e2a192d9a99b8dc8a8a54733598281f68c200e36c4d58289000",
+      "license": {
+        "id": "CC-BY-SA-4.0",
+        "text_url": "https://huggingface.co/datasets/Shitao/MLDR/raw/d67138e705d963e346253a80e59676ddb418810a/README.md",
+        "text_sha256": "6e86f341c878310299c0bea404e7941fba4d499da07476c0fc3780210b90a97c",
+        "attribution": "Text of the English Wikipedia by its contributors, CC BY-SA 4.0, as prepared in the MLDR dataset.",
+        "notice_path": "notices/desk-public-v1.txt"
+      }
+    }
+  ]
+}

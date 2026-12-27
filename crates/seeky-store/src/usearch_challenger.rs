@@ -397,10 +397,7 @@ impl UsearchVectorIndex {
 }
 
 fn unit_id(unit: UnitRef) -> u64 {
-    match unit {
-        UnitRef::Passage(id) => id.0.unsigned_abs(),
-        UnitRef::Visual(id) => id.0.unsigned_abs(),
-    }
+    unit.id().unsigned_abs()
 }
 
 fn backend_error() -> IndexError {

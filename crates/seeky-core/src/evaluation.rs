@@ -88,6 +88,23 @@ pub struct MetadataFilter {
     pub max_bytes: Option<u64>,
 }
 
+/// The filters that are typed in a query (SPEC-0010 §5.2).
+///
+/// [`MetadataFilter`] is the filter of the request, with one folder of one
+/// root. A typed `in:` names folders instead, under any root (R74).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InlineFilter {
+    /// Exact extensions, ORed, lowercase without a leading dot.
+    pub extensions: Vec<String>,
+    /// Chains of folded folder names, outermost first. A file has to lie below
+    /// all of them.
+    pub folders: Vec<Vec<String>>,
+    /// Inclusive lower bound on the indexed modified time, UTC nanoseconds.
+    pub modified_after_ns: Option<i64>,
+    /// Exclusive upper bound on the indexed modified time, UTC nanoseconds.
+    pub modified_before_ns: Option<i64>,
+}
+
 /// Root-scoped folder predicate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderFilter {
@@ -120,7 +137,7 @@ impl FilterKind {
 pub enum FilterMode {
     /// Applied inside every enabled first-stage retriever before its cap.
     Pushdown,
-    /// Applied after candidate generation or fusion.
+    /// Applied after candidate generation.
     Post,
 }
 
@@ -171,7 +188,7 @@ impl FilterSupport {
         folder: true,
         size: true,
     };
-    /// Every predicate is applied after fusion.
+    /// Every predicate is applied after candidate generation.
     pub const NONE: Self = Self {
         extension: false,
         modified: false,
@@ -205,6 +222,9 @@ pub struct ResolvedFilter {
     pub modified_before_ns: Option<i64>,
     /// Absolute folder prefix already normalized to `/` and ending in `/`.
     pub folder_absolute_prefix: Option<String>,
+    /// Chains of folder names of a typed `in:` (SPEC-0010-R74). Only the
+    /// store, which knows the root of each file, can resolve them.
+    pub folder_chains: Vec<Vec<String>>,
     /// Inclusive size lower bound.
     pub min_bytes: Option<u64>,
     /// Inclusive size upper bound.
@@ -222,7 +242,7 @@ impl ResolvedFilter {
         if self.modified_after_ns.is_some() || self.modified_before_ns.is_some() {
             kinds.push(FilterKind::Modified);
         }
-        if self.folder_absolute_prefix.is_some() {
+        if self.folder_absolute_prefix.is_some() || !self.folder_chains.is_empty() {
             kinds.push(FilterKind::Folder);
         }
         if self.min_bytes.is_some() || self.max_bytes.is_some() {
@@ -255,8 +275,14 @@ pub struct DocumentMetadata<'a> {
 ///
 /// The caller is responsible for failing closed when a predicate is active but
 /// the document lacks the required metadata (SPEC-0002 R23).
+///
+/// Folder chains always fail here: one path does not say which of its folders
+/// lie below the root.
 #[must_use]
 pub fn document_matches(filter: &ResolvedFilter, document: &DocumentMetadata<'_>) -> bool {
+    if !filter.folder_chains.is_empty() {
+        return false;
+    }
     if !filter.extensions.is_empty()
         && !filter
             .extensions
@@ -390,6 +416,7 @@ impl MetadataFilter {
             modified_after_ns: self.modified_after_ns,
             modified_before_ns: self.modified_before_ns,
             folder_absolute_prefix,
+            folder_chains: Vec::new(),
             min_bytes: self.min_bytes,
             max_bytes: self.max_bytes,
         };
@@ -436,11 +463,11 @@ pub enum DeliveryStage {
     Single,
     /// Analysis, filename and lexical retrieval, grouping.
     Instant,
-    /// Dense retrieval, fusion, document layer.
+    /// Dense retrieval, the score, document layer.
     Hybrid,
-    /// Diversity and snippets.
+    /// Snippets.
     Refined,
-    /// Rerank, reaggregate, diversify.
+    /// Rerank and reaggregate.
     Reranked,
 }
 
@@ -471,26 +498,23 @@ pub enum SearchStage {
     Lexical,
     /// Dense vector retrieval.
     Dense,
-    /// Reciprocal rank fusion.
+    /// The score of the candidates (SPEC-0010-R85); the name is that of the
+    /// fusion that it replaced.
     Fuse,
     /// Passage hydration and text decompression (SPEC-0002 §10.4.4).
     ///
-    /// Sits between fusion and grouping because it is the fused pool that is
-    /// hydrated, and it is the phase S3.2 of the 2026-12-06 performance plan
+    /// Sits between the score and grouping because it is the scored pool that
+    /// is hydrated, and it is the phase S3.2 of the 2026-12-06 performance plan
     /// makes single-pass.
     Hydrate,
     /// Document grouping and aggregation.
     Document,
     /// Passage and document near-duplicate collapsing.
     Dedupe,
-    /// Length-bias correction.
-    Length,
     /// Cross-encoder reranking.
     Rerank,
     /// Document re-aggregation over reranked evidence.
     Reaggregate,
-    /// MMR diversity.
-    Diversify,
     /// Snippet construction.
     Snippets,
 }
@@ -588,6 +612,24 @@ mod tests {
             }),
             ..MetadataFilter::default()
         }
+    }
+
+    #[test]
+    fn one_document_never_passes_a_folder_chain() {
+        // SPEC-0010-R74: one path does not say what lies below the root, so a
+        // caller that did not resolve the chain must not let a file through.
+        let filter = ResolvedFilter {
+            folder_chains: vec![vec!["reports".into()]],
+            ..ResolvedFilter::default()
+        };
+        let document = DocumentMetadata {
+            ext: "txt",
+            size: 1,
+            modified_ns: 1,
+            path: "C:/docs/reports/a.txt",
+        };
+        assert_eq!(filter.active_kinds(), vec![FilterKind::Folder]);
+        assert!(!document_matches(&filter, &document));
     }
 
     #[test]

@@ -478,8 +478,20 @@ fn deploy_document(config: &Path, data: &Path) -> Value {
     })
 }
 
+/// The entry of one candidate in a list of a report.
+fn of_candidate<'a>(list: &'a Value, id: &str) -> &'a Value {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == id)
+        .unwrap_or_else(|| panic!("no candidate {id} in {list}"))
+}
+
 /// SPEC-0005-R30 Stage B: deployed variants run through the engine and the
 /// deployment-cost table records the measured latency with the budget checks.
+///
+/// How long a search takes here depends on the machine and on the build, so the
+/// S2 verdicts are read from arms that declare their latency.
 #[test]
 fn bakeoff_deploy_writes_cost_table() {
     let fixture = support::build();
@@ -505,10 +517,16 @@ fn bakeoff_deploy_writes_cost_table() {
     let directory = fixture.work.join("deploy");
     std::fs::create_dir_all(&directory).unwrap();
     let candidates = directory.join("candidates.json");
+    let mut document = deploy_document(&fixture.config("default.json"), &data);
+    for (id, query_p95_ms) in [("at-the-limit", 120.0), ("over-the-limit", 120.5)] {
+        let mut arm = document["candidates"][0].clone();
+        arm["id"] = json!(id);
+        arm["query_p95_ms"] = json!(query_p95_ms);
+        document["candidates"].as_array_mut().unwrap().push(arm);
+    }
     std::fs::write(
         &candidates,
-        serde_json::to_string_pretty(&deploy_document(&fixture.config("default.json"), &data))
-            .unwrap(),
+        serde_json::to_string_pretty(&document).unwrap(),
     )
     .unwrap();
     let output = fixture.work.join("deploy/out");
@@ -543,13 +561,14 @@ fn bakeoff_deploy_writes_cost_table() {
     assert_eq!(report["stage"], "deploy");
     assert_eq!(report["tier"], "T2");
     assert_eq!(report["split"], "dev");
-    let candidate = &report["candidates"][0];
-    assert_eq!(candidate["id"], "deployed");
+    let candidate = of_candidate(&report["candidates"], "deployed");
     assert_eq!(candidate["measured"]["queries"], 4);
-    assert!(
-        candidate["measured"]["query_p95_ms"].as_f64().unwrap() >= 0.0,
-        "{candidate}"
-    );
+    assert_eq!(candidate["quality"].get("cut_before_filter"), None);
+    let measured_ms = candidate["measured"]["query_p95_ms"].as_f64().unwrap();
+    assert!(measured_ms >= 0.0, "{candidate}");
+    assert_eq!(candidate["cost"]["query_p95_ms"], measured_ms);
+    assert_eq!(candidate["budget_checks"]["S2"]["value"], measured_ms);
+    assert_eq!(candidate["budget_checks"]["S2"]["limit"], 120.0);
     assert!(
         !candidate["measured"]["qualifies_for_budget"]
             .as_bool()
@@ -557,16 +576,26 @@ fn bakeoff_deploy_writes_cost_table() {
     );
     assert!(candidate["cost"]["load_ms"].as_f64().unwrap() >= 0.0);
     assert_eq!(candidate["budget_checks"]["D2"]["status"], "pass");
-    assert_eq!(candidate["budget_checks"]["S2"]["status"], "pass");
     assert_eq!(candidate["budget_checks"]["I3"]["status"], "not_measured");
     assert_eq!(candidate["budget_checks"]["R3"]["status"], "pass");
+    for (id, declared_ms, status) in [
+        ("at-the-limit", 120.0, "pass"),
+        ("over-the-limit", 120.5, "fail"),
+    ] {
+        let arm = of_candidate(&report["candidates"], id);
+        assert_eq!(arm["cost"]["query_p95_ms"], declared_ms);
+        assert_eq!(arm["budget_checks"]["S2"]["value"], declared_ms);
+        assert_eq!(arm["budget_checks"]["S2"]["status"], status);
+    }
 
     let costs = read_json(&output.join("deployment-costs.json"));
     assert_eq!(costs["stage"], "deploy");
     assert_eq!(costs["tier"], "T2");
-    let row = &costs["rows"][0];
+    let row = of_candidate(&costs["rows"], "deployed");
     assert_eq!(row["qualifies_for_budget"], false);
-    assert!(!row["query_p95_ms"].is_null());
+    assert_eq!(row["query_p95_ms"], measured_ms);
+    let over = of_candidate(&costs["rows"], "over-the-limit");
+    assert_eq!(over["checks"]["S2"]["status"], "fail");
     assert!(!row["load_ms"].is_null());
 
     let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();
@@ -574,6 +603,165 @@ fn bakeoff_deploy_writes_cost_table() {
     assert!(summary.contains("Budget-eligible"));
     assert!(summary.contains("| Tier | T2 |"));
     assert!(!summary.contains(fixture.root.to_str().unwrap()));
+}
+
+/// Two arms of `deploy`, each on an index of its own with `readers` in place of
+/// what its index has read.
+fn two_arms(fixture: &support::Fixture, readers: [Value; 2]) -> (Value, PathBuf) {
+    let paths = BenchPaths::at(fixture.root.clone());
+    let config = fixture.config("default.json");
+    let [mut document, mut second] = ["first", "second"].map(|name| {
+        let data = fixture.data_dir(name);
+        let output = fixture.output(&format!("index-{name}"));
+        run_with_paths(
+            &paths,
+            args(&[
+                "index",
+                "--corpus",
+                "tiny",
+                "--data-dir",
+                data.to_str().unwrap(),
+                "--config",
+                config.to_str().unwrap(),
+                "--output",
+                output.to_str().unwrap(),
+            ]),
+        )
+        .expect("index");
+        let mut document = deploy_document(&config, &data);
+        document["candidates"][0]["id"] = json!(name);
+        document
+    });
+    for (document, readers) in [&document, &second].into_iter().zip(readers) {
+        let data = PathBuf::from(document["candidates"][0]["data_dir"].as_str().unwrap());
+        let path = data.join("index.metadata.json");
+        let mut sidecar = read_json(&path);
+        sidecar["readers"] = readers;
+        std::fs::write(&path, sidecar.to_string()).unwrap();
+    }
+    let arm = second["candidates"][0].take();
+    document["candidates"].as_array_mut().unwrap().push(arm);
+    let directory = fixture.work.join("arms");
+    std::fs::create_dir_all(&directory).unwrap();
+    (document, directory)
+}
+
+fn deploy(fixture: &support::Fixture, document: &Value, directory: &Path) -> Result<(), Failure> {
+    let candidates = directory.join("candidates.json");
+    std::fs::write(&candidates, document.to_string()).unwrap();
+    let output = directory.join("out");
+    bakeoff(
+        fixture,
+        &[
+            "--stage",
+            "deploy",
+            "--candidates",
+            candidates.to_str().unwrap(),
+            "--corpus",
+            "tiny",
+            "--tier",
+            "T2",
+            "--output",
+            output.to_str().unwrap(),
+        ],
+    )
+}
+
+/// SPEC-0003-R43
+#[test]
+fn bakeoff_deploy_refuses_arms_that_read_different_files() {
+    let fixture = support::build();
+    let plain = json!({"pdf": true, "ocr": false, "images": false});
+    let pictures = json!({"pdf": true, "ocr": false, "images": true});
+    let (mut document, directory) = two_arms(&fixture, [plain, pictures]);
+    // The first arm cannot be measured: the refusal comes before any.
+    document["candidates"][0]["config"] = json!("absent.json");
+    let failure = deploy(&fixture, &document, &directory).expect_err("other files");
+    assert!(
+        failure
+            .message
+            .contains("the indexes have read different files: the pictures only in second"),
+        "{}",
+        failure.message
+    );
+    assert!(!directory.join("out/results.json").exists());
+}
+
+/// SPEC-0003-R43: the recognizer can be what a bake-off compares.
+#[test]
+fn bakeoff_deploy_names_the_recognizer_of_each_arm() {
+    let fixture = support::build();
+    let read = |recognizer: &str| json!({"pdf": true, "ocr": true, "images": false, "recognizer": recognizer});
+    let readers = [read("fake-ocr@r1/1"), read("fake-ocr@r2/1")];
+    let (document, directory) = two_arms(&fixture, readers);
+    deploy(&fixture, &document, &directory).expect("two recognizers");
+    let summary = std::fs::read_to_string(directory.join("out/summary.md")).unwrap();
+    for line in [
+        "- Recognizer of the index of first: `fake-ocr@r1/1`.",
+        "- Recognizer of the index of second: `fake-ocr@r2/1`.",
+    ] {
+        assert!(summary.contains(line), "{summary}");
+    }
+}
+
+/// SPEC-0003-R32, SPEC-0010-R17: a typed filter acts before the candidates are
+/// cut, so a measured stage counts no cut list, as `eval` does.
+#[test]
+fn bakeoff_deploy_counts_no_cut_list_for_a_typed_filter() {
+    let fixture = support::build();
+    support::add_dev_query(&fixture, "q5", "needle alpha ext:md", Value::Null);
+    // One candidate from the words: a filter after that cut would lose the
+    // match, and the record would count the question.
+    let config = fixture.config("cut-depth.json");
+    support::write(
+        &config,
+        r#"{"schema_version":1,"name":"cut-depth","backend":"cpu","semantic":false,
+            "ranking":{"candidate":{"lexical":1,"filename":0,"dense":0}}}"#,
+    );
+    let data = fixture.data_dir("cut");
+    let paths = BenchPaths::at(fixture.root.clone());
+    run_with_paths(
+        &paths,
+        args(&[
+            "index",
+            "--corpus",
+            "tiny",
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--output",
+            fixture.output("cut-index").to_str().unwrap(),
+        ]),
+    )
+    .expect("index");
+    let directory = fixture.work.join("cut");
+    let candidates = directory.join("candidates.json");
+    std::fs::write(&candidates, deploy_document(&config, &data).to_string()).unwrap();
+    let output = directory.join("bakeoff");
+
+    bakeoff(
+        &fixture,
+        &[
+            "--stage",
+            "deploy",
+            "--candidates",
+            candidates.to_str().unwrap(),
+            "--corpus",
+            "tiny",
+            "--tier",
+            "T2",
+            "--output",
+            output.to_str().unwrap(),
+        ],
+    )
+    .expect("bakeoff deploy");
+
+    let report = read_json(&output.join("results.json"));
+    assert_eq!(
+        report["candidates"][0]["quality"].get("cut_before_filter"),
+        None
+    );
 }
 
 /// SPEC-0003-R21 / SPEC-0005-R30 Stage C: the guarded test-split confirmation
@@ -620,11 +808,12 @@ fn bakeoff_confirm_writes_guarded_test_results() {
         corpus::load_dataset(&corpus, Split::Test, EvaluationConfiguration::Default, None).unwrap();
     let config = environment::load_run_config(&fixture.config("default.json")).unwrap();
     let adapter = EngineAdapter::open(&data, &config).expect("open");
-    let snapshot = adapter.engine().config_snapshot().unwrap().canonical_json();
-    adapter.shutdown().unwrap();
-    let config_hash = environment::combined_config(&snapshot, &config, &settings)
+    let config_hash = adapter
+        .measured_system(&config, Some(&settings), adapter.readers())
         .unwrap()
-        .sha256();
+        .info
+        .config_hash;
+    adapter.shutdown().unwrap();
 
     let directory = fixture.work.join("confirm");
     std::fs::create_dir_all(&directory).unwrap();

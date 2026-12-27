@@ -17,8 +17,12 @@ use std::io::ErrorKind;
 struct Ends(ExtractError);
 
 impl ExtractionService for Ends {
-    fn recipe_version(&self, _format: DocumentFormat) -> Option<u32> {
-        Some(1)
+    fn recipe_versions(
+        &self,
+        _format: DocumentFormat,
+        _extension: &str,
+    ) -> Option<seeky_core::RecipeVersions> {
+        Some(seeky_core::RecipeVersions::same(1))
     }
 
     fn extract(
@@ -164,7 +168,11 @@ fn what_can_pass_is_tried_again_and_the_rest_is_not() {
 fn a_file_that_leaves_while_the_lane_reads_it_is_gone() {
     struct LeavesMeanwhile(Store, IndexJob);
     impl ExtractionService for LeavesMeanwhile {
-        fn recipe_version(&self, _format: DocumentFormat) -> Option<u32> {
+        fn recipe_versions(
+            &self,
+            _format: DocumentFormat,
+            _extension: &str,
+        ) -> Option<seeky_core::RecipeVersions> {
             None
         }
 

@@ -11,6 +11,7 @@ use crate::indexing::{
     FileLaneExecutor, Governor, IndexControl, IndexerError, InstanceLock, InstanceLockError,
     Scheduler, SchedulerConfig,
 };
+use crate::meaning::{Meaning, QueryVector};
 use crate::provider::{
     ComponentWorkloads, ProviderEvents, ProviderRuntime, ProviderSettings, SessionDecision,
     backend_policy, cpu_only_availability, parse_policy_or_error, policy_setting, refusal_events,
@@ -26,17 +27,18 @@ use crate::watcher::{
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
-    AssetClass, AssetEntry, Backend, CandidateDepths, CapabilityFailure, CapabilityKind,
+    AssetClass, AssetEntry, Backend, CancelToken, CapabilityFailure, CapabilityKind,
     CapabilityState, DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService,
-    FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
-    IndexSummary, Lane, LaneStatus, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
-    ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
-    ProviderKind, ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig,
-    QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope,
-    ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome,
-    SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
-    SequencedProviderEventSink, SessionConfig, SessionId, Supersession, TextEmbedder, Workload,
-    development_variable,
+    FileClass, FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, HitUnit, IndexHealth,
+    IndexProgress, IndexSummary, JobErrorKind, Lane, LaneStatus, MAX_MARKS, Mark, MeasurementTable,
+    MetadataFilter, MissingMeaning, NoTextReason, PlatformArch, PlatformOs, ProviderAvailability,
+    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
+    ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
+    QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
+    RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
+    SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
+    SequencedProviderEventSink, SessionConfig, SessionId, Supersession, TextEmbedder, TypedFilter,
+    Workload, development_variable,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
@@ -44,20 +46,21 @@ use seeky_provision::{
     BuildKind, InstalledAssets, ProvisionOperation, ProvisionOutcome, ProvisionPlan,
     ProvisionSnapshot, SemanticParity, TargetProfile,
 };
+use seeky_search::score::measure::ScoreMeasurement;
 use seeky_search::{
-    DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
-    QueryEnvironment, QueryRoot, RerankWiring, SnippetWiring,
+    DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FolderNames,
+    ProgressiveOptions, QueryEnvironment, RerankWiring, SnippetWiring,
 };
 use seeky_store::{
-    AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, ReadSnapshot, Store,
-    StoreConfig, VectorChoice, VolumeDiskSpace, WriteCommand,
+    AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, NoTextRecord, ReadSnapshot,
+    Store, StoreConfig, VectorChoice, VolumeDiskSpace, WriteCommand,
 };
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 macro_rules! internal {
@@ -68,6 +71,68 @@ macro_rules! internal {
 
 fn elapsed_ns(started: Instant) -> u64 {
     started.elapsed().as_nanos().min(u64::MAX as u128) as u64
+}
+
+/// Why a file without text has none, from what indexing recorded: the table of
+/// SPEC-0002 section 10.5.10, first fitting row. Nothing recorded gives no
+/// reason.
+fn no_text_reason(record: &NoTextRecord, class: Option<FileClass>) -> Option<NoTextReason> {
+    let reason = match record.job? {
+        JobErrorKind::Empty if class == Some(FileClass::Image) => NoTextReason::PictureTooSmall,
+        JobErrorKind::Empty => NoTextReason::Empty,
+        // The labels are those of the recorded outcome of recognition.
+        JobErrorKind::ImageOnly => match record.recognition.as_deref() {
+            Some("failed") => NoTextReason::RecognitionFailed,
+            Some("ocred" | "text_only") => NoTextReason::NoTextFound,
+            Some("partial_ocred") if !record.pages_left => NoTextReason::NoTextFound,
+            _ => NoTextReason::NotRecognized,
+        },
+        JobErrorKind::Encrypted => NoTextReason::Password,
+        JobErrorKind::TooLarge | JobErrorKind::MemoryLimit | JobErrorKind::Timeout => {
+            NoTextReason::TooLarge
+        }
+        JobErrorKind::Corrupt | JobErrorKind::Panic => NoTextReason::Damaged,
+        JobErrorKind::Unsupported | JobErrorKind::Binary => NoTextReason::Unsupported,
+        JobErrorKind::PermissionDenied
+        | JobErrorKind::Vanished
+        | JobErrorKind::Io
+        | JobErrorKind::Busy
+        | JobErrorKind::ModelUnavailable
+        | JobErrorKind::Store
+        | JobErrorKind::Inference => NoTextReason::NotRead,
+    };
+    Some(reason)
+}
+
+/// Give each file without text of a result list its reason (SPEC-0002-R71),
+/// with one query for all of them. A failed read leaves the reasons out, so
+/// that the results still arrive.
+fn fill_no_text_reasons(store: &Store, hits: &mut [SearchHit], cancel: Option<&CancelToken>) {
+    let is_file = |hit: &SearchHit| hit.unit == Some(HitUnit::File);
+    let files: Vec<&str> = hits
+        .iter()
+        .filter(|hit| is_file(hit))
+        .map(|hit| hit.doc_id.as_str())
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    let records =
+        match snapshot_of(store, cancel).and_then(|snapshot| snapshot.no_text_records(&files)) {
+            Ok(records) => records,
+            // The search was cancelled, and its list is not sent.
+            Err(seeky_core::StoreError::Cancelled) => return,
+            Err(error) => {
+                tracing::warn!(%error, "the reasons of files without text are unavailable");
+                return;
+            }
+        };
+    for hit in hits.iter_mut().filter(|hit| is_file(hit)) {
+        let class = seeky_core::classify_extension(&hit.ext).map(|(_, class)| class);
+        hit.no_text = records
+            .get(&hit.doc_id)
+            .and_then(|record| no_text_reason(record, class));
+    }
 }
 
 /// The settings-store spelling of a boolean, matching `index.paused`.
@@ -221,6 +286,18 @@ pub struct EngineConfig {
     pub resource_dir: Option<PathBuf>,
 }
 
+/// What an engine does by itself from its open on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Background {
+    /// As in the application: it indexes, watches, reconciles, checks,
+    /// backfills, and resumes builds.
+    Run,
+    /// Nothing, for a measurement: no folder of the index is read, listed, or
+    /// watched, because the folders are the real folders of a person, and a
+    /// text model or a recognizer that loads queues no job.
+    Off,
+}
+
 /// Makes the registry of a test, which tells its events to the engine.
 #[doc(hidden)]
 pub type MakeRegistry =
@@ -272,6 +349,8 @@ pub struct ResolvedEngineConfig {
     /// (SPEC-0013-R22). `None` is the delivered default: no cross-encoder, and
     /// every pass reports `Skipped { reason: NoModel }` (SPEC-0010-R48).
     pub rerank_dir: Option<PathBuf>,
+    /// Only the two opens for a measurement change it.
+    background: Background,
 }
 
 impl EngineConfig {
@@ -323,8 +402,28 @@ impl EngineConfig {
             )
             .or_else(|| installed.rerank_model_dir()),
             data_dir: self.data_dir.clone(),
+            background: Background::Run,
         })
     }
+}
+
+/// The paths of `config`, without everything that a model needs.
+fn resolve_without_model(config: &EngineConfig) -> Result<ResolvedEngineConfig> {
+    resolve_with_provider_paths(config, None, None, None)
+}
+
+/// The paths of `config`, with the model and runtime paths of the caller.
+fn resolve_with_provider_paths(
+    config: &EngineConfig,
+    model_dir: Option<PathBuf>,
+    ort_lib: Option<PathBuf>,
+    webgpu_lib: Option<PathBuf>,
+) -> Result<ResolvedEngineConfig> {
+    let mut resolved = config.resolve()?;
+    resolved.model_dir = model_dir;
+    resolved.ort_lib = ort_lib;
+    resolved.webgpu_lib = webgpu_lib;
+    Ok(resolved)
 }
 
 /// A documented development override, honoured only where `allow` is true.
@@ -412,6 +511,7 @@ pub struct Engine {
 
 struct Inner {
     store: Store,
+    background: Background,
     /// Applies the source-code and image switches in the background.
     class_changes: crate::class_change::ClassChanges,
     engine: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>>,
@@ -488,11 +588,12 @@ struct Inner {
     /// [`Engine::detect_hardware`] (SPEC-0012-R3, §5.2).
     provider_profile: RwLock<Option<HardwareProfile>>,
 
-    /// The authoritative ranking configuration sessions run with
-    /// (SPEC-0002-R42, R43). `search_with` keeps the frozen v1.1 path.
+    /// The ranking configuration that every search runs with
+    /// (SPEC-0002-R42, R43, R69).
     ranking_config: RwLock<RankingConfig>,
     /// Process-local query-embedding LRU (SPEC-0002-R44).
     query_cache: Mutex<QueryCache>,
+    query_turn: QueryTurn,
     /// The provisioned cross-encoder sessions may use (WP-4.8); `None` keeps
     /// every session at `Refined` and never fabricates a `Reranked` emission
     /// (SPEC-0002-R40).
@@ -655,55 +756,81 @@ const RERANKER_IDLE_MS: i64 = 120_000;
 ///   clock;
 /// - the extension registry is the `files.ext` set the index holds, never a
 ///   hardcoded list (R16, P8);
-/// - the roots are [`Engine::list_roots`] projected to the analyzer's
-///   [`QueryRoot`], absolute and forward-slashed (R17).
+/// - the folders that `in:` can name are those of the index, asked only when a
+///   query has an `in:` (R74).
 struct QueryEnvironmentSources {
     /// Supplied UTC instant in nanoseconds; `None` leaves relative dates
     /// literal, which is the documented behaviour of a caller with no clock.
     now_ns: Option<i64>,
+    /// Distance of the caller from UTC in minutes; zero is UTC.
+    utc_offset_minutes: i32,
     /// Lowercase, dotless extensions in the index, in sorted order.
     extensions: Arc<Vec<String>>,
-    /// `(root id, absolute prefix ending in '/')`, in listing order.
-    roots: Vec<(String, String)>,
+    folders: IndexFolders,
 }
 
 impl QueryEnvironmentSources {
-    /// The `in:` registry of this search, borrowing the owned prefixes.
-    fn query_roots(&self) -> Vec<QueryRoot<'_>> {
-        self.roots
-            .iter()
-            .map(|(id, absolute_prefix)| QueryRoot {
-                id,
-                absolute_prefix,
-            })
-            .collect()
-    }
-
-    /// The environment of this search over the roots of [`Self::query_roots`].
-    fn environment<'a>(&'a self, roots: &'a [QueryRoot<'a>]) -> QueryEnvironment<'a> {
+    /// The environment of this search.
+    fn environment(&self) -> QueryEnvironment<'_> {
         QueryEnvironment {
             now_ns: self.now_ns,
+            utc_offset_minutes: self.utc_offset_minutes,
             extensions: self.extensions.as_slice(),
-            roots,
+            folders: Some(&self.folders),
         }
     }
 }
 
+/// The folders that `in:` can name, from the table of names of the index
+/// (SPEC-0010-R74).
+struct IndexFolders(Store, Option<CancelToken>);
+
+impl std::fmt::Debug for IndexFolders {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("IndexFolders")
+    }
+}
+
+impl FolderNames for IndexFolders {
+    fn find_folder(&self, names: &[&str]) -> Option<Vec<String>> {
+        // A store that cannot answer leaves the words as text, as for a
+        // folder that does not exist.
+        snapshot_of(&self.0, self.1.as_ref())
+            .and_then(|snapshot| snapshot.find_folder(names))
+            .unwrap_or_else(|error| {
+                // A cancelled search drops what it reads here (SPEC-0006-R78).
+                if !matches!(error, seeky_core::StoreError::Cancelled) {
+                    tracing::warn!(%error, "the folders of `in:` could not be read");
+                }
+                None
+            })
+    }
+}
+
+/// A read snapshot that stops when `cancel` is cancelled (SPEC-0006-R78).
+fn snapshot_of(
+    store: &Store,
+    cancel: Option<&CancelToken>,
+) -> std::result::Result<ReadSnapshot, seeky_core::StoreError> {
+    let snapshot = store.read()?;
+    if let Some(cancel) = cancel {
+        snapshot.cancel_with(cancel)?;
+    }
+    Ok(snapshot)
+}
+
 /// Resolve the analyzer's external inputs from the engine's own sources.
 ///
-/// One snapshot supplies the roots and the commit sequence the extension cache
-/// is keyed by; the readings are cheap (a handful of root rows, an index scan
-/// of `files.ext` only on a cache miss), and no lock is held across either.
-fn query_environment(state: &Inner) -> Result<QueryEnvironmentSources> {
-    let (roots, commit) = {
-        let snapshot = state.store.read()?;
-        let roots = snapshot
-            .list_roots()?
-            .into_iter()
-            .map(|root| (root.id, root_prefix(&root.path)))
-            .collect();
-        (roots, snapshot.commit_seq().0)
-    };
+/// One snapshot supplies the commit sequence the extension cache is keyed by;
+/// on a cache miss the extensions come from the table of names, which follows
+/// each commit by its difference, and no lock is held across it.
+/// The offset from UTC is the one input that the caller gives (SPEC-0002-R72).
+fn query_environment(
+    state: &Inner,
+    utc_offset_minutes: Option<i32>,
+    cancel: Option<&CancelToken>,
+) -> Result<QueryEnvironmentSources> {
+    let commit = state.store.read()?.commit_seq().0;
     // A poisoned clock lock is not a search failure: the documented behaviour of
     // a caller without an instant is that relative dates stay literal text.
     let now_ns = state
@@ -711,11 +838,12 @@ fn query_environment(state: &Inner) -> Result<QueryEnvironmentSources> {
         .read()
         .ok()
         .map(|clock| clock.now_ms().saturating_mul(NS_PER_MS));
-    let extensions = corpus_extensions(state, commit)?;
+    let extensions = corpus_extensions(state, commit, cancel)?;
     Ok(QueryEnvironmentSources {
         now_ns,
+        utc_offset_minutes: utc_offset_minutes.unwrap_or(0),
         extensions,
-        roots,
+        folders: IndexFolders(state.store.clone(), cancel.cloned()),
     })
 }
 
@@ -725,7 +853,11 @@ fn query_environment(state: &Inner) -> Result<QueryEnvironmentSources> {
 /// (WP-4.2). The cache keeps the search path off the `files` table: reading the
 /// distinct extensions costs one index scan, and no ranking budget pays for it
 /// once per search.
-fn corpus_extensions(state: &Inner, commit: u64) -> Result<Arc<Vec<String>>> {
+fn corpus_extensions(
+    state: &Inner,
+    commit: u64,
+    cancel: Option<&CancelToken>,
+) -> Result<Arc<Vec<String>>> {
     {
         let cached = state
             .extensions
@@ -737,25 +869,13 @@ fn corpus_extensions(state: &Inner, commit: u64) -> Result<Arc<Vec<String>>> {
             return Ok(Arc::clone(extensions));
         }
     }
-    let extensions = Arc::new(state.store.read()?.file_extensions()?);
+    let extensions = Arc::new(snapshot_of(&state.store, cancel)?.file_extensions()?);
     let mut cached = state
         .extensions
         .lock()
         .map_err(|_| internal!("extension cache lock poisoned"))?;
     *cached = Some((commit, Arc::clone(&extensions)));
     Ok(extensions)
-}
-
-/// One registered root as the analyzer's `in:` prefix: absolute, forward
-/// slashes, exactly one trailing separator.
-fn root_prefix(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
-    let trimmed = normalized.trim_end_matches('/');
-    if trimmed.is_empty() {
-        "/".to_string()
-    } else {
-        format!("{trimmed}/")
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1076,6 +1196,10 @@ fn session_config_for(policy: ProviderPolicy) -> SessionConfig {
 /// transcribe (SPEC-0009-R14).
 fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>) -> Result<usize> {
     state.ocr.install(engine);
+    // As a load of the text model: an engine for a measurement queues no job.
+    if state.background == Background::Off {
+        return Ok(0);
+    }
     let count = reenqueue_ocr_candidates(state)?;
     state.control.wake();
     Ok(count)
@@ -1418,6 +1542,22 @@ fn provision_snapshot_of(state: &Inner) -> ProvisionSnapshot {
 /// decide (the as-built development mode).
 fn semantic_ready(state: &Inner) -> bool {
     provisioning(state).is_none_or(|link| link.capabilities().is_ready(CapabilityKind::Semantic))
+}
+
+/// Whether a model makes the query vector of a search: semantic search is
+/// neither unavailable nor failed, and a model is loaded or installed. Without
+/// one the vectors are not asked, and a missing vector index is not said
+/// (SPEC-0010-R77).
+fn has_query_model(state: &Inner) -> bool {
+    if let Some(link) = provisioning(state)
+        && matches!(
+            link.capabilities().state(CapabilityKind::Semantic),
+            CapabilityState::Unavailable | CapabilityState::Failed(_)
+        )
+    {
+        return false;
+    }
+    state.engine.lock().is_ok_and(|slot| slot.is_some()) || text_model_dir(state).is_ok()
 }
 
 /// Whether the loaded model is the one the active generation's recipe names
@@ -2048,10 +2188,30 @@ fn start_backfills(state: &Inner) {
             // ADR-0090: one-shot re-enqueue of files skipped as `Empty` under
             // the old short-document floor (SPEC-0008-R35).
             let _ = scheduler.reenqueue_short_document_candidates();
+            if let Err(error) = scheduler.repair_file_identities() {
+                tracing::warn!(error = %error, "the file identities were not repaired; the next start tries again");
+            }
+            // Last: the other steps are short, and this one can take a while.
+            if let Err(error) = scheduler.remove_data_vectors() {
+                tracing::warn!(error = %error, "vectors of data files are left; the next start goes on");
+            }
         });
     if let Ok(mut backfills) = state.backfills.lock() {
         *backfills = started.ok();
     }
+}
+
+/// The least that one reading of a supported format gives (SPEC-0006-R71).
+fn one_reading() -> seeky_store::OneReading {
+    seeky_core::SUPPORTED_EXTENSIONS
+        .iter()
+        .map(|entry| seeky_core::ExtractLimits::for_format(entry.format))
+        .fold(seeky_store::OneReading::default(), |least, limits| {
+            seeky_store::OneReading {
+                max_chars: least.max_chars.min(u64::from(limits.max_chars)),
+                max_pages: least.max_pages.min(limits.max_pages_per_pass),
+            }
+        })
 }
 
 /// Put the saved exclusions in force after a folder was added or removed.
@@ -2218,23 +2378,37 @@ fn ensure_engine(state: &Inner) -> Result<()> {
             state.text_model_use.fresh();
         }
         crate::diagnostics::model_loaded(&descriptor);
-        // The embedder is in its slot, so the end of a pending page check sees it
-        // there and does this instead (SPEC-0007-R64).
-        if state.scheduler.pages_sound() {
-            prepare_text_generation(state, &descriptor)?;
-        }
-        // Only now can a dense query be answered, so only now does the capability
-        // flip to `Ready` (one event; SPEC-0013-R18).
-        report_semantic_parity(state, backend, true);
-        // Files whose semantic job failed only because no model was loaded get a
-        // fresh run now that one is. A failed re-arm leaves them failed; it never
-        // fails the load.
-        let _ = state.scheduler.reenqueue_model_failures();
-        // Wake the lanes so backfill jobs queued by `resume_build` start right away
-        // even when there were no prior model-failure rows to re-arm.
-        state.scheduler.wake();
-        return Ok(());
+        return take_up_text_model(state, &descriptor, backend);
     }
+}
+
+/// What follows a load of the text model, once its embedder is in the slot.
+fn take_up_text_model(
+    state: &Inner,
+    descriptor: &seeky_core::ActiveModelDescriptor,
+    backend: Backend,
+) -> Result<()> {
+    // An engine for a measurement queues no job and starts no generation: it
+    // searches the generation that the copy has, and has no lanes to wake.
+    let fills = state.background == Background::Run;
+    // The embedder is in its slot, so the end of a pending page check sees it
+    // there and does this instead (SPEC-0007-R64).
+    if fills && state.scheduler.pages_sound() {
+        prepare_text_generation(state, descriptor)?;
+    }
+    // Only now can a dense query be answered, so only now does the capability
+    // flip to `Ready` (one event; SPEC-0013-R18).
+    report_semantic_parity(state, backend, true);
+    if fills {
+        // Files whose semantic job failed only because no model was loaded get
+        // a fresh run now that one is. A failed re-arm leaves them failed; it
+        // never fails the load.
+        let _ = state.scheduler.reenqueue_model_failures();
+        // Wake the lanes so backfill jobs queued by `resume_build` start right
+        // away even when there were no prior model-failure rows to re-arm.
+        state.scheduler.wake();
+    }
+    Ok(())
 }
 
 /// Register the provisioned reranker pack path without eagerly loading weights
@@ -2453,31 +2627,7 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
     let Ok(registry) = provider_registry(state) else {
         return;
     };
-    let settings = state
-        .provider_settings
-        .read()
-        .map(|settings| settings.clone())
-        .unwrap_or_default();
-    let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
-    let key = pack
-        .dir
-        .as_deref()
-        .and_then(|dir| registry.inspect_manifest(dir, false).ok())
-        .map(|manifest| selection_key(manifest.manifest(), SelectionComponent::FirstComponent));
-    let (rev, var) = key
-        .as_ref()
-        .map(|key| (key.revision.clone(), key.variant_id.clone()))
-        .unwrap_or_default();
-    // The reranker serves queries only, so only `Query` is selected (R49).
-    let decision = session_decision_for_workload(
-        state,
-        &registry,
-        &settings,
-        backend,
-        &rev,
-        &var,
-        ComponentWorkloads::QueryOnly,
-    );
+    let (key, decision) = rerank_session_decision(state, &registry, pack.dir.as_deref());
     if let Some(key) = &key {
         // The reranker serves queries only, so its own refusals are the whole
         // report: no `WorkloadSplit` can arise from one workload (R55).
@@ -2499,6 +2649,82 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
     if resident {
         stamp_reranker_served(state);
     }
+}
+
+/// The provider decision for the pack in `dir`, and the key of its reports.
+fn rerank_session_decision(
+    state: &Inner,
+    registry: &Arc<ModelRegistry>,
+    dir: Option<&Path>,
+) -> (Option<SelectionKey>, SessionDecision) {
+    let settings = state
+        .provider_settings
+        .read()
+        .map(|settings| settings.clone())
+        .unwrap_or_default();
+    let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
+    let key = dir
+        .and_then(|dir| registry.inspect_manifest(dir, false).ok())
+        .map(|manifest| selection_key(manifest.manifest(), SelectionComponent::FirstComponent));
+    let (revision, variant) = key
+        .as_ref()
+        .map(|key| (key.revision.clone(), key.variant_id.clone()))
+        .unwrap_or_default();
+    // The reranker serves queries only, so only `Query` is selected (R49).
+    let decision = session_decision_for_workload(
+        state,
+        registry,
+        &settings,
+        backend,
+        &revision,
+        &variant,
+        ComponentWorkloads::QueryOnly,
+    );
+    (key, decision)
+}
+
+/// The cross-encoder that a search of the present configuration runs with
+/// (SPEC-0002-R42); `policy` holds when no provider can be asked.
+///
+/// A pack that waits for its first search is described from its manifest, as
+/// the model that this search loads: whether a model is in memory is not a part
+/// of the configuration. A pack that failed to load serves no search.
+fn configured_reranker(
+    state: &Inner,
+    policy: ProviderPolicy,
+) -> Option<seeky_core::ActiveModelDescriptor> {
+    if !state
+        .ranking_config
+        .read()
+        .is_ok_and(|config| config.rerank.enabled)
+    {
+        return None;
+    }
+    if let Some(reranker) = installed_reranker(state) {
+        // The live provider, as in the routing (SPEC-0012-R64).
+        return Some(seeky_core::ActiveModelDescriptor {
+            provider: reranker.active_provider(),
+            ..reranker.descriptor().clone()
+        });
+    }
+    let failed = state.reranker_cache.lock().is_ok_and(|cache| {
+        matches!(
+            cache.status(),
+            crate::rerank::RerankStatus::Unavailable { .. }
+        )
+    });
+    if failed {
+        return None;
+    }
+    let dir = installed_rerank_dir(state)?;
+    let policy = provider_registry(state).map_or(policy, |registry| {
+        rerank_session_decision(state, &registry, Some(&dir))
+            .1
+            .policy
+    });
+    seeky_infer::describe_rerank_pack(&dir, policy, &session_config_for(policy))
+        .ok()
+        .flatten()
 }
 
 /// Record that the resident reranker is in use (ADR-0071, SPEC-0007-R50).
@@ -3024,16 +3250,26 @@ impl Engine {
         Self::open_with_stand_ins_for_test(config, events, StandIns::default())
     }
 
-    /// Open a lexical-only engine: no semantic model, PDFium disabled.
+    /// Open an engine without a model: no text model, no ONNX Runtime, no
+    /// `WebGPU`. It reads PDF files as `open` does, with the reader that
+    /// `config` resolves.
     ///
-    /// This is the supported headless lexical mode used by `seeky-bench` and by
-    /// hardware-free tests. It is additive and does not change `open`.
+    /// `seeky-bench` uses it for a run without a model, because a measurement
+    /// has to read what the application reads.
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_without_model(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+    ) -> Result<Engine> {
+        let resolved = resolve_without_model(&config)?;
+        Self::open_resolved_with(resolved, events, true, StandIns::default())
+    }
+
+    /// Open without a model and without a PDF reader, so that a hardware-free
+    /// test does not depend on a library of the machine.
     #[allow(clippy::needless_pass_by_value)] // mirrors `open`
     pub fn open_lexical(config: EngineConfig, events: Arc<dyn EngineEvents>) -> Result<Engine> {
-        let mut resolved = config.resolve()?;
-        resolved.model_dir = None;
-        resolved.ort_lib = None;
-        resolved.webgpu_lib = None;
+        let mut resolved = resolve_without_model(&config)?;
         resolved.pdfium_dll = None;
         Self::open_resolved_with(resolved, events, true, StandIns::default())
     }
@@ -3048,10 +3284,7 @@ impl Engine {
         events: Arc<dyn EngineEvents>,
         extraction: Arc<dyn ExtractionService>,
     ) -> Result<Engine> {
-        let mut resolved = config.resolve()?;
-        resolved.model_dir = None;
-        resolved.ort_lib = None;
-        resolved.webgpu_lib = None;
+        let mut resolved = resolve_without_model(&config)?;
         resolved.pdfium_dll = None;
         let stand_ins = StandIns {
             extraction: Some(extraction),
@@ -3137,6 +3370,14 @@ impl Engine {
         install_ocr_engine(&self.inner, engine)
     }
 
+    /// Release the OCR engine and let no reload succeed, as when its pack is
+    /// gone after a release (SPEC-0009-R26, R27).
+    #[doc(hidden)]
+    pub fn lose_ocr_engine_for_test(&self) {
+        self.inner.ocr.set_engine_factory(Arc::new(|| None));
+        self.inner.ocr.release_now();
+    }
+
     /// The OCR settings the step runs with (SPEC-0009 §4.5).
     #[doc(hidden)]
     #[must_use]
@@ -3181,11 +3422,61 @@ impl Engine {
         ort_lib: Option<PathBuf>,
         webgpu_lib: Option<PathBuf>,
     ) -> Result<Engine> {
-        let mut resolved = config.resolve()?;
-        resolved.model_dir = model_dir;
-        resolved.ort_lib = ort_lib;
-        resolved.webgpu_lib = webgpu_lib;
+        let resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
         Self::open_for_test(resolved, events, false, StandIns::default())
+    }
+
+    /// The same without a PDF reader, also when `config` resolves one
+    /// (`seeky-bench --without-pdf`).
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_with_provider_paths_without_pdf_for_test(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        model_dir: Option<PathBuf>,
+        ort_lib: Option<PathBuf>,
+        webgpu_lib: Option<PathBuf>,
+    ) -> Result<Engine> {
+        let mut resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
+        resolved.pdfium_dll = None;
+        Self::open_for_test(resolved, events, false, StandIns::default())
+    }
+
+    /// Open the copy of an index to measure it. It takes the paths of
+    /// [`Engine::open_with_provider_paths_for_test`], and searches as that
+    /// engine does, but starts no background work: no indexing lane, no
+    /// watcher, no reconcile, no backfill, no resumed build, and no removal
+    /// that an exit stopped. So it reads no file of the indexed folders.
+    ///
+    /// The open checks the pages of the database itself. It does not defer
+    /// that check.
+    ///
+    /// For a measurement, never a Tauri command.
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_for_measurement(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        model_dir: Option<PathBuf>,
+        ort_lib: Option<PathBuf>,
+        webgpu_lib: Option<PathBuf>,
+    ) -> Result<Engine> {
+        let mut resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
+        resolved.background = Background::Off;
+        Self::open_resolved_with(resolved, events, false, StandIns::default())
+    }
+
+    /// [`Engine::open_for_measurement`] without a model, as
+    /// [`Engine::open_without_model`] is to [`Engine::open`].
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_for_measurement_without_model(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+    ) -> Result<Engine> {
+        let mut resolved = resolve_without_model(&config)?;
+        resolved.background = Background::Off;
+        Self::open_resolved_with(resolved, events, true, StandIns::default())
     }
 
     fn open_for_test(
@@ -3212,9 +3503,9 @@ impl Engine {
             volume,
             stop_limit,
         } = stand_ins;
-        // The memory that other programs leave free decides nothing in a test with a
-        // made-up model.
-        let made_up = injected_embedder.is_some() || models.is_some();
+        // The memory that other programs leave free decides nothing in a unit test,
+        // or in a test with a made-up model.
+        let made_up = cfg!(test) || injected_embedder.is_some() || models.is_some();
         let memory: Arc<dyn crate::indexing::MemoryGauge> = if made_up {
             Arc::new(crate::indexing::UnknownMemory)
         } else {
@@ -3232,6 +3523,7 @@ impl Engine {
         let instance_lock =
             InstanceLock::acquire(&config.data_dir).map_err(|error| map_lock_error(&error))?;
         phases.end("engine.instance_lock");
+        let background = config.background;
         let (disk, mut hooks) = volume.unwrap_or_else(|| {
             let disk = VolumeDiskSpace::new(config.data_dir.clone());
             (Arc::new(disk), seeky_store::TestHooks::default())
@@ -3240,7 +3532,8 @@ impl Engine {
         // ADR-0096: the checks that read the whole index run after the open.
         let store = Store::open_with(
             StoreConfig {
-                defer_checks: true,
+                defer_checks: background == Background::Run,
+                one_reading: one_reading(),
                 ..StoreConfig::new(config.data_dir.clone())
             },
             disk,
@@ -3256,17 +3549,20 @@ impl Engine {
         // document tags, and asks for the routed analyzer. The default is
         // `Uniform`, whose recipe is unchanged, so this starts no build.
         let analyzer_policy = crate::analyzer::selected_policy()?;
+        // What the open may start to change. A measurement reads the index as it
+        // is.
+        let may_write = background == Background::Run && !unchecked;
         let mut refused = None;
-        if !unchecked {
+        if may_write {
             refused = refused_for_room(crate::analyzer::apply(&store, analyzer_policy))?;
         }
         phases.end("engine.analyzer_apply");
         // A test-injected embedder and its semantic generation are in place
         // before the lanes start, so no pending job is claimed against an empty
         // slot (which would defer it with `ModelUnavailable`).
-        let resume_on_ingest = injected_embedder.is_none() && !unchecked;
+        let resume_on_ingest = injected_embedder.is_none() && may_write;
         if let Some(embedder) = &injected_embedder
-            && !unchecked
+            && may_write
         {
             ensure_semantic_generation(&store, embedder.descriptor(), analyzer_policy)?;
             crate::generations::resume_build(&store)?;
@@ -3412,7 +3708,7 @@ impl Engine {
                 )),
                 Arc::new(crate::indexing::SystemClock),
                 Arc::new(crate::indexing::CeilingPressure::dynamic(
-                    Arc::new(crate::extraction::ProcessMemory),
+                    memory.clone(),
                     // The governor's dynamic host-RAM ceiling, the same helper
                     // the indexing lanes size their windows with (ADR-0071,
                     // SPEC-0009-R26): read on every check, so the step stops at
@@ -3458,7 +3754,7 @@ impl Engine {
                     Arc::new(crate::extraction::GuardedExtraction::new(
                         extraction,
                         clock.clone(),
-                        Arc::new(crate::extraction::ProcessMemory),
+                        memory.clone(),
                     )),
                     test_lexical,
                     chunk_plan,
@@ -3543,6 +3839,7 @@ impl Engine {
             crate::class_change::ClassChanges::new(store.clone(), scheduler.clone());
         let inner = Arc::new(Inner {
             store,
+            background,
             class_changes,
             engine: engine_slot,
             engine_load: Mutex::new(()),
@@ -3586,6 +3883,7 @@ impl Engine {
                 ranking
             }),
             query_cache: Mutex::new(QueryCache::new()),
+            query_turn: QueryTurn::default(),
             reranker: RwLock::new(None),
             rerank_dir: RwLock::new(config.rerank_dir.clone()),
             reranker_cache: Mutex::new(crate::rerank::RerankerCache::new(
@@ -3638,24 +3936,6 @@ impl Engine {
         if let Some(refused) = &refused {
             inner.scheduler.wait_for_room(refused);
         }
-        // Start scheduler lanes only after `engine_state` is bound so the
-        // semantic lane can never race ahead of initialization and fail with
-        // `ModelUnavailable`.
-        let startup_store = inner.store.clone();
-        inner.scheduler.start_threads(move || {
-            if resume_on_ingest {
-                let step = Instant::now();
-                match crate::generations::resume_build(&startup_store) {
-                    Ok(building) => tracing::info!(
-                        target: "seeky::startup",
-                        step = "engine.resume_build",
-                        building = building.map(|generation| generation.0),
-                        elapsed_ms = step.elapsed().as_millis() as u64,
-                    ),
-                    Err(error) => tracing::warn!(error = %error, "semantic build resume/backfill failed at open"),
-                }
-            }
-        });
         let engine = Engine {
             inner,
             lock: Arc::new(Mutex::new(Some(instance_lock))),
@@ -3670,8 +3950,55 @@ impl Engine {
                 }
             }));
         }
-        let worker = spawn_watch_worker(engine.inner.clone(), watch_rx)?;
-        *engine
+        match background {
+            Background::Run => engine.start_background_work(
+                watch_rx,
+                roots,
+                &saved_exclusions,
+                store_checks_control,
+                resume_on_ingest,
+                &mut phases,
+            )?,
+            Background::Off => {}
+        }
+        phases.finish();
+        Ok(engine)
+    }
+
+    /// Everything that an open engine does by itself: the lanes, the watchers,
+    /// the reconcile, the sweeps, the removals and backfills that are left, and
+    /// the deferred checks. An engine for a measurement never gets here.
+    fn start_background_work(
+        &self,
+        watch_rx: Receiver<WatchMessage>,
+        roots: Vec<Root>,
+        saved_exclusions: &SavedExclusions,
+        store_checks_control: Control,
+        resume_on_ingest: bool,
+        phases: &mut OpenPhases,
+    ) -> Result<()> {
+        // No check has run since the open, so the pages are as it left them.
+        let unchecked = self.inner.store.page_check_pending();
+        // Start scheduler lanes only after `engine_state` is bound so the
+        // semantic lane can never race ahead of initialization and fail with
+        // `ModelUnavailable`.
+        let startup_store = self.inner.store.clone();
+        self.inner.scheduler.start_threads(move || {
+            if resume_on_ingest {
+                let step = Instant::now();
+                match crate::generations::resume_build(&startup_store) {
+                    Ok(building) => tracing::info!(
+                        target: "seeky::startup",
+                        step = "engine.resume_build",
+                        building = building.map(|generation| generation.0),
+                        elapsed_ms = step.elapsed().as_millis() as u64,
+                    ),
+                    Err(error) => tracing::warn!(error = %error, "semantic build resume/backfill failed at open"),
+                }
+            }
+        });
+        let worker = spawn_watch_worker(self.inner.clone(), watch_rx)?;
+        *self
             .inner
             .watch_worker
             .lock()
@@ -3691,38 +4018,37 @@ impl Engine {
             // ADR-0092 §3: a failure leaves the preference alone; the root
             // retries on its backoff and is reconciled meanwhile.
             if root.watch_enabled
-                && let Err(failure) = engine
+                && let Err(failure) = self
                     .inner
                     .watcher
-                    .start(&root, &engine.inner.scheduler.exclusions().root(&root.id))
+                    .start(&root, &self.inner.scheduler.exclusions().root(&root.id))
             {
-                note_watch_failure(&engine.inner, &root.id, &root.path, failure.class);
+                note_watch_failure(&self.inner, &root.id, &root.path, failure.class);
             }
         }
         phases.end("engine.start_watchers");
-        update_health(&engine.inner, |_| {});
-        show_unreadable_exclusions(&engine.inner, &saved_exclusions);
+        update_health(&self.inner, |_| {});
+        show_unreadable_exclusions(&self.inner, saved_exclusions);
         phases.end("engine.first_health");
         // SPEC-0007-R27: reconcile the filesystem against the committed
         // signatures on every open; the walk runs off the caller's thread so
         // `Engine::open` stays cheap. A paused governor defers it to resume, and
         // unchecked pages defer it to the end of their check.
         if has_roots {
-            engine
-                .inner
+            self.inner
                 .scheduler
                 .start_reconcile(crate::indexing::ReconcileScope::All);
         }
-        engine.inner.class_changes.resume_exclusions()?;
+        self.inner.class_changes.resume_exclusions()?;
         if !unchecked {
-            finish_root_removals(&engine.inner);
-            start_backfills(&engine.inner);
+            finish_root_removals(&self.inner);
+            start_backfills(&self.inner);
         }
         let store_checks = {
-            let sound = Arc::downgrade(&engine.inner);
+            let sound = Arc::downgrade(&self.inner);
             let damaged = sound.clone();
             crate::store_checks::spawn(
-                engine.inner.store.clone(),
+                self.inner.store.clone(),
                 store_checks_control,
                 move || {
                     if unchecked && let Some(state) = sound.upgrade() {
@@ -3736,12 +4062,11 @@ impl Engine {
                 },
             )?
         };
-        if let Ok(mut slot) = engine.inner.store_checks.lock() {
+        if let Ok(mut slot) = self.inner.store_checks.lock() {
             *slot = Some(store_checks);
         }
         phases.end("engine.start_background_work");
-        phases.finish();
-        Ok(engine)
+        Ok(())
     }
 
     /// Make the dates of the recognized documents of an existing database once
@@ -3809,6 +4134,15 @@ impl Engine {
     #[must_use]
     pub fn index_control(&self) -> IndexControl {
         self.inner.control.clone()
+    }
+
+    /// The one-time repairs that a start runs for an index of an older version.
+    #[cfg(test)]
+    pub(crate) fn repair_older_index_for_test(
+        &self,
+    ) -> std::result::Result<(), crate::indexing::IndexerError> {
+        self.inner.scheduler.repair_file_identities()?;
+        self.inner.scheduler.remove_data_vectors()
     }
 
     /// Submit one change as the watcher would, for tests that need a
@@ -4965,6 +5299,10 @@ impl Engine {
         self.inner.class_changes.wait(timeout)
     }
 
+    pub(crate) fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
     #[cfg(test)]
     pub(crate) fn class_changes(&self) -> &crate::class_change::ClassChanges {
         &self.inner.class_changes
@@ -5518,6 +5856,31 @@ impl Engine {
         self.inner.store.commit_seq()
     }
 
+    /// Wait until the one-time backfills of an open have written their marks.
+    /// They commit from their own thread, so a test that counts commits must
+    /// not read the first number before this.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wait_for_backfills_for_test(&self, timeout: Duration) -> bool {
+        let marked = || -> std::result::Result<bool, seeky_store::Error> {
+            // A snapshot shows only commits that the sequence already counts.
+            let snapshot = self.inner.store.read()?;
+            Ok(!snapshot.ocr_doc_context_backfill_needed()?
+                && !snapshot.encoding_backfill_needed()?
+                && !snapshot.short_document_backfill_needed()?
+                && !snapshot.file_identity_repair_needed()?
+                && !self.inner.store.data_vectors_left()?)
+        };
+        let deadline = Instant::now() + timeout;
+        while !matches!(marked(), Ok(true)) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
     /// Wait until the watch worker processed every message sent before this
     /// call, and the recovery work due after it (SPEC-0007-R63 tests).
     ///
@@ -5947,291 +6310,118 @@ impl Engine {
     }
 
     /// Evaluation and perf entry point; never exposed as a shell command.
+    ///
+    /// The pass of [`Self::search_ranked`] without its diagnostics.
     pub fn search_with(
         &self,
         request: &SearchRequest,
         options: &SearchOptions,
     ) -> Result<SearchOutcome> {
-        if options.filters.is_some() && options.mode != SearchMode::Evaluation {
-            return Err(EngineError::InvalidInput(
-                "metadata filters require evaluation mode".into(),
-            ));
-        }
-        let limit = match options.mode {
-            SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
-            SearchMode::Evaluation => {
-                let Some(limit) = request.limit else {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation search requires an explicit limit".into(),
-                    ));
-                };
-                if !(1..=1000).contains(&limit) {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation limit must be in 1..=1000".into(),
-                    ));
-                }
-                limit
-            }
-        };
-        let started = Instant::now();
-        let _span = tracing::info_span!("search", limit).entered();
-        // R6/R18: the query counts as interactive work, so the lanes yield at
-        // their next batch window. The guard is an atomic, never a lock: search
-        // does not wait for indexing and indexing does not hold search back.
-        let _query = self.inner.scheduler.query_guard();
-
-        let semantic_used = ensure_engine(&self.inner).is_ok()
-            && semantic_ready(&self.inner)
-            && self
-                .inner
-                .store
-                .read()
-                .map(|snapshot| {
-                    snapshot.dense_available() && dense_space_matches(&self.inner, &snapshot)
-                })
-                .unwrap_or(false);
-        let mut query_embedding = None;
-        let query_vector = if semantic_used {
-            let embed_started = Instant::now();
-            let embedded = {
-                let embedder = self
-                    .inner
-                    .engine
-                    .lock()
-                    .map_err(|_| internal!("engine lock poisoned"))?
-                    .clone();
-                match embedder {
-                    Some(embedder) => {
-                        let semantic = seeky_search::semantic_query(
-                            &request.query,
-                            &seeky_core::QueryConfig::default(),
-                            &seeky_search::QueryEnvironment::default(),
-                        );
-                        if semantic.trim().is_empty() {
-                            Ok((None, None))
-                        } else {
-                            let identity = embedder.descriptor().model_identity();
-                            embedder
-                                .embed_query(&semantic)
-                                .map(|vector| (Some(vector.values), Some(identity)))
-                        }
-                    }
-                    None => Ok((None, None)),
-                }
-            };
-            match embedded {
-                Ok((vector, identity)) => {
-                    if options.telemetry && vector.is_some() {
-                        query_embedding = Some(QueryEmbeddingTiming {
-                            duration_ns: elapsed_ns(embed_started),
-                            cache_hit: false,
-                            model: identity,
-                        });
-                    }
-                    vector
-                }
-                // v1 behavior: an embedding failure degrades to lexical search.
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-
-        let filter = match &options.filters {
-            Some(filter) => Some(self.resolve_filter(filter)?),
-            None => None,
-        };
-
-        let candidate_depths = match options.mode {
-            SearchMode::Interactive => CandidateDepths {
-                filename: 40,
-                lexical: 80,
-                dense: if query_vector.is_some() { 80 } else { 0 },
-            },
-            SearchMode::Evaluation => CandidateDepths {
-                filename: limit.max(40),
-                lexical: limit.max(80),
-                dense: if query_vector.is_some() {
-                    limit.max(80)
-                } else {
-                    0
-                },
-            },
-        };
-
-        let result = {
-            let snapshot = self.inner.store.read()?;
-            let allowed = filter
-                .as_ref()
-                .map(|filter| snapshot.filter_file_set(filter))
-                .transpose()?;
-            let lexical = snapshot.lexical()?;
-            let filename = snapshot.filename()?;
-            let vector = snapshot.vector(seeky_core::Modality::Text)?;
-            seeky_search::search_first_stage(&seeky_search::SearchParameters {
-                query: &request.query,
-                query_vector: query_vector.as_deref(),
-                limit,
-                candidate_depths,
-                filter: filter.as_ref(),
-                filter_support: FilterSupport::FULL,
-                allowed_files: allowed.as_ref(),
-                first_stage: seeky_search::FirstStage {
-                    lexical,
-                    filename,
-                    vector,
-                },
-                hydration: &snapshot,
-                dedupe_hydration: Some(&snapshot),
-                telemetry: options.telemetry,
-            })
-            .map_err(map_search_error)?
-        };
-
-        let backend = self
-            .inner
-            .engine
-            .lock()
-            .map_err(|_| internal!("engine lock poisoned"))?
-            .as_ref()
-            .map(|engine| engine.descriptor().provider.label().to_ascii_uppercase())
-            .unwrap_or_else(|| "BM25".to_string());
-        let response = SearchResponse {
-            hits: result.hits,
-            backend,
-            semantic_used: query_vector.is_some(),
-            took_ms: started.elapsed().as_millis() as u64,
-        };
-        let telemetry = if options.telemetry {
-            Some(SearchTelemetry {
-                schema_version: SearchTelemetry::SCHEMA_VERSION,
-                delivery_stage: DeliveryStage::Single,
-                total_ns: elapsed_ns(started),
-                query_embedding,
-                stages: result.stages,
-                results_requested: limit,
-                results_returned: response.hits.len(),
-            })
-        } else {
-            None
-        };
-        Ok(SearchOutcome {
-            response,
-            depth: result.depth,
-            filter: result.filter,
-            telemetry,
-        })
+        Ok(self.search_ranked(request, options)?.outcome)
     }
 
-    /// Evaluation-only ablation entry point (SPEC-0010-R58; additive v1.2).
+    /// One blocking pass of the engine's only ranking (SPEC-0002-R69), with the
+    /// diagnostics that an evaluation reads (SPEC-0010-R58).
     ///
-    /// Returns the frozen [`SearchOutcome`] of [`Self::search_with`] plus a
-    /// [`seeky_core::RankingDiagnostics`] assembled from the same pass, so
-    /// `seeky-bench` can read the ablation signals, the dedupe report, the
-    /// rerank outcome, the stage events, and the shortfall without calling a
-    /// stage module. The pass runs the engine's authoritative
-    /// [`RankingConfig`] (the one `set_ranking_config` writes and the session
-    /// path uses); the v1.1 `search`/`search_with` as-built configuration is
-    /// untouched.
+    /// The pass runs what a session runs: the [`RankingConfig`] that the engine
+    /// holds, the same query environment, the same text for the query
+    /// embedding, and the installed models. The requested quantity only cuts
+    /// the list; the candidate depths are those of the configuration (R17).
+    /// `seeky-bench` reads the ablation signals, the dedupe report, the rerank
+    /// outcome, the stage events, and the shortfall here without calling a
+    /// stage module.
     ///
-    /// This is never a Tauri command and it changes no v1 response shape or
-    /// score. The diagnostics carry IDs, scores, counts, and rule identities
-    /// only — never query text, a title, a file name, or a path (R55, R58).
+    /// This is never a Tauri command. The diagnostics carry IDs, scores,
+    /// counts, and rule identities only — never query text, a title, a file
+    /// name, or a path (R55, R58).
     ///
     /// # Errors
     ///
-    /// The same typed errors as [`Self::search_with`], plus the typed ranking
-    /// failures of SPEC-0010 §4.4 (invalid config, non-finite backend score,
-    /// cancellation) mapped onto [`EngineError`].
+    /// `InvalidInput` for a quantity or a filter that the mode refuses, plus
+    /// the typed ranking failures of SPEC-0010 §4.4 (invalid config, non-finite
+    /// backend score, cancellation) mapped onto [`EngineError`]. A stage that
+    /// panics is `Internal`, as in a session (SPEC-0002-R35).
     pub fn search_ranked(
         &self,
         request: &SearchRequest,
         options: &SearchOptions,
+    ) -> Result<RankedOutcome> {
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.run_blocking_pass(request, options, &mut [])
+        }))
+        .unwrap_or_else(|_| Err(internal!("stage panic")))
+    }
+
+    /// [`Self::search_ranked`] that also keeps what the score of its list is
+    /// made of, for a fit (SPEC-0003): with the limits of the full text and
+    /// without them, in this order. The query is embedded once. The outcome is
+    /// that with the limits. The score has to be on.
+    ///
+    /// For `seeky-bench`; never a Tauri command. The measurements name files by
+    /// their paths in memory, and their inputs have numbers only.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::search_ranked`], and `InvalidInput` when the score is off.
+    pub fn search_score_inputs(
+        &self,
+        request: &SearchRequest,
+        options: &SearchOptions,
+    ) -> Result<(RankedOutcome, [ScoreMeasurement; 2])> {
+        let mut measured = [ScoreMeasurement::new(true), ScoreMeasurement::new(false)];
+        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.run_blocking_pass(request, options, &mut measured)
+        }))
+        .unwrap_or_else(|_| Err(internal!("stage panic")))?;
+        Ok((outcome, measured))
+    }
+
+    /// One pass, and one more for each measurement after the first. The list of
+    /// the first is returned.
+    fn run_blocking_pass(
+        &self,
+        request: &SearchRequest,
+        options: &SearchOptions,
+        measures: &mut [ScoreMeasurement],
     ) -> Result<RankedOutcome> {
         if options.filters.is_some() && options.mode != SearchMode::Evaluation {
             return Err(EngineError::InvalidInput(
                 "metadata filters require evaluation mode".into(),
             ));
         }
-        let limit = match options.mode {
-            SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
-            SearchMode::Evaluation => {
-                let Some(limit) = request.limit else {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation search requires an explicit limit".into(),
-                    ));
-                };
-                if !(1..=1000).contains(&limit) {
-                    return Err(EngineError::InvalidInput(
-                        "evaluation limit must be in 1..=1000".into(),
-                    ));
-                }
-                limit
-            }
-        };
+        let limit = validate_request(request, options.mode)?;
         let started = Instant::now();
-        let _span = tracing::info_span!("search.ranked", limit).entered();
-        // R6/R18: the query counts as interactive work, so indexing never holds
-        // it back and no lock spans a stage.
+        let _span = tracing::info_span!("search", limit).entered();
+        // R6/R18: the query counts as interactive work, so the lanes yield at
+        // their next batch window. The guard is an atomic, never a lock: search
+        // does not wait for indexing and indexing does not hold search back.
         let _query = self.inner.scheduler.query_guard();
         let ranking = self.ranking_config();
+        // WP-4.2: the analyzer's instant, extension registry, and folders come
+        // from the engine, so `ext:`, `in:`, and relative dates resolve instead
+        // of staying literal text (SPEC-0010-R16, R17, R18), here and in the
+        // text that the model reads (SPEC-0002-R69).
+        let environment_sources = query_environment(&self.inner, request.utc_offset_minutes, None)?;
+        let environment = environment_sources.environment();
 
-        let semantic_used = ensure_engine(&self.inner).is_ok()
-            && semantic_ready(&self.inner)
-            && self
-                .inner
-                .store
-                .read()
-                .map(|snapshot| {
-                    snapshot.dense_available() && dense_space_matches(&self.inner, &snapshot)
-                })
-                .unwrap_or(false);
-        let mut query_embedding = None;
-        let query_vector = if semantic_used {
-            let embed_started = Instant::now();
-            let embedded = {
-                let embedder = self
-                    .inner
-                    .engine
-                    .lock()
-                    .map_err(|_| internal!("engine lock poisoned"))?
-                    .clone();
-                match embedder {
-                    Some(embedder) => {
-                        let semantic = seeky_search::semantic_query(
-                            &request.query,
-                            &seeky_core::QueryConfig::default(),
-                            &seeky_search::QueryEnvironment::default(),
-                        );
-                        if semantic.trim().is_empty() {
-                            Ok((None, None))
-                        } else {
-                            let identity = embedder.descriptor().model_identity();
-                            embedder
-                                .embed_query(&semantic)
-                                .map(|vector| (Some(vector.values), Some(identity)))
-                        }
-                    }
-                    None => Ok((None, None)),
-                }
-            };
-            match embedded {
-                Ok((vector, identity)) => {
-                    if options.telemetry && vector.is_some() {
-                        query_embedding = Some(QueryEmbeddingTiming {
-                            duration_ns: elapsed_ns(embed_started),
-                            cache_hit: false,
-                            model: identity,
-                        });
-                    }
-                    vector
-                }
-                // The v1 fail-open rule: an embedding failure degrades to
-                // lexical-only, it never fails the pass.
-                Err(_) => None,
-            }
-        } else {
-            None
+        // An embedding failure degrades to lexical search; it never fails the
+        // pass (SPEC-0002-R35).
+        let semantic = seeky_search::semantic_query(&request.query, &ranking.query, &environment);
+        let lease = self.inner.store.lease()?;
+        let dense = PassDense {
+            inner: &self.inner,
+            lease: &lease,
+            cancel: None,
+            query: &semantic,
+            telemetry: options.telemetry,
+            // An evaluation reads the time of the embedding, not of the cache.
+            cached: false,
+            found: &OnceLock::new(),
+        }
+        .dense_query();
+        let (query_vector, usual_difference, query_embedding) = match dense {
+            Some(query) => (Some(query.vector), query.usual_difference, query.timing),
+            None => (None, None, None),
         };
 
         let filter = match &options.filters {
@@ -6241,75 +6431,100 @@ impl Engine {
 
         // The engine owns the reranker and the process-local score cache (WP-4.8
         // wiring); the default build has no model and reports `NoModel`.
-        let reranker = self
+        let reranker = reranker_for_pass(&self.inner, &ranking);
+        // S3.4: the pass predicts with the rolling measured cost and reports
+        // the cost it measured back to it.
+        let rerank_clock = self
             .inner
-            .reranker
+            .rerank_clock
             .read()
             .ok()
             .and_then(|slot| slot.clone());
-        // WP-4.2: the analyzer's instant, extension registry, and roots come
-        // from the engine, so `ext:`, `in:`, and relative dates resolve instead
-        // of staying literal text (SPEC-0010-R16, R17, R18).
-        let environment_sources = query_environment(&self.inner)?;
-        let environment_roots = environment_sources.query_roots();
-        let environment = environment_sources.environment(&environment_roots);
-        let outcome = {
-            let snapshot = self.inner.store.read()?;
+        let cost_sink = |per_pair_ms: f64| self.inner.rerank_cost.record(per_pair_ms);
+        let wiring = RerankWiring {
+            reranker: reranker.as_deref(),
+            cache: Some(&self.inner.rerank_cache),
+            per_pair_ms: self.inner.rerank_cost.for_pass(),
+            clock: rerank_clock.as_deref(),
+            cost_sink: Some(&cost_sink),
+        };
+        let first_parts = {
+            // The generation that the vector was made for.
+            let snapshot = self.inner.store.read_leased(&lease)?;
             let allowed = filter
                 .as_ref()
                 .map(|filter| snapshot.filter_file_set(filter))
                 .transpose()?;
-            // S3.4: the pass predicts with the rolling measured cost and
-            // reports the cost it measured back to it.
-            let rerank_clock = self
-                .inner
-                .rerank_clock
-                .read()
-                .ok()
-                .and_then(|slot| slot.clone());
-            let cost_sink = |per_pair_ms: f64| self.inner.rerank_cost.record(per_pair_ms);
-            let wiring = RerankWiring {
-                reranker: reranker.as_deref(),
-                cache: Some(&self.inner.rerank_cache),
-                per_pair_ms: self.inner.rerank_cost.for_pass(),
-                clock: rerank_clock.as_deref(),
-                cost_sink: Some(&cost_sink),
+            let lexical = snapshot.lexical();
+            let filename = snapshot.filename();
+            let vector = if has_query_model(&self.inner) {
+                snapshot.vector(seeky_core::Modality::Text)
+            } else {
+                Ok(None)
             };
-            seeky_search::search_with_ranking_reranked_in(
-                &seeky_search::SearchParameters {
-                    query: &request.query,
-                    query_vector: query_vector.as_deref(),
-                    limit,
-                    candidate_depths: CandidateDepths {
-                        filename: ranking.candidate.filename,
-                        lexical: ranking.candidate.lexical,
-                        dense: ranking.candidate.dense,
-                    },
-                    filter: filter.as_ref(),
-                    filter_support: FilterSupport::FULL,
-                    allowed_files: allowed.as_ref(),
-                    first_stage: seeky_search::FirstStage {
-                        lexical: snapshot.lexical()?,
-                        filename: snapshot.filename()?,
-                        vector: snapshot.vector(seeky_core::Modality::Text)?,
-                    },
-                    hydration: &snapshot,
-                    dedupe_hydration: Some(&snapshot),
-                    telemetry: options.telemetry,
+            let parameters = seeky_search::SearchParameters {
+                query: &request.query,
+                typing: request.typing,
+                query_vector: query_vector.as_deref(),
+                usual_difference,
+                limit,
+                filter: filter.as_ref(),
+                filter_support: FilterSupport::FULL,
+                allowed_files: allowed.as_ref(),
+                first_stage: seeky_search::FirstStage {
+                    lexical: lexical.as_ref().copied().into(),
+                    filename: filename.as_ref().copied().into(),
+                    vector: vector.as_ref().copied().into(),
                 },
-                &ranking,
-                None,
-                &environment,
-                &wiring,
-            )
-            .map_err(|error| map_search_error(error.into()))?
+                hydration: &snapshot,
+                dedupe_hydration: Some(&snapshot),
+                telemetry: options.telemetry,
+            };
+            let pass = |measure: Option<&mut ScoreMeasurement>| {
+                seeky_search::search_until_reranked_in(
+                    &parameters,
+                    &ranking,
+                    &environment,
+                    &wiring,
+                    measure,
+                )
+                .map_err(|error| map_search_error(error.into()))
+            };
+            let mut later = measures.iter_mut();
+            let mut first_parts = vec![pass(later.next())?];
+            for measure in later {
+                first_parts.push(pass(Some(measure))?);
+            }
+            first_parts
         };
+        // R45: the snapshot ended with the block above, and the lease ends
+        // here. The reranker reads what the passes hand over.
+        drop(lease);
+        let mut measures = measures.iter_mut();
+        let mut finished = first_parts.into_iter().map(|first| {
+            seeky_search::finish_blocking_pass(first, &ranking, &wiring, measures.next())
+                .map_err(|error| map_search_error(error.into()))
+        });
+        let outcome = finished.next().ok_or_else(|| internal!("no pass ran"))??;
+        for later in finished {
+            later?;
+        }
 
         // SPEC-0010 §4.3: the diagnostics projection drops the query text, the
         // document groups, duplicate clusters, and every path. Build it before
         // the outcome's fields are moved into the v1 shape.
         let ranking_diagnostics = outcome.diagnostics();
-        let result = outcome.into_result();
+        let vectors_missing = outcome.events.iter().any(|event| {
+            matches!(
+                event,
+                seeky_core::RankingEvent::Degraded {
+                    reason: seeky_core::DegradeReason::NoVectors,
+                    ..
+                }
+            )
+        });
+        let mut result = outcome.into_result();
+        fill_no_text_reasons(&self.inner.store, &mut result.hits, None);
         let backend = self
             .inner
             .engine
@@ -6321,7 +6536,7 @@ impl Engine {
         let response = SearchResponse {
             hits: result.hits,
             backend,
-            semantic_used: query_vector.is_some(),
+            semantic_used: query_vector.is_some() && !vectors_missing,
             took_ms: started.elapsed().as_millis() as u64,
         };
         let telemetry = if options.telemetry {
@@ -6409,23 +6624,22 @@ impl Engine {
     pub fn config_snapshot(&self) -> Result<EngineConfigSnapshot> {
         let backend = backend_from_state(&self.inner)?;
         let policy = effective_policy(&self.inner, backend);
-        let model = if self.inner.test_lexical {
-            None
-        } else {
-            match text_model_dir(&self.inner).ok() {
-                Some(model_dir) => Some(
-                    seeky_infer::describe_model(&model_dir, policy, &session_config_for(policy))
-                        .map_err(|_| EngineError::MetadataUnavailable("model.sha256".into()))?,
-                ),
-                None => None,
-            }
-        };
+        let mut models = Vec::with_capacity(2);
+        if !self.inner.test_lexical
+            && let Ok(model_dir) = text_model_dir(&self.inner)
+        {
+            models.push(
+                seeky_infer::describe_model(&model_dir, policy, &session_config_for(policy))
+                    .map_err(|_| EngineError::MetadataUnavailable("model.sha256".into()))?,
+            );
+        }
+        models.extend(configured_reranker(&self.inner, policy));
         let threads = std::thread::available_parallelism()
             .map(|value| u32::try_from(value.get()).unwrap_or(u32::MAX))
             .unwrap_or(1);
         EngineConfigSnapshot::build(
             &backend,
-            model.as_ref(),
+            &models,
             threads,
             &self.ranking_config(),
             self.query_cache_config(),
@@ -6433,11 +6647,43 @@ impl Engine {
         )
     }
 
-    /// The authoritative ranking configuration sessions run with
-    /// (SPEC-0002-R42, R43).
+    /// The sets that the store derives from the index and that can change the
+    /// order of the results, with the version of their rules (SPEC-0002-R70).
     ///
-    /// `search`/`search_with` keep the frozen v1.1 as-built configuration; this
-    /// is the v2 path's configuration and the value the snapshot renders.
+    /// Never a Tauri command, and never a term of the index.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure.
+    pub fn derived_sets(&self) -> Result<Vec<seeky_store::DerivedSet>> {
+        Ok(self.inner.store.derived_sets()?)
+    }
+
+    /// Whether this engine has a reader for the text of PDF files.
+    ///
+    /// For a measurement, which records it. Never a Tauri command.
+    #[must_use]
+    pub fn reads_pdf_text(&self) -> bool {
+        pdfium_library(&self.inner).is_some()
+    }
+
+    /// Wait until the rules of this build have made each derived set at the
+    /// present size of the index, so that two indexes of one corpus have equal
+    /// sets (SPEC-0002-R70). `false` when `timeout` ends first.
+    ///
+    /// A measurement calls it before its first query, when indexing has ended.
+    /// The application does not: it refreshes a set when the index has changed
+    /// by 20% (SPEC-0006-R44). Never a Tauri command.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure, or that of the writer.
+    pub fn wait_for_derived_sets(&self, timeout: Duration) -> Result<bool> {
+        Ok(self.inner.store.wait_for_derived_sets(timeout)?)
+    }
+
+    /// The ranking configuration that every search runs with, and the value
+    /// that the snapshot renders (SPEC-0002-R42, R43, R69).
     #[must_use]
     pub fn ranking_config(&self) -> RankingConfig {
         self.inner
@@ -6535,6 +6781,13 @@ impl Engine {
         self.inner.sessions.live_workers()
     }
 
+    /// Searches that wait for their turn at the model; hidden, for tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn session_workers_waiting_for_model_for_test(&self) -> usize {
+        self.inner.query_turn.waiting.load(Ordering::SeqCst)
+    }
+
     /// The active interactive session; hidden, for tests and diagnostics.
     #[doc(hidden)]
     #[must_use]
@@ -6551,6 +6804,16 @@ impl Engine {
     #[must_use]
     pub fn session_store_reads_for_test(&self) -> usize {
         self.inner.session_reads.load(Ordering::Relaxed)
+    }
+
+    /// Store read snapshots that are open now.
+    ///
+    /// Hidden: a test reads it while a session waits for its reader or for the
+    /// model (SPEC-0002-R31).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn open_snapshots_for_test(&self) -> usize {
+        self.inner.store.open_snapshots()
     }
 
     /// Replace the engine's clock seam (WP-4.2).
@@ -6588,10 +6851,11 @@ impl Engine {
 
     /// Pin the time source the reranked stage measures with (S3.4).
     ///
-    /// Hidden: production keeps the stage's monotonic pass clock, because the
-    /// engine clock ticks in epoch milliseconds and the reranker's S6 arithmetic
-    /// subtracts the pass start from it. A test pins a stepping clock here to
-    /// assert the measured per-pair cost without a sleep.
+    /// Hidden: production counts from the start of the search with a monotonic
+    /// clock, because the engine clock ticks in epoch milliseconds and the
+    /// reranker's S6 arithmetic reads the time that the search has taken. A
+    /// test pins a stepping clock here to assert the measured per-pair cost
+    /// without a sleep.
     #[doc(hidden)]
     pub fn set_rerank_clock_for_test(&self, clock: Option<Arc<dyn seeky_search::RerankTime>>) {
         if let Ok(mut slot) = self.inner.rerank_clock.write() {
@@ -6665,6 +6929,7 @@ impl Engine {
         request: &SearchRequest,
         options: &SearchSessionOptions,
     ) -> Result<SearchSession> {
+        let submitted = Instant::now();
         let (limit, filter) = validate_session_request(self, request, options)?;
         let interactive = options.search.mode == SearchMode::Interactive;
         let crate::session::AdmittedSession {
@@ -6683,6 +6948,8 @@ impl Engine {
             id,
             query: request.query.clone(),
             limit,
+            utc_offset_minutes: request.utc_offset_minutes,
+            typing: request.typing,
             options: options.clone(),
             filter,
             ranking,
@@ -6696,6 +6963,7 @@ impl Engine {
                         .map(|engine| engine.descriptor().provider.label().to_ascii_uppercase())
                 })
                 .unwrap_or_else(|| "BM25".to_string()),
+            submitted,
         };
         let inner = Arc::clone(&self.inner);
         let worker_state = Arc::clone(&state);
@@ -6797,7 +7065,10 @@ impl Engine {
             }
             seeky_core::PreviewKind::Image => Some(seeky_core::PreviewInfo {
                 kind,
-                pages: Some(1),
+                pages: Some(seeky_extract::image_page_count(
+                    &path,
+                    seeky_extract::ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
+                )),
             }),
             seeky_core::PreviewKind::Pdf => {
                 let Some(pdfium) = pdfium_library(&self.inner) else {
@@ -6822,7 +7093,7 @@ impl Engine {
         Ok(info)
     }
 
-    /// Render one clamped page of a PDF or oriented standalone image for
+    /// Render one clamped page of a PDF or of an oriented standalone image for
     /// preview (SPEC-0002-R65, ADR-0084).
     pub fn preview_page(
         &self,
@@ -6844,11 +7115,12 @@ impl Engine {
             | seeky_core::PreviewKind::Document
             | seeky_core::PreviewKind::Spreadsheet
             | seeky_core::PreviewKind::Presentation => None,
-            seeky_core::PreviewKind::Image => {
-                self.inner
-                    .preview
-                    .render_image(path, clamped_width, seeky_core::PREVIEW_MAX_PIXELS)
-            }
+            seeky_core::PreviewKind::Image => self.inner.preview.render_image(
+                path,
+                page,
+                clamped_width,
+                seeky_core::PREVIEW_MAX_PIXELS,
+            ),
             seeky_core::PreviewKind::Pdf => {
                 let Some(pdfium) = pdfium_library(&self.inner) else {
                     return Ok(None);
@@ -6874,14 +7146,13 @@ impl Engine {
         Ok(rendered)
     }
 
-    /// Return normalized `[0.0, 1.0]` top-left highlight rectangles for
-    /// bounded literal/folded `terms` on one clamped PDF page
-    /// (SPEC-0002-R66, ADR-0084).
+    /// Return normalized `[0.0, 1.0]` top-left highlight rectangles for the
+    /// matches of `marks` on one clamped PDF page (SPEC-0002-R66, ADR-0084).
     pub fn preview_page_highlights(
         &self,
         id: &DocId,
         page: u32,
-        terms: &[String],
+        marks: &[Mark],
     ) -> Result<Option<seeky_core::PreviewPageHighlights>> {
         let started = Instant::now();
         let Some((path, ext)) = self.verified_document_meta(id)? else {
@@ -6893,20 +7164,16 @@ impl Engine {
         let Some(pdfium) = pdfium_library(&self.inner) else {
             return Ok(None);
         };
-        let bounded_terms: Vec<String> = terms
-            .iter()
-            .take(seeky_core::MAX_HIGHLIGHT_TERMS)
-            .cloned()
-            .collect();
-        let term_count = bounded_terms.len();
+        let marks: Vec<Mark> = marks.iter().take(MAX_MARKS).cloned().collect();
+        let mark_count = marks.len();
         let highlights = self
             .inner
             .preview
-            .pdf_page_highlights(pdfium, path, page, bounded_terms);
+            .pdf_page_highlights(pdfium, path, page, marks);
         tracing::debug!(
             target: "seeky::preview",
             requested_page = page,
-            term_count,
+            mark_count,
             rect_count = highlights.as_ref().map_or(0, |h| h.rects.len()),
             has_text_layer = highlights.as_ref().is_some_and(|h| h.has_text_layer),
             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -6942,12 +7209,13 @@ impl Engine {
     }
 
     /// Read, sanitize, and highlight one bounded HTML document for locked-down
-    /// iframe preview without logging paths, terms, or content
-    /// (SPEC-0002-R67, ADR-0088).
+    /// iframe preview without logging paths, terms, passage, or content
+    /// (SPEC-0002-R67 and R81, ADR-0088).
     pub fn preview_html(
         &self,
         id: &DocId,
-        terms: &[String],
+        marks: &[Mark],
+        passage: Option<&str>,
         max_bytes: Option<usize>,
     ) -> Result<Option<seeky_core::PreviewHtml>> {
         let started = Instant::now();
@@ -6957,22 +7225,19 @@ impl Engine {
         if seeky_extract::preview::preview_kind_for_ext(&ext) != seeky_core::PreviewKind::Html {
             return Ok(None);
         }
-        let bounded_terms: Vec<String> = terms
-            .iter()
-            .take(seeky_core::MAX_HIGHLIGHT_TERMS)
-            .cloned()
-            .collect();
-        let term_count = bounded_terms.len();
+        let marks = &marks[..marks.len().min(MAX_MARKS)];
+        let mark_count = marks.len();
         let html =
-            seeky_extract::preview::html::read_html_preview(&path, &bounded_terms, max_bytes);
+            seeky_extract::preview::html::read_html_preview(&path, marks, passage, max_bytes);
         tracing::debug!(
             target: "seeky::preview",
             available = html.is_some(),
             truncated = html.as_ref().is_some_and(|h| h.truncated),
             bytes_read = html.as_ref().map_or(0, |h| h.bytes_read),
-            term_count,
+            mark_count,
             match_count = html.as_ref().map_or(0, |h| h.match_count),
             has_first_hit = html.as_ref().is_some_and(|h| h.has_first_hit),
+            has_passage = html.as_ref().is_some_and(|h| h.has_passage),
             elapsed_ms = started.elapsed().as_millis() as u64,
             "preview html resolved"
         );
@@ -7036,9 +7301,11 @@ impl Engine {
         Ok(preview)
     }
 
-    /// Whether the checks that the open deferred have ended.
-    #[cfg(test)]
-    pub(crate) fn store_checks_ended(&self) -> bool {
+    /// Whether the checks that the open deferred have ended, and with them the
+    /// repair of what they found damaged (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn store_checks_ended_for_test(&self) -> bool {
         let checks = self.inner.store_checks.lock().expect("checks");
         checks
             .as_ref()
@@ -7046,15 +7313,31 @@ impl Engine {
     }
 
     pub fn shutdown(self) -> Result<()> {
-        self.shutdown_with_budget(Duration::from_millis(
+        let _ = self.shutdown_with_budget(Duration::from_millis(
             SchedulerConfig::default().shutdown_budget_ms,
         ));
         Ok(())
     }
 
+    /// [`Engine::shutdown`] for `seeky-bench`, which opens or deletes the folder
+    /// next: it waits for the end of the store also on a slow disk.
+    ///
+    /// # Errors
+    ///
+    /// `Io` with `TimedOut` when the store is still in use after five minutes.
+    #[doc(hidden)]
+    pub fn shutdown_and_wait(self) -> Result<()> {
+        if self.shutdown_with_budget(Duration::from_secs(300)) {
+            return Ok(());
+        }
+        Err(EngineError::Io(std::io::Error::from(
+            std::io::ErrorKind::TimedOut,
+        )))
+    }
+
     /// Every step shares one deadline, and none keeps the next from running
-    /// (SPEC-0007-R67).
-    fn shutdown_with_budget(&self, budget: Duration) {
+    /// (SPEC-0007-R67). Returns whether the folder is free again.
+    fn shutdown_with_budget(&self, budget: Duration) -> bool {
         // SPEC-0002-R48: cancel every session, deliver no update afterwards,
         // and wait for the session workers within the scheduler's shutdown
         // budget. A worker still inside a model call at the deadline is
@@ -7112,10 +7395,12 @@ impl Engine {
         steps.done("store_checks");
         // Last, after watcher, scheduler, and store: the instance lock.
         let lock = close_store(self.inner.store.clone(), deadline, taken(&self.lock));
+        let free = lock.is_none();
         if let Some(lock) = lock {
             std::mem::forget(lock);
         }
         steps.done("store");
+        free
     }
 }
 
@@ -7130,10 +7415,15 @@ struct SessionJob {
     id: SessionId,
     query: String,
     limit: usize,
+    utc_offset_minutes: Option<i32>,
+    typing: bool,
     options: SearchSessionOptions,
     filter: Option<ResolvedFilter>,
     ranking: RankingConfig,
     backend: String,
+    /// When the engine took the query: the time of the reranker counts from
+    /// it (SPEC-0010-R44).
+    submitted: Instant,
 }
 
 /// Upper bound on the retained `Refined` handoff (SPEC-0002-R28).
@@ -7175,8 +7465,10 @@ impl RefinedHandoffKey {
             telemetry: job.options.search.telemetry,
             digest: refined_request_digest(
                 &job.query,
+                job.typing,
                 job.filter.as_ref(),
                 job.limit,
+                job.utc_offset_minutes.unwrap_or(0),
                 &job.ranking,
             ),
         }
@@ -7187,37 +7479,57 @@ impl RefinedHandoffKey {
 struct RefinedHandoffSlot {
     key: RefinedHandoffKey,
     state: seeky_search::RefinedState,
+    /// Of the pass that made `state`.
+    read: ReadOfQuery,
     stored_at_ms: i64,
 }
 
-/// Publishes a pass's `Refined` state into the engine's single slot.
-struct SessionHandoffSink {
-    inner: Arc<Inner>,
-    key: RefinedHandoffKey,
+/// What a pass read in its query and found for it. The upgrade reads no query
+/// of its own and says the same (SPEC-0002-R77, R78).
+struct ReadOfQuery {
+    typed_filters: Vec<TypedFilter>,
+    query_vector: QueryVector,
 }
 
-impl seeky_search::RefinedHandoffSink for SessionHandoffSink {
+/// Publishes a pass's `Refined` state into the engine's single slot.
+struct SessionHandoffSink<'a> {
+    inner: Arc<Inner>,
+    key: RefinedHandoffKey,
+    typed_filters: Vec<TypedFilter>,
+    query_vector: &'a OnceLock<QueryVector>,
+}
+
+impl seeky_search::RefinedHandoffSink for SessionHandoffSink<'_> {
     fn publish(&mut self, state: seeky_search::RefinedState) {
         let mut key = self.key.clone();
         key.semantic_available = semantic_available(&self.inner);
-        store_refined_handoff(&self.inner, key, state);
+        let read = ReadOfQuery {
+            typed_filters: self.typed_filters.clone(),
+            query_vector: self.query_vector.get().copied().unwrap_or_default(),
+        };
+        store_refined_handoff(&self.inner, key, state, read);
     }
 }
 
-/// SHA-256 over `(query, filters, limit, ranking config hash)`.
+/// SHA-256 over `(query, typing, filters, limit, offset from UTC, ranking
+/// config hash)`.
 ///
 /// Every field is length-prefixed, so two different requests never serialize to
 /// the same bytes. The digest is the only form the handoff cache keeps
 /// (SPEC-0002-R44).
 fn refined_request_digest(
     query: &str,
+    typing: bool,
     filter: Option<&ResolvedFilter>,
     limit: usize,
+    utc_offset_minutes: i32,
     ranking: &RankingConfig,
 ) -> String {
     let mut canonical = String::with_capacity(query.len() + 512);
     push_digest_field(&mut canonical, "query", query);
+    push_digest_field(&mut canonical, "typing", &typing.to_string());
     push_digest_field(&mut canonical, "limit", &limit.to_string());
+    push_digest_field(&mut canonical, "offset", &utc_offset_minutes.to_string());
     push_digest_field(&mut canonical, "ranking", &ranking.config_hash());
     match filter {
         None => push_digest_field(&mut canonical, "filter", "none"),
@@ -7285,7 +7597,7 @@ fn push_digest_field(canonical: &mut String, name: &str, value: &str) {
 fn take_refined_handoff(
     inner: &Inner,
     key: &RefinedHandoffKey,
-) -> Option<seeky_search::RefinedState> {
+) -> Option<(seeky_search::RefinedState, ReadOfQuery)> {
     let now_ms = inner.clock.read().map(|clock| clock.now_ms()).unwrap_or(0);
     let mut slot = inner.refined_handoff.lock().ok()?;
     let matches = slot.as_ref().is_some_and(|entry| {
@@ -7296,11 +7608,16 @@ fn take_refined_handoff(
         *slot = None;
         return None;
     }
-    slot.take().map(|entry| entry.state)
+    slot.take().map(|entry| (entry.state, entry.read))
 }
 
 /// Retains one `Refined` state, unless it is larger than the slot bound.
-fn store_refined_handoff(inner: &Inner, key: RefinedHandoffKey, state: seeky_search::RefinedState) {
+fn store_refined_handoff(
+    inner: &Inner,
+    key: RefinedHandoffKey,
+    state: seeky_search::RefinedState,
+    read: ReadOfQuery,
+) {
     if state.estimated_bytes() > REFINED_HANDOFF_MAX_BYTES {
         clear_refined_handoff(inner);
         return;
@@ -7310,6 +7627,7 @@ fn store_refined_handoff(inner: &Inner, key: RefinedHandoffKey, state: seeky_sea
         *slot = Some(RefinedHandoffSlot {
             key,
             state,
+            read,
             stored_at_ms,
         });
     }
@@ -7328,6 +7646,59 @@ fn installed_reranker(inner: &Inner) -> Option<Arc<dyn seeky_core::CrossEncoderR
     inner.reranker.read().ok().and_then(|slot| slot.clone())
 }
 
+/// The reranker that a pass runs with, the same for a session and for a
+/// blocking call (SPEC-0002-R69).
+///
+/// An installed model is marked as used, so that the idle release leaves it
+/// alone. A model that was released starts to load for the next pass; this one
+/// does not wait for it.
+fn reranker_for_pass(
+    inner: &Arc<Inner>,
+    ranking: &RankingConfig,
+) -> Option<Arc<dyn seeky_core::CrossEncoderReranker>> {
+    let reranker = installed_reranker(inner);
+    if reranker.is_some() {
+        stamp_reranker_served(inner);
+    } else if ranking.rerank.enabled {
+        spawn_lazy_reranker_warmup(inner);
+    }
+    reranker
+}
+
+/// The widest distance from UTC that a request may carry: one day
+/// (SPEC-0002-R72).
+const MAX_UTC_OFFSET_MINUTES: u32 = 1_440;
+
+/// What every entry point checks in a request, before it does any work. Returns
+/// how many results the request asks for: 1 to 50 for a user, 20 when it does
+/// not say, and 1 to 1000 for an evaluation, which has to say (SPEC-0002-R17).
+fn validate_request(request: &SearchRequest, mode: SearchMode) -> Result<usize> {
+    if request
+        .utc_offset_minutes
+        .is_some_and(|offset| offset.unsigned_abs() > MAX_UTC_OFFSET_MINUTES)
+    {
+        return Err(EngineError::InvalidInput(
+            "utc offset must be within one day".into(),
+        ));
+    }
+    match mode {
+        SearchMode::Interactive => Ok(request.limit.unwrap_or(20).clamp(1, 50)),
+        SearchMode::Evaluation => {
+            let Some(limit) = request.limit else {
+                return Err(EngineError::InvalidInput(
+                    "evaluation search requires an explicit limit".into(),
+                ));
+            };
+            if !(1..=1000).contains(&limit) {
+                return Err(EngineError::InvalidInput(
+                    "evaluation limit must be in 1..=1000".into(),
+                ));
+            }
+            Ok(limit)
+        }
+    }
+}
+
 /// Validate a start request without touching any session (SPEC-0002-R27).
 fn validate_session_request(
     engine: &Engine,
@@ -7341,22 +7712,7 @@ fn validate_session_request(
             "evaluation sessions cannot supersede".into(),
         ));
     }
-    let limit = match options.search.mode {
-        SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
-        SearchMode::Evaluation => {
-            let Some(limit) = request.limit else {
-                return Err(EngineError::InvalidInput(
-                    "evaluation search requires an explicit limit".into(),
-                ));
-            };
-            if !(1..=1000).contains(&limit) {
-                return Err(EngineError::InvalidInput(
-                    "evaluation limit must be in 1..=1000".into(),
-                ));
-            }
-            limit
-        }
-    };
+    let limit = validate_request(request, options.search.mode)?;
     // A filter's root must exist before a session is created, in either
     // mode (SPEC-0002-R27, R45). Return it directly so `start_search` does not
     // resolve the same filter twice.
@@ -7379,7 +7735,28 @@ fn run_session_worker(inner: &Arc<Inner>, job: &SessionJob, state: &Arc<SessionS
         // A stage panic never unwinds across the session (SPEC-0002-R35).
         Err(_) => state.worker_finished(false, Some(SessionError::Internal("stage panic"))),
     }
-    inner.sessions.worker_exited();
+    inner.sessions.worker_exited(state.id());
+}
+
+/// The turns in which searches ask the model for their query vectors.
+///
+/// The model session makes one call at a time in any case. Waiting here, before
+/// it, lets a search look at its token when its turn comes and then make no
+/// call (SPEC-0002-R83). It guards no data, and no other lock and no read
+/// snapshot is held while a search waits for it or has it.
+#[derive(Default)]
+struct QueryTurn {
+    turn: Mutex<()>,
+    waiting: AtomicUsize,
+}
+
+impl QueryTurn {
+    fn wait(&self) -> MutexGuard<'_, ()> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        turn
+    }
 }
 
 /// Short-lived per-read adapter over a session's pinned [`seeky_store::GenerationLease`]
@@ -7392,9 +7769,16 @@ fn run_session_worker(inner: &Arc<Inner>, job: &SessionJob, state: &Arc<SessionS
 struct LeasedReader<'a> {
     store: &'a Store,
     lease: &'a Arc<seeky_store::GenerationLease>,
-    lexical: Option<seeky_core::BackendDescriptor>,
-    filename: Option<seeky_core::BackendDescriptor>,
-    vector: Option<(seeky_core::BackendDescriptor, seeky_core::VectorSpace)>,
+    /// The token of the session; every snapshot of the pass takes it
+    /// (SPEC-0006-R78).
+    cancel: &'a CancelToken,
+    // What the first snapshot of the pass said of each index.
+    lexical: std::result::Result<Option<seeky_core::BackendDescriptor>, seeky_core::StoreError>,
+    filename: std::result::Result<Option<seeky_core::BackendDescriptor>, seeky_core::StoreError>,
+    vector: std::result::Result<
+        Option<(seeky_core::BackendDescriptor, seeky_core::VectorSpace)>,
+        seeky_core::StoreError,
+    >,
     /// Snapshots this pass opened; the two-tier test reads it through
     /// `Engine::session_store_reads_for_test` to prove an upgrade reads none.
     reads: &'a AtomicUsize,
@@ -7431,7 +7815,9 @@ impl LeasedReader<'_> {
     /// snapshot.
     fn snapshot(&self) -> std::result::Result<seeky_store::ReadSnapshot, seeky_core::StoreError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
-        self.store.read_leased(self.lease)
+        let snapshot = self.store.read_leased(self.lease)?;
+        snapshot.cancel_with(self.cancel)?;
+        Ok(snapshot)
     }
 
     /// Runs one read of the current emission phase on the phase snapshot,
@@ -7447,8 +7833,7 @@ impl LeasedReader<'_> {
                 component: seeky_core::StoreComponent::Database,
             })?;
         if slot.is_none() {
-            self.reads.fetch_add(1, Ordering::Relaxed);
-            *slot = Some(self.store.read_leased(self.lease)?);
+            *slot = Some(self.snapshot()?);
         }
         let Some(snapshot) = slot.as_ref() else {
             return Err(seeky_core::StoreError::Corrupt {
@@ -7473,28 +7858,35 @@ impl LeasedReader<'_> {
             .map_err(|_| seeky_core::IndexError::Unavailable { kind })
     }
 
-    fn lexical_adapter(&self) -> Option<LeasedLexical<'_>> {
-        self.lexical.as_ref().map(|descriptor| LeasedLexical {
+    fn lexical_adapter(
+        &self,
+    ) -> std::result::Result<Option<LeasedLexical<'_>>, &seeky_core::StoreError> {
+        let descriptor = self.lexical.as_ref()?;
+        Ok(descriptor.as_ref().map(|descriptor| LeasedLexical {
             reader: self,
             descriptor,
-        })
+        }))
     }
 
-    fn filename_adapter(&self) -> Option<LeasedFilename<'_>> {
-        self.filename.as_ref().map(|descriptor| LeasedFilename {
+    fn filename_adapter(
+        &self,
+    ) -> std::result::Result<Option<LeasedFilename<'_>>, &seeky_core::StoreError> {
+        let descriptor = self.filename.as_ref()?;
+        Ok(descriptor.as_ref().map(|descriptor| LeasedFilename {
             reader: self,
             descriptor,
-        })
+        }))
     }
 
-    fn vector_adapter(&self) -> Option<LeasedVector<'_>> {
-        self.vector
-            .as_ref()
-            .map(|(descriptor, space)| LeasedVector {
-                reader: self,
-                descriptor,
-                space,
-            })
+    fn vector_adapter(
+        &self,
+    ) -> std::result::Result<Option<LeasedVector<'_>>, &seeky_core::StoreError> {
+        let instance = self.vector.as_ref()?;
+        Ok(instance.as_ref().map(|(descriptor, space)| LeasedVector {
+            reader: self,
+            descriptor,
+            space,
+        }))
     }
 }
 
@@ -7508,8 +7900,7 @@ impl seeky_core::LexicalIndex for LeasedLexical<'_> {
         query: &seeky_core::LexicalQuery,
         filter: seeky_core::UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::PassageId>>, seeky_core::IndexError>
-    {
+    ) -> std::result::Result<seeky_core::LexicalAnswer, seeky_core::IndexError> {
         let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Lexical)?;
         let index = snapshot
             .lexical()
@@ -7520,26 +7911,6 @@ impl seeky_core::LexicalIndex for LeasedLexical<'_> {
                 kind: seeky_core::IndexKind::Lexical,
             })?;
         index.search(query, filter, limit)
-    }
-
-    fn search_with_bm25(
-        &self,
-        query: &seeky_core::LexicalQuery,
-        bm25: Option<seeky_core::Bm25Parameters>,
-        filter: seeky_core::UnitFilter<'_>,
-        limit: usize,
-    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::PassageId>>, seeky_core::IndexError>
-    {
-        let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Lexical)?;
-        let index = snapshot
-            .lexical()
-            .map_err(|_| seeky_core::IndexError::Unavailable {
-                kind: seeky_core::IndexKind::Lexical,
-            })?
-            .ok_or(seeky_core::IndexError::Unavailable {
-                kind: seeky_core::IndexKind::Lexical,
-            })?;
-        index.search_with_bm25(query, bm25, filter, limit)
     }
 
     fn matching_files(
@@ -7570,8 +7941,7 @@ impl seeky_core::FilenameIndex for LeasedFilename<'_> {
         query: &seeky_core::FilenameQuery,
         filter: seeky_core::UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::FileId>>, seeky_core::IndexError>
-    {
+    ) -> std::result::Result<seeky_core::NameAnswer, seeky_core::IndexError> {
         let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Filename)?;
         let index = snapshot
             .filename()
@@ -7612,9 +7982,29 @@ impl seeky_core::VectorIndex for LeasedVector<'_> {
             })?;
         index.search(query, filter, limit)
     }
+
+    fn has_vectors(
+        &self,
+        units: &[seeky_core::UnitRef],
+    ) -> std::result::Result<Option<Vec<bool>>, seeky_core::IndexError> {
+        let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Vector)?;
+        let index = snapshot
+            .vector(seeky_core::Modality::Text)
+            .map_err(|_| seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Vector,
+            })?
+            .ok_or(seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Vector,
+            })?;
+        index.has_vectors(units)
+    }
 }
 
 impl seeky_core::Hydration for LeasedReader<'_> {
+    fn release_reads(&self) {
+        self.release_phase();
+    }
+
     fn hydrate(
         &self,
         ids: &[seeky_core::PassageId],
@@ -7622,11 +8012,46 @@ impl seeky_core::Hydration for LeasedReader<'_> {
         self.read_phase(|snapshot| snapshot.hydrate(ids))
     }
 
-    fn ordinal_zero_passages(
+    fn hydrate_files(
         &self,
         files: &[seeky_core::FileId],
-    ) -> std::result::Result<Vec<Option<seeky_core::PassageId>>, seeky_core::StoreError> {
-        self.read_phase(|snapshot| snapshot.ordinal_zero_passages(files))
+    ) -> std::result::Result<Vec<seeky_core::ChunkContext>, seeky_core::StoreError> {
+        // The snapshot's own `hydrate_files` returns file rows, not contexts.
+        self.read_phase(|snapshot| seeky_core::Hydration::hydrate_files(snapshot, files))
+    }
+
+    fn matching_files(
+        &self,
+        filter: &seeky_core::ResolvedFilter,
+    ) -> std::result::Result<seeky_core::FileSet, seeky_core::StoreError> {
+        self.read_phase(|snapshot| snapshot.filter_file_set(filter))
+    }
+
+    fn places(
+        &self,
+        units: &[seeky_core::UnitRef],
+    ) -> std::result::Result<Vec<seeky_core::UnitPlace>, seeky_core::StoreError> {
+        self.read_phase(|snapshot| seeky_core::Hydration::places(snapshot, units))
+    }
+
+    fn file_passages(
+        &self,
+        files: &seeky_core::FileSet,
+        instance: i64,
+    ) -> std::result::Result<Vec<(seeky_core::PassageId, seeky_core::FileId)>, seeky_core::StoreError>
+    {
+        self.read_phase(|snapshot| snapshot.file_passages(files, instance))
+    }
+
+    fn numbered_file_passages(
+        &self,
+        files: &seeky_core::FileSet,
+        instance: i64,
+    ) -> std::result::Result<
+        Vec<(seeky_core::PassageId, seeky_core::FileId, u32)>,
+        seeky_core::StoreError,
+    > {
+        self.read_phase(|snapshot| snapshot.numbered_file_passages(files, instance))
     }
 }
 
@@ -7643,6 +8068,15 @@ impl seeky_core::DedupeHydration for LeasedReader<'_> {
         documents: &[String],
     ) -> std::result::Result<Vec<seeky_core::DocumentDigest>, seeky_core::StoreError> {
         self.read_phase(|snapshot| snapshot.document_digests(documents))
+    }
+
+    fn copy_groups(
+        &self,
+        names: &seeky_core::FilenameQuery,
+        units: &[seeky_core::UnitRef],
+        files: Option<&seeky_core::FileSet>,
+    ) -> std::result::Result<Vec<seeky_core::CopyGroup>, seeky_core::StoreError> {
+        self.read_phase(|snapshot| snapshot.copy_groups(names, units, files))
     }
 
     fn passage_document_frequencies(
@@ -7687,13 +8121,13 @@ fn run_session_pass(
     // snapshot at all, so no read transaction exists while it runs (R31).
     if job.options.stop_after.is_none()
         && let Some(reranker) = installed_reranker(inner)
-        && let Some(refined) = take_refined_handoff(inner, &handoff_key)
+        && let Some((refined, read)) = take_refined_handoff(inner, &handoff_key)
     {
         // Release the outer guard before `run_rerank_only_pass` acquires its
         // own inside `SessionObserver`, so `SessionObserver::emit` actually
         // drops `control.queries` to 0 across `state.push(update)`.
         drop(query_guard);
-        return run_rerank_only_pass(inner, job, state, refined, &reranker);
+        return run_rerank_only_pass(inner, job, state, refined, read, &reranker);
     }
     // Open one short-lived snapshot to capture the filter file set and backend
     // metadata, then drop it immediately before any inference can run (R31).
@@ -7702,6 +8136,9 @@ fn run_session_pass(
         let snapshot = inner
             .store
             .read_leased(&lease)
+            .map_err(|error| SessionError::from_store(&error))?;
+        snapshot
+            .cancel_with(state.cancel_token())
             .map_err(|error| SessionError::from_store(&error))?;
         let allowed = match &job.filter {
             Some(filter) => Some(
@@ -7713,21 +8150,19 @@ fn run_session_pass(
         };
         let lexical = snapshot
             .lexical()
-            .map_err(|error| SessionError::from_store(&error))?
-            .map(|index| index.descriptor().clone());
+            .map(|index| index.map(|index| index.descriptor().clone()));
         let filename = snapshot
             .filename()
-            .map_err(|error| SessionError::from_store(&error))?
-            .map(|index| index.descriptor().clone());
+            .map(|index| index.map(|index| index.descriptor().clone()));
         let vector = snapshot
             .vector(seeky_core::Modality::Text)
-            .map_err(|error| SessionError::from_store(&error))?
-            .map(|index| (index.descriptor().clone(), index.space().clone()));
+            .map(|index| index.map(|index| (index.descriptor().clone(), index.space().clone())));
         (
             allowed,
             LeasedReader {
                 store: &inner.store,
                 lease: &lease,
+                cancel: state.cancel_token(),
                 lexical,
                 filename,
                 vector,
@@ -7738,41 +8173,45 @@ fn run_session_pass(
     };
     let lexical_adapter = reader.lexical_adapter();
     let filename_adapter = reader.filename_adapter();
-    let vector_adapter = reader.vector_adapter();
-    let depths = CandidateDepths {
-        filename: job.ranking.candidate.filename,
-        lexical: job.ranking.candidate.lexical,
-        dense: job.ranking.candidate.dense,
+    let vector_adapter = if has_query_model(inner) {
+        reader.vector_adapter()
+    } else {
+        Ok(None)
     };
+    let lexical = lexical_adapter.as_ref().map(|adapter| {
+        adapter
+            .as_ref()
+            .map(|adapter| adapter as &dyn seeky_core::LexicalIndex)
+    });
+    let filename = filename_adapter.as_ref().map(|adapter| {
+        adapter
+            .as_ref()
+            .map(|adapter| adapter as &dyn seeky_core::FilenameIndex)
+    });
+    let vector = vector_adapter.as_ref().map(|adapter| {
+        adapter
+            .as_ref()
+            .map(|adapter| adapter as &dyn seeky_core::VectorIndex)
+    });
     let params = seeky_search::SearchParameters {
         query: &job.query,
+        typing: job.typing,
         query_vector: None,
+        usual_difference: None,
         limit: job.limit,
-        candidate_depths: depths,
         filter: job.filter.as_ref(),
         filter_support: FilterSupport::FULL,
         allowed_files: allowed.as_ref(),
         first_stage: seeky_search::FirstStage {
-            lexical: lexical_adapter
-                .as_ref()
-                .map(|adapter| adapter as &dyn seeky_core::LexicalIndex),
-            filename: filename_adapter
-                .as_ref()
-                .map(|adapter| adapter as &dyn seeky_core::FilenameIndex),
-            vector: vector_adapter
-                .as_ref()
-                .map(|adapter| adapter as &dyn seeky_core::VectorIndex),
+            lexical: lexical.map_err(|cause| *cause).into(),
+            filename: filename.map_err(|cause| *cause).into(),
+            vector: vector.map_err(|cause| *cause).into(),
         },
         hydration: &reader,
         dedupe_hydration: Some(&reader),
         telemetry: job.options.search.telemetry,
     };
-    let reranker = inner.reranker.read().ok().and_then(|slot| slot.clone());
-    if reranker.is_none() && job.ranking.rerank.enabled {
-        spawn_lazy_reranker_warmup(inner);
-    } else if reranker.is_some() {
-        stamp_reranker_served(inner);
-    }
+    let reranker = reranker_for_pass(inner, &job.ranking);
     let rerank_clock = inner.rerank_clock.read().ok().and_then(|slot| slot.clone());
     let cost_sink = |per_pair_ms: f64| inner.rerank_cost.record(per_pair_ms);
     let wiring = RerankWiring {
@@ -7784,19 +8223,26 @@ fn run_session_pass(
     };
     // WP-4.2: a session analyzes with the same environment as the blocking
     // path, so `ext:`, `in:`, and relative dates resolve here too.
-    let environment_sources = query_environment(inner).map_err(|error| match error {
-        EngineError::Storage(error) => SessionError::from_store(&error),
-        _ => SessionError::Internal("query environment unavailable"),
-    })?;
-    let environment_roots = environment_sources.query_roots();
-    let environment = environment_sources.environment(&environment_roots);
-    let semantic_query = seeky_search::semantic_query(&job.query, &job.ranking.query, &environment);
-    let mut dense = SessionDense {
+    let environment_sources =
+        query_environment(inner, job.utc_offset_minutes, Some(state.cancel_token())).map_err(
+            |error| match error {
+                EngineError::Storage(error) => SessionError::from_store(&error),
+                _ => SessionError::Internal("query environment unavailable"),
+            },
+        )?;
+    let environment = environment_sources.environment();
+    // One reading of the query, for the text that the model reads and for the
+    // filters that the updates name (SPEC-0002-R77).
+    let analysis = seeky_search::analyze(&job.query, &job.ranking.query, &environment);
+    let query_vector = OnceLock::new();
+    let mut dense = PassDense {
         inner,
         lease: &lease,
-        cancel: state.cancel_token(),
-        query: &semantic_query,
+        cancel: Some(state.cancel_token()),
+        query: &analysis.semantic_text,
         telemetry: job.options.search.telemetry,
+        cached: true,
+        found: &query_vector,
     };
     let release_phase = || reader.release_phase();
     let mut observer = SessionObserver {
@@ -7807,22 +8253,31 @@ fn run_session_pass(
         sequence: 0,
         query_guard: Some(query_guard),
         release_phase: Some(&release_phase),
+        typed_filters: analysis.typed_filters.clone(),
+        query_vector: &query_vector,
     };
-    let started = observer.started;
     // Only a pass that can end at `Refined` while a model is installed offers
     // its state to the two-tier handoff (SPEC-0002-R28).
     let mut handoff = SessionHandoffSink {
         inner: Arc::clone(inner),
         key: handoff_key,
+        typed_filters: analysis.typed_filters,
+        query_vector: &query_vector,
     };
     let handoff_enabled = job.options.stop_after == Some(seeky_core::Emission::Refined)
         && job.ranking.rerank.enabled
         && reranker.is_some();
+    // The record of an earlier pass ends here. This pass stores its own, and
+    // none when an index did not answer, so that the upgrade never replaces its
+    // list and what it lacks with an older one (SPEC-0010-R77).
+    if handoff_enabled {
+        clear_refined_handoff(inner);
+    }
     let mut options = ProgressiveOptions {
         observer: &mut observer,
         dense: &mut dense,
         stop_after: job.options.stop_after,
-        started,
+        started: job.submitted,
         handoff: handoff_enabled
             .then_some(&mut handoff as &mut dyn seeky_search::RefinedHandoffSink),
     };
@@ -7850,6 +8305,7 @@ fn run_rerank_only_pass(
     job: &SessionJob,
     state: &Arc<SessionState>,
     refined: seeky_search::RefinedState,
+    read: ReadOfQuery,
     reranker: &Arc<dyn seeky_core::CrossEncoderReranker>,
 ) -> std::result::Result<(), SessionError> {
     let _span = tracing::info_span!(
@@ -7873,6 +8329,7 @@ fn run_rerank_only_pass(
         clock: rerank_clock.as_deref(),
         cost_sink: Some(&cost_sink),
     };
+    let query_vector = OnceLock::from(read.query_vector);
     let mut observer = SessionObserver {
         state: Arc::clone(state),
         job,
@@ -7881,14 +8338,15 @@ fn run_rerank_only_pass(
         sequence: 0,
         query_guard: Some(query_guard),
         release_phase: None,
+        typed_filters: read.typed_filters,
+        query_vector: &query_vector,
     };
-    let started = observer.started;
     let mut dense = seeky_search::NoDenseQuery;
     let mut options = ProgressiveOptions {
         observer: &mut observer,
         dense: &mut dense,
         stop_after: None,
-        started,
+        started: job.submitted,
         handoff: None,
     };
     seeky_search::search_reranked_from_refined(
@@ -7903,18 +8361,32 @@ fn run_rerank_only_pass(
     Ok(())
 }
 
-/// The engine's lazy dense-query source, backed by the query-embedding LRU.
-struct SessionDense<'a> {
+/// The query vector of one pass, for a session and for a blocking call
+/// (SPEC-0002-R69). `None` means a search without the semantic channel.
+struct PassDense<'a> {
     inner: &'a Arc<Inner>,
     lease: &'a Arc<seeky_store::GenerationLease>,
-    cancel: &'a seeky_core::CancelToken,
+    cancel: Option<&'a seeky_core::CancelToken>,
     query: &'a str,
     telemetry: bool,
+    /// Whether the pass reads and fills the query-embedding cache
+    /// (SPEC-0002-R44).
+    cached: bool,
+    /// Takes what keeps the pass from a query vector, for the update to say
+    /// (SPEC-0002-R78).
+    found: &'a OnceLock<QueryVector>,
 }
 
-impl DenseQuerySource for SessionDense<'_> {
+impl PassDense<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.cancel
+            .is_some_and(seeky_core::CancelToken::is_cancelled)
+    }
+}
+
+impl DenseQuerySource for PassDense<'_> {
     fn dense_query(&mut self) -> Option<DenseQuery> {
-        if self.cancel.is_cancelled() || self.query.trim().is_empty() {
+        if self.is_cancelled() || self.query.trim().is_empty() {
             return None;
         }
         // A missing capability, model, space, or generation is the documented
@@ -7929,29 +8401,41 @@ impl DenseQuerySource for SessionDense<'_> {
             }
         }
         if ensure_engine(self.inner).is_err() {
+            // Without a model there was nothing to load: that is not a failure.
+            if has_query_model(self.inner) {
+                let _ = self.found.set(QueryVector::Failed);
+            }
             return None;
         }
-        if !semantic_ready(self.inner) || self.cancel.is_cancelled() {
+        if !semantic_ready(self.inner) || self.is_cancelled() {
             return None;
         }
         self.inner.session_reads.fetch_add(1, Ordering::Relaxed);
         let snapshot = self.inner.store.read_leased(self.lease).ok()?;
-        if !(snapshot.dense_available() && dense_space_matches(self.inner, &snapshot)) {
+        if let Some(cancel) = self.cancel {
+            snapshot.cancel_with(cancel).ok()?;
+        }
+        if !dense_space_matches(self.inner, &snapshot) {
+            let _ = self.found.set(QueryVector::OtherModel);
+            return None;
+        }
+        if !snapshot.dense_available() {
             return None;
         }
         drop(snapshot);
         let embedder = self.inner.engine.lock().ok()?.clone()?;
         let identity = embedder.descriptor().model_identity();
-        let key = query_cache_key(embedder.descriptor(), self.query);
-        if let Some(vector) = self
-            .inner
-            .query_cache
-            .lock()
-            .ok()
-            .and_then(|mut cache| cache.get(&key))
+        let usual_difference = embedder.usual_cosine_range();
+        let key = self
+            .cached
+            .then(|| query_cache_key(embedder.descriptor(), self.query));
+        if let Some(vector) = key
+            .as_deref()
+            .and_then(|key| self.inner.query_cache.lock().ok()?.get(key))
         {
             return Some(DenseQuery {
                 vector,
+                usual_difference,
                 timing: self.telemetry.then_some(QueryEmbeddingTiming {
                     duration_ns: 0,
                     cache_hit: true,
@@ -7959,14 +8443,28 @@ impl DenseQuerySource for SessionDense<'_> {
                 }),
             });
         }
+        let turn = self.inner.query_turn.wait();
+        // R83: a search that was cancelled while it waited makes no call.
+        if self.is_cancelled() {
+            return None;
+        }
         let started = Instant::now();
-        let vector = embedder.embed_query(self.query).ok()?.values;
+        let embedded = embedder.embed_query(self.query);
+        drop(turn);
+        let Ok(embedded) = embedded else {
+            let _ = self.found.set(QueryVector::Failed);
+            return None;
+        };
+        let vector = embedded.values;
         let duration_ns = elapsed_ns(started);
-        if let Ok(mut cache) = self.inner.query_cache.lock() {
+        if let Some(key) = key
+            && let Ok(mut cache) = self.inner.query_cache.lock()
+        {
             cache.insert(key, vector.clone());
         }
         Some(DenseQuery {
             vector,
+            usual_difference,
             timing: self.telemetry.then_some(QueryEmbeddingTiming {
                 duration_ns,
                 cache_hit: false,
@@ -8004,15 +8502,58 @@ struct SessionObserver<'a> {
     /// read transaction is open across the next inference call or while this
     /// update is undelivered (SPEC-0002-R31).
     release_phase: Option<&'a dyn Fn()>,
+    /// The filters read in this query; every update names them.
+    typed_filters: Vec<TypedFilter>,
+    query_vector: &'a OnceLock<QueryVector>,
+}
+
+impl SessionObserver<'_> {
+    /// What the final list `payload` says of the search by meaning
+    /// (SPEC-0002-R78). The counts of the store are kept, not made here.
+    fn missing_meaning(&self, payload: &EmissionPayload) -> Option<MissingMeaning> {
+        // A budget that ends before `Hybrid` ends with `Instant`.
+        if payload.emission == seeky_core::Emission::Instant
+            || self.job.ranking.candidate.dense == 0
+        {
+            return None;
+        }
+        let capability = provisioning(self.inner)
+            .map(|link| link.capabilities().state(CapabilityKind::Semantic).clone());
+        let vectors_unanswered = payload.events.iter().any(|event| {
+            matches!(
+                event,
+                seeky_core::RankingEvent::Degraded {
+                    reason: seeky_core::DegradeReason::NoVectors,
+                    ..
+                }
+            )
+        });
+        Meaning {
+            capability: capability.as_ref(),
+            query: self.query_vector.get().copied().unwrap_or_default(),
+            vectors_unanswered,
+            has_model: has_query_model(self.inner),
+        }
+        .missing(|| self.inner.store.root_coverage().unwrap_or_default())
+    }
 }
 
 impl EmissionObserver for SessionObserver<'_> {
-    fn emit(&mut self, payload: EmissionPayload) -> bool {
+    fn emit(&mut self, mut payload: EmissionPayload) -> bool {
         // The phase is over: release its snapshot before this update can be
         // delivered and before the next stage may run inference (R31).
         if let Some(release) = self.release_phase {
             release();
         }
+        fill_no_text_reasons(
+            &self.inner.store,
+            &mut payload.hits,
+            Some(self.state.cancel_token()),
+        );
+        let meaning = payload
+            .is_final
+            .then(|| self.missing_meaning(&payload))
+            .flatten();
         let elapsed_ns = self.started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         let snippets: Vec<HitSnippet> = payload
             .hits
@@ -8045,6 +8586,7 @@ impl EmissionObserver for SessionObserver<'_> {
         } else {
             self.job.backend.clone()
         };
+        let reasons = payload.reasons;
         let update = SearchUpdate {
             session_id: self.job.id,
             stage: payload.emission,
@@ -8057,6 +8599,12 @@ impl EmissionObserver for SessionObserver<'_> {
                 took_ms: elapsed_ns / 1_000_000,
             },
             snippets,
+            marks: payload.marks,
+            typed_filters: self.typed_filters.clone(),
+            meaning,
+            words: reasons.words,
+            why: reasons.why,
+            no_word: payload.is_final.then_some(reasons.no_word),
             events: payload.events,
             depth: payload.depth,
             filter: payload.filter,
@@ -8955,9 +9503,87 @@ fn attach_benchmark_context(
 mod exit_tests;
 
 #[cfg(test)]
+mod measurement_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::indexing::outcome_label;
     use notify::event::{CreateKind, RemoveKind};
+    use seeky_core::{OcrFailure, OcrFileOutcome, OcrUnavailableReason};
+
+    #[test]
+    fn every_recorded_outcome_has_one_reason() {
+        // SPEC-0002-R71, section 10.5.10.
+        use NoTextReason as Reason;
+        let reason = |job, recognition: Option<OcrFileOutcome>, class, pages_left| {
+            let record = NoTextRecord {
+                job,
+                recognition: recognition.map(|outcome| outcome_label(outcome).to_string()),
+                pages_left,
+            };
+            no_text_reason(&record, class)
+        };
+        let outcomes = [
+            OcrFileOutcome::TextOnly,
+            OcrFileOutcome::Ocred { pages: 1 },
+            OcrFileOutcome::PartialOcred {
+                pages: 1,
+                pages_skipped: 1,
+            },
+            OcrFileOutcome::ImageOnly,
+            OcrFileOutcome::Unavailable {
+                reason: OcrUnavailableReason::Disabled,
+            },
+            OcrFileOutcome::Failed {
+                reason: OcrFailure::Render,
+            },
+        ];
+        for class in [None, Some(FileClass::Document), Some(FileClass::Image)] {
+            assert_eq!(reason(None, None, class, false), None);
+            for job in JobErrorKind::ALL {
+                let expected = match job {
+                    JobErrorKind::Empty if class == Some(FileClass::Image) => {
+                        Reason::PictureTooSmall
+                    }
+                    JobErrorKind::Empty => Reason::Empty,
+                    // Before any recognition.
+                    JobErrorKind::ImageOnly => Reason::NotRecognized,
+                    JobErrorKind::Encrypted => Reason::Password,
+                    JobErrorKind::TooLarge | JobErrorKind::MemoryLimit | JobErrorKind::Timeout => {
+                        Reason::TooLarge
+                    }
+                    JobErrorKind::Corrupt | JobErrorKind::Panic => Reason::Damaged,
+                    JobErrorKind::Unsupported | JobErrorKind::Binary => Reason::Unsupported,
+                    JobErrorKind::PermissionDenied
+                    | JobErrorKind::Vanished
+                    | JobErrorKind::Io
+                    | JobErrorKind::Busy
+                    | JobErrorKind::ModelUnavailable
+                    | JobErrorKind::Store
+                    | JobErrorKind::Inference => Reason::NotRead,
+                };
+                assert_eq!(reason(Some(job), None, class, false), Some(expected));
+            }
+        }
+        for outcome in outcomes {
+            let (ended, left) = match outcome {
+                OcrFileOutcome::TextOnly | OcrFileOutcome::Ocred { .. } => {
+                    (Reason::NoTextFound, Reason::NoTextFound)
+                }
+                OcrFileOutcome::PartialOcred { .. } => (Reason::NoTextFound, Reason::NotRecognized),
+                OcrFileOutcome::ImageOnly | OcrFileOutcome::Unavailable { .. } => {
+                    (Reason::NotRecognized, Reason::NotRecognized)
+                }
+                OcrFileOutcome::Failed { .. } => {
+                    (Reason::RecognitionFailed, Reason::RecognitionFailed)
+                }
+            };
+            let job = Some(JobErrorKind::ImageOnly);
+            assert_eq!(reason(job, Some(outcome), None, false), Some(ended));
+            assert_eq!(reason(job, Some(outcome), None, true), Some(left));
+        }
+    }
 
     /// Captured log output plus the buffer it wrote into.
     #[derive(Clone, Default)]
@@ -9742,6 +10368,70 @@ mod tests {
             serde_json::to_vec(&metadata).expect("metadata serializes"),
         )
         .expect("write metadata");
+    }
+
+    // SPEC-0003-R17: a measurement without a model reads PDF files as the
+    // application does.
+    #[test]
+    fn only_the_lexical_open_has_no_pdf_reader() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        type Open = fn(EngineConfig, Arc<dyn EngineEvents>) -> Result<Engine>;
+
+        let root = scratch_dir("pdf-reader");
+        let data_dir = root.join("data");
+        let (model, _) = install_fixture_asset(
+            &data_dir,
+            seeky_core::AssetClass::EmbeddingModel,
+            "model/fixture",
+            "1.0.0",
+            &[(seeky_core::FileRole::ModelJson, "model.json", b"{}")],
+        );
+        write_fixture_metadata(&data_dir, vec![model]);
+        // The reader is loaded when a PDF is read, so its name is enough.
+        let resources = root.join("resources");
+        std::fs::create_dir_all(&resources).expect("resource dir");
+        std::fs::write(resources.join(pdfium_library_name()), b"not a library")
+            .expect("the reader");
+        let config = EngineConfig {
+            data_dir,
+            resource_dir: Some(resources),
+        };
+        assert!(
+            config.resolve().expect("paths").model_dir.is_some(),
+            "there is a model to leave out"
+        );
+
+        let cases: [(&str, Open, bool); 4] = [
+            ("without a model", Engine::open_without_model, true),
+            ("lexical", Engine::open_lexical, false),
+            (
+                "with paths",
+                |config, events| {
+                    Engine::open_with_provider_paths_for_test(config, events, None, None, None)
+                },
+                true,
+            ),
+            (
+                "with paths, without PDF",
+                |config, events| {
+                    Engine::open_with_provider_paths_without_pdf_for_test(
+                        config, events, None, None, None,
+                    )
+                },
+                false,
+            ),
+        ];
+        for (name, open, reads) in cases {
+            let engine = open(config.clone(), Arc::new(NoopEvents)).expect("engine");
+            assert_eq!(engine.reads_pdf_text(), reads, "{name}");
+            assert!(!engine.status().expect("status").model_ready, "{name}");
+            engine.shutdown().expect("shutdown");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // SPEC-0013-R22: a release build resolves the ONNX Runtime library and
@@ -10553,6 +11243,78 @@ mod tests {
         )
     }
 
+    // SPEC-0006-R78: the reads of a session stop with its token.
+    #[test]
+    fn the_snapshots_of_a_session_stop_with_its_token() {
+        use seeky_core::Hydration as _;
+        let (engine, dir) = gpu_picker_test_engine("stopped-session");
+        let lease = engine.inner.store.lease().unwrap();
+        let token = seeky_core::CancelToken::new();
+        let reads = AtomicUsize::new(0);
+        let reader = LeasedReader {
+            store: &engine.inner.store,
+            lease: &lease,
+            cancel: &token,
+            lexical: Ok(None),
+            filename: Ok(None),
+            vector: Ok(None),
+            reads: &reads,
+            phase: Mutex::new(None),
+        };
+        let ids = [seeky_core::PassageId(1)];
+        assert!(reader.hydrate(&ids).is_ok());
+        reader.release_phase();
+
+        token.cancel();
+        let stopped = reader.hydrate(&ids);
+        assert!(
+            matches!(stopped, Err(seeky_core::StoreError::Cancelled)),
+            "{stopped:?}"
+        );
+        let stopped = reader.snapshot().unwrap().file_extensions();
+        assert!(
+            matches!(stopped, Err(seeky_core::StoreError::Cancelled)),
+            "{stopped:?}"
+        );
+
+        drop(reader);
+        drop(lease);
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // SPEC-0002-R31: what a pass does before it waits for the model.
+    #[test]
+    fn a_session_lets_go_of_its_read_when_the_pass_asks() {
+        use seeky_core::Hydration as _;
+        let (engine, dir) = gpu_picker_test_engine("released-session");
+        let lease = engine.inner.store.lease().unwrap();
+        let token = seeky_core::CancelToken::new();
+        let reads = AtomicUsize::new(0);
+        let reader = LeasedReader {
+            store: &engine.inner.store,
+            lease: &lease,
+            cancel: &token,
+            lexical: Ok(None),
+            filename: Ok(None),
+            vector: Ok(None),
+            reads: &reads,
+            phase: Mutex::new(None),
+        };
+        // Not the count of open snapshots: the engine reads on its own too.
+        let kept = || reader.phase.lock().unwrap().is_some();
+        assert!(reader.hydrate(&[seeky_core::PassageId(1)]).is_ok());
+        assert!(kept());
+
+        reader.release_reads();
+        assert!(!kept());
+
+        drop(reader);
+        drop(lease);
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn provider_settings_legacy_file_defaults_to_automatic_gpu() {
         let (engine, dir) = gpu_picker_test_engine("legacy");
@@ -11009,6 +11771,8 @@ mod tests {
                 &SearchRequest {
                     query: "needle".into(),
                     limit: Some(5),
+                    utc_offset_minutes: None,
+                    typing: false,
                 },
                 &SearchOptions::default(),
             )
@@ -11031,6 +11795,8 @@ mod tests {
                 &SearchRequest {
                     query: "haystack".into(),
                     limit: Some(5),
+                    utc_offset_minutes: None,
+                    typing: false,
                 },
                 &SearchOptions::default(),
             )
@@ -11184,6 +11950,8 @@ mod tests {
                     &SearchRequest {
                         query: (*query).into(),
                         limit: Some(5),
+                        utc_offset_minutes: None,
+                        typing: false,
                     },
                     &SearchOptions::default(),
                 )
@@ -11201,6 +11969,8 @@ mod tests {
                 &SearchRequest {
                     query: queries[RERANK_COST_PROBE_AFTER as usize].into(),
                     limit: Some(5),
+                    utc_offset_minutes: None,
+                    typing: false,
                 },
                 &SearchOptions::default(),
             )
@@ -11212,6 +11982,105 @@ mod tests {
         );
         engine.shutdown().expect("shutdown");
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_session_counts_the_time_from_the_moment_the_engine_took_the_query() {
+        // SPEC-0010-R44: the worker of the session is held back for all of the
+        // S6 time before its pass begins, so no reranked list follows.
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        struct UnaskedReranker {
+            descriptor: seeky_core::ActiveModelDescriptor,
+        }
+        impl seeky_core::CrossEncoderReranker for UnaskedReranker {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn score_pairs(
+                &self,
+                _query: &str,
+                _passages: &[&str],
+                _options: seeky_core::RerankOptions,
+                _cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<f32>, seeky_core::InferError> {
+                panic!("the search had no time left")
+            }
+        }
+
+        let dir = scratch_dir("session-time-from-submission");
+        let root = dir.join("docs");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("alpha.txt"), "needle in the haystack").unwrap();
+        let engine = Engine::open_lexical_for_test(
+            EngineConfig {
+                data_dir: dir.join("data"),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+        )
+        .unwrap();
+        engine.index_path(&root).unwrap();
+        let mut ranking = engine.ranking_config();
+        ranking.rerank.enabled = true;
+        ranking.rerank.skip_margin = None;
+        engine.set_ranking_config(ranking).unwrap();
+        engine.set_reranker_for_test(Some(Arc::new(UnaskedReranker {
+            descriptor: seeky_core::ActiveModelDescriptor {
+                role: seeky_core::ModelRole::Rerank,
+                id: "rerank/fixture".to_string(),
+                revision: "r1".to_string(),
+                component: "text".to_string(),
+                modality: seeky_core::Modality::Text,
+                variant_id: "fp32-cpu".to_string(),
+                precision: seeky_core::Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: None,
+                space_id: None,
+                parity_group: None,
+                tokenizer_revision: Some("tok-v1".to_string()),
+                preprocessing: "tok-v1".to_string(),
+                sha256: "c".repeat(64),
+            },
+        })));
+
+        // The worker reads this slot before its pass begins.
+        let held = engine.inner.rerank_clock.write().unwrap();
+        let session = engine
+            .start_search(
+                &SearchRequest {
+                    query: "needle".into(),
+                    limit: Some(5),
+                    utc_offset_minutes: None,
+                    typing: false,
+                },
+                &SearchSessionOptions::default(),
+            )
+            .unwrap();
+        // Not a wait for anything: the search takes all of its time here.
+        std::thread::sleep(std::time::Duration::from_millis(
+            seeky_core::S6_RERANK_BUDGET_MS,
+        ));
+        drop(held);
+
+        let mut refined = Vec::new();
+        loop {
+            match session.next() {
+                crate::session::SearchPoll::Finished(_) => break,
+                crate::session::SearchPoll::Update(update) => {
+                    if update.stage == seeky_core::Emission::Refined {
+                        refined.push(update.is_final);
+                    }
+                }
+                crate::session::SearchPoll::Timeout => {}
+            }
+        }
+        assert_eq!(refined, [true]);
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -11508,6 +12377,15 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_list_is_not_shared_between_typing_and_not() {
+        // SPEC-0002-R75: the two requests have different lists.
+        let ranking = RankingConfig::default();
+        let digest = |typing| refined_request_digest("contrato", typing, None, 10, 0, &ranking);
+        assert_ne!(digest(false), digest(true));
+        assert_eq!(digest(true), digest(true));
+    }
+
+    #[test]
     fn refined_handoff_respects_semantic_availability_telemetry_and_clear() {
         struct NoopEvents;
         impl EngineEvents for NoopEvents {
@@ -11588,6 +12466,8 @@ mod tests {
         let request = SearchRequest {
             query: "needle".into(),
             limit: Some(5),
+            utc_offset_minutes: None,
+            typing: false,
         };
         let populate_tier1 = |telemetry: bool| {
             let options = SearchSessionOptions {
@@ -11643,6 +12523,63 @@ mod tests {
             "handoff must not match when semantic_available differs"
         );
         assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        // The offset is part of the key: the same words at another offset can
+        // name other days (SPEC-0002-R61, R72).
+        let elsewhere = SearchRequest {
+            utc_offset_minutes: Some(-180),
+            ..request.clone()
+        };
+        let session = engine
+            .start_search(
+                &elsewhere,
+                &SearchSessionOptions {
+                    stop_after: Some(seeky_core::Emission::Refined),
+                    ..SearchSessionOptions::default()
+                },
+            )
+            .unwrap();
+        drain_session(&session);
+        let slot = engine.inner.refined_handoff.lock().unwrap();
+        let other_digest = slot.as_ref().map(|entry| entry.key.digest.clone());
+        drop(slot);
+        assert!(other_digest.is_some_and(|digest| digest != stored_key.digest));
+        clear_refined_handoff(&engine.inner);
+
+        // So is whether the person is typing (SPEC-0002-R75).
+        let while_typing = SearchRequest {
+            typing: true,
+            ..request.clone()
+        };
+        let session = engine
+            .start_search(
+                &while_typing,
+                &SearchSessionOptions {
+                    stop_after: Some(seeky_core::Emission::Refined),
+                    ..SearchSessionOptions::default()
+                },
+            )
+            .unwrap();
+        drain_session(&session);
+        let slot = engine.inner.refined_handoff.lock().unwrap();
+        let other_digest = slot.as_ref().map(|entry| entry.key.digest.clone());
+        drop(slot);
+        assert!(other_digest.is_some_and(|digest| digest != stored_key.digest));
+        // The upgrade of a kept list carries the words to mark too (R76).
+        let session = engine
+            .start_search(&while_typing, &SearchSessionOptions::default())
+            .unwrap();
+        let mut marked = Vec::new();
+        loop {
+            match session.next() {
+                crate::session::SearchPoll::Finished(_) => break,
+                crate::session::SearchPoll::Update(update) => marked.push(update.marks),
+                crate::session::SearchPoll::Timeout => {}
+            }
+        }
+        assert_eq!(marked.len(), 1, "one update: the kept list was used");
+        assert!(marked[0][0].text == "needle" && marked[0][0].start);
+        clear_refined_handoff(&engine.inner);
 
         // 4. Advancing the clock past REFINED_HANDOFF_TTL_MS expires the slot.
         populate_tier1(false);

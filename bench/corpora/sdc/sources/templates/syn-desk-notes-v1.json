@@ -1,0 +1,1340 @@
+{
+ "schema_version": 1,
+ "template_id": "syn-desk-notes-v1",
+ "kind": "texts",
+ "domain": "desk-notes",
+ "texts": [
+  {
+   "id": "note-de-001",
+   "language": "de-DE",
+   "title": "Kehrwoche im Treppenhaus, erklärt für die neuen Mieter",
+   "topic": "home",
+   "paragraphs": [
+    "Willkommen im Haus Nummer sieben. Weil ihr gefragt habt, was das Holzschild an eurer Klinke bedeutet: Ihr seid dran. Wer es hängen hat, kümmert sich in dieser Woche um die gemeinsamen Flächen und reicht es am Sonntagabend eine Tür weiter.",
+    "Zur kleinen Kehrwoche gehören Treppe, Podeste, Geländer und Fensterbretter, feucht gewischt, bis Samstag. Die große kommt seltener und umfasst Kellerabgang, Waschküche, Gehweg und den Platz mit den Mülltonnen. Im Winter heißt das auch Räumen und Streuen ab sieben Uhr, und zwar mit Splitt, Salz ist laut Ortssatzung untersagt.",
+    "Frau Häberle im Erdgeschoss prüft unaufgefordert. Sie meint es nicht böse. Wer verreist, tauscht vorher mit jemandem, ein Zettel am Briefkasten genügt."
+   ]
+  },
+  {
+   "id": "note-de-002",
+   "language": "de-DE",
+   "title": "Verstopfte Dachrinne und der nasse Fleck an der Garage",
+   "topic": "home",
+   "paragraphs": [
+    "Nach jedem kräftigen Guss lief das Wasser nicht durchs Fallrohr, sondern schwallartig über die Kante und direkt am Putz hinunter. Unten hat sich ein grünlicher Streifen gebildet.",
+    "Von der Leiter aus sah man die Ursache: eine filzige Schicht aus Birkensamen, Moos und halb verrottetem Laub, im Einlaufstutzen ein kompletter Tennisball. Ich habe alles mit einer alten Sandschaufel herausgeholt und das Rohr mit dem Gartenschlauch von oben durchgespült, bis es unten klar herauskam.",
+    "Jetzt sitzt ein kugelförmiges Drahtsieb im Stutzen. Die langen Laubschutzgitter habe ich mir gespart, darauf bleibt der Dreck liegen und man muss trotzdem hinauf. Termin im Kalender: Ende November und noch einmal im Juni. Und nie wieder allein auf die Leiter."
+   ]
+  },
+  {
+   "id": "note-de-003",
+   "language": "de-DE",
+   "title": "Warum der Kühlschrank hinten einen Eispanzer bekommt",
+   "topic": "home",
+   "paragraphs": [
+    "Die Rückwand war so dick vereist, dass die Gemüseschublade klemmte. Erst hatte ich den Thermostat im Verdacht, er stand aber brav auf Stufe drei.",
+    "Der Test mit einem Blatt Papier brachte es an den Tag: An der unteren Ecke ließ es sich bei geschlossener Tür mühelos herausziehen. Die Gummidichtung war dort plattgedrückt und klebrig von verschüttetem Sirup. So strömt dauernd feuchte Küchenluft hinein und friert an der kältesten Stelle fest.",
+    "Ich habe die Lippe mit warmem Spülwasser gereinigt, mit dem Föhn vorsichtig erwärmt, bis sie ihre Form wiederfand, und mit etwas Vaseline eingerieben. Außerdem war das Tauwasserloch mit Krümeln verstopft, ein Pfeifenreiniger hat es befreit. Nach dem Abtauen bleibt die Wand seit drei Wochen blank."
+   ]
+  },
+  {
+   "id": "note-de-004",
+   "language": "de-DE",
+   "title": "Poltern unterm Dach: ein Marder ist eingezogen",
+   "topic": "home",
+   "paragraphs": [
+    "Nachts gegen zwei Getrappel über dem Schlafzimmer, als würde jemand Kastanien rollen. Auf dem Spitzboden dann zerfetzte Dämmmatten, Eierschalen und ein beißender Geruch.",
+    "Der Jagdpächter, den ich angerufen habe, rät von Fallen ab und erinnert an die Schonzeit. Außerdem darf man im Frühsommer nicht einfach alle Löcher verschließen, sonst verhungern oder verwesen die Jungtiere im Gebälk. Sein Vorgehen: Schlupfloch mit Mehl bestäuben, um die Trittsiegel zu finden, abends warten, bis das Tier draußen ist, und erst dann Lochblech anschrauben.",
+    "Bei uns war es die Traufe neben dem Kirschbaum, dessen Ast als Brücke diente. Der wird im Winter gekappt. Die verschmutzte Mineralwolle tausche ich mit Maske und Handschuhen aus, die Versicherung will vorher Fotos."
+   ]
+  },
+  {
+   "id": "note-de-005",
+   "language": "de-DE",
+   "title": "Der heimliche Stromfresser stand im Heizungskeller",
+   "topic": "home",
+   "paragraphs": [
+    "Unsere Jahresabrechnung lag fast tausend Kilowattstunden über der von vergleichbaren Haushalten. Ich bin eine Woche lang mit dem geliehenen Messgerät von Steckdose zu Steckdose gewandert: Fernseher, Gefriertruhe, Ladekabel, alles unauffällig.",
+    "Dann habe ich abends und morgens den Zähler abgelesen und Sicherungen einzeln ausgeschaltet. Die Grundlast verschwand erst beim Kellerkreis. Dort läuft seit 1998 eine Umwälzpumpe auf höchster Stufe, rund um die Uhr, auch im August, mit etwa neunzig Watt.",
+    "Eine geregelte Hocheffizienzpumpe braucht im Mittel kaum zehn. Der Installateur verlangt mit Einbau 380 Euro, das hat sich in gut zwei Jahren bezahlt. Gleich mitgemacht wird der hydraulische Abgleich, damit das Bad oben endlich warm wird."
+   ]
+  },
+  {
+   "id": "note-de-006",
+   "language": "de-DE",
+   "title": "Sauerkraut im Gärtopf, so wie Opa Gustl es stampfte",
+   "topic": "home",
+   "paragraphs": [
+    "Fünf Kilo Spitzkohl ergeben ungefähr einen Zehnlitertopf. Die äußeren Blätter beiseitelegen, den Strunk heraus, den Rest fein hobeln.",
+    "Auf jedes Kilo kommen zwanzig Gramm Salz ohne Rieselhilfe, dazu Wacholderbeeren und etwas Kümmel. Dann wird geknetet und mit dem Krautstampfer bearbeitet, bis reichlich Lake steht. Opa behauptete, man müsse dabei fluchen. Obenauf die ganzen Blätter und die beiden Beschwersteine, die Flüssigkeit muss alles bedecken.",
+    "Die Rinne im Deckelrand immer mit Wasser gefüllt halten, sie lässt die Gase hinaus und nichts hinein. Zehn Tage in der warmen Küche, danach in den kühlen Keller. Nach sechs Wochen ist es mild, nach zehn kräftig. Entnommen wird nur mit sauberer Gabel."
+   ]
+  },
+  {
+   "id": "note-de-007",
+   "language": "de-DE",
+   "title": "Betriebsratssitzung: Dienstrad über Gehaltsumwandlung",
+   "topic": "work",
+   "paragraphs": [
+    "Protokollauszug, Tagesordnungspunkt vier. Die Personalleitung stellt das Leasingmodell vor: Der Arbeitgeber least das Fahrrad, die Rate wird vom Bruttolohn einbehalten, nach sechsunddreißig Monaten kann man das Rad zum Restwert übernehmen.",
+    "Herr Yildiz weist darauf hin, dass sich durch das geringere Brutto auch Rentenpunkte und Krankengeld leicht vermindern, das müsse in jedem Merkblatt stehen. Frau Brandt fragt nach Elternzeit und langer Krankheit: Wer zahlt die Rate ohne Entgelt? Der Anbieter verspricht eine Ausfallversicherung, deren Bedingungen noch nicht vorliegen.",
+    "Beschluss: Zustimmung nur mit Betriebsvereinbarung, freiwillig, höchstens zwei Räder je Person, und überdachte Abstellplätze hinter Halle B. Entwurf bis zur Märzsitzung."
+   ]
+  },
+  {
+   "id": "note-de-008",
+   "language": "de-DE",
+   "title": "Jährliche Prüfung der Flurförderzeuge, was fehlte",
+   "topic": "work",
+   "paragraphs": [
+    "Kurzbericht an die Werkstattleitung. Der Sachkundige hat am Dienstag beide Gabelstapler und den Hubwagen mit Plattform begutachtet.",
+    "Stapler eins hat eine gelängte Hubkette, gemessen über zwölf Glieder, und wird bis zum Austausch stillgelegt. An den Gabelzinken ist die Ferse um mehr als zehn Prozent abgeschliffen, ebenfalls ersetzen. Stapler zwei bekommt die Plakette, bei ihm ist nur die Rundumleuchte defekt und der Sicherheitsgurt ausgefranst, Frist vier Wochen.",
+    "Beanstandet wurde außerdem, dass das Traglastdiagramm am Anbaugerät fehlt und zwei Fahrer keine schriftliche Beauftragung besitzen. Ersatzgerät ist für Montag gemietet. Bitte das Prüfbuch nicht wieder im Führerhaus aufbewahren, es war völlig durchweicht."
+   ]
+  },
+  {
+   "id": "note-de-009",
+   "language": "de-DE",
+   "title": "Falsche Schrauben an der Fassade: Reklamation und Lehre",
+   "topic": "work",
+   "paragraphs": [
+    "Geliefert wurden verzinkte Holzbauschrauben statt der bestellten aus nichtrostendem Edelstahl. Aufgefallen ist es erst, als die ersten achtzehn Lärchenbretter schon montiert waren und sich um die Köpfe schwarze Ränder bildeten. Die Gerbsäure im Holz greift das Zink an.",
+    "Der Lieferschein nannte die richtige Artikelnummer, der Karton eine andere. Niemand hatte beides verglichen. Der Händler übernimmt Ersatzmaterial und Anfahrt, über den Arbeitslohn für das Umschrauben streiten wir noch, weil wir laut seinen Bedingungen die Ware sofort hätten untersuchen müssen.",
+    "Ab sofort prüft die Kolonne bei Annahme Etikett gegen Bestellung und macht ein Foto. Werkstoffkennzeichnung steht auf dem Schraubenkopf, A2 oder A4, das dauert zehn Sekunden."
+   ]
+  },
+  {
+   "id": "note-de-010",
+   "language": "de-DE",
+   "title": "Doppelbuchungen im Besprechungsraum endlich abstellen",
+   "topic": "work",
+   "paragraphs": [
+    "Zweimal in einer Woche standen Vertrieb und Entwicklung gleichzeitig vor der Glastür, einmal mit Kundschaft im Schlepptau. Das war peinlich.",
+    "Ursache ist, dass der Raum in zwei Kalendern geführt wird: im Gruppenkalender und auf der Magnettafel neben der Teeküche, die einige Kolleginnen beharrlich weiter beschriften. Ab Montag kommt die Tafel weg. Gebucht wird ausschließlich elektronisch, der Raum als eigene Ressource eingeladen, dann lehnt das System Überschneidungen selbst ab.",
+    "Serientermine verfallen, wenn sie dreimal ungenutzt blieben. Wer früher fertig ist, gibt die Restzeit frei. Für spontane Telefonate gibt es die schalldichte Kabine im zweiten Stock, bitte nicht den großen Tisch für zwölf Personen blockieren."
+   ]
+  },
+  {
+   "id": "note-de-011",
+   "language": "de-DE",
+   "title": "Unterweisung für Jannis an der Formatkreissäge",
+   "topic": "work",
+   "paragraphs": [
+    "Bevor du allein sägst, musst du mir das hier einmal vormachen und unterschreiben. Das Blatt steht nur so hoch über dem Werkstück, dass die Zahngründe gerade herausschauen. Der Spaltkeil bleibt montiert, Abstand zum Zahnkranz höchstens acht Millimeter, und die Schutzhaube wird nicht hochgeklappt, weil sie angeblich die Sicht nimmt.",
+    "Schmale Leisten schiebst du mit dem Schiebestock, nie mit den Fingern. Abgeschnittene Reste holst du erst weg, wenn die Säge steht. Handschuhe sind hier verboten, sie werden eingezogen, Ringe und Kapuzenbänder ebenfalls. Gehörschutz und Brille sind Pflicht.",
+    "Stell dich seitlich versetzt hin, nicht in die Flucht des Blattes: Schlägt ein Brett zurück, fliegt es an dir vorbei. Bei Zweifeln fragen, niemand lacht."
+   ]
+  },
+  {
+   "id": "note-de-012",
+   "language": "de-DE",
+   "title": "Winterdienst im Bauhof: Rufbereitschaft ab November",
+   "topic": "work",
+   "paragraphs": [
+    "An alle Fahrer. Die Bereitschaft läuft wochenweise von Freitag bis Freitag. Der Kontrollfahrer schaut um halb vier auf die Fahrbahntemperatur an der Brücke beim Klärwerk, denn dort glättet es zuerst, und löst bei Bedarf Alarm aus.",
+    "Reihenfolge der Touren: zuerst Steigungen, Schulbusstrecken und die Zufahrt zum Pflegeheim, dann Ortsdurchfahrten, Wohnstraßen nur bei geschlossener Schneedecke. Der große Geräteträger fährt die Höhenlagen, der Schmalspurschlepper Radwege und Haltestellen. Feuchtsalz sparsam, bei unter minus zehn Grad wirkt es kaum noch, dann abstumpfen.",
+    "Nach jeder Fahrt Streuprotokoll mit Uhrzeit ausfüllen, das ist bei Sturzklagen unser einziger Nachweis. Ruhezeiten einhalten, wer nachts räumt, geht mittags heim."
+   ]
+  },
+  {
+   "id": "note-de-013",
+   "language": "de-DE",
+   "title": "Baustatik: Warum ein schlanker Stab plötzlich ausknickt",
+   "topic": "study",
+   "paragraphs": [
+    "Mitschrift vom Mittwoch. Ein kurzer Klotz unter Druck versagt, wenn die Spannung die Festigkeit des Materials erreicht. Eine lange dünne Stütze gibt viel früher auf: Sie weicht seitlich aus, obwohl der Werkstoff noch gar nicht ausgelastet ist. Das ist ein Stabilitätsproblem.",
+    "Die kritische Last hängt von der Biegesteifigkeit ab und sinkt mit dem Quadrat der Knicklänge. Doppelt so lang bedeutet ein Viertel der Tragkraft. Die Lagerung bestimmt die Knicklänge: beidseitig gelenkig gilt die volle Stablänge, beidseitig eingespannt nur die Hälfte, bei der Fahnenstange das Doppelte.",
+    "Maßgebend ist immer die schwache Achse des Querschnitts. Deshalb sind Rohre so günstig, ihr Material liegt weit außen. Übungsblatt drei bis Montag."
+   ]
+  },
+  {
+   "id": "note-de-014",
+   "language": "de-DE",
+   "title": "Seminar Hanse: die vier großen Kontore im Vergleich",
+   "topic": "study",
+   "paragraphs": [
+    "Referatsnotizen. Die Kaufmannsgenossenschaft unterhielt außerhalb ihres Gebiets vier Niederlassungen, jede mit eigener Satzung.",
+    "In Nowgorod lebten Sommer- und Winterfahrer in einem umzäunten Hof, gehandelt wurde Pelzwerk und Wachs gegen Tuch und Silber. In Bergen ging es um Stockfisch von den Lofoten im Tausch gegen Getreide; die Gesellen mussten dort ehelos bleiben. In London genoss man Zollvorrechte, die den einheimischen Händlern ein Dorn im Auge waren. In Brügge dagegen wohnten die Deutschen verstreut bei Gastwirten, ohne abgeschlossenes Viertel, obwohl es der wichtigste Umschlagplatz war.",
+    "Meine These für die Diskussion: Je schwächer die Zentralgewalt am Ort, desto stärker schottete sich das Kontor ab."
+   ]
+  },
+  {
+   "id": "note-de-015",
+   "language": "de-DE",
+   "title": "Das Geburtstagsrätsel und warum dreiundzwanzig Leute reichen",
+   "topic": "study",
+   "paragraphs": [
+    "In der Übung wollte mir keiner glauben, dass in einer Gruppe von 23 Personen eher zwei am selben Tag Geburtstag haben als nicht. Die Intuition vergleicht eben nur sich selbst mit den anderen 22.",
+    "Entscheidend ist die Zahl der Paare, und das sind 253. Am einfachsten rechnet man über das Gegenereignis: Die zweite Person muss einen anderen Tag erwischen als die erste, also 364 von 365, die dritte 363 von 365 und so weiter. Multipliziert ergibt das bei 23 Faktoren knapp 0,49. Folglich liegt die Trefferchance bei rund 51 Prozent.",
+    "Bei 57 Leuten sind es schon über 99. Dieselbe Überlegung erklärt, weshalb Prüfsummen mit zu wenigen Stellen erstaunlich oft kollidieren. Schaltjahre haben wir großzügig ignoriert."
+   ]
+  },
+  {
+   "id": "note-de-016",
+   "language": "de-DE",
+   "title": "Lernplan bis zur Jägerprüfung im April",
+   "topic": "study",
+   "paragraphs": [
+    "Noch vierzehn Wochen, und das Pensum ist üppig. Ich teile es so auf: Januar Wildbiologie, vor allem Haarwild, mit Zahnformeln, Trittsiegeln und Losung. Februar Federwild und die leidigen Entenarten, bei denen ich im Flugbild regelmäßig die Krickente mit der Knäkente verwechsle. März Waffenkunde, Ballistik und Jagdrecht samt Schonzeiten.",
+    "Jeden Dienstag Schießstand, der laufende Keiler klappt noch gar nicht, ich halte zu wenig vor. Samstags gehe ich mit Förster Aumüller ins Revier, Verbiss erkennen und Hochsitze ausbessern.",
+    "Abends zwanzig Karteikarten, unterwegs Tonaufnahmen der Jagdsignale. Die Wildbrethygiene nicht wieder aufschieben, laut den Älteren fallen dort die meisten durch."
+   ]
+  },
+  {
+   "id": "note-de-017",
+   "language": "de-DE",
+   "title": "Vorlesung Kognition: wie eine beliebige Zahl uns lenkt",
+   "topic": "study",
+   "paragraphs": [
+    "Die Dozentin ließ uns an einem Glücksrad drehen und danach schätzen, wie viele Stufen der Fernsehturm der Stadt hat. Wer eine hohe Zahl gedreht hatte, schätzte im Mittel deutlich höher, obwohl allen klar war, dass das Rad nichts weiß.",
+    "Man nennt das Ankereffekt. Eine Erklärung: Wir starten beim vorgegebenen Wert und korrigieren zu zaghaft. Eine andere: Der Anker ruft passende Gedächtnisinhalte wach, die dann das Urteil färben.",
+    "Praktisch relevant bei Gehaltsgesprächen, Spendenformularen mit voreingestellten Beträgen und sogar bei Strafmaßen. Warnungen helfen erstaunlich wenig. Etwas besser wirkt, bewusst Gründe zu suchen, warum der Ausgangswert falsch sein könnte. Hausaufgabe: ein eigenes Miniexperiment entwerfen."
+   ]
+  },
+  {
+   "id": "note-de-018",
+   "language": "de-DE",
+   "title": "Gebärdensprachkurs, dritter Abend: das Gesicht spricht mit",
+   "topic": "study",
+   "paragraphs": [
+    "Ich dachte, man lernt Handzeichen wie Vokabeln. Heute ging es fast nur um Mimik. Hochgezogene Augenbrauen und vorgeneigter Kopf machen aus einem Satz eine Ja-Nein-Frage, zusammengezogene Brauen gehören zur W-Frage. Ohne sie versteht Herr Novak uns schlicht nicht.",
+    "Auch die Mundbilder unterscheiden Zeichen, die mit den Händen gleich aussehen. Und der Raum vor dem Körper dient als Gedächtnis: Man legt eine Person links ab und zeigt später einfach dorthin, statt den Namen zu buchstabieren.",
+    "Das Fingeralphabet sitzt inzwischen, nur beim Ablesen bin ich viel zu langsam. Unser Dozent ist gehörlos und verbietet Flüstern im Kurs, was überraschend befreiend ist. Üben vor dem Spiegel, nicht vor der Katze."
+   ]
+  },
+  {
+   "id": "note-de-019",
+   "language": "de-DE",
+   "title": "Hüttenreservierung für die Tour über die Scharte",
+   "topic": "travel",
+   "paragraphs": [
+    "Liebe Mitwanderer, die Betten sind gebucht, aber an Bedingungen geknüpft. Die erste Nacht schlafen wir im Matratzenlager der unteren Hütte, die zweite in der oberen, jeweils mit Halbpension. Stornieren geht kostenfrei bis drei Tage vorher, danach behält der Wirt die Anzahlung.",
+    "Mitbringen: Hüttenschlafsack aus Seide, Ohrstöpsel, Bargeld, denn Karten nimmt er nicht. Duschen gegen Münze, zwei Minuten. Handyempfang angeblich nur am Gipfelkreuz.",
+    "Zustieg etwa fünf Stunden mit gut elfhundert Höhenmetern. Die Scharte hat nordseitig oft bis Juli ein steiles Altschneefeld, deshalb nehmen wir Grödel mit. Bei Gewitterprognose drehen wir am Joch um, da wird nicht diskutiert."
+   ]
+  },
+  {
+   "id": "note-de-020",
+   "language": "de-DE",
+   "title": "Ohne Plakette in die Umweltzone: was vor der Fahrt zu tun ist",
+   "topic": "travel",
+   "paragraphs": [
+    "Onkel Rudi will mit seinem alten Kombi zum Klassentreffen in die Innenstadt. Ich habe nachgesehen, damit er kein Bußgeld riskiert.",
+    "An den Einfahrten steht das rote Ringschild mit dem Wort Umwelt und darunter die erlaubten Farben. Verlangt wird meist die grüne. Welche sein Wagen bekommt, richtet sich nach der Emissionsschlüsselnummer im Fahrzeugschein, Feld 14.1. Ausgestellt wird der Aufkleber bei Prüfstellen, Zulassungsbehörde und vielen Werkstätten für wenige Euro; er klebt innen rechts unten an der Frontscheibe.",
+    "Auch parkende Autos ohne Vignette werden verwarnt. Sollte sein Diesel nur Gelb schaffen, bleibt der Park-and-Ride-Platz am Stadtrand, von dort fährt die Straßenbahn in zwölf Minuten zum Marktplatz."
+   ]
+  },
+  {
+   "id": "note-de-021",
+   "language": "de-DE",
+   "title": "Mit dem Wohnmobil über schmale Fjordstraßen",
+   "topic": "travel",
+   "paragraphs": [
+    "Für Familie Ostertag, die im Juli nach Norwegen will. Unser größter Irrtum war, die Fahrzeit nach Kilometern zu planen. Zweihundert können leicht ein ganzer Tag sein.",
+    "Auf den einspurigen Abschnitten gibt es Ausweichbuchten mit einem M-Schild. Liegt die Bucht auf der eigenen Seite, fährt man hinein, liegt sie gegenüber, hält man davor und lässt den anderen ausscheren. Vor Kuppen hupen ist unüblich, langsam fahren nicht. Die Tunnel sind teils unbeleuchtet und tropfen, Abblendlicht und Nerven bereithalten.",
+    "Grauwasser nur an den ausgewiesenen Entsorgungsstellen ablassen. Die Maut wird per Kennzeichen erfasst, die Rechnung kommt Wochen später. Und Mückennetze, unbedingt Mückennetze."
+   ]
+  },
+  {
+   "id": "note-de-022",
+   "language": "de-DE",
+   "title": "Kassensturz nach der Klassenfahrt an die Ostsee",
+   "topic": "travel",
+   "paragraphs": [
+    "Liebe Eltern der 6c, hier die Abrechnung. Eingesammelt wurden je Kind 265 Euro, bei 27 Teilnehmenden also 7155 Euro.",
+    "Ausgegeben haben wir für Bus 2150, Jugendherberge mit Vollpension 4104, Wattführung und Bernsteinschleifen zusammen 318, Eintritt ins Meeresmuseum 162. Unvorhergesehen war ein Besuch in der Notaufnahme wegen eines verstauchten Knöchels, Taxi 34 Euro.",
+    "Es bleibt ein Überschuss von 387 Euro, das sind rund 14,30 je Kind. Wer das Geld zurückhaben möchte, meldet sich bis zum 20.; andernfalls fließt es in die Klassenkasse für den Kletterpark im Sommer. Die Belege liegen im Sekretariat zur Einsicht. Eine blaue Regenjacke und ein einzelner Turnschuh warten noch auf Besitzer."
+   ]
+  },
+  {
+   "id": "note-de-023",
+   "language": "de-DE",
+   "title": "Steckdosen in Schottland: welcher Adapter wohin passt",
+   "topic": "travel",
+   "paragraphs": [
+    "Kurz bevor Lena zum Auslandssemester aufbricht. Die britischen Dosen haben drei rechteckige Kontakte, unsere Stecker passen nicht, auch nicht mit Gewalt und Kugelschreiber im Schutzleiterloch, bitte nicht ausprobieren.",
+    "Die Spannung ist mit 230 Volt wie bei uns, ein reiner Zwischenstecker genügt also, kein Spannungswandler. Am praktischsten ist einer davon plus eine mitgebrachte Dreierleiste, dann laden Laptop, Telefon und Zahnbürste gleichzeitig. Viele Wandsteckdosen haben einen kleinen Kippschalter: bleibt der Akku leer, liegt es meist daran.",
+    "Im Badezimmer gibt es oft nur eine Rasiererbuchse, der Haartrockner bleibt draußen. Die Wohnheime verlangen außerdem unbeschädigte Kabel, das geflickte Ladegerät bleibt hier."
+   ]
+  },
+  {
+   "id": "note-de-024",
+   "language": "de-DE",
+   "title": "Kanutour auf dem Oberlauf: Wehre und Umtragestellen",
+   "topic": "travel",
+   "paragraphs": [
+    "Notizen für die Jugendgruppe. Drei Etappen, zusammen 42 Kilometer, gemietet werden vier Kanadier mit wasserdichten Tonnen.",
+    "Das erste Wehr kommt nach der Eisenbahnbrücke. Weit vorher rechts anlegen, der Sog an der Kante ist tückisch, und unterhalb dreht eine Walze, aus der man nicht herauskommt. Niemand fährt hinunter, auch nicht bei wenig Wasser. Umgetragen wird zu viert, etwa hundertfünfzig Meter über die Wiese.",
+    "Unter dem vorgeschriebenen Pegelstand ist die Strecke zum Schutz der Kiesbänke gesperrt, vorher beim Verleih anrufen. Zwischen April und Juni brütet der Eisvogel, Uferabbrüche nicht betreten. Schwimmwesten bleiben geschlossen, auch in der Mittagshitze. Abends Zelten auf dem Biwakplatz an der Mühle."
+   ]
+  },
+  {
+   "id": "note-de-025",
+   "language": "de-DE",
+   "title": "Nach dem Zeckenbiss die Stelle wochenlang beobachten",
+   "topic": "health",
+   "paragraphs": [
+    "Am Sonntag nach dem Pilzesammeln saß das Biest in meiner Kniekehle. Ich habe es mit der spitzen Pinzette dicht an der Haut gefasst und gerade herausgezogen, ohne Öl und ohne Drehkunststücke, danach desinfiziert.",
+    "Die Hausärztin sagt: Datum notieren, Stelle mit dem Handy fotografieren. Ein kleiner roter Hof in den ersten Tagen ist nur die Reizung. Verdächtig ist eine Rötung, die nach einer bis mehreren Wochen wächst, oft ringförmig mit blasser Mitte, sie muss mit Antibiotikum behandelt werden. Auch grippeartige Beschwerden oder ein schiefes Gesicht wären ein Grund, sofort wiederzukommen.",
+    "Die Zecke einzuschicken bringe wenig. Ob meine FSME-Impfung noch gilt, hat sie im Pass nachgesehen: Auffrischung im Herbst."
+   ]
+  },
+  {
+   "id": "note-de-026",
+   "language": "de-DE",
+   "title": "Blutdruck daheim messen, ohne sich selbst zu belügen",
+   "topic": "health",
+   "paragraphs": [
+    "Mama, du misst, während du die Waschmaschine ausräumst, und erschrickst dann über 165. So geht das nicht.",
+    "Erst fünf Minuten still sitzen, Rücken angelehnt, Füße nebeneinander auf dem Boden, nicht übereinandergeschlagen. Vorher eine halbe Stunde kein Kaffee und keine Zigarette, die Blase leer. Die Manschette an den nackten Oberarm, ihr Mittelpunkt ungefähr in Herzhöhe, der Unterarm liegt auf dem Tisch. Während der Messung nicht reden, auch nicht mit dem Wellensittich.",
+    "Zweimal im Abstand von einer Minute, beide Werte ins Heft, morgens vor der Tablette und abends. Nach sieben Tagen bringst du das Ganze Doktor Feld mit, der bildet den Durchschnitt. Ein einzelner Ausreißer ist kein Notfall, Brustschmerzen dagegen schon."
+   ]
+  },
+  {
+   "id": "note-de-027",
+   "language": "de-DE",
+   "title": "Drei Jahre Spritzen gegen die Birkenpollen: Halbzeit",
+   "topic": "health",
+   "paragraphs": [
+    "Seit anderthalb Jahren lasse ich mir monatlich die Allergenlösung in den Oberarm geben und warte danach dreißig Minuten im Flur, falls der Kreislauf streikt. Zweimal gab es eine handtellergroße Quaddel, einmal Kribbeln im Hals, dann wurde die Dosis zurückgenommen.",
+    "Dieses Frühjahr war der Unterschied deutlich. Früher zugeschwollene Augen und nächtliches Niesen, diesmal eine Packung Antihistaminikum für die ganze Saison. Auch rohe Äpfel vertrage ich wieder halbwegs, das Jucken am Gaumen kam von der Kreuzreaktion.",
+    "Die Allergologin mahnt, nicht vorzeitig abzubrechen, sonst verpufft die Gewöhnung. Am Spritzentag keinen Sport und keine Sauna. Bei Fieber wird verschoben."
+   ]
+  },
+  {
+   "id": "note-de-028",
+   "language": "de-DE",
+   "title": "Stehpult gekauft, Kreuzschmerzen trotzdem nicht sofort weg",
+   "topic": "health",
+   "paragraphs": [
+    "Nach acht Wochen mit dem höhenverstellbaren Schreibtisch eine ehrliche Bilanz. Die ersten Tage habe ich stolz sechs Stunden gestanden und abends Waden aus Beton gehabt, dazu ein Ziehen in der Lendenwirbelsäule, schlimmer als vorher.",
+    "Die Physiotherapeutin lachte: Stehen ist genauso starr wie Sitzen, nur anders. Der Wechsel zählt, etwa alle halbe Stunde. Ellbogen rechtwinklig, Oberkante des Bildschirms auf Augenhöhe, Gewicht auf beide Beine, eine weiche Matte darunter.",
+    "Dazu drei Übungen für Gesäß und Rumpf, Brücke, Vierfüßlerstand, Seitstütz, jeden zweiten Tag. Seit ich die ernst nehme, komme ich morgens ohne Stöhnen in die Socken. Der Tisch allein hätte es nicht gerichtet."
+   ]
+  },
+  {
+   "id": "note-de-029",
+   "language": "de-DE",
+   "title": "Wurzelbehandlung am Backenzahn, zweiter Termin überstanden",
+   "topic": "health",
+   "paragraphs": [
+    "Falls du wirklich Angst davor hast, Basti: Der Ruf ist schlimmer als die Sache. Weh getan hat die Entzündung davor, das Pochen, sobald ich mich hinlegte.",
+    "Beim ersten Mal wurde unter Betäubung das abgestorbene Gewebe aus drei Kanälen geholt. Ein Gummituch hielt den Zahn trocken, ein kleines Gerät piepste und maß die Länge der Wurzelspitzen. Danach kam ein Medikament hinein und ein Provisorium drauf. Heute wurde gespült, mit warmer Guttapercha gefüllt und geröntgt.",
+    "Zwei Tage empfindlich beim Zubeißen, mehr nicht. Die Zahnärztin will demnächst eine Teilkrone, weil ausgehöhlte Zähne gern spalten. Nüsse knacke ich bis dahin auf der anderen Seite."
+   ]
+  },
+  {
+   "id": "note-de-030",
+   "language": "de-DE",
+   "title": "Kurzschluss an der Weiche auf meiner Kelleranlage",
+   "topic": "hobby",
+   "paragraphs": [
+    "Jedes Mal, wenn die kleine Rangierlok über das Abzweigstück beim Güterschuppen kroch, schaltete die Digitalzentrale ab. Die langen Waggons machten nichts.",
+    "Schuld ist das metallene Herzstück. Seine Polarität muss zur Stellung der Zungen passen, sonst überbrückt ein Radreifen für einen Augenblick beide Pole. Zuerst habe ich die Schienenverbinder an den beiden inneren Abgängen durch Kunststofflaschen ersetzt. Dann bekam der Antrieb unter der Platte einen Umschaltkontakt, der das Herz mit der richtigen Phase versorgt.",
+    "Nebenbei die Räder mit Isopropanol gereinigt, die schwarzen Krusten waren beachtlich. Die Lok schleicht jetzt ruckfrei durch den Bahnhof. Nächstes Projekt: Oberleitungsmasten, rein zur Zierde."
+   ]
+  },
+  {
+   "id": "note-de-031",
+   "language": "de-DE",
+   "title": "Sudprotokoll Nummer vier, ein Weizen mit Überschäumen",
+   "topic": "hobby",
+   "paragraphs": [
+    "Zwanzig Liter geplant. Schüttung: 2,4 Kilo Weizenmalz, 2 Kilo Gerstenmalz. Eingemaischt bei 45 Grad, Rasten bei 63 und 72, Jodprobe negativ nach 25 Minuten. Das Läutern dauerte ewig, der Treber lag wie Pappe auf dem Sieb, beim nächsten Mal Spelzen zugeben.",
+    "Gekocht siebzig Minuten mit einer bescheidenen Hopfengabe. Stammwürze 12,6 Prozent. Mit der Würzespirale auf zwanzig Grad gekühlt, obergärige Hefe.",
+    "Am zweiten Tag drückte der Schaum durch das Gärröhrchen an die Kellerdecke. Künftig ein größerer Bottich oder Blow-off-Schlauch. In die Flaschen mit sieben Gramm Zucker je Liter. Verkostung: deutlich Banane, etwas Nelke, Schwager Ingo verlangt Nachschlag."
+   ]
+  },
+  {
+   "id": "note-de-032",
+   "language": "de-DE",
+   "title": "Schachabend: endlich die Brücke im Turmendspiel",
+   "topic": "hobby",
+   "paragraphs": [
+    "Im Vereinsheim hat mir der alte Kowalczyk zum dritten Mal gezeigt, wie man mit Turm und Bauer gegen Turm gewinnt, wenn der eigene König vor dem Freibauern auf der Grundreihe des Gegners eingeklemmt steht.",
+    "Erst drängt man den feindlichen Monarchen mit dem Turm eine Linie weiter ab. Dann geht der Turm auf die vierte Reihe, so früh, dass es unsinnig aussieht. Der König tritt heraus, wird mit Schachgeboten verfolgt, marschiert dem gegnerischen Turm entgegen, und im richtigen Moment stellt sich der eigene dazwischen.",
+    "Am Sonntag im Mannschaftskampf hatte ich genau diese Stellung nicht, sondern einen Randbauern, und der ist remis. Typisch. Wenigstens habe ich die Zeitnot diesmal ohne Figureneinsteller überstanden."
+   ]
+  },
+  {
+   "id": "note-de-033",
+   "language": "de-DE",
+   "title": "Geocaching mit den Zwillingen: Dose im hohlen Grenzstein",
+   "topic": "hobby",
+   "paragraphs": [
+    "Erster gemeinsamer Fund am Samstag, nach zwei Fehlschlägen. Die App zeigte auf eine Lichtung, das Signal sprang unter den Buchen um zwanzig Meter hin und her.",
+    "Der Hinweis lautete verschlüsselt, er sitzt wo früher zwei Herren sich trafen. Paula kam darauf, dass alte Gemarkungssteine gemeint sind. Hinter dem dritten, unter einem Rindenstück, lag ein Filmdöschen mit winzigem Logbuch.",
+    "Regeln, die wir uns gegeben haben: nichts zertrampeln, so tarnen, wie wir es vorgefunden haben, und erst zugreifen, wenn kein Spaziergänger mehr herschaut. Die Tauschdinge, ein Murmelchen und ein Radiergummi, haben die beiden erbittert verhandelt. Regenjacken nicht vergessen."
+   ]
+  },
+  {
+   "id": "note-de-034",
+   "language": "de-DE",
+   "title": "Wintervogelzählung: eine Stunde am Futterhäuschen",
+   "topic": "hobby",
+   "paragraphs": [
+    "Gezählt am Sonntag von neun bis zehn, leichter Frost. Gemeldet wird je Art nur die höchste Zahl, die gleichzeitig zu sehen war, sonst hätte ich dieselbe Kohlmeise zwölfmal.",
+    "Haussperling 14, Kohlmeise 4, Blaumeise 3, Amsel 3, Grünfink 1, Kleiber 1, Buntspecht 1, Elster 2. Kein einziger Erlenzeisig, im Vorjahr waren es neun. Die Dompfaffen blieben aus, dafür saß ein Sperber sieben Minuten im Holunder, und in dieser Zeit war der Garten wie leergefegt.",
+    "Sonnenblumenkerne und Haferflocken in Öl gehen am besten, die billige Mischung mit Weizen bleibt liegen. Das Häuschen am Montag mit heißem Wasser geschrubbt, wegen der Salmonellen. Ergebnis online eingetragen."
+   ]
+  },
+  {
+   "id": "note-de-035",
+   "language": "de-DE",
+   "title": "Der Wolfston auf meinem Cello und wie er leiser wurde",
+   "topic": "hobby",
+   "paragraphs": [
+    "Irgendwo um das F auf der G-Saite stottert das Instrument, als hätte es Schluckauf. Egal wie ich den Bogen führe, der Ton jault und bricht weg. Frau Lindqvist, meine Lehrerin, grinste sofort.",
+    "Die Decke hat dort eine ausgeprägte Eigenschwingung, die der Saite die Energie klaut. Der Geigenbauer setzte einen kleinen Messingzylinder auf die G-Saite zwischen Steg und Saitenhalter und verschob ihn millimeterweise, während er strich und horchte. An einer Stelle wurde die Störung brav.",
+    "Ganz verschwunden ist sie nicht. Er sagt, gute Instrumente hätten oft so eine Macke, es sei ein Zeichen, dass das Holz mitgeht. Ein leichter Druck der Knie an die Zargen hilft im Notfall auch."
+   ]
+  },
+  {
+   "id": "note-de-036",
+   "language": "de-DE",
+   "title": "Widerspruch gegen den Bescheid über Straßenausbaubeiträge",
+   "topic": "letters",
+   "paragraphs": [
+    "An das Bauverwaltungsamt.",
+    "Gegen Ihren Bescheid vom 4. März, zugestellt am 7. März, lege ich fristgerecht Widerspruch ein. Für mein Eckgrundstück Lindenweg 11 fordern Sie 4.320 Euro.",
+    "Erstens wurde die Fläche vollständig mit 940 Quadratmetern angesetzt, obwohl der hintere Teil laut Bebauungsplan als Grünland nicht bebaubar ist. Zweitens fehlt die in der Satzung vorgesehene Ermäßigung für Grundstücke, die an zwei Straßen grenzen. Drittens ist aus der Anlage nicht erkennbar, ob die Erneuerung der Kanaldeckel fälschlich in den umlagefähigen Aufwand eingeflossen ist.",
+    "Ich beantrage Akteneinsicht und bis zur Entscheidung die Aussetzung der Vollziehung, hilfsweise Ratenzahlung. Mit freundlichen Grüßen, Gerlinde Pohl."
+   ]
+  },
+  {
+   "id": "note-de-037",
+   "language": "de-DE",
+   "title": "An die Nachbarn: euer Wärmepumpengebläse vor unserem Schlafzimmer",
+   "topic": "letters",
+   "paragraphs": [
+    "Liebe Familie Sommerfeld,",
+    "wir freuen uns ehrlich, dass ihr die Ölheizung los seid. Nur steht das neue Außengerät keine drei Meter von unserem Fenster entfernt, und seit den Frostnächten wachen wir auf, wenn es gegen vier Uhr abtaut und anschließend hochdreht. Das Brummen wird von der Garagenwand zurückgeworfen.",
+    "Könntet ihr den Installateur fragen, ob sich ein Nachtmodus mit gedrosselter Drehzahl einstellen lässt? Gummipuffer unter den Füßen oder eine schallschluckende Wand auf der Seite zu uns wären auch denkbar, an den Kosten beteiligen wir uns gern.",
+    "Kommt doch Samstag auf einen Glühwein, dann horchen wir gemeinsam. Herzlich, Jörg und Amelie."
+   ]
+  },
+  {
+   "id": "note-de-038",
+   "language": "de-DE",
+   "title": "Dank an die Freiwillige Feuerwehr nach dem Scheunenbrand",
+   "topic": "letters",
+   "paragraphs": [
+    "Liebe Kameradinnen und Kameraden,",
+    "in der Nacht zum 12. August habt ihr mehr gerettet als Mauern. Als wir barfuß auf dem Hof standen, brannte der Heuboden schon lichterloh. Keine neun Minuten später war das erste Löschfahrzeug da.",
+    "Dass der Stall mit den Schafen verschont blieb, verdanken wir der Riegelstellung, die euer Gruppenführer ohne Zögern aufbauen ließ. Jemand von euch hat sogar die alte Katze aus der Sattelkammer getragen und sich dabei den Handschuh versengt.",
+    "Wir möchten euch am ersten Septembersamstag zu Spanferkel und Zwetschgenkuchen einladen. Außerdem tritt meine Tochter in die Jugendgruppe ein, sie redet von nichts anderem. Mit tiefem Dank, Familie Reinholt."
+   ]
+  },
+  {
+   "id": "note-de-039",
+   "language": "de-DE",
+   "title": "Bitte um Zustimmung zu einem Steckersolargerät am Balkon",
+   "topic": "letters",
+   "paragraphs": [
+    "Sehr geehrte Frau Wessely,",
+    "ich möchte an der südlichen Brüstung meiner Wohnung im dritten Stock zwei Solarmodule anbringen, die über einen Wechselrichter mit höchstens 800 Watt in die Steckdose einspeisen. Seit der Gesetzesänderung zählt das zu den Vorhaben, denen Vermietende nur aus triftigem Grund widersprechen dürfen; über das Wie möchte ich mich gern mit Ihnen einigen.",
+    "Die Befestigung erfolgt geklemmt am Geländer, ohne Bohrungen in der Fassade, mit zusätzlichen Sicherungsseilen gegen Sturm. Die Anmeldung im Register übernehme ich, eine Haftpflichtbestätigung liegt bei. Beim Auszug nehme ich alles wieder ab.",
+    "Ich freue mich über Ihre Antwort bis Ende April. Freundlich grüßt Sie Deniz Aydın."
+   ]
+  },
+  {
+   "id": "note-de-040",
+   "language": "de-DE",
+   "title": "Brief an mein Patenkind zur Konfirmation",
+   "topic": "letters",
+   "paragraphs": [
+    "Liebe Frieda,",
+    "du bekommst von mir keinen Sparbuchspruch, sondern Großvaters Taschenkompass. Der Deckel klemmt, die Nadel zittert, und Norden zeigt er trotzdem zuverlässig.",
+    "Er hat ihn mir geschenkt, als ich meine Lehre als Buchbinderin hinschmeißen wollte. Verirren, sagte er, sei nicht schlimm, peinlich sei nur, aus Trotz weiterzulaufen. Ich habe damals nicht zugehört und dann doch die Gesellenprüfung gemacht.",
+    "Du musst jetzt noch gar nichts wissen, weder ob du glaubst, was du heute in der Kirche gesagt hast, noch was aus dir werden soll. Zweifeln ist erlaubt. Ruf an, wenn du es zu Hause nicht aushältst, mein Klappsofa steht immer bereit.",
+    "Deine Patentante Ulrike"
+   ]
+  },
+  {
+   "id": "note-es-001",
+   "language": "es-ES",
+   "title": "Croquetas de puchero como las hacía la tía Remedios",
+   "topic": "home",
+   "paragraphs": [
+    "La tía nunca pesó nada, así que esto lo apunté mirándola un domingo de enero. Para la bechamel usa la grasa que queda encima del caldo del cocido, no mantequilla. Dos cucharones colmados de esa enjundia, tres de harina, y se remueve hasta que huele a galleta. La leche entra templada y en cuatro veces.",
+    "La carne del puchero se pica a cuchillo, con el tocino y un poco de hierbabuena, que es el secreto que nadie adivina. La masa reposa una noche entera en una fuente tapada con un paño. Al día siguiente se bolean con dos cucharas, se pasan por huevo y por pan rallado de hogaza dura, y se fríen de seis en seis para que el aceite no se enfríe. Si alguna revienta, decía ella, es que tenías prisa."
+   ]
+  },
+  {
+   "id": "note-es-002",
+   "language": "es-ES",
+   "title": "Para Encarna: cómo regar mis plantas en julio",
+   "topic": "home",
+   "paragraphs": [
+    "Encarna, mil gracias por hacerte cargo. La llave pequeña es la de la galería, y allí están casi todas. Los geranios aguantan bien: regadera entera cada dos días, al atardecer, nunca con el sol encima porque se cuecen las raíces. El helecho del baño es el caprichoso; no lo riegues, pulverízalo y déjale el plato con guijarros mojados.",
+    "La orquídea blanca solo quiere un remojón los domingos, diez minutos sumergida y luego a escurrir en el fregadero. El cactus y la sábila ni los mires, se pudren con la mínima gota. Si ves cochinilla en la hortensia, unas bolitas algodonosas en los tallos, apártala de las demás y yo la trato a la vuelta. Coge todos los tomates que maduren, que si no se los comen los mirlos."
+   ]
+  },
+  {
+   "id": "note-es-003",
+   "language": "es-ES",
+   "title": "Qué corta cada automático del cuadro eléctrico de casa",
+   "topic": "home",
+   "paragraphs": [
+    "Lo comprobé el sábado bajando interruptores uno a uno, con mi hija gritando desde las habitaciones. Las pegatinas antiguas del electricista estaban cambiadas, así que me fío solo de esta lista.",
+    "De izquierda a derecha: el primero es el diferencial general. El segundo alimenta las lámparas del pasillo y los dormitorios. El tercero, los enchufes del salón y del estudio, incluido el router. El cuarto es el horno y la vitrocerámica. El quinto, lavadora, lavavajillas y el termo del baño pequeño. El sexto, atención, no es la nevera como decía el rótulo, sino los enchufes de la encimera; el frigorífico cuelga del tercero, o sea, que si tocamos el salón se queda sin corriente.",
+    "Queda un séptimo que no apaga nada que yo haya encontrado. Puede que sea la antigua instalación del aire acondicionado, hay que preguntarlo."
+   ]
+  },
+  {
+   "id": "note-es-004",
+   "language": "es-ES",
+   "title": "El moho detrás del armario no venía de una gotera",
+   "topic": "home",
+   "paragraphs": [
+    "Durante dos inviernos pensamos que la mancha negra del dormitorio era una filtración del tejado. Vino un aparejador con una cámara termográfica y en cinco minutos lo descartó: el pilar de la esquina está sin aislar y su superficie baja a once grados. El vapor de dormir dos personas con la puerta cerrada condensa justo ahí, y el armario pegado a la pared impedía que el aire circulara.",
+    "De momento hemos separado el mueble ocho centímetros del tabique, ventilamos diez minutos con las dos ventanas abiertas al levantarnos y ya no tendemos ropa dentro. Limpié las esporas con agua oxigenada y mascarilla. La solución definitiva sería trasdosar la esquina con placa y lana mineral, unos cuatrocientos euros según el presupuesto. Pintar encima con antihumedad, dijo, solo esconde el problema hasta marzo."
+   ]
+  },
+  {
+   "id": "note-es-005",
+   "language": "es-ES",
+   "title": "La persiana del salón y la cinta deshilachada",
+   "topic": "home",
+   "paragraphs": [
+    "Se me cayó la persiana de golpe mientras la subía. Antes de llamar a nadie abrí el cajón de arriba, que solo lleva cuatro tornillos. La cinta se había cortado justo donde roza con la guía del recogedor.",
+    "Para cambiarla: 1) bajar la persiana del todo y sujetar el eje con una pinza para que no gire; 2) soltar el resto de cinta vieja de la polea; 3) pasar la nueva, de dieciocho milímetros, haciéndole un nudo por dentro; 4) abrir el recogedor y dar unas seis vueltas al muelle antes de enganchar el otro extremo.",
+    "Ese último detalle me costó la tarde, porque sin tensión la cinta se queda colgando. De paso puse un poco de vaselina en las guías laterales y cambié dos lamas rajadas de la parte inferior. Gasto total en la ferretería, nueve euros y pico."
+   ]
+  },
+  {
+   "id": "note-es-006",
+   "language": "es-ES",
+   "title": "Lo que acordamos en la comunidad sobre el ascensor",
+   "topic": "home",
+   "paragraphs": [
+    "Resumen para mamá, que no pudo asistir a la junta del jueves. Se aprobó instalar ascensor en el hueco de la escalera, con nueve votos a favor, dos en contra y la abstención del bajo izquierda. Para que quepa la cabina habrá que recortar los peldaños unos quince centímetros y quitar la barandilla de forja.",
+    "El reparto se hará según el coeficiente de cada vivienda, no a partes iguales. A tu piso le corresponde un doce por ciento, más o menos siete mil cien euros, pagaderos en una derrama de treinta y seis mensualidades. El local de la farmacia queda exento porque no tiene acceso por el portal.",
+    "La administradora pedirá la subvención de accesibilidad antes de que se cierre el plazo en septiembre. Si la conceden, la cuota bajaría bastante. Las obras no empezarían hasta después de las fiestas."
+   ]
+  },
+  {
+   "id": "note-es-007",
+   "language": "es-ES",
+   "title": "Turnos de agosto en el obrador, acta rápida",
+   "topic": "work",
+   "paragraphs": [
+    "Reunión en la trastienda, lunes a las dos. Asistimos Fermín, Yolanda, Ousmane y yo.",
+    "Fermín coge vacaciones la primera quincena, así que Ousmane pasa al turno de amasado, entrada a las tres de la madrugada. Yolanda cubre el horno de leña de miércoles a domingo. Los lunes de agosto no abrimos: apenas vendimos treinta barras el año pasado y gastamos la misma leña.",
+    "Se dejan de hacer las empanadas de encargo entre el 10 y el 24, salvo la de la romería, que ya tiene la señal pagada. El pedido de harina de fuerza se adelanta al día 28 porque el molino cierra por inventario. Yolanda pide que alguien aprenda a llevar la fermentadora por si ella se pone mala; lo hará Ousmane las dos últimas semanas de julio. Queda pendiente decidir quién abre el día de la patrona."
+   ]
+  },
+  {
+   "id": "note-es-008",
+   "language": "es-ES",
+   "title": "La impresora de etiquetas del almacén imprime torcido",
+   "topic": "work",
+   "paragraphs": [
+    "Aviso para el turno de tarde. Desde ayer las etiquetas de envío salen con el código de barras desplazado y el lector del muelle las rechaza. No es el ordenador ni el programa, ya he reinstalado el controlador para nada.",
+    "El fallo está en el rollo nuevo, que es un poco más estrecho que el anterior y baila entre las guías. Hay que abrir la tapa, apretar las dos guías verdes hasta que rocen el papel sin frenarlo, cerrar y mantener pulsado el botón de avance hasta que parpadee dos veces para que calibre el hueco entre etiquetas. Si las letras salen grisáceas, limpiad el cabezal térmico con un bastoncillo y alcohol, con la máquina apagada y fría. No uséis la punta del cúter para despegar restos de adhesivo, que así se cargaron el cabezal anterior. He pedido a compras que vuelvan al rollo de cien milímetros."
+   ]
+  },
+  {
+   "id": "note-es-009",
+   "language": "es-ES",
+   "title": "Traspaso de proveedores antes de mi permiso de paternidad",
+   "topic": "work",
+   "paragraphs": [
+    "Nuria, te dejo por escrito lo que llevo yo, por si el bebé se adelanta.",
+    "Los tableros de contrachapado se piden a la serrería los miércoles antes de las doce; si se pasa la hora, el camión no sale hasta la semana siguiente. El barniz al agua lo trae el distribuidor de Albacete con un mínimo de cuatro bidones. Ojo con los herrajes: la referencia de las bisagras de cazoleta cambió en mayo y el catálogo viejo sigue en la estantería, tíralo.",
+    "Hay una factura de tornillería abonada dos veces, ya reclamada; debe llegar la nota de crédito. El cliente de las cocinas rurales llamará por el retraso de la encimera de granito; no le prometas fecha hasta que el marmolista confirme la plantilla. Las claves del portal de pedidos están en la caja fuerte, sobre amarillo."
+   ]
+  },
+  {
+   "id": "note-es-010",
+   "language": "es-ES",
+   "title": "Por qué no cuadraba la caja del sábado",
+   "topic": "work",
+   "paragraphs": [
+    "Faltaban cuarenta y siete euros con ochenta en el arqueo y estuvimos hasta las diez revisando tiques. No hubo ningún billete falso ni nadie metió la mano.",
+    "Resulta que una clienta devolvió una cafetera italiana que había pagado con tarjeta y Rubén le hizo el reembolso en efectivo, porque el datáfono no tenía cobertura. En la pantalla marcó la devolución como abono a tarjeta, de modo que el sistema esperaba ese dinero todavía en el cajón.",
+    "A partir de ahora, si el datáfono falla, no se devuelve en metálico: se apunta el teléfono, se entrega un resguardo firmado y se hace el abono cuando vuelva la línea. He pegado una nota junto al mostrador. También conviene contar el fondo de cambio al abrir y no solo al cerrar, porque el viernes ya arrastrábamos tres euros de desfase."
+   ]
+  },
+  {
+   "id": "note-es-011",
+   "language": "es-ES",
+   "title": "Revisión mensual de lotes en la cámara frigorífica",
+   "topic": "work",
+   "paragraphs": [
+    "Instrucciones para quien haga el recuento el primer viernes de mes. Poneos el chaquetón y los guantes, y no estéis dentro más de veinte minutos seguidos.",
+    "Se revisa balda por balda, de arriba abajo, empezando por el fondo. Los lácteos con menos de cinco días de vida útil pasan al carro naranja para la oferta del día. Los embutidos al vacío que hayan perdido la estanqueidad, con bolsa floja o líquido turbio, se retiran y se anotan como merma con su número de lote. Lo recién llegado va siempre detrás de lo antiguo, aunque cueste mover las cajas.",
+    "Apuntad la temperatura que marca el termómetro interior, no la del panel de fuera, que miente en casi dos grados. Si sube de cuatro, avisad al frigorista. La escarcha gruesa en el evaporador suele indicar que alguien dejó la puerta entornada."
+   ]
+  },
+  {
+   "id": "note-es-012",
+   "language": "es-ES",
+   "title": "Nuevo horario de la biblioteca municipal, propuesta discutida",
+   "topic": "work",
+   "paragraphs": [
+    "Notas de la reunión con la concejala. Planteamos abrir los sábados por la mañana y, a cambio, cerrar los lunes hasta las cuatro. El argumento principal son los datos del torno de entrada: los lunes antes de comer pasan unas doce personas, casi todas jubilados que leen la prensa.",
+    "La concejala teme las quejas de los opositores, que usan la sala de estudio desde primera hora. Sugerimos dejarles acceso con carné a la sala de la planta baja, sin préstamo ni atención en el mostrador. La auxiliar recuerda que los sábados habría que librar otro día y que el convenio exige avisar con un mes.",
+    "Se probará de octubre a diciembre. Contaremos visitas, préstamos y uso del buzón de devoluciones, y en enero se decide. Yo preparo los carteles y la nota para la radio local."
+   ]
+  },
+  {
+   "id": "note-es-013",
+   "language": "es-ES",
+   "title": "Apuntes sobre la desamortización de los bienes de la Iglesia",
+   "topic": "study",
+   "paragraphs": [
+    "Clase del martes. A partir de 1836 el Estado liberal se incauta de las propiedades de las órdenes religiosas suprimidas y las saca a subasta pública. Tres objetivos declarados: reducir la deuda, pagar la guerra contra los carlistas y crear una clase de propietarios adictos al nuevo régimen.",
+    "El profesor insiste en que el tercero salió a medias. Las fincas se vendieron en lotes grandes y se admitía el pago con títulos de deuda, así que compraron sobre todo burgueses y nobles que ya tenían liquidez. El campesino arrendatario a menudo acabó pagando rentas más altas que al monasterio.",
+    "También hubo pérdidas de patrimonio: claustros convertidos en cuarteles, archivos dispersos, retablos malvendidos. Para el examen: distinguirla de la desamortización de 1855, que afectó además a los bienes comunales de los municipios."
+   ]
+  },
+  {
+   "id": "note-es-014",
+   "language": "es-ES",
+   "title": "Por qué tenemos dos pleamares diarias y no una",
+   "topic": "study",
+   "paragraphs": [
+    "Me costó entenderlo y lo escribo con mis palabras antes de que se me olvide. La Luna no tira igual de todos los puntos del planeta. El océano que la tiene encima está más cerca y recibe más atracción que el centro de la Tierra; el océano del lado opuesto recibe menos. El resultado es un estiramiento, con un abultamiento de agua en cada extremo.",
+    "Como la Tierra gira por debajo de esos dos bultos, un puerto pasa por ambos en unas veinticuatro horas y cincuenta minutos. El pico extra de tiempo se debe a que la Luna también avanza en su órbita, por eso la marea se retrasa cada jornada.",
+    "Cuando el Sol se alinea con ella, en luna nueva y llena, las amplitudes son máximas: son las mareas vivas. En cuarto creciente y menguante, mareas muertas. La forma de la costa puede exagerar muchísimo la diferencia."
+   ]
+  },
+  {
+   "id": "note-es-015",
+   "language": "es-ES",
+   "title": "Mi truco para aprender las declinaciones latinas",
+   "topic": "study",
+   "paragraphs": [
+    "Recitar rosa, rosae de carrerilla no me servía: me sabía la cantinela pero no reconocía un ablativo en mitad de una frase. Cambié de sistema en febrero.",
+    "Hice tarjetas con oraciones cortas, una por caso, sobre cosas de mi pueblo: el perro del herrero, doy pan a las gallinas, voy con el burro. Por detrás, la terminación subrayada en rojo. Cada noche barajo y traduzco quince, y las que fallo vuelven al montón de mañana.",
+    "Luego agrupé las desinencias que se repiten entre declinaciones, como la m del acusativo singular o el ibus del dativo plural en la tercera, cuarta y quinta. Ver los sincretismos en una sola tabla de colores me quitó la mitad del trabajo. En el último control de Morfología saqué un ocho, y eso que la traducción de César me la dejé a medias por lenta."
+   ]
+  },
+  {
+   "id": "note-es-016",
+   "language": "es-ES",
+   "title": "Informe de prácticas: cuánto ácido tiene el vinagre",
+   "topic": "study",
+   "paragraphs": [
+    "Tomamos diez mililitros de vinagre blanco con la pipeta, los diluimos hasta cien en el matraz aforado y pasamos veinticinco al erlenmeyer con tres gotas de fenolftaleína. En la bureta, sosa de concentración 0,1 molar.",
+    "El viraje a rosa pálido apareció con 20,8, 20,6 y 20,7 mililitros en las tres valoraciones. Una cuarta la descartamos porque Iker se pasó y quedó fucsia. Con la media salen unos cinco gramos de ácido acético por cada cien mililitros, muy cerca de lo que indica la botella.",
+    "Fuentes de error que anotamos: la burbuja que quedaba en la punta de la bureta en el primer intento, leer el menisco desde arriba y el dióxido de carbono que absorbe la disolución de hidróxido si el frasco se deja destapado. La próxima vez habría que estandarizarla con ftalato antes de empezar."
+   ]
+  },
+  {
+   "id": "note-es-017",
+   "language": "es-ES",
+   "title": "Amortización lineal y degresiva con la furgoneta de ejemplo",
+   "topic": "study",
+   "paragraphs": [
+    "Ejercicio resuelto de contabilidad. Una furgoneta cuesta 24.000 euros, se calcula un valor residual de 4.000 y una vida de cinco años.",
+    "Con cuotas constantes se reparte la diferencia, 20.000, entre cinco: cuatro mil cada ejercicio, y el inmovilizado baja en escalera regular en el balance.",
+    "Con números dígitos decrecientes se suman los años, 5+4+3+2+1 igual a quince. El primer año se imputan cinco quinceavos de 20.000, unos 6.667; el segundo cuatro, y así hasta los 1.333 del último. El gasto se concentra al principio, cuando el vehículo pierde más valor y casi no da averías.",
+    "En ambos casos el total amortizado es idéntico; lo que cambia es el beneficio de cada periodo y, por tanto, el momento de pagar impuestos. Cuidado: el terreno de una nave no se amortiza nunca, la construcción sí. Esa fue la trampa del parcial."
+   ]
+  },
+  {
+   "id": "note-es-018",
+   "language": "es-ES",
+   "title": "Usucapión: hacerse dueño por poseer mucho tiempo",
+   "topic": "study",
+   "paragraphs": [
+    "Esquema de Derecho Civil para repasar en el autobús. Es un modo de adquirir la propiedad por la posesión continuada. No basta con usar algo: hay que tenerlo en concepto de dueño, de manera pública, pacífica e ininterrumpida. El inquilino no usucape aunque lleve cuarenta años, porque reconoce que la casa es de otro.",
+    "Ordinaria: exige buena fe y justo título. Para inmuebles, diez años entre presentes y veinte entre ausentes; para muebles, tres.",
+    "Extraordinaria: no pide título ni buena fe, pero los plazos se alargan a treinta años en fincas y seis en cosas muebles.",
+    "Interrumpen el cómputo la citación judicial, el requerimiento notarial y cualquier reconocimiento expreso del derecho ajeno. El caso que puso la profesora: el vecino que ha cercado y sembrado una franja de huerto ajena desde los años ochenta sin que nadie protestara."
+   ]
+  },
+  {
+   "id": "note-es-019",
+   "language": "es-ES",
+   "title": "Descripción de la maleta que no salió por la cinta",
+   "topic": "travel",
+   "paragraphs": [
+    "Para la reclamación en el mostrador de equipajes, vuelo de Sevilla a Bruselas con escala. Maleta rígida mediana, color mostaza, cuatro ruedas, una de ellas coja porque le falta la goma. Lleva un pañuelo de lunares verdes atado al asa superior y una pegatina medio arrancada de un faro. El candado es de combinación, plateado.",
+    "Dentro, en orden de importancia: el traje de madrina, azul petróleo, todavía con la funda de la modista; unos zapatos de tacón bajo; el neceser con las gotas del colirio; dos cajas de polvorones para mi consuegra y el cargador de la máquina de fotos.",
+    "La boda es el sábado. Dejo como dirección la de mi hijo en Lovaina. Me han dado un número de expediente que guardo en el monedero, y me aseguran que si aparece la mandan por mensajería sin coste."
+   ]
+  },
+  {
+   "id": "note-es-020",
+   "language": "es-ES",
+   "title": "Lo aprendido llevando la furgoneta en el ferry a Mallorca",
+   "topic": "travel",
+   "paragraphs": [
+    "Para la próxima vez, antes de que se nos borre. Sacamos el billete nocturno desde Valencia con camarote y fue un acierto: los niños durmieron y llegamos a Palma desayunados.",
+    "Hay que presentarse en la terminal dos horas antes. Nos midieron la furgoneta con el portabicicletas puesto y pasaba de seis metros, así que pagamos suplemento allí mismo; declararla bien al reservar sale más barato. La bombona de butano tiene que ir cerrada y te preguntan por ella.",
+    "Durante la travesía no se puede bajar a la bodega, de modo que lo que haga falta, pijamas, pastillas, la mantita, va en una mochila aparte. Se me quedó abajo el biberón y tuve que improvisar. Al desembarcar salen por filas y no conviene arrancar el motor hasta que el marinero haga la señal."
+   ]
+  },
+  {
+   "id": "note-es-021",
+   "language": "es-ES",
+   "title": "La etapa del puerto y el albergue sin plazas",
+   "topic": "travel",
+   "paragraphs": [
+    "Diario del Camino, día nueve. Salimos de noche con el frontal porque querían lluvia a partir del mediodía. La subida al collado se hizo eterna, ocho kilómetros de pedregal entre castaños, y a Paco le salió una ampolla en el talón del tamaño de una almendra. La atravesó con un hilo y le puso yodo, como le enseñó un hospitalero.",
+    "Arriba había niebla y una fuente con el agua helada. Bajamos con los bastones largos para no castigar las rodillas.",
+    "El albergue de donaciones estaba completo cuando llegamos a las cuatro. Una señora nos ofreció el pajar de su casa y una olla de caldo gallego a cambio de que le cortáramos leña. Dormimos mejor que en toda la semana. Mañana sellamos la credencial en la ermita y acortamos a diecisiete kilómetros."
+   ]
+  },
+  {
+   "id": "note-es-022",
+   "language": "es-ES",
+   "title": "Coche de alquiler en Sicilia y la dichosa franquicia",
+   "topic": "travel",
+   "paragraphs": [
+    "Aviso a mis cuñados, que van en mayo. En el mostrador de Catania nos quisieron colar un seguro adicional de veintidós euros al día diciendo que sin él nos retenían mil quinientos en la tarjeta. La retención es cierta, pero se libera al devolver el coche sin daños.",
+    "Lo importante es llevar una tarjeta de crédito, no de débito, a nombre del conductor principal; con la de mi mujer no nos habrían dado las llaves. Antes de salir del aparcamiento grabad un vídeo dando la vuelta entera, con los rasguños y las llantas en primer plano.",
+    "Pedid el utilitario más estrecho que haya: en los pueblos de la sierra las callejuelas obligan a plegar los retrovisores. Y ojo con las zonas de tráfico restringido del casco antiguo, que las multas llegan a casa meses después con recargo de la empresa."
+   ]
+  },
+  {
+   "id": "note-es-023",
+   "language": "es-ES",
+   "title": "El pasaporte caducado de la niña, a tres semanas",
+   "topic": "travel",
+   "paragraphs": [
+    "Me di cuenta anoche rellenando los datos de la facturación: el de Vega venció en enero. El viaje a Marrakech es el día 14 y allí el documento de identidad no sirve.",
+    "No había cita en la comisaría del barrio hasta después, pero llamando a primera hora conseguimos un hueco en la de la capital para el lunes. Para una menor tenemos que ir los dos progenitores, o uno con la autorización firmada del otro. Hay que llevar el libro de familia, una foto reciente sobre fondo blanco, el certificado de empadronamiento y el pasaporte viejo. La tasa se paga con tarjeta.",
+    "Sergio pide la mañana libre. Yo me encargo de la foto en el estudio de la esquina, y que no sonría enseñando los dientes mellados, que la última vez nos la echaron atrás."
+   ]
+  },
+  {
+   "id": "note-es-024",
+   "language": "es-ES",
+   "title": "Recordatorios para la escapada a ver las grullas",
+   "topic": "travel",
+   "paragraphs": [
+    "Salida el segundo sábado de diciembre, todos en el coche de Amparo. La laguna está a tres horas y las aves entran al dormidero al atardecer, así que hay que estar en el observatorio de madera antes de las cinco y media.",
+    "Llevad ropa de colores apagados, botas que aguanten barro y algo caliente en termo. Los prismáticos de mi padre pesan un quintal pero se ven las patas rojizas de las garzas. Nada de flash ni de dron, está prohibido y con razón: si se espantan gastan unas reservas que necesitan para pasar el invierno.",
+    "La casa rural tiene brasero y dos habitaciones; hay que abonar la señal antes del día 2. El domingo, si no hiela, paseo por la dehesa y comida en el mesón de la plaza, donde hacen unas migas con uvas que merecen el viaje por sí solas."
+   ]
+  },
+  {
+   "id": "note-es-025",
+   "language": "es-ES",
+   "title": "Ejercicios para mi tendón de Aquiles, según el fisio",
+   "topic": "health",
+   "paragraphs": [
+    "Llevo desde Semana Santa cojeando los primeros pasos de la mañana. El fisioterapeuta dice que no es rotura sino una tendinopatía por haber doblado los kilómetros de golpe, y que el reposo absoluto la empeora.",
+    "La rutina es en el escalón de la entrada. Subo de puntillas con las dos piernas y bajo despacio, contando cuatro, apoyado solo en la mala, hasta que el talón queda por debajo del peldaño. Tres series de quince con la rodilla estirada y otras tres con ella algo flexionada, mañana y tarde. Puede molestar, pero no pasar de un cuatro sobre diez, ni seguir dolorido al día siguiente.",
+    "Cuando ya no note nada, añado peso con una mochila llena de libros. Nada de cuestas ni series rápidas hasta dentro de tres meses. La bicicleta estática sí está permitida."
+   ]
+  },
+  {
+   "id": "note-es-026",
+   "language": "es-ES",
+   "title": "Lo que me ha enseñado el diario de las migrañas",
+   "topic": "health",
+   "paragraphs": [
+    "La neuróloga me pidió apuntar durante dos meses cada crisis: hora, intensidad, qué había comido, cuánto había dormido y en qué día del ciclo estaba. Yo estaba convencida de que la culpa era del chocolate.",
+    "Pues no. De catorce episodios, nueve cayeron en fin de semana y casi todos tras levantarme dos horas más tarde de lo habitual. Otros tres coincidieron con la regla. El antojo de dulce aparecía antes, como aviso, igual que los bostezos y el cuello rígido.",
+    "Ahora pongo el despertador a la misma hora los domingos y no salto el desayuno. También he visto que si tomo el triptán en la primera media hora funciona, y si espero a ver si se pasa, ya no hay nada que hacer. Ojo de no usar analgésicos más de diez días al mes o el dolor rebota."
+   ]
+  },
+  {
+   "id": "note-es-027",
+   "language": "es-ES",
+   "title": "La férula de descarga para no rechinar los dientes",
+   "topic": "health",
+   "paragraphs": [
+    "Mi pareja decía que por las noches sonaba como si arrastraran muebles. La dentista me enseñó en el espejo las facetas de desgaste en los incisivos y una muela con una fisura fina. Además me despertaba con las sienes cargadas y la mandíbula agarrotada.",
+    "Me tomaron impresiones con esa pasta que sabe a chicle y en diez días tenía el aparato, de resina dura y solo para la arcada de arriba. Las tres primeras noches salivaba muchísimo y una vez amaneció en el suelo. A la semana ya ni la notaba.",
+    "Se enjuaga al quitarla, se cepilla con jabón neutro y se guarda seca en su caja agujereada; nunca agua caliente, que se deforma. No cura el bruxismo, solo evita que me siga comiendo el esmalte. Para lo otro me ha recomendado dejar el café de la tarde."
+   ]
+  },
+  {
+   "id": "note-es-028",
+   "language": "es-ES",
+   "title": "Mis primeras gafas progresivas y el mareo de la escalera",
+   "topic": "health",
+   "paragraphs": [
+    "Tres días con las gafas nuevas y he estado a punto de devolverlas. Al bajar escaleras los peldaños se curvan, porque miro a través de la parte baja del cristal, la de leer. Y de reojo todo se ve como bajo el agua.",
+    "El óptico dice que es la zona de aberración lateral y que el cerebro tarda entre una y tres semanas en ignorarla. Su consejo: girar la cabeza en vez de los ojos, agachar la barbilla para mirar al suelo y no alternar con las antiguas, que es volver a empezar. Me ha comprobado la altura de montaje y la distancia entre pupilas y están bien.",
+    "Hoy es el quinto día y ya he conducido sin problemas. En el ordenador sigo estirando el cuello como una tortuga; para eso quizá necesite unas ocupacionales, con más campo en la distancia intermedia."
+   ]
+  },
+  {
+   "id": "note-es-029",
+   "language": "es-ES",
+   "title": "Qué comer después del cólico por la piedra de oxalato",
+   "topic": "health",
+   "paragraphs": [
+    "El laboratorio analizó el cálculo que expulsé y es de oxalato cálcico. El urólogo me ha dado pautas, y varias van al revés de lo que yo creía.",
+    "Lo primero es beber hasta orinar claro, unos dos litros y medio repartidos, también un vaso antes de acostarme. No hay que quitar el queso ni la leche: el calcio tomado en las comidas atrapa el oxalato en el intestino y lo saca por las heces. Sí conviene moderar espinacas, acelgas, remolacha, ruibarbo, frutos secos y cacao.",
+    "Menos sal, porque arrastra calcio al riñón, y menos embutido. El zumo de limón natural ayuda por el citrato. Nada de suplementos de vitamina C en dosis altas, que se transforman en más oxalato. Ecografía de control en seis meses, y a urgencias si vuelve el dolor con fiebre."
+   ]
+  },
+  {
+   "id": "note-es-030",
+   "language": "es-ES",
+   "title": "Injerto de escudete en el limonero bravío del corral",
+   "topic": "hobby",
+   "paragraphs": [
+    "El árbol que salió de una pepita lleva ocho años dando espinas y ni un fruto. El abuelo Matías me dijo que lo injertara en abril, cuando la corteza se despega sola.",
+    "Cogí una ramita del limonero de los vecinos, del grosor de un lápiz, y saqué una yema con su pedacito de corteza en forma de escudo. En el patrón hice un corte en T a un palmo del suelo, levanté las solapas con el canto de la navaja, metí la yema mirando hacia arriba y até con rafia dejando libre el brote.",
+    "De tres injertos han prendido dos; el tercero se puso negro, creo que lo toqué con los dedos. A las tres semanas corté el patrón por encima. Ahora hay que ir quitando los chupones que salen debajo, o se llevan toda la savia."
+   ]
+  },
+  {
+   "id": "note-es-031",
+   "language": "es-ES",
+   "title": "La masa madre no subía y la culpa era del frío",
+   "topic": "hobby",
+   "paragraphs": [
+    "Dos semanas alimentando el tarro religiosamente y apenas cuatro burbujas tristes. Cambié de harina, usé agua embotellada por si el cloro, le puse una manzana rallada, le hablé.",
+    "Al final metí un termómetro: la encimera junto a la ventana estaba a diecisiete grados por la noche. Trasladé el frasco encima del descodificador de la tele, envuelto en un calcetín de lana, donde hay unos veinticinco. En dos días triplicaba su volumen y olía a yogur y manzana en vez de a disolvente, que era señal de hambre.",
+    "Proporción que me funciona: una parte de fermento, dos de centeno integral y dos de agua. La hogaza del domingo salió con la miga alveolada y la greña abierta. Todavía me queda ácida; probaré a usar el prefermento en cuanto llegue al pico y no cuando ya se hunde."
+   ]
+  },
+  {
+   "id": "note-es-032",
+   "language": "es-ES",
+   "title": "Cineclub del jueves: el farero que no quería relevo",
+   "topic": "hobby",
+   "paragraphs": [
+    "Proyectamos una película portuguesa en blanco y negro sobre un torrero a punto de jubilarse que sabotea la automatización de su faro. Éramos catorce, récord desde la primavera.",
+    "Ginés defendió que es un elogio del oficio; Maite, que el hombre es un egoísta que pone en peligro a los pesqueros para no quedarse solo en tierra. Gustó mucho la secuencia sin diálogos en la que engrasa la linterna durante casi cinco minutos, aunque dos socios reconocieron haber dado una cabezada justo ahí.",
+    "El sonido estaba saturado en los graves y los subtítulos iban con retraso en el segundo rollo, hay que mirar el archivo antes. Para el mes que viene se votó una comedia coreana. Cada cual trae algo de picar, y por favor nada que cruja, que luego no se oye."
+   ]
+  },
+  {
+   "id": "note-es-033",
+   "language": "es-ES",
+   "title": "Cómo despego los sellos de los sobres sin estropearlos",
+   "topic": "hobby",
+   "paragraphs": [
+    "Me han pasado una caja de zapatos llena de correspondencia de un tío que navegaba, y hay franqueos preciosos.",
+    "Recorto el papel dejando medio centímetro de margen y echo los recortes a un barreño con agua del tiempo, con el dibujo hacia arriba. A la media hora la goma se ablanda y el sello se desliza solo; si hay que tirar, todavía no está. Los sobres de color rojo o morado van aparte, porque destiñen y manchan todo lo demás.",
+    "Luego un segundo enjuague para quitar la cola, secado entre hojas de papel secante y un día bajo el atlas. Los cojo siempre con las pinzas de punta plana, nunca con los dedos, por la grasa. Antes de mojar nada reviso el matasellos: si el sobre entero tiene una marca de censura o de un barco correo, vale más sin recortar."
+   ]
+  },
+  {
+   "id": "note-es-034",
+   "language": "es-ES",
+   "title": "Primera revisión de las colmenas tras el invierno",
+   "topic": "hobby",
+   "paragraphs": [
+    "Abrimos el sábado a mediodía, dieciocho grados y sin viento. Poco humo, que venían tranquilas.",
+    "La colmena azul está fuerte: siete cuadros con cría compacta, huevos frescos, así que la reina pone aunque no la vimos, y reservas de miel en las esquinas. Le añadimos un alza antes de que les entren ganas de enjambrar.",
+    "La amarilla preocupa. Solo tres cuadros poblados, cría salteada y algunas celdillas de zángano en sitio de obrera. Puede que la soberana esté agotada o mal fecundada. Le dejamos un alimento en pasta y en quince días volvemos; si sigue igual, la unimos con la azul poniendo una hoja de periódico entre medias para que se vayan reconociendo. Cambiados dos panales negros y viejos. Apuntar en la libreta el tratamiento de la varroa para después de la cosecha."
+   ]
+  },
+  {
+   "id": "note-es-035",
+   "language": "es-ES",
+   "title": "Por qué se murieron los primeros peces del acuario",
+   "topic": "hobby",
+   "paragraphs": [
+    "Monté la urna un viernes y el domingo ya tenía doce neones nadando. A los diez días quedaban cuatro, boqueando en la superficie. En la tienda del barrio me hicieron la prueba del agua y el nitrito estaba disparado.",
+    "No había esperado al ciclado. El filtro nuevo está estéril: hacen falta unas colonias de bacterias que convierten el amoníaco de los excrementos en nitrito y después en nitrato, mucho menos tóxico, y tardan de cuatro a seis semanas en instalarse.",
+    "Para salvar a los supervivientes cambié un tercio del agua cada día, dejé de echar escamas en abundancia y un compañero me regaló la esponja sucia de su filtro. La regla ahora es plantar, esperar, medir y meter los habitantes de pocos en pocos. Y la esponja jamás bajo el grifo."
+   ]
+  },
+  {
+   "id": "note-es-036",
+   "language": "es-ES",
+   "title": "Al casero: llevamos nueve días sin agua caliente",
+   "topic": "letters",
+   "paragraphs": [
+    "Estimado don Evaristo:",
+    "Le escribo para dejar constancia de lo que ya le comenté por teléfono. Desde el día 3 la caldera se bloquea con un código de falta de presión y no tenemos agua caliente ni calefacción en el segundo derecha. El técnico que envió usted la rellenó y se marchó; a las dos horas estaba igual. Según él mismo admitió, el vaso de expansión tiene la membrana perforada y habría que sustituirlo.",
+    "Con un bebé de cinco meses en casa no podemos esperar más. Le ruego que autorice la reparación antes del viernes. De lo contrario la encargaré yo, le remitiré la factura y la descontaré de la mensualidad, tras asesorarme en la oficina de consumo. Adjunto fotografías del manómetro y del goteo bajo el aparato.",
+    "Atentamente, Rocío Almagro."
+   ]
+  },
+  {
+   "id": "note-es-037",
+   "language": "es-ES",
+   "title": "Reclamación por un recibo de agua desorbitado",
+   "topic": "letters",
+   "paragraphs": [
+    "A la atención del servicio de abastecimiento:",
+    "El último recibo de mi vivienda asciende a 412 euros por 190 metros cúbicos, cuando nuestro consumo habitual en un trimestre ronda los 28. En esas fechas la casa estuvo además vacía durante cinco semanas.",
+    "He cerrado todos los grifos y la llave de paso interior y el contador permanece quieto, por lo que descarto una fuga en mi instalación actual. Sospecho un error de lectura: la cifra anotada no coincide con la que marca hoy la esfera, que es inferior.",
+    "Solicito una nueva lectura presencial, la anulación del cargo y la refacturación según el promedio histórico. Pido asimismo que se suspenda el cobro domiciliado mientras se resuelve. Acompaño fotografía fechada del contador y los tres recibos anteriores. Quedo a la espera de respuesta por escrito."
+   ]
+  },
+  {
+   "id": "note-es-038",
+   "language": "es-ES",
+   "title": "Carta a doña Pilar, treinta años después",
+   "topic": "letters",
+   "paragraphs": [
+    "Querida maestra:",
+    "No sé si se acordará de mí. Era el niño zurdo de la última fila que emborronaba todos los cuadernos y al que usted dejó escribir como le salía, cuando en casa me ataban la mano.",
+    "Me he enterado por la panadera de que cumple ochenta y he querido contarle algo. Trabajo de rotulista: pinto a pulso letreros de comercios, con la izquierda. Cada vez que trazo una mayúscula me acuerdo de aquellas tardes en que se quedaba conmigo dibujando bucles en la pizarra sin mirar el reloj.",
+    "Nunca se lo agradecí porque a los nueve años uno no sabe que le están salvando algo. Si le apetece, en agosto paso por el pueblo y la invito a merendar. Le llevaré una placa para su puerta, que ya tengo medio dibujada."
+   ]
+  },
+  {
+   "id": "note-es-039",
+   "language": "es-ES",
+   "title": "Solicitud de vado permanente ante el portón de casa",
+   "topic": "letters",
+   "paragraphs": [
+    "Al Ayuntamiento, negociado de vía pública.",
+    "Don Anselmo Quiroga, propietario del número 14 de la calle de los Tintoreros, expone que la planta baja del inmueble se destina a cochera particular y que con frecuencia estacionan vehículos delante del portón, impidiendo la salida. El pasado noviembre no pude sacar el coche para llevar a mi esposa a su sesión de diálisis y hubo que pedir un taxi.",
+    "Por ello solicito la concesión de vado permanente, la entrega de la placa oficial y el pintado del bordillo en amarillo. Adjunto escritura, plano acotado de la fachada, que mide tres metros con diez de anchura, justificante del último impuesto sobre bienes inmuebles y declaración de que el local no alberga actividad comercial."
+   ]
+  },
+  {
+   "id": "note-es-040",
+   "language": "es-ES",
+   "title": "Nota para Julián sobre lo que dije en la cena",
+   "topic": "letters",
+   "paragraphs": [
+    "Julián, prefiero escribirlo porque de palabra me embarullo. El comentario sobre tu negocio estuvo fuera de lugar. Había bebido más de la cuenta, pero eso no lo disculpa: cerrar la zapatería después de tres generaciones ya es bastante amargo sin que un cuñado haga chistes delante de tus hijas.",
+    "No pienso que te faltaran agallas ni vista. Con el alquiler que te subieron y la galería comercial enfrente, no sé quién habría aguantado dos campañas más.",
+    "Si sigue en pie lo de desmontar las estanterías, el sábado llevo el remolque y el taladro. No hace falta que hablemos de nada. Y si prefieres que no vaya, lo entenderé y esperaré a que me avises. Un abrazo, aunque ahora mismo no te apetezca. Tomás."
+   ]
+  },
+  {
+   "id": "note-fr-001",
+   "language": "fr-FR",
+   "title": "La gelée de coings de tante Odile, sans pectine",
+   "topic": "home",
+   "paragraphs": [
+    "Elle la faisait fin octobre, quand les fruits du verger embaumaient toute la cuisine. On frotte les coings avec un torchon pour ôter le duvet, on les coupe en quartiers sans les peler et surtout sans jeter les pépins ni le trognon : c'est là que se cache ce qui fera prendre la gelée.",
+    "Les morceaux cuisent couverts d'eau jusqu'à s'écraser sous la fourchette, puis s'égouttent toute la nuit dans une mousseline suspendue entre deux chaises. Interdiction de presser, sinon le jus se trouble.",
+    "Le lendemain, huit cents grammes de sucre par litre, un filet de citron, et on écume à gros bouillons dans la bassine en cuivre. Quand une goutte fige sur une assiette froide, on met en pots et on les retourne. Avec la pulpe restante, elle tirait une pâte à découper en losanges."
+   ]
+  },
+  {
+   "id": "note-fr-002",
+   "language": "fr-FR",
+   "title": "Entretien du poêle à granulés, mon pense-bête",
+   "topic": "home",
+   "paragraphs": [
+    "Chaque matin, avant de rallumer : vider le creuset et gratter les petits mâchefers au fond des trous avec le tisonnier. Si les orifices sont bouchés, la flamme devient paresseuse, orangée, et la vitre noircit en une soirée.",
+    "Le samedi : aspirer le cendrier avec l'aspirateur à cendres, jamais celui du salon, et frotter le hublot avec un chiffon humide trempé dans la cendre froide, c'est plus efficace que le produit vendu en bidon. Secouer aussi les tirettes de l'échangeur, à gauche et à droite.",
+    "Une fois par an, à la fin de la saison de chauffe, on vide la trémie pour évacuer la sciure accumulée qui finit par coincer la vis sans fin. Le ramoneur passe en septembre pour le conduit et remet le certificat, à ranger avec l'assurance. Sans ce papier, pas d'indemnisation en cas d'incendie."
+   ]
+  },
+  {
+   "id": "note-fr-003",
+   "language": "fr-FR",
+   "title": "La chasse aux mites alimentaires dans le cellier",
+   "topic": "home",
+   "paragraphs": [
+    "Tout a commencé par un papillon grisâtre près de la farine, puis des fils soyeux au bord du paquet de noisettes. En vidant les étagères, j'ai découvert des larves jusque sous le couvercle d'un bocal de semoule.",
+    "J'ai jeté tout ce qui était entamé dans des sacs en carton ou en plastique fin, qu'elles percent sans peine. Les paquets encore scellés ont passé quatre jours au congélateur pour tuer les œufs. Les crémaillères et les trous des taquets ont été aspirés un par un, puis lessivés au vinaigre blanc ; les cocons se logent précisément là.",
+    "Désormais, riz, pâtes, fruits secs et croquettes du chien vont dans des récipients en verre à joint. J'ai posé deux pièges à phéromones : ils n'exterminent rien, mais ils m'avertiront si la colonie revient."
+   ]
+  },
+  {
+   "id": "note-fr-004",
+   "language": "fr-FR",
+   "title": "Vidange de la fosse septique : ce qu'a dit le vidangeur",
+   "topic": "home",
+   "paragraphs": [
+    "Il est venu mercredi avec son camion hydrocureur. La dernière intervention datait de six ans, et les boues occupaient plus de la moitié du volume utile ; d'après lui, c'est le seuil à ne pas dépasser. Encore quelques mois et les matières solides partaient colmater les drains d'épandage, avec une réfection à plusieurs milliers d'euros.",
+    "Il a aussi nettoyé le bac à graisses, qu'on avait complètement oublié près de la fenêtre de la cuisine. Ses recommandations : pas de lingettes même dites biodégradables, pas d'huile de friture dans l'évier, l'eau de Javel en petite quantité seulement. Les activateurs en sachet lui paraissent inutiles.",
+    "Il faut remettre de l'eau dans la cuve aussitôt après, sinon la poussée du terrain peut la déformer. J'ai gardé le bordereau de suivi pour le contrôle de la commune."
+   ]
+  },
+  {
+   "id": "note-fr-005",
+   "language": "fr-FR",
+   "title": "Comparatif de trois devis pour isoler les combles",
+   "topic": "home",
+   "paragraphs": [
+    "J'ai reçu trois artisans pour les combles perdus, quatre-vingts mètres carrés sous une charpente en fermettes.",
+    "Le premier propose de la laine de verre en rouleaux, deux couches croisées : le moins cher, 2 100 euros, mais il ne dit rien des spots encastrés ni de la trappe. Le deuxième souffle de la ouate de cellulose sur trente centimètres, 2 900 euros, avec des rehausses autour de la trappe et des capots pour les luminaires. Le troisième veut isoler sous les tuiles, 7 500 euros, ce qui n'a de sens que si l'on aménage l'étage un jour.",
+    "Je penche pour le deuxième : la cellulose freine mieux la chaleur d'été, et notre chambre sous le toit est une étuve en août. Vérifier qu'il a bien la qualification exigée pour les aides et qu'il ne bouche pas les entrées d'air en bas de pente."
+   ]
+  },
+  {
+   "id": "note-fr-006",
+   "language": "fr-FR",
+   "title": "Pourquoi la chasse d'eau coulait toute la nuit",
+   "topic": "home",
+   "paragraphs": [
+    "La facture avait grimpé et l'on entendait un chuintement depuis le couloir. Pour savoir si la fuite venait du réservoir, j'ai versé quelques gouttes de colorant alimentaire dedans sans tirer la chasse : au bout d'un quart d'heure, l'eau de la cuvette était rose.",
+    "Le coupable était le joint de cloche, devenu dur et crénelé par le calcaire. Après avoir fermé le robinet d'arrêt sous la cuve, on déverrouille le mécanisme d'un quart de tour, on remplace la rondelle en silicone et on brosse le siège avec du vinaigre tiède. Il faut emporter l'ancienne au magasin, car les diamètres varient d'un modèle à l'autre.",
+    "J'ai aussi abaissé le flotteur d'un centimètre, l'eau débordait presque par le trop-plein. Depuis, silence complet et cuvette immaculée."
+   ]
+  },
+  {
+   "id": "note-fr-007",
+   "language": "fr-FR",
+   "title": "Passation de la tournée de distribution à Bastien",
+   "topic": "work",
+   "paragraphs": [
+    "Salut Bastien, voici ce que le plan ne montre pas. Commence par la zone artisanale avant neuf heures, ensuite les portails sont encombrés par les camions. La menuiserie veut ses recommandés en mains propres, à l'atelier du fond, pas à l'accueil.",
+    "Au lotissement des Alouettes, la numérotation saute : le 17 se trouve derrière le 4. Madame Lemoine, au hameau, ne marche presque plus ; on sonne deux fois et on attend, elle y tient. Chez les Ferrand, le dogue est attaché mais sa chaîne arrive jusqu'à la boîte aux lettres, glisse le courrier par le côté droit du muret.",
+    "Le vélo électrique perd de l'autonomie dans la côte du calvaire, garde la seconde batterie dans la sacoche. Et les accusés de réception se scannent sur le pas de la porte, sinon l'appareil les oublie."
+   ]
+  },
+  {
+   "id": "note-fr-008",
+   "language": "fr-FR",
+   "title": "Couler la dalle malgré le gel annoncé : consignes",
+   "topic": "work",
+   "paragraphs": [
+    "À l'équipe du chantier de la rue des Tanneurs. La météo annonce moins trois dans la nuit de jeudi à vendredi.",
+    "Le coulage est avancé à mercredi matin. La centrale livrera un béton à prise plus rapide, avec eau chauffée. Personne n'ajoute de flotte dans la toupie pour le rendre plus maniable, je répète, personne. Le ferraillage et le coffrage doivent être débarrassés du givre avant le déversement, au chalumeau si nécessaire.",
+    "Dès le talochage terminé, on couvre d'un polyane puis de couvertures isolantes, lestées aux bords avec des parpaings. On ne découvre pas avant trois jours. Les éprouvettes restent sur place, sous la même protection, pour que les essais de résistance disent la vérité. Si le thermomètre descend sous moins cinq mercredi à sept heures, on annule et j'appelle le maître d'ouvrage."
+   ]
+  },
+  {
+   "id": "note-fr-009",
+   "language": "fr-FR",
+   "title": "Le publipostage parti aux mauvais adhérents",
+   "topic": "work",
+   "paragraphs": [
+    "Retour sur la bourde de lundi. La relance de cotisation a été expédiée à 340 personnes déjà à jour, dont le président d'honneur, avec la somme due de quelqu'un d'autre dans le corps du message.",
+    "Cause : j'avais trié la colonne des noms dans le tableur sans étendre le tri aux colonnes voisines. Les montants sont restés immobiles pendant que les identités changeaient de ligne. L'envoi d'essai à ma propre adresse ne montrait rien, puisque je figure en tête de liste.",
+    "Mesures prises : un courriel d'excuses dans l'heure, signé du trésorier. À l'avenir, la base reste en lecture seule, on filtre au lieu de trier, et un second bénévole contrôle dix destinataires tirés au hasard avant le clic. Trois personnes ont payé deux fois, je fais les virements de remboursement vendredi."
+   ]
+  },
+  {
+   "id": "note-fr-010",
+   "language": "fr-FR",
+   "title": "Réunion à la crèche sur les morsures entre petits",
+   "topic": "work",
+   "paragraphs": [
+    "Présentes : Aurore, Kadiatou, Solène et la directrice. Quatre morsures en deux semaines dans la section des moyens, presque toujours en fin de matinée.",
+    "On ne colle pas d'étiquette sur l'enfant qui mord. On s'occupe d'abord de celui qui a mal : eau fraîche, compresse, mots simples. Ensuite on dit à l'autre, à sa hauteur et sans crier, que ça fait mal, puis on lui propose l'anneau de dentition. Pas d'isolement au coin.",
+    "Kadiatou remarque que la cohue vient du rangement des jouets juste avant le repas. On essaie deux petits groupes, l'un à la comptine pendant que l'autre se lave les mains. Les familles des deux côtés sont informées le soir même, sans nommer l'autre enfant. Nouveau point dans un mois avec les relevés d'incidents."
+   ]
+  },
+  {
+   "id": "note-fr-011",
+   "language": "fr-FR",
+   "title": "Frais kilométriques : ce qui change pour la délégation",
+   "topic": "work",
+   "paragraphs": [
+    "Note aux commerciaux. À partir de janvier, les déplacements avec un véhicule personnel ne seront remboursés que si le trajet figure dans l'ordre de mission validé avant le départ. Les déclarations rédigées après coup, de mémoire, sont trop souvent contestées par le cabinet comptable.",
+    "Le barème dépend de la puissance fiscale : joignez une copie de la carte grise une fois pour toutes. Les péages et le stationnement se justifient par le reçu photographié, pas par le relevé bancaire. Le trajet habituel entre le domicile et l'agence reste exclu, même les jours de tournée qui commencent par un passage au bureau.",
+    "Le formulaire doit arriver avant le 5 du mois suivant ; au-delà, il glisse sur la paie d'après. Les amendes restent à votre charge, inutile d'essayer."
+   ]
+  },
+  {
+   "id": "note-fr-012",
+   "language": "fr-FR",
+   "title": "Préparer mon entretien annuel avec des faits précis",
+   "topic": "work",
+   "paragraphs": [
+    "Ce que je veux dire mardi, sans m'excuser d'exister. Depuis le départ de Gwenaël, je tiens seule la hotline des distributeurs et le suivi des litiges. Le délai moyen de résolution est passé de onze à six jours ; j'ai imprimé le graphique.",
+    "J'ai formé les deux intérimaires et rédigé le guide des codes de panne. En revanche, je n'ai pas bouclé la refonte de la foire aux questions, et je le reconnais d'emblée pour qu'on ne me l'oppose pas.",
+    "Demandes : le passage au statut d'agent de maîtrise, une augmentation de l'ordre de six pour cent, et la formation de gestion des conflits en mars. Si le budget est gelé, proposer une clause de revoyure en juin, écrite dans le compte rendu. Ne pas accepter un vague « on verra »."
+   ]
+  },
+  {
+   "id": "note-fr-013",
+   "language": "fr-FR",
+   "title": "Les plantes grasses respirent la nuit : notes de cours",
+   "topic": "study",
+   "paragraphs": [
+    "Cours de physiologie végétale, séance six. Chez la plupart des végétaux, les stomates s'ouvrent le jour pour capter le gaz carbonique, au prix d'une forte évaporation. En milieu aride, ce serait suicidaire.",
+    "Les crassulacées, mais aussi l'ananas, décalent l'opération. Elles ouvrent leurs pores à la fraîche, fixent le carbone sur une molécule à trois atomes et l'emmagasinent sous forme d'acide malique dans de grandes vacuoles. À l'aube, les stomates se referment ; l'acide libère son gaz à l'intérieur des tissus et le cycle habituel se déroule à huis clos, avec la lumière.",
+    "Conséquence amusante : une feuille de joubarbe goûtée au petit matin est nettement plus aigre que le soir. Le rendement en eau est excellent, mais la croissance reste lente, la capacité de stockage étant limitée."
+   ]
+  },
+  {
+   "id": "note-fr-014",
+   "language": "fr-FR",
+   "title": "La grisaille, ou comment on dessine sur un vitrail",
+   "topic": "study",
+   "paragraphs": [
+    "Visite de l'atelier de la verrière avec le cours d'histoire de l'art. Je croyais que les visages des saints étaient peints avec des couleurs transparentes. Pas du tout : la teinte est dans la masse du verre, et les traits sont posés avec une poudre d'oxyde de fer et de verre broyé, délayée dans de l'eau gommée ou du vinaigre.",
+    "Le verrier trace d'abord le contour au pinceau long, puis étale un voile brunâtre qu'il enlève ensuite par endroits avec un blaireau, un bâtonnet ou une plume d'oie, pour faire surgir les lumières sur un front ou un drapé. Une cuisson autour de 630 degrés vitrifie le tout en surface.",
+    "Les plombs ne viennent qu'après. Les grisailles mal cuites du siècle dernier s'écaillent, ce qui occupe les restaurateurs pour longtemps."
+   ]
+  },
+  {
+   "id": "note-fr-015",
+   "language": "fr-FR",
+   "title": "Code de la route : mes erreurs sur les priorités",
+   "topic": "study",
+   "paragraphs": [
+    "Sept fautes à la dernière série, dont cinq sur les intersections. Je les reprends une par une.",
+    "En agglomération, sans panneau ni marquage, celui qui vient de la droite passe, même s'il débouche d'une ruelle minuscule. Sortir d'un parking, d'un chemin de terre ou d'une station-service, c'est au contraire devoir céder à tous. Au rond-point signalé, les véhicules déjà engagés sur l'anneau sont prioritaires ; sans cette signalisation, comme à certaines vieilles places, c'est l'entrant qui l'emporte, d'où le piège.",
+    "Le tramway passe devant tout le monde ou presque. Un feu orange clignotant ne dispense pas de lire les panneaux placés dessous. Et l'agent qui fait des gestes annule le feu, quelle que soit sa couleur. Examen blanc samedi avec le moniteur."
+   ]
+  },
+  {
+   "id": "note-fr-016",
+   "language": "fr-FR",
+   "title": "Quand la moyenne globale raconte le contraire des détails",
+   "topic": "study",
+   "paragraphs": [
+    "TD de statistiques. Deux hôpitaux, A et B. Au total, A guérit 78 % de ses patients et B 83 %. On choisirait B sans hésiter.",
+    "Mais séparons les cas. Pour les formes bénignes, A réussit à 95 % et B à 90 %. Pour les formes graves, A obtient 70 % contre 55 % pour B. A est donc meilleur dans chacune des catégories et moins bon sur l'ensemble. L'explication tient à la composition : A reçoit beaucoup plus de malades graves, envoyés justement parce que son service est réputé.",
+    "La gravité est un facteur de confusion, lié à la fois au choix de l'établissement et au résultat. Le chargé de TD insiste : aucune formule ne dit s'il faut agréger ou stratifier, il faut réfléchir à la chaîne causale. Exercice pour jeudi : inventer un cas similaire avec des salaires."
+   ]
+  },
+  {
+   "id": "note-fr-017",
+   "language": "fr-FR",
+   "title": "Liaisons obligatoires et interdites, ma fiche de phonétique",
+   "topic": "study",
+   "paragraphs": [
+    "Pour le partiel de linguistique, avec des exemples de mon cru.",
+    "Obligatoires entre le déterminant et le nom (les abeilles, mon ombrelle), entre le pronom et le verbe (ils observent, vient-on), après les prépositions monosyllabiques courantes (chez elle, en été) et dans quelques locutions figées.",
+    "Interdites après la conjonction et (un frère et | une sœur), devant un h aspiré (les | hérissons, des | haricots, quoi qu'en disent certains à table), après un nom au singulier (un sujet | épineux) et devant onze.",
+    "Facultatives partout ailleurs, et là c'est le registre qui décide : l'orateur solennel dit pas-z-encore, l'ami au café ne le fait pas. Attention aux fautes par excès, les cuirs et les velours, comme ajouter un t là où l'orthographe n'en met aucun."
+   ]
+  },
+  {
+   "id": "note-fr-018",
+   "language": "fr-FR",
+   "title": "Pourquoi Mars semble reculer parmi les étoiles",
+   "topic": "study",
+   "paragraphs": [
+    "Soirée au club d'astronomie, explication de Fabrice avec deux chaises et une lampe. Pendant quelques semaines, environ tous les vingt-six mois, la planète rouge interrompt sa marche vers l'est, repart vers l'ouest, puis reprend son chemin. On voit une boucle si l'on reporte sa position soir après soir sur une carte céleste.",
+    "Rien ne fait marche arrière. La Terre, plus proche du Soleil, tourne plus vite et double Mars par l'intérieur. Comme en voiture sur l'autoroute, le véhicule que l'on dépasse paraît glisser à reculons devant le paysage lointain.",
+    "Ce phénomène coïncide avec l'opposition, quand la distance est la plus courte et le disque le plus brillant. Les Anciens ajoutaient des épicycles pour rendre compte de ces zigzags. Prochaine observation au télescope si les nuages le veulent bien."
+   ]
+  },
+  {
+   "id": "note-fr-019",
+   "language": "fr-FR",
+   "title": "Le sac pour la traversée des crêtes en Corse",
+   "topic": "travel",
+   "paragraphs": [
+    "Liste discutée avec Yannick avant juin. Objectif : moins de onze kilos sans l'eau.",
+    "Sur le dos, un sac de quarante-cinq litres avec sursac. Chaussures à semelles crantées déjà rodées, surtout pas neuves, et des sandales légères pour le gué et le bivouac. Une tente autoportante, car les aires près des refuges sont rocailleuses et les sardines n'y entrent pas. Duvet prévu pour zéro degré : en altitude les nuits piquent même en été.",
+    "Prévoir trois litres par personne, les sources indiquées sur le topo tarissent parfois. Couverture de survie, pansements hydrocolloïdes, crème solaire, chapeau à large bord. Des espèces pour le ravitaillement aux bergeries. Départ à six heures chaque matin afin d'avoir quitté les passages câblés avant les orages de l'après-midi."
+   ]
+  },
+  {
+   "id": "note-fr-020",
+   "language": "fr-FR",
+   "title": "Nos premières écluses avec la péniche louée",
+   "topic": "travel",
+   "paragraphs": [
+    "Semaine sur le canal avec les parents, sans permis, après une demi-heure d'explications au ponton. La première écluse fut un vaudeville : maman a sauté trop tôt, l'amarre est tombée à l'eau et le bateau s'est mis en travers.",
+    "La méthode qui a fini par marcher : on dépose un équipier avant l'ouvrage, sur la petite cale, et on entre au ralenti. En montant, on passe les cordages autour des bollards sans jamais les nouer, et l'un reprend le mou à mesure que le sas se remplit. Il faut se tenir à l'arrière des vantelles, les remous secouent fort devant.",
+    "L'éclusière vend des abricots et des œufs ; elle ferme de midi à treize heures, nous l'avons appris à nos dépens. Vitesse limitée à huit kilomètres à l'heure, et c'est très bien ainsi."
+   ]
+  },
+  {
+   "id": "note-fr-021",
+   "language": "fr-FR",
+   "title": "Dérailleur arraché à la veille de Saumur, récit",
+   "topic": "travel",
+   "paragraphs": [
+    "Cinquième jour à vélo le long de la Loire. Une branche s'est prise dans la roue arrière sur un tronçon de halage, et la patte du dérailleur a cassé net, la chaîne enroulée autour des rayons. Impossible d'avancer.",
+    "Un vigneron en tracteur nous a chargés avec les sacoches jusqu'à sa cave troglodyte, où il a un étau et un sens pratique admirable. La pièce de rechange étant introuvable un dimanche, il a raccourci la chaîne au dérive-chaîne pour faire un pignon fixe de fortune. Vingt kilomètres en moulinant sur le plat, au rapport unique.",
+    "Le réparateur de la ville a commandé la patte pour mardi. Leçon retenue : en emporter une de secours, elle pèse trente grammes et elle est propre à chaque cadre."
+   ]
+  },
+  {
+   "id": "note-fr-022",
+   "language": "fr-FR",
+   "title": "Formalités avant de rejoindre Haingo à Madagascar",
+   "topic": "travel",
+   "paragraphs": [
+    "Récapitulatif pour nous deux, départ en septembre. Les passeports doivent rester valables au moins six mois après le retour ; le mien passe de justesse, le tien est à refaire avant juillet. Le visa touristique se demande en ligne ou à l'arrivée, à payer en devises.",
+    "Rendez-vous au centre de vaccinations internationales : rappel diphtérie-tétanos, hépatite A, typhoïde, et discuter de la rage, puisque nous irons dans des villages éloignés de tout dispensaire. Le traitement contre le paludisme commence la veille du départ ; moustiquaire imprégnée et manches longues dès le crépuscule.",
+    "Dans la valise en soute, les lunettes et les cahiers que la famille attend pour l'école. Aucune graine, aucun produit frais. Prévoir des petites coupures, les distributeurs sont rares hors de la capitale."
+   ]
+  },
+  {
+   "id": "note-fr-023",
+   "language": "fr-FR",
+   "title": "Échange de maisons avec une famille du Québec",
+   "topic": "travel",
+   "paragraphs": [
+    "Tout est arrangé avec les Gagnon-Roy pour les trois semaines de juillet. Ils occupent notre pavillon, nous leur maison près du lac, et chacun utilise la voiture de l'autre après avoir prévenu son assureur.",
+    "Ce qu'on leur laisse : un classeur avec le code de l'alarme, les jours de ramassage des poubelles, le fonctionnement capricieux du lave-linge, le nom des voisins qui ont le double des clés. On vide deux armoires et une étagère du réfrigérateur. L'argenterie de grand-mère part chez ma sœur.",
+    "De leur côté, ils nous confient un canoë, une glacière et l'arrosage du potager. Ils signalent des maringouins voraces au coucher du soleil. Appel vidéo dimanche pour se montrer mutuellement le tableau électrique et la vanne d'eau."
+   ]
+  },
+  {
+   "id": "note-fr-024",
+   "language": "fr-FR",
+   "title": "Passage du Gois : ne pas se faire piéger",
+   "topic": "travel",
+   "paragraphs": [
+    "Pour le week-end à Noirmoutier, je note avant d'oublier. La chaussée submersible n'est praticable qu'à marée basse, environ une heure et demie avant et après l'étale, moins encore par fort coefficient ou par vent d'ouest.",
+    "Les horaires sont affichés à chaque extrémité et changent tous les jours. L'an dernier un couple en cabriolet a voulu passer en regardant les pêcheurs à pied : moteur noyé au milieu, ils ont grimpé sur une balise-refuge et attendu six heures que la mer se retire, sous les mouettes.",
+    "On traversera jeudi matin, les pavés sont glissants à cause du goémon, roulons doucement. Si nous arrivons trop tard, il reste le pont, un détour de vingt minutes, ce qui vaut mieux qu'une carrosserie rongée par le sel."
+   ]
+  },
+  {
+   "id": "note-fr-025",
+   "language": "fr-FR",
+   "title": "Un mois avec la machine contre l'apnée du sommeil",
+   "topic": "health",
+   "paragraphs": [
+    "L'enregistrement nocturne avait compté trente-huit pauses respiratoires par heure. Je m'endormais aux feux rouges et ma femme se réfugiait dans le canapé à cause des ronflements.",
+    "L'appareil à pression positive souffle de l'air par un masque et empêche le fond de la gorge de se refermer. La première semaine, je l'arrachais sans m'en apercevoir vers trois heures. Le prestataire a remplacé le masque facial par des embouts narinaires, ajouté un humidificateur contre la bouche sèche et réglé une montée progressive de la pression.",
+    "Le relevé affiche maintenant moins de cinq événements par heure et je porte le dispositif six heures en moyenne. Plus de maux de tête au réveil. Il faut laver les coussinets à l'eau savonneuse chaque matin et changer le filtre chaque mois."
+   ]
+  },
+  {
+   "id": "note-fr-026",
+   "language": "fr-FR",
+   "title": "Épaule gelée : ce que la rhumatologue a expliqué",
+   "topic": "health",
+   "paragraphs": [
+    "Depuis cet hiver, impossible d'agrafer mon soutien-gorge ou d'attraper la ceinture de sécurité. La douleur me réveille quand je roule sur le côté gauche.",
+    "Le diagnostic est une capsulite rétractile : l'enveloppe de l'articulation s'épaissit et se rétracte, souvent sans cause, plus fréquemment chez les diabétiques. Elle évolue en trois temps, d'abord douloureux, puis raide, enfin une récupération lente, le tout pouvant durer de un à deux ans. La bonne nouvelle est qu'elle guérit presque toujours.",
+    "On m'a proposé une infiltration guidée par échographie pour passer le cap inflammatoire. Ensuite, des mouvements pendulaires penchée sur la table, la main qui grimpe au mur comme une araignée, sans forcer. Contrôler la glycémie, on ne sait jamais."
+   ]
+  },
+  {
+   "id": "note-fr-027",
+   "language": "fr-FR",
+   "title": "Mes comprimés de fer et le thé du petit-déjeuner",
+   "topic": "health",
+   "paragraphs": [
+    "La prise de sang de contrôle n'avait presque pas bougé après trois mois : ferritine toujours dans les chaussettes. Le pharmacien m'a demandé comment je prenais les gélules. Avec mon thé noir et un yaourt, évidemment.",
+    "Les tanins et le calcium freinent beaucoup l'absorption. Maintenant je les avale à jeun, au lever, avec un verre de jus d'orange, et j'attends une heure avant la théière. Quand l'estomac proteste, le médecin accepte un jour sur deux, l'assimilation serait même meilleure ainsi.",
+    "Les selles noires sont normales, la constipation se combat avec des pruneaux. Il faudra continuer plusieurs mois après la correction de l'anémie pour reconstituer les réserves. Nouveau dosage en avril ; si rien ne change, on cherchera un saignement ou une maladie cœliaque."
+   ]
+  },
+  {
+   "id": "note-fr-028",
+   "language": "fr-FR",
+   "title": "Papa et ses appareils auditifs, les premières semaines",
+   "topic": "health",
+   "paragraphs": [
+    "Pour les frères et sœurs, puisque je l'ai accompagné chez l'audioprothésiste. Il porte désormais deux contours d'oreille presque invisibles. Le premier soir, il a trouvé la chasse aux couverts insupportable et le froissement du journal assourdissant.",
+    "C'est prévu : après des années de silence relatif, le cerveau doit réapprendre à trier. On augmente l'amplification par paliers lors des rendez-vous. Il faut les mettre du matin au soir, pas seulement quand on vient dîner, sinon l'accoutumance ne se fait jamais.",
+    "Aidez-le : parlez-lui de face, coupez la télévision pendant la conversation, inutile de crier. La nuit, les prothèses vont dans la boîte déshydratante à cause du cérumen et de l'humidité. Il râle, mais hier il a entendu le rouge-gorge du jardin et n'a rien dit pendant une minute."
+   ]
+  },
+  {
+   "id": "note-fr-029",
+   "language": "fr-FR",
+   "title": "Première crise de goutte, ce que je retiens",
+   "topic": "health",
+   "paragraphs": [
+    "Réveillé à quatre heures par un gros orteil écarlate et brûlant, le drap lui-même était une torture. J'ai cru à une fracture. Le médecin de garde a reconnu l'affaire à la porte : un excès d'acide urique qui cristallise dans l'articulation.",
+    "Sur le moment : glace enveloppée, pied surélevé, beaucoup d'eau, et l'anti-inflammatoire prescrit sans attendre. Pas d'aspirine de ma propre initiative.",
+    "À plus long terme, moins de bière, y compris sans alcool, moins d'abats, de gibier, d'anchois et de sodas sucrés. Les laitages maigres seraient protecteurs. Dosage sanguin dans six semaines, à distance de la crise, et si elles se répètent, un traitement de fond à vie pour faire fondre les dépôts. Mon beau-frère appelle ça la maladie des rois, il se croit drôle."
+   ]
+  },
+  {
+   "id": "note-fr-030",
+   "language": "fr-FR",
+   "title": "Pourquoi mon émail s'est couvert de craquelures",
+   "topic": "hobby",
+   "paragraphs": [
+    "Défournement de samedi : les six bols en grès sont parcourus d'un réseau de fines fissures sous la glaçure céladon. Joli pour une potiche, gênant pour de la vaisselle, le café s'y infiltre et les bactéries aussi.",
+    "Clémence, à l'atelier, parle de tressaillage. En refroidissant, la couche vitreuse se contracte davantage que la terre qui la porte, elle est mise en tension et finit par céder. Remèdes à tester : ajouter un peu de silice à la recette, diminuer les fondants riches en soude, poser l'émail moins épais et pousser le biscuit différemment.",
+    "Je prépare trois tessons numérotés avec des dosages croissants de quartz, deux, quatre et six pour cent. On note tout dans le cahier de cuisson, sinon on ne saura jamais lequel a marché."
+   ]
+  },
+  {
+   "id": "note-fr-031",
+   "language": "fr-FR",
+   "title": "La chorale qui descend d'un demi-ton à chaque couplet",
+   "topic": "hobby",
+   "paragraphs": [
+    "Remarques après la répétition, pour les altos surtout puisque j'en suis. Sur le motet a cappella, le diapason donnait sol et nous avons fini quelque part vers fa dièse.",
+    "La cheffe attribue la chute à trois choses. Les notes répétées que l'on chante de plus en plus mollement, comme si chaque répétition pesait. Les intervalles descendants pris trop larges. Et la fatigue de la posture : affalés sur les chaises, le souffle manque en fin de phrase.",
+    "Exercices retenus : tenir un bourdon pendant qu'un pupitre monte la gamme par-dessus, penser les notes identiques comme légèrement ascendantes, se lever pour le troisième couplet. Elle refuse qu'on mette le piano pour nous soutenir, ce serait tricher. Concert à l'abbatiale dans cinq semaines."
+   ]
+  },
+  {
+   "id": "note-fr-032",
+   "language": "fr-FR",
+   "title": "Mildiou sur les tomates : bilan d'un été pourri",
+   "topic": "hobby",
+   "paragraphs": [
+    "Onze jours de crachin en juillet et la moitié des pieds sont perdus. D'abord des taches huileuses brunes sur les feuilles, un duvet blanchâtre au revers, puis des fruits marbrés et immangeables.",
+    "Les variétés cœur de bœuf ont succombé les premières ; les petites cerises jaunes ont tenu jusqu'en septembre. Les plants sous l'avancée du toit, jamais mouillés, sont restés indemnes, ce qui en dit long.",
+    "Pour l'an prochain : espacer de soixante-dix centimètres, effeuiller le bas pour éviter les éclaboussures, pailler, arroser au goulot et le matin, bâcher le dessus sans fermer les côtés. La bouillie au cuivre en préventif, avec parcimonie, car le métal s'accumule dans la terre. Les tiges malades vont à la déchetterie, pas au compost. Rotation : pas de solanacées au même endroit avant trois ans."
+   ]
+  },
+  {
+   "id": "note-fr-033",
+   "language": "fr-FR",
+   "title": "Développer une pellicule noir et blanc dans la salle de bain",
+   "topic": "hobby",
+   "paragraphs": [
+    "Mon protocole, après deux films ratés. Dans le noir complet du placard, je décapsule la cartouche, coupe l'amorce et enroule le film sur la spire. S'entraîner d'abord à la lumière avec une bobine sacrifiée, les yeux fermés.",
+    "Une fois la cuve fermée, on rallume. Révélateur à vingt degrés exactement, huit minutes pour cette émulsion, en retournant la cuve dix secondes à chaque minute puis en la cognant sur la table pour décrocher les bulles. Bain d'arrêt, fixateur cinq minutes, rinçage abondant, une goutte d'agent mouillant contre les traces de calcaire.",
+    "On suspend avec une pince à linge en bas pour lester, à l'abri de la poussière. Les vieux produits vont au point de collecte, jamais dans le lavabo. La deuxième bande avait des négatifs superbes, denses juste ce qu'il faut."
+   ]
+  },
+  {
+   "id": "note-fr-034",
+   "language": "fr-FR",
+   "title": "Club de lecture : La Saline des absents, avis partagés",
+   "topic": "hobby",
+   "paragraphs": [
+    "Sept autour de la table chez Ghislaine pour ce roman sur trois générations de paludiers. La narration à rebours, qui commence par l'enterrement et remonte vers 1936, a divisé.",
+    "Hervé a abandonné page quatre-vingts, lassé de ne pas savoir qui était qui. Noémie, au contraire, l'a relu : selon elle, chaque chapitre retourne ce qu'on croyait avoir compris de la grand-mère, que l'on prend pour une mégère et qui se révèle avoir caché un déserteur dans le grenier à sel.",
+    "Tout le monde a aimé les pages sur le métier, l'argile, les œillets, la fleur ramassée au crépuscule. La fin paraît bâclée, comme si l'autrice avait eu un train à prendre. Prochain livre : un recueil de nouvelles, plus court, à la demande générale. Ghislaine refait sa tarte aux mirabelles."
+   ]
+  },
+  {
+   "id": "note-fr-035",
+   "language": "fr-FR",
+   "title": "Le talon de ma première chaussette, enfin compris",
+   "topic": "hobby",
+   "paragraphs": [
+    "Mémo pour ne pas refaire trois fois la même erreur. Laine à fil renforcé, aiguilles de deux et demie, soixante mailles réparties sur quatre aiguilles.",
+    "La jambe est facile : côtes deux-deux puis jersey. Pour le talon, on ne travaille que sur trente mailles en rangs aller-retour, en glissant la première de chaque rang pour obtenir une lisière nette. Ensuite viennent les rangs raccourcis qui creusent la coupe : on tricote, on fait une diminution, on retourne avant la fin. Quand il ne reste plus de mailles de côté, on relève les lisières et on reprend en rond.",
+    "Le gousset se rétrécit d'une maille de chaque côté tous les deux tours. Mon trou à la jonction disparaît si je relève une boucle supplémentaire et la tricote torse. La seconde chaussette attendra, comme toujours."
+   ]
+  },
+  {
+   "id": "note-fr-036",
+   "language": "fr-FR",
+   "title": "Mise en demeure pour le dépôt de garantie non restitué",
+   "topic": "letters",
+   "paragraphs": [
+    "Monsieur Delaunay,",
+    "J'ai quitté le studio du 8, impasse des Glycines le 30 juin et vous ai remis les trois clés ce jour-là. L'état des lieux de sortie, signé par nous deux, ne relève aucune dégradation par rapport à celui d'entrée. Vous disposiez donc d'un mois pour me rembourser les 620 euros versés à la signature du bail.",
+    "Ce délai est largement dépassé. Vous invoquez au téléphone la peinture défraîchie, qui relève de la vétusté normale après quatre années d'occupation.",
+    "Je vous demande de virer la somme sous huitaine, augmentée de la majoration légale par mois de retard. Passé ce terme, je saisirai le conciliateur de justice puis, au besoin, le tribunal. Vous trouverez ci-joint la copie des deux constats et mon relevé d'identité bancaire. Élodie Sabatier."
+   ]
+  },
+  {
+   "id": "note-fr-037",
+   "language": "fr-FR",
+   "title": "Au voisin, à propos de la haie mitoyenne",
+   "topic": "letters",
+   "paragraphs": [
+    "Cher monsieur Brunet,",
+    "Je préfère un mot dans la boîte à une dispute par-dessus le grillage. Les thuyas entre nos deux terrains dépassent maintenant trois mètres et mon potager reste à l'ombre jusqu'en début d'après-midi. Les laitues montent, les fraisiers boudent.",
+    "Je vous propose de les rabattre ensemble à deux mètres après la nidification, donc pas avant août. J'ai une échelle tripode et un taille-haie à batterie ; un broyeur peut se louer à la journée et nous partagerions la dépense. Les copeaux feraient un paillis pour vos rosiers.",
+    "Si la date ne vous convient pas ou si vous craignez de perdre votre intimité côté terrasse, passez prendre un café, nous trouverons une solution. Un treillis avec du chèvrefeuille me plairait assez. Bien à vous, Armelle."
+   ]
+  },
+  {
+   "id": "note-fr-038",
+   "language": "fr-FR",
+   "title": "Résiliation de mon abonnement à la salle de musculation",
+   "topic": "letters",
+   "paragraphs": [
+    "Madame, Monsieur,",
+    "Titulaire du contrat mensuel numéro 4471, je vous notifie sa résiliation. Une mutation professionnelle à plus de deux cents kilomètres m'oblige à déménager au premier mars, motif prévu à l'article 9 de vos conditions générales. Vous trouverez en annexe l'attestation de mon employeur et un justificatif de ma future domiciliation.",
+    "Je vous prie de cesser tout prélèvement à compter du 1er avril, au terme du préavis d'un mois, et de me restituer la caution du badge, que je rapporterai à l'accueil.",
+    "J'ai constaté en janvier un double débit de 34,90 euros, signalé oralement à deux reprises sans suite. Je vous en réclame le remboursement. Faute de réponse sous quinze jours, je ferai opposition auprès de ma banque et je préviendrai une association de consommateurs."
+   ]
+  },
+  {
+   "id": "note-fr-039",
+   "language": "fr-FR",
+   "title": "Mot pour la maîtresse de Timéo au sujet des lunettes",
+   "topic": "letters",
+   "paragraphs": [
+    "Madame Vasseur,",
+    "Timéo vient d'être appareillé pour une amblyopie : l'œil gauche est paresseux. En plus de ses lunettes, il devra porter un cache adhésif sur le bon œil quatre heures par jour, et l'ophtalmologiste insiste pour qu'une partie se fasse en classe, pendant qu'il dessine ou lit.",
+    "Il appréhende beaucoup les moqueries. Accepteriez-vous d'en dire un mot aux camarades, peut-être avec une histoire de pirate ? J'ai glissé dans le cartable des pansements de rechange à motifs.",
+    "Pourriez-vous aussi l'asseoir au premier rang et ne pas vous inquiéter s'il écrit moins droit les premières semaines ? S'il se plaint de démangeaisons, l'ATSEM peut le décoller délicatement et me le noter dans le cahier de liaison. Merci infiniment. La mère de Timéo."
+   ]
+  },
+  {
+   "id": "note-fr-040",
+   "language": "fr-FR",
+   "title": "Nouvelles du village pour Rémi, à Valparaíso",
+   "topic": "letters",
+   "paragraphs": [
+    "Mon vieux cousin, tu demandais ce qui a changé depuis que tu es parti. La boulangerie a fermé, remplacée par un distributeur de baguettes que tout le monde critique et utilise. Le clocher a été recouvert d'ardoises neuves, ça brille comme un sou.",
+    "La grande affaire, c'est la buvette du lavoir, tenue par la fille des Moreau : on y joue aux quilles le vendredi et le maire y tient ses permanences sans le vouloir. Ton ancien tilleul a perdu une charpentière pendant la tempête de novembre, l'élagueur pense le sauver.",
+    "Maman va bien, elle perd ses mots et jamais sa mauvaise foi à la belote. Raconte-moi tes funiculaires et les maisons peintes. Et dis-moi si tu rentres pour ses quatre-vingts ans, le banquet sera le 17 mai. Je t'embrasse, Sylvain."
+   ]
+  }
+ ]
+}

@@ -49,6 +49,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         cache=Path(args.cache),
         output=Path(args.output),
         repo_root=_repo_root(args.repo_root),
+        datasets_dir=None if args.datasets is None else Path(args.datasets),
     )
     print(manifest["corpus_hash"])
     return 0
@@ -93,7 +94,15 @@ def _cmd_judgments_validate(args: argparse.Namespace) -> int:
 def _cmd_judgments_freeze(args: argparse.Namespace) -> int:
     from .judgments import freeze_split
 
-    summary = freeze_split(Path(args.draft))
+    summary = freeze_split(Path(args.draft), args.corpus)
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+def _cmd_judgments_trim(args: argparse.Namespace) -> int:
+    from .judgments import trim
+
+    summary = trim(Path(args.draft), per_kind=args.per_kind)
     print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -101,7 +110,30 @@ def _cmd_judgments_freeze(args: argparse.Namespace) -> int:
 def _cmd_judgments_publish(args: argparse.Namespace) -> int:
     from .judgments import publish
 
-    print(publish(Path(args.draft), Path(args.output)))
+    print(publish(Path(args.draft), Path(args.output), args.corpus))
+    return 0
+
+
+def _cmd_judgments_draft(args: argparse.Namespace) -> int:
+    from .desk_draft import draft
+
+    summary = draft(
+        [Path(path) for path in args.questions],
+        Path(args.corpus),
+        args.set_id,
+        Path(args.output),
+        missing_drafted_by=args.missing_drafted_by,
+        missing_prompt_sha256=args.missing_prompt_sha256,
+    )
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+def _cmd_judgments_add_pool(args: argparse.Namespace) -> int:
+    from .add_pool import add_pool
+
+    summary = add_pool(Path(args.draft), Path(args.pool), Path(args.corpus))
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
     return 0
 
 
@@ -124,6 +156,11 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--cache", required=True)
     build.add_argument("--output", required=True)
     build.add_argument("--repo-root", default=None)
+    build.add_argument(
+        "--datasets",
+        default=None,
+        help="prepared datasets of a desk profile (default: <repo>/bench/datasets)",
+    )
     build.set_defaults(handler=_cmd_build)
 
     verify = subparsers.add_parser("verify", help="verify a generated corpus")
@@ -156,13 +193,46 @@ def build_parser() -> argparse.ArgumentParser:
         "freeze-split", help="freeze query membership, splits, and query hashes"
     )
     freeze.add_argument("--draft", required=True)
+    freeze.add_argument("--corpus", default=None, help="needed by a set split by family")
     freeze.set_defaults(handler=_cmd_judgments_freeze)
+
+    draft = judgment_subparsers.add_parser(
+        "draft", help="make a draft set from files of desk questions"
+    )
+    draft.add_argument(
+        "--questions",
+        required=True,
+        action="append",
+        help="a file of seeky-bench desk-questions or of a model; may be repeated",
+    )
+    draft.add_argument("--corpus", required=True)
+    draft.add_argument("--set-id", required=True)
+    draft.add_argument("--output", required=True)
+    draft.add_argument("--missing-drafted-by", default=None, help="llm:<id>@<revision>")
+    draft.add_argument("--missing-prompt-sha256", default=None)
+    draft.set_defaults(handler=_cmd_judgments_draft)
+
+    trim = judgment_subparsers.add_parser(
+        "trim", help="keep one number of questions of each kind in each split"
+    )
+    trim.add_argument("--draft", required=True)
+    trim.add_argument("--per-kind", type=int, default=None)
+    trim.set_defaults(handler=_cmd_judgments_trim)
+
+    pool = judgment_subparsers.add_parser(
+        "add-pool", help="add a judged pool to a split-frozen draft that is split by family"
+    )
+    pool.add_argument("--draft", required=True)
+    pool.add_argument("--pool", required=True, help="directory of the reviewed pool")
+    pool.add_argument("--corpus", required=True)
+    pool.set_defaults(handler=_cmd_judgments_add_pool)
 
     publish = judgment_subparsers.add_parser(
         "publish", help="publish a split-frozen draft as a frozen judgment set"
     )
     publish.add_argument("--draft", required=True)
     publish.add_argument("--output", required=True)
+    publish.add_argument("--corpus", default=None, help="needed by a set split by family")
     publish.set_defaults(handler=_cmd_judgments_publish)
     return parser
 

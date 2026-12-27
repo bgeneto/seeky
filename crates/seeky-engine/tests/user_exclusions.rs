@@ -6,7 +6,9 @@
 mod common;
 
 use common::volume::Volume;
-use common::{GatedExtraction, NoopEvents, TestDir, TestResult, config};
+use common::{
+    GatedExtraction, NoopEvents, TestDir, TestResult, config, rename_on_disk, wait_until,
+};
 use seeky_core::{
     GenerationId, HealthIssueKind, JobErrorKind, JobTrigger, Lane, NewJob, PauseReason,
     ReindexScope, RelPath,
@@ -18,7 +20,7 @@ use seeky_engine::{
 use seeky_store::{SavedList, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_secs(30);
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
@@ -116,6 +118,8 @@ impl World {
 
     fn open(&self) -> Outcome<Engine> {
         let engine = self.start()?;
+        // Before `settle`: the backfills can queue files.
+        assert!(engine.wait_for_backfills_for_test(PATIENCE));
         settle(&engine);
         Ok(engine)
     }
@@ -132,19 +136,27 @@ impl World {
     }
 }
 
-fn root_id(engine: &Engine) -> String {
-    engine.list_roots().unwrap().remove(0).id
+impl World {
+    /// How many times a file was read.
+    /// The files that were read, each named once: a check of a folder can queue
+    /// a file that a watched change has queued too.
+    fn files_read(&self) -> Vec<String> {
+        let paths = self.reads.given();
+        let mut names: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                let rel = path.strip_prefix(&self.corpus).unwrap_or(path);
+                rel.to_string_lossy().replace('\\', "/")
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
 }
 
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + PATIENCE;
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    false
+fn root_id(engine: &Engine) -> String {
+    engine.list_roots().unwrap().remove(0).id
 }
 
 /// Wait until every handed-over change is applied and no job waits.
@@ -173,7 +185,7 @@ fn watch(engine: &Engine, events: Vec<TestWatchEvent>) {
 
 fn rename(engine: &Engine, from: &Path, to: &Path) -> TestResult {
     std::fs::create_dir_all(to.parent().unwrap())?;
-    std::fs::rename(from, to)?;
+    rename_on_disk(from, to)?;
     watch(
         engine,
         vec![
@@ -237,7 +249,7 @@ fn every_entry_point_refuses_an_excluded_path() -> TestResult {
     );
     watch(&engine, events);
     assert_eq!(indexed(&engine), ["keep.txt", "p/tool.rs"]);
-    assert_eq!(world.reads.given().len(), 2, "files read");
+    assert_eq!(world.files_read(), ["keep.txt", "p/tool.rs"]);
     engine.shutdown()?;
     Ok(())
 }
@@ -478,7 +490,7 @@ fn a_queued_file_is_not_processed_after_its_exclusion() -> TestResult {
     control.set_mode(GovernorMode::Default)?;
     settle(&engine);
     assert_eq!(indexed(&engine), ["c.txt", "keep.txt"]);
-    assert_eq!(world.reads.given().len(), 2, "files read");
+    assert_eq!(world.files_read(), ["c.txt", "keep.txt"]);
     engine.shutdown()?;
     Ok(())
 }
@@ -492,7 +504,8 @@ fn a_job_running_at_its_exclusion_leaves_no_entry() -> TestResult {
     let held = world.reads.gate.lock().unwrap();
     let event = TestWatchEvent::Create(world.write("Archive/a.txt")?);
     engine.submit_watch_events_for_test(&root_id(&engine), vec![event])?;
-    assert!(wait_until(|| world.reads.given().len() == 2));
+    let reading = || world.files_read().contains(&"Archive/a.txt".to_owned());
+    assert!(wait_until(reading));
     engine.set_exclusions(&world.subfolder(&engine, "Archive"))?;
     drop(held);
     settle(&engine);
@@ -566,7 +579,7 @@ fn an_interrupted_exclusion_is_finished_at_the_next_start() -> TestResult {
     // The list is saved and its sweep never ran.
     world.save("[]", &["Archive"])?;
     world.set("index.exclusions_sweep_pending", "1")?;
-    std::fs::rename(world.dir.join("corpus"), world.dir.join("unplugged"))?;
+    rename_on_disk(&world.dir.join("corpus"), &world.dir.join("unplugged"))?;
     let engine = world.open()?;
     assert_eq!(indexed(&engine), ["b.txt"]);
     engine.shutdown()?;
@@ -655,6 +668,8 @@ fn a_saved_change_is_finished_when_there_is_room() -> TestResult {
         engine.search(&SearchRequest {
             query: "budget".into(),
             limit: None,
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             wait_until(|| indexed(&engine) == after),

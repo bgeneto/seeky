@@ -18,7 +18,8 @@ mod common;
 use common::{TestDir, lexical_engine, write_stored_zip};
 use seeky_core::{
     CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
-    ExtractionService, FileClass, GenerationId, IndexSummary, Lane, SearchRequest,
+    ExtractionService, FileClass, GenerationId, HitUnit, IndexSummary, JobErrorKind, Lane,
+    NoTextReason, ParseStage, RecipeVersions, SearchRequest, SkippedReasonCount,
     classify_extension, supported_formats,
 };
 use seeky_engine::Engine;
@@ -273,6 +274,8 @@ fn not_findable(engine: &Engine, pdfium: bool) -> Result<Vec<String>, Box<dyn st
         let response = engine.search(&SearchRequest {
             query: fixture.marker.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         if !response
             .hits
@@ -315,8 +318,8 @@ impl ExtractionService for HeldAtFirst {
         read
     }
 
-    fn recipe_version(&self, format: DocumentFormat) -> Option<u32> {
-        self.extraction.recipe_version(format)
+    fn recipe_versions(&self, format: DocumentFormat, extension: &str) -> Option<RecipeVersions> {
+        self.extraction.recipe_versions(format, extension)
     }
 }
 
@@ -459,6 +462,172 @@ fn empty_and_image_only_documents_keep_a_filename_entry() -> common::TestResult 
     Ok(())
 }
 
+/// An extraction service that finds no text layer in any file, as the PDF
+/// extractor answers for a scan. PDFium is not needed.
+struct NoTextLayer;
+
+impl ExtractionService for NoTextLayer {
+    fn extract(
+        &self,
+        _input: &ExtractInput<'_>,
+        _limits: &ExtractLimits,
+        _cancel: &CancelToken,
+    ) -> Result<ExtractedDocument, ExtractError> {
+        Err(ExtractError::ImageOnly)
+    }
+
+    fn recipe_versions(&self, _format: DocumentFormat, _extension: &str) -> Option<RecipeVersions> {
+        Some(RecipeVersions::same(1))
+    }
+}
+
+// SPEC-0008-R8: an image-only PDF keeps its file row and its filename entry,
+// health counts it under its typed reason, and its name finds it.
+#[test]
+fn image_only_pdf_keeps_its_filename_entry_with_a_typed_reason() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-scanned-pdf")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(corpus.join("quokka-receipt.pdf"), b"%PDF-1.4\n%%EOF\n")?;
+    let engine = Engine::open_lexical_with_extraction_for_test(
+        common::config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::new(NoTextLayer),
+    )?;
+    engine.index_path(&corpus)?;
+
+    let skipped = engine
+        .index_control()
+        .status()
+        .coverage
+        .into_iter()
+        .find(|entry| entry.active)
+        .ok_or("coverage of the active generation")?
+        .skipped_reasons;
+    let by_name: Vec<String> = engine
+        .search(&SearchRequest {
+            query: "quokka".into(),
+            limit: None,
+            utc_offset_minutes: None,
+            typing: false,
+        })?
+        .hits
+        .into_iter()
+        .filter_map(|hit| {
+            Path::new(&hit.path)
+                .file_name()?
+                .to_str()
+                .map(str::to_string)
+        })
+        .collect();
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let root = snapshot
+        .list_roots()?
+        .into_iter()
+        .next()
+        .ok_or("root row")?;
+    let path = std::fs::canonicalize(corpus.join("quokka-receipt.pdf"))?;
+    assert_eq!(snapshot.file_ids_under_path(&root.id, &path)?.len(), 1);
+    let job = snapshot
+        .job_row(&root.id, "quokka-receipt.pdf", Lane::Fast, GenerationId(0))?
+        .ok_or("the skipped job row")?;
+    assert_eq!(job.state, seeky_core::JobState::Skipped);
+    assert_eq!(job.last_error, Some(JobErrorKind::ImageOnly));
+    store.shutdown()?;
+
+    assert_eq!(
+        skipped,
+        vec![SkippedReasonCount {
+            reason: JobErrorKind::ImageOnly,
+            files: 1,
+        }],
+        "health names the reason"
+    );
+    assert_eq!(by_name, ["quokka-receipt.pdf"], "the name finds the file");
+    Ok(())
+}
+
+/// Fails every file as its extension says.
+struct RefusesByExtension;
+
+impl ExtractionService for RefusesByExtension {
+    fn extract(
+        &self,
+        input: &ExtractInput<'_>,
+        _limits: &ExtractLimits,
+        _cancel: &CancelToken,
+    ) -> Result<ExtractedDocument, ExtractError> {
+        Err(
+            match input.path.extension().and_then(|value| value.to_str()) {
+                Some("pdf") => ExtractError::ImageOnly,
+                Some("docx") => ExtractError::Encrypted {
+                    format: input.format,
+                },
+                Some("odt") => ExtractError::Malformed {
+                    format: input.format,
+                    stage: ParseStage::Parse,
+                },
+                _ => ExtractError::Empty,
+            },
+        )
+    }
+
+    fn recipe_versions(&self, _format: DocumentFormat, _extension: &str) -> Option<RecipeVersions> {
+        Some(RecipeVersions::same(1))
+    }
+}
+
+// SPEC-0002-R71: each file without text of a result list carries the reason
+// that follows from what indexing recorded for it.
+#[test]
+fn a_hit_for_a_file_names_why_it_has_no_text() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-reasons")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let cases = [
+        ("quokka-scan.pdf", NoTextReason::NotRecognized),
+        ("quokka-locked.docx", NoTextReason::Password),
+        ("quokka-broken.odt", NoTextReason::Damaged),
+        ("quokka-blank.txt", NoTextReason::Empty),
+    ];
+    for (name, _) in cases {
+        std::fs::write(corpus.join(name), b"bytes that the stand-in never reads")?;
+    }
+    let engine = Engine::open_lexical_with_extraction_for_test(
+        common::config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::new(RefusesByExtension),
+    )?;
+    engine.index_path(&corpus)?;
+
+    let hits = engine
+        .search(&SearchRequest {
+            query: "quokka".into(),
+            limit: None,
+            utc_offset_minutes: None,
+            typing: false,
+        })?
+        .hits;
+    engine.shutdown()?;
+
+    assert_eq!(hits.len(), cases.len());
+    for (name, reason) in cases {
+        let hit = hits
+            .iter()
+            .find(|hit| Path::new(&hit.path).ends_with(name))
+            .ok_or(name)?;
+        assert_eq!(
+            (hit.unit, hit.no_text),
+            (Some(HitUnit::File), Some(reason)),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
 // SPEC-0008-R35, SPEC-0007-R15 (ADR-0090): a one-line document under the
 // 40-character fragment floor is indexed with one passage and found by its
 // word, in every container format; a textless file stays `Empty`.
@@ -545,6 +714,8 @@ fn one_line_office_documents_are_findable_by_their_words() -> common::TestResult
         let response = engine.search(&SearchRequest {
             query: word.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         if !response.hits.iter().any(|hit| hit.path.ends_with(name)) {
             missing.push(name);
@@ -747,6 +918,8 @@ fn code_files_are_not_indexed_when_the_setting_is_off() -> common::TestResult {
     let by_words = engine.search(&SearchRequest {
         query: "coderustmarmot".into(),
         limit: Some(10),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         by_words.hits.is_empty(),
@@ -755,6 +928,8 @@ fn code_files_are_not_indexed_when_the_setting_is_off() -> common::TestResult {
     let document = engine.search(&SearchRequest {
         query: "maintenance".into(),
         limit: Some(10),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         document
@@ -843,6 +1018,8 @@ fn passages_preserve_extracted_locators_through_search_emissions() -> common::Te
             &SearchRequest {
                 query: query.to_string(),
                 limit: Some(10),
+                utc_offset_minutes: None,
+                typing: false,
             },
             &seeky_core::SearchSessionOptions::default(),
         )?;
@@ -887,25 +1064,22 @@ fn mhtml_and_mhtm_index_and_search_without_mime_noise() -> common::TestResult {
         "both mhtml and mhtm must index: {summary:?}"
     );
 
-    for query in ["mhtmlmarmot", "Renovação"] {
-        let response = engine.search(&SearchRequest {
-            query: query.to_string(),
-            limit: Some(10),
-        })?;
-        assert!(
-            response
-                .hits
-                .iter()
-                .any(|hit| hit.path.ends_with("archive.mhtml")),
-            "archive.mhtml missing for {query}: {response:?}"
-        );
-        assert!(
-            response
-                .hits
-                .iter()
-                .any(|hit| hit.path.ends_with("legacy.mhtm")),
-            "legacy.mhtm missing for {query}: {response:?}"
-        );
+    for word in ["mhtmlmarmot", "Renovação"] {
+        // The two files are copies, and a search shows one copy of a file: the
+        // filter asks for each of them.
+        for (extension, name) in [("mhtml", "archive.mhtml"), ("mhtm", "legacy.mhtm")] {
+            let query = format!("{word} ext:{extension}");
+            let response = engine.search(&SearchRequest {
+                query: query.clone(),
+                limit: Some(10),
+                utc_offset_minutes: None,
+                typing: false,
+            })?;
+            assert!(
+                response.hits.len() == 1 && response.hits[0].path.ends_with(name),
+                "{name} missing for {query}: {response:?}"
+            );
+        }
     }
 
     for noise in [
@@ -916,6 +1090,8 @@ fn mhtml_and_mhtm_index_and_search_without_mime_noise() -> common::TestResult {
         let response = engine.search(&SearchRequest {
             query: noise.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             response.hits.is_empty(),

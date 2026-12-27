@@ -114,10 +114,15 @@ fn body(version: u64, marker: &str) -> String {
     )
 }
 
-/// One alphanumeric token unique to a document's path; a plain token (no
-/// punctuation) cannot be split or phrase-matched into a broader query.
+/// One token of letters unique to a document's path. A query is cut at signs
+/// and between letters and digits (SPEC-0010-R80), so a digit is written as a
+/// letter.
 fn marker_token(name: &str) -> String {
-    let stem: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+    let stem: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_digit(10).map_or(c, |d| char::from(b'a' + d as u8)))
+        .collect();
     format!("marker{stem}")
 }
 
@@ -128,6 +133,8 @@ fn marker_hits(engine: &Engine, name: &str) -> usize {
         .search(&SearchRequest {
             query: marker_token(name),
             limit: Some(8),
+            utc_offset_minutes: None,
+            typing: false,
         })
         .map(|response| response.hits.len())
         .unwrap_or(usize::MAX)
@@ -142,6 +149,8 @@ fn search_names(engine: &Engine) -> Option<Vec<String>> {
         .search(&SearchRequest {
             query: "churn".into(),
             limit: Some(256),
+            utc_offset_minutes: None,
+            typing: false,
         })
         .ok()?;
     let mut names: Vec<String> = response
@@ -278,6 +287,8 @@ fn watcher_churn_soak_keeps_the_store_consistent() -> common::TestResult {
         let response = engine.search(&SearchRequest {
             query: "churn".into(),
             limit: Some(64),
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             !response.hits.is_empty(),
@@ -314,6 +325,8 @@ fn watcher_churn_soak_keeps_the_store_consistent() -> common::TestResult {
     let response = reopened.search(&SearchRequest {
         query: "churn".into(),
         limit: Some(64),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(!response.hits.is_empty(), "the restart still serves");
     for hit in &response.hits {

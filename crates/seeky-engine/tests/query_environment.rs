@@ -3,9 +3,9 @@
 //!
 //! `seeky-search` reads no ambient state: the analyzer takes a caller-supplied
 //! [`QueryEnvironment`] with the UTC instant, the extension registry, and the
-//! registered roots. These tests prove the engine resolves all three from its
+//! folders that `in:` can name. These tests prove the engine resolves all three from its
 //! own sources — the clock seam (R18), the extensions the index actually holds
-//! (R16), and `Engine::list_roots` projected for `in:` (R17) — and passes the
+//! (R16), and the folders of the index for `in:` (R74) — and passes the
 //! environment at both call sites, [`Engine::search_ranked`] and the
 //! progressive session path.
 //!
@@ -24,8 +24,8 @@ use common::{NoopEvents, TestDir, lexical_engine};
 use seeky_core::{FilenameScoring, FilterKind, QueryClass, QueryRule, RankingConfig};
 use seeky_engine::indexing::{Clock, FakeClock};
 use seeky_engine::{
-    Engine, RankedOutcome, SearchMode, SearchOptions, SearchPoll, SearchRequest, SearchSession,
-    SearchSessionOptions, SearchUpdate,
+    Engine, EngineError, FolderFilter, MetadataFilter, RankedOutcome, SearchMode, SearchOptions,
+    SearchPoll, SearchRequest, SearchSession, SearchSessionOptions, SearchUpdate,
 };
 use std::error::Error;
 use std::fs::FileTimes;
@@ -79,6 +79,8 @@ fn eval_request(query: &str, limit: usize) -> SearchRequest {
     SearchRequest {
         query: query.to_string(),
         limit: Some(limit),
+        utc_offset_minutes: None,
+        typing: false,
     }
 }
 
@@ -108,18 +110,14 @@ fn paths(outcome: &RankedOutcome) -> Vec<String> {
 }
 
 /// Every observation of one analysis pass, as one comparable string: the
-/// class, the budget, the rules that fired, the emphasis, the filter report,
-/// and the ranked hits with their scores. R18 asserts two passes agree on all
+/// class, the budget, the rules that fired, the filter report, and the ranked
+/// hits with their scores. R18 asserts two passes agree on all
 /// of it; nothing here is query text.
 fn analysis_fingerprint(outcome: &RankedOutcome) -> String {
     let ranking = &outcome.ranking;
     let mut fingerprint = format!(
-        "class={:?} budget={:?} rules={:?} emphasis={:?} filter={:?}",
-        ranking.query_class,
-        ranking.stage_budget,
-        ranking.query_rules,
-        ranking.query_emphasis,
-        outcome.outcome.filter,
+        "class={:?} budget={:?} rules={:?} filter={:?}",
+        ranking.query_class, ranking.stage_budget, ranking.query_rules, outcome.outcome.filter,
     );
     for hit in &outcome.outcome.response.hits {
         fingerprint.push_str(&format!("|{}={}", hit.path, hit.score));
@@ -167,47 +165,150 @@ fn ext_filter_returns_only_the_matching_extension() -> TestResult {
     Ok(())
 }
 
-/// SPEC-0010-R17: `in:<folder>` resolves against the registered roots the
-/// engine supplies, so one root's subfolder is scoped out of a corpus with two
-/// registered roots.
+/// SPEC-0010-R17, R74: `in:` takes the name of a folder under every registered
+/// root, without regard to case and accents. Together with `ext:` and the
+/// filter of the request it is one set of files, in every emission.
 #[test]
-fn in_filter_scopes_to_one_registered_root() -> TestResult {
+fn in_takes_the_name_of_a_folder_in_every_emission() -> TestResult {
     let test_dir = TestDir::new("query-env-in")?;
     let alpha = test_dir.join("alpha");
     let beta = test_dir.join("beta");
     std::fs::create_dir_all(&alpha)?;
     std::fs::create_dir_all(&beta)?;
-    write(&alpha, "top.txt", &format!("{NEEDLE}alpha top"), TODAY_SECS)?;
-    write(
-        &alpha,
-        "reports/q1.txt",
-        &format!("{NEEDLE}alpha reports"),
-        TODAY_SECS,
-    )?;
-    write(&beta, "notes.txt", &format!("{NEEDLE}beta"), TODAY_SECS)?;
+    for (root, relative) in [
+        (&alpha, "top.txt"),
+        (&alpha, "Relat\u{f3}rios/q1.txt"),
+        (&alpha, "relatorios-antigos/q0.txt"),
+        (&beta, "notes.txt"),
+        (&beta, "x/relatorios/q2.txt"),
+        (&beta, "x/relatorios/q3.md"),
+    ] {
+        write(root, relative, &format!("{NEEDLE}{relative}"), TODAY_SECS)?;
+    }
     let clock = Arc::new(FakeClock::new(NOW_MS));
     let engine = engine_at(&test_dir, &clock)?;
     engine.index_path(&alpha)?;
     engine.index_path(&beta)?;
-
     let roots = engine.list_roots()?;
-    assert_eq!(roots.len(), 2, "two roots must be registered");
-    let alpha_root = roots
+    let beta_root = roots
         .iter()
-        .find(|root| root.path.contains("alpha"))
-        .ok_or("alpha root missing")?;
+        .find(|root| root.path.ends_with("beta"))
+        .ok_or("beta root missing")?;
+    let screen = MetadataFilter {
+        folder: Some(FolderFilter {
+            root_id: beta_root.id.as_str().into(),
+            relative_prefix: "x/".into(),
+        }),
+        ..MetadataFilter::default()
+    };
 
-    let all = ranked(&engine, "needle")?;
-    assert_eq!(all.outcome.response.hits.len(), 3, "corpus is not complete");
-
-    let scoped = ranked(&engine, &format!("needle in:{}/reports", alpha_root.id))?;
-    let hits = paths(&scoped);
-    assert_eq!(hits.len(), 1, "in: did not scope to one folder: {hits:?}");
-    assert!(
-        hits[0].contains("alpha") && hits[0].contains("reports"),
-        "in: resolved to the wrong root: {hits:?}"
-    );
+    let cases: [(&str, Option<&MetadataFilter>, &[&str]); 7] = [
+        ("needle in:RELATORIOS", None, &["q1.txt", "q2.txt", "q3.md"]),
+        ("needle in:alpha", None, &["q0.txt", "q1.txt", "top.txt"]),
+        ("needle in:alpha/relat\u{f3}rios", None, &["q1.txt"]),
+        ("needle in:beta/x/relatorios", None, &["q2.txt", "q3.md"]),
+        ("needle in:relatorios ext:txt", None, &["q1.txt", "q2.txt"]),
+        ("needle in:relatorios", Some(&screen), &["q2.txt", "q3.md"]),
+        ("needle in:relatorios ext:txt", Some(&screen), &["q2.txt"]),
+    ];
+    for (query, filters, expected) in cases {
+        let request = SearchRequest {
+            query: query.to_string(),
+            limit: Some(10),
+            utc_offset_minutes: None,
+            typing: false,
+        };
+        let options = SearchOptions {
+            filters: filters.cloned(),
+            ..eval_options()
+        };
+        let blocking = engine.search_with(&request, &options)?;
+        assert_eq!(
+            names(blocking.response.hits.into_iter().map(|hit| hit.path)),
+            expected,
+            "{query}"
+        );
+        let session = engine.start_search(
+            &request,
+            &SearchSessionOptions {
+                search: options,
+                ..SearchSessionOptions::default()
+            },
+        )?;
+        let (updates, ()) = drain(&session);
+        assert!(updates.len() > 1, "{query}: {} emissions", updates.len());
+        for update in updates {
+            assert_eq!(
+                names(update.response.hits.into_iter().map(|hit| hit.path)),
+                expected,
+                "{query} at {:?}",
+                update.stage
+            );
+        }
+    }
+    // No folder has this name, so the words are text and filter nothing.
+    let unknown = ranked(&engine, "needle in:invoices")?;
+    assert!(unknown.outcome.filter.is_none());
+    assert_eq!(unknown.outcome.response.hits.len(), 6);
     engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0002-R77
+#[test]
+fn an_update_names_the_typed_filters() -> TestResult {
+    let test_dir = TestDir::new("query-env-typed")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus, "old notes/a.txt", NEEDLE, YESTERDAY_SECS)?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+    let updates = |query: &str| -> Result<Vec<SearchUpdate>, Box<dyn Error>> {
+        let request = SearchRequest {
+            utc_offset_minutes: Some(-180),
+            ..eval_request(query, 10)
+        };
+        let session = engine.start_search(&request, &SearchSessionOptions::default())?;
+        Ok(drain(&session).0)
+    };
+
+    // Every update says it, with offsets into the query as it was sent.
+    let query = "ext:txt  agulha\u{301} needle in:\"Old Notes\" yesterday";
+    let named = updates(query)?;
+    assert!(named.len() > 1);
+    for update in &named {
+        let wire = serde_json::to_value(update)?;
+        let at = |piece: &str| {
+            let start = query.find(piece).unwrap_or_default();
+            (start, start + piece.len())
+        };
+        let entry = |kind: &str, value: &str, (start, end): (usize, usize)| {
+            serde_json::json!({
+                "kind": kind, "value": value, "start_utf8": start, "end_utf8": end,
+            })
+        };
+        let mut date = entry("modified", "yesterday", at("yesterday"));
+        // 13 May 2026, three hours west of UTC.
+        date["after_ns"] = 1_778_641_200_000_000_000_i64.into();
+        date["before_ns"] = 1_778_727_600_000_000_000_i64.into();
+        assert_eq!(
+            wire["typed_filters"],
+            serde_json::json!([
+                entry("extension", "txt", at("ext:txt")),
+                entry("folder", "Old Notes", at("in:\"Old Notes\"")),
+                date,
+            ]),
+            "{:?}",
+            update.stage
+        );
+    }
+
+    for update in updates("needle")? {
+        assert_eq!(
+            serde_json::to_value(&update)?["typed_filters"],
+            serde_json::json!([])
+        );
+    }
     Ok(())
 }
 
@@ -418,6 +519,8 @@ fn progressive_session_supplies_the_query_environment() -> TestResult {
     let request = SearchRequest {
         query: "needle yesterday".to_string(),
         limit: Some(10),
+        utc_offset_minutes: None,
+        typing: false,
     };
     let session = engine.start_search(&request, &SearchSessionOptions::default())?;
     let (updates, _outcome) = drain(&session);
@@ -444,6 +547,124 @@ fn progressive_session_supplies_the_query_environment() -> TestResult {
     Ok(())
 }
 
+/// 2026-05-14T01:00:00Z in milliseconds: 22:00 on 13 May three hours west of
+/// UTC.
+const LATE_EVENING_MS: i64 = 1_778_720_400_000;
+/// 2026-05-14T00:30:00Z in whole seconds: 14 May in UTC, 13 May three hours
+/// west of it.
+const PAST_UTC_MIDNIGHT_SECS: u64 = 1_778_718_600;
+
+/// The file names of the hits, sorted for set comparison.
+fn names(paths: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = paths
+        .into_iter()
+        .filter_map(|path| {
+            Path::new(&path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// SPEC-0002-R72, SPEC-0010-R72: the day of `today` is the caller's on the
+/// blocking search, the ranked search, and a session.
+#[test]
+fn the_offset_of_the_request_reaches_the_analyzer_on_every_entry_point() -> TestResult {
+    let test_dir = TestDir::new("query-env-offset")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    // Noon on 13 May: yesterday in UTC, today for the person in the west.
+    write(
+        &corpus,
+        "noon.txt",
+        &format!("{NEEDLE}noon"),
+        YESTERDAY_SECS,
+    )?;
+    write(
+        &corpus,
+        "night.txt",
+        &format!("{NEEDLE}night"),
+        PAST_UTC_MIDNIGHT_SECS,
+    )?;
+    let clock = Arc::new(FakeClock::new(LATE_EVENING_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+
+    for (utc_offset_minutes, expected) in [
+        (Some(-180), &["night.txt", "noon.txt"][..]),
+        (None, &["night.txt"][..]),
+    ] {
+        let request = SearchRequest {
+            query: "needle today".to_string(),
+            limit: Some(10),
+            utc_offset_minutes,
+            typing: false,
+        };
+        let blocking = engine.search(&request)?;
+        assert_eq!(
+            names(blocking.hits.into_iter().map(|hit| hit.path)),
+            expected,
+            "search at {utc_offset_minutes:?}"
+        );
+        let ranked = engine.search_ranked(&request, &eval_options())?;
+        assert_eq!(
+            names(paths(&ranked)),
+            expected,
+            "search_ranked at {utc_offset_minutes:?}"
+        );
+        let session = engine.start_search(&request, &SearchSessionOptions::default())?;
+        let (updates, _) = drain(&session);
+        let last = updates
+            .into_iter()
+            .find(|update| update.is_final)
+            .ok_or("the session delivered no final emission")?;
+        assert_eq!(
+            names(last.response.hits.into_iter().map(|hit| hit.path)),
+            expected,
+            "session at {utc_offset_minutes:?}"
+        );
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R72: no place is more than a day from UTC.
+#[test]
+fn an_offset_beyond_a_day_is_invalid() -> TestResult {
+    let test_dir = TestDir::new("query-env-offset-bound")?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    let request = |utc_offset_minutes: i32| SearchRequest {
+        query: "needle".to_string(),
+        limit: Some(10),
+        utc_offset_minutes: Some(utc_offset_minutes),
+        typing: false,
+    };
+
+    for offset in [1_441, -1_441, i32::MAX, i32::MIN] {
+        let request = request(offset);
+        for error in [
+            engine.search(&request).err(),
+            engine.search_ranked(&request, &eval_options()).err(),
+            engine
+                .start_search(&request, &SearchSessionOptions::default())
+                .err(),
+        ] {
+            assert!(
+                matches!(error, Some(EngineError::InvalidInput(_))),
+                "{offset}: {error:?}"
+            );
+        }
+    }
+    for offset in [1_440, -1_440, 0] {
+        engine.search(&request(offset))?;
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// Drain one session to its terminal outcome with a bounded wait per step; no
 /// test sleeps to synchronize.
 fn drain(session: &SearchSession) -> (Vec<SearchUpdate>, ()) {
@@ -460,4 +681,121 @@ fn drain(session: &SearchSession) -> (Vec<SearchUpdate>, ()) {
             SearchPoll::Finished(_) => return (updates, ()),
         }
     }
+}
+
+/// A corpus in which one file answers the two queries of the tests below.
+fn rent_corpus(test_dir: &TestDir) -> Result<Engine, Box<dyn Error>> {
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(
+        &corpus,
+        "lease.txt",
+        "O contrato de aluguel deste ano.",
+        TODAY_SECS,
+    )?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+    Ok(engine)
+}
+
+fn session_updates(
+    engine: &Engine,
+    query: &str,
+    typing: bool,
+) -> Result<Vec<SearchUpdate>, Box<dyn Error>> {
+    let request = SearchRequest {
+        typing,
+        ..eval_request(query, 10)
+    };
+    let session = engine.start_search(&request, &SearchSessionOptions::default())?;
+    Ok(drain(&session).0)
+}
+
+/// SPEC-0002-R76: every update says which words to mark, as folded text.
+#[test]
+fn an_update_carries_the_words_to_mark() -> TestResult {
+    let test_dir = TestDir::new("query-env-marks")?;
+    let engine = rent_corpus(&test_dir)?;
+
+    let updates = session_updates(&engine, "Contratos do aluguel garagem", false)?;
+    assert!(updates.iter().any(|u| !u.response.hits.is_empty()));
+    for update in &updates {
+        let texts: Vec<&str> = update.marks.iter().map(|m| m.text.as_str()).collect();
+        // The forms of each word, in the order of the query; `do` is a
+        // function word and none of them.
+        assert_eq!(&texts[..2], ["contratos", "contrato"], "{texts:?}");
+        assert_eq!(texts[2], "aluguel", "{texts:?}");
+        assert!(!texts.contains(&"do"), "{texts:?}");
+        // The index does not have this word, so its start was searched, also
+        // after Enter.
+        let unknown = update.marks.iter().find(|mark| mark.text == "garagem");
+        assert!(unknown.is_some_and(|mark| mark.start), "{texts:?}");
+    }
+
+    let updates = session_updates(&engine, "??? !!!", false)?;
+    assert!(!updates.is_empty());
+    assert!(updates.iter().all(|update| update.marks.is_empty()));
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R75, SPEC-0010-R82: the last word is the start of a word only
+/// while it is typed. The results say so, and the marks of a session.
+#[test]
+fn typing_reaches_the_analyzer_on_every_entry_point() -> TestResult {
+    let test_dir = TestDir::new("query-env-typing")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    for (name, text) in [
+        ("a.txt", "Uma foto da casa."),
+        ("b.txt", "As fotos ficaram na caixa."),
+        ("c.txt", "Curso de fotografia para iniciantes."),
+    ] {
+        write(&corpus, name, text, TODAY_SECS)?;
+    }
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+
+    let file_names = |hits: Vec<seeky_core::SearchHit>| -> Vec<String> {
+        let mut names: Vec<String> = hits
+            .into_iter()
+            .filter_map(|hit| {
+                let name = Path::new(&hit.path).file_name()?.to_string_lossy();
+                Some(name.into_owned())
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    for typing in [false, true] {
+        let expected: &[&str] = if typing {
+            &["a.txt", "b.txt", "c.txt"]
+        } else {
+            &["a.txt", "b.txt"]
+        };
+        let updates = session_updates(&engine, "foto", typing)?;
+        assert!(!updates.is_empty());
+        for update in updates {
+            let marks: Vec<(&str, bool)> = update
+                .marks
+                .iter()
+                .map(|mark| (mark.text.as_str(), mark.start))
+                .collect();
+            assert_eq!(marks, [("foto", typing), ("fotos", false)]);
+            if update.is_final {
+                assert_eq!(file_names(update.response.hits), expected, "{typing}");
+            }
+        }
+        let request = SearchRequest {
+            typing,
+            ..eval_request("foto", 10)
+        };
+        assert_eq!(file_names(engine.search(&request)?.hits), expected);
+        let ranked = engine.search_ranked(&request, &eval_options())?;
+        assert_eq!(file_names(ranked.outcome.response.hits), expected);
+    }
+    engine.shutdown()?;
+    Ok(())
 }

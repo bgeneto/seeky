@@ -1410,10 +1410,7 @@ mod tests {
 
     impl UnitFile for Scored<UnitRef> {
         fn unit_file(&self) -> FileId {
-            match self.unit {
-                UnitRef::Passage(id) => FileId(id.0),
-                UnitRef::Visual(id) => FileId(id.0),
-            }
+            FileId(self.unit.id())
         }
     }
 }

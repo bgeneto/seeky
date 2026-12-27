@@ -13,7 +13,7 @@
 mod common;
 
 use common::volume::{GIB, Volume};
-use common::{NoopEvents, TestDir, config};
+use common::{NoopEvents, TestDir, config, wait_until};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, PauseReason,
     Precision, ProviderKind, TaggedVector, TextEmbedder, UnitRef,
@@ -201,17 +201,6 @@ impl TextEmbedder for FakeEmbedder {
 // Harness
 // ---------------------------------------------------------------------------
 
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
-
 fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -344,6 +333,8 @@ fn search_continues_through_model_swap() -> common::TestResult {
     let before = engine.search(&SearchRequest {
         query: "renewal".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         before.semantic_used,
@@ -376,6 +367,8 @@ fn search_continues_through_model_swap() -> common::TestResult {
             let _ = sender.send(worker.search(&SearchRequest {
                 query: "renewal".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
+                typing: false,
             }));
         });
         let response = receiver
@@ -402,6 +395,8 @@ fn search_continues_through_model_swap() -> common::TestResult {
             .search(&SearchRequest {
                 query: "renewal".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
+                typing: false,
             })
             .is_ok_and(|response| response.semantic_used)
     }));
@@ -470,6 +465,8 @@ fn the_index_of_a_new_model_waits_for_room() -> common::TestResult {
             engine.search(&SearchRequest {
                 query: "renewal".into(),
                 limit: Some(5),
+                utc_offset_minutes: None,
+                typing: false,
             })
         };
         assert_eq!(search()?.hits.len(), 1, "{what}");
@@ -1055,6 +1052,8 @@ fn s5_interference_during_rebuild() -> common::TestResult {
                 .search(&SearchRequest {
                     query: query.into(),
                     limit: Some(10),
+                    utc_offset_minutes: None,
+                    typing: false,
                 })
                 .expect("a search during the measurement");
             samples.push(started.elapsed());
@@ -1080,6 +1079,8 @@ fn s5_interference_during_rebuild() -> common::TestResult {
         engine.search(&SearchRequest {
             query: query.into(),
             limit: Some(10),
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         during.push(started.elapsed());
         if active_of(&engine) != active_before {

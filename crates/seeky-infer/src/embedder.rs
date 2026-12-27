@@ -12,8 +12,8 @@ use crate::tokens::{
 };
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, ComponentIo, GovernorHint, InferError, Modality,
-    OutputActivation, PaddingSide, PoolingMode, PromptTemplates, ProviderKind, ShapeMode,
-    TaggedVector, TensorRole, TextEmbedder,
+    PaddingSide, PoolingMode, PromptTemplates, ProviderKind, ShapeMode, TaggedVector, TensorRole,
+    TextEmbedder,
 };
 use std::sync::{Arc, Mutex};
 
@@ -107,6 +107,7 @@ pub(crate) struct OrtTextEmbedder {
     limits: Mutex<SessionLimits>,
     pending_limits: Mutex<Option<SessionLimits>>,
     truncation: Option<u32>,
+    usual_cosine_range: Option<f64>,
     space_id: String,
     parity_group: Option<String>,
     modality: Modality,
@@ -132,6 +133,7 @@ impl OrtTextEmbedder {
         limits: SessionLimits,
         truncation: Option<u32>,
         shape_mode: ShapeMode,
+        usual_cosine_range: Option<f64>,
     ) -> Self {
         let space_id = descriptor.space_id.clone().unwrap_or_default();
         let parity_group = descriptor.parity_group.clone();
@@ -150,6 +152,7 @@ impl OrtTextEmbedder {
             limits: Mutex::new(limits),
             pending_limits: Mutex::new(None),
             truncation,
+            usual_cosine_range,
             space_id,
             parity_group,
             modality,
@@ -538,6 +541,10 @@ impl TextEmbedder for OrtTextEmbedder {
         &self.descriptor
     }
 
+    fn usual_cosine_range(&self) -> Option<f64> {
+        self.usual_cosine_range
+    }
+
     fn query_provider(&self) -> ProviderKind {
         if self.provider() != ProviderKind::Cpu
             && self
@@ -777,16 +784,6 @@ impl OrtTextEmbedder {
     }
 }
 
-/// Activation helper shared by reranker and sparse encoder.
-pub(crate) fn apply_activation(activation: OutputActivation, value: f32) -> f32 {
-    match activation {
-        OutputActivation::None => value,
-        OutputActivation::Sigmoid => 1.0 / (1.0 + (-value).exp()),
-        OutputActivation::Relu => value.max(0.0),
-        OutputActivation::Log1pRelu => value.max(0.0).ln_1p(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -879,6 +876,7 @@ mod tests {
             },
             None,
             seeky_core::ShapeMode::Dynamic,
+            None,
         );
         (embedder, tokenizer)
     }

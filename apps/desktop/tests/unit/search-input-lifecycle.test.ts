@@ -12,7 +12,7 @@ import userEvent from "@testing-library/user-event";
 
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import { makeHit, makeUpdate } from "./search-fixtures.ts";
-import { renderApp, resetApp, settle } from "../support/app.tsx";
+import { renderApp, resetApp, settle, submitQuery } from "../support/app.tsx";
 
 const catalog = en as Record<string, string>;
 
@@ -65,13 +65,10 @@ describe("query field lifecycle under Strict Mode (F1)", () => {
   });
 
   test("enter_starts_the_search_over_the_session_channel", async () => {
-    const user = userEvent.setup();
     const { fake } = renderApp("en");
     await settle();
-    const input = queryField();
 
-    await user.type(input, "renewal{Enter}");
-    await settle();
+    await submitQuery("renewal");
 
     const calls = submissions(fake);
     assert.equal(calls.length, 1, "Enter starts exactly one session");
@@ -104,10 +101,8 @@ describe("query field lifecycle under Strict Mode (F1)", () => {
     const user = userEvent.setup();
     const { fake } = renderApp("en");
     await settle();
-    const input = queryField();
 
-    await user.type(input, "renewal{Enter}");
-    await settle();
+    await submitQuery("renewal");
     assert.equal(submissions(fake).length, 1, "one session was admitted");
 
     await user.keyboard("{Escape}");

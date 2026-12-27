@@ -70,16 +70,13 @@ export type StageEvent = {
   switch: string | null;
 };
 
-/** A stage that failed open (SPEC-0002-R35, §10.4.1). */
+/**
+ * An executed stage, or one that failed open (SPEC-0002-R35, §10.4.1). The
+ * engine tags the variant with `kind`.
+ */
 export type RankingEvent =
-  | { stage: StageEvent }
-  | {
-      degraded: {
-        emission: string;
-        stage: string;
-        reason: string;
-      };
-    };
+  | ({ kind: "stage" } & StageEvent)
+  | { kind: "degraded"; emission: string; stage: string; reason: string };
 
 /** Depth diagnostics of one emission (§9.4.1, carried unchanged). */
 export type DepthReport = {
@@ -208,6 +205,44 @@ export type SearchTelemetry = {
   schema_version: number;
 } & Record<string, unknown>;
 
+/** One piece of a query that the engine read as a filter (SPEC-0002-R77). */
+export type TypedFilter = {
+  kind: "extension" | "folder" | "modified";
+  /** What was typed: the extensions, the folder, or the whole date piece. */
+  value: string;
+  /** The bytes of the whole piece in the query as it was sent, in UTF-8. */
+  start_utf8: number;
+  end_utf8: number;
+  /** The bounds of a date piece alone, UTC nanoseconds, `before` exclusive. */
+  after_ns?: number;
+  before_ns?: number;
+};
+
+/** One word of the query, as the rows name it (SPEC-0002-R79). */
+export type QueryWord = {
+  /** The word as typed. */
+  word: string;
+  /** Whether its search covered the whole text of the files. */
+  whole_text: boolean;
+};
+
+/** Where the file of one result has one word; `word` is its place in `words`. */
+export type HitWord = {
+  word: number;
+  in_name: boolean;
+  in_folder: boolean;
+  in_text: boolean;
+};
+
+/** Why one result is there: the words that its file has. */
+export type HitWhy = {
+  hit_index: number;
+  words: HitWord[];
+};
+
+/** Why the search by meaning did not cover what a person expects (R78). */
+export type MissingMeaning = "failed" | "not_ready" | "partial";
+
 /** One emission: the complete ordered list, its diagnostics, and its flags. */
 export type SearchUpdate = {
   session_id: SessionId;
@@ -217,6 +252,18 @@ export type SearchUpdate = {
   is_final: boolean;
   response: SearchResponse;
   snippets: HitSnippet[];
+  /** The words to mark in the texts of these results (SPEC-0002-R76). */
+  marks: Mark[];
+  /** The pieces of the query read as filters, in its order (R77). */
+  typed_filters: TypedFilter[];
+  /** Only in a final update, and only when something is missing (R78). */
+  meaning?: MissingMeaning;
+  /** The words of the query (R79). */
+  words: QueryWord[];
+  /** Why each hit is there, one entry for each. */
+  why: HitWhy[];
+  /** Only in a final update: no file that may be returned has any word. */
+  no_word?: boolean;
   events: RankingEvent[];
   depth: DepthReport;
   filter: FilterReport | null;
@@ -300,13 +347,24 @@ export type MetadataFilter = {
   max_bytes?: number | null;
 };
 
-/** The arguments of `start_search(query, limit, filters, stop_after, channel)`. */
+/**
+ * One word, or several words in a row, to mark in a text (SPEC-0002-R76):
+ * folded text, and whether its last word is only the start of a word.
+ */
+export type Mark = { text: string; start: boolean };
+
+/**
+ * The arguments of `start_search(query, limit, filters, stop_after, channel)`
+ * that the caller chooses. The client adds `utc_offset_minutes` itself.
+ */
 export type StartSearchRequest = {
   query: string;
   limit: number;
   filters: MetadataFilter | null;
   /** Optional stage ceiling (SPEC-0002-R28) for two-tier live search. */
   stopAfter?: Emission | null;
+  /** The person is still writing the last word (SPEC-0002-R75). */
+  typing?: boolean;
 };
 
 // ---------------------------------------------------------------- WP-7.4
@@ -850,6 +908,8 @@ export type PreviewHtml = {
   bytes_read: number;
   match_count: number;
   has_first_hit: boolean;
+  /** `id="seeky-passage"` marks where the passage begins (SPEC-0002-R81). */
+  has_passage: boolean;
   external_resources_blocked: boolean;
 };
 

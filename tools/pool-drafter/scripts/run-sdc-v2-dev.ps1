@@ -1,5 +1,9 @@
 # Drafts the sdc-v2 dev pool (decision log D-0104). Re-run to resume.
 #
+# The committed drafts were made with brief v1. The brief is part of the key of
+# every cached reply, so this script takes v1 from the Git history (commit
+# 48ee48d8). With another brief, emit refuses and draft asks for every pair again.
+#
 # Needs, in the environment (never committed):
 #   SEEKY_DRAFT_API_KEY   key of the drafting endpoint
 #   SEEKY_DRAFT_BASE_URL  OpenAI-compatible base URL ending in /v1
@@ -22,6 +26,11 @@ Set-Location $repo
 $env:PYTHONPATH = "tools/pool-drafter"
 
 $R = "docs/benchmarks/results/2026-11-30-baseline-b0"
+$brief = Join-Path ([IO.Path]::GetTempPath()) "seeky-pool-judgment-brief-v1.md"
+if ($Mode -ne "plan") {
+    git show "48ee48d8:docs/benchmarks/pool-judgment-brief.md" > $brief
+    if ($LASTEXITCODE -ne 0) { throw "brief v1 is not in the Git history of this clone" }
+}
 $arguments = @(
     "-m", "pool_drafter", $Mode,
     "--judgment-set", "bench/qrels/sdc/sdc-v1",
@@ -35,6 +44,7 @@ $arguments = @(
 if ($Mode -ne "plan") {
     $arguments += @(
         "--new-set-id", "sdc-v2",
+        "--brief", $brief,
         "--model", "FUPiA",
         "--drafted-by", "llm:thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195"
     )

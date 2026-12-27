@@ -11,11 +11,13 @@
 
 mod common;
 
-use common::{GatedExtraction, NoopEvents, TestDir, config, lexical_engine, write_documents};
+use common::{
+    GatedExtraction, NoopEvents, TestDir, config, lexical_engine, wait_until, write_documents,
+};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, IndexSummary, InferError, JobErrorKind,
     Modality, ModelRole, Precision, ProviderKind, ReconcileReport, ReconcileState, ReindexScope,
-    TaggedVector, TextEmbedder,
+    RelPath, TaggedVector, TextEmbedder,
 };
 use seeky_engine::indexing::{
     ChangeKind, FileChangeEvent, IndexerError, JobHandle, ReconcileScope,
@@ -27,17 +29,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const RECONCILE_FIXTURE_TIMEOUT: Duration = Duration::from_secs(60);
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + RECONCILE_FIXTURE_TIMEOUT;
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
 
 fn wait_for_reconcile(engine: &Engine) -> ReconcileReport {
     engine
@@ -108,6 +99,8 @@ fn reconcile_enqueues_only_differences() -> common::TestResult {
     let updated = engine.search(&SearchRequest {
         query: "updatedneedle".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         updated
@@ -119,6 +112,8 @@ fn reconcile_enqueues_only_differences() -> common::TestResult {
     let fresh = engine.search(&SearchRequest {
         query: "freshneedle".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         fresh
@@ -130,6 +125,8 @@ fn reconcile_enqueues_only_differences() -> common::TestResult {
     let removed = engine.search(&SearchRequest {
         query: "document-01".into(),
         limit: Some(10),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         removed
@@ -238,6 +235,8 @@ fn rename_detected_by_file_identity_keeps_file_id() -> common::TestResult {
     let before = engine.search(&SearchRequest {
         query: "renewal".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     let doc_id = before
         .hits
@@ -253,10 +252,7 @@ fn rename_detected_by_file_identity_keeps_file_id() -> common::TestResult {
     assert_eq!(report.renamed, 1, "{report:?}");
     assert_eq!(report.created, 0, "{report:?}");
     assert_eq!(report.removed, 0, "{report:?}");
-    assert!(
-        report.enqueued >= 1,
-        "the renamed path's jobs re-arm: {report:?}"
-    );
+    assert_eq!(report.enqueued, 0, "no job waited: {report:?}");
 
     let document = engine.document(&doc_id)?;
     assert!(
@@ -266,6 +262,8 @@ fn rename_detected_by_file_identity_keeps_file_id() -> common::TestResult {
     let after = engine.search(&SearchRequest {
         query: "renewal".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     let renamed = after
         .hits
@@ -418,6 +416,8 @@ fn rename_without_identity_reuses_cached_vectors() -> common::TestResult {
     let hit = engine.search(&SearchRequest {
         query: "renewal".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         hit.hits
@@ -623,6 +623,8 @@ fn search_answers_while_reconcile_walks() -> common::TestResult {
         let response = engine.search(&SearchRequest {
             query: "isolation".into(),
             limit: Some(5),
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -635,6 +637,232 @@ fn search_answers_while_reconcile_walks() -> common::TestResult {
     assert!(!report.cancelled, "{report:?}");
     assert!(wait_for_drain(&engine));
     assert_eq!(engine.index_control().status().coverage[0].files_total, 200);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R27, SPEC-0008-R6: a walk that runs while a class is switched on
+// did not look for it. The rows that the switch adds meanwhile are not missing.
+#[test]
+fn rows_added_while_the_walk_runs_are_kept() -> common::TestResult {
+    let test_dir = TestDir::new("reconcile-added-meanwhile")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(&corpus.join("note.txt"), "A note about the river survey.")?;
+    write(&corpus.join("tool.rs"), "fn measure_the_river() {}")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    let control = engine.index_control();
+    control.set_reconcile_pause_after_scanned(Some(1));
+    let walker = {
+        let control = control.clone();
+        std::thread::spawn(move || control.reconcile(ReconcileScope::All))
+    };
+    assert!(
+        control.wait_for_reconcile_pause(RECONCILE_FIXTURE_TIMEOUT),
+        "the walk reaches its pause point"
+    );
+    engine.set_code_indexing(true)?;
+    common::settle_class_changes(&engine);
+    assert!(wait_until(|| engine
+        .file_id_for_test(&root.id, "tool.rs")
+        .is_ok_and(|file| file.is_some())));
+    control.release_reconcile_pause();
+    let report = walker.join().map_err(|_| "walker thread")?;
+    assert_eq!(report.removed, 0, "{report:?}");
+    assert!(engine.file_id_for_test(&root.id, "tool.rs")?.is_some());
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R27: a rebuild lists the folder first. A file that is made and
+// indexed after that is not in the list, and it is not missing.
+#[test]
+fn a_rebuild_keeps_files_indexed_while_it_runs() -> common::TestResult {
+    let test_dir = TestDir::new("reconcile-rebuild-added-meanwhile")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(&corpus.join("note.txt"), "A note about the river survey.")?;
+    write(&corpus.join("old.txt"), "An old note about the harbour.")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    // Only what the test hands over changes the index besides the rebuild.
+    engine.set_root_watching(&root.id, false)?;
+    assert!(engine.wait_for_backfills_for_test(RECONCILE_FIXTURE_TIMEOUT));
+    let control = engine.index_control();
+    control.reindex(ReindexScope::Root(root.id.clone()))?.wait();
+    assert!(wait_for_drain(&engine));
+    assert!(engine.file_id_for_test(&root.id, "old.txt")?.is_some());
+    std::fs::remove_file(corpus.join("old.txt"))?;
+
+    control.set_reconcile_pause_after_scanned(Some(1));
+    let rebuild = {
+        let control = control.clone();
+        let root_id = root.id.clone();
+        std::thread::spawn(move || {
+            control
+                .reindex(ReindexScope::Root(root_id))
+                .map(seeky_engine::indexing::JobHandle::wait)
+        })
+    };
+    assert!(
+        control.wait_for_reconcile_pause(RECONCILE_FIXTURE_TIMEOUT),
+        "the rebuild reaches its pause point"
+    );
+    write(&corpus.join("late.txt"), "A late note about the estuary.")?;
+    engine.submit_index_change_for_test(FileChangeEvent {
+        root_id: root.id.clone(),
+        rel_path: RelPath("late.txt".to_string()),
+        kind: ChangeKind::Created,
+        observed_at_ms: seeky_engine::indexing::now_ms(),
+        file_key: None,
+    });
+    assert!(wait_until(|| engine
+        .file_id_for_test(&root.id, "late.txt")
+        .is_ok_and(|file| file.is_some())));
+    control.release_reconcile_pause();
+    let summary = rebuild.join().map_err(|_| "rebuild thread")??;
+    assert_eq!(summary.removed, 1, "{summary:?}");
+    assert!(engine.file_id_for_test(&root.id, "late.txt")?.is_some());
+    assert!(engine.file_id_for_test(&root.id, "old.txt")?.is_none());
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// A root with `files`, indexed, that only the test and a rebuild change.
+fn indexed_root(
+    engine: &Engine,
+    folder: &Path,
+    files: &[&str],
+) -> Result<seeky_engine::Root, Box<dyn std::error::Error>> {
+    for file in files {
+        let path = folder.join(file);
+        std::fs::create_dir_all(path.parent().ok_or("parent")?)?;
+        write(&path, &format!("A note about {file}."))?;
+    }
+    let root = engine.add_root(folder)?;
+    engine.set_root_watching(&root.id, false)?;
+    assert!(engine.wait_for_backfills_for_test(RECONCILE_FIXTURE_TIMEOUT));
+    engine
+        .index_control()
+        .reindex(ReindexScope::Root(root.id.clone()))?
+        .wait();
+    assert!(wait_for_drain(engine));
+    for file in files {
+        assert!(engine.file_id_for_test(&root.id, file)?.is_some(), "{file}");
+    }
+    Ok(root)
+}
+
+// SPEC-0007 §7 Q11: a root that is not there, as a disk that is not connected,
+// is not emptied by a rebuild, and it keeps no other root from its rebuild.
+#[test]
+fn a_rebuild_of_a_root_that_is_not_there_keeps_its_rows() -> common::TestResult {
+    let test_dir = TestDir::new("reconcile-rebuild-root-gone")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let away = indexed_root(&engine, &test_dir.join("away"), &["river.txt"])?;
+    let here = indexed_root(&engine, &test_dir.join("here"), &["harbour.txt"])?;
+    std::fs::rename(test_dir.join("away"), test_dir.join("unplugged"))?;
+    std::fs::remove_file(test_dir.join("here").join("harbour.txt"))?;
+    let control = engine.index_control();
+    let result = reindex(&engine, &away.id);
+    assert!(
+        matches!(result, Err(IndexerError::Io(std::io::ErrorKind::NotFound))),
+        "{result:?}"
+    );
+    assert!(engine.file_id_for_test(&away.id, "river.txt")?.is_some());
+    // With every folder in the scope, the other one is rebuilt and the result
+    // shows the one that is out of reach (R73).
+    let summary = control.reindex(ReindexScope::All).map(JobHandle::wait)?;
+    assert_eq!(summary.errors, 1, "{summary:?}");
+    assert!(engine.file_id_for_test(&away.id, "river.txt")?.is_some());
+    assert!(engine.file_id_for_test(&here.id, "harbour.txt")?.is_none());
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007 §7 Q11: what a rebuild cannot read is not missing. What it can read
+// and does not find is.
+#[test]
+#[allow(clippy::print_stderr)] // a test that cannot run here says so
+fn a_rebuild_keeps_the_rows_of_a_folder_it_cannot_read() -> common::TestResult {
+    let test_dir = TestDir::new("reconcile-rebuild-unreadable")?;
+    let corpus = test_dir.join("corpus");
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let files = ["kept.txt", "gone.txt", "locked/inside.txt"];
+    let root = indexed_root(&engine, &corpus, &files)?;
+    std::fs::remove_file(corpus.join("gone.txt"))?;
+    let control = engine.index_control();
+    let rebuild = || {
+        control
+            .reindex(ReindexScope::Root(root.id.clone()))
+            .map(seeky_engine::indexing::JobHandle::wait)
+    };
+
+    let Some(locked) = UnreadableFolder::new(&corpus.join("locked"))? else {
+        eprintln!("reconcile: this user can read every folder");
+        return Ok(());
+    };
+    let summary = rebuild()?;
+    assert_eq!(summary.removed, 1, "{summary:?}");
+    assert!(engine.file_id_for_test(&root.id, "gone.txt")?.is_none());
+    assert!(
+        engine
+            .file_id_for_test(&root.id, "locked/inside.txt")?
+            .is_some()
+    );
+    drop(locked);
+
+    // The root itself is there and cannot be read.
+    let locked = UnreadableFolder::new(&corpus)?;
+    assert!(locked.is_some());
+    let summary = rebuild()?;
+    assert_eq!(summary.removed, 0, "{summary:?}");
+    drop(locked);
+    assert!(engine.file_id_for_test(&root.id, "kept.txt")?.is_some());
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007 §7 Q11: a change that is reported after the whole root is gone does
+// not say that its file is gone.
+#[test]
+fn a_change_below_a_root_that_is_not_there_removes_nothing() -> common::TestResult {
+    let test_dir = TestDir::new("reconcile-change-root-gone")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let folder = test_dir.join("away");
+    let root = indexed_root(&engine, &folder, &["river.txt"])?;
+    let index_river = || {
+        engine
+            .index_control()
+            .reindex(ReindexScope::Path {
+                root: root.id.clone(),
+                rel_path: RelPath("river.txt".to_string()),
+            })
+            .map(seeky_engine::indexing::JobHandle::wait)
+    };
+    let report = |kind| {
+        engine.submit_index_change_for_test(FileChangeEvent {
+            root_id: root.id.clone(),
+            rel_path: RelPath("river.txt".to_string()),
+            kind,
+            observed_at_ms: seeky_engine::indexing::now_ms(),
+            file_key: None,
+        });
+        engine.wait_for_changes_for_test(Duration::from_secs(30))
+    };
+    let renamed = || ChangeKind::Renamed {
+        from: RelPath("river.txt".to_string()),
+    };
+    std::fs::rename(&folder, test_dir.join("unplugged"))?;
+    index_river()?;
+    assert!(report(ChangeKind::Removed) && report(renamed()));
+    assert!(engine.file_id_for_test(&root.id, "river.txt")?.is_some());
+
+    std::fs::rename(test_dir.join("unplugged"), &folder)?;
+    std::fs::remove_file(folder.join("river.txt"))?;
+    index_river()?;
+    assert!(engine.file_id_for_test(&root.id, "river.txt")?.is_none());
     engine.shutdown()?;
     Ok(())
 }

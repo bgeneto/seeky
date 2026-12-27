@@ -11,10 +11,10 @@ mod common;
 
 use common::TestDir;
 use seeky_core::{
-    FileId, FileSet, FilenameQuery, IndexKind, LexicalQuery, Modality, PassageId, QueryVector,
-    Scored, UnitFilter, UnitRef,
+    FileId, FileSet, FilenameQuery, IndexKind, LexicalQuery, Modality, NameHit, PassageId,
+    QueryVector, Scored, UnitFilter, UnitRef, WordStart,
 };
-use seeky_store::{Store, WriteCommand};
+use seeky_store::{ReadSnapshot, Store, WriteCommand};
 
 /// Synthetic corpus: six files in one whole-second batch.
 fn seeded() -> Result<(TestDir, Store), Box<dyn std::error::Error>> {
@@ -58,6 +58,38 @@ fn assert_contract<U: Ord + std::fmt::Debug>(hits: &[Scored<U>], limit: usize) {
     }
 }
 
+/// R21 invariants for the filename backend.
+fn assert_name_contract(hits: &[NameHit], limit: usize) {
+    let scored: Vec<Scored<FileId>> = hits
+        .iter()
+        .map(|hit| Scored {
+            unit: hit.file,
+            score: hit.score,
+        })
+        .collect();
+    assert_contract(&scored, limit);
+}
+
+/// The first passages of the files that have one.
+fn first_passages(snapshot: &ReadSnapshot, files: &[FileId]) -> Vec<PassageId> {
+    files
+        .iter()
+        .filter_map(|&file| common::first_passage(snapshot, file).expect("first passage"))
+        .collect()
+}
+
+/// The title of a file.
+fn title_of(snapshot: &ReadSnapshot, file: FileId) -> String {
+    snapshot
+        .hydrate_files(&[file])
+        .expect("hydrate")
+        .units
+        .into_iter()
+        .next()
+        .expect("file")
+        .title
+}
+
 fn all_files(store: &Store) -> Vec<FileId> {
     store
         .read()
@@ -79,13 +111,11 @@ mod backend_conformance {
         let index = snapshot.lexical()?.expect("lexical backend");
         assert_eq!(index.descriptor().kind, IndexKind::Lexical);
         assert!(index.descriptor().supports_pushdown);
-        let query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
-        let first = index.search(&query, UnitFilter::All, 2)?;
+        let query = LexicalQuery::of_words("alpha", WordStart::Typing);
+        let first = index.search(&query, UnitFilter::All, 2)?.passages;
         assert_contract(&first, 2);
         assert_eq!(first.len(), 2);
-        let second = index.search(&query, UnitFilter::All, 2)?;
+        let second = index.search(&query, UnitFilter::All, 2)?.passages;
         assert_eq!(first, second, "identical snapshot and input must agree");
         // Every returned passage is committed in this snapshot.
         let hydrated = seeky_core::Hydration::hydrate(
@@ -102,13 +132,12 @@ mod backend_conformance {
         // SPEC-0006-R21: only units committed at or before the snapshot.
         let (_dir, store) = seeded()?;
         let before = store.read()?;
-        let query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
+        let query = LexicalQuery::of_words("alpha", WordStart::Typing);
         let old_hits = before
             .lexical()?
             .expect("lexical")
-            .search(&query, UnitFilter::All, 20)?;
+            .search(&query, UnitFilter::All, 20)?
+            .passages;
         assert_eq!(old_hits.len(), 6);
         let victim = all_files(&store)[0];
         store
@@ -119,13 +148,15 @@ mod backend_conformance {
         let new_hits = after
             .lexical()?
             .expect("lexical")
-            .search(&query, UnitFilter::All, 20)?;
+            .search(&query, UnitFilter::All, 20)?
+            .passages;
         assert_eq!(new_hits.len(), 5);
         // The pinned snapshot still serves the deleted unit.
         let pinned = before
             .lexical()?
             .expect("lexical")
-            .search(&query, UnitFilter::All, 20)?;
+            .search(&query, UnitFilter::All, 20)?
+            .passages;
         assert_eq!(pinned, old_hits);
         Ok(())
     }
@@ -138,26 +169,17 @@ mod backend_conformance {
         let index = snapshot.filename()?.expect("filename backend");
         assert_eq!(index.descriptor().kind, IndexKind::Filename);
         let query = FilenameQuery::substring("alpha");
-        let hits = index.search(&query, UnitFilter::All, 20)?;
-        assert_contract(&hits, 20);
+        let hits = index.search(&query, UnitFilter::All, 20)?.files;
+        assert_name_contract(&hits, 20);
         assert_eq!(hits.len(), 6);
         let title_order: Vec<String> = hits
             .iter()
-            .map(|hit| {
-                snapshot
-                    .hydrate_files(&[hit.unit])
-                    .expect("hydrate")
-                    .units
-                    .into_iter()
-                    .next()
-                    .expect("file")
-                    .title
-            })
+            .map(|hit| title_of(&snapshot, hit.file))
             .collect();
         let mut expected = title_order.clone();
         expected.sort();
         assert_eq!(title_order, expected, "same second: title ascending");
-        let again = index.search(&query, UnitFilter::All, 20)?;
+        let again = index.search(&query, UnitFilter::All, 20)?.files;
         assert_eq!(hits, again);
         Ok(())
     }
@@ -196,17 +218,15 @@ mod backend_conformance {
         let allowed = FileSet::new(vec![files[4], files[5]]);
 
         let lexical = snapshot.lexical()?.expect("lexical");
-        let lexical_query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
-        let unfiltered = lexical.search(&lexical_query, UnitFilter::All, 20)?;
-        let pushed = lexical.search(&lexical_query, UnitFilter::Files(&allowed), 2)?;
+        let lexical_query = LexicalQuery::of_words("alpha", WordStart::Typing);
+        let unfiltered = lexical
+            .search(&lexical_query, UnitFilter::All, 20)?
+            .passages;
+        let pushed = lexical
+            .search(&lexical_query, UnitFilter::Files(&allowed), 2)?
+            .passages;
         assert_eq!(pushed.len(), 2);
-        let allowed_passages: Vec<PassageId> =
-            seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[files[4], files[5]])?
-                .into_iter()
-                .flatten()
-                .collect();
+        let allowed_passages = first_passages(&snapshot, &[files[4], files[5]]);
         assert!(
             pushed
                 .iter()
@@ -225,10 +245,12 @@ mod backend_conformance {
 
         let filename = snapshot.filename()?.expect("filename");
         let filename_query = FilenameQuery::substring("alpha");
-        let pushed = filename.search(&filename_query, UnitFilter::Files(&allowed), 2)?;
+        let pushed = filename
+            .search(&filename_query, UnitFilter::Files(&allowed), 2)?
+            .files;
         assert_eq!(pushed.len(), 2);
-        assert_eq!(pushed[0].unit, files[4], "poc order, no post-filter");
-        assert_eq!(pushed[1].unit, files[5]);
+        assert_eq!(pushed[0].file, files[4], "poc order, no post-filter");
+        assert_eq!(pushed[1].file, files[5]);
 
         let vector = snapshot.vector(Modality::Text)?.expect("vector");
         let values = [1.0_f32, 0.0, 0.0, 0.0];
@@ -239,12 +261,10 @@ mod backend_conformance {
         let all = vector.search(&query, UnitFilter::All, 20)?;
         let pushed = vector.search(&query, UnitFilter::Files(&allowed), 2)?;
         assert_eq!(pushed.len(), 2);
-        let allowed_units: Vec<UnitRef> =
-            seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[files[4], files[5]])?
-                .into_iter()
-                .flatten()
-                .map(UnitRef::Passage)
-                .collect();
+        let allowed_units: Vec<UnitRef> = first_passages(&snapshot, &[files[4], files[5]])
+            .into_iter()
+            .map(UnitRef::Passage)
+            .collect();
         assert_eq!(
             pushed,
             all.iter()
@@ -269,9 +289,7 @@ mod backend_conformance {
         let lexical = snapshot.lexical()?.expect("lexical");
         let filename = snapshot.filename()?.expect("filename");
         let vector = snapshot.vector(Modality::Text)?.expect("vector");
-        let lexical_query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
+        let lexical_query = LexicalQuery::of_words("alpha", WordStart::Typing);
         let filename_query = FilenameQuery::substring("alpha");
         let values = [1.0_f32, 0.25, 0.0, 0.0];
         let vector_query = QueryVector {
@@ -287,14 +305,17 @@ mod backend_conformance {
             let keep = (state >> 8) as usize % (files.len() + 1);
             let allowed = FileSet::new(files.iter().copied().take(keep).collect());
             let filter = UnitFilter::Files(&allowed);
-            let lexical_hits = lexical.search(&lexical_query, filter, limit)?;
+            let lexical_hits = lexical.search(&lexical_query, filter, limit)?.passages;
             assert_contract(&lexical_hits, limit);
-            assert_eq!(lexical_hits, lexical.search(&lexical_query, filter, limit)?);
-            let filename_hits = filename.search(&filename_query, filter, limit)?;
-            assert_contract(&filename_hits, limit);
+            assert_eq!(
+                lexical_hits,
+                lexical.search(&lexical_query, filter, limit)?.passages
+            );
+            let filename_hits = filename.search(&filename_query, filter, limit)?.files;
+            assert_name_contract(&filename_hits, limit);
             assert_eq!(
                 filename_hits,
-                filename.search(&filename_query, filter, limit)?
+                filename.search(&filename_query, filter, limit)?.files
             );
             let vector_hits = vector.search(&vector_query, filter, limit)?;
             assert_contract(&vector_hits, limit);
@@ -341,21 +362,24 @@ mod lexical_variant_conformance {
         let index = snapshot.lexical()?.expect("lexical backend");
         assert_eq!(index.descriptor().backend, "fts5-trigram");
         assert!(index.descriptor().supports_pushdown);
-        let query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
-        let first = index.search(&query, UnitFilter::All, 2)?;
+        let query = LexicalQuery::of_words("alpha", WordStart::Typing);
+        let first = index.search(&query, UnitFilter::All, 2)?.passages;
         assert_contract(&first, 2);
         assert_eq!(first.len(), 2);
-        assert_eq!(first, index.search(&query, UnitFilter::All, 2)?);
+        assert_eq!(first, index.search(&query, UnitFilter::All, 2)?.passages);
         let hydrated = seeky_core::Hydration::hydrate(
             &snapshot,
             &first.iter().map(|hit| hit.unit).collect::<Vec<_>>(),
         )?;
         assert_eq!(hydrated.len(), first.len());
         // A limit of zero and an off-by-one limit keep the contract.
-        assert!(index.search(&query, UnitFilter::All, 0)?.is_empty());
-        assert_eq!(index.search(&query, UnitFilter::All, 6)?.len(), 6);
+        assert!(
+            index
+                .search(&query, UnitFilter::All, 0)?
+                .passages
+                .is_empty()
+        );
+        assert_eq!(index.search(&query, UnitFilter::All, 6)?.passages.len(), 6);
         Ok(())
     }
 
@@ -368,17 +392,13 @@ mod lexical_variant_conformance {
         let files = all_files(&store);
         let allowed = FileSet::new(vec![files[4], files[5]]);
         let index = snapshot.lexical()?.expect("lexical");
-        let query = LexicalQuery {
-            text: "\"alpha\"*".into(),
-        };
-        let unfiltered = index.search(&query, UnitFilter::All, 20)?;
-        let pushed = index.search(&query, UnitFilter::Files(&allowed), 2)?;
+        let query = LexicalQuery::of_words("alpha", WordStart::Typing);
+        let unfiltered = index.search(&query, UnitFilter::All, 20)?.passages;
+        let pushed = index
+            .search(&query, UnitFilter::Files(&allowed), 2)?
+            .passages;
         assert_eq!(pushed.len(), 2);
-        let allowed_passages: Vec<PassageId> =
-            seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[files[4], files[5]])?
-                .into_iter()
-                .flatten()
-                .collect();
+        let allowed_passages = first_passages(&snapshot, &[files[4], files[5]]);
         assert_eq!(
             pushed,
             unfiltered
@@ -426,17 +446,20 @@ fn as_built_backends_declare_pushdown() -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
-/// The filename channel feeds the same unit space as the other channels only
-/// through the ordinal-0 mapping the caller owns (SPEC-0006-R23).
+/// The filename channel feeds the same unit space as the other channels: a hit
+/// carries the ordinal-0 passage of its file (SPEC-0006-R23, R72).
 #[test]
 fn filename_hits_map_to_ordinal_zero_passages() -> Result<(), Box<dyn std::error::Error>> {
     let (_dir, store) = seeded()?;
     let snapshot = store.read()?;
-    let files = all_files(&store);
-    let passages = seeky_core::Hydration::ordinal_zero_passages(&snapshot, &files)?;
-    assert_eq!(passages.len(), files.len());
-    for passage in passages {
-        let passage = passage.expect("ordinal-0 passage");
+    let filename = snapshot.filename()?.expect("filename");
+    let hits = filename
+        .search(&FilenameQuery::substring("alpha"), UnitFilter::All, 20)?
+        .files;
+    assert_eq!(hits.len(), all_files(&store).len());
+    for hit in hits {
+        let passage = hit.unit.passage().expect("ordinal-0 passage");
+        assert_eq!(first_passages(&snapshot, &[hit.file]), [passage]);
         assert!(snapshot.hydrate_passages(&[passage])?.units[0].ordinal == 0);
     }
     Ok(())
@@ -449,12 +472,11 @@ fn zero_depth_returns_no_hits() -> Result<(), Box<dyn std::error::Error>> {
     let (_dir, store) = seeded()?;
     let snapshot = store.read()?;
     let lexical = snapshot.lexical()?.expect("lexical");
-    let lexical_query = LexicalQuery {
-        text: "\"alpha\"*".into(),
-    };
+    let lexical_query = LexicalQuery::of_words("alpha", WordStart::Typing);
     assert!(
         lexical
             .search(&lexical_query, UnitFilter::All, 0)?
+            .passages
             .is_empty()
     );
     let filename = snapshot.filename()?.expect("filename");
@@ -462,6 +484,7 @@ fn zero_depth_returns_no_hits() -> Result<(), Box<dyn std::error::Error>> {
     assert!(
         filename
             .search(&filename_query, UnitFilter::All, 0)?
+            .files
             .is_empty()
     );
     Ok(())
@@ -505,23 +528,16 @@ fn filename_substring_mode_keeps_the_as_built_order() -> Result<(), Box<dyn std:
     // Newer partial/substring match (`cópia 12026031` matches `2026031`) ranks
     // ahead of older full-coverage match (`relatorio manutencao 2026031`),
     // preserving the as-built `modified DESC, title, id` order.
-    let hits = filename.search(
-        &FilenameQuery::substring("relatorio manutencao 2026031"),
-        UnitFilter::All,
-        10,
-    )?;
+    let hits = filename
+        .search(
+            &FilenameQuery::substring("relatorio manutencao 2026031"),
+            UnitFilter::All,
+            10,
+        )?
+        .files;
     let titles: Vec<String> = hits
         .iter()
-        .map(|hit| {
-            snapshot
-                .hydrate_files(&[hit.unit])
-                .expect("hydrate")
-                .units
-                .into_iter()
-                .next()
-                .expect("file")
-                .title
-        })
+        .map(|hit| title_of(&snapshot, hit.file))
         .collect();
     assert_eq!(
         titles,
@@ -533,15 +549,137 @@ fn filename_substring_mode_keeps_the_as_built_order() -> Result<(), Box<dyn std:
     );
 
     // SPEC-0006-R45: `Substring` still folds Unicode case and diacritics in Rust.
-    let folded = filename.search(&FilenameQuery::substring("prestacao"), UnitFilter::All, 10)?;
+    let folded = filename
+        .search(&FilenameQuery::substring("prestacao"), UnitFilter::All, 10)?
+        .files;
     assert_eq!(folded.len(), 1);
-    let title = snapshot
-        .hydrate_files(&[folded[0].unit])?
-        .units
-        .into_iter()
-        .next()
-        .expect("file")
-        .title;
-    assert_eq!(title, "PRESTAÇÃO");
+    assert_eq!(title_of(&snapshot, folded[0].file), "PRESTAÇÃO");
+    Ok(())
+}
+
+/// The names answer for any file of the index, with or without text, from the
+/// state that the search read (SPEC-0006-R75).
+#[test]
+fn a_file_without_text_gives_the_counts_of_its_name() -> Result<(), Box<dyn std::error::Error>> {
+    // SPEC-0006-R75
+    let dir = TestDir::new()?;
+    let store = common::open(&dir)?;
+    let root = common::add_root(&store, dir.path())?;
+    let picture = dir.join("ferias na praia.png");
+    let contract = dir.join("contrato.txt");
+    common::write_file(&store, &root, &picture, "ferias na praia", "")?;
+    common::write_file(&store, &root, &contract, "contrato", "ferias ferias")?;
+
+    let snapshot = store.read()?;
+    let picture = snapshot.file_ids_under_path(&root, &picture)?[0];
+    let contract = snapshot.file_ids_under_path(&root, &contract)?[0];
+    let index = snapshot.filename()?.expect("filename backend");
+    let answer = index.search(&FilenameQuery::scored("ferias"), UnitFilter::All, 20)?;
+    drop(snapshot);
+    let evidence = answer.evidence.clone().expect("evidence");
+
+    // A later commit changes nothing of what the evidence says.
+    let later = dir.join("ferias.txt");
+    common::write_file(&store, &root, &later, "ferias", "")?;
+
+    // A file without text has its counts, and one without the word too.
+    let counts = evidence.counts(&[picture, contract, FileId(i64::MAX)])?;
+    assert_eq!((counts.files, counts.average_words), (2, 2.0));
+    assert_eq!(counts.with, [1]);
+    assert_eq!(counts.words, [3, 1, 0]);
+    assert_eq!(counts.in_names, [1, 0, 0]);
+    assert_eq!(counts.in_folders, [0, 0, 0]);
+    // Only how much there is reaches a log (SPEC-0017).
+    let logged = format!("{answer:?} {counts:?}");
+    assert!(!logged.contains("ferias"), "{logged}");
+
+    // The next search reads the new state.
+    let snapshot = store.read()?;
+    let index = snapshot.filename()?.expect("filename backend");
+    let answer = index.search(&FilenameQuery::scored("ferias"), UnitFilter::All, 20)?;
+    let counts = answer.evidence.expect("evidence").counts(&[])?;
+    assert_eq!((counts.files, counts.with.as_slice()), (3, &[2][..]));
+    // The substring mode reads no table.
+    let answer = index.search(&FilenameQuery::substring("ferias"), UnitFilter::All, 20)?;
+    assert!(answer.evidence.is_none());
+    Ok(())
+}
+
+/// Every file has its name in the table, with or without a passage, and each
+/// file is there once (SPEC-0006-R72).
+#[test]
+fn a_file_without_text_is_in_the_table_of_names() -> Result<(), Box<dyn std::error::Error>> {
+    // SPEC-0006-R72
+    let dir = TestDir::new()?;
+    let store = common::open(&dir)?;
+    let root = common::add_root(&store, dir.path())?;
+    let picture = dir.join("ferias praia.png");
+    let contract = dir.join("ferias contrato.txt");
+    common::write_file(&store, &root, &picture, "ferias praia", "")?;
+    let content = "primeira linha\nsegunda linha";
+    common::write_file(&store, &root, &contract, "ferias contrato", content)?;
+
+    let snapshot = store.read()?;
+    let picture = snapshot.file_ids_under_path(&root, &picture)?[0];
+    let contract_file = snapshot.file_ids_under_path(&root, &contract)?[0];
+    let first = common::first_passage(&snapshot, contract_file)?.expect("a passage");
+    drop(snapshot);
+    // A second chunking gives the file another passage with the ordinal 0.
+    common::raw(&dir).execute_batch(
+        "INSERT INTO chunkings (id, chunking_key, recipe) VALUES (99, 'other', '{}');
+         INSERT INTO passages (file_id, chunking_id, ordinal, text_zstd,
+                               start_offset, end_offset)
+         SELECT file_id, 99, 0, text_zstd, start_offset, end_offset
+         FROM passages WHERE ordinal = 0;",
+    )?;
+
+    let names = |store: &Store| -> Result<Vec<(FileId, UnitRef)>, Box<dyn std::error::Error>> {
+        let snapshot = store.read()?;
+        let index = snapshot.filename()?.expect("filename backend");
+        let hits = index
+            .search(&FilenameQuery::scored("ferias"), UnitFilter::All, 20)?
+            .files;
+        let mut names: Vec<(FileId, UnitRef)> =
+            hits.iter().map(|hit| (hit.file, hit.unit)).collect();
+        names.sort();
+        Ok(names)
+    };
+    assert_eq!(
+        names(&store)?,
+        [
+            (picture, UnitRef::File(picture)),
+            (contract_file, UnitRef::Passage(first)),
+        ]
+    );
+
+    // The context of the file as a unit: its record, and no text.
+    let snapshot = store.read()?;
+    let contexts = seeky_core::Hydration::hydrate_files(&snapshot, &[contract_file, picture])?;
+    assert_eq!(
+        contexts
+            .iter()
+            .map(|context| (context.unit, context.title.as_str(), context.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (UnitRef::File(contract_file), "ferias contrato", ""),
+            (UnitRef::File(picture), "ferias praia", ""),
+        ]
+    );
+    assert_eq!(contexts[1].ext, "png");
+    assert_eq!(
+        contexts[1].path,
+        dir.join("ferias praia.png").to_string_lossy()
+    );
+    drop(snapshot);
+
+    // A file that loses its passages keeps its name.
+    common::write_file(&store, &root, &contract, "ferias contrato", "")?;
+    assert_eq!(
+        names(&store)?,
+        [
+            (picture, UnitRef::File(picture)),
+            (contract_file, UnitRef::File(contract_file)),
+        ]
+    );
     Ok(())
 }

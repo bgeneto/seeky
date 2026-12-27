@@ -9,7 +9,10 @@
 mod common;
 
 use common::*;
-use seeky_core::{PassageId, UnitRef};
+use seeky_core::{
+    GenerationId, JobErrorKind, JobOutcome, JobState, JobTrigger, Lane, NewJob, PassageId, RelPath,
+    UnitRef,
+};
 
 /// Embed the given passages of the active text generation.
 fn embed_passages(
@@ -424,5 +427,193 @@ fn move_file_updates_root_and_coverage() -> TestResult {
     assert_eq!(of(&first).passages_total, 0);
     assert_eq!(of(&second).passages_total, 3);
     assert_eq!(of(&second).passages_embedded, 3, "vectors moved too");
+    Ok(())
+}
+
+/// Enqueue one job, and end it when `outcome` says how.
+fn add_job(
+    store: &seeky_store::Store,
+    root: &str,
+    rel_path: &str,
+    (lane, generation): (Lane, GenerationId),
+    outcome: Option<JobOutcome>,
+) -> TestResult {
+    store
+        .writer()
+        .submit(seeky_store::WriteCommand::EnqueueJobs(vec![NewJob {
+            root_id: root.to_string(),
+            rel_path: RelPath(rel_path.to_string()),
+            lane,
+            generation,
+            trigger: JobTrigger::Watcher,
+            priority: 0,
+            enqueued_at_ms: 1,
+        }]))?
+        .wait()?;
+    if let Some(outcome) = outcome {
+        let job = store
+            .read()?
+            .job_row(root, rel_path, lane, generation)?
+            .expect("job row");
+        store
+            .writer()
+            .submit(seeky_store::WriteCommand::FinishJob {
+                id: job.id,
+                outcome,
+            })?
+            .wait()?;
+    }
+    Ok(())
+}
+
+// SPEC-0007-R52, SPEC-0013-R19: the ended jobs move with a file, so the numbers
+// of both roots that depend on them are right after the move. A waiting job
+// stays for the caller, and an old record at the destination goes.
+#[test]
+fn a_moved_file_takes_its_ended_jobs_to_the_counts_of_the_new_root() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let first = add_root(&store, &test_dir.join("first"))?;
+    let second = add_root(&store, &test_dir.join("second"))?;
+    store.ensure_text_generation(semantic_recipe(4))?;
+    let generation = store.read()?.text().expect("text generation").generation;
+    let code = test_dir.join("first").join("tool.rs");
+    write_file(
+        &store,
+        &first,
+        &code,
+        "tool",
+        "fn first() {}\nfn second() {}",
+    )?;
+    write_file(
+        &store,
+        &first,
+        &test_dir.join("first").join("blank.txt"),
+        "blank",
+        "",
+    )?;
+    // One passage of the source file is left out on purpose (ADR-0075), and
+    // the done job says so.
+    embed_passages(&store, &passage_ids(&store, &first, &code)[..1])?;
+
+    let fast = (Lane::Fast, GenerationId(0));
+    let semantic = (Lane::Semantic, generation);
+    let skipped = |reason| Some(JobOutcome::Skipped { reason });
+    let done = Some(JobOutcome::Done {
+        passages: 2,
+        embedded: 1,
+        cached: 0,
+    });
+    add_job(&store, &first, "tool.rs", semantic, done)?;
+    add_job(
+        &store,
+        &first,
+        "blank.txt",
+        fast,
+        skipped(JobErrorKind::Empty),
+    )?;
+    add_job(&store, &first, "blank.txt", semantic, None)?;
+    // Work that waits at the destination gives way to an ended job.
+    add_job(&store, &second, "tool.rs", semantic, None)?;
+    // What is left of earlier files at the destination.
+    add_job(
+        &store,
+        &second,
+        "blank.txt",
+        fast,
+        skipped(JobErrorKind::Corrupt),
+    )?;
+    add_job(
+        &store,
+        &second,
+        "blank.txt",
+        semantic,
+        skipped(JobErrorKind::Corrupt),
+    )?;
+
+    let readings = |store: &seeky_store::Store| -> Result<_, Box<dyn std::error::Error>> {
+        let passages: Vec<(String, u64, u64)> = store
+            .root_coverage()?
+            .into_iter()
+            .map(|root| (root.root_id, root.passages_embedded, root.passages_total))
+            .collect();
+        let skipped: Vec<(JobErrorKind, u64)> = store.read()?.coverage()?[0]
+            .skipped_reasons
+            .iter()
+            .map(|row| (row.reason, row.files))
+            .collect();
+        Ok((passages, skipped))
+    };
+    let expected = |of_first: u64, of_second: u64| {
+        let mut passages = vec![
+            (first.clone(), of_first, of_first),
+            (second.clone(), of_second, of_second),
+        ];
+        passages.sort();
+        (passages, vec![(JobErrorKind::Empty, 1)])
+    };
+    assert_eq!(readings(&store)?, expected(1, 0));
+
+    for name in ["tool.rs", "blank.txt"] {
+        let id = store
+            .read()?
+            .file_id_by_rel_path(&first, name)?
+            .expect("file row");
+        let path = test_dir.join("second").join(name);
+        store
+            .writer()
+            .submit(seeky_store::WriteCommand::MoveFile {
+                id,
+                root_id: second.clone(),
+                rel_path: name.to_string(),
+                path: path.to_string_lossy().to_string(),
+            })?
+            .wait()?;
+    }
+
+    assert_eq!(readings(&store)?, expected(0, 1));
+    let snapshot = store.read()?;
+    let state = |root: &str, rel_path: &str, (lane, generation): (Lane, GenerationId)| {
+        snapshot
+            .job_row(root, rel_path, lane, generation)
+            .unwrap()
+            .map(|job| (job.state, job.last_error))
+    };
+    assert_eq!(state(&first, "tool.rs", semantic), None);
+    assert_eq!(state(&first, "blank.txt", fast), None);
+    assert_eq!(
+        state(&first, "blank.txt", semantic),
+        Some((JobState::Pending, None))
+    );
+    assert_eq!(
+        state(&second, "blank.txt", fast),
+        Some((JobState::Skipped, Some(JobErrorKind::Empty)))
+    );
+    assert_eq!(state(&second, "blank.txt", semantic), None);
+    let done = Some((JobState::Done, None));
+    assert_eq!(state(&second, "tool.rs", semantic), done);
+    drop(snapshot);
+
+    // The same place again, written another way: the jobs are still there.
+    let id = store
+        .read()?
+        .file_id_by_rel_path(&second, "tool.rs")?
+        .expect("file row");
+    store
+        .writer()
+        .submit(seeky_store::WriteCommand::RenameFile {
+            id,
+            rel_path: "tool.rs".to_string(),
+            path: test_dir
+                .join("second")
+                .join("Tool.rs")
+                .to_string_lossy()
+                .to_string(),
+        })?
+        .wait()?;
+    let job = store
+        .read()?
+        .job_row(&second, "tool.rs", Lane::Semantic, generation)?;
+    assert_eq!(job.map(|job| (job.state, job.last_error)), done);
     Ok(())
 }

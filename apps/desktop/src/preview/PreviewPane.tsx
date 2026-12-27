@@ -6,9 +6,17 @@
 // It renders the pure modules' view models and dispatches intents; it builds
 // no markup from the snippet or context (text is always rendered as text nodes),
 // derives no locator from offsets, and calls no IPC directly.
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  followPassage,
+  Requests,
+  usePassageScroll,
+  type LastRequests,
+  type Passage,
+} from "./reasons.ts";
 import type {
   HitSnippet,
+  Mark,
   PreviewInfo,
   SearchHit,
   TextContextWindow,
@@ -17,11 +25,14 @@ import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { cleanPath, basename, parentPath } from "../lib/paths.ts";
 import type { DocumentView } from "../types.ts";
+import { copiesView } from "../search/copies.ts";
 import { matchTags } from "../search/emissions.ts";
+import { isFileOnly, noTextKey } from "../search/noText.ts";
 import { partialReasonKey } from "../search/partial.ts";
 import { isOfficePreviewMode, previewMode } from "./adapters.ts";
 import { HtmlPreview, type FetchPreviewHtml } from "./HtmlPreview.tsx";
 import { placeLabel } from "./locator.ts";
+import { passagePlace } from "./passage.ts";
 import {
   MarkdownPreview,
   type FetchPreviewMarkdown,
@@ -31,9 +42,9 @@ import { OfficePreview, type FetchPreviewOffice } from "./OfficePreview.tsx";
 import {
   clampPage,
   createPreviewPageCache,
-  extractHighlightTerms,
   initialPreviewPage,
   MIN_PREVIEW_PAGE_WIDTH,
+  NO_MARKS,
   widthBucket,
   type PreviewPageCache,
   type PreviewZoom,
@@ -43,7 +54,6 @@ import {
   type FetchPreviewPage,
   type FetchPreviewPageHighlights,
 } from "./PreviewPage.tsx";
-import { relevancePercent } from "./relevance.ts";
 import {
   highlightLabel,
   segmentClass,
@@ -55,6 +65,12 @@ export type PreviewPaneProps = {
   hit: SearchHit;
   /** The `HitSnippet` aligned to this hit in the current emission, if any. */
   snippet: HitSnippet | null;
+  /** The words to mark, from the update whose results are shown (R76). */
+  marks?: readonly Mark[];
+  /** Whether that update is the last list of its search (R137). */
+  final?: boolean;
+  /** Whether a list can still bring the snippet of the row (R137). */
+  searching?: boolean;
   /** The surrounding document metadata/text fallback, when the shell offered it. */
   document: DocumentView | null;
   /** Backend-projected neighbor-passage context window (SPEC-0002-R63). */
@@ -76,11 +92,17 @@ export type PreviewPaneProps = {
   onClose: () => void;
   onOpen: () => void;
   onReveal: () => void;
+  /** The same two actions for another file with the same text (R132). */
+  onOpenCopy: (docId: string) => void;
+  onRevealCopy: (docId: string) => void;
 };
 
 export function PreviewPane({
   hit,
   snippet,
+  marks = NO_MARKS,
+  final = true,
+  searching = false,
   document: documentView,
   textContext = null,
   previewInfo = null,
@@ -93,14 +115,27 @@ export function PreviewPane({
   onClose,
   onOpen,
   onReveal,
+  onOpenCopy,
+  onRevealCopy,
 }: PreviewPaneProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
 
-  const hitKey = `${hit.doc_id}:${hit.chunk_id}`;
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
-  const detailsExpanded = expandedKey === hitKey;
+  // The page and the place of a passage stay while the row has it (R137).
+  const [held, setHeld] = useState<Passage | null>(null);
+  const passage = followPassage(held, hit, snippet, searching);
+  if (passage !== held) setHeld(passage);
 
+  // The view, the zoom, and the details belong to the document, so a better
+  // passage keeps them (R136).
+  const docKey = hit.doc_id;
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const detailsExpanded = expandedKey === docKey;
+
+  // A file without text shows its pages or says why it has no text (R131):
+  // there is no passage for any other preview, and no text to switch to.
+  const fileOnly = isFileOnly(hit);
+  const copies = copiesView(hit.copies);
   const adapterMode = previewMode(hit.ext);
   const officeMode = isOfficePreviewMode(adapterMode) ? adapterMode : null;
   const isSourceVisual =
@@ -113,14 +148,21 @@ export function PreviewPane({
   } | null>(null);
   const [pageChoice, setPageChoice] = useState<{
     key: string;
+    chunkId: number;
     page: number;
   } | null>(null);
+  // A new passage shows its own page, also when an earlier one comes back.
+  if (pageChoice?.key === docKey && pageChoice.chunkId !== passage.chunkId) {
+    setPageChoice(null);
+  }
   const [zoomChoice, setZoomChoice] = useState<{
     key: string;
     zoom: PreviewZoom;
   } | null>(null);
   const [visualFailedKey, setVisualFailedKey] = useState<string | null>(null);
 
+  // A document that is shown again is read again: its file may have changed.
+  const requests = useMemo<LastRequests>(() => new Map(), [docKey]);
   const pageCacheRef = useRef<PreviewPageCache | null>(null);
   if (pageCacheRef.current === null) {
     pageCacheRef.current = createPreviewPageCache(2);
@@ -137,25 +179,28 @@ export function PreviewPane({
     pageKind !== null &&
     pageCount >= 1 &&
     fetchPreviewPage !== undefined &&
-    visualFailedKey !== hitKey;
+    visualFailedKey !== docKey;
 
   const markdownAvailable =
+    !fileOnly &&
     adapterMode === "markdown" &&
     fetchPreviewMarkdown !== undefined &&
     (previewInfo === null || previewInfo.kind === "markdown") &&
-    visualFailedKey !== hitKey;
+    visualFailedKey !== docKey;
 
   const htmlAvailable =
+    !fileOnly &&
     adapterMode === "html" &&
     fetchPreviewHtml !== undefined &&
     (previewInfo === null || previewInfo.kind === "html") &&
-    visualFailedKey !== hitKey;
+    visualFailedKey !== docKey;
 
   const officeAvailable =
+    !fileOnly &&
     officeMode !== null &&
     fetchPreviewOffice !== undefined &&
     (previewInfo === null || previewInfo.kind === officeMode) &&
-    visualFailedKey !== hitKey;
+    visualFailedKey !== docKey;
 
   const visualAvailable =
     pageAvailable || markdownAvailable || htmlAvailable || officeAvailable;
@@ -163,49 +208,48 @@ export function PreviewPane({
   // Visual-capable hits default to visual mode once supported; explicit user
   // choice overrides between modes without losing hit state.
   const activeMode: "text" | "visual" = visualAvailable
-    ? modeChoice?.key === hitKey
+    ? !fileOnly && modeChoice?.key === docKey
       ? modeChoice.mode
       : "visual"
     : "text";
 
   const showUnavailableNotice =
+    !fileOnly &&
     supportsVisualMode &&
-    (visualFailedKey === hitKey ||
+    (visualFailedKey === docKey ||
       (previewInfo !== null && previewInfo.kind === "text") ||
-      (modeChoice?.key === hitKey &&
+      (modeChoice?.key === docKey &&
         modeChoice.mode === "visual" &&
         !visualAvailable));
 
   const currentZoom: PreviewZoom =
-    zoomChoice?.key === hitKey ? zoomChoice.zoom : "fit";
+    zoomChoice?.key === docKey ? zoomChoice.zoom : "fit";
   const currentPage = clampPage(
-    pageChoice?.key === hitKey
+    pageChoice?.key === docKey
       ? pageChoice.page
-      : initialPreviewPage(hit, snippet),
+      : initialPreviewPage(passage, passage.snippet),
     pageCount > 0 ? pageCount : 1,
   );
   const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
   const targetWidthPx = widthBucket(previewPaneWidth, dpr, currentZoom);
 
   const handleVisualFailed = useCallback(() => {
-    setVisualFailedKey(hitKey);
-  }, [hitKey]);
+    setVisualFailedKey(docKey);
+  }, [docKey]);
 
   const handleSwitchToText = useCallback(() => {
-    setModeChoice({ key: hitKey, mode: "text" });
-  }, [hitKey]);
+    setModeChoice({ key: docKey, mode: "text" });
+  }, [docKey]);
 
-  const highlightTerms = extractHighlightTerms(hit, snippet);
   // ADR-0089: sheet/row/slide hints come from the engine's locator only.
   const officeHints =
     officeMode === null
       ? null
-      : officePreviewHints(officeMode, snippet?.locator ?? null);
+      : officePreviewHints(officeMode, passage.snippet?.locator ?? null);
 
   // R51: the locator the engine supplied always wins; the v1 page field is
   // only a fallback, and neither is derived from an offset.
-  const place = placeLabel(snippet?.locator ?? null, hit.page);
-  const relevance = relevancePercent(hit.score);
+  const place = placeLabel(passage.snippet?.locator ?? null, passage.page);
   // The persisted projection is authoritative when the shell offered it;
   // otherwise the hit's additive flag carries the reason (ADR-0058 decision 9).
   const partialReason =
@@ -239,6 +283,8 @@ export function PreviewPane({
 
   /** The text context or snippet as text nodes and `<mark>`s; never HTML (R49). */
   const body = (): ReactNode => {
+    if (fileOnly) return t(noTextKey(hit.no_text));
+
     if (textContext !== null && textContext.aligned) {
       const nodes: ReactNode[] = [];
       if (textContext.leading_truncated) {
@@ -255,17 +301,17 @@ export function PreviewPane({
           </span>,
         );
       }
-      if (snippet !== null) {
-        nodes.push(
-          ...renderHighlightedSnippet(textContext.snippet, snippet.highlights),
-        );
-      } else {
-        nodes.push(
-          <span key="context-snippet" className="preview-context-snippet">
-            {textContext.snippet}
-          </span>,
-        );
-      }
+      nodes.push(
+        <span key="passage" className="preview-passage">
+          {snippet === null ? (
+            <span className="preview-context-snippet">
+              {textContext.snippet}
+            </span>
+          ) : (
+            renderHighlightedSnippet(textContext.snippet, snippet.highlights)
+          )}
+        </span>,
+      );
       if (textContext.after.length > 0) {
         nodes.push(
           <span key="context-after" className="preview-context-after">
@@ -324,8 +370,18 @@ export function PreviewPane({
     return documentView === null ? null : documentView.content.slice(0, 12000);
   };
 
+  // The Text view opens at the passage once its context is there.
+  const textRef = usePassageScroll<HTMLDivElement>(
+    textContext === null ? null : `${docKey}\0${passage.chunkId}`,
+    (body) =>
+      body.querySelector(".preview-passage") ??
+      // Another text than the context window: the passage is looked for.
+      passagePlace(body, passage.text, ".snippet-marker, .sr-only") ??
+      body.querySelector("mark"),
+  );
+
   return (
-    <>
+    <Requests.Provider value={requests}>
       <div className="preview-head">
         <div>
           <div className="preview-kicker">{t("preview.kicker")}</div>
@@ -349,7 +405,7 @@ export function PreviewPane({
           aria-label={t(
             detailsExpanded ? "preview.details.hide" : "preview.details.show",
           )}
-          onClick={() => setExpandedKey(detailsExpanded ? null : hitKey)}
+          onClick={() => setExpandedKey(detailsExpanded ? null : docKey)}
         >
           <span className="preview-details-summary">
             <span>{hit.ext.toUpperCase()}</span>
@@ -376,13 +432,6 @@ export function PreviewPane({
               <span className="preview-file">{basename(hit.path)}</span>
               <span className="preview-dir">{parentPath(hit.path)}</span>
             </div>
-            <div className="preview-meta">
-              {relevance !== null && (
-                <span>
-                  {t("preview.meta.relevance", { percent: relevance })}
-                </span>
-              )}
-            </div>
             {matchTags(hit).length > 0 && (
               <div className="preview-modes">
                 {t("preview.meta.matched", {
@@ -396,7 +445,47 @@ export function PreviewPane({
         )}
       </div>
 
-      {supportsVisualMode && (
+      {copies !== null && (
+        <section className="preview-copies">
+          <h4 id="preview-copies-title">{t("preview.copies.title")}</h4>
+          <ul aria-labelledby="preview-copies-title">
+            {copies.files.map((file) => {
+              const named = { name: file.name, folder: file.folder };
+              return (
+                <li key={file.docId}>
+                  <span className="preview-copy-place" title={file.path}>
+                    <span className="preview-file">{file.name}</span>
+                    <span className="preview-dir">{file.folder}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="link-button"
+                    aria-label={t("preview.copies.openNamed", named)}
+                    onClick={() => onOpenCopy(file.docId)}
+                  >
+                    {t("search.contextMenu.open")}
+                  </button>
+                  <button
+                    type="button"
+                    className="link-button"
+                    aria-label={t("preview.copies.revealNamed", named)}
+                    onClick={() => onRevealCopy(file.docId)}
+                  >
+                    {t("search.contextMenu.reveal")}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {copies.more > 0 && (
+            <p className="preview-copies-more">
+              {t("preview.copies.more", { count: copies.more })}
+            </p>
+          )}
+        </section>
+      )}
+
+      {supportsVisualMode && !fileOnly && (
         <div
           className="preview-mode-bar"
           role="group"
@@ -406,7 +495,7 @@ export function PreviewPane({
             type="button"
             className={`preview-mode-button${activeMode === "visual" ? " active" : ""}`}
             aria-pressed={activeMode === "visual"}
-            onClick={() => setModeChoice({ key: hitKey, mode: "visual" })}
+            onClick={() => setModeChoice({ key: docKey, mode: "visual" })}
           >
             {t(isSourceVisual ? "preview.mode.rendered" : "preview.mode.page")}
           </button>
@@ -414,7 +503,7 @@ export function PreviewPane({
             type="button"
             className={`preview-mode-button${activeMode === "text" ? " active" : ""}`}
             aria-pressed={activeMode === "text"}
-            onClick={() => setModeChoice({ key: hitKey, mode: "text" })}
+            onClick={() => setModeChoice({ key: docKey, mode: "text" })}
           >
             {t("preview.mode.text")}
           </button>
@@ -431,10 +520,15 @@ export function PreviewPane({
         </div>
       )}
 
-      {activeMode === "visual" &&
-      pageAvailable &&
-      pageKind !== null &&
-      fetchPreviewPage !== undefined ? (
+      {activeMode === "visual" && !passage.known ? (
+        // It opens at its passage, so it waits for it.
+        <div className="preview-page-loading" role="status">
+          {t("preview.source.loading")}
+        </div>
+      ) : activeMode === "visual" &&
+        pageAvailable &&
+        pageKind !== null &&
+        fetchPreviewPage !== undefined ? (
         <PreviewPage
           docId={hit.doc_id}
           title={hit.title}
@@ -446,12 +540,16 @@ export function PreviewPane({
           fetchPage={fetchPreviewPage}
           cache={pageCacheRef.current}
           fetchHighlights={fetchPreviewPageHighlights}
-          highlightTerms={highlightTerms}
+          marks={marks}
           onPageChange={(nextPage) =>
-            setPageChoice({ key: hitKey, page: nextPage })
+            setPageChoice({
+              key: docKey,
+              chunkId: passage.chunkId,
+              page: nextPage,
+            })
           }
           onZoomChange={(nextZoom) =>
-            setZoomChoice({ key: hitKey, zoom: nextZoom })
+            setZoomChoice({ key: docKey, zoom: nextZoom })
           }
           onPageFailed={handleVisualFailed}
         />
@@ -461,7 +559,9 @@ export function PreviewPane({
         <MarkdownPreview
           docId={hit.doc_id}
           fetchMarkdown={fetchPreviewMarkdown}
-          highlightTerms={highlightTerms}
+          marks={marks}
+          passageId={passage.chunkId}
+          passageText={passage.text}
           onSwitchToText={handleSwitchToText}
           onFailed={handleVisualFailed}
         />
@@ -472,7 +572,10 @@ export function PreviewPane({
           docId={hit.doc_id}
           title={hit.title}
           fetchHtml={fetchPreviewHtml}
-          highlightTerms={highlightTerms}
+          marks={marks}
+          passageId={passage.chunkId}
+          passageText={passage.text}
+          final={final}
           onSwitchToText={handleSwitchToText}
           onOpenFile={onOpen}
           onFailed={handleVisualFailed}
@@ -490,12 +593,16 @@ export function PreviewPane({
           rowHint={officeHints.rowHint}
           slideHint={officeHints.slideHint}
           fetchOffice={fetchPreviewOffice}
-          highlightTerms={highlightTerms}
+          marks={marks}
+          passageId={passage.chunkId}
+          passageText={passage.text}
           onSwitchToText={handleSwitchToText}
           onFailed={handleVisualFailed}
         />
       ) : (
-        <div className="preview-body">{body()}</div>
+        <div className="preview-body" ref={textRef}>
+          {body()}
+        </div>
       )}
 
       <div className="preview-foot">
@@ -509,6 +616,6 @@ export function PreviewPane({
           </button>
         </div>
       </div>
-    </>
+    </Requests.Provider>
   );
 }

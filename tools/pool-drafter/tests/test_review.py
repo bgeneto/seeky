@@ -171,6 +171,7 @@ def make_fixture(root: Path) -> dict:
                 "text": text,
                 "metadata": {
                     "relative_path": f"files/documents/secret/{doc}.txt",
+                    "source_set_id": "synthetic-office-v1",
                     "format": "txt",
                     "languages": ["en"],
                     "text_sha256": sha(text),
@@ -281,12 +282,16 @@ class PromptTests(ReviewFixture):
         # SPEC-0004-R20: the log is tied to the prompt text the reviewer saw.
         path = REPO_ROOT / "docs" / "benchmarks" / "judgment-review-prompt.md"
         text = path.read_text(encoding="utf-8")
-        block = text.split("<!-- PROMPT v1 BEGIN -->", 1)[1].split("<!-- PROMPT v1 END -->", 1)[0]
+        block = text.split("<!-- PROMPT v2 BEGIN -->", 1)[1].split("<!-- PROMPT v2 END -->", 1)[0]
         lines = block.strip("\n").split("\n")
         expected = hashlib.sha256(("\n".join(lines[1:-1]) + "\n").encode("utf-8")).hexdigest()
         self.assertEqual(self.prompt.sha256, expected)
-        self.assertEqual(self.prompt.version, "v1")
+        self.assertEqual(self.prompt.version, "v2")
         self.assertTrue(self.prompt.text.startswith("ROLE\nYou are an independent relevance assessor"))
+        # v2: what a reviewer of a pool is told about long files and files without text.
+        rules = " ".join(self.prompt.text.split())
+        self.assertIn("A long file may be sent in part", rules)
+        self.assertIn("A file without text has grade 0.", rules)
 
     def test_rubric_note_is_sent_only_when_given(self):
         # A plan decision's reading of the rubric reaches the reviewer only on request.
@@ -447,6 +452,19 @@ class ReplyTests(ReviewFixture):
     def test_accept_with_thinking_and_prose_is_parsed(self):
         reply = " thinkingchecking</think>Here it is: " + accept_reply("q1")
         self.assertEqual(parse_review_reply(reply, self.evidence("q1"))["verdict"], "accept")
+
+    def test_an_accept_that_lists_the_grades_of_the_draft_changes_nothing(self):
+        evidence = self.evidence("q1")
+        document = {"document_id": "doc-a", "draft_grade": 2, "grade": 2,
+                    "evidence_passage_ids": ["doc-a:p:b-0001"], "subtopic_labels": [], "reason": "covers it"}
+        passage = {"passage_id": "doc-a:p:b-0001", "draft_grade": 2, "grade": 2, "reason": "the answer"}
+        reply = {**json.loads(accept_reply("q1")), "document_grades": [document], "passage_grades": [passage]}
+        row = parse_review_reply(json.dumps(reply), evidence)
+        self.assertEqual((row["verdict"], row["document_grades"], row["passage_grades"]), ("accept", [], []))
+        # One other grade among them is a change, and an accept has none.
+        for changed in ({"passage_grades": [dict(passage, grade=1)]}, {"document_grades": [dict(document, grade=1)]}):
+            with self.subTest(changed), self.assertRaises(ReviewError):
+                parse_review_reply(json.dumps({**reply, **changed}), evidence)
 
     def test_json_inside_a_think_block_is_parsed(self):
         # A reasoning endpoint can leave the answer inside the think block;

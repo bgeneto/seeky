@@ -201,7 +201,7 @@ fn lexical_serves_while_vector_instance_rebuilds() -> TestResult {
         !snapshot.dense_available(),
         "the vector instance is invalid"
     );
-    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(lexical_ids(&snapshot, "alpha", 10)?.len(), 1);
     assert_eq!(filename_passage_ids(&snapshot, "alpha", 10)?.len(), 1);
     Ok(())
 }

@@ -215,6 +215,8 @@ mod tests {
         let request = SearchRequest {
             query: query.to_owned(),
             limit: Some(5),
+            utc_offset_minutes: None,
+            typing: false,
         };
         let response = engine.search(&request).expect("search");
         !response.hits.is_empty()
@@ -247,7 +249,7 @@ mod tests {
         assert_eq!(caught_up.map(|report| report.created), Some(1));
         assert!(wait_until(|| finds(&engine, "forecast")));
         assert_eq!(pauses(&engine), [None; 3]);
-        assert!(wait_until(|| engine.store_checks_ended()));
+        assert!(wait_until(|| engine.store_checks_ended_for_test()));
         engine.shutdown().expect("shutdown");
         assert!(scratch.stamp().is_file(), "a checked index is stamped");
     }
@@ -314,6 +316,36 @@ mod tests {
         engine.shutdown().expect("shutdown");
     }
 
+    // SPEC-0007-R64, SPEC-0006-R71, R81: the writer leaves a repair undone while
+    // the pages are unchecked. Nobody asks for it in a circle: it returns, and
+    // runs after the check.
+    #[test]
+    fn a_repair_waits_for_the_page_check_and_does_not_spin() {
+        let scratch = Scratch::killed("repairs");
+        std::fs::remove_dir_all(scratch.0.join("data")).expect("the index of an engine");
+        let data = scratch.0.join("data");
+        let store = Store::open(
+            seeky_store::StoreConfig::new(data.clone()),
+            Arc::new(seeky_store::VolumeDiskSpace::new(data)),
+        )
+        .expect("a store that no engine has repaired");
+        store.shutdown().expect("shutdown");
+        std::fs::remove_file(scratch.stamp()).expect("a clean stop leaves a stamp");
+
+        let release = hold_next_checks();
+        let engine = Arc::new(scratch.open());
+        let asked = Arc::clone(&engine);
+        let repair = std::thread::spawn(move || asked.repair_older_index_for_test().is_ok());
+        assert!(wait_until(|| repair.is_finished()), "it asks in a circle");
+        assert!(repair.join().expect("the repair"));
+        assert!(!engine.wait_for_backfills_for_test(Duration::ZERO));
+
+        release.send(()).expect("the checks wait");
+        assert!(engine.wait_for_backfills_for_test(PATIENCE));
+        let engine = Arc::into_inner(engine).expect("the repair has ended");
+        engine.shutdown().expect("shutdown");
+    }
+
     // SPEC-0007-R64, ADR-0096 decision 5: damage ends indexing for the run, and
     // nobody waits for work that cannot happen.
     #[test]
@@ -367,7 +399,7 @@ mod tests {
         assert!(!scratch.stamp().exists());
 
         let engine = scratch.open();
-        assert!(wait_until(|| engine.store_checks_ended()));
+        assert!(wait_until(|| engine.store_checks_ended_for_test()));
         assert_eq!(pauses(&engine), [None; 3]);
         engine.shutdown().expect("shutdown");
         assert!(scratch.stamp().is_file());

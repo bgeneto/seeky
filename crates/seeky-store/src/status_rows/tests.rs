@@ -25,7 +25,7 @@ impl crate::DiskSpace for FreeDisk {
     }
 }
 
-const NAMES: [&str; 4] = ["a.txt", "b.rs", "c.pdf", "d.rs"];
+const NAMES: [&str; 5] = ["a.txt", "b.rs", "c.pdf", "d.rs", "e.json"];
 const REASONS: [Option<PartialReason>; 3] = [
     None,
     Some(PartialReason::CharBudget),

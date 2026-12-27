@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "source_set_id": "desk-repository-v1",
+  "redistribution_class": "permissive-core",
+  "items": [
+    {
+      "source_item_id": "seeky-code-v1",
+      "origin": "repository",
+      "commit": "e064e169aae97f14ee9d0d8a31cb9872a6c18535",
+      "include": [
+        "crates/**/*.rs",
+        "crates/**/*.ts",
+        "crates/**/*.tsx",
+        "crates/**/*.py",
+        "crates/**/*.mjs",
+        "crates/**/*.js",
+        "crates/**/*.css",
+        "crates/**/*.ps1",
+        "crates/**/*.sql",
+        "apps/**/*.rs",
+        "apps/**/*.ts",
+        "apps/**/*.tsx",
+        "apps/**/*.py",
+        "apps/**/*.mjs",
+        "apps/**/*.js",
+        "apps/**/*.css",
+        "apps/**/*.ps1",
+        "apps/**/*.sql",
+        "tools/**/*.rs",
+        "tools/**/*.ts",
+        "tools/**/*.tsx",
+        "tools/**/*.py",
+        "tools/**/*.mjs",
+        "tools/**/*.js",
+        "tools/**/*.css",
+        "tools/**/*.ps1",
+        "tools/**/*.sql"
+      ],
+      "exclude": [
+        "**/fixtures/**",
+        "crates/seeky-extract/src/unicode/tables.rs"
+      ],
+      "files_sha256": "02f00fa616b5a74065ee40731316e98bf2898f0c90004833fe56880fe535a713",
+      "license": {
+        "id": "MIT",
+        "text_url": "https://raw.githubusercontent.com/bgeneto/seeky/e064e169aae97f14ee9d0d8a31cb9872a6c18535/LICENSE",
+        "text_sha256": "5a95f7c1f15153520dcfe553ccebc3f9485b91f10845746ad127afc6bd1bdc4c",
+        "attribution": "Source code of Seeky, MIT licensed.",
+        "notice_path": "notices/desk-repository-v1.txt"
+      }
+    }
+  ]
+}

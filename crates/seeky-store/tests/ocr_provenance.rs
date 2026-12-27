@@ -799,13 +799,12 @@ fn ocr_commit_populates_doc_context_and_fts_without_mutating_passage_text() {
         .unwrap()
         .unwrap()
         .search(
-            &seeky_core::LexicalQuery {
-                text: "outubro".to_string(),
-            },
+            &seeky_core::LexicalQuery::of_words("outubro", seeky_core::WordStart::Never),
             seeky_core::UnitFilter::All,
             10,
         )
-        .unwrap();
+        .unwrap()
+        .passages;
     assert!(
         !lexical.is_empty(),
         "FTS5 on ordinal 0 must match bilingual doc_context term 'outubro'"
@@ -861,13 +860,12 @@ fn ocr_commit_merges_doc_context_on_mixed_text_and_ocr_file() {
         .unwrap()
         .unwrap()
         .search(
-            &seeky_core::LexicalQuery {
-                text: "outubro".to_string(),
-            },
+            &seeky_core::LexicalQuery::of_words("outubro", seeky_core::WordStart::Never),
             seeky_core::UnitFilter::All,
             10,
         )
-        .unwrap();
+        .unwrap()
+        .passages;
     assert!(
         !lexical.is_empty(),
         "existing ordinal 0 FTS5 row must be refreshed with merged doc_context"
@@ -931,13 +929,12 @@ fn existing_ocr_files_backfill_doc_context_once_without_reocr() {
         .unwrap()
         .unwrap()
         .search(
-            &seeky_core::LexicalQuery {
-                text: "outubro".to_string(),
-            },
+            &seeky_core::LexicalQuery::of_words("outubro", seeky_core::WordStart::Never),
             seeky_core::UnitFilter::All,
             10,
         )
-        .unwrap();
+        .unwrap()
+        .passages;
     assert!(
         !lexical.is_empty(),
         "backfilled OCR doc_context must be searchable via FTS5"
@@ -977,6 +974,259 @@ fn ocr_doc_context_backfill_is_idempotent_across_reopens() {
     );
 }
 
+fn stored_identity(test_dir: &TestDir, file_id: i64) -> Option<Vec<u8>> {
+    raw(test_dir)
+        .query_row(
+            "SELECT content_hash FROM files WHERE id = ?1",
+            [file_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+// SPEC-0006-R71
+#[test]
+fn equal_recognized_text_of_files_of_different_size_is_not_one_identity() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("a.png", 100), ("b.png", 101), ("c.png", 100)]);
+    for id in &ids {
+        commit_ocr(&store, pages_commit(*id, &[(1, "recibo")]));
+    }
+    let identity = |index: usize| stored_identity(&test_dir, ids[index]).expect("an identity");
+    assert_ne!(identity(0), identity(1));
+    assert_eq!(identity(0), identity(2), "a true copy of a scan");
+
+    // The fast lane reads `c.png` again, now one byte longer; its pages stay.
+    let root = test_dir.path().join("docs");
+    let root_id = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+    let mut file = file_record(&root_id, &root.join("c.png"), "c.png", "");
+    file.size = 101;
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file,
+            passages: Vec::new(),
+            jobs_done: Vec::new(),
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert_eq!(identity(2), identity(1), "the identity has the new size");
+}
+
+// SPEC-0006-R72
+#[test]
+fn recognizing_page_one_again_keeps_the_name() {
+    use seeky_core::{FilenameQuery, PassageId, UnitFilter, UnitRef};
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato assinado.pdf", 900)]);
+    let file = FileId(ids[0]);
+    let named = || -> Vec<(FileId, UnitRef)> {
+        let snapshot = store.read().unwrap();
+        let names = snapshot.filename().unwrap().unwrap();
+        names
+            .search(&FilenameQuery::scored("contrato"), UnitFilter::All, 10)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|hit| (hit.file, hit.unit))
+            .collect()
+    };
+    let first = || UnitRef::Passage(PassageId(places(&test_dir, file.0)[0].2));
+    assert_eq!(
+        named(),
+        [(file, UnitRef::File(file))],
+        "no page is read yet"
+    );
+
+    commit_ocr(
+        &store,
+        pages_commit(file.0, &[(1, "capa"), (2, "clausula")]),
+    );
+    let before = first();
+    assert_eq!(named(), [(file, before)]);
+
+    commit_ocr(&store, pages_commit(file.0, &[(1, "capa nova")]));
+    assert_ne!(first(), before, "page 1 has another passage now");
+    assert_eq!(named(), [(file, first())]);
+
+    // Nothing is left on page 1, so the passage of page 2 stands first.
+    let mut emptied = pages_commit(file.0, &[(1, "")]);
+    emptied.passages.clear();
+    emptied.replaced_pages = vec![1];
+    commit_ocr(&store, emptied);
+    assert_eq!(places(&test_dir, file.0)[0].1, 2);
+    assert_eq!(named(), [(file, first())]);
+}
+
+// SPEC-0006-R71, SPEC-0002-R70: an index of an older version gets the
+// identities once, in batches, and goes on where it stopped.
+#[test]
+fn an_older_index_gets_the_identity_of_its_scans_once() {
+    let test_dir = TestDir::new().unwrap();
+    let names = [("scan.png", 100), ("foto.png", 100), ("misto.png", 100)];
+    let (store, ids) = scans(&test_dir, &names);
+    let (scan, photo, recognized) = (ids[0], ids[1], ids[2]);
+    commit_ocr(&store, pages_commit(scan, &[(1, "recibo")]));
+    commit_ocr(&store, pages_commit(recognized, &[(1, "nota")]));
+
+    let root = test_dir.path().join("docs");
+    let root_id = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+    let document = |name: &str, chars: u64, pages: u32, complete: bool| {
+        let mut coverage = Coverage::complete();
+        coverage.chars_indexed = chars;
+        coverage.pages_indexed = pages;
+        coverage.complete = complete;
+        store
+            .writer()
+            .submit(WriteCommand::CommitFileWithCoverage {
+                file: file_record(&root_id, &root.join(name), name, name),
+                passages: passages(name),
+                coverage,
+                pending_job: None,
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        raw(&test_dir)
+            .query_row("SELECT MAX(id) FROM files", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    // One reading gives 100 characters and 10 pages here.
+    let whole = document("inteiro.txt", 100, 10, true);
+    let long = document("longo.txt", 101, 0, true);
+    let thick = document("grosso.pdf", 50, 11, true);
+    let cut = document("cortado.txt", 50, 0, false);
+    store.shutdown().unwrap();
+
+    // What an older version wrote, and no mark of the repair.
+    let empty = blake3::hash(b"").as_bytes().to_vec();
+    let last_part = blake3::hash(b"a last part").as_bytes().to_vec();
+    let connection = raw(&test_dir);
+    for (ids, hash) in [
+        (vec![scan, photo], &empty),
+        (vec![recognized, long, thick, cut], &last_part),
+    ] {
+        for id in ids {
+            connection
+                .execute(
+                    "UPDATE files SET content_hash = ?2, simhash = 7 WHERE id = ?1",
+                    rusqlite::params![id, hash],
+                )
+                .unwrap();
+        }
+    }
+    let whole_before = stored_identity(&test_dir, whole);
+    drop(connection);
+
+    let reopen = || {
+        Store::open(
+            StoreConfig {
+                one_reading: seeky_store::OneReading {
+                    max_chars: 100,
+                    max_pages: 10,
+                },
+                ..config(&test_dir)
+            },
+            disk(),
+        )
+        .unwrap()
+    };
+    let is_done = |store: &Store| {
+        let sets = store.derived_sets().unwrap();
+        let set = sets
+            .iter()
+            .find(|set| set.name == "file_identities")
+            .expect("the set of the identities");
+        assert_eq!(set.version.len(), 64, "a SHA-256");
+        set.current
+    };
+    let one_batch = |store: &Store| {
+        store
+            .writer()
+            .submit(WriteCommand::RepairFileIdentities { max_files: 1 })
+            .unwrap()
+            .wait()
+            .unwrap();
+    };
+
+    let store = reopen();
+    assert!(!is_done(&store));
+    one_batch(&store);
+    assert!(!is_done(&store), "more files are left");
+    assert_ne!(stored_identity(&test_dir, scan), Some(empty.clone()));
+    assert_eq!(stored_identity(&test_dir, cut), Some(last_part.clone()));
+    store.shutdown().unwrap();
+
+    let store = reopen();
+    assert!(
+        store
+            .wait_for_derived_sets(std::time::Duration::from_secs(60))
+            .unwrap()
+    );
+    assert!(is_done(&store));
+    assert_eq!(stored_identity(&test_dir, photo), None);
+    assert_eq!(stored_identity(&test_dir, whole), whole_before);
+    for id in [scan, recognized, long, thick, cut] {
+        let identity = stored_identity(&test_dir, id).expect("an identity");
+        assert!(identity != empty && identity != last_part, "file {id}");
+        let simhash: Option<i64> = raw(&test_dir)
+            .query_row("SELECT simhash FROM files WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(simhash, None, "file {id}");
+    }
+
+    // The second run writes nothing.
+    raw(&test_dir)
+        .execute_batch(
+            "CREATE TABLE writes(what TEXT);
+             CREATE TRIGGER file_written AFTER UPDATE ON files
+             BEGIN INSERT INTO writes VALUES ('file'); END;
+             CREATE TRIGGER mark_written AFTER UPDATE ON store_meta
+             WHEN new.key LIKE 'file_identity%'
+             BEGIN INSERT INTO writes VALUES ('mark'); END;
+             CREATE TRIGGER mark_added AFTER INSERT ON store_meta
+             WHEN new.key LIKE 'file_identity%'
+             BEGIN INSERT INTO writes VALUES ('mark'); END;",
+        )
+        .unwrap();
+    one_batch(&store);
+    store.shutdown().unwrap();
+    let written: i64 = raw(&test_dir)
+        .query_row("SELECT COUNT(*) FROM writes", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(written, 0);
+}
+
+// SPEC-0006-R72: the document context is part of the first passage's full text
+// and vector, so both are made again when the context changes.
+#[test]
+fn a_new_document_context_makes_the_first_passage_again() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    store.ensure_text_generation(semantic_recipe(4)).unwrap();
+    let mut commit = pages_commit(file_id, &[(1, "capa"), (3, "anexo")]);
+    commit.doc_context = Some("outubro".to_string());
+    commit_ocr(&store, commit);
+    embed_missing(&store, &test_dir, file_id);
+    let before = places(&test_dir, file_id);
+    let (page_1, page_3) = (before[0].2, before[1].2);
+    assert!(full_text(&store, "novembro").is_empty());
+
+    let mut commit = pages_commit(file_id, &[(2, "clausula")]);
+    commit.doc_context = Some("novembro".to_string());
+    commit_ocr(&store, commit);
+
+    assert_eq!(places(&test_dir, file_id)[0], (0, 1, page_1));
+    assert_eq!(full_text(&store, "novembro"), vec![page_1]);
+    assert_eq!(full_text(&store, "capa"), vec![page_1], "its text stays");
+    assert_eq!(with_vector(&store, file_id), vec![page_3]);
+}
+
 /// The version the row of every scan of these tests has.
 fn version(size: i64) -> FileSignature {
     FileSignature {
@@ -1014,7 +1264,8 @@ fn try_commit(store: &Store, commit: OcrCommit) -> Result<(), StoreError> {
 /// The reading of a file that found pictures only, or that was read before:
 /// no text, and a row of this `size`.
 fn commit_scan(store: &Store, root_id: &str, path: &std::path::Path, size: i64) {
-    let mut file = file_record(root_id, path, "scan", "");
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let mut file = file_record(root_id, path, name, "");
     file.size = size;
     store
         .writer()
@@ -1079,24 +1330,26 @@ fn places(test_dir: &TestDir, file_id: i64) -> Vec<(i64, i64, i64)> {
         .unwrap()
 }
 
-/// The passages that a search for `word` finds, by id.
+/// The passages that the full-text index finds for `word`, by id.
 fn full_text(store: &Store, word: &str) -> Vec<i64> {
-    let query = seeky_core::LexicalQuery {
-        text: word.to_string(),
-    };
-    let mut found: Vec<i64> = store
+    let mut ids: Vec<i64> = store
         .read()
         .unwrap()
         .lexical()
         .unwrap()
         .unwrap()
-        .search(&query, seeky_core::UnitFilter::All, 10)
+        .search(
+            &seeky_core::LexicalQuery::of_words(word, seeky_core::WordStart::Never),
+            seeky_core::UnitFilter::All,
+            10,
+        )
         .unwrap()
+        .passages
         .into_iter()
         .map(|hit| hit.unit.0)
         .collect();
-    found.sort_unstable();
-    found
+    ids.sort_unstable();
+    ids
 }
 
 /// Give every passage of a file that has no vector one.
@@ -1273,6 +1526,42 @@ fn an_ocr_result_of_an_older_file_is_refused() {
     let refused = try_commit(&store, result_of(901));
     assert!(matches!(refused, Err(StoreError::StaleJob)), "{refused:?}");
     assert_eq!(written(), before);
+}
+
+// SPEC-0009-R40, R34: a pass takes the version of the file from the disk. When the
+// index reaches that version while the pass runs, the file did not change, and its
+// result is stored: the page is not recognized a second time.
+#[test]
+fn a_result_of_the_version_that_the_index_reached_meanwhile_is_stored() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    let root = test_dir.path().join("docs");
+    let root_id = root_of(&test_dir, file_id);
+    let result_of = |read: i64| {
+        let mut commit = pages_commit(file_id, &[(1, "capa")]);
+        commit.version = version(read);
+        commit.expected_row = Some(version(900));
+        commit
+    };
+
+    commit_scan(&store, &root_id, &root.join("contrato.pdf"), 901);
+    try_commit(&store, result_of(901)).unwrap();
+    assert_eq!(page_rows(&store, file_id)[0].source, Some(version(901)));
+
+    // A version that has a text of its own gets no recognized text beside it:
+    // the job starts again and finds that there is nothing to recognize.
+    let text = "a text layer";
+    write_file(
+        &store,
+        &root_id,
+        &root.join("contrato.pdf"),
+        "contrato",
+        text,
+    )
+    .unwrap();
+    let refused = try_commit(&store, result_of(i64::try_from(text.len()).unwrap()));
+    assert!(matches!(refused, Err(StoreError::StaleJob)), "{refused:?}");
 }
 
 #[derive(Debug, PartialEq)]
@@ -1475,6 +1764,7 @@ fn a_page_recognized_again_keeps_its_place() {
     first.doc_context = Some("outubro".to_string());
     commit_ocr(&store, first);
     let before = places(&test_dir, file_id);
+    let identity = stored_identity(&test_dir, file_id);
 
     let mut again = pages_commit(file_id, &[(1, "capa")]);
     again.doc_context = Some("outubro".to_string());
@@ -1492,6 +1782,7 @@ fn a_page_recognized_again_keeps_its_place() {
     );
     assert_eq!(full_text(&store, "outubro"), vec![after[0].2]);
     assert_eq!(full_text(&store, "clausula"), vec![after[1].2]);
+    assert_eq!(stored_identity(&test_dir, file_id), identity);
 }
 
 // SPEC-0006-R56, R72: when a commit makes another passage the first one, the
@@ -1800,4 +2091,59 @@ fn an_unreadable_passage_does_not_repeat_the_repair() {
     assert!(!repair_needed(&store));
     assert_eq!(doc_context(&store, stale).as_deref(), Some("dateB"));
     assert_eq!(doc_context(&store, broken).as_deref(), Some("dateOld"));
+}
+
+// SPEC-0006-R71, R72, R56: the repair of dates numbers a scan that has no first
+// passage. The table of names and the identity follow that order.
+#[test]
+fn a_scan_that_the_repair_numbers_gets_its_first_passage_and_identity() {
+    use seeky_core::{FilenameQuery, PassageId, UnitFilter, UnitRef};
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("headless.pdf", 900), ("intact.pdf", 900)]);
+    let [headless, intact] = [ids[0], ids[1]];
+    for file_id in &ids {
+        commit_dated(&store, *file_id, &[(1, "alpha"), (2, "beta")], None);
+    }
+    let identity = stored_identity(&test_dir, intact);
+    store.shutdown().unwrap();
+    // As an older build left it: no passage with the ordinal 0, page 2 before
+    // page 1, and the identity of that order.
+    let connection = raw(&test_dir);
+    connection
+        .execute(
+            "UPDATE passages SET ordinal = 10 - page WHERE file_id = ?1",
+            [headless],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE files SET content_hash = X'00' WHERE id = ?1",
+            [headless],
+        )
+        .unwrap();
+    drop(connection);
+
+    let store = open(&test_dir).unwrap();
+    let named = || -> Vec<UnitRef> {
+        let snapshot = store.read().unwrap();
+        let names = snapshot.filename().unwrap().unwrap();
+        names
+            .search(&FilenameQuery::scored("headless"), UnitFilter::All, 10)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|hit| hit.unit)
+            .collect()
+    };
+    assert_eq!(
+        named(),
+        [UnitRef::File(FileId(headless))],
+        "no first passage"
+    );
+
+    assert_eq!(repair_dates(&store), 1);
+
+    let page_1 = places(&test_dir, headless)[0].2;
+    assert_eq!(named(), [UnitRef::Passage(PassageId(page_1))]);
+    assert_eq!(stored_identity(&test_dir, headless), identity);
 }

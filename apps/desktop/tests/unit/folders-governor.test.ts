@@ -527,7 +527,10 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     assert.equal(ac.batteryNoteKey, null);
   });
 
-  test("job_finished_and_backlog_drained_refresh_status_live", async () => {
+  test("job_finished_and_backlog_drained_refresh_status_live", async (t) => {
+    // The clock stands still, so a slow computer opens no second window.
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const answered = () => new Promise((resolve) => setImmediate(resolve));
     // Regression: resumed semantic indexing and watcher jobs must update
     // lane counts and coverage automatically from `index-event` without
     // requiring the user to click Reindex.
@@ -590,7 +593,8 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     fake.emitIndexEvent({ job_finished: { lane: "semantic", outcome: {} } });
     fake.emitIndexEvent({ job_finished: { lane: "semantic", outcome: {} } });
     fake.emitIndexEvent({ job_finished: { lane: "semantic", outcome: {} } });
-    await new Promise((resolve) => setTimeout(resolve, 35));
+    t.mock.timers.tick(10);
+    await answered();
 
     assert.equal(
       controller.getState().index?.coverage[0].passages_embedded,
@@ -645,7 +649,7 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
       ],
     });
     fake.emitIndexEvent({ backlog_drained: { lane: "semantic" } });
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await answered();
 
     assert.equal(
       controller.getState().index?.coverage[0].passages_embedded,

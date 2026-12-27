@@ -205,10 +205,17 @@ async fn search_documents(
     limit: Option<usize>,
 ) -> Result<SearchResponse, String> {
     let engine = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || engine.search(&SearchRequest { query, limit }))
-        .await
-        .map_err(|error| format!("search task failed: {error}"))?
-        .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.search(&SearchRequest {
+            query,
+            limit,
+            utc_offset_minutes: None,
+            typing: false,
+        })
+    })
+    .await
+    .map_err(|error| format!("search task failed: {error}"))?
+    .map_err(|error| error.to_string())
 }
 
 /// SPEC-0002-R46: start one interactive session and return its id as soon as
@@ -218,6 +225,7 @@ async fn search_documents(
 /// on one blocking thread per session.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+#[allow(clippy::too_many_arguments)] // The arguments are the command's wire shape.
 fn start_search(
     state: State<'_, Engine>,
     registry: State<'_, Arc<SessionRegistry>>,
@@ -225,6 +233,8 @@ fn start_search(
     limit: Option<usize>,
     filters: Option<SearchFilters>,
     stop_after: Option<String>,
+    utc_offset_minutes: Option<i32>,
+    typing: Option<bool>,
     channel: Channel<SessionMessage>,
 ) -> Result<SessionId, String> {
     let options = sessions::session_options_with_stop_after(
@@ -234,7 +244,12 @@ fn start_search(
     let session = sessions::begin(
         state.inner(),
         registry.inner().as_ref(),
-        &SearchRequest { query, limit },
+        &SearchRequest {
+            query,
+            limit,
+            utc_offset_minutes,
+            typing: typing.unwrap_or(false),
+        },
         &options,
     )
     .map_err(|error| error.to_string())?;

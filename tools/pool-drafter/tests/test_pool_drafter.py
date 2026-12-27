@@ -45,7 +45,7 @@ def make_corpus(root: Path) -> Path:
     docs, passages = [], []
     for doc, texts in {"doc-a": ["Faraday induction.", "Coils and flux."], "doc-b": ["Invoice 42."]}.items():
         full = "\n\n".join(texts)
-        docs.append({"_id": doc, "title": doc, "text": full, "metadata": {"text_sha256": sha(full), "languages": ["en"]}})
+        docs.append({"_id": doc, "title": doc, "text": full, "metadata": {"text_sha256": sha(full), "languages": ["en"], "source_set_id": "synthetic-office-v1"}})
         offset = 0
         for index, text in enumerate(texts, 1):
             passages.append(
@@ -132,7 +132,7 @@ class JudgmentTests(unittest.TestCase):
 
     def test_committed_brief_loads_and_hashes_the_fenced_text(self):
         brief = load_brief(REPO_ROOT / "docs" / "benchmarks" / "pool-judgment-brief.md")
-        self.assertEqual(brief.version, "v1")
+        self.assertEqual(brief.version, "v2")
         self.assertEqual(brief.sha256, sha(brief.text))
         self.assertTrue(brief.text.startswith("You draft one candidate relevance judgment"))
 
@@ -231,9 +231,25 @@ class DraftTests(unittest.TestCase):
         self.assertEqual((second["cached"], second["requested"]), (1, 1))
         self.assertEqual(second_client.calls, 1)
 
+    def test_another_question_with_the_same_id_is_asked_again(self):
+        # A new draft of a set gives the number of a question to another one.
+        run_drafts(self.context(FakeClient([])), self.pool.targets, self.out, workers=1, progress=None)
+        client = FakeClient([])
+        context = self.context(client)
+        query_id = self.pool.targets[0][0]
+        context.queries = {**context.queries, query_id: {**context.queries[query_id], "text": "another one"}}
+        second = run_drafts(context, self.pool.targets, self.out, workers=1, progress=None)
+        asked = sum(target[0] == query_id for target in self.pool.targets)
+        self.assertEqual((second["requested"], client.calls), (asked, asked))
+
     def test_partial_cache_emits_an_incomplete_summary(self):
         run_drafts(self.context(FakeClient([])), self.pool.targets[:1], self.out, workers=1, progress=None)
-        summary = emit(self.context(FakeClient([])), self.pool, self.pool.targets, self.out, "sdc-v2", [], "dev", 20)
+        with self.assertRaisesRegex(DraftError, "1 of 2 replies are missing"):
+            emit(self.context(FakeClient([])), self.pool, self.pool.targets, self.out, "sdc-v2", [], "dev", 20)
+        self.assertFalse((self.out / "draft-summary.json").exists())
+        summary = emit(
+            self.context(FakeClient([])), self.pool, self.pool.targets, self.out, "sdc-v2", [], "dev", 20, partial=True
+        )
         self.assertFalse(summary["complete"])
         self.assertEqual(summary["missing_pairs"], 1)
 

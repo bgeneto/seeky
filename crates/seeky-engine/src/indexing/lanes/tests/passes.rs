@@ -2,7 +2,7 @@
 //! R45).
 
 use super::*;
-use seeky_core::{FilenameQuery, JobState, LexicalQuery, UnitFilter};
+use seeky_core::{FilenameQuery, JobState, LexicalQuery, UnitFilter, WordStart};
 use std::collections::HashSet;
 
 // SPEC-0007-R16: the name, the words, the passages, and the end of the job come in
@@ -18,16 +18,18 @@ fn fast_commit_uses_one_writer_transaction_per_batch() {
         let names = snapshot.filename().unwrap().expect("an index of names");
         let name = FilenameQuery::substring("agreement");
         let words = snapshot.lexical().unwrap().expect("an index of words");
-        let word = LexicalQuery {
-            text: "\"renewal\"".into(),
-        };
+        let word = LexicalQuery::of_words("renewal", WordStart::Never);
         let file = snapshot.file_id_by_rel_path(&root, "agreement.txt");
         let passages = file
             .unwrap()
             .map_or(0, |file| snapshot.passages_for_file(file).unwrap().len());
         (
-            names.search(&name, UnitFilter::All, 5).unwrap().len(),
-            words.search(&word, UnitFilter::All, 5).unwrap().len(),
+            names.search(&name, UnitFilter::All, 5).unwrap().files.len(),
+            words
+                .search(&word, UnitFilter::All, 5)
+                .unwrap()
+                .passages
+                .len(),
             passages,
             state_of(&store, &job),
         )

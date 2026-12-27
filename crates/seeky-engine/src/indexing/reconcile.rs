@@ -18,8 +18,8 @@ use super::{Clock, EventBus, FileKey, IndexerError, Pages};
 use crate::exclusions::RootExclusions;
 use seeky_core::{
     BAND_RECONCILE, EntityKind, FileId, FileSignature, GenerationId, GovernorMode, IndexerEvent,
-    JobErrorKind, JobTrigger, Lane, NewJob, ReconcileFile, ReconcileReport, ReconcileState,
-    RelPath, Root, RootId,
+    JobErrorKind, JobState, JobTrigger, Lane, NewJob, ReconcileFile, ReconcileReport,
+    ReconcileState, RelPath, Root, RootId,
 };
 use seeky_store::{ReadSnapshot, Store, StoreError, WriteCommand};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -88,13 +88,9 @@ impl Default for ReconcileConfig {
     }
 }
 
-/// The files one rename pass paired, the files still to create, and the paired
-/// files whose signature also changed.
-type RenameOutcome<'a> = (
-    HashSet<FileId>,
-    Vec<&'a ObservedFile>,
-    Vec<&'a ObservedFile>,
-);
+/// The files one rename pass paired, the files still to create, and the jobs
+/// to arm again for the paired ones.
+type RenameOutcome<'a> = (HashSet<FileId>, Vec<&'a ObservedFile>, Vec<NewJob>);
 
 /// One file the walk observed.
 #[derive(Clone, Debug)]
@@ -761,22 +757,16 @@ impl ReconcileCoordinator {
         let Some(source) = self.recipes.get() else {
             return Ok(());
         };
-        let formats: Vec<(seeky_core::DocumentFormat, u32, Vec<&'static str>)> =
-            seeky_core::DocumentFormat::ALL
-                .iter()
-                .filter_map(|&format| {
-                    let version = source.recipe_version(format)?;
-                    let extensions = seeky_core::SUPPORTED_EXTENSIONS
-                        .iter()
-                        .filter(|entry| entry.format == format)
-                        .map(|entry| entry.extension)
-                        .collect();
-                    Some((format, version, extensions))
-                })
-                .collect();
-        let table: std::collections::BTreeMap<&str, u32> = formats
+        let families = recipe_families(source.as_ref());
+        // Canonical JSON `{name: [with_text, without_text]}`. It is only
+        // compared as text, so an older or newer build sees another table,
+        // sweeps once, and finds what is stale for it.
+        let table: std::collections::BTreeMap<&str, [u32; 2]> = families
             .iter()
-            .map(|(format, version, _)| (format.label(), *version))
+            .map(|family| {
+                let versions = family.current;
+                (family.name, [versions.with_text, versions.without_text])
+            })
             .collect();
         let table = serde_json::to_string(&table).unwrap_or_default();
         let stale = {
@@ -784,12 +774,13 @@ impl ReconcileCoordinator {
             if snapshot.root_extract_recipes(&root.id)?.as_deref() == Some(table.as_str()) {
                 return Ok(());
             }
-            let selectors: Vec<seeky_store::StaleSelector<'_>> = formats
+            let selectors: Vec<seeky_store::StaleSelector<'_>> = families
                 .iter()
-                .map(|(format, version, extensions)| seeky_store::StaleSelector {
-                    label: format.label(),
-                    extensions,
-                    current: *version,
+                .map(|family| seeky_store::StaleSelector {
+                    label: family.format.label(),
+                    extensions: &family.extensions,
+                    other_extensions: &family.other_extensions,
+                    current: family.current,
                 })
                 .collect();
             snapshot.stale_extractions(&root.id, &selectors, usize::MAX)?
@@ -879,7 +870,7 @@ impl ReconcileCoordinator {
 
         let missing = walk.missing(stored);
         let (paired, still_created, after_rename) =
-            self.apply_renames(&missing, created, report)?;
+            self.apply_renames(&root.id, &missing, created, generation, now, report)?;
         created = still_created;
         let missing: Vec<String> = missing
             .into_iter()
@@ -901,7 +892,7 @@ impl ReconcileCoordinator {
         report.modified += u64::try_from(modified.len()).unwrap_or(u64::MAX);
 
         let mut jobs: Vec<NewJob> = Vec::new();
-        for file in created.into_iter().chain(modified).chain(after_rename) {
+        for file in created.into_iter().chain(modified) {
             jobs.extend(jobs_for(
                 &root.id,
                 &RelPath(file.rel_path.clone()),
@@ -911,6 +902,7 @@ impl ReconcileCoordinator {
                 now,
             ));
         }
+        jobs.extend(after_rename);
         jobs.extend(again);
 
         for batch in jobs.chunks(self.config.batch_size.max(1)) {
@@ -933,13 +925,17 @@ impl ReconcileCoordinator {
         Ok(())
     }
 
-    /// Recognize renames by the persisted OS identity. A rename whose signature
-    /// also changed is a path update followed by a modify job; an unchanged
-    /// rename is a path update only (SPEC-0007-R23, R28).
+    /// Recognize renames by the persisted OS identity. Only a file with an
+    /// unchanged signature is paired: its rename is a path update, and the
+    /// jobs of the old path that still wait are armed at the new one
+    /// (SPEC-0007-R23, R28). A changed file is removed and created.
     fn apply_renames<'a>(
         &self,
+        root_id: &str,
         missing: &[&ReconcileFile],
         created: Vec<&'a ObservedFile>,
+        generation: Option<GenerationId>,
+        now: i64,
         report: &mut ReconcileReport,
     ) -> Result<RenameOutcome<'a>, IndexerError> {
         let mut by_key: HashMap<&str, Vec<&ReconcileFile>> = HashMap::new();
@@ -953,7 +949,7 @@ impl ReconcileCoordinator {
         }
         let mut paired: HashSet<FileId> = HashSet::new();
         let mut still_created = Vec::new();
-        let mut changed = Vec::new();
+        let mut waiting = Vec::new();
         for file in created {
             let Some(key) = file.file_key.map(FileKey::to_hex) else {
                 still_created.push(file);
@@ -975,6 +971,17 @@ impl ReconcileCoordinator {
                 continue;
             }
             let old = candidates.remove(position);
+            // Read before the rename takes the ended jobs away from the old
+            // path.
+            let jobs = jobs_for(
+                root_id,
+                &RelPath(file.rel_path.clone()),
+                JobTrigger::Reconcile,
+                BAND_RECONCILE,
+                generation,
+                now,
+            );
+            let to_arm = jobs_to_arm_again(&self.store.read()?, (root_id, &old.rel_path), jobs)?;
             let renamed = self
                 .store
                 .writer()
@@ -994,14 +1001,10 @@ impl ReconcileCoordinator {
                 Err(error) => return Err(error.into()),
             }
             paired.insert(old.file_id);
-            // A rename recognized by `(size, mtime, key)` re-arms the path's
-            // jobs: the fast lane's signature guard makes it a no-op, and the
-            // semantic lane reuses the cache, so a rename costs no extraction
-            // and no embedding (SPEC-0007-R23, §5.6 step 3).
-            changed.push(file);
+            waiting.extend(to_arm);
             report.renamed += 1;
         }
-        Ok((paired, still_created, changed))
+        Ok((paired, still_created, waiting))
     }
 
     fn finish(&self, report: ReconcileReport) {
@@ -1055,7 +1058,8 @@ impl Drop for RunGuard<'_> {
 }
 
 /// The jobs one difference needs: the fast lane always, and the active text
-/// generation's semantic lane when one is live (SPEC-0007 §5.2-§5.3).
+/// generation's semantic lane when one is live (SPEC-0007 §5.2-§5.3) and the
+/// file gets vectors (SPEC-0007-R17).
 pub(super) fn jobs_for(
     root_id: &str,
     rel_path: &RelPath,
@@ -1073,7 +1077,9 @@ pub(super) fn jobs_for(
         generation: GenerationId(0),
         enqueued_at_ms: now_ms,
     }];
-    if let Some(generation) = generation {
+    if let Some(generation) =
+        generation.filter(|_| !super::ingress::is_data_path(rel_path.as_str()))
+    {
         jobs.push(NewJob {
             root_id: root_id.to_string(),
             rel_path: rel_path.clone(),
@@ -1085,6 +1091,32 @@ pub(super) fn jobs_for(
         });
     }
     jobs
+}
+
+/// Of the jobs for the new path of a renamed file, those to arm: the job of the
+/// old path still waits, or it ended only because the file had already left
+/// that path. Any other ended job moved with the file, and arming it again
+/// would run it again (SPEC-0007-R52). A data file never had a semantic job, so
+/// one that is now of another kind gets it (SPEC-0007-R17).
+pub(super) fn jobs_to_arm_again(
+    snapshot: &ReadSnapshot,
+    (old_root, old_rel_path): (&str, &str),
+    jobs: Vec<NewJob>,
+) -> seeky_store::Result<Vec<NewJob>> {
+    let mut again = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let old = snapshot.job_row(old_root, old_rel_path, job.lane, job.generation)?;
+        let never_had_one =
+            job.lane == Lane::Semantic && super::ingress::is_data_path(old_rel_path);
+        if never_had_one
+            || old.is_some_and(|old| {
+                old.state == JobState::Pending || old.last_error == Some(JobErrorKind::Vanished)
+            })
+        {
+            again.push(job);
+        }
+    }
+    Ok(again)
 }
 
 /// The text generation that answers queries, once it has a vector space.
@@ -1154,6 +1186,55 @@ pub(super) fn semantic_job_for(
         generation,
         enqueued_at_ms: now_ms,
     }
+}
+
+/// The files that share their recipe versions: a format, or the extensions of a
+/// format that have versions of their own.
+struct RecipeFamily {
+    /// The name in the root's stored table.
+    name: &'static str,
+    format: seeky_core::DocumentFormat,
+    extensions: Vec<&'static str>,
+    /// The format's extensions that are in another family.
+    other_extensions: Vec<&'static str>,
+    current: seeky_core::RecipeVersions,
+}
+
+/// The families of the formats that `source` can extract. TIFF is a family of
+/// its own among the images, also while the numbers are equal (SPEC-0008-R38).
+fn recipe_families(source: &dyn seeky_core::ExtractionService) -> Vec<RecipeFamily> {
+    let image = seeky_core::DocumentFormat::Image;
+    let mut families = Vec::new();
+    for format in seeky_core::DocumentFormat::ALL {
+        let (tiff, rest): (Vec<&str>, Vec<&str>) = seeky_core::SUPPORTED_EXTENSIONS
+            .iter()
+            .filter(|entry| entry.format == format)
+            .map(|entry| entry.extension)
+            .partition(|extension| {
+                format == image && seeky_core::TIFF_EXTENSIONS.contains(extension)
+            });
+        if let Some(current) = source.recipe_versions(format, "") {
+            families.push(RecipeFamily {
+                name: format.label(),
+                format,
+                extensions: rest.clone(),
+                other_extensions: tiff.clone(),
+                current,
+            });
+        }
+        if let Some(&extension) = tiff.first()
+            && let Some(current) = source.recipe_versions(format, extension)
+        {
+            families.push(RecipeFamily {
+                name: "tiff",
+                format,
+                extensions: tiff,
+                other_extensions: rest,
+                current,
+            });
+        }
+    }
+    families
 }
 
 /// The reconcile skip rule: size and whole-second mtime, plus identity when
@@ -1560,6 +1641,143 @@ mod tests {
         }
     }
 
+    // SPEC-0007-R23, R28, R52: a rename that reconcile finds arms only the jobs
+    // that had not ended; an ended one moved with the file and keeps what it
+    // recorded. A file that changed as well is not paired, and is read again.
+    // The identity is constructed, so this runs on every system.
+    #[test]
+    fn a_paired_rename_arms_only_the_jobs_that_had_not_ended() {
+        use seeky_core::JobOutcome;
+        use seeky_store::WriteCommand;
+
+        let scratch = Scratch::new("rename-jobs");
+        let (dir, store) = (&scratch.dir, &scratch.store);
+        let submit = |command| {
+            store
+                .writer()
+                .submit(command)
+                .expect("submit")
+                .wait()
+                .expect("write");
+        };
+        submit(WriteCommand::AddRoot {
+            path: dir.join("docs").to_string_lossy().to_string(),
+        });
+        let root = store.read().expect("read").list_roots().expect("roots")[0].clone();
+
+        let fast = (Lane::Fast, GenerationId(0));
+        let semantic = (Lane::Semantic, GenerationId(1));
+        let skipped = |reason| Some(JobOutcome::Skipped { reason });
+        // What each file holds when its rename is found. `None`: still waiting.
+        let before = [
+            ("scan", skipped(JobErrorKind::ImageOnly), None),
+            (
+                "empty",
+                skipped(JobErrorKind::Empty),
+                skipped(JobErrorKind::Empty),
+            ),
+            // The job ran after the file had left, before the walk found it.
+            (
+                "gone",
+                skipped(JobErrorKind::Vanished),
+                skipped(JobErrorKind::Empty),
+            ),
+            (
+                "changed",
+                skipped(JobErrorKind::Empty),
+                skipped(JobErrorKind::Empty),
+            ),
+        ];
+        let mut walk = WalkResult::default();
+        for (key, (name, of_fast, of_semantic)) in (1_u8..).zip(&before) {
+            let old = dir.join("docs").join(format!("{name}.txt"));
+            std::fs::write(&old, name).expect("file");
+            let metadata = std::fs::metadata(&old).expect("metadata");
+            let prepared = crate::indexer::file_row(&old, &metadata);
+            let mut file = crate::indexing::lanes::file_record_of(&root.id, &prepared);
+            file.file_key = Some(FileKey([key; 16]).to_hex());
+            submit(WriteCommand::CommitFile {
+                file,
+                passages: Vec::new(),
+                jobs_done: Vec::new(),
+            });
+            for ((lane, generation), outcome) in [(fast, of_fast), (semantic, of_semantic)] {
+                let rel_path = RelPath(format!("{name}.txt"));
+                submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                    root_id: root.id.clone(),
+                    rel_path: rel_path.clone(),
+                    lane,
+                    generation,
+                    trigger: JobTrigger::Watcher,
+                    priority: BAND_RECONCILE,
+                    enqueued_at_ms: 0,
+                }]));
+                if let Some(outcome) = *outcome {
+                    let job = store
+                        .read()
+                        .expect("read")
+                        .job_row(&root.id, rel_path.as_str(), lane, generation)
+                        .expect("job row")
+                        .expect("job");
+                    submit(WriteCommand::FinishJob {
+                        id: job.id,
+                        outcome,
+                    });
+                }
+            }
+            let new = dir.join("docs").join(format!("{name}-new.txt"));
+            std::fs::rename(&old, &new).expect("rename");
+            let mut signature = FileSignature::from_metadata(&metadata);
+            if *name == "changed" {
+                signature.size += 1;
+            }
+            walk.files.push(ObservedFile {
+                path: new.to_string_lossy().to_string(),
+                rel_path: format!("{name}-new.txt"),
+                signature,
+                file_key: Some(FileKey([key; 16])),
+            });
+        }
+
+        let stored = store
+            .read()
+            .expect("read")
+            .reconcile_files(&root.id)
+            .expect("stored files");
+        let mut report = ReconcileReport::default();
+        scratch
+            .coordinator
+            .apply_root(
+                &root,
+                &stored,
+                &walk,
+                Some(GenerationId(1)),
+                &AtomicBool::new(false),
+                None,
+                &mut 0,
+                &mut report,
+            )
+            .expect("apply");
+        assert_eq!((report.renamed, report.created, report.removed), (3, 1, 1));
+
+        let snapshot = store.read().expect("read");
+        let after = |name: &str| {
+            [fast, semantic].map(|(lane, generation)| {
+                snapshot
+                    .job_row(&root.id, &format!("{name}-new.txt"), lane, generation)
+                    .expect("job row")
+                    .map(|job| (job.state, job.last_error))
+            })
+        };
+        let waits = Some((JobState::Pending, None));
+        let ended = |reason| Some((JobState::Skipped, Some(reason)));
+        let kept = ended(JobErrorKind::Empty);
+        assert_eq!(after("scan"), [ended(JobErrorKind::ImageOnly), waits]);
+        assert_eq!(after("empty"), [kept, kept]);
+        assert_eq!(after("gone"), [waits, kept]);
+        assert_eq!(after("changed"), [waits, waits]);
+    }
+
     // SPEC-0007-R28: a walk is old news when its renames are applied. A row
     // that the watcher removed meanwhile does not fail the run, and a file that
     // has moved on is left to the watcher.
@@ -1579,8 +1797,8 @@ mod tests {
         let mut apply = || {
             scratch
                 .coordinator
-                .apply_renames(&[&gone], vec![&seen], &mut report)
-                .map(|(paired, created, changed)| (paired.len(), created.len(), changed.len()))
+                .apply_renames("root", &[&gone], vec![&seen], None, 0, &mut report)
+                .map(|(paired, created, waiting)| (paired.len(), created.len(), waiting.len()))
         };
         // The file is not there any more: there is nothing to do.
         assert!(matches!(apply(), Ok((0, 0, 0))));
@@ -1620,6 +1838,47 @@ mod tests {
             ..observed
         };
         assert!(signature_matches(&stored, &no_key));
+    }
+
+    // SPEC-0007-R17: the walk pairs a rename also across extensions. A data file
+    // had no semantic job, so none of the old path says that one is due. The
+    // Windows walk reads no identity, so the pairing itself is not run here.
+    #[test]
+    fn a_data_file_renamed_to_text_is_due_a_semantic_job() {
+        let dir = std::env::temp_dir().join(format!(
+            "seeky-reconcile-data-rename-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.join("data")),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .expect("store");
+        let snapshot = store.read().expect("read");
+        let lanes_due = |old: &str, new: &str| {
+            let jobs = jobs_for(
+                "root",
+                &RelPath(new.to_owned()),
+                JobTrigger::Watcher,
+                BAND_RECONCILE,
+                Some(GenerationId(1)),
+                0,
+            );
+            jobs_to_arm_again(&snapshot, ("root", old), jobs)
+                .expect("jobs")
+                .iter()
+                .map(|job| job.lane)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(lanes_due("report.json", "report.txt"), [Lane::Semantic]);
+        assert_eq!(lanes_due("notes.txt", "plan.txt"), []);
+        assert_eq!(lanes_due("report.json", "export.csv"), []);
+        drop(snapshot);
+        store.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // SPEC-0007-R27: sub-second timestamp noise does not re-index a file.

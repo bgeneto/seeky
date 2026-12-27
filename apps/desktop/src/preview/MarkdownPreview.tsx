@@ -4,15 +4,18 @@
 // DOM injection, never an iframe, never remote image loads, and
 // never external link navigation. Highlights folded query terms and scrolls
 // the first `<mark>` into view on load.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { PreviewSource } from "../api/types.ts";
+import { useMemo, type ReactNode } from "react";
+import type { Mark, PreviewSource } from "../api/types.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import {
+  createMarker,
+  markdownText,
   parseMarkdownBlocks,
-  splitFoldedHighlights,
   type MarkdownBlockNode,
   type MarkdownInlineNode,
 } from "./markdown.ts";
+import { passagePlace } from "./passage.ts";
+import { useAnswer, usePassageScroll } from "./reasons.ts";
 
 export type FetchPreviewMarkdown = (
   id: string,
@@ -22,7 +25,12 @@ export type FetchPreviewMarkdown = (
 export type MarkdownPreviewProps = {
   docId: string;
   fetchMarkdown: FetchPreviewMarkdown;
-  highlightTerms: readonly string[];
+  /** The words to mark, from the update of the results (R120). */
+  marks: readonly Mark[];
+  /** The passage of the row: another one scrolls to its place (R137). */
+  passageId?: number;
+  /** The line of text of the row: where the preview opens (R138). */
+  passageText?: string;
   onSwitchToText: () => void;
   onFailed: () => void;
 };
@@ -30,58 +38,43 @@ export type MarkdownPreviewProps = {
 export function MarkdownPreview({
   docId,
   fetchMarkdown,
-  highlightTerms,
+  marks,
+  passageId = 0,
+  passageText = "",
   onSwitchToText,
   onFailed,
 }: MarkdownPreviewProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
 
-  const [state, setState] = useState<
-    | { status: "loading"; docId: string }
-    | { status: "ready"; docId: string; source: PreviewSource }
-  >({ status: "loading", docId });
+  const source =
+    useAnswer("markdown", docId, () => fetchMarkdown(docId), onFailed)?.value ??
+    null;
 
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const blocks = useMemo(
+    () => (source === null ? [] : parseMarkdownBlocks(source.content)),
+    [source],
+  );
 
-  useEffect(() => {
-    let active = true;
-    setState({ status: "loading", docId });
-    void fetchMarkdown(docId)
-      .then((source) => {
-        if (!active) return;
-        if (source === null) {
-          onFailed();
-          return;
-        }
-        setState({ status: "ready", docId, source });
-      })
-      .catch(() => {
-        if (!active) return;
-        onFailed();
-      });
-    return () => {
-      active = false;
-    };
-  }, [docId, fetchMarkdown, onFailed]);
+  const containerRef = usePassageScroll<HTMLDivElement>(
+    `${docId}\0${passageId}`,
+    (surface) => {
+      const body = surface.querySelector(".preview-markdown-body") ?? surface;
+      // An image has a label of the screen, not of the file.
+      const skip = ".preview-md-image-placeholder";
+      return (
+        passagePlace(body, markdownText(passageText), skip) ??
+        // Code is shown as it is written, and so is a passage of it.
+        passagePlace(body, passageText, skip) ??
+        surface.querySelector("mark.snippet-hit")
+      );
+    },
+  );
 
-  const blocks = useMemo(() => {
-    if (state.status !== "ready" || state.docId !== docId) return [];
-    return parseMarkdownBlocks(state.source.content);
-  }, [state, docId]);
-
-  useEffect(() => {
-    if (state.status !== "ready" || state.docId !== docId) return;
-    const container = containerRef.current;
-    if (container === null) return;
-    const firstMark = container.querySelector("mark.snippet-hit");
-    if (firstMark !== null && typeof firstMark.scrollIntoView === "function") {
-      firstMark.scrollIntoView({ block: "center" });
-    }
-  }, [state, docId, highlightTerms]);
+  const split = useMemo(() => createMarker(marks), [marks]);
 
   const renderText = (text: string, keyPrefix: string): ReactNode => {
-    const segments = splitFoldedHighlights(text, highlightTerms);
+    const segments = split(text);
     if (segments.length === 1 && !segments[0].highlighted) {
       return segments[0].text;
     }
@@ -324,7 +317,7 @@ export function MarkdownPreview({
       }
     });
 
-  if (state.status === "loading" || state.docId !== docId) {
+  if (source === null) {
     return (
       <div className="preview-page-loading" role="status">
         {t("preview.source.loading")}
@@ -334,11 +327,11 @@ export function MarkdownPreview({
 
   return (
     <div className="preview-markdown-surface" ref={containerRef}>
-      {state.source.truncated && (
+      {source.truncated && (
         <div className="preview-source-truncated" role="status">
           <span>
             {t("preview.source.truncated", {
-              size: i18n.bytes(state.source.bytes_read),
+              size: i18n.bytes(source.bytes_read),
             })}
           </span>
           <button
