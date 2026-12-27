@@ -90,16 +90,22 @@ impl PrepareError {
     }
 }
 
-/// Every supported file under `start`, in walk order. `start` is `root_path` or
-/// a folder in it that is not excluded; `exclusions` are those of the root.
-pub(crate) fn scan_root(
-    root_path: &Path,
-    start: &Path,
-    exclusions: &RootExclusions,
-) -> Vec<PathBuf> {
+/// What a walk of [`scan_root`] found.
+pub(crate) struct Listing {
+    /// Every supported file, in walk order.
+    pub(crate) files: Vec<PathBuf>,
+    /// Where the walk could not look: a file at or below one of these can be
+    /// there although `files` does not have it.
+    pub(crate) unreadable: Vec<PathBuf>,
+}
+
+/// List the files under `start`. `start` is `root_path` or a folder in it that
+/// is not excluded; `exclusions` are those of the root.
+pub(crate) fn scan_root(root_path: &Path, start: &Path, exclusions: &RootExclusions) -> Listing {
     let span = tracing::info_span!("index.scan", files = tracing::field::Empty);
     let _entered = span.enter();
     let mut files = Vec::new();
+    let mut unreadable = Vec::new();
     for entry in WalkDir::new(start)
         .follow_links(false)
         .follow_root_links(false)
@@ -114,8 +120,13 @@ pub(crate) fn scan_root(
                     .is_ok_and(|metadata| is_hidden_metadata(&metadata)))
         })
     {
-        let Ok(entry) = entry else {
-            continue;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                // An error without a path can be about any place.
+                unreadable.push(error.path().unwrap_or(start).to_path_buf());
+                continue;
+            }
         };
         if !entry.file_type().is_file() {
             continue;
@@ -126,7 +137,7 @@ pub(crate) fn scan_root(
         }
     }
     span.record("files", files.len());
-    files
+    Listing { files, unreadable }
 }
 
 /// Stat a path below a registered root without following a symlink or

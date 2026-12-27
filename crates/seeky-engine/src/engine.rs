@@ -8946,7 +8946,7 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
                 if indexer::local_metadata(root_path, &path).is_ok_and(|metadata| metadata.is_dir())
                 {
                     if scan_dir && !exclusions.excludes(rel_path.as_str(), true) {
-                        for file in indexer::scan_root(root_path, &path, &exclusions) {
+                        for file in indexer::scan_root(root_path, &path, &exclusions).files {
                             events.push(FileChangeEvent {
                                 root_id: change.root_id.clone(),
                                 rel_path: indexer::relative_rel_path(root_path, &file),

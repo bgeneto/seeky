@@ -1611,3 +1611,6 @@ Who runs its tests on Windows has to expect that error.
   --with-images` says when it read no pictures (B39), TIFF pages have the limits of other pictures (C59), and three
   unsteady tests are steady (C56): the causes were shown with delays of 0 to 150 ms, and 30 rounds passed. C55 stays as
   it is (D41).
+- 2026-12-26 — llm:claude-opus-5-6 — S10.1, third part: the reader of the second part found that a rebuild took a folder
+  that cannot be read for an empty one (B42). It now has the rule of the scan, and so has a change that is reported
+  below a root that is gone. Four errors were put back, and each fails a test.

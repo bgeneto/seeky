@@ -406,6 +406,7 @@ impl Shared {
             let root_path = PathBuf::from(&root.path);
             let files: Vec<(PathBuf, seeky_core::RelPath)> =
                 crate::indexer::scan_root(&root_path, &root_path, &exclusions)
+                    .files
                     .into_iter()
                     .filter_map(|path| {
                         let rel_path = crate::indexer::relative_rel_path(&root_path, &path);

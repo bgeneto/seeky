@@ -978,12 +978,23 @@ impl Scheduler {
                 if roots.is_empty() {
                     return Err(IndexerError::InvalidScope);
                 }
+                let mut not_there = None;
                 for root in roots {
                     if self.inner.control.exclusions.root(&root.id).blocked() {
                         continue;
                     }
+                    // One root that is not there keeps no other from its walk.
+                    if let Err(error) = super::reconcile::check_root(Path::new(&root.path)) {
+                        not_there = Some(error);
+                        continue;
+                    }
                     walk_root(&self.inner, &tracker, &root)?;
                     self.inner.reconcile.mark_walked(&root.id);
+                }
+                if let Some(error) = not_there {
+                    tracker.finish_walk();
+                    self.inner.control.wake();
+                    return Err(error.into());
                 }
             }
             ReindexScope::Root(root_id) => {
@@ -994,6 +1005,10 @@ impl Scheduler {
                     .get_root(root_id)?
                     .ok_or(IndexerError::InvalidScope)?;
                 self.refuse_blocked(&root, &tracker)?;
+                if let Err(error) = super::reconcile::check_root(Path::new(&root.path)) {
+                    tracker.cancel();
+                    return Err(error.into());
+                }
                 walk_root(&self.inner, &tracker, &root)?;
                 self.inner.reconcile.mark_walked(&root.id);
             }
@@ -1679,7 +1694,7 @@ fn rename_folder(
     // destination before.
     let to_path = absolute_path(&root.path, to.as_str());
     let root_path = std::path::Path::new(&root.path);
-    for file in crate::indexer::scan_root(root_path, &to_path, &exclusions) {
+    for file in crate::indexer::scan_root(root_path, &to_path, &exclusions).files {
         let rel = rel_path_of(root_path, &file);
         if !settled.contains(rel.as_str()) {
             accept_path(inner, root, &rel, JobTrigger::Watcher, observed_at_ms, None)?;
@@ -1786,7 +1801,10 @@ fn accept_path(
             return Ok(());
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            remove_path(inner, root, rel_path)?;
+            // With the whole root away, nobody knows whether the file is gone.
+            if super::reconcile::check_root(Path::new(&root.path)).is_ok() {
+                remove_path(inner, root, rel_path)?;
+            }
             return Ok(());
         }
         Err(_) => return Ok(()),
@@ -1912,7 +1930,8 @@ fn walk_root(
     // not missing, although the listing does not have it.
     let before = inner.store.read()?.file_rel_paths(&root.id)?;
     let before: std::collections::HashSet<String> = before.into_iter().collect();
-    let files = crate::indexer::scan_root(&root_path, &root_path, &exclusions);
+    let crate::indexer::Listing { files, unreadable } =
+        crate::indexer::scan_root(&root_path, &root_path, &exclusions);
     tracker.scanned(files.len());
     inner.reconcile.pause_point(files.len());
     for paths in files.chunks(128) {
@@ -1976,11 +1995,15 @@ fn walk_root(
     if tracker.is_cancelled() || inner.control.is_stopping() {
         return Ok(());
     }
-    // Rows from before the walk whose files it did not list leave the index.
+    // Rows from before the walk whose files it did not list leave the index,
+    // except where it could not look.
     let keep: std::collections::HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
     let stored = inner.store.read()?.reconcile_files(&root.id)?;
     for file in stored {
-        if keep.contains(Path::new(&file.path)) || !before.contains(&file.rel_path) {
+        if keep.contains(Path::new(&file.path))
+            || !before.contains(&file.rel_path)
+            || super::reconcile::is_unread(&file.path, &unreadable)
+        {
             continue;
         }
         if tracker.is_cancelled() || inner.control.is_stopping() {

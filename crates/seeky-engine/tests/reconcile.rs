@@ -15,7 +15,7 @@ use seeky_core::{
     ProviderKind, ReconcileReport, ReconcileState, ReindexScope, RelPath, TaggedVector,
     TextEmbedder,
 };
-use seeky_engine::indexing::{ChangeKind, FileChangeEvent, ReconcileScope};
+use seeky_engine::indexing::{ChangeKind, FileChangeEvent, IndexerError, ReconcileScope};
 use seeky_engine::{Engine, EngineConfig, SearchRequest};
 use std::path::Path;
 use std::sync::Arc;
@@ -719,6 +719,156 @@ fn a_rebuild_keeps_files_indexed_while_it_runs() -> common::TestResult {
     assert_eq!(summary.removed, 1, "{summary:?}");
     assert!(engine.file_id_for_test(&root.id, "late.txt")?.is_some());
     assert!(engine.file_id_for_test(&root.id, "old.txt")?.is_none());
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// Keeps every reader out of a folder until it is dropped.
+#[cfg(windows)]
+fn lock_folder(folder: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_FLAG_BACKUP_SEMANTICS opens a folder. Nothing is shared.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(0x0200_0000)
+        .open(folder)
+}
+
+#[cfg(unix)]
+struct LockedFolder(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for LockedFolder {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[cfg(unix)]
+fn lock_folder(folder: &Path) -> std::io::Result<LockedFolder> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000))?;
+    Ok(LockedFolder(folder.to_path_buf()))
+}
+
+/// A root with `files`, indexed, that only the test and a rebuild change.
+fn indexed_root(
+    engine: &Engine,
+    folder: &Path,
+    files: &[&str],
+) -> Result<seeky_engine::Root, Box<dyn std::error::Error>> {
+    for file in files {
+        let path = folder.join(file);
+        std::fs::create_dir_all(path.parent().ok_or("parent")?)?;
+        write(&path, &format!("A note about {file}."))?;
+    }
+    let root = engine.add_root(folder)?;
+    engine.set_root_watching(&root.id, false)?;
+    assert!(engine.wait_for_backfills_for_test(RECONCILE_FIXTURE_TIMEOUT));
+    engine
+        .index_control()
+        .reindex(ReindexScope::Root(root.id.clone()))?
+        .wait();
+    assert!(wait_for_drain(engine));
+    for file in files {
+        assert!(engine.file_id_for_test(&root.id, file)?.is_some(), "{file}");
+    }
+    Ok(root)
+}
+
+// SPEC-0007 §7 Q11: a root that is not there, as a disk that is not connected,
+// is not emptied by a rebuild, and it keeps no other root from its rebuild.
+#[test]
+fn a_rebuild_of_a_root_that_is_not_there_keeps_its_rows() -> common::TestResult {
+    let test_dir = TestDir::new("reconcile-rebuild-root-gone")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let away = indexed_root(&engine, &test_dir.join("away"), &["river.txt"])?;
+    let here = indexed_root(&engine, &test_dir.join("here"), &["harbour.txt"])?;
+    std::fs::rename(test_dir.join("away"), test_dir.join("unplugged"))?;
+    std::fs::remove_file(test_dir.join("here").join("harbour.txt"))?;
+    let control = engine.index_control();
+    for scope in [ReindexScope::Root(away.id.clone()), ReindexScope::All] {
+        let result = control
+            .reindex(scope.clone())
+            .map(seeky_engine::indexing::JobHandle::wait);
+        assert!(
+            matches!(result, Err(IndexerError::Io(std::io::ErrorKind::NotFound))),
+            "{scope:?}: {result:?}"
+        );
+        assert!(engine.file_id_for_test(&away.id, "river.txt")?.is_some());
+    }
+    assert!(engine.file_id_for_test(&here.id, "harbour.txt")?.is_none());
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007 §7 Q11: what a rebuild cannot read is not missing. What it can read
+// and does not find is.
+#[test]
+fn a_rebuild_keeps_the_rows_of_a_folder_it_cannot_read() -> common::TestResult {
+    let test_dir = TestDir::new("reconcile-rebuild-unreadable")?;
+    let corpus = test_dir.join("corpus");
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let files = ["kept.txt", "gone.txt", "locked/inside.txt"];
+    let root = indexed_root(&engine, &corpus, &files)?;
+    std::fs::remove_file(corpus.join("gone.txt"))?;
+    let control = engine.index_control();
+    let rebuild = || {
+        control
+            .reindex(ReindexScope::Root(root.id.clone()))
+            .map(seeky_engine::indexing::JobHandle::wait)
+    };
+
+    let locked = lock_folder(&corpus.join("locked"))?;
+    assert!(std::fs::read_dir(corpus.join("locked")).is_err());
+    let summary = rebuild()?;
+    assert_eq!(summary.removed, 1, "{summary:?}");
+    assert!(engine.file_id_for_test(&root.id, "gone.txt")?.is_none());
+    assert!(
+        engine
+            .file_id_for_test(&root.id, "locked/inside.txt")?
+            .is_some()
+    );
+    drop(locked);
+
+    // The root itself is there and cannot be read.
+    let locked = lock_folder(&corpus)?;
+    assert!(std::fs::read_dir(&corpus).is_err());
+    let summary = rebuild()?;
+    assert_eq!(summary.removed, 0, "{summary:?}");
+    drop(locked);
+    assert!(engine.file_id_for_test(&root.id, "kept.txt")?.is_some());
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007 §7 Q11: a change that is reported after the whole root is gone does
+// not say that its file is gone.
+#[test]
+fn a_change_below_a_root_that_is_not_there_removes_nothing() -> common::TestResult {
+    let test_dir = TestDir::new("reconcile-change-root-gone")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let folder = test_dir.join("away");
+    let root = indexed_root(&engine, &folder, &["river.txt"])?;
+    let index_river = || {
+        engine
+            .index_control()
+            .reindex(ReindexScope::Path {
+                root: root.id.clone(),
+                rel_path: RelPath("river.txt".to_string()),
+            })
+            .map(seeky_engine::indexing::JobHandle::wait)
+    };
+    std::fs::rename(&folder, test_dir.join("unplugged"))?;
+    index_river()?;
+    assert!(engine.file_id_for_test(&root.id, "river.txt")?.is_some());
+
+    std::fs::rename(test_dir.join("unplugged"), &folder)?;
+    std::fs::remove_file(folder.join("river.txt"))?;
+    index_river()?;
+    assert!(engine.file_id_for_test(&root.id, "river.txt")?.is_none());
     engine.shutdown()?;
     Ok(())
 }

@@ -95,6 +95,7 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | B39 | When a text recognition engine was released and cannot be loaded again, the pictures of an index run stay unread and `seeky-bench index --with-images` still ends well. From reading the code, not tried | E | S10.1: repaired |
 | B22 | A page that is recognized again goes to the end of the file: the preview shows it after the last page, and the file has no first passage (the cause of B4). No file of the real copy has it yet | E | S2.2 |
 | B40 | A scan of a folder took out of the index a file that was indexed while the scan ran, for example a picture right after text recognition was switched on: the scan had not seen it and read the list of the index later. The next scan brought it back. Seen as a test that failed once in a full run | M | Wave 2 (`reconcile.rs`: only files from before the scan can be missing) |
+| B42 | The rebuild of a folder ignored every place that it could not read, so a disk that is not connected, or a subfolder without permission, lost its files from the index. A reported change below a root that is gone did the same with its file. The scan had the right rule already | P | S10.1: repaired |
 | B41 | The rebuild of a folder (`scheduler.rs`, `walk_root`) also compares the index with an older list of files, so a file made while it runs could be taken out. Read in the code, not reproduced | P | S10.1: real, shown by a test, and repaired |
 
 ## C. How we measure

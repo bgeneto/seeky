@@ -833,12 +833,7 @@ impl ReconcileCoordinator {
             .iter()
             .filter(|file| !seen.contains(file.path.as_str()))
             .filter(|file| before.contains(&file.rel_path))
-            .filter(|file| {
-                !walk
-                    .unreadable
-                    .iter()
-                    .any(|prefix| Path::new(&file.path).starts_with(prefix))
-            })
+            .filter(|file| !is_unread(&file.path, &walk.unreadable))
             .collect();
 
         let (paired, still_created, after_rename) =
@@ -1198,6 +1193,24 @@ fn maybe_abort_after_batch(batch: u64) {
     }
 }
 
+/// Fails for a root that is not there or is not a folder. Such a root is not
+/// walked, and nothing of it is removed (SPEC-0007 §7 Q11).
+pub(crate) fn check_root(root_path: &Path) -> std::io::Result<()> {
+    if std::fs::metadata(root_path)?.is_dir() {
+        Ok(())
+    } else {
+        Err(std::io::ErrorKind::NotADirectory.into())
+    }
+}
+
+/// Whether a walk could not look where `path` is. The file of such a row is not
+/// missing (SPEC-0007 §7 Q11).
+pub(crate) fn is_unread(path: &str, unreadable: &[PathBuf]) -> bool {
+    unreadable
+        .iter()
+        .any(|folder| Path::new(path).starts_with(folder))
+}
+
 /// Walk one root with bounded parallelism and no store lock held (SPEC-0007
 /// §5.6 steps 1-2).
 #[allow(clippy::too_many_arguments)]
@@ -1212,12 +1225,9 @@ fn walk_root(
     pause: &PauseGate,
 ) -> WalkResult {
     let mut result = WalkResult::default();
-    match std::fs::metadata(root_path) {
-        Ok(metadata) if metadata.is_dir() => {}
-        _ => {
-            result.root_unavailable = true;
-            return result;
-        }
+    if check_root(root_path).is_err() {
+        result.root_unavailable = true;
+        return result;
     }
     let workers = parallelism.clamp(1, 32);
     let queue = Mutex::new(QueueState {
