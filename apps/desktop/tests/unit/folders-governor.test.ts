@@ -14,6 +14,7 @@ import { createIndexingController } from "../../src/indexing/controller.ts";
 import { FoldersView as FoldersScreen } from "../../src/indexing/FoldersView.tsx";
 import { foldersView } from "../../src/indexing/folders.ts";
 import { governorView } from "../../src/indexing/status.ts";
+import type { LaneStatus } from "../../src/api/types.ts";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import {
@@ -30,6 +31,63 @@ import { renderLocalized, resetDom } from "../support/render.tsx";
 const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const catalog = en as Record<string, string>;
+
+/** One lane with work in flight; each test adds what it is about. */
+function workingLane(overrides: Partial<LaneStatus> = {}): LaneStatus {
+  return {
+    lane: "semantic",
+    pending: 2,
+    in_flight: 1,
+    failed: 0,
+    throughput_per_s: 3.25,
+    eta_s: null,
+    paused: null,
+    ...overrides,
+  };
+}
+
+/** The Folders screen over these lanes, and its lane cells in engine order. */
+function renderLanes(lanes: LaneStatus[], locale: "en" | "pt" = "en") {
+  const view = foldersView({
+    roots: [],
+    coverage: [],
+    index: sampleIndexStatus({ lanes }),
+    health: sampleHealth(),
+    capabilities: sampleCapabilities(),
+    provisioning: { assets: [], failure: null },
+    pendingScope: null,
+  });
+  renderLocalized(
+    createElement(FoldersScreen, {
+      view,
+      busy: false,
+      onAdd: () => undefined,
+      onRemove: () => undefined,
+      onToggleWatch: () => undefined,
+      onReindexRoot: () => undefined,
+      onReindexAll: () => undefined,
+      onPause: () => undefined,
+      onResume: () => undefined,
+      onFullSpeed: () => undefined,
+    }),
+    locale,
+  );
+  return {
+    view,
+    cells: Array.from(document.querySelectorAll(".lane-cell")),
+  };
+}
+
+const HINTS = {
+  en: {
+    cpu: "This work runs on the processor (CPU). Settings > Diagnostics shows the model and the device.",
+    gpu: "This work runs on the graphics processor (GPU). Settings > Diagnostics shows the model and the device.",
+  },
+  pt: {
+    cpu: "Esta etapa roda no processador (CPU). O modelo e o dispositivo estão em Configurações > Diagnósticos.",
+    gpu: "Esta etapa roda no processador gráfico (GPU). O modelo e o dispositivo estão em Configurações > Diagnósticos.",
+  },
+} as const;
 
 describe("governor and lanes (SPEC-0014-R35)", () => {
   test("status polling backs off when idle and refreshes when shown", async (t) => {
@@ -265,6 +323,133 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     );
     rendered.unmount();
     resetDom();
+  });
+
+  // SPEC-0014-R149
+  test("lane_badge_names_the_processor", () => {
+    for (const locale of ["en", "pt"] as const) {
+      const { cells } = renderLanes(
+        [
+          workingLane({ lane: "fast", processor: "cpu" }),
+          workingLane({
+            processor: "gpu",
+            activity: { stage: "embedding", done: 40, total: 120 },
+          }),
+        ],
+        locale,
+      );
+      try {
+        for (const [index, processor, label] of [
+          [0, "cpu", "CPU"],
+          [1, "gpu", "GPU"],
+        ] as const) {
+          const badges = cells[index].querySelectorAll(".lane-processor");
+          assert.equal(badges.length, 1, `${locale}: one badge per card`);
+          const word = badges[0].querySelector('[aria-hidden="true"]');
+          assert.equal(word?.textContent, label);
+          assert.equal(word?.getAttribute("title"), HINTS[locale][processor]);
+        }
+        assert.deepEqual(
+          Array.from(
+            cells[1].querySelector(".lane-work")?.children ?? [],
+            (child) => child.className,
+          ),
+          ["lane-activity", "pill muted lane-processor"],
+          "the badge follows the activity text",
+        );
+      } finally {
+        resetDom();
+      }
+    }
+  });
+
+  // SPEC-0014-R149
+  test("no_badge_without_a_processor", () => {
+    const { view, cells } = renderLanes([
+      workingLane({ lane: "fast" }),
+      workingLane({
+        processor: null,
+        activity: { stage: "embedding", done: 40, total: 120 },
+      }),
+    ]);
+    try {
+      assert.deepEqual(
+        view.governor.lanes.map((lane) => lane.processor),
+        [null, null],
+      );
+      assert.equal(document.querySelector(".lane-processor"), null);
+      // With neither an activity nor a processor there is no line at all.
+      assert.equal(cells[0].querySelector(".lane-work"), null);
+      assert.equal(
+        cells[1].querySelector(".lane-work")?.textContent,
+        "Embedding passages — 40 of 120",
+      );
+    } finally {
+      resetDom();
+    }
+  });
+
+  // SPEC-0014-R149
+  test("an_unknown_processor_has_no_badge", () => {
+    for (const value of ["npu", "GPU", "", "toString", 1, {}]) {
+      const { view } = renderLanes([
+        workingLane({
+          processor: value as unknown as LaneStatus["processor"],
+        }),
+      ]);
+      try {
+        const name = JSON.stringify(value);
+        assert.equal(view.governor.lanes[0].processor, null, name);
+        assert.equal(document.querySelector(".lane-processor"), null, name);
+        assert.equal(document.querySelector(".lane-work"), null, name);
+      } finally {
+        resetDom();
+      }
+    }
+  });
+
+  // SPEC-0014-R149
+  test("the_badge_stands_alone_without_an_activity", () => {
+    const { cells } = renderLanes([
+      workingLane({ lane: "fast", processor: "cpu", eta_s: 120 }),
+    ]);
+    try {
+      assert.equal(cells[0].querySelector(".lane-activity"), null);
+      const line = cells[0].querySelector(".lane-work");
+      assert.equal(line?.children.length, 1);
+      assert.ok(line?.firstElementChild?.matches(".lane-processor"));
+      // In the place of the activity line: after the rate, before the estimate.
+      assert.ok(line?.previousElementSibling?.matches(".lane-throughput"));
+      assert.ok(line?.nextElementSibling?.matches(".lane-eta"));
+    } finally {
+      resetDom();
+    }
+  });
+
+  // SPEC-0014-R149
+  test("the_badge_says_its_sentence_to_a_screen_reader", () => {
+    for (const locale of ["en", "pt"] as const) {
+      for (const processor of ["cpu", "gpu"] as const) {
+        renderLanes([workingLane({ processor })], locale);
+        try {
+          const badge = document.querySelector(".lane-processor");
+          assert.ok(badge, "the badge renders");
+          assert.equal(
+            badge.querySelector(".sr-only")?.textContent,
+            HINTS[locale][processor],
+          );
+          assert.equal(
+            badge.querySelector('[aria-hidden="true"]')?.textContent,
+            processor.toUpperCase(),
+          );
+          // A label, never a control.
+          assert.equal(badge.closest("button, a"), null);
+          assert.equal(badge.querySelector("button, a, [tabindex]"), null);
+        } finally {
+          resetDom();
+        }
+      }
+    }
   });
 
   test("pause_and_resume_call_set_index_mode", async () => {

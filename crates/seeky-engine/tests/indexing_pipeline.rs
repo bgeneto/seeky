@@ -14,8 +14,7 @@ use common::{
 use seeky_core::{
     CancelToken, DocumentFormat, ExtractInput, ExtractLimits, ExtractionService, FileClass,
     GenerationConflict, GovernorMode, GovernorStatus, IndexError, IndexerEvent, InferError,
-    JobTrigger, Lane, PauseReason, ProviderIdentity, ProviderPolicy, ReindexScope, RelPath,
-    StoreError,
+    JobTrigger, Lane, PauseReason, ProviderPolicy, ReindexScope, RelPath, StoreError,
 };
 use seeky_engine::indexing::{
     ChangeKind, FileChangeEvent, IndexerError, InstanceLock, InstanceLockError, ReconcileScope,
@@ -561,16 +560,11 @@ fn ids_and_counts_only(event: &IndexerEvent) {
                 mode,
                 reason: last,
                 power,
-                indexing_provider: ProviderIdentity { kind, device, ep },
                 ceilings,
                 allow_discrete_gpu,
             } = status;
-            no_text((*mode, *last, *reason, *power, *kind));
+            no_text((*mode, *last, *reason, *power));
             no_text((*ceilings, *allow_discrete_gpu));
-            // The hardware, such as `"0"` or `"openvino"`.
-            for id in device.iter().chain(ep) {
-                assert!(id.chars().all(char::is_alphanumeric), "{id}");
-            }
         }
         IndexerEvent::Progress { lane, done, total } => no_text((*lane, *done, *total)),
         IndexerEvent::JobFinished { lane, outcome, ocr } => no_text((*lane, *outcome, *ocr)),

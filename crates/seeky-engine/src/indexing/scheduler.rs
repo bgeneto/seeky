@@ -19,7 +19,7 @@ use crate::indexing::governor::Governor;
 use crate::indexing::rate::{RateMeter, eta_seconds};
 use seeky_core::{
     FileSignature, GenerationId, IndexStatus, IndexSummary, IndexerEvent, JobId, JobOutcome,
-    JobTrigger, Lane, LaneStatus, NewJob, ReindexScope, RelPath, band_for_change,
+    JobTrigger, Lane, LaneStatus, NewJob, Processor, ReindexScope, RelPath, band_for_change,
 };
 use seeky_store::{Store, WriteCommand};
 use std::collections::HashSet;
@@ -1456,6 +1456,14 @@ impl Scheduler {
             LaneStatus::idle(Lane::Visual),
         ];
         for (index, lane) in Lane::ALL.into_iter().enumerate() {
+            // One copy of the slot, and no model is asked (SPEC-0007-R76).
+            let work = self.inner.control.activity(lane);
+            // The fast lane runs no model.
+            let processor = if lane == Lane::Fast {
+                (in_flight[index] > 0).then_some(Processor::Cpu)
+            } else {
+                work.and_then(|work| work.processor)
+            };
             lanes[index] = LaneStatus {
                 lane,
                 pending: backlog[index].pending,
@@ -1464,7 +1472,8 @@ impl Scheduler {
                 throughput_per_s: throughput[index],
                 eta_s: None,
                 paused: None,
-                activity: self.inner.control.activity(lane),
+                activity: work.map(|work| work.activity),
+                processor,
             };
             lanes[index] = self.inner.governor.lane_status(lane, lanes[index]);
             if lane == Lane::Semantic && in_flight[index] == 0 && self.inner.room.build_waits() {
@@ -3727,8 +3736,8 @@ mod tests {
 
     use super::*;
     use crate::indexing::{
-        CpuOnlyProvider, FakeClock, IndexMetrics, JobExecution, LaneExecutor, ReconcileConfig,
-        ReconcileCoordinator, SystemPower, UnknownMemory, now_ms,
+        FakeClock, IndexMetrics, JobExecution, LaneExecutor, ReconcileConfig, ReconcileCoordinator,
+        SystemPower, UnknownMemory, now_ms,
     };
     use seeky_core::{
         GovernorCeilings, IndexJob, JobErrorKind, JobOutcome, JobState, NewJob, RelPath,
@@ -4132,7 +4141,6 @@ mod tests {
             let governor = Governor::new(
                 GovernorCeilings::default(),
                 Arc::new(SystemPower),
-                Arc::new(CpuOnlyProvider),
                 events.clone(),
                 control.clone(),
                 clock.clone(),
@@ -4279,7 +4287,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(AlwaysAc),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             time.clone(),
@@ -5106,6 +5113,35 @@ mod tests {
         Ok(())
     }
 
+    // SPEC-0007-R76: the fast lane runs no model, so it is the CPU while a job
+    // is in flight, and nothing without one.
+    #[test]
+    fn the_fast_lane_runs_on_the_cpu_while_it_works() -> Result<(), Box<dyn std::error::Error>> {
+        let gate = Gate::new();
+        let harness = Harness::new(
+            "fast-processor",
+            retry_config(5),
+            Vec::new(),
+            Reply::Done,
+            Some(gate.clone()),
+            false,
+        )?;
+        assert!(wait_until(|| harness.executor.calls() == 1));
+        let lanes = harness.scheduler.status().lanes;
+        assert_eq!(lanes[0].in_flight, 1);
+        assert_eq!(lanes[0].processor, Some(seeky_core::Processor::Cpu));
+        assert_eq!(lanes[1].processor, None);
+        assert_eq!(lanes[2].processor, None);
+
+        gate.release();
+        assert!(wait_until(
+            || harness.scheduler.status().lanes[0].in_flight == 0
+        ));
+        assert_eq!(harness.scheduler.status().lanes[0].processor, None);
+        harness.finish();
+        Ok(())
+    }
+
     // SPEC-0007-R44: with a steady measured rate the lane reports the jobs
     // still ready over that rate, rounded up, and withdraws it when it pauses
     // or drains. The executor advances the fake clock one second per job and
@@ -5281,7 +5317,6 @@ mod tests {
         let governor = Governor::new(
             seeky_core::GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
-            Arc::new(crate::indexing::CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -5373,7 +5408,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -5497,7 +5531,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -5610,7 +5643,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -5691,7 +5723,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -5824,7 +5855,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -5955,7 +5985,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -6107,7 +6136,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -6229,7 +6257,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -6347,7 +6374,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -6465,7 +6491,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -6603,7 +6628,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -6714,7 +6738,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),
@@ -7067,7 +7090,6 @@ mod tests {
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
             events.clone(),
             control.clone(),
             clock.clone(),

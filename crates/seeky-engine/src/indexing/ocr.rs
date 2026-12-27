@@ -19,7 +19,7 @@
 //! from there and keeps `OcrJobSummary` beside them until the A-3 commit moves
 //! all of it into `seeky-core` with the `JobFinished` field.
 
-use super::Clock;
+use super::{Clock, LaneWork};
 // `OcrJobSummary` moved to `seeky-core` with the additive `JobFinished.ocr`
 // field (SPEC-0007 v0.5 A-3); this module re-exports it so its own tests and the
 // lane keep one path (SPEC-0009-R28).
@@ -666,8 +666,9 @@ pub enum OcrOutcome {
 pub struct OcrPassHooks {
     /// Park while an interactive query is served, before the next page.
     pub yield_to_queries: Arc<dyn Fn() + Send + Sync>,
-    /// Publish the pass's current page, or clear it when the pass ends.
-    pub report_activity: Arc<dyn Fn(Option<LaneActivity>) + Send + Sync>,
+    /// Publish the pass's current page and where it is read, or clear both when
+    /// the pass ends.
+    pub report_activity: Arc<dyn Fn(Option<LaneWork>) + Send + Sync>,
     /// Whether the speed-test guard is held (SPEC-0012-R60): stop before the
     /// next page as a counted partial, never as the user's pause.
     pub benchmark_quiesced: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -995,9 +996,15 @@ impl OcrPass {
                 progress.pending = progress.pending.saturating_add(1);
                 continue;
             }
-            (self.hooks.report_activity)(Some(LaneActivity::Ocr {
-                page: *page,
-                total_pages: total,
+            (self.hooks.report_activity)(Some(LaneWork {
+                activity: LaneActivity::Ocr {
+                    page: *page,
+                    total_pages: total,
+                },
+                processor: match reader {
+                    Reader::Engine { engine, .. } => engine.active_provider().processor(),
+                    Reader::Nothing { .. } => None,
+                },
             }));
             let image = match request.source.page(*page) {
                 Ok(image) => Ok(image),

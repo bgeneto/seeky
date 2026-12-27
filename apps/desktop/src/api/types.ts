@@ -398,6 +398,9 @@ export type LaneActivity =
   | { stage: "embedding"; done: number; total: number }
   | { stage: "ocr"; page: number; total_pages: number };
 
+/** The class of processor a lane's work runs on (SPEC-0007-R76). */
+export type LaneProcessor = "cpu" | "gpu";
+
 /** One lane's status, exactly as `get_index_status` returns it. */
 export type LaneStatus = {
   lane: Lane;
@@ -414,6 +417,11 @@ export type LaneStatus = {
    * absence.
    */
   activity?: LaneActivity | null;
+  /**
+   * Where the in-flight work runs (SPEC-0007-R76). Additive: absent when the
+   * engine does not know. A class of processor, never a provider or a device.
+   */
+  processor?: LaneProcessor | null;
 };
 
 /** The three governor modes (SPEC-0007-R1), as snake_case wire strings. */
@@ -431,11 +439,6 @@ export type GovernorStatus = {
   mode: string;
   reason: string;
   power: string;
-  indexing_provider: {
-    kind: string;
-    device: string | null;
-    ep: string | null;
-  };
   ceilings: {
     cpu_share_percent: number;
     memory_ceiling_bytes: number;

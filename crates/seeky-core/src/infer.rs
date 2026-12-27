@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::ModelIdentity;
+use crate::indexing::Processor;
 
 /// Current Model Manifest schema version.
 pub const MODEL_MANIFEST_SCHEMA_VERSION: u16 = 1;
@@ -456,6 +457,18 @@ impl ProviderKind {
             Self::VitisAi => "vitisai",
             Self::CoreMl => "coreml",
             Self::WebGpu => "webgpu",
+        }
+    }
+
+    /// The class of the processor this provider runs on (SPEC-0007-R76).
+    ///
+    /// `None` for a provider that does not ship: a plan that ships one decides.
+    #[must_use]
+    pub fn processor(self) -> Option<Processor> {
+        match self {
+            Self::Cpu => Some(Processor::Cpu),
+            Self::WebGpu => Some(Processor::Gpu),
+            Self::OpenVino | Self::Qnn | Self::VitisAi | Self::CoreMl => None,
         }
     }
 }
@@ -1399,6 +1412,27 @@ mod tests {
                 .all(|kind| !kind.label().eq_ignore_ascii_case("cuda")),
             "CUDA is not a provider kind"
         );
+    }
+
+    // SPEC-0007-R76: a provider that ships is a CPU or a GPU; any other one
+    // gives no value, which is better than a guess.
+    #[test]
+    fn a_provider_that_does_not_ship_has_no_processor() {
+        assert_eq!(ProviderKind::Cpu.processor(), Some(Processor::Cpu));
+        assert_eq!(ProviderKind::WebGpu.processor(), Some(Processor::Gpu));
+        for kind in [
+            ProviderKind::OpenVino,
+            ProviderKind::Qnn,
+            ProviderKind::VitisAi,
+            ProviderKind::CoreMl,
+        ] {
+            assert_eq!(kind.processor(), None, "{}", kind.label());
+        }
+        for (processor, name) in [(Processor::Cpu, "\"cpu\""), (Processor::Gpu, "\"gpu\"")] {
+            assert_eq!(serde_json::to_string(&processor).expect("serializes"), name);
+            let parsed: Processor = serde_json::from_str(name).expect("loads");
+            assert_eq!(parsed, processor);
+        }
     }
 
     fn descriptor(role: ModelRole, parity_group: Option<&str>) -> ActiveModelDescriptor {

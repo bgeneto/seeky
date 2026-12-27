@@ -7,15 +7,15 @@
 //! pixel byte, so a call count per page is observable.
 
 use seeky_core::{
-    CancelToken, FileSignature, GovernorMode, ImageInput, InferError, OcrCapabilityIdentity,
-    OcrEngine, OcrLine, OcrPageText, OcrTier,
+    CancelToken, FileSignature, GovernorMode, ImageInput, InferError, LaneActivity,
+    OcrCapabilityIdentity, OcrEngine, OcrLine, OcrPageText, OcrTier, Processor, ProviderKind,
 };
 use seeky_engine::indexing::{
-    Clock, FakeClock, NoMemoryPressure, OcrAvailability, OcrEngineSlot, OcrFileProvenance,
-    OcrFinished, OcrInterrupt, OcrJobSummary, OcrMemorySignal, OcrOutcome, OcrPageProvenance,
-    OcrPageSource, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore, OcrReadError,
-    OcrRunConfig, OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow, decode_provenance,
-    outcome_label, page_hashes,
+    Clock, FakeClock, LaneWork, NoMemoryPressure, OcrAvailability, OcrEngineSlot,
+    OcrFileProvenance, OcrFinished, OcrInterrupt, OcrJobSummary, OcrMemorySignal, OcrOutcome,
+    OcrPageProvenance, OcrPageSource, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore,
+    OcrReadError, OcrRunConfig, OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow,
+    decode_provenance, outcome_label, page_hashes,
 };
 use seeky_extract::{
     OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrUnavailableReason, PageImage, RasterError,
@@ -133,6 +133,7 @@ struct FakeEngine {
     languages: Vec<String>,
     blank: Vec<u32>,
     fail_on: Option<u32>,
+    provider: Mutex<ProviderKind>,
 }
 
 impl FakeEngine {
@@ -146,11 +147,16 @@ impl FakeEngine {
             languages: vec!["pt".into(), "en".into()],
             blank: Vec::new(),
             fail_on: None,
+            provider: Mutex::new(ProviderKind::Cpu),
         }
     }
 
     fn calls(&self) -> Vec<u32> {
         self.calls.lock().expect("calls").clone()
+    }
+
+    fn run_on(&self, provider: ProviderKind) {
+        *self.provider.lock().expect("provider") = provider;
     }
 }
 
@@ -161,6 +167,10 @@ impl OcrEngine for FakeEngine {
 
     fn supported_languages(&self) -> &[String] {
         &self.languages
+    }
+
+    fn active_provider(&self) -> ProviderKind {
+        *self.provider.lock().expect("provider")
     }
 
     fn recognize_page_detailed(
@@ -692,6 +702,88 @@ fn ocr_pass_commits_incrementally_at_time_budget_and_resumes_without_redoing_pag
         "each page is rendered exactly once across the budgeted passes"
     );
     assert_eq!(harness.engine.calls(), vec![1, 2, 3, 4, 5]);
+}
+
+/// What a pass reports, in order.
+type Reports = Arc<Mutex<Vec<Option<LaneWork>>>>;
+
+fn recording_hooks() -> (OcrPassHooks, Reports) {
+    let reports = Reports::default();
+    let hooks = OcrPassHooks {
+        report_activity: Arc::new({
+            let reports = Arc::clone(&reports);
+            move |work| reports.lock().expect("reports").push(work)
+        }),
+        ..OcrPassHooks::default()
+    };
+    (hooks, reports)
+}
+
+fn page_of_two(page: u32, processor: Option<Processor>) -> Option<LaneWork> {
+    Some(LaneWork {
+        activity: LaneActivity::Ocr {
+            page,
+            total_pages: 2,
+        },
+        processor,
+    })
+}
+
+// SPEC-0007-R76: each page says where it runs, so a fallback inside a page shows
+// at the next one.
+#[test]
+fn an_ocr_page_says_where_it_runs() {
+    let (hooks, reports) = recording_hooks();
+    let harness = Harness::with_mode_hooks(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        steady(GovernorMode::Default),
+        hooks,
+        None,
+    );
+    harness.engine.run_on(ProviderKind::WebGpu);
+    let source = FakePages::new().on_page(Arc::new({
+        let engine = Arc::clone(&harness.engine);
+        move |page| {
+            if page == 1 {
+                engine.run_on(ProviderKind::Cpu);
+            }
+        }
+    }));
+    let store = FakeStore::default();
+    finished(harness.run_with(1, &[1, 2], &[0, 0], Some("en"), &source, &store));
+    assert_eq!(
+        *reports.lock().expect("reports"),
+        vec![
+            page_of_two(1, Some(Processor::Gpu)),
+            page_of_two(2, Some(Processor::Cpu)),
+            None
+        ]
+    );
+}
+
+// SPEC-0007-R76: a page that no model reads names no processor.
+#[test]
+fn a_page_without_an_engine_names_no_processor() {
+    let store = FakeStore::default();
+    finished(Harness::plain().run(1, &[1, 2], &[0, 0], &store));
+    // The stored pages are of the version before, so they are compared again.
+    store.change_file();
+
+    let (hooks, reports) = recording_hooks();
+    let harness = Harness::with_mode_hooks(
+        OcrRunConfig::default(),
+        OcrAvailability::NotReady(OcrUnavailableReason::PackAbsent),
+        steady(GovernorMode::Default),
+        hooks,
+        None,
+    );
+    finished(harness.run(1, &[1, 2], &[0, 0], &store));
+    assert!(harness.engine.calls().is_empty());
+    assert_eq!(
+        *reports.lock().expect("reports"),
+        vec![page_of_two(1, None), page_of_two(2, None), None]
+    );
 }
 
 // SPEC-0009-R32: a page slower than the whole budget still gets its one

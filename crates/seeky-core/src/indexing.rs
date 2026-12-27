@@ -12,7 +12,7 @@
 
 use crate::RootId;
 use crate::extraction::PartialReason;
-use crate::infer::{GovernorHint, ProviderKind};
+use crate::infer::GovernorHint;
 use crate::storage::{ChannelId, GenerationId};
 use serde::{Deserialize, Serialize};
 
@@ -785,41 +785,6 @@ impl GovernorCeilings {
     }
 }
 
-/// The provider chosen for indexing, described without a `ProviderId` type.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ProviderIdentity {
-    /// Execution provider kind.
-    pub kind: ProviderKind,
-    /// Opaque device identity, for example `"0"`.
-    pub device: Option<String>,
-    /// Opaque execution-provider identity, for example `"openvino"`.
-    pub ep: Option<String>,
-}
-
-impl Default for ProviderIdentity {
-    fn default() -> Self {
-        Self {
-            kind: ProviderKind::Cpu,
-            device: None,
-            ep: None,
-        }
-    }
-}
-
-impl ProviderIdentity {
-    /// The CPU identity.
-    #[must_use]
-    pub fn cpu() -> Self {
-        Self::default()
-    }
-
-    /// Whether this identity is a discrete GPU.
-    #[must_use]
-    pub fn is_discrete_gpu(&self) -> bool {
-        matches!(self.kind, ProviderKind::WebGpu)
-    }
-}
-
 /// Governor state as of the last transition (SPEC-0007 §4.3).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GovernorStatus {
@@ -829,8 +794,6 @@ pub struct GovernorStatus {
     pub reason: ModeChangeReason,
     /// Power source observed.
     pub power: PowerSource,
-    /// Provider chosen for indexing.
-    pub indexing_provider: ProviderIdentity,
     /// Configured ceilings.
     pub ceilings: GovernorCeilings,
     /// Whether indexing may select a discrete GPU.
@@ -843,7 +806,6 @@ impl Default for GovernorStatus {
             mode: GovernorMode::Default,
             reason: ModeChangeReason::Restart,
             power: PowerSource::Unknown,
-            indexing_provider: ProviderIdentity::cpu(),
             ceilings: GovernorCeilings::default(),
             allow_discrete_gpu: false,
         }
@@ -926,6 +888,18 @@ pub enum LaneActivity {
     },
 }
 
+/// The class of the processor that runs a lane's work (SPEC-0007-R76).
+///
+/// A class only: it names no provider, model, or device.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Processor {
+    /// The central processor.
+    Cpu,
+    /// A graphics processor.
+    Gpu,
+}
+
 /// One lane's status (SPEC-0007 §4.4).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneStatus {
@@ -950,6 +924,10 @@ pub struct LaneStatus {
     /// Older payloads omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<LaneActivity>,
+    /// Where that work runs, when the engine knows it (R76). Older payloads
+    /// omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processor: Option<Processor>,
 }
 
 impl LaneStatus {
@@ -965,6 +943,7 @@ impl LaneStatus {
             eta_s: None,
             paused: None,
             activity: None,
+            processor: None,
         }
     }
 }
@@ -1437,18 +1416,25 @@ mod tests {
         }
     }
 
-    // SPEC-0007-R2: a discrete-GPU identity is the WebGPU provider.
+    // SPEC-0007-R76: an older payload without the optional field still loads,
+    // and a lane without it omits it entirely.
     #[test]
-    fn provider_identity_reports_discrete_gpu() {
-        assert!(!ProviderIdentity::cpu().is_discrete_gpu());
-        assert!(
-            ProviderIdentity {
-                kind: ProviderKind::WebGpu,
-                device: Some("0".into()),
-                ep: None,
-            }
-            .is_discrete_gpu()
-        );
+    fn lane_status_without_a_processor_omits_the_field() {
+        let json = serde_json::to_string(&LaneStatus::idle(Lane::Semantic)).expect("serializes");
+        assert!(!json.contains("processor"), "{json}");
+        let parsed: LaneStatus = serde_json::from_str(&json).expect("old payload loads");
+        assert_eq!(parsed.processor, None);
+
+        let with_null = json.replacen('}', ",\"processor\":null}", 1);
+        let parsed: LaneStatus = serde_json::from_str(&with_null).expect("a null loads");
+        assert_eq!(parsed.processor, None);
+
+        let working = LaneStatus {
+            processor: Some(Processor::Gpu),
+            ..LaneStatus::idle(Lane::Semantic)
+        };
+        let json = serde_json::to_string(&working).expect("serializes");
+        assert!(json.contains("\"processor\":\"gpu\""), "{json}");
     }
 
     // SPEC-0007-R31: the memory ceiling defaults to the R3 budget.
