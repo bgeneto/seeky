@@ -1,15 +1,24 @@
-"""Looks inside the installers of a release (SPEC-0015 R2, R11, R20, R30).
+"""Looks inside the installers of a release (SPEC-0015 R2, R11, R17, R20, R30, R35).
 
-    payload.py --bundles <folder> --formats msi,nsis --pages <folder>
+    payload.py --bundles <folder> --formats msi,nsis --pages <folder> --contents <folder>
 
 `release.yml` calls it before anybody can download them. Each installer is unpacked into a
 temporary folder, not installed. One thing that nobody expects stops the release.
+
+For each kind it writes `<contents>/<kind>.json`, by which two builds are compared: each file
+with its digest and whether it may be run, or where a link leads, and which files are of Seeky.
+For an rpm, `(needs)` is what it tells the system to install. For a deb, `DEBIAN/md5sums` is
+listed by its sorted lines: Tauri writes them in the order in which the disk names the files.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -20,6 +29,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+# The list of what Seeky downloads, from the working folder. The program has it in itself (R17).
+DOWNLOAD_LIST = Path("crates/seeky-provision/manifests/stable.json")
 PDFIUM = ("libpdfium.so", "pdfium.dll")
 WINDOWS = (
     "seeky.exe",
@@ -38,8 +49,7 @@ LINUX = (
     "usr/share/icons/hicolor/32x32/apps/seeky.png",
 )
 # The AppImage brings WebKitGTK and GTK of the builder along, with all that they need (ADR-0062).
-# One of these libraries, `libjbig`, waits for a decision about its license
-# (`docs/plans/maintainer-queue.md`).
+# They may be under the GPL, as `libjbig` is (ADR-0116).
 FROM_THE_BUILDER = (
     ".DirIcon",
     "AppRun",
@@ -106,9 +116,11 @@ PACKAGES = {
     ),
     "deb": Package(
         name="*.deb",
-        unpack=("dpkg-deb", "--extract", "{file}", "{folder}"),
+        # With `DEBIAN/`, where the package tells the system what to do. A script there is one
+        # file more, which nobody expects.
+        unpack=("dpkg-deb", "--raw-extract", "{file}", "{folder}"),
         files=LINUX,
-        added=FROM_TAURI,
+        added=(*FROM_TAURI, "DEBIAN/control", "DEBIAN/md5sums"),
     ),
     "rpm": Package(
         name="*.rpm",
@@ -173,11 +185,7 @@ def look_inside(package: Package, folder: Path, pages: Path, builder: Iterable[P
     the folders of the machine that built the program.
     """
 
-    names = {
-        path.relative_to(folder).as_posix(): path
-        for path in folder.rglob("*")
-        if path.is_symlink() or not path.is_dir()
-    }
+    names = files_in(folder)
     problems = []
     ours = {}
     for name in package.files:
@@ -197,6 +205,8 @@ def look_inside(package: Package, folder: Path, pages: Path, builder: Iterable[P
     program = without_words_of_brotli(ours.get(package.files[0], b""))
     if is_stamped_with_its_build(program):
         problems.append("the program has the time of its build")
+    if DOWNLOAD_LIST.read_bytes() not in program:
+        problems.append("the program has not the list of downloads of this commit")
     # Without it no page would be read, and nobody would notice.
     if not (pages / "index.html").is_file():
         problems.append("the folder of pages has no index.html")
@@ -214,6 +224,37 @@ def look_inside(package: Package, folder: Path, pages: Path, builder: Iterable[P
     for name, content in ours.items():
         problems.extend(f"{name} has {text}" for text in traces_of_the_builder(content, builder))
     return problems
+
+
+def files_in(folder: Path) -> dict[str, Path]:
+    """Each file and link below `folder`, by its name from there."""
+
+    return {
+        path.relative_to(folder).as_posix(): path
+        for path in folder.rglob("*")
+        if path.is_symlink() or not path.is_dir()
+    }
+
+
+def contents(package: Package, folder: Path) -> dict:
+    """The list of what is in the installer that was unpacked into `folder`."""
+
+    files = {}
+    for name, path in files_in(folder).items():
+        if path.is_symlink():
+            files[name] = {"link": os.readlink(path)}
+        else:
+            # Windows has no right to run a file. Python makes one up for an `.exe`.
+            run = os.name != "nt" and bool(path.stat().st_mode & stat.S_IXUSR)
+            content = path.read_bytes()
+            if name == "DEBIAN/md5sums":
+                content = b"".join(sorted(content.splitlines(keepends=True)))
+            files[name] = entry(content, run)
+    return {"files": files, "ours": sorted(package.folder + name for name in package.files)}
+
+
+def entry(content: bytes, run: bool = False) -> dict:
+    return {"sha256": hashlib.sha256(content).hexdigest(), "run": run}
 
 
 def matches(name: str, pattern: str) -> bool:
@@ -285,12 +326,19 @@ def unpack(package: Package, file: Path, folder: Path) -> None:
     subprocess.run(command, cwd=folder, check=True, stdout=subprocess.DEVNULL)
 
 
+def ask_rpm(file: Path, *questions: str) -> bytes:
+    command = ["rpm", "-qp", *questions, str(file)]
+    return subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout
+
+
 def main(arguments: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bundles", type=Path, required=True)
     parser.add_argument("--formats", required=True)
     parser.add_argument("--pages", type=Path, required=True)
+    parser.add_argument("--contents", type=Path, required=True)
     given = parser.parse_args(arguments)
+    given.contents.mkdir(parents=True, exist_ok=True)
     problems = []
     for kind in given.formats.split(","):
         package = PACKAGES[kind]
@@ -300,7 +348,17 @@ def main(arguments: list[str]) -> int:
                 folder = Path(temporary).resolve()
                 unpack(package, file, folder)
                 found = look_inside(package, folder, given.pages, [Path.cwd(), Path.home()])
-                print(f"{file.name}: {len(found)} problems, {dates_of_files(folder)}")
+                listed = contents(package, folder)
+                dates = dates_of_files(folder)
+            if kind == "rpm":
+                # The script itself stays out of the log.
+                if ask_rpm(file, "--scripts", "--triggers", "--filetriggers").strip():
+                    found.append("it runs a script at the installation")
+                needs = ask_rpm(file, "--requires", "--provides", "--conflicts", "--obsoletes")
+                listed["files"]["(needs)"] = entry(needs)
+            text = json.dumps(listed, indent=2, sort_keys=True) + "\n"
+            (given.contents / f"{kind}.json").write_text(text, encoding="utf-8", newline="\n")
+            print(f"{file.name}: {len(found)} problems, {dates}")
             problems += [f"{file.name}: {problem}" for problem in found]
         if not files:
             problems.append(f"{kind}: no installer")

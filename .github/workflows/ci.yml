@@ -212,8 +212,11 @@ jobs:
       - name: The site-release renderer's own tests
         run: python -m unittest discover -s tools/site-release/tests
 
-      - name: The release workflow and the release tool (SPEC-0015)
+      - name: The release workflow and its scripts (SPEC-0015)
         run: python -m unittest discover -s tools/seeky-release/tests
+
+      - name: The tool that fetches PDFium (SPEC-0013-R24)
+        run: python -m unittest discover -s tools/seeky-pdfium/tests
 
   compile:
     name: Compile (${{ matrix.os }})

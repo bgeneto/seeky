@@ -605,7 +605,7 @@ pub(crate) struct StoreInner {
     pub(crate) subscribers: Mutex<Vec<EventSubscriber>>,
     /// Told about every commit (SPEC-0007-R72).
     pub(crate) commit_listeners: RwLock<Vec<CommitListener>>,
-    pub(crate) paused: Arc<AtomicBool>,
+    pub(crate) pause: Arc<writer::WritePause>,
     pub(crate) external: Option<Arc<dyn ExternalIndexApplier>>,
     pub(crate) backend_counts: Option<Arc<index::BackendOpenCounts>>,
     /// Corpus-adaptive high-DF term sets (ADR-0070, SPEC-0006-R44).
@@ -1032,7 +1032,7 @@ impl Store {
             total_ms = started.elapsed().as_millis() as u64,
         );
 
-        let paused = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(writer::WritePause::default());
         let fail_sqlite_full = hooks.fail_point == Some(FailPoint::SqliteFull);
         let backend_counts = hooks.backend_counts.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel(config.writer_queue.max(1));
@@ -1051,7 +1051,7 @@ impl Store {
             job_queue_seq: AtomicU64::new(0),
             subscribers: Mutex::new(Vec::new()),
             commit_listeners: RwLock::default(),
-            paused: paused.clone(),
+            pause: pause.clone(),
             external: hooks.external.clone(),
             backend_counts,
             high_df,
@@ -1066,7 +1066,7 @@ impl Store {
             .exit
             .watch(&mut connection)
             .map_err(error::sqlite_to_store_error)?;
-        let writer = WriterHandle { sender, paused };
+        let writer = WriterHandle { sender, pause };
         let registry_guard = history::install(&inner, &writer, &db_path);
         let state = writer::writer_state(
             connection,
@@ -1348,20 +1348,21 @@ impl Store {
         result
     }
 
-    /// Clear the write pause installed by a full-disk failure (R15).
+    /// End the write pause of a full disk (R15). A commit that began before this
+    /// call and is refused after it does not pause the writes again.
     ///
     /// # Errors
     ///
     /// Never fails today; the signature is the spec's.
     pub fn resume_writes(&self) -> Result<()> {
-        self.inner.paused.store(false, Ordering::SeqCst);
+        self.inner.pause.resume();
         Ok(())
     }
 
     /// Whether a full disk paused the writes, until [`Self::resume_writes`] (R15).
     #[must_use]
     pub fn writes_paused(&self) -> bool {
-        self.inner.paused.load(Ordering::SeqCst)
+        self.inner.pause.is_on()
     }
 
     /// Free bytes on the volume of the data directory.
@@ -1400,6 +1401,26 @@ impl Store {
     pub fn on_commit(&self, listener: impl Fn(CommitStep) + Send + Sync + 'static) {
         if let Ok(mut listeners) = self.inner.commit_listeners.write() {
             listeners.push(Box::new(listener));
+        }
+    }
+
+    /// Take a text build into use, and return whether it serves now: `false` when it
+    /// is not complete. The indexing does the same on its own and can be first.
+    fn promote_text(&self, building: GenerationId) -> Result<bool> {
+        match self.writer.submit(WriteCommand::Promote(building))?.wait() {
+            Ok(_) => Ok(true),
+            Err(StoreError::GenerationConflict(
+                GenerationConflict::BelowCoverage(_) | GenerationConflict::NotCaughtUp(_),
+            )) => Ok(false),
+            Err(error) => {
+                let status = self.generation_status()?;
+                let mut text = status.iter().filter(|s| s.channel == ChannelId::text());
+                if text.any(|status| status.active == Some(building)) {
+                    Ok(true)
+                } else {
+                    Err(error)
+                }
+            }
         }
     }
 
@@ -1458,17 +1479,12 @@ impl Store {
             // Resume: a build that already covers the active generation can be
             // switched now; one that does not keeps the active generation in
             // place until the manager reports the last unit.
-            match self.writer.submit(WriteCommand::Promote(building))?.wait() {
-                Ok(_) => return Ok(building),
-                Err(StoreError::GenerationConflict(
-                    GenerationConflict::BelowCoverage(_) | GenerationConflict::NotCaughtUp(_),
-                )) => {
-                    return active.ok_or(StoreError::GenerationConflict(
-                        GenerationConflict::NoActive(ChannelId::text()),
-                    ));
-                }
-                Err(error) => return Err(error),
+            if self.promote_text(building)? {
+                return Ok(building);
             }
+            return active.ok_or(StoreError::GenerationConflict(
+                GenerationConflict::NoActive(ChannelId::text()),
+            ));
         }
         self.writer
             .submit(WriteCommand::BeginGeneration(recipe))?
@@ -1479,14 +1495,10 @@ impl Store {
             .find(|status| status.channel == ChannelId::text())
             .and_then(|status| status.building);
         if let Some(building) = building {
-            match self.writer.submit(WriteCommand::Promote(building))?.wait() {
-                Ok(_) => return Ok(building),
-                // A build that is not complete yet stays in the background; the
-                // active generation keeps answering every query meanwhile.
-                Err(StoreError::GenerationConflict(
-                    GenerationConflict::BelowCoverage(_) | GenerationConflict::NotCaughtUp(_),
-                )) => {}
-                Err(error) => return Err(error),
+            // A build that is not complete yet stays in the background; the
+            // active generation keeps answering every query meanwhile.
+            if self.promote_text(building)? {
+                return Ok(building);
             }
         }
         if let Some(active) = active {

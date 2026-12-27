@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import support
+import support  # before the two scripts, which it makes importable
+import record
 import tag_release
 import workflow
 
@@ -54,7 +55,7 @@ class NotesTest(unittest.TestCase):
             "gtk3": "GTK 3",
         }
         # What the matrix of the spec asks for, and what the packages ask the system for.
-        needed = {need for build, _ in tag_release.INSTALLERS for need in _needs(build)}
+        needed = set(record.MINIMUM_OS.values()).union(*record.NEEDS.values())
         config = support.REPO_ROOT / "apps" / "desktop" / "src-tauri" / "tauri.linux.conf.json"
         linux = json.loads(config.read_text(encoding="utf-8"))["bundle"]["linux"]
         needed.update(linux["deb"]["depends"], linux["rpm"]["depends"])
@@ -78,9 +79,11 @@ class NotesTest(unittest.TestCase):
             failure, outputs = github.run_job(plan, Path(folder), {})
         self.assertIsNone(failure)
         builders = {
-            build["id"]: build["runner"] for build in json.loads(outputs["matrix"])["include"]
+            build["runner"]
+            for build in json.loads(outputs["matrix"])["include"]
+            if build["id"] == "linux-x86_64"
         }
-        self.assertEqual(builders["linux-x86_64"], "ubuntu-24.04")
+        self.assertEqual(builders, {"ubuntu-24.04"})
 
     def test_release_notes_state_signature_status(self) -> None:
         """R14, R27: every file has its state, and a state that is not known stops the release."""
@@ -136,6 +139,22 @@ class NotesTest(unittest.TestCase):
         unreleased = tag_release.changes(changelog, "Unreleased")
         tag_release.refuse_claims_without_report(unreleased, support.REPO_ROOT)
 
+    def test_the_changes_link_to_files_of_the_commit(self) -> None:
+        """R27: `docs/x.md` of the changelog leads nowhere on the page of a release."""
+
+        written = tag_release.notes(
+            VERSION,
+            "c" * 40,
+            [],
+            "- One ([ADR](docs/adr/1.md), [two](AGENTS.md)), [three](https://x.invalid/3) (four).",
+        )
+        base = f"https://github.com/bgeneto/seeky/blob/{'c' * 40}/"
+        self.assertIn(
+            f"- One ([ADR]({base}docs/adr/1.md), [two]({base}AGENTS.md)), "
+            "[three](https://x.invalid/3) (four).\n",
+            written,
+        )
+
     def test_both_languages_name_the_version_and_promise_privacy(self) -> None:
         """R27: the version, and that nothing about the user leaves the computer."""
 
@@ -145,11 +164,7 @@ class NotesTest(unittest.TestCase):
         self.assertIn("No account, key, telemetry, or upload", english)
         self.assertIn("Sem conta, chave, telemetria ou envio de dados", portuguese)
         self.assertIn("## Changes\n\n- A change.\n", text)
-
-
-def _needs(build: str) -> tuple[str, ...]:
-    target = support.release.TARGETS[build]
-    return (target.minimum_os, *target.runtime_deps)
+        self.assertTrue(text.endswith(" Built twice and compared; release.json has the result.\n"))
 
 
 if __name__ == "__main__":

@@ -2354,9 +2354,12 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         // lane (SPEC-0007-R5, §5.8, WP-8.5).
         inner.governor.poll_power();
         let status = inner.governor.status();
+        // Before the pauses: a full disk pauses the lanes a moment after its refusal,
+        // and only then the store takes writes again (R33).
+        let refused = inner.store.writes_paused();
         let pauses = inner.governor.lane_pauses();
         let index = lane_slot(lane);
-        if status.mode == seeky_core::GovernorMode::Paused || pauses[index].is_some() {
+        if status.mode == seeky_core::GovernorMode::Paused || pauses[index].is_some() || refused {
             flush_commit(inner, lane, &mut in_flight_commit);
             fast_prefetch.1.clear();
             let mut resumed_now = false;
@@ -3042,13 +3045,11 @@ const HOLD_MS: i64 = 60 * 60 * 1000;
 /// Act on what the store says about the disk (SPEC-0007-R33), and log what it says
 /// about its generations (SPEC-0017-R8). `None` ends the thread.
 fn disk_loop(inner: &Inner, receiver: &Receiver<Option<seeky_core::StorageEvent>>) {
-    if inner.store.writes_paused() {
-        // The disk was full before this scheduler listened.
-        inner.room.full();
-    }
+    // The disk may have been full before this scheduler listened.
+    inner.room.refused();
     while let Ok(Some(event)) = receiver.recv() {
         match event {
-            seeky_core::StorageEvent::DiskFull => inner.room.full(),
+            seeky_core::StorageEvent::DiskFull => inner.room.refused(),
             seeky_core::StorageEvent::LowDisk { available } => inner.room.low(0, available),
             event => crate::diagnostics::storage_event(&event),
         }
@@ -3782,6 +3783,8 @@ mod tests {
         pressure_gauge: Mutex<Option<(Arc<AtomicU64>, u64)>>,
         /// Idle ticks of the semantic lane.
         idle_ticks: AtomicUsize,
+        /// The same of the fast lane.
+        fast_idle_ticks: AtomicUsize,
         /// The clock time of an idle release, for the deadline of the lane.
         release_at: Mutex<Option<(Arc<FakeClock>, i64)>>,
         /// The next job commits only a part of its file with this, and goes on later.
@@ -3803,6 +3806,7 @@ mod tests {
                 pressure_calls: AtomicUsize::new(0),
                 pressure_gauge: Mutex::new(None),
                 idle_ticks: AtomicUsize::new(0),
+                fast_idle_ticks: AtomicUsize::new(0),
                 release_at: Mutex::new(None),
                 part: Mutex::new(None),
             }
@@ -3868,9 +3872,12 @@ mod tests {
         }
 
         fn on_idle(&self, lane: Lane) -> bool {
-            if lane == Lane::Semantic {
-                self.idle_ticks.fetch_add(1, Ordering::SeqCst);
-            }
+            let ticks = match lane {
+                Lane::Fast => &self.fast_idle_ticks,
+                Lane::Semantic => &self.idle_ticks,
+                Lane::Visual => return false,
+            };
+            ticks.fetch_add(1, Ordering::SeqCst);
             false
         }
 
@@ -5969,9 +5976,15 @@ mod tests {
             })?
             .wait()?;
         let root_id = store.read()?.list_roots()?[0].id.clone();
-        // A tree large enough that deleting it leaves freelist pages behind.
-        for index in 0..400 {
+        // The removal gives back 4,096 pages itself, at any time after its commit.
+        // This tree has more, so the idle ticks always find some.
+        for index in 0..150_u64 {
             let name = format!("file-{index}.txt");
+            let words = (0..4_000).map(|word| {
+                let number = (index * 4_000 + word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                format!("{number:016x} ")
+            });
+            let text: String = words.collect();
             store
                 .writer()
                 .submit(WriteCommand::CommitFile {
@@ -5988,9 +6001,18 @@ mod tests {
                         doc_context: None,
                         lossy_replacements: 0,
                         extract_recipe: None,
-                        content: format!("body {index}").repeat(200),
+                        content: String::new(),
                     },
-                    passages: Vec::new(),
+                    passages: vec![seeky_store::PassageRecord {
+                        ordinal: 0,
+                        page: None,
+                        start: 0,
+                        end: 4_000 * 17,
+                        text,
+                        token_len: None,
+                        locator: None,
+                        heading_path: None,
+                    }],
                     jobs_done: Vec::new(),
                 })?
                 .wait()?;
@@ -6019,6 +6041,8 @@ mod tests {
         );
         let config = SchedulerConfig {
             longest_sleep_ms: [1; 3],
+            // So that one tick is not enough.
+            vacuum_pages_per_tick: 256,
             ..SchedulerConfig::default()
         };
         let interval_ms = config.vacuum_interval_ms;
@@ -6042,7 +6066,10 @@ mod tests {
             .submit(WriteCommand::RemoveRoot { id: root_id })?
             .wait()?;
         let freed = store.read()?.freelist_pages()?;
-        assert!(freed > 0, "removing the tree leaves freelist pages");
+        assert!(
+            freed > u64::from(pages_per_tick),
+            "removing the tree leaves {freed} pages"
+        );
 
         // Idle ticks at the configured interval: the pages go, and no tick
         // waits for the hourly cache sweep to come round.
@@ -6413,6 +6440,13 @@ mod tests {
             false,
         )?;
         let write = |command| harness.store.writer().submit(command)?.wait();
+        // The fast lane has no work left, and has looked for files without a vector.
+        // Otherwise it can queue this one for the first generation, at any time.
+        let drained = || lane_drained(&harness.scheduler.inner, Lane::Fast);
+        assert!(wait_until(drained));
+        let idle = || harness.executor.fast_idle_ticks.load(Ordering::SeqCst);
+        let before = idle();
+        assert!(wait_until(|| idle() > before));
         harness.store.ensure_text_generation(space_recipe("one"))?;
         write(WriteCommand::CommitFile {
             file: FileRecord {

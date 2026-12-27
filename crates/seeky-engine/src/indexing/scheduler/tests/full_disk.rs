@@ -274,6 +274,101 @@ fn a_late_refusal_does_not_prolong_the_wait() -> TestResult {
     Ok(())
 }
 
+// SPEC-0007-R33, SPEC-0006-R15: a commit that began while the disk was full can be
+// refused after the pipeline saw room. That begins no new wait, which would look for
+// even more room, and end after half an hour.
+#[test]
+fn a_refusal_from_before_there_was_room_begins_no_wait() -> TestResult {
+    let volume = Volume::new();
+    let dir = TestDir::new("full-before")?;
+    let held = Arc::new(std::sync::Barrier::new(2));
+    let holds = Arc::new(AtomicBool::new(false));
+    let mut hooks = volume.hooks();
+    let refuses = hooks.before_commit_sql.take().expect("the hook");
+    let (hold, by) = (Arc::clone(&holds), Arc::clone(&held));
+    hooks.before_commit_sql = Some(Arc::new(move || {
+        let sql = refuses();
+        if hold.swap(false, Ordering::SeqCst) {
+            // The commit has begun, and then it waits for the test.
+            by.wait();
+            by.wait();
+        }
+        sql
+    }));
+    let store = Store::open_with(
+        StoreConfig::new(dir.join("data")),
+        Arc::new(volume.clone()),
+        hooks,
+    )?;
+    let config = SchedulerConfig::default();
+    let harness = Harness::over(dir, store, config, Vec::new(), Reply::Done, None, false)?;
+    let _ = harness.scheduler.shutdown(Duration::from_secs(8));
+    let room = &harness.scheduler.inner.room;
+    let save = || {
+        let setting = ("theme".to_owned(), "dark".to_owned());
+        let settings = WriteCommand::Settings(vec![setting]);
+        harness.store.writer().submit(settings)
+    };
+
+    volume.fill();
+    room.full();
+    holds.store(true, Ordering::SeqCst);
+    let refused = save()?;
+    held.wait();
+    volume.make_room();
+    let over = room.look();
+    held.wait();
+    assert_eq!(over, Over::All);
+    assert!(matches!(refused.wait(), Err(StoreError::DiskFull)));
+    room.refused();
+    assert!(!room.is_full(), "there is room");
+    assert!(save()?.wait().is_ok());
+    harness.finish();
+    Ok(())
+}
+
+// SPEC-0007-R33: a refusal is told a moment later, and no job is claimed until then.
+#[test]
+fn a_lane_claims_nothing_before_a_refusal_is_told() -> TestResult {
+    let (harness, volume) = on_a_volume("full-told", SchedulerConfig::default())?;
+    let calls = || harness.executor.calls();
+    refuse_the_next_jobs(&harness, &volume, Reply::Done);
+    let works = Arc::new(std::sync::Barrier::new(2));
+    let mut meanwhile = harness.executor.meanwhile.lock().expect("meanwhile");
+    let refuse = meanwhile.take().expect("the refusal");
+    let lane = Arc::clone(&works);
+    let begun = AtomicBool::new(false);
+    *meanwhile = Some(Box::new(move |job: &IndexJob| {
+        refuse(job);
+        if !begun.swap(true, Ordering::SeqCst) {
+            lane.wait();
+            lane.wait();
+        }
+    }));
+    drop(meanwhile);
+    enqueue(
+        &harness,
+        vec![
+            job(&harness, "a.txt", Lane::Fast, GenerationId(0)),
+            job(&harness, "b.txt", Lane::Fast, GenerationId(0)),
+        ],
+    )?;
+    works.wait();
+    let untold = harness.scheduler.inner.room.hold();
+    let idle = || harness.executor.fast_idle_ticks.load(Ordering::SeqCst);
+    let before = idle();
+    works.wait();
+    assert!(wait_until(|| harness.store.writes_paused()), "a refusal");
+    let next = || idle() > before || calls() > 2;
+    assert!(wait_until(next), "the lane rests");
+    assert_eq!(calls(), 2, "no other job was claimed");
+    drop(untold);
+    assert!(waits(&harness), "it is told");
+    assert_eq!(calls(), 2);
+    harness.finish();
+    Ok(())
+}
+
 // SPEC-0007-R33: the log says once that something waits for room, however often the
 // disk refuses something meanwhile.
 #[test]

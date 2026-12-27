@@ -27,12 +27,15 @@ lines, the oldest released versions move to
 - For contributors: each exception of `deny.toml` has a last day, 2027-03-31 for the present ones. After it, no release is built.
 - For contributors: the Release workflow, started by hand without a tag, builds and checks the installers of a branch and publishes nothing.
 - For contributors: a release looks inside each installer before anybody can download it, and refuses an unexpected file, an unknown address, a secret, or a trace of the builder. The Windows program no longer carries the time of its build.
+- Each release has a `release.json` that says what every installer is: its size, digest, build, and files, what it needs, that it is not signed, and which models it downloads. A tag is refused while one of these models is not public.
+- For contributors: a release builds every installer twice, on two machines, and stops when a file inside differs. The programs that pack the AppImage are exact files now. `tools/seeky-release/seeky_release.py`, which no release used, is gone ([ADR-0110](docs/adr/0110-a-release-is-checked-by-its-workflow.md)).
 - For contributors: the smoke gate also runs for each commit of `main`, compared with the last one that passed there. A release needs a green run of CI and of the smoke gate for its own commit; the run of a pull request does not count. A version older than the public one, or a tag that was moved during the build, is not published.
 - For contributors: an entry of this file that claims speed or quality needs a link to a committed report. CI and the release refuse it without one.
 - For contributors: the check of the tests that the specs promise (`tools/spec-tests`) also reads the Verification column of each requirement and the test tables of an extension. A test name that stands only there must exist too.
 
 ### Fixed
 
+- After a full disk, Seeky goes on as soon as there is room. In rare cases it waited up to half an hour more. A change of model no longer ends with an error when the indexing had already taken the new vectors into use.
 - **Reindex** no longer empties the index of a folder that is out of reach, such as an external disk that is not plugged in: its files stay in the search, and Seeky says that the scan did not finish. The files of a subfolder that Seeky may not read stay too. **Reindex all folders** goes on with the other folders.
 - A file that arrives, or that a program saves again, while Seeky checks its folder stays in the search. Until now the check could take it out until the next start.
 - Opening an index again in the same process no longer loses its search history; two tests failed at times for this reason.

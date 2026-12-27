@@ -9,10 +9,13 @@
       public release of the same or of a newer version is there
   python tools/seeky-release/tag_release.py exceptions
       refuses an exception of `deny.toml` that is over, or does not say until when
+  python tools/seeky-release/tag_release.py models < view.json
+      reads `gh release view` of the asset release; refuses unless it is public and has every
+      file that the program downloads
   python tools/seeky-release/tag_release.py assemble --version 1.2.3 --commit <sha>
-      checks the builds in `incoming` and fills `dist` with the installers, `SHA256SUMS.txt`, and
-      `release-notes.md`, in English and Portuguese; with `--trial`, the notes have the changes
-      under Unreleased when there are some
+      checks and compares the two builds of each system in `incoming` and fills `dist` with the
+      installers, `release.json`, `SHA256SUMS.txt`, and `release-notes.md`, in English and
+      Portuguese; with `--trial`, the notes have the changes under Unreleased when there are some
   python tools/seeky-release/tag_release.py verify
       compares the files in `verify`, which GitHub gave back, with `SHA256SUMS.txt` in `dist`
 
@@ -22,7 +25,6 @@ It needs only Python. Whatever is wrong ends the run with `release: <reason>`.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import shutil
@@ -30,7 +32,10 @@ import sys
 import tomllib
 from datetime import date
 from pathlib import Path
-from typing import Any, Mapping, NoReturn, Sequence
+from typing import Any, Mapping, Sequence
+
+import record
+from record import digest, refuse
 
 # The installers of a release (SPEC-0015 §4.1), and for whom each one is, in both languages.
 INSTALLERS = {
@@ -100,7 +105,7 @@ ficam no seu computador.
 
 Full changelog: https://github.com/bgeneto/seeky/blob/main/CHANGELOG.md
 
-Built from {commit} on {images}.
+Built from {commit} on {images}. Built twice and compared; release.json has the result.
 """
 CLAIM = re.compile(
     r"\b(?:faster|fastest|quicker|speeds? up|sped up|less time|less memory|better|best"
@@ -111,14 +116,7 @@ REPORT = re.compile(r"docs/benchmarks/results/[\w./-]*\w")
 SUMS = "SHA256SUMS.txt"
 VERSION_TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 EXCEPTION = re.compile(r"Approved by \S.* until (\d{4}-\d{2}-\d{2}); remove after \S")
-
-
-def refuse(reason: str) -> NoReturn:
-    sys.exit(f"release: {reason}")
-
-
-def digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def last_green(runs: Sequence[Mapping[str, str]]) -> str:
@@ -181,46 +179,144 @@ def refuse_exceptions(deny: str, today: date) -> None:
             refuse(f"the exception of deny.toml for {defect} ended on {last_day}")
 
 
-def assemble(incoming: Path, dist: Path, commit: str) -> list[dict[str, Any]]:
-    """Copy each expected installer once, exactly as its build measured it."""
+def refuse_missing_models(release: Mapping[str, Any], manifest: Mapping[str, Any]) -> None:
+    """Refuse unless the public asset release has every file that the program downloads."""
 
-    dist.mkdir(exist_ok=True)
-    found: dict[tuple[str, str], dict[str, Any]] = {}
+    name = f"assets-{manifest['manifest_id']}"
+    if release["isDraft"]:
+        refuse(f"the release {name} is a draft: publish it first")
+    there = {asset["name"]: asset["size"] for asset in release["assets"]}
+    files = {f["sha256"]: f["bytes"] for asset in manifest["assets"] for f in asset["files"]}
+    missing = [sha for sha, size in files.items() if there.get(sha) != size]
+    if missing:
+        refuse(
+            f"{len(missing)} of {len(files)} files of the manifest are not in the release "
+            f"{name} under their digest and with their size"
+        )
+
+
+def check_build(name: str, measure: Mapping[str, Any], commit: str) -> None:
+    """Refuse a measurement that lacks something the record says, or says it wrongly."""
+
+    system = measure["build"]
+    if measure.get("commit") != commit:
+        refuse(f"{name} measures a different commit")
+    builder, run = measure.get("builder", {}), measure.get("run", {})
+    toolchain, locks = measure.get("toolchain", {}), measure.get("lockfiles", {})
+    recorded = {
+        "the target": measure.get("target"),
+        "the time of the commit": str(measure.get("source_date_epoch", "")).isdigit(),
+        "the run": run.get("id"),
+        "the attempt": run.get("attempt"),
+        "the workflow": run.get("workflow"),
+        "the image": builder.get("runner_label"),
+        "the version of the image": builder.get("image_version"),
+        **{
+            f"the version of {tool}": toolchain.get(tool) not in (None, "", "unavailable")
+            for tool in record.TOOLS
+        },
+        **{
+            f"the digest of the {lock} lock file": SHA256.fullmatch(str(locks.get(lock)))
+            for lock in record.LOCKFILES
+        },
+    }
+    missing = [what for what, value in recorded.items() if not value]
+    if missing:
+        refuse(f"{name} does not record {', '.join(missing)}")
+
+    kinds = sorted(kind for build, kind in INSTALLERS if build == system)
+    artifacts = measure.get("artifacts", [])
+    found = sorted(str(artifact.get("format")) for artifact in artifacts)
+    if found != kinds or sorted(measure.get("bundles", [])) != kinds:
+        refuse(f"{name} should have {kinds} and has {found}")
+    for artifact in artifacts:
+        file = artifact.get("file")
+        if artifact.get("build") != system:
+            refuse(f"{name}: {file} names another build")
+        size = artifact.get("bytes")
+        if type(size) is not int or size <= 0 or not SHA256.fullmatch(str(artifact.get("sha256"))):
+            refuse(f"{name}: {file} has no size or digest")
+        for miss in record.over_budget([artifact]):
+            refuse(f"{name}: {miss}")
+        signature = artifact.get("signature")
+        declared = isinstance(signature, dict) and signature.get("reason")
+        if not declared or signature != {"state": "unsigned", "reason": signature["reason"]}:
+            refuse(f"{name}: the signature of {file} is not declared: {signature}")
+        contents = artifact.get("contents") or {}
+        files, ours = contents.get("files", {}), contents.get("ours", [])
+        if not ours or not all("sha256" in files.get(inside, {}) for inside in ours):
+            refuse(f"{name}: no list of what is in {file}")
+
+
+def assemble(
+    incoming: Path, dist: Path, commit: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Check both builds of each system against each other, and copy the installers of the first.
+
+    Gives the builds and the installers, as the record and the notes need them.
+    """
+
+    systems = list(dict.fromkeys(build for build, _ in INSTALLERS))
+    builds: dict[tuple[str, bool], tuple[Path, dict[str, Any]]] = {}
     measures = sorted(incoming.rglob("measure.json"))
     if not measures:
         refuse("no build measurements were downloaded")
     for path in measures:
         measure = json.loads(path.read_text(encoding="utf-8"))
-        if measure.get("commit") != commit:
-            refuse("a build measures a different commit")
-        builder = measure.get("builder", {})
-        if not builder.get("runner_label") or not builder.get("image_version"):
-            refuse(f"the image of the build {measure.get('build')} is not recorded")
-        for artifact in measure.get("artifacts", []):
-            key = (artifact["build"], artifact["format"])
-            if key in found:
-                refuse(f"duplicate artifact {key}")
-            found[key] = {**artifact, "builder": builder}
-            source = path.parent / artifact["file"]
+        system, second = measure.get("build"), measure.get("second") is True
+        name = f"the {'second' if second else 'first'} build of {system}"
+        if system not in systems:
+            refuse(f"{name} is of a system that nobody expects")
+        if (system, second) in builds:
+            refuse(f"{name} is there twice")
+        check_build(name, measure, commit)
+        builds[system, second] = (path.parent, measure)
+    for system in systems:
+        for second, which in ((False, "first"), (True, "second")):
+            if (system, second) not in builds:
+                refuse(f"the {which} build of {system} is missing")
+
+    found: dict[tuple[str, str], tuple[Path, dict[str, Any]]] = {}
+    for system in systems:
+        folder, measure = builds[system, False]
+        for artifact in measure["artifacts"]:
+            source = folder / artifact["file"]
             if not source.is_file():
                 refuse(f"missing artifact {artifact['file']}")
             if source.stat().st_size != artifact["bytes"]:
                 refuse(f"byte count mismatch for {artifact['file']}")
             if digest(source) != artifact["sha256"]:
                 refuse(f"digest mismatch for {artifact['file']}")
-            if artifact.get("d1") != "pass":
-                refuse(f"D1 failed for {artifact['file']}")
-            shutil.copy2(source, dist / artifact["file"])
-    if set(found) != set(INSTALLERS):
-        missing, extra = sorted(set(INSTALLERS) - set(found)), sorted(set(found) - set(INSTALLERS))
-        refuse(f"matrix mismatch; missing={missing} extra={extra}")
-    installers = sorted(path for path in dist.iterdir() if path.name != SUMS)
-    if len(installers) != len(INSTALLERS):
+            found[system, artifact["format"]] = (source, artifact)
+    pairs = [(builds[system, False][1], builds[system, True][1]) for system in systems]
+    record.compare(pairs)
+
+    dist.mkdir(exist_ok=True)
+    artifacts = []
+    for system, kind in INSTALLERS:
+        source, artifact = found[system, kind]
+        shutil.copy2(source, dist / artifact["file"])
+        twin = next(a for a in builds[system, True][1]["artifacts"] if a["format"] == kind)
+        same = record.reproducibility(artifact, twin)
+        print(f"{artifact['file']}: {same['status']}")
+        artifacts.append(
+            {
+                **artifact,
+                "builder": builds[system, False][1]["builder"],
+                "reproducibility": same,
+            }
+        )
+    if len(list(dist.iterdir())) != len(INSTALLERS):
         refuse("unexpected installer count")
-    lines = [f"{digest(path)}  {path.name}\n" for path in installers]
+    return [record.build_entry(*pair) for pair in pairs], artifacts
+
+
+def write_sums(dist: Path) -> None:
+    # By name: paths of Windows are sorted without regard to capital letters.
+    files = sorted((path for path in dist.iterdir() if path.name != SUMS), key=lambda p: p.name)
+    lines = [f"{digest(path)}  {path.name}\n" for path in files]
     (dist / SUMS).write_text("".join(lines), encoding="utf-8", newline="\n")
     print("".join(lines), end="")
-    return [found[key] for key in INSTALLERS]
 
 
 def changes(changelog: str, *names: str) -> str:
@@ -260,6 +356,9 @@ def notes(version: str, commit: str, artifacts: Sequence[Mapping[str, Any]], cha
             language.append(f"| `{artifact['file']}` | {purpose.format(**artifact)} | {state} |")
     builders = [artifact["builder"] for artifact in artifacts]
     images = {f"`{builder['runner_label']}` ({builder['image_version']})" for builder in builders}
+    # The changelog names files of the repository. The page of a release is not beside them.
+    files = f"](https://github.com/bgeneto/seeky/blob/{commit}/"
+    changed = re.sub(r"\]\((?!https?://|#)", files, changed)
     return NOTES.format(
         version=version,
         english="\n".join(rows[0]),
@@ -296,6 +395,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
     assembling.add_argument("--commit", required=True)
     assembling.add_argument("--trial", action="store_true")
     commands.add_parser("verify")
+    commands.add_parser("models")
     commands.add_parser("last-green")
     commands.add_parser("state").add_argument("--tag", required=True)
     commands.add_parser("exceptions")
@@ -306,6 +406,10 @@ def main(arguments: Sequence[str] | None = None) -> None:
     if given.command == "state":
         print(release_state(json.load(sys.stdin), given.tag))
         return
+    if given.command == "models":
+        manifest = json.loads(record.MANIFEST.read_text(encoding="utf-8"))
+        refuse_missing_models(json.load(sys.stdin), manifest)
+        return
     if given.command == "exceptions":
         refuse_exceptions(Path("deny.toml").read_text(encoding="utf-8"), date.today())
         return
@@ -313,12 +417,18 @@ def main(arguments: Sequence[str] | None = None) -> None:
     if given.command == "verify":
         verify(Path("verify"), dist)
         return
-    artifacts = assemble(Path("incoming"), dist, given.commit)
+    builds, artifacts = assemble(Path("incoming"), dist, given.commit)
     # After a release, the version stays the same until the next one, and its section is old.
     sections = ("Unreleased", given.version) if given.trial else (given.version,)
     changed = changes(Path("CHANGELOG.md").read_text(encoding="utf-8"), *sections)
     refuse_claims_without_report(changed, Path("."))
     text = notes(given.version, given.commit, artifacts, changed)
+    tag = "" if given.trial else f"v{given.version}"
+    written = record.record(given.version, tag, given.commit, builds, artifacts)
+    record.refuse_traces("release.json", written)
+    record.refuse_traces("release-notes.md", text)
+    (dist / "release.json").write_text(written, encoding="utf-8", newline="\n")
+    write_sums(dist)
     (dist / "release-notes.md").write_text(text, encoding="utf-8", newline="\n")
 
 

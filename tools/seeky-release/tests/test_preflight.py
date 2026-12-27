@@ -20,6 +20,10 @@ CI = workflow.read("ci.yml")
 SMOKE = workflow.read("smoke-gate.yml")
 VERSION = "1.2.3"
 TAG = f"v{VERSION}"
+MANIFEST = "crates/seeky-provision/manifests/stable.json"
+ASSET_RELEASE = "assets-made-up.1"
+# Two assets of the manifest have one file in common.
+FILES = {"a" * 64: 10, "b" * 64: 20}
 
 
 class Repository:
@@ -34,6 +38,7 @@ class Repository:
             ignore=shutil.ignore_patterns("tests", "__pycache__"),
         )
         self.write_exception("Approved by somebody until 2999-12-31; remove after an update")
+        self.write_manifest()
         self.git("init", "--quiet", "--initial-branch=main")
         self.write_version("1.2.2")
         self.first = self.save("the version before")
@@ -44,6 +49,7 @@ class Repository:
         subprocess.run(["git", "clone", "--quiet", "--bare", self.work, origin], check=True)
         self.git("remote", "add", "origin", str(origin))
         self.runs()
+        self.releases()
 
     def git(self, *arguments: str) -> str:
         identity = ["-c", "user.name=made-up", "-c", "user.email=made-up@example.com"]
@@ -60,6 +66,20 @@ class Repository:
     def write_exception(self, reason: str) -> None:
         text = f'[advisories]\nignore = [{{ id = "RUSTSEC-2027-0001", reason = "{reason}" }}]\n'
         (self.work / "deny.toml").write_text(text, encoding="utf-8")
+
+    def write_manifest(self) -> None:
+        files = [{"sha256": sha, "bytes": size} for sha, size in FILES.items()]
+        manifest = {"manifest_id": "made-up.1", "assets": [{"files": files}, {"files": files[:1]}]}
+        (self.work / MANIFEST).parent.mkdir(parents=True, exist_ok=True)
+        (self.work / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+
+    def releases(self, *tags: str, draft: bool = False, models: dict | None = None) -> None:
+        """These releases, and the public one of the models, unless `models` says otherwise."""
+
+        assets = [{"name": name, "size": size} for name, size in FILES.items()]
+        made = {"draft": False, "assets": assets} if models is None else models
+        listed = {tag: {"draft": draft, "notes": ""} for tag in tags}
+        self.github.change(releases={**listed, **({ASSET_RELEASE: made} if made else {})})
 
     def write_version(self, cargo: str, frontend: str | None = None) -> None:
         (self.work / "apps" / "desktop").mkdir(parents=True, exist_ok=True)
@@ -239,9 +259,7 @@ class PreflightTest(unittest.TestCase):
             self.assertIn("disagrees", repository.preflight()[0] or "")
         repository.write_version(VERSION)
 
-        def releases(*tags: str, draft: bool = False) -> None:
-            listed = {tag: {"draft": draft, "notes": ""} for tag in tags}
-            repository.github.change(releases=listed)
+        releases = repository.releases
 
         # More releases than `gh release list` gives when nobody says how many.
         assets = [f"assets-stable-2026.12.11.{number}" for number in range(40)]
@@ -308,9 +326,10 @@ class PreflightTest(unittest.TestCase):
         repository = self.repository()
         failure, outputs = repository.github.run_job(RELEASE["jobs"]["plan"], repository.work, {})
         self.assertIsNone(failure)
-        builds = json.loads(outputs["matrix"])["include"]
+        matrix = json.loads(outputs["matrix"])["include"]
         self.assertEqual(RELEASE["jobs"]["bundle"]["runs-on"], "${{ matrix.runner }}")
-        images = [build["runner"] for build in builds]
+        images = [build["runner"] for build in matrix]
+        builds = [build for build in matrix if build["build"] == "first"]
         images += [job["runs-on"] for name, job in RELEASE["jobs"].items() if name != "bundle"]
         for image in images:
             self.assertRegex(image, r"^(windows|ubuntu)-\d+(\.\d+)?$")
@@ -329,10 +348,59 @@ class PreflightTest(unittest.TestCase):
         self.assertTrue(
             text.endswith(
                 f"\nBuilt from {repository.commit} on `ubuntu-24.04` (2027.1) and"
-                " `windows-2025` (2027.0).\n"
+                " `windows-2025` (2027.0). Built twice and compared; release.json has the result.\n"
             ),
             text[-200:],
         )
+
+    def test_a_release_waits_for_its_models(self) -> None:
+        """R18: a tag is refused unless every file that the program downloads is public, under
+        its digest and with its size."""
+
+        repository = self.repository()
+        assets = [{"name": name, "size": size} for name, size in FILES.items()]
+        other = {"name": "seeky-assets.zip", "size": 1}
+        public = {"draft": False, "assets": [*assets, other]}
+        repository.releases(models=public)
+        self.assertIsNone(repository.preflight()[0])
+        self.assertIn(
+            ["release view", ASSET_RELEASE, "--json", "isDraft,assets"],
+            repository.github.read()["calls"],
+        )
+
+        count = f"of {len(FILES)} files of the manifest are not in the release {ASSET_RELEASE}"
+        for name, models, message in (
+            ("a draft", {**public, "draft": True}, f"{ASSET_RELEASE} is a draft"),
+            ("one is not there", {**public, "assets": assets[1:]}, f"release: 1 {count}"),
+            ("none is there", {**public, "assets": [other]}, f"release: 2 {count}"),
+            (
+                "one has another size",
+                {**public, "assets": [{**assets[0], "size": 9}, assets[1]]},
+                f"release: 1 {count}",
+            ),
+            (
+                "one has another name",
+                {**public, "assets": [{**assets[0], "name": "model.onnx"}, assets[1]]},
+                f"release: 1 {count}",
+            ),
+            ("no release", {}, "release not found"),
+        ):
+            for publish in ("true", "false"):
+                with self.subTest(name, publish=publish):
+                    repository.releases(models=models)
+                    failure, outputs = repository.by_hand(TAG, publish)
+                    self.assertIn(message, failure or "")
+                    self.assertEqual(outputs, {})
+
+        repository.releases()
+        repository.github.change(fault="release view")
+        self.assertIn("made-up failure", repository.preflight()[0] or "")
+
+        # Without a tag nothing is released, and the models can still be on their way.
+        repository.releases(models={})
+        repository.github.change(fault=None, calls=[])
+        self.assertIsNone(repository.by_hand("", "false")[0])
+        self.assertEqual(repository.github.read()["calls"], [])
 
     def test_smoke_gate_on_main_compares_with_the_last_commit_that_passed(self) -> None:
         """R34: a drop that was merged all the same does not become what the next one is measured

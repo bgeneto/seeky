@@ -173,7 +173,8 @@ import**.
 - No write credentials in the client. Publishing runs in a maintainer-triggered
   CI job with only its own GitHub token; it uploads to a draft release, and the
   maintainer publishes the release and merges the manifest.
-- Release checklist includes runtime CVE review and license review.
+- Every license is checked for the commit of a release (SPEC-0015-R25). Nobody
+  looks yet for known defects of the native libraries (SPEC-0015-R36).
 
 ## 9. Licensing and attribution
 

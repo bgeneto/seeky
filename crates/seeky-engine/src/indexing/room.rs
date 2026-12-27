@@ -73,9 +73,22 @@ impl Room {
         self.waits.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The disk was full. Called for every refusal, also of what the user asked for.
+    /// The store told of a refusal. Nothing waits when writes were resumed since:
+    /// there may be room now, and the wait would look for even more.
+    pub(super) fn refused(&self) {
+        let waits = self.waits();
+        if self.store.writes_paused() {
+            self.wait_for_room(waits);
+        }
+    }
+
+    /// The disk is full.
+    #[cfg(test)]
     pub(super) fn full(&self) {
-        let mut waits = self.waits();
+        self.wait_for_room(self.waits());
+    }
+
+    fn wait_for_room(&self, mut waits: MutexGuard<'_, Waits>) {
         // The first refusal decides: a later one can be told when there is room again.
         waits.all.get_or_insert_with(|| {
             // SPEC-0017-R8: logged when the wait begins.
@@ -90,8 +103,10 @@ impl Room {
             self.governor
                 .add_lane_pause_and_emit(lane, PauseReason::DiskFull);
         }
-        // Last, so that nothing but a command of the user is tried from here on.
+        // After the pauses, so that nothing but a command of the user is tried from here on.
         let _ = self.store.resume_writes();
+        // Who looked at the room meanwhile was told to come back.
+        self.governor.control().wake();
     }
 
     /// Too little is free for the build of a new generation, which needs `needed`
@@ -106,6 +121,12 @@ impl Room {
             lane: Lane::Semantic,
             reason: PauseReason::DiskFull,
         });
+    }
+
+    /// Nobody hears of a refusal, and nobody looks at the disk, until it is dropped.
+    #[cfg(test)]
+    pub(super) fn hold(&self) -> impl Drop + '_ {
+        self.waits()
     }
 
     /// Whether everything that Seeky does by itself waits.
@@ -136,6 +157,8 @@ impl Room {
         }
         let may_fit = |full: &mut FullDisk| free >= full.enough_bytes || now >= full.at_latest_ms;
         if waits.all.take_if(may_fit).is_some() {
+            // A commit that is refused from here on found the disk as it was before.
+            let _ = self.store.resume_writes();
             for lane in [Lane::Fast, Lane::Semantic] {
                 self.governor
                     .clear_lane_pause_and_emit(lane, PauseReason::DiskFull);

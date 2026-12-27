@@ -237,7 +237,13 @@ pub struct StandIns {
     pub extraction: Option<Arc<dyn ExtractionService>>,
     /// The volume of the index, and the hooks of its store.
     pub volume: Option<(Arc<dyn seeky_store::DiskSpace>, seeky_store::TestHooks)>,
+    /// How long an exit waits for a writer that was told to stop.
+    pub stop_limit: Option<Duration>,
 }
+
+/// A test opens the same index again. On a computer whose disk stalls for longer than the
+/// shipped limit, the index would stay locked (SPEC-0007-R67).
+const STOP_LIMIT_OF_A_TEST: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct ResolvedEngineConfig {
@@ -3002,7 +3008,7 @@ fn log_webgpu_refusal(error: &seeky_provision::ProvisionError) {
 impl Engine {
     #[allow(clippy::needless_pass_by_value)] // SPEC-0002 section 4.2 takes the config by value
     pub fn open(config: EngineConfig, events: Arc<dyn EngineEvents>) -> Result<Engine> {
-        Self::open_resolved(config.resolve()?, events, false, None)
+        Self::open_resolved_with(config.resolve()?, events, false, StandIns::default())
     }
 
     #[doc(hidden)]
@@ -3011,7 +3017,7 @@ impl Engine {
         config: EngineConfig,
         events: Arc<dyn EngineEvents>,
     ) -> Result<Engine> {
-        Self::open_lexical(config, events)
+        Self::open_with_stand_ins_for_test(config, events, StandIns::default())
     }
 
     /// Open a lexical-only engine: no semantic model, PDFium disabled.
@@ -3025,7 +3031,7 @@ impl Engine {
         resolved.ort_lib = None;
         resolved.webgpu_lib = None;
         resolved.pdfium_dll = None;
-        Self::open_resolved(resolved, events, true, None)
+        Self::open_resolved_with(resolved, events, true, StandIns::default())
     }
 
     /// Open a lexical-only engine over an injected extraction service, for
@@ -3047,7 +3053,7 @@ impl Engine {
             extraction: Some(extraction),
             ..StandIns::default()
         };
-        Self::open_resolved_with(resolved, events, true, stand_ins)
+        Self::open_for_test(resolved, events, true, stand_ins)
     }
 
     /// Open with every stand-in that a hardware-free test brings. Without an embedder
@@ -3067,7 +3073,7 @@ impl Engine {
             resolved.webgpu_lib = None;
             resolved.pdfium_dll = None;
         }
-        Self::open_resolved_with(resolved, events, lexical, stand_ins)
+        Self::open_for_test(resolved, events, lexical, stand_ins)
     }
 
     /// Inject a deterministic embedder for hardware-free tests.
@@ -3083,7 +3089,11 @@ impl Engine {
         events: Arc<dyn EngineEvents>,
         embedder: Arc<dyn TextEmbedder>,
     ) -> Result<Engine> {
-        Self::open_resolved(config.resolve()?, events, false, Some(embedder))
+        let stand_ins = StandIns {
+            embedder: Some(embedder),
+            ..StandIns::default()
+        };
+        Self::open_for_test(config.resolve()?, events, false, stand_ins)
     }
 
     /// Inject the OCR step for hardware-free tests (SPEC-0009-R22).
@@ -3105,7 +3115,7 @@ impl Engine {
             ocr: Some(ocr),
             ..StandIns::default()
         };
-        Self::open_resolved_with(config.resolve()?, events, false, stand_ins)
+        Self::open_for_test(config.resolve()?, events, false, stand_ins)
     }
 
     /// Install the OCR engine a capability transition made available
@@ -3140,7 +3150,7 @@ impl Engine {
     ) -> Result<Engine> {
         let mut resolved = config.resolve()?;
         resolved.model_dir = model_dir;
-        Self::open_resolved(resolved, events, false, None)
+        Self::open_for_test(resolved, events, false, StandIns::default())
     }
 
     /// Override manifest and ORT library paths without touching the process
@@ -3171,20 +3181,17 @@ impl Engine {
         resolved.model_dir = model_dir;
         resolved.ort_lib = ort_lib;
         resolved.webgpu_lib = webgpu_lib;
-        Self::open_resolved(resolved, events, false, None)
+        Self::open_for_test(resolved, events, false, StandIns::default())
     }
 
-    fn open_resolved(
+    fn open_for_test(
         config: ResolvedEngineConfig,
         events: Arc<dyn EngineEvents>,
-        test_lexical: bool,
-        injected_embedder: Option<Arc<dyn TextEmbedder>>,
+        lexical: bool,
+        mut stand_ins: StandIns,
     ) -> Result<Engine> {
-        let stand_ins = StandIns {
-            embedder: injected_embedder,
-            ..StandIns::default()
-        };
-        Self::open_resolved_with(config, events, test_lexical, stand_ins)
+        stand_ins.stop_limit.get_or_insert(STOP_LIMIT_OF_A_TEST);
+        Self::open_resolved_with(config, events, lexical, stand_ins)
     }
 
     fn open_resolved_with(
@@ -3199,6 +3206,7 @@ impl Engine {
             ocr: injected_ocr,
             extraction: injected_extraction,
             volume,
+            stop_limit,
         } = stand_ins;
         // The memory that other programs leave free decides nothing in a test with a
         // made-up model.
@@ -3220,10 +3228,11 @@ impl Engine {
         let instance_lock =
             InstanceLock::acquire(&config.data_dir).map_err(|error| map_lock_error(&error))?;
         phases.end("engine.instance_lock");
-        let (disk, hooks) = volume.unwrap_or_else(|| {
+        let (disk, mut hooks) = volume.unwrap_or_else(|| {
             let disk = VolumeDiskSpace::new(config.data_dir.clone());
             (Arc::new(disk), seeky_store::TestHooks::default())
         });
+        hooks.stop_limit = hooks.stop_limit.or(stop_limit);
         // ADR-0096: the checks that read the whole index run after the open.
         let store = Store::open_with(
             StoreConfig {
@@ -9346,8 +9355,13 @@ mod tests {
         .expect("config");
         config.model_dir = Some(directory.join("model"));
         let model = ProviderTaggedEmbedder::loaded_on(provider);
-        let engine =
-            Engine::open_resolved(config, Arc::new(NoopEvents), false, Some(model)).expect("open");
+        let engine = {
+            let stand_ins = StandIns {
+                embedder: Some(model),
+                ..StandIns::default()
+            };
+            Engine::open_for_test(config, Arc::new(NoopEvents), false, stand_ins).expect("open")
+        };
         let clock = Arc::new(crate::indexing::FakeClock::new(1_000));
         engine.set_clock_for_test(Arc::clone(&clock) as Arc<dyn Clock>);
         engine.inner.text_model_use.indexed();
