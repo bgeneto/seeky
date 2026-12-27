@@ -14,8 +14,8 @@
 - **Next:** S1.2, the test of the maintainer; the tag waits for it.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test golden`
-- **Notes for the next agent:** the measurement of `2026-12-26-release-without-lto` (S1.2) comes
-  before the tag
+- **Notes for the next agent:** the maintainer tests a build of `b48087af`. Tag what was tested; code that
+  reaches `main` later needs their word or waits for the next version
 
 ## Context and goal
 
@@ -43,7 +43,7 @@ tag first and repairs later, because a published version is never replaced (SPEC
 
 ### Wave 1 — Publish 0.8.0
 
-- [ ] S1.1 Bump the version, date the changelog section, update the README and the user docs; try the
+- [x] S1.1 Bump the version, date the changelog section, update the README and the user docs; try the
   Release workflow on the branch without publishing
 - [ ] S1.2 The maintainer tries a build of this version
 - [ ] S1.3 Merge, push `v0.8.0` at a green commit of `main`, and follow the workflow to the end
@@ -77,3 +77,8 @@ None.
 ## Log
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written on the word of the maintainer.
+- 2026-12-27 — llm:claude-opus-5-6 — S1.1 done. The Release workflow, tried on this branch without publishing
+  (run 52118875428, before the last merge of `main`), built the five installers twice and found them equal. A
+  test of the release tool refused every release commit, because Unreleased is empty then; repaired. The
+  rebuild of a damaged index was tried with the release build of the engine on a damaged copy of a
+  synthetic index: found in 4 ms, rebuilt in 24 ms, its folder kept.
