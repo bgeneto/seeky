@@ -6,11 +6,12 @@
 //! a file name, document or query text, or an error message (R4). A failure
 //! is logged by its error *kind*, because an error's text may carry a path.
 
-use crate::EngineError;
+use crate::{EngineError, RebuildFailure};
 use seeky_core::{
     ActiveModelDescriptor, Emission, GenerationState, GovernorStatus, JobCounts,
     ProviderBenchmarkReport, ProviderEvent, StorageEvent,
 };
+use seeky_store::{RebuildError, Rebuilt};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -184,6 +185,27 @@ impl ShutdownSteps {
             "engine shutdown step ended"
         );
     }
+}
+
+/// A rebuild of a damaged index ended (SPEC-0006-R82). The counts and the size
+/// of the damaged database are known only for a rebuild that was done.
+pub(crate) fn index_rebuild(
+    outcome: Result<Rebuilt, (RebuildFailure, Option<&RebuildError>)>,
+    started: Instant,
+) {
+    let rebuilt = outcome.ok();
+    let (failure, cause) = outcome.err().unzip();
+    tracing::info!(
+        event = "index.rebuild",
+        outcome = failure.map_or("rebuilt", RebuildFailure::code),
+        folders = rebuilt.map(|done| done.folders),
+        settings = rebuilt.map(|done| done.settings),
+        size_bytes = rebuilt.map(|done| done.size),
+        // The text of a store error is a kind or a code, never a path (R4).
+        cause = cause.flatten().map(tracing::field::display),
+        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "index rebuild ended"
+    );
 }
 
 /// The text embedding model loaded (R8).

@@ -711,8 +711,8 @@ fn publish_to_snapshot_cache(directory: &Path, manifest: &Manifest) {
     }
 }
 
-/// Drop every cached mapping under `prefix` when a store shuts down or
-/// quarantines its index directory.
+/// Drop every cached mapping under `prefix` when a store shuts down or a
+/// rebuild removes its index directory.
 ///
 /// Live read snapshots hold their own `Arc`; this releases mappings owned by
 /// that store (which matters on Windows, where an open mapping blocks deletion)

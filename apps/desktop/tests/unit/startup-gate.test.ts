@@ -83,7 +83,7 @@ describe("startup gate", () => {
       createElement(EngineGate, { api: api(gate.promise) }, "app-ready"),
       "pt",
     );
-    assert.ok(screen.getByText("A iniciar o Seeky…"));
+    assert.ok(screen.getByText("Iniciando o Seeky…"));
   });
 
   test("startup_phase_is_terminal_after_the_first_result", () => {

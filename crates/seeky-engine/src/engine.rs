@@ -2201,6 +2201,15 @@ fn start_backfills(state: &Inner) {
     }
 }
 
+/// The store of the index in `data_dir`, as the open and the rebuild of a
+/// damaged index configure it.
+pub(crate) fn store_config(data_dir: &Path) -> StoreConfig {
+    StoreConfig {
+        one_reading: one_reading(),
+        ..StoreConfig::new(data_dir)
+    }
+}
+
 /// The least that one reading of a supported format gives (SPEC-0006-R71).
 fn one_reading() -> seeky_store::OneReading {
     seeky_core::SUPPORTED_EXTENSIONS
@@ -3490,6 +3499,23 @@ impl Engine {
     }
 
     fn open_resolved_with(
+        config: ResolvedEngineConfig,
+        events: Arc<dyn EngineEvents>,
+        test_lexical: bool,
+        stand_ins: StandIns,
+    ) -> Result<Engine> {
+        let data_dir = config.data_dir.clone();
+        // One exit for all steps of the open, so that damage that only the engine
+        // meets is reported as the store reports it (SPEC-0006-R82).
+        Self::open_steps(config, events, test_lexical, stand_ins).map_err(|error| match error {
+            EngineError::Storage(error) => {
+                EngineError::Storage(seeky_store::report_open_failure(&data_dir, error))
+            }
+            other => other,
+        })
+    }
+
+    fn open_steps(
         mut config: ResolvedEngineConfig,
         events: Arc<dyn EngineEvents>,
         test_lexical: bool,
@@ -3533,12 +3559,15 @@ impl Engine {
         let store = Store::open_with(
             StoreConfig {
                 defer_checks: background == Background::Run,
-                one_reading: one_reading(),
-                ..StoreConfig::new(config.data_dir.clone())
+                ..store_config(&config.data_dir)
             },
             disk,
             hooks,
         )?;
+        let mut opening = OpeningStore {
+            store: store.clone(),
+            lock: Some(instance_lock),
+        };
         let unchecked = store.page_check_pending();
         phases.end("engine.store_open");
         // ADR-0095: a missing or stale high-DF memo is rebuilt on the writer
@@ -3577,6 +3606,7 @@ impl Engine {
             image_ocr,
             reranking_enabled,
             ocr_enabled,
+            ocr_config,
         ) = {
             let snapshot = store.read()?;
             let backend = snapshot
@@ -3584,9 +3614,9 @@ impl Engine {
                 .and_then(|value| Backend::parse(&value).ok())
                 .unwrap_or(Backend::Auto);
             let provider_settings =
-                ProviderSettings::from_lookup(|key| snapshot.get_setting(key).ok().flatten());
-            let last_indexed = snapshot.last_indexed_at().unwrap_or(None);
-            let roots = snapshot.list_roots().unwrap_or_default();
+                from_settings(&snapshot, |lookup| ProviderSettings::from_lookup(lookup))?;
+            let last_indexed = snapshot.last_indexed_at()?;
+            let roots = snapshot.list_roots()?;
             // `index.paused` is a boolean user setting, never a mode string
             // (SPEC-0007-R1, §4.7).
             let start_paused = snapshot
@@ -3608,6 +3638,9 @@ impl Engine {
             let ocr_enabled = snapshot
                 .get_setting("ocr.enabled")?
                 .is_none_or(|value| value == "1" || value == "true");
+            let ocr_config = from_settings(&snapshot, |lookup| {
+                crate::indexing::OcrRunConfig::from_lookup(lookup)
+            })?;
             (
                 backend,
                 provider_settings,
@@ -3618,6 +3651,7 @@ impl Engine {
                 image_ocr,
                 reranking_enabled,
                 ocr_enabled,
+                ocr_config,
             )
         };
         phases.end("engine.read_settings");
@@ -3692,16 +3726,8 @@ impl Engine {
         // configured from `ocr.*` and `extract.ocr.*`, gated on the capability
         // state so an absent pack records `ImageOnly` and calls no engine (R14).
         let ocr = injected_ocr.unwrap_or_else(|| {
-            let config = {
-                let lookup = store.read().ok();
-                crate::indexing::OcrRunConfig::from_lookup(|key| {
-                    lookup
-                        .as_ref()
-                        .and_then(|snapshot| snapshot.get_setting(key).ok().flatten())
-                })
-            };
             Arc::new(crate::indexing::OcrLane::production(
-                config,
+                ocr_config,
                 Arc::new(crate::indexing::DocumentRasterizers::new(
                     config_pdfium.clone(),
                 )),
@@ -3937,7 +3963,7 @@ impl Engine {
         }
         let engine = Engine {
             inner,
-            lock: Arc::new(Mutex::new(Some(instance_lock))),
+            lock: Arc::new(Mutex::new(opening.lock.take())),
         };
         // SPEC-0012-R55: a governor mode change can move OCR's provider, so the
         // engine rebuilds an installed OCR session when the mode changes.
@@ -3949,16 +3975,19 @@ impl Engine {
                 }
             }));
         }
-        match background {
-            Background::Run => engine.start_background_work(
+        if background == Background::Run
+            && let Err(error) = engine.start_background_work(
                 watch_rx,
                 roots,
                 &saved_exclusions,
                 store_checks_control,
                 resume_on_ingest,
                 &mut phases,
-            )?,
-            Background::Off => {}
+            )
+        {
+            // Lanes, watchers, and workers may run already: they end as at an exit.
+            let _ = engine.shutdown();
+            return Err(error);
         }
         phases.finish();
         Ok(engine)
@@ -7312,9 +7341,7 @@ impl Engine {
     }
 
     pub fn shutdown(self) -> Result<()> {
-        let _ = self.shutdown_with_budget(Duration::from_millis(
-            SchedulerConfig::default().shutdown_budget_ms,
-        ));
+        let _ = self.shutdown_with_budget(exit_budget());
         Ok(())
     }
 
@@ -7401,6 +7428,51 @@ impl Engine {
         steps.done("store");
         free
     }
+}
+
+/// The store and the lock of an open that has no [`Engine`] yet. Unless the
+/// engine takes the lock, the drop closes the store, with every clone of it, and
+/// then releases the lock: an open that fails leaves no file of the index open
+/// (SPEC-0006-R82).
+struct OpeningStore {
+    store: Store,
+    lock: Option<InstanceLock>,
+}
+
+impl Drop for OpeningStore {
+    fn drop(&mut self) {
+        if let Some(lock) = self.lock.take()
+            && let Some(kept) = close_store(
+                self.store.clone(),
+                Deadline::after(exit_budget()),
+                Some(lock),
+            )
+        {
+            // The writer still runs: only the end of the process may release it.
+            std::mem::forget(kept);
+        }
+    }
+}
+
+/// How long an exit, or an open that failed, waits for its threads.
+fn exit_budget() -> Duration {
+    Duration::from_millis(SchedulerConfig::default().shutdown_budget_ms)
+}
+
+/// What `parse` makes of the settings. A parser takes a default for a value that
+/// is not there; a setting that cannot be read is an error and not such a value.
+fn from_settings<T>(
+    snapshot: &ReadSnapshot,
+    parse: impl FnOnce(&dyn Fn(&str) -> Option<String>) -> T,
+) -> seeky_store::Result<T> {
+    let failed = std::cell::RefCell::new(None);
+    let parsed = parse(&|key| {
+        snapshot.get_setting(key).unwrap_or_else(|error| {
+            failed.borrow_mut().get_or_insert(error);
+            None
+        })
+    });
+    failed.into_inner().map_or(Ok(parsed), Err)
 }
 
 fn taken<T>(slot: &Mutex<Option<T>>) -> Option<T> {

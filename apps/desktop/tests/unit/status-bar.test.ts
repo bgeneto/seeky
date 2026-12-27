@@ -727,11 +727,11 @@ test("database_damage_has_its_own_copy", () => {
   assert.ok(issue);
   assert.match(
     i18n("en").t(issue.bodyKey),
-    /damaged.*indexing has stopped.*files are not affected.*Check the disk/,
+    /damaged.*indexing has stopped.*files are not affected.*Close Seeky and open it again\. If the index cannot be opened then, Seeky offers to rebuild it\.$/,
   );
   assert.match(
     i18n("pt").t(issue.bodyKey),
-    /danificado.*indexação parou.*arquivos não foram afetados.*Verifique se o disco/,
+    /danificado.*indexação parou.*arquivos não foram afetados.*Feche o Seeky e abra-o de novo\. Se o índice não abrir, o Seeky oferece a reconstrução\.$/,
   );
 
   const status = sampleIndexStatus({

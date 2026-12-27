@@ -35,6 +35,7 @@ mod names;
 mod ocr;
 mod page_check;
 mod reader;
+mod rebuild;
 mod report;
 mod root_removal;
 mod saved_list;
@@ -59,7 +60,7 @@ pub use analyzer::{
     AnalyzerError, AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting, DEFAULT_ANALYZER_CONFIG,
     LexicalAnalyzer,
 };
-pub use checks::CheckReport;
+pub use checks::{CheckReport, report_open_failure};
 pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
     NoTextRecord, PassageRecord, PassageView, StaleSelector, UnitKind,
@@ -105,6 +106,10 @@ pub use ocr::{
 pub use reader::{
     FileIntegrity, GenerationSnapshot, GenerationSpace, Hydrated, InstanceRef, ReadSnapshot,
     Retriever,
+};
+pub use rebuild::{
+    KeptFolder, LossReason, RebuildError, RebuildStep, Rebuilt, Salvage, read_kept,
+    rebuild_damaged_store,
 };
 pub use report::{ComponentStatus, GenerationStatus, InstanceStorage, StorageReport};
 pub use saved_list::SavedList;
@@ -359,6 +364,14 @@ pub enum FailPoint {
     /// Abort after one collected generation directory was removed and before
     /// its rows were: the crash-recovery half of SPEC-0006-R37.
     DuringGarbageCollection,
+    /// Stop a rebuild, or the open that finishes one, after this step, as a
+    /// kill would (SPEC-0006-R82).
+    Rebuild(RebuildStep),
+    /// Fail the lookup of the damage marker.
+    MarkerLookup,
+    /// Fail a sync of the data folder during a rebuild or its finish, as a
+    /// file system does that cannot sync a folder.
+    FolderSync,
 }
 
 /// One outbox entry handed to an external index applier.
@@ -746,7 +759,10 @@ impl Store {
     ///
     /// - `SchemaTooNew` / `UnrecognizedSchema` without writing to the database;
     /// - `MigrationFailed` when a forward step fails and rolls back;
-    /// - `Corrupt { Database }` when SQLite reports the file as unusable;
+    /// - `Corrupt { Database }` when the database is damaged, also by a page
+    ///   that cannot be read. A marker then makes the next open check all pages
+    ///   (SPEC-0006-R18). Also when a committed rebuild cannot be finished
+    ///   (R82);
     /// - typed I/O and SQLite failures.
     pub fn open(config: StoreConfig, disk: Arc<dyn DiskSpace>) -> Result<Self> {
         Self::open_with(config, disk, TestHooks::default())
@@ -760,6 +776,18 @@ impl Store {
     pub fn open_with(
         config: StoreConfig,
         disk: Arc<dyn DiskSpace>,
+        hooks: TestHooks,
+    ) -> Result<Self> {
+        let data_dir = config.data_dir.clone();
+        // One exit for all steps of the open, so that none reports damage its
+        // own way.
+        Self::open_steps(config, disk, hooks)
+            .map_err(|error| checks::report_open_failure(&data_dir, error))
+    }
+
+    fn open_steps(
+        config: StoreConfig,
+        disk: Arc<dyn DiskSpace>,
         mut hooks: TestHooks,
     ) -> Result<Self> {
         let span = tracing::info_span!("store.open");
@@ -768,9 +796,15 @@ impl Store {
         hooks = hooks_with_environment(hooks);
         std::fs::create_dir_all(&config.data_dir)
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        // SPEC-0006 section 5.5 step 0, before anything else: a committed
+        // rebuild is finished and the leftovers of one go.
+        rebuild::settle(&config.data_dir, hooks.fail_point)?;
+        // Looked up here, so that a lookup that fails has deleted nothing.
+        let marked = checks::damage_marker_exists(&config.data_dir, hooks.fail_point)?;
         let index_dir = config.data_dir.join("index");
         std::fs::create_dir_all(index_dir.join("components"))
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        // Nothing makes it any more: an older version moved damaged indexes here.
         let quarantine = config.data_dir.join("quarantine");
         if quarantine.exists() {
             let _ = std::fs::remove_dir_all(&quarantine);
@@ -798,6 +832,16 @@ impl Store {
             existed,
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
+        // The index of a newer Seeky is reported as newer, damaged or not, so
+        // its version is read before any page check (SPEC-0006-R6, R18).
+        let too_new = |found| seeky_core::StoreError::SchemaTooNew {
+            found,
+            supported: schema::LATEST_SCHEMA,
+        };
+        let found = schema::read_user_version(&connection)?;
+        if found > schema::LATEST_SCHEMA {
+            return Err(too_new(found));
+        }
         // H1 finding F-3: an existing database is structurally checked before
         // the schema is trusted. When the previous run shut down cleanly, left
         // no non-empty WAL, and the file's size/mtime/header change counter
@@ -809,11 +853,10 @@ impl Store {
         // the last one found damage, before a migration, and when the file does
         // not match its own header. The steps from v14 on can wait
         // for the check, so they do not hold the open back (ADR-0097, ADR-0117).
-        let owes_check =
-            existed && (!clean_shutdown || checks::damage_marker_exists(&config.data_dir));
+        let owes_check = existed && (!clean_shutdown || marked);
         let pages_deferred = owes_check
             && config.defer_checks
-            && !checks::damage_marker_exists(&config.data_dir)
+            && !marked
             && read_db_stamp(&db_path).is_some()
             && schema::inspect_schema(&connection).is_ok_and(|state| {
                 matches!(
@@ -913,12 +956,7 @@ impl Store {
                     "pre-release store deleted and recreated at v11"
                 );
             }
-            schema::SchemaState::TooNew(found) => {
-                return Err(seeky_core::StoreError::SchemaTooNew {
-                    found,
-                    supported: schema::LATEST_SCHEMA,
-                });
-            }
+            schema::SchemaState::TooNew(found) => return Err(too_new(found)),
             schema::SchemaState::Unknown => {
                 return Err(seeky_core::StoreError::UnrecognizedSchema);
             }
@@ -1664,41 +1702,6 @@ impl Store {
         result
     }
 
-    /// Move a corrupt database aside and create an empty store (R18).
-    ///
-    /// # Errors
-    ///
-    /// A typed I/O failure while moving or creating.
-    pub fn quarantine_and_recreate(config: &StoreConfig) -> Result<()> {
-        std::fs::create_dir_all(&config.data_dir)
-            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
-        let quarantine = config.data_dir.join("quarantine");
-        std::fs::create_dir_all(&quarantine)
-            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
-        let stamp = seeky_core::now_secs();
-        let database = config.data_dir.join("seeky.db");
-        for suffix in ["", "-wal", "-shm"] {
-            let source = config.data_dir.join(format!("seeky.db{suffix}"));
-            if source.exists() {
-                let target = quarantine.join(format!("{stamp}-seeky.db{suffix}"));
-                std::fs::rename(&source, &target)
-                    .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
-            }
-        }
-        let index_dir = config.data_dir.join("index");
-        crate::flat_vector::invalidate_snapshot_cache_under(&index_dir);
-        if index_dir.exists() {
-            std::fs::remove_dir_all(&index_dir)
-                .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
-        }
-        remove_clean_shutdown_stamp(&config.data_dir);
-        checks::remove_damage_marker(&config.data_dir);
-        let mut connection = open_write_connection(&database)?;
-        schema::create_latest_schema(&mut connection, &config.backends)?;
-        apply_pragmas(&connection)?;
-        Ok(())
-    }
-
     /// Apply every queued command and end the writer, however long that takes.
     ///
     /// # Errors
@@ -1850,7 +1853,7 @@ fn open_write_connection(path: &Path) -> Result<Connection> {
 ///
 /// `quick_check(1)` stops after the first error. Any non-`ok` result, and any
 /// SQLite failure raised while checking, is a corrupt database (§5.2; H1
-/// finding F-3); the caller may then quarantine and recreate it.
+/// finding F-3); the caller may then rebuild it (SPEC-0006-R82).
 fn quick_check(connection: &Connection) -> Result<()> {
     let result: String = connection
         .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))

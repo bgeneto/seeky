@@ -584,36 +584,6 @@ fn corrupt_db_is_reported_and_untouched() -> TestResult {
 }
 
 #[test]
-fn quarantine_moves_inside_data_dir_only() -> TestResult {
-    // SPEC-0006-R18
-    let test_dir = TestDir::new()?;
-    std::fs::create_dir_all(test_dir.data_dir())?;
-    let db_path = test_dir.data_dir().join("seeky.db");
-    std::fs::write(&db_path, vec![7u8; 2048])?;
-    std::fs::write(test_dir.join("outside.txt"), b"outside")?;
-    let before_outside = std::fs::read(test_dir.join("outside.txt"))?;
-    Store::quarantine_and_recreate(&config(&test_dir))?;
-    let quarantine = test_dir.data_dir().join("quarantine");
-    let moved: Vec<PathBuf> = std::fs::read_dir(&quarantine)?
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    assert_eq!(moved.len(), 1);
-    assert!(
-        moved[0]
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .ends_with("seeky.db")
-    );
-    assert_eq!(std::fs::read(test_dir.join("outside.txt"))?, before_outside);
-    // A fresh, openable store.
-    let store = open(&test_dir)?;
-    assert_eq!(store.read()?.counts()?.documents, 0);
-    Ok(())
-}
-
-#[test]
 fn generation_state_names_are_typed() {
     // Keeps the public enum in the test surface.
     assert_eq!(GenerationState::Active.as_str(), "active");

@@ -21,6 +21,108 @@ A related message appears when two provisioning runs overlap: only one
 provisioner is allowed per data directory, and the second reports that it is busy
 and must wait. Do not delete `seeky.db` while Seeky is running.
 
+## The search index is damaged
+
+**Symptom.** At the start, Seeky shows “The search index is damaged.” and, below
+it, “Seeky can’t open it, but your files are not affected. Rebuild the index to
+use Seeky again.” The buttons are **Rebuild index…** and **Open logs folder**.
+
+**Cause.** Parts of the file that holds the index can no longer be read as they
+were written. A faulty disk, a power cut, or another program that changed the
+file can do this. Your files are not touched. The index is made from them, so it
+can be made again.
+
+Seeky does not watch the index while it is idle. Damage shows when Seeky opens
+the index, or in the one check that it runs after it did not close normally. If
+that check finds damage, **Local Files** says “The search index is damaged, so
+indexing has stopped. Your files are not affected, and search may keep working
+until you close Seeky. Close Seeky and open it again. If the index cannot be
+opened then, Seeky offers to rebuild it.” To close Seeky, choose **Exit** in the
+tray menu. Closing the window is not enough.
+
+### What the button does
+
+**Rebuild index…** opens the question “Rebuild the search index?”. Seeky deletes
+nothing until you choose **Delete and rebuild**. **Cancel** or Escape closes the
+question. Seeky never rebuilds by itself.
+
+The question says: “Seeky deletes the damaged index and your search history.
+Your folders then have to be indexed again. With many files this can take hours;
+keyword search comes back first. Your files on disk are not touched. Your
+settings and these folders are kept:”. A list of your folders follows.
+
+After you confirm, Seeky first tries to open the index once more. If that works,
+Seeky uses the index as it is and deletes nothing. If it does not, Seeky puts a
+new index in the place of the damaged one and opens. Meanwhile it says
+“Rebuilding the index…”. If Seeky stops halfway, for example in a power cut, the
+next start has the old index or the new one, never a mix.
+
+| What | After the rebuild |
+|---|---|
+| Your files on disk | Not touched |
+| Your folders, whether each is watched, and their ignored subfolders | Stay |
+| Your settings, such as **Ignore by name**, OCR, and the history switch | Stay |
+| Downloaded models, speed test results, shortcut, start at login, theme, language, logs | Stay |
+| Search history | Deleted |
+| The index and the text read from your files, also by OCR | Deleted, then made again from your files |
+
+Seeky then indexes your folders again. With many files this can take hours.
+Keyword search comes back first; search by meaning takes longest. Indexing starts
+by itself. If you had paused it, resume it on **Local Files**.
+
+### If the folders cannot be read
+
+The question then has another text: “Seeky deletes the damaged index and your
+search history. It can’t read the list of your folders or your settings. Add your
+folders again afterwards, and check your settings, including what Seeky should
+ignore. Your files on disk are not touched.”
+
+No folders and no settings are kept in this case. After the rebuild:
+
+1. Check **Settings**. The settings for indexing, search, and performance are back
+   to their defaults. Fill in **Ignore by name** under **Settings › Indexing**
+   before you add folders.
+2. Add your folders again in **Local Files**.
+3. Set the **Ignored subfolders** of each folder again.
+
+Until you have done this, Seeky can index files that you had left out before.
+
+The question can also open a second time, with this text, after you confirmed
+the first one. Then the folders could no longer be read. Nothing was deleted.
+
+### If the rebuild does not happen
+
+| Seeky says | What to do |
+|---|---|
+| “Another program is using the index. Close that program and try again.” | Close any other program that may have the file open, such as a backup tool, a virus scan, a database viewer, or a second Seeky. Then choose **Rebuild index…** again |
+| “The disk is full. Nothing was deleted. Free some space and try again.” | Free some space on the disk that holds Seeky’s data, then try again |
+| “Seeky could not rebuild the index. The details are in the local log.” | Choose **Exit** in the tray menu, start Seeky, and try again. If it fails again, use **Open logs folder** and [report the problem](#reporting-a-problem) |
+
+If the screen says “Seeky could not open the search index.” instead, it is not
+this case, and there is no rebuild button. Follow the text on that screen, and do
+not delete any file.
+
+### If it happens again
+
+Check the disk for errors with the tools of your system. A disk that is failing
+can damage the new index too.
+
+### Keep a copy of the damaged file
+
+This is optional. The rebuild deletes the damaged file, and Seeky keeps no copy.
+If you want one, make it before you confirm:
+
+1. Choose **Exit** in the tray menu.
+2. Open the data folder: `%APPDATA%\ai.seeky.desktop` on Windows,
+   `~/.local/share/ai.seeky.desktop` on Linux.
+3. Copy `seeky.db`, and every other file there whose name starts with `seeky.db`,
+   to a folder outside the data folder.
+4. Start Seeky again and choose **Rebuild index…**.
+
+The copy holds text from your documents and your search history, and it can be
+large. Keep it private, do not attach it to an issue, and delete it when you no
+longer need it.
+
 ## Semantic search is unavailable or results say "BM25 only"
 
 **Symptom.** Results show the `BM25 only` label, no result ever carries the
@@ -202,6 +304,9 @@ To reset, close Seeky first, then delete the directory. The next start has no
 index and no folders; add and index them again. Removing a single folder in
 **Local Files** deletes only that folder's indexed documents. See
 [Privacy](privacy.md#removing-your-data) for the full list.
+
+If Seeky says that the search index is damaged, do not delete the directory:
+see [The search index is damaged](#the-search-index-is-damaged).
 
 ## Reporting a problem
 

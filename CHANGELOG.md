@@ -19,6 +19,11 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Added
+
+- When its search index is damaged, Seeky says so at the start and offers to rebuild it. Folders,
+  ignored subfolders, and settings stay; the search history goes, and the files are indexed again.
+
 ### Changed
 
 - Indexing keeps far fewer processor cores busy at the same speed: threads that only wait no longer spin, and with a graphics card one thread waits instead of a whole pool ([measurements](docs/plans/2026-12-27-economical-and-full-speed-modes/measurements.md)).
@@ -101,6 +106,8 @@ lines, the oldest released versions move to
 
 - Seeky opens its window where you left it, with the same size, also after Exit and after a new start with Windows. Until now it opened at the first size each time ([ADR-0124](docs/adr/0124-the-window-is-placed-before-it-is-shown.md)).
 - A window that waited in the tray since the start of Windows no longer opens over the whole screen: it gets its size and position before it is shown.
+- Seeky no longer starts as if it had no folders when it cannot read them from its index; it says
+  that the index could not be opened.
 - A pause of the indexing also holds a file that a queue was just about to start. In rare cases that one file was still read.
 - The technical configuration in Settings names the reranking model when reranking is on, with its version and provider. It showed only the text model.
 - A search with quotation marks, `+`, `-`, `AND`, or `OR` also finds words written with `ß`, `ø`, `đ`, or `ł`.
