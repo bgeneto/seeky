@@ -15,7 +15,7 @@ use crate::meaning::{Meaning, QueryVector};
 use crate::provider::{
     ComponentWorkloads, ProviderEvents, ProviderRuntime, ProviderSettings, SessionDecision,
     backend_policy, cpu_only_availability, parse_policy_or_error, policy_setting, refusal_events,
-    session_decision,
+    session_decision, webgpu_uses_dedicated_gpu,
 };
 use crate::session::{SearchSession, SessionError, SessionOutcome, SessionRegistry, SessionState};
 use crate::shutdown::{Deadline, close_store, join_within};
@@ -1720,6 +1720,7 @@ struct ProviderSnapshot {
     profile: Option<HardwareProfile>,
     availability: Vec<ProviderAvailability>,
     measurements: MeasurementTable,
+    chosen_gpu: Option<seeky_core::GpuInfo>,
 }
 
 /// Build the provider view for one decision.
@@ -1733,6 +1734,7 @@ fn provider_snapshot(state: &Inner, registry: Option<&Arc<ModelRegistry>>) -> Pr
             profile: provider_profile(state),
             availability: cpu_only_availability(),
             measurements: MeasurementTable::empty(),
+            chosen_gpu: None,
         };
     };
     let profile = provider_profile(state).unwrap_or_else(|| {
@@ -1746,6 +1748,7 @@ fn provider_snapshot(state: &Inner, registry: Option<&Arc<ModelRegistry>>) -> Pr
         profile: Some(profile),
         availability: registry.provider_availability(),
         measurements: registry.provider_measurements(),
+        chosen_gpu: registry.chosen_webgpu_adapter().cloned(),
     }
 }
 
@@ -1833,26 +1836,22 @@ fn effective_power(
     }
 }
 
+/// Whether an indexing session on an accelerator may run now (SPEC-0012-R9).
 fn indexing_accelerator_allowed(
     status: &seeky_core::GovernorStatus,
     profile: Option<&seeky_core::HardwareProfile>,
+    chosen_gpu: Option<&seeky_core::GpuInfo>,
     settings: &ProviderSettings,
-    backend: Backend,
 ) -> bool {
-    if status.hint().allow_discrete_gpu {
-        return true;
-    }
-    let discrete = profile.is_some_and(|profile| profile.gpus.iter().any(|gpu| gpu.is_discrete));
-    if !discrete {
+    if status.hint().allow_discrete_gpu || !webgpu_uses_dedicated_gpu(profile, chosen_gpu) {
         return true;
     }
     let profile_power = profile.map_or(seeky_core::PowerState::Unknown, |profile| profile.power);
     let power = effective_power(status.power, profile_power);
-    settings.policy_for(backend) != ProviderPolicy::Auto
-        // An unknown power source behaves as AC, exactly as `energy.rs` decides
-        // (SPEC-0012-R9, ADR-0071): a host whose platform reports no power
-        // query is not refused a discrete GPU for the whole session.
-        || (power.is_ac_like() && settings.use_gpu_for_background_indexing)
+    // An unknown power source behaves as AC, exactly as `energy.rs` decides
+    // (ADR-0071): a host whose platform reports no power query is not refused a
+    // discrete GPU for the whole session.
+    power.is_ac_like() && settings.use_gpu_for_background_indexing
 }
 
 fn session_decision_for_workload(
@@ -1874,6 +1873,7 @@ fn session_decision_for_workload(
         availability: &snapshot.availability,
         measurements: &snapshot.measurements,
         governor: governor_status.hint(),
+        chosen_gpu: snapshot.chosen_gpu.as_ref(),
     };
     session_decision(
         &runtime,
@@ -1893,9 +1893,16 @@ fn indexing_embedder_power(state: &Inner, embedder: &dyn TextEmbedder) {
             .read()
             .ok()
             .and_then(|profile| profile.clone());
-        let backend = backend_from_state(state).unwrap_or(Backend::Auto);
+        let registry = state
+            .provider_registry
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
+        let chosen_gpu = registry
+            .as_ref()
+            .and_then(|registry| registry.chosen_webgpu_adapter());
         state.provider_settings.read().is_ok_and(|settings| {
-            indexing_accelerator_allowed(&status, profile.as_ref(), &settings, backend)
+            indexing_accelerator_allowed(&status, profile.as_ref(), chosen_gpu, &settings)
         })
     });
 }
@@ -5122,10 +5129,8 @@ impl Engine {
         self.set_provider_policy(parse_policy_or_error(policy)?)
     }
 
-    /// Whether background indexing may use a discrete GPU (SPEC-0012-R9).
-    ///
-    /// Persistence only. Selection still follows the measured CPU-only `Auto`
-    /// rule until a pack and a measurement exist (ADR-0050, WP-5.8).
+    /// Whether indexing in the default mode may use a dedicated GPU on mains
+    /// power (SPEC-0012-R9).
     #[must_use]
     pub fn use_gpu_for_background_indexing(&self) -> bool {
         self.provider_settings().use_gpu_for_background_indexing
@@ -5133,8 +5138,9 @@ impl Engine {
 
     /// Persist `providers.use_gpu_for_background_indexing` (SPEC-0012-R9).
     ///
-    /// When the value changes under `Auto`, invalidates the cached text
-    /// embedder and wakes the scheduler so indexing re-evaluates its provider.
+    /// When the value changes and the policy allows an accelerator, invalidates
+    /// the cached text embedder and wakes the scheduler so indexing re-evaluates
+    /// its provider.
     ///
     /// # Errors
     ///
@@ -5148,7 +5154,7 @@ impl Engine {
         )?;
         if changed
             && effective_policy(&self.inner, backend_from_state(&self.inner)?)
-                == ProviderPolicy::Auto
+                != ProviderPolicy::Explicit(ProviderKind::Cpu)
         {
             *self
                 .inner
@@ -5157,8 +5163,8 @@ impl Engine {
                 .map_err(|_| internal!("engine lock poisoned"))? = None;
             self.inner.control.wake();
         }
-        // OCR reads the same rule (`indexing_accelerator_allowed`), so an
-        // installed engine is rebuilt only when the flag actually changed (SPEC-0012-R49).
+        // OCR follows the same rule, so an installed engine is rebuilt only when
+        // the flag actually changed (SPEC-0012-R49).
         if changed && self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
         }
@@ -9973,11 +9979,11 @@ mod tests {
         assert!(indexing_accelerator_allowed(
             &status,
             Some(&profile),
-            &settings,
-            Backend::Auto
+            None,
+            &settings
         ));
 
-        // On battery the `Auto` policy still keeps background indexing on CPU.
+        // On battery background indexing stays on the CPU.
         let battery = seeky_core::HardwareProfile {
             power: seeky_core::PowerState::Battery,
             ..profile.clone()
@@ -9985,15 +9991,37 @@ mod tests {
         assert!(!indexing_accelerator_allowed(
             &status,
             Some(&battery),
-            &settings,
-            Backend::Auto
+            None,
+            &settings
         ));
-        // An explicit policy never depends on the power source.
+        // Full speed may use the card on battery and with the switch off.
+        let full_speed = seeky_core::GovernorStatus {
+            mode: seeky_core::GovernorMode::FullSpeed,
+            allow_discrete_gpu: true,
+            ..status.clone()
+        };
+        assert!(indexing_accelerator_allowed(
+            &full_speed,
+            Some(&battery),
+            None,
+            &ProviderSettings::default()
+        ));
+        assert!(!indexing_accelerator_allowed(
+            &status,
+            Some(&profile),
+            None,
+            &ProviderSettings::default()
+        ));
+        // The user chose the integrated card of this computer.
+        let integrated = seeky_core::GpuInfo {
+            is_discrete: false,
+            ..profile.gpus[0].clone()
+        };
         assert!(indexing_accelerator_allowed(
             &status,
             Some(&battery),
-            &settings,
-            Backend::WebGpu
+            Some(&integrated),
+            &ProviderSettings::default()
         ));
     }
 
@@ -10971,14 +10999,14 @@ mod tests {
         assert!(indexing_accelerator_allowed(
             &unknown_governor,
             Some(&hybrid_profile(seeky_core::PowerState::Ac)),
+            None,
             &settings,
-            Backend::Auto,
         ));
         assert!(!indexing_accelerator_allowed(
             &unknown_governor,
             Some(&hybrid_profile(seeky_core::PowerState::Battery)),
+            None,
             &settings,
-            Backend::Auto,
         ));
         // Hybrid laptop on battery must refuse discrete GPU even when device_index == 0 is integrated.
         let battery_governor = seeky_core::GovernorStatus {
@@ -10989,8 +11017,8 @@ mod tests {
         assert!(!indexing_accelerator_allowed(
             &battery_governor,
             Some(&hybrid_profile(seeky_core::PowerState::Ac)),
+            None,
             &settings,
-            Backend::Auto,
         ));
     }
 

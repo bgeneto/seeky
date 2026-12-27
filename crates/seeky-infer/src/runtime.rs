@@ -244,6 +244,13 @@ impl ModelRegistry {
         crate::webgpu_adapter::choices(library)
     }
 
+    /// The adapter the user chose, when the system has it; known before any
+    /// session.
+    #[must_use]
+    pub fn chosen_webgpu_adapter(&self) -> Option<&seeky_core::GpuInfo> {
+        self.webgpu_selection.selected_gpu()
+    }
+
     /// The explicit adapter after the first native session confirmed its identity.
     pub fn confirmed_webgpu_adapter(&self) -> Option<&seeky_core::GpuInfo> {
         if self.webgpu_bound.load(Ordering::Acquire) {

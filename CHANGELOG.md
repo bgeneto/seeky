@@ -27,6 +27,7 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- The switch **Use the GPU for background indexing** is now off unless you turned it on, and it also counts when WebGPU is chosen in Settings.
 - Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.
 
 ## 0.8.0 - 2026-12-27

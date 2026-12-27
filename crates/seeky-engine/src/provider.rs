@@ -15,10 +15,11 @@
 
 use crate::{EngineError, Result};
 use seeky_core::{
-    Backend, GovernorHint, HardwareProfile, MeasurementTable, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION,
-    PowerState, ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink,
-    ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState, RefusalScope,
-    Selection, SelectionInputs, SequencedProviderEventSink, Workload, select_with,
+    Backend, GovernorHint, GpuInfo, HardwareProfile, MeasurementTable,
+    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PowerState, ProviderAvailability, ProviderDiagnostics,
+    ProviderEvent, ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal,
+    ProviderState, RefusalScope, Selection, SelectionInputs, SequencedProviderEventSink, Workload,
+    select_with,
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -69,9 +70,9 @@ pub struct ProviderSettings {
     pub energy_reporting: bool,
     /// `providers.use_gpu_for_background_indexing` (SPEC-0012-R9).
     ///
-    /// Default `true`. The value is consulted only once a WebGPU pack is
-    /// installed; this build persists it and does not select a GPU from it
-    /// (power and full-speed enforcement is WP-5.8).
+    /// Off unless the user turned it on: the default mode then leaves a
+    /// dedicated card to the searches (ADR-0125 decision 4). On, it allows the
+    /// card for indexing on mains power. Full speed does not read it.
     pub use_gpu_for_background_indexing: bool,
     /// Whether the user dismissed the WebGPU pack offer (SPEC-0012-R10).
     ///
@@ -91,7 +92,7 @@ impl Default for ProviderSettings {
             compile_timeout_ms: 120_000,
             compiled_cache_enabled: false,
             energy_reporting: true,
-            use_gpu_for_background_indexing: true,
+            use_gpu_for_background_indexing: false,
             webgpu_offer_dismissed: false,
         }
     }
@@ -238,6 +239,21 @@ pub(crate) struct ProviderRuntime<'a> {
     pub(crate) measurements: &'a MeasurementTable,
     /// Governor hint, consumed but never redefined (SPEC-0005 §4.2).
     pub(crate) governor: GovernorHint,
+    /// The graphics card the user chose in Settings, if any.
+    pub(crate) chosen_gpu: Option<&'a GpuInfo>,
+}
+
+/// Whether the card that WebGPU would use is a dedicated one. Without a choice
+/// of the user it takes the fastest card, which is a dedicated one if there is
+/// one.
+pub(crate) fn webgpu_uses_dedicated_gpu(
+    profile: Option<&HardwareProfile>,
+    chosen: Option<&GpuInfo>,
+) -> bool {
+    chosen.map_or_else(
+        || profile.is_some_and(|profile| profile.gpus.iter().any(|gpu| gpu.is_discrete)),
+        |gpu| gpu.is_discrete,
+    )
 }
 
 /// Which workloads a component's sessions serve (SPEC-0012-R49).
@@ -353,9 +369,9 @@ pub(crate) fn refusal_events(
 /// workloads `workloads` says the component serves; with no measurement for the
 /// tuple it answers CPU, which is passed on as `Explicit(Cpu)` so an unmeasured
 /// provider can never reach a session (SPEC-0012-R4). An explicit policy is
-/// passed through unchanged, because `seeky-infer` owns the attempt, the parity
-/// gate, the fallback, and the `InferEvent`s that report it (SPEC-0012-R6, R7,
-/// R8).
+/// passed through, because `seeky-infer` owns the attempt, the parity gate, the
+/// fallback, and the `InferEvent`s that report it (SPEC-0012-R6, R7, R8). Only
+/// the power rule can turn its indexing into CPU here (R9).
 ///
 /// The caller applies the independent policies to text sessions (R52) or uses
 /// `policy` for a component with a single workload (R49).
@@ -369,22 +385,47 @@ pub(crate) fn session_decision(
 ) -> SessionDecision {
     if let ProviderPolicy::Explicit(kind) = requested {
         // Explicit policies are honoured for every workload; only availability
-        // and the power policy can stop them, and `seeky-infer` reports the
-        // CPU fallback for those (SPEC-0012-R8). The exception is a search that
-        // the CPU answers at least as fast (R69).
+        // and the power policy can stop them (SPEC-0012-R8). `seeky-infer`
+        // reports the CPU fallback of a provider that is not available. The
+        // exception is a search that the CPU answers at least as fast (R69).
         let searches_on_cpu = workloads == ComponentWorkloads::QueryAndIndexing
             && settings.measure_on_first_use
             && cpu_searches_as_fast(runtime, kind, model_revision, variant_id);
-        let (policy, indexing_policy) = if searches_on_cpu {
-            (ProviderKind::Cpu, Some(ProviderPolicy::Explicit(kind)))
+        // The same power rule as under `Auto` (R9). It is about a graphics
+        // card, so no other provider is asked.
+        let refusals: Vec<(Workload, ProviderId, ProviderRefusal)> =
+            if kind == ProviderKind::WebGpu && workloads.includes_indexing() {
+                select_for(
+                    runtime,
+                    settings,
+                    runtime.measurements,
+                    requested,
+                    Workload::Indexing,
+                    model_revision,
+                    variant_id,
+                )
+                .refused
+                .into_iter()
+                .filter(|(_, reason)| *reason == ProviderRefusal::PowerPolicy)
+                .map(|(provider, reason)| (Workload::Indexing, provider, reason))
+                .collect()
+            } else {
+                Vec::new()
+            };
+        let cpu = ProviderPolicy::Explicit(ProviderKind::Cpu);
+        let (policy, indexing_policy) = if !refusals.is_empty() {
+            let no_search_on_it = searches_on_cpu || workloads == ComponentWorkloads::IndexingOnly;
+            (if no_search_on_it { cpu } else { requested }, Some(cpu))
+        } else if searches_on_cpu {
+            (cpu, Some(requested))
         } else {
-            (kind, None)
+            (requested, None)
         };
         return SessionDecision {
-            policy: ProviderPolicy::Explicit(policy),
+            policy,
             indexing_policy,
             selections: Vec::new(),
-            refusals: Vec::new(),
+            refusals,
         };
     }
 
@@ -403,6 +444,7 @@ pub(crate) fn session_decision(
             runtime,
             settings,
             measurements,
+            ProviderPolicy::Auto,
             Workload::Query,
             model_revision,
             variant_id,
@@ -413,6 +455,7 @@ pub(crate) fn session_decision(
             runtime,
             settings,
             measurements,
+            ProviderPolicy::Auto,
             Workload::Indexing,
             model_revision,
             variant_id,
@@ -498,6 +541,7 @@ fn select_for(
     runtime: &ProviderRuntime<'_>,
     settings: &ProviderSettings,
     measurements: &MeasurementTable,
+    policy: ProviderPolicy,
     workload: Workload,
     model_revision: &str,
     variant_id: &str,
@@ -513,7 +557,7 @@ fn select_for(
         measurements,
         power,
         governor: runtime.governor,
-        policy: ProviderPolicy::Auto,
+        policy,
         use_gpu_for_background_indexing: settings.use_gpu_for_background_indexing,
         min_improvement: settings.auto_min_improvement,
     };
@@ -528,8 +572,10 @@ fn select_for(
                 .collect::<Vec<u8>>()
         })
         .unwrap_or_default();
-    select_with(&inputs, |id| {
-        id.kind != ProviderKind::Cpu && discrete.contains(&id.device_index)
+    select_with(&inputs, |id| match id.kind {
+        ProviderKind::Cpu => false,
+        ProviderKind::WebGpu => webgpu_uses_dedicated_gpu(runtime.profile, runtime.chosen_gpu),
+        _ => discrete.contains(&id.device_index),
     })
 }
 

@@ -589,7 +589,7 @@ pub struct SelectionInputs<'a> {
     pub governor: GovernorHint,
     /// Configured policy.
     pub policy: ProviderPolicy,
-    /// `providers.use_gpu_for_background_indexing` (ADR-0053 decision 8).
+    /// `providers.use_gpu_for_background_indexing` (ADR-0125 decision 4).
     pub use_gpu_for_background_indexing: bool,
     /// `providers.auto_min_improvement`, for example `0.10`.
     pub min_improvement: f64,
@@ -629,8 +629,8 @@ fn power_refused(
 ) -> bool {
     // A discrete GPU under the default governor mode is refused for indexing
     // unless the opt-in pack is installed (the provider is usable), the machine
-    // is on mains power or its power source is unknown, and the
-    // background-indexing switch is on (R9, ADR-0053 decision 8). Full-speed
+    // is on mains power or its power source is unknown, and the user turned the
+    // background-indexing switch on (R9, ADR-0125 decision 4). Full-speed
     // indexing overrides the rule.
     inputs.workload == Workload::Indexing
         && !inputs.governor.allow_discrete_gpu

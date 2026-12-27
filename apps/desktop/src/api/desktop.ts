@@ -391,7 +391,7 @@ export interface SettingsApi {
   installRerankerPack(): Promise<boolean>;
   /** WP-4.8 / D-0177: remove the installed opt-in CPU reranker pack. */
   removeRerankerPack(): Promise<boolean>;
-  /** R83: read `providers.use_gpu_for_background_indexing` (default on). */
+  /** R83: read `providers.use_gpu_for_background_indexing` (default off). */
   getUseGpuForBackgroundIndexing(): Promise<boolean>;
   /** R83: persist `providers.use_gpu_for_background_indexing`. */
   setUseGpuForBackgroundIndexing(enabled: boolean): Promise<boolean>;

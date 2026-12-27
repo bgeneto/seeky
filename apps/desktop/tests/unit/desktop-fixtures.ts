@@ -95,7 +95,7 @@ export type FakeTransportOptions = {
   rerankingEnabled?: boolean;
   /** The `get_ocr_enabled` reply. Omitted means on (WP-3.8 slice 4, ADR-0049). */
   ocrEnabled?: boolean;
-  /** The `get_use_gpu_for_background_indexing` reply. Omitted means on (R83). */
+  /** The `get_use_gpu_for_background_indexing` reply. Omitted means off (R83). */
   useGpuForBackgroundIndexing?: boolean;
   /** The initial `search_history_enabled` reply. Omitted means on (R76). */
   searchHistoryEnabled?: boolean;
@@ -249,7 +249,7 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
       if (command === "get_use_gpu_for_background_indexing") {
         return (replies.get(command) ??
           options.useGpuForBackgroundIndexing ??
-          true) as T;
+          false) as T;
       }
       if (command === "get_gpu_device_preferences") {
         return (replies.get(command) ?? {
