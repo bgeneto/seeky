@@ -461,21 +461,20 @@ impl Governor {
     #[must_use]
     pub fn hint(&self) -> GovernorHint {
         let topology = &self.cpu.topology;
-        let (mut hint, crawl, placement) = self
+        let (mut hint, crawl, cpu_sets) = self
             .state
             .read()
             .map(|state| {
                 (
                     state.status.hint(topology),
                     state.crawl_window_active,
-                    self.placement_in(state.status.mode, state.cores.cpu_sets()),
+                    // As in `placement_in`: what the lanes found holds for the
+                    // default mode only.
+                    state.cores.cpu_sets() && state.status.mode == GovernorMode::Default,
                 )
             })
-            .unwrap_or_else(|_| {
-                let placement = self.placement_in(GovernorMode::Default, false);
-                (GovernorStatus::default().hint(topology), false, placement)
-            });
-        hint.indexing_placement = placement;
+            .unwrap_or_else(|_| (GovernorStatus::default().hint(topology), false, false));
+        hint.indexing_placement.cpu_sets |= cpu_sets;
         if crawl {
             hint.indexing_max_batch_size = hint.indexing_max_batch_size.min(CRAWL_MAX_BATCH_SIZE);
             hint.indexing_max_batch_tokens =

@@ -598,3 +598,140 @@ fn losing_the_power_moves_ocr_off_the_card() -> TestResult {
     engine.shutdown()?;
     Ok(())
 }
+
+// SPEC-0012-R55: the switch for the card also reaches an OCR engine that is loading.
+#[test]
+fn the_switch_reaches_an_ocr_engine_that_is_loading() -> TestResult {
+    assert_reaches_a_loading_ocr_engine("switch", |engine| {
+        let before = engine.use_gpu_for_background_indexing();
+        engine.set_use_gpu_for_background_indexing(!before)?;
+        Ok(())
+    })
+}
+
+// SPEC-0012-R55: so does the choice of the provider.
+#[test]
+fn the_provider_choice_reaches_an_ocr_engine_that_is_loading() -> TestResult {
+    assert_reaches_a_loading_ocr_engine("provider", |engine| {
+        engine.set_provider_policy(ProviderPolicy::Explicit(CPU))?;
+        Ok(())
+    })
+}
+
+fn assert_reaches_a_loading_ocr_engine(
+    name: &str,
+    change: impl FnOnce(&Engine) -> TestResult,
+) -> TestResult {
+    let dir = TestDir::new(&format!("plan-ocr-{name}"))?;
+    let model = Model::new(&dir)?;
+    let ocr = ocr_lane(OcrRunConfig::default());
+    let load = Arc::new(Gate::default());
+    let gate = Arc::clone(&load);
+    ocr.set_engine_factory(Arc::new(move || {
+        gate.reach();
+        Some(an_ocr_engine())
+    }));
+    let stand_ins = StandIns {
+        ocr: Some(Arc::clone(&ocr)),
+        ..model.stand_ins()
+    };
+    let engine =
+        Engine::open_with_stand_ins_for_test(config(&dir), Arc::new(NoopEvents), stand_ins)?;
+    let engine = Arc::new(engine);
+    // Only a load holds the slot: the install makes the lane ready, and after the release the
+    // next page loads.
+    ocr.install(an_ocr_engine());
+    ocr.release_now();
+    let folder = dir.join("folder");
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(
+        folder.join("scan.html"),
+        r#"<html><body><img src="scan.png" alt=""></body></html>"#,
+    )?;
+    let in_the_back = Arc::clone(&engine);
+    let indexing = std::thread::spawn(move || {
+        in_the_back.index_path(&folder).unwrap();
+    });
+    load.wait_until_reached();
+    change(&engine)?;
+    load.open();
+    indexing.join().unwrap();
+    assert!(
+        wait_until(|| ocr.active_provider().is_none()),
+        "the engine that was chosen before the change stays loaded"
+    );
+    Arc::into_inner(engine)
+        .expect("every file is indexed")
+        .shutdown()?;
+    Ok(())
+}
+
+// SPEC-0012-R56: a paused indexing has its own policy for the CPU, a running one has none. Both
+// give the same sessions, so a model that was loaded while paused stays after the resume.
+#[test]
+fn a_model_that_was_loaded_while_paused_stays_after_the_resume() -> TestResult {
+    let machine = Machine::open("plan-resume-keeps")?;
+    // Empties the slot and loads nothing.
+    machine
+        .engine
+        .set_provider_policy(ProviderPolicy::Explicit(CPU))?;
+    machine.set_mode(GovernorMode::Paused)?;
+    let loads = || machine.model.loads(CPU, Workload::Query);
+    let empty = loads();
+    assert!(machine.finds_the_first_file());
+    assert_eq!(loads(), empty + 1, "the search loads the model");
+    machine.set_mode(GovernorMode::Default)?;
+    machine.add("second.txt", "jardim ")?;
+    machine.wait_for_vectors();
+    assert_eq!(loads(), empty + 1, "no second model");
+    machine.close()
+}
+
+// SPEC-0007-R77: the slot can empty while a new model loads beside the old one. A search then
+// waits for the next load, so that one runs at normal speed.
+#[test]
+fn a_model_change_into_an_emptied_slot_runs_at_normal_speed() -> TestResult {
+    let machine = Machine::open_with_a_card("plan-emptied-slot")?;
+    let economical = placement_of(GovernorMode::Default);
+    let beside = machine.model.hold(Step::Load, CARD, Workload::Query);
+    machine.engine.set_use_gpu_for_background_indexing(true)?;
+    machine.submit("third.txt")?;
+    beside.wait_until_reached();
+    assert_eq!(machine.asks.last(SEMANTIC), Some(economical));
+    let into_the_slot = machine.model.hold(Step::Load, CPU, Workload::Query);
+    machine
+        .engine
+        .set_provider_policy(ProviderPolicy::Explicit(CPU))?;
+    beside.open();
+    into_the_slot.wait_until_reached();
+    let during_the_load = machine.asks.last(SEMANTIC);
+    into_the_slot.open();
+    assert_eq!(during_the_load, Some(ThreadPlacement::default()));
+    machine.asks.wait_for(&[SEMANTIC], economical);
+    machine.wait_for_vectors();
+    machine.close()
+}
+
+// SPEC-0012-R56: a long file leaves a model that was dropped for the provider or the
+// calibration at its next window.
+#[test]
+fn a_long_file_leaves_a_dropped_model() -> TestResult {
+    let machine = Machine::open("plan-dropped-model")?;
+    let loads = || machine.model.loads(CPU, Workload::Query);
+    for (name, drops) in [("policy.txt", "policy"), ("calibration.txt", "calibration")] {
+        let file = machine.start_a_long_file(name, CPU)?;
+        let before = loads();
+        if drops == "policy" {
+            machine
+                .engine
+                .set_provider_policy(ProviderPolicy::Explicit(CPU))?;
+        } else {
+            machine.engine.discard_calibration()?;
+        }
+        file.gate.open();
+        file.indexing.join().unwrap();
+        machine.wait_for_vectors();
+        assert_eq!(loads(), before + 1, "{drops}: the file takes a new model");
+    }
+    machine.close()
+}

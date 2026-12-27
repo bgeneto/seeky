@@ -486,6 +486,17 @@ enum SlotState {
     Failed,
 }
 
+impl SlotState {
+    /// Drop a loaded engine; a cached failure stays.
+    fn unload(&mut self) -> bool {
+        let loaded = matches!(self, Self::Loaded(_));
+        if loaded {
+            *self = Self::Unloaded;
+        }
+        loaded
+    }
+}
+
 impl OcrEngineSlot {
     /// A slot over a lazy loader.
     pub fn new(loader: Arc<dyn Fn() -> Option<Arc<dyn OcrEngine>> + Send + Sync>) -> Self {
@@ -504,14 +515,22 @@ impl OcrEngineSlot {
         }
     }
 
-    /// [`Self::unload`] that does not wait: `None` while a load holds the slot.
-    fn try_unload(&self) -> Option<bool> {
+    /// [`Self::unload`], and then `then` while no load can start. True when one
+    /// of them released something.
+    fn unload_and(&self, then: impl FnOnce() -> bool) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return then();
+        };
+        let loaded = state.unload();
+        then() || loaded
+    }
+
+    /// [`Self::unload_and`] that does not wait: `None` while a load holds the
+    /// slot.
+    fn try_unload_and(&self, then: impl FnOnce() -> bool) -> Option<bool> {
         let mut state = self.state.try_lock().ok()?;
-        let loaded = matches!(&*state, SlotState::Loaded(_));
-        if loaded {
-            *state = SlotState::Unloaded;
-        }
-        Some(loaded)
+        let loaded = state.unload();
+        Some(then() || loaded)
     }
 
     /// The engine, loading it on first use.
@@ -551,14 +570,7 @@ impl OcrEngineSlot {
 
     /// Release the session (SPEC-0009-R26). A cached load failure stays cached.
     pub fn unload(&self) -> bool {
-        let Ok(mut state) = self.state.lock() else {
-            return false;
-        };
-        if matches!(&*state, SlotState::Loaded(_)) {
-            *state = SlotState::Unloaded;
-            return true;
-        }
-        false
+        self.unload_and(|| false)
     }
 
     /// Forget a cached engine or load failure so the next call loads the
@@ -830,10 +842,15 @@ impl OcrPass {
         self.engine.unload()
     }
 
-    /// [`Self::release_now`] that does not wait for a load: `None` while one is
-    /// under way.
-    pub(crate) fn try_release_now(&self) -> Option<bool> {
-        self.engine.try_unload()
+    /// [`Self::release_now`], and then `then` while no load can start.
+    pub(crate) fn release_now_and(&self, then: impl FnOnce() -> bool) -> bool {
+        self.engine.unload_and(then)
+    }
+
+    /// [`Self::release_now_and`] that does not wait for a load: `None` while one
+    /// is under way.
+    pub(crate) fn try_release_now_and(&self, then: impl FnOnce() -> bool) -> Option<bool> {
+        self.engine.try_unload_and(then)
     }
 
     /// Run one file's pass. Never panics on a malformed stored record.

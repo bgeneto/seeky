@@ -1251,10 +1251,15 @@ fn load_installed_ocr(state: &Arc<Inner>, reload: bool) -> Result<bool> {
     // free the engine's sessions only when the lane can rebuild it: give it
     // that factory before an engine is installed (SPEC-0007-R57, plan S4.4).
     state.ocr.set_engine_factory(ocr_engine_factory(state));
+    let changes = state.control.changes();
     let Some(engine) = build_installed_ocr_engine(state)? else {
         return Ok(false);
     };
     install_ocr_engine(state, engine)?;
+    // A change during the build found no engine to release.
+    if state.control.changes() != changes {
+        release_ocr_engine(state);
+    }
     Ok(true)
 }
 
@@ -1362,10 +1367,13 @@ fn release_ocr_engine(state: &Inner) {
     // An engine that is loading holds its slot for the whole load. The caller
     // may be a lane, so another thread waits for it.
     let ocr = Arc::clone(&state.ocr);
+    let governor = state.control.governor();
     let spawned = std::thread::Builder::new()
         .name("seeky-ocr-release".into())
         .spawn(move || {
             ocr.release_now();
+            // A pass may have taken the old engine since the change was counted.
+            governor.announce_change();
         });
     if let Err(error) = spawned {
         tracing::warn!(error = %error, "the OCR engine of the mode before stays loaded");
@@ -1432,7 +1440,7 @@ fn indexing_model(
         if state.text_reselect.swap(false, Ordering::SeqCst) {
             if let Err(error) = replace_moved_text_model(state) {
                 // The flag stays off: the next change tries again.
-                tracing::warn!(error = %error, "the text model stays on the providers it has");
+                tracing::warn!(error = %error, "the change of the providers of the text model did not complete");
             }
             loaded().unwrap_or(model)
         } else {
@@ -2362,6 +2370,12 @@ fn text_model_dir(state: &Inner) -> Result<PathBuf> {
 /// session when they differ.
 type TextPolicies = (ProviderPolicy, Option<ProviderPolicy>);
 
+/// The providers that the two sessions get: without its own policy, the indexing
+/// takes the one of the searches.
+fn session_providers((query, indexing): TextPolicies) -> (ProviderPolicy, ProviderPolicy) {
+    (query, indexing.unwrap_or(query))
+}
+
 /// One load of the text model: the installed pack, and the providers that the
 /// mode and the settings in force choose for it.
 struct TextSelection {
@@ -2510,6 +2524,9 @@ fn replace_moved_text_model(state: &Inner) -> Result<()> {
         .lock()
         .map_err(|_| internal!("engine load lock poisoned"))?;
     loop {
+        // A search that finds the slot empty waits for this load (SPEC-0007-R77).
+        let emptied = state.engine.lock().is_ok_and(|slot| slot.is_none());
+        let _normal = emptied.then(|| state.control.at_normal_speed());
         let load_gen = state.engine_load_gen.load(Ordering::SeqCst);
         let selection = select_text_model(state)?;
         let loaded = state
@@ -2518,7 +2535,8 @@ fn replace_moved_text_model(state: &Inner) -> Result<()> {
             .map(|policies| *policies)
             .unwrap_or_default();
         // The same providers: the hint of the mode is all that the model needs.
-        if loaded.is_none_or(|loaded| loaded == selection.policies) {
+        let wanted = session_providers(selection.policies);
+        if loaded.is_none_or(|loaded| session_providers(loaded) == wanted) {
             return Ok(());
         }
         if let Some(descriptor) = load_into_slot(state, &selection, load_gen)? {
@@ -5080,11 +5098,13 @@ impl Engine {
             settings.policy = Some(policy);
         }
         self.inner.engine_load_gen.fetch_add(1, Ordering::SeqCst);
-        *self
+        let dropped = self
             .inner
             .engine
             .lock()
-            .map_err(|_| internal!("engine lock poisoned"))? = None;
+            .map_err(|_| internal!("engine lock poisoned"))?
+            .take()
+            .is_some();
         clear_refined_handoff(&self.inner);
         let reranker_loaded = self
             .inner
@@ -5104,9 +5124,7 @@ impl Engine {
         if !self.inner.test_lexical && policy != ProviderPolicy::Explicit(ProviderKind::Cpu) {
             let _ = ensure_engine(&self.inner);
         }
-        if self.inner.ocr.active_identity().is_some() {
-            let _ = self.load_installed_ocr_inner(true);
-        }
+        self.reload_ocr();
         // SPEC-0012-R65: synchronize the in-memory backend slot so both the
         // returned status and subsequent `status()` / `component_routing()`
         // calls immediately state the backend the new policy puts in force.
@@ -5118,6 +5136,10 @@ impl Engine {
             .backend
             .lock()
             .map_err(|_| internal!("backend lock poisoned"))? = backend;
+        // A long file asks for the model again.
+        if dropped {
+            self.inner.control.announce_change();
+        }
         self.status()
     }
 
@@ -5210,9 +5232,7 @@ impl Engine {
         if reranker_loaded {
             release_idle_reranker(&self.inner);
         }
-        if self.inner.ocr.active_identity().is_some() {
-            let _ = self.load_installed_ocr_inner(true);
-        }
+        self.reload_ocr();
         // Publish the runtime choices after the probe sessions have finished
         // (SPEC-0012-R51).
         let mut final_report =
@@ -5258,11 +5278,13 @@ impl Engine {
             }
         }
         self.inner.engine_load_gen.fetch_add(1, Ordering::SeqCst);
-        *self
+        let dropped = self
             .inner
             .engine
             .lock()
-            .map_err(|_| internal!("engine lock poisoned"))? = None;
+            .map_err(|_| internal!("engine lock poisoned"))?
+            .take()
+            .is_some();
         clear_refined_handoff(&self.inner);
         let reranker_loaded = self
             .inner
@@ -5273,8 +5295,10 @@ impl Engine {
         if reranker_loaded {
             release_idle_reranker(&self.inner);
         }
-        if self.inner.ocr.active_identity().is_some() {
-            let _ = self.load_installed_ocr_inner(true);
+        self.reload_ocr();
+        // A long file asks for the model again.
+        if dropped {
+            self.inner.control.announce_change();
         }
         Ok(())
     }
@@ -5319,13 +5343,11 @@ impl Engine {
         {
             reselect_text_model(&self.inner);
         }
-        // OCR follows the same rule, so an installed engine is rebuilt only when
-        // the flag actually changed (SPEC-0012-R49).
-        if changed && self.inner.ocr.active_identity().is_some() {
-            let _ = self.load_installed_ocr_inner(true);
-        }
-        // Last, so that a file that is being read now finds both of them.
         if changed {
+            // OCR follows the same rule: the next page loads an engine for it,
+            // also when one is loading now (SPEC-0012-R55).
+            release_ocr_engine(&self.inner);
+            // Last, so that a file that is being read now finds both of them.
             self.inner.control.announce_change();
         }
         Ok(enabled)
@@ -5661,6 +5683,16 @@ impl Engine {
     /// A typed runtime or manifest failure when an installed pack cannot load.
     pub fn load_installed_ocr(&self) -> Result<bool> {
         self.load_installed_ocr_inner(false)
+    }
+
+    /// The choice of the provider changed: load the OCR engine again. One that is
+    /// loading now was chosen before, so it goes when its load ends.
+    fn reload_ocr(&self) {
+        if self.inner.ocr.active_identity().is_some() {
+            let _ = self.load_installed_ocr_inner(true);
+        } else {
+            release_ocr_engine(&self.inner);
+        }
     }
 
     fn load_installed_ocr_inner(&self, reload: bool) -> Result<bool> {
@@ -6329,9 +6361,7 @@ impl Engine {
             if !self.inner.test_lexical && policy != ProviderPolicy::Explicit(ProviderKind::Cpu) {
                 let _ = ensure_engine(&self.inner);
             }
-            if self.inner.ocr.active_identity().is_some() {
-                let _ = self.load_installed_ocr_inner(true);
-            }
+            self.reload_ocr();
         }
         self.status()
     }
@@ -10000,6 +10030,82 @@ mod tests {
 
         engine.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0012-R56: a pass can take the old engine between the count of a change and the
+    // release that waits for a load, so that release counts as a change too.
+    #[test]
+    fn a_release_that_waited_for_a_load_is_announced() {
+        use crate::indexing::{
+            OcrProvenanceStore, OcrReadError, OcrWrite, OcrWriteError, RawOcrFileRow,
+            RawOcrPageRow, fake_ocr::StandInOcr,
+        };
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        struct NoRows;
+        impl OcrProvenanceStore for NoRows {
+            fn file_version(&self) -> seeky_core::FileSignature {
+                seeky_core::FileSignature {
+                    size: 7,
+                    modified_ns: 1,
+                }
+            }
+            fn read_file_row(
+                &self,
+                _file: i64,
+            ) -> std::result::Result<Option<RawOcrFileRow>, OcrReadError> {
+                Ok(None)
+            }
+            fn read_page_rows(
+                &self,
+                _file: i64,
+            ) -> std::result::Result<Vec<RawOcrPageRow>, OcrReadError> {
+                Ok(Vec::new())
+            }
+            fn commit_ocr(&self, _write: OcrWrite) -> std::result::Result<(), OcrWriteError> {
+                Ok(())
+            }
+        }
+        let dir = scratch_dir("ocr-release-announced");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).expect("engine");
+        let lane = Arc::clone(&engine.inner.ocr);
+        let (reached, load_reached) = std::sync::mpsc::channel();
+        let (finish, load_finishes) = std::sync::mpsc::channel::<()>();
+        let load_finishes = Mutex::new(load_finishes);
+        lane.set_engine_factory(Arc::new(move || {
+            reached.send(()).expect("the test waits");
+            load_finishes.lock().expect("gate").recv().expect("opened");
+            Some(StandInOcr::installed("ocr/loaded"))
+        }));
+        // Only a load holds the slot: the install makes the lane ready, and after the
+        // release the next page loads.
+        lane.install(StandInOcr::installed("ocr/installed"));
+        lane.release_now();
+        let picture = dir.join("scan.png");
+        std::fs::write(&picture, b"made up").expect("picture");
+        std::thread::scope(|scope| {
+            scope.spawn(|| lane.step(1, &picture, &NoRows, &seeky_core::CancelToken::new()));
+            load_reached
+                .recv_timeout(Duration::from_secs(120))
+                .expect("the load started");
+            let before = engine.inner.control.changes();
+            release_ocr_engine(&engine.inner);
+            finish.send(()).expect("the load waits");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while engine.inner.control.changes() == before {
+                assert!(Instant::now() < deadline, "nobody was told of the release");
+                std::thread::yield_now();
+            }
+        });
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // SPEC-0012-R55: an `IndexingOnly` component's session takes its indexing

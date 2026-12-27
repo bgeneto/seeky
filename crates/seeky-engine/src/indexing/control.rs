@@ -92,6 +92,16 @@ impl IndexControl {
         self.governor.efficient_core_share_percent()
     }
 
+    /// The governor, for a thread that must not keep the store open.
+    pub(crate) fn governor(&self) -> Arc<Governor> {
+        Arc::clone(&self.governor)
+    }
+
+    /// See [`Governor::changes`].
+    pub(crate) fn changes(&self) -> u64 {
+        self.governor.changes()
+    }
+
     /// See [`Governor::announce_change`].
     pub(crate) fn announce_change(&self) {
         self.governor.announce_change();

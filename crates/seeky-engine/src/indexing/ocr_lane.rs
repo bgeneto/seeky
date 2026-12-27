@@ -429,28 +429,26 @@ impl OcrLane {
         if !self.pass.is_under_pressure() {
             return false;
         }
-        let cached = self.pass.release_now();
-        self.drop_installed() || cached
+        self.release_now()
     }
 
     /// Release the loaded OCR engine now, at a memory-pressure pause boundary
     /// (ADR-0064 / SPEC-0007-R50). Idempotent.
     pub fn release_now(&self) -> bool {
-        let cached = self.pass.release_now();
         // An explicit release always drops the engine, even when the slot's
         // cache was already empty: the lane's reference is what keeps its
-        // sessions and memory alive (plan S4.4).
-        self.drop_installed() || cached
+        // sessions and memory alive (plan S4.4). It goes while the slot is held,
+        // so that no load finds it. The slot is locked before `installed`, as in
+        // the loader.
+        self.pass.release_now_and(|| self.drop_installed())
     }
 
     /// [`Self::release_now`] that does not wait for an engine that is loading.
     /// `false` when one is: nothing was released.
     pub(crate) fn try_release_now(&self) -> bool {
-        if self.pass.try_release_now().is_none() {
-            return false;
-        }
-        self.drop_installed();
-        true
+        self.pass
+            .try_release_now_and(|| self.drop_installed())
+            .is_some()
     }
 
     /// Drop the lane's only strong reference to the loaded engine.
@@ -1583,6 +1581,77 @@ mod tests {
         assert!(bare.active_identity().is_some());
         assert_eq!(drops.load(Ordering::SeqCst), 3, "nothing was dropped");
         assert_eq!(installed.engine_id, "ocr/installed");
+    }
+
+    // SPEC-0012-R56: a lane that asks during a release waits for it. Else it takes the engine
+    // that is about to go, and keeps it.
+    #[test]
+    fn a_release_holds_the_slot_until_the_engine_is_gone() {
+        /// Notes at its drop whether the slot of the lane was held.
+        struct Probe {
+            identity: OcrCapabilityIdentity,
+            lane: std::sync::Weak<OcrLane>,
+            held: Arc<Mutex<Option<bool>>>,
+        }
+        impl OcrEngine for Probe {
+            fn identity(&self) -> &OcrCapabilityIdentity {
+                &self.identity
+            }
+            fn supported_languages(&self) -> &[String] {
+                &[]
+            }
+            fn recognize_page_detailed(
+                &self,
+                _image: ImageInput<'_>,
+                _cancel: &CancelToken,
+            ) -> Result<OcrPageText, InferError> {
+                Err(InferError::Cancelled)
+            }
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                if let Some(lane) = self.lane.upgrade() {
+                    *self.held.lock().unwrap() =
+                        Some(lane.pass.try_release_now_and(|| false).is_none());
+                }
+            }
+        }
+        struct Pressed;
+        impl OcrMemorySignal for Pressed {
+            fn under_pressure(&self) -> bool {
+                true
+            }
+        }
+        type Release = fn(&OcrLane) -> bool;
+        let releases: [(&str, Release); 3] = [
+            ("now", OcrLane::release_now),
+            ("without waiting", OcrLane::try_release_now),
+            ("under pressure", OcrLane::release_on_pressure),
+        ];
+        let mut held_by = Vec::new();
+        for (name, release) in releases {
+            let lane = Arc::new(OcrLane::production(
+                OcrRunConfig::default(),
+                Arc::new(OnePageRasterizers),
+                Arc::new(SystemClock),
+                Arc::new(Pressed),
+                Arc::new(|| GovernorMode::Default),
+                OcrPassHooks::default(),
+            ));
+            lane.set_engine_factory(Arc::new(|| None));
+            let held = Arc::new(Mutex::new(None));
+            lane.install(Arc::new(Probe {
+                identity: OcrCapabilityIdentity::Asset {
+                    asset_id: "ocr/probe".into(),
+                    revision: "r1".into(),
+                },
+                lane: Arc::downgrade(&lane),
+                held: Arc::clone(&held),
+            }));
+            assert!(release(&lane), "{name}");
+            held_by.push((name, *held.lock().unwrap()));
+        }
+        assert_eq!(held_by, releases.map(|(name, _)| (name, Some(true))));
     }
 
     /// Runs one action at the next read of the time, so that a test can put

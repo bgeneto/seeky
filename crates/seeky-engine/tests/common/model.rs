@@ -59,7 +59,7 @@ impl Gate {
     /// Long enough for a busy computer; it only keeps a failed test from hanging.
     const LIMIT: Duration = Duration::from_secs(120);
 
-    fn reach(&self) {
+    pub fn reach(&self) {
         let mut state = self.state.lock().unwrap();
         state.0 = true;
         self.changed.notify_all();
