@@ -19,10 +19,6 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
-### Fixed
-
-- The tray menu is in the language you chose for Seeky. Until now it was in English on most Windows computers.
-
 ## 0.8.0 - 2026-12-27
 
 ### Added
@@ -115,6 +111,7 @@ lines, the oldest released versions move to
 - A window that waited in the tray since the start of Windows no longer opens over the whole screen: it gets its size and position before it is shown.
 - Seeky no longer starts as if it had no folders when it cannot read them from its index; it says
   that the index could not be opened.
+- The tray menu is in the language you chose for Seeky. Until now it was in English on most Windows computers.
 - The tray menu offers "Resume indexing" whenever indexing is paused. Until now it kept saying "Pause indexing" after a pause from the window.
 - A pause of the indexing also holds a file that a queue was just about to start. In rare cases that one file was still read.
 - The technical configuration in Settings names the reranking model when reranking is on, with its version and provider. It showed only the text model.
