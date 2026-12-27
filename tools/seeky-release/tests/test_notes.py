@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -136,8 +137,11 @@ class NotesTest(unittest.TestCase):
                 self.assertIn("without a committed report", str(refused.exception))
         # An entry is looked at when it is written, not first when its version is released.
         changelog = (support.REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        unreleased = tag_release.changes(changelog, "Unreleased")
-        tag_release.refuse_claims_without_report(unreleased, support.REPO_ROOT)
+        # The commit of a release leaves Unreleased empty: its version has the entries.
+        manifest = (support.REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        version = tomllib.loads(manifest)["workspace"]["package"]["version"]
+        written = tag_release.changes(changelog, "Unreleased", version)
+        tag_release.refuse_claims_without_report(written, support.REPO_ROOT)
 
     def test_the_changes_link_to_files_of_the_commit(self) -> None:
         """R27: `docs/x.md` of the changelog leads nowhere on the page of a release."""

@@ -56,3 +56,6 @@ How the application finds and orders before the plan `2026-12-25-search-ranking`
 `sdc-desk`, and on a copy of a real index, is in
 [`2026-12-26-search-reference/`](2026-12-26-search-reference/report.md). The later waves of that plan are compared with
 it.
+
+What a release build without link-time optimization costs in size and speed is in
+[`2026-12-27-release-without-lto/`](2026-12-27-release-without-lto/report.md).
