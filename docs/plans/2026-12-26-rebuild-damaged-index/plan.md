@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S2.1 to S2.3, then S2.4 and S2.5. Both plans that this one waited for are in `main`, and `main` is
+- **Next:** S2.4 and S2.5, then S3.1 and S3.2. Both plans that this one waited for are in `main`, and `main` is
   merged into this branch.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test deferred_checks --test storage`
@@ -281,12 +281,12 @@ Gate: R5. An open without damage does nothing new.
 
 ### Wave 2 — The rebuild
 
-- [ ] S2.1 Store: write the complete new database next to the old one
-- [ ] S2.2 Store: commit and finish, with a fail point after each step
-- [ ] S2.3 Store: the open finishes a committed rebuild and deletes leftovers
-- [ ] S2.4 Remove `quarantine_and_recreate`; its tests move to the rebuild, and the test names
+- [x] S2.1 Store: write the complete new database next to the old one
+- [x] S2.2 Store: commit and finish, with a fail point after each step
+- [x] S2.3 Store: the open finishes a committed rebuild and deletes leftovers
+- [~] S2.4 Remove `quarantine_and_recreate`; its tests move to the rebuild, and the test names
       in SPEC-0006 and SPEC-0002 change in the same commit
-- [ ] S2.5 Engine: `damaged_index` and `rebuild_damaged_index` under `index.lock`, with typed
+- [~] S2.5 Engine: `damaged_index` and `rebuild_damaged_index` under `index.lock`, with typed
       errors and one log event without names
 
 **Acceptance:** stopped after any step, the next open finds the complete old index or the
@@ -444,6 +444,15 @@ Answered on 2026-12-26: (a) for all three (D1).
   list) ignored every error, so Seeky could start as if it had no folders. They now fail the
   open with the error as it is; only damage leads to the marker
 
+### D5 — What the code of the rebuild added to the design (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- A leftover `seeky.db.new` goes before the marker gets the identity. Otherwise the next open
+  would take the leftover for the committed database
+- The rebuild itself refuses the index of a newer Seeky, whatever the caller has accepted
+- "Is the file free" is asked by opening it with the right to delete it; nothing is deleted
+  or renamed for the question. It waits for up to 2 s, only inside a rebuild (D3)
+
 ## Log
 
 - 2026-12-26 — llm:claude-opus-5-6 — plan written. A second agent checked it against the
@@ -464,3 +473,6 @@ Answered on 2026-12-26: (a) for all three (D1).
 - 2026-12-27 — llm:claude-opus-5-6 — S3.3 and S3.4 done ahead of Wave 2, whose code they do not touch;
   the shell offers nothing yet, so nobody sees the button. The command takes `withoutFolders` and
   rejects with a bare code. An index without folders says so in the dialog.
+- 2026-12-27 — llm:claude-opus-5-6 — S2.1, S2.2, and S2.3 done (`rebuild_damaged_store`, `settle`): seeky-store
+  597 passed, 0 failed; a stop after each of the nine steps leaves the old index or the new one. CI on
+  Linux had refused the set-up of one test of S1.4; repaired here.

@@ -641,7 +641,7 @@ pub(crate) fn reset_incompatible_store(data_dir: &Path) -> Result<()> {
 /// The shutdown stamp's file name (written by `Store::shutdown`).
 const CLEAN_SHUTDOWN_NAME: &str = ".clean-shutdown";
 
-fn remove_file_if_present(path: &Path) -> Result<()> {
+pub(crate) fn remove_file_if_present(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -649,7 +649,7 @@ fn remove_file_if_present(path: &Path) -> Result<()> {
     }
 }
 
-fn remove_dir_if_present(path: &Path) -> Result<()> {
+pub(crate) fn remove_dir_if_present(path: &Path) -> Result<()> {
     match std::fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

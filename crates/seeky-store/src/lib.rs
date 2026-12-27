@@ -107,7 +107,10 @@ pub use reader::{
     FileIntegrity, GenerationSnapshot, GenerationSpace, Hydrated, InstanceRef, ReadSnapshot,
     Retriever,
 };
-pub use rebuild::{KeptFolder, LossReason, Salvage, read_kept};
+pub use rebuild::{
+    KeptFolder, LossReason, RebuildError, RebuildStep, Rebuilt, Salvage, read_kept,
+    rebuild_damaged_store,
+};
 pub use report::{ComponentStatus, GenerationStatus, InstanceStorage, StorageReport};
 pub use saved_list::SavedList;
 pub use seeky_core::{
@@ -361,6 +364,11 @@ pub enum FailPoint {
     /// Abort after one collected generation directory was removed and before
     /// its rows were: the crash-recovery half of SPEC-0006-R37.
     DuringGarbageCollection,
+    /// Stop a rebuild, or the open that finishes one, after this step, as a
+    /// kill would (SPEC-0006-R82).
+    Rebuild(RebuildStep),
+    /// Fail the lookup of the damage marker.
+    MarkerLookup,
 }
 
 /// One outbox entry handed to an external index applier.
@@ -750,7 +758,8 @@ impl Store {
     /// - `MigrationFailed` when a forward step fails and rolls back;
     /// - `Corrupt { Database }` when the database is damaged, also by a page
     ///   that cannot be read. A marker then makes the next open check all pages
-    ///   (SPEC-0006-R18);
+    ///   (SPEC-0006-R18). Also when a committed rebuild cannot be finished
+    ///   (R82);
     /// - typed I/O and SQLite failures.
     pub fn open(config: StoreConfig, disk: Arc<dyn DiskSpace>) -> Result<Self> {
         Self::open_with(config, disk, TestHooks::default())
@@ -784,6 +793,11 @@ impl Store {
         hooks = hooks_with_environment(hooks);
         std::fs::create_dir_all(&config.data_dir)
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        // SPEC-0006 section 5.5 step 0, before anything else: a committed
+        // rebuild is finished and the leftovers of one go.
+        rebuild::settle(&config.data_dir, hooks.fail_point)?;
+        // Looked up here, so that a lookup that fails has deleted nothing.
+        let marked = checks::damage_marker_exists(&config.data_dir, hooks.fail_point)?;
         let index_dir = config.data_dir.join("index");
         std::fs::create_dir_all(index_dir.join("components"))
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
@@ -835,11 +849,10 @@ impl Store {
         // the last one found damage, before a migration, and when the file does
         // not match its own header. The steps from v14 on can wait
         // for the check, so they do not hold the open back (ADR-0097, ADR-0117).
-        let owes_check =
-            existed && (!clean_shutdown || checks::damage_marker_exists(&config.data_dir));
+        let owes_check = existed && (!clean_shutdown || marked);
         let pages_deferred = owes_check
             && config.defer_checks
-            && !checks::damage_marker_exists(&config.data_dir)
+            && !marked
             && read_db_stamp(&db_path).is_some()
             && schema::inspect_schema(&connection).is_ok_and(|state| {
                 matches!(

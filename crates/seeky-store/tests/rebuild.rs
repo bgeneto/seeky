@@ -1,5 +1,5 @@
-//! What a rebuild of a damaged index keeps (ADR-0122, SPEC-0006-R82): read from
-//! synthetic stores, damaged the way a disk or a kill leaves them.
+//! The rebuild of a damaged index (ADR-0122, SPEC-0006-R82), on synthetic stores
+//! that are damaged the way a disk or a kill leaves them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -9,8 +9,9 @@ use common::{TestDir, TestResult, damage_table, raw};
 use rusqlite::config::DbConfig;
 use rusqlite::types::Value;
 use seeky_store::{
-    KeptFolder, LATEST_SCHEMA_VERSION, LossReason, Salvage, Store, StoreError, WriteCommand,
-    blake3_hex, read_kept,
+    FailPoint, KeptFolder, LATEST_SCHEMA_VERSION, LossReason, RebuildError, RebuildStep, Rebuilt,
+    Salvage, Store, StoreError, TestHooks, WriteCommand, blake3_hex, read_kept,
+    rebuild_damaged_store, report_open_failure,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -66,23 +67,32 @@ fn sorted(mut ids: Vec<String>) -> Vec<String> {
     ids
 }
 
-/// Every file of the data folder, outside its sub-folders, with its content.
-/// The content of the log index is a cache, so only its presence counts.
-fn files(data_dir: &Path) -> BTreeMap<String, Vec<u8>> {
-    std::fs::read_dir(data_dir)
-        .unwrap()
-        .map(Result::unwrap)
-        .filter(|entry| entry.file_type().unwrap().is_file())
-        .map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let content = if name.ends_with("-shm") {
+/// Every file and folder below `root`, with its content. The content of a log
+/// index is a cache, so only its presence counts.
+fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().map(Result::unwrap) {
+            let mut name = entry
+                .path()
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let content = if entry.file_type().unwrap().is_dir() {
+                folders.push(entry.path());
+                name.push('/');
+                Vec::new()
+            } else if name.ends_with("-shm") {
                 Vec::new()
             } else {
                 std::fs::read(entry.path()).unwrap()
             };
-            (name, content)
-        })
-        .collect()
+            found.insert(name, content);
+        }
+    }
+    found
 }
 
 /// A writer that ends as a killed process does: it leaves its log behind.
@@ -167,10 +177,27 @@ fn folders_are_read_from_a_damaged_index_of_an_older_schema() -> TestResult {
     damage_table(&dir, "embedding_cache")?;
     assert_eq!(ids(&kept(&dir.data_dir()).0), sorted(roots));
 
-    for version in [10, LATEST_SCHEMA_VERSION + 1] {
-        raw(&dir).pragma_update(None, "user_version", version)?;
-        assert_eq!(lost(&dir.data_dir()), LossReason::Schema, "v{version}");
-    }
+    raw(&dir).pragma_update(None, "user_version", 10)?;
+    assert_eq!(lost(&dir.data_dir()), LossReason::Schema);
+
+    // A newer Seeky can read its index: not lost, and never replaced.
+    raw(&dir).pragma_update(None, "user_version", LATEST_SCHEMA_VERSION + 1)?;
+    std::fs::write(dir.data_dir().join(".database-damaged"), b"")?;
+    let before = tree(&dir.data_dir());
+    let read = read_kept(&dir.data_dir());
+    assert!(
+        matches!(read, Err(StoreError::SchemaTooNew { .. })),
+        "{read:?}"
+    );
+    let rebuilt = rebuild_damaged_store(&common::config(&dir), true, &TestHooks::default());
+    assert!(
+        matches!(
+            rebuilt,
+            Err(RebuildError::Other(StoreError::SchemaTooNew { .. }))
+        ),
+        "{rebuilt:?}"
+    );
+    assert!(before == tree(&dir.data_dir()));
     Ok(())
 }
 
@@ -203,10 +230,10 @@ fn a_folder_that_is_only_in_the_wal_is_read() -> TestResult {
 #[test]
 fn reading_changes_neither_the_database_nor_its_wal() -> TestResult {
     let check = |dir: &TestDir, state: &str| {
-        let before = files(&dir.data_dir());
+        let before = tree(&dir.data_dir());
         kept(&dir.data_dir());
-        let after = files(&dir.data_dir());
-        let names = |files: &BTreeMap<String, Vec<u8>>| files.keys().cloned().collect::<Vec<_>>();
+        let after = tree(&dir.data_dir());
+        let names = |found: &BTreeMap<String, Vec<u8>>| found.keys().cloned().collect::<Vec<_>>();
         assert_eq!(names(&before), names(&after), "{state}");
         assert!(before == after, "{state}: content");
     };
@@ -319,20 +346,22 @@ fn a_recorded_removal_does_not_come_back() -> TestResult {
 }
 
 // SPEC-0006-R82: after the commit of a rebuild, the new database is the one
-// that holds the folders. Without the marker it is a leftover.
+// that holds the folders. A marker that does not name `seeky.db` leaves the new
+// file a leftover.
 #[test]
 fn a_committed_new_database_is_the_one_that_is_read() -> TestResult {
-    let (old, _) = store_with(&["a"])?;
-    let (new, roots) = store_with(&["b"])?;
-    std::fs::copy(
-        new.data_dir().join("seeky.db"),
-        old.data_dir().join("seeky.db.new"),
-    )?;
-    assert!(kept(&old.data_dir()).0[0].path.ends_with('a'));
-    std::fs::write(old.data_dir().join(".database-damaged"), b"")?;
-    let before = files(&old.data_dir());
-    assert_eq!(ids(&kept(&old.data_dir()).0), roots);
-    assert!(before == files(&old.data_dir()));
+    let (dir, _) = damaged()?;
+    stopped(&dir, RebuildStep::Committed);
+    // Tell the two files apart.
+    let other = rusqlite::Connection::open(dir.data_dir().join("seeky.db.new"))?;
+    insert_folder(&other, "in the new file")?;
+    drop(other);
+    let before = tree(&dir.data_dir());
+    assert_eq!(kept(&dir.data_dir()).0.len(), 3);
+    assert!(before == tree(&dir.data_dir()));
+
+    std::fs::write(marker(&dir), b"")?;
+    assert_eq!(kept(&dir.data_dir()).0.len(), 2);
     Ok(())
 }
 
@@ -341,12 +370,558 @@ fn a_committed_new_database_is_the_one_that_is_read() -> TestResult {
 #[test]
 fn an_index_that_cannot_be_reached_is_an_error_and_not_a_loss() -> TestResult {
     let dir = TestDir::new()?;
-    std::fs::create_dir_all(dir.data_dir().join("seeky.db"))?;
+    let database = dir.data_dir().join("seeky.db");
+    // A database that no one can open, also not root. Linux opens a folder for
+    // reading and fails only at the first read, which is damage.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(dir.data_dir())?;
+        std::os::unix::fs::symlink(&database, &database)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(&database)?;
     let result = read_kept(&dir.data_dir());
     assert!(result.is_err(), "no access: {result:?}");
 
     // A path that cannot even be looked up.
     let result = read_kept(Path::new("no\0where"));
     assert!(matches!(result, Err(StoreError::Io(_))), "{result:?}");
+    Ok(())
+}
+
+/// Text of the search history; it must not reach the new database.
+const SEARCHED: &str = "sentinel-history-query";
+
+fn marker(dir: &TestDir) -> std::path::PathBuf {
+    dir.data_dir().join(".database-damaged")
+}
+
+/// A store with two folders, one of them not watched and with an exclusion, a
+/// file, some history, a vector folder, and a damaged page, after an open has
+/// refused it.
+fn damaged() -> Result<(TestDir, Vec<String>), Box<dyn std::error::Error>> {
+    let (dir, roots) = store_with(&["a", "b"])?;
+    let store = common::open(&dir)?;
+    submit(
+        &store,
+        WriteCommand::SetRootWatching {
+            id: roots[1].clone(),
+            enabled: false,
+        },
+    )?;
+    submit(
+        &store,
+        WriteCommand::SetRootExclusions {
+            id: roots[1].clone(),
+            subfolders: vec!["private".into()],
+        },
+    )?;
+    let file = dir.join("a").join("doc.txt");
+    common::write_file(&store, &roots[0], &file, "doc.txt", "alpha\nbeta")?;
+    store.shutdown()?;
+    raw(&dir).execute(
+        "INSERT INTO search_history(query, filters_json, recorded_at_ms) VALUES (?1, '{}', 1)",
+        [SEARCHED],
+    )?;
+    let segments = dir.data_dir().join("index").join("components").join("old");
+    std::fs::create_dir_all(&segments)?;
+    std::fs::write(segments.join("segment"), b"vectors")?;
+    damage_table(&dir, "embedding_cache")?;
+    assert!(common::open(&dir).is_err(), "the index does not open");
+    Ok((dir, roots))
+}
+
+/// Add a folder that only the log holds, as a kill leaves it.
+fn add_to_the_log(dir: &TestDir) -> TestResult {
+    insert_folder(&unclosed_writer(dir)?, "added-last")
+}
+
+fn hooks(fail_point: Option<FailPoint>) -> TestHooks {
+    TestHooks {
+        fail_point,
+        ..TestHooks::default()
+    }
+}
+
+fn rebuild(
+    dir: &TestDir,
+    accepts_empty_start: bool,
+    fail_point: Option<FailPoint>,
+) -> Result<Rebuilt, RebuildError> {
+    rebuild_damaged_store(
+        &common::config(dir),
+        accepts_empty_start,
+        &hooks(fail_point),
+    )
+}
+
+/// A rebuild that ends after `step`, as a killed process would.
+fn stopped(dir: &TestDir, step: RebuildStep) {
+    let result = rebuild(dir, false, Some(FailPoint::Rebuild(step)));
+    assert!(result.is_err(), "{step:?}: {result:?}");
+}
+
+fn open_with(dir: &TestDir, fail_point: FailPoint) -> Result<Store, StoreError> {
+    Store::open_with(common::config(dir), common::disk(), hooks(Some(fail_point)))
+}
+
+fn refused_as_damaged(result: Result<Store, StoreError>) {
+    match result {
+        Err(StoreError::Corrupt {
+            component: seeky_core::StoreComponent::Database,
+        }) => {}
+        other => panic!("expected damage, got {:?}", other.map(|_| "a store")),
+    }
+}
+
+/// Open the store, close it, and return the ids of its folders.
+fn folders_after_open(dir: &TestDir) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let store = common::open(dir)?;
+    let listed = store
+        .read()?
+        .list_roots()?
+        .into_iter()
+        .map(|root| root.id)
+        .collect();
+    store.shutdown()?;
+    Ok(sorted(listed))
+}
+
+// SPEC-0006-R82
+#[test]
+fn a_rebuild_keeps_folders_exclusions_and_settings() -> TestResult {
+    let (dir, roots) = damaged()?;
+    let before = kept(&dir.data_dir());
+    let size = std::fs::metadata(dir.data_dir().join("seeky.db"))?.len();
+
+    let done = rebuild(&dir, false, None)?;
+    assert_eq!(
+        done,
+        Rebuilt {
+            folders: 2,
+            settings: 2,
+            size
+        }
+    );
+
+    let store = common::open(&dir)?;
+    let snapshot = store.read()?;
+    let listed = snapshot.list_roots()?;
+    assert_eq!(listed.len(), 2);
+    let second = listed.iter().find(|root| root.id == roots[1]).unwrap();
+    assert!(!second.watch_enabled);
+    assert!(snapshot.root_exclusions()?.contains(&(
+        roots[1].clone(),
+        seeky_store::SavedList::Entries(vec!["private".into()])
+    )));
+    assert_eq!(snapshot.get_setting("alpha")?.as_deref(), Some("1"));
+    assert_eq!(snapshot.counts()?.documents, 0, "indexed again later");
+    drop(snapshot);
+    store.shutdown()?;
+    // Also the dates.
+    assert_eq!(kept(&dir.data_dir()), before);
+    Ok(())
+}
+
+// SPEC-0006-R82, SPEC-0002-R57
+#[test]
+fn a_rebuild_copies_no_history() -> TestResult {
+    let holds = |content: &[u8]| {
+        content
+            .windows(SEARCHED.len())
+            .any(|part| part == SEARCHED.as_bytes())
+    };
+    let (dir, _) = damaged()?;
+    assert!(tree(&dir.data_dir()).values().any(|content| holds(content)));
+    rebuild(&dir, false, None)?;
+    assert!(!tree(&dir.data_dir()).values().any(|content| holds(content)));
+    let rows: i64 =
+        raw(&dir).query_row("SELECT COUNT(*) FROM search_history", [], |row| row.get(0))?;
+    assert_eq!(rows, 0);
+    Ok(())
+}
+
+// SPEC-0006-R82
+#[test]
+fn a_rebuild_leaves_no_file_of_the_old_index() -> TestResult {
+    let (dir, _) = damaged()?;
+    add_to_the_log(&dir)?;
+    std::fs::write(dir.data_dir().join(".clean-shutdown"), b"stale")?;
+    rebuild(&dir, false, None)?;
+    let left: Vec<String> = tree(&dir.data_dir()).into_keys().collect();
+    assert_eq!(left, ["cache/", "seeky.db"]);
+    Ok(())
+}
+
+// SPEC-0006-R82
+#[test]
+fn a_rebuild_changes_nothing_outside_the_data_folder() -> TestResult {
+    let (dir, _) = damaged()?;
+    std::fs::write(dir.join("a").join("doc.txt"), b"the file of the person")?;
+    std::fs::write(dir.join("beside.txt"), b"beside")?;
+    let outside = || {
+        let mut found = tree(dir.path());
+        found.retain(|name, _| !name.starts_with("data/"));
+        found
+    };
+    let before = outside();
+    rebuild(&dir, false, None)?;
+    assert!(before == outside());
+    Ok(())
+}
+
+// SPEC-0006-R82: one file, so that a rename commits all of it.
+#[test]
+fn the_new_database_is_one_complete_file_before_the_commit() -> TestResult {
+    let (dir, _) = damaged()?;
+    let expected = kept(&dir.data_dir());
+    let before = tree(&dir.data_dir());
+    stopped(&dir, RebuildStep::Written);
+
+    let mut after = tree(&dir.data_dir());
+    let new = after.remove("seeky.db.new.tmp").expect("the new database");
+    assert!(before == after, "nothing else is added or changed");
+    assert_eq!(new[18..20], [1, 1], "written without a log");
+
+    let alone = TestDir::new()?;
+    std::fs::create_dir_all(alone.data_dir())?;
+    std::fs::write(alone.data_dir().join("seeky.db"), new)?;
+    assert_eq!(kept(&alone.data_dir()), expected);
+    common::open(&alone)?.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R82
+#[test]
+fn a_full_disk_before_the_commit_changes_nothing() -> TestResult {
+    let (dir, _) = damaged()?;
+    add_to_the_log(&dir)?;
+    let before = tree(&dir.data_dir());
+    let error = rebuild(&dir, false, Some(FailPoint::SqliteFull)).expect_err("full");
+    assert!(matches!(error, RebuildError::DiskFull), "{error:?}");
+    assert!(before == tree(&dir.data_dir()));
+    Ok(())
+}
+
+// SPEC-0006-R82: stopped anywhere, there is the old index with its marker or
+// the new one.
+#[test]
+fn a_stop_after_any_step_leaves_the_old_index_or_the_new_one() -> TestResult {
+    let fixture = || -> Result<_, Box<dyn std::error::Error>> {
+        let (dir, _) = damaged()?;
+        add_to_the_log(&dir)?;
+        let expected = kept(&dir.data_dir());
+        assert_eq!(expected.0.len(), 3);
+        Ok((dir, expected))
+    };
+    for step in RebuildStep::ALL {
+        let (dir, expected) = fixture()?;
+        let old = tree(&dir.data_dir());
+        stopped(&dir, step);
+        assert_eq!(kept(&dir.data_dir()), expected, "{step:?}");
+        if matches!(step, RebuildStep::Written | RebuildStep::Identified) {
+            let now = tree(&dir.data_dir());
+            for name in ["seeky.db", "seeky.db-wal", "index/components/old/segment"] {
+                assert!(old[name] == now[name], "{step:?}: {name}");
+            }
+            refused_as_damaged(common::open(&dir));
+            assert_eq!(kept(&dir.data_dir()), expected, "{step:?}");
+        } else {
+            assert_eq!(folders_after_open(&dir)?.len(), 3, "{step:?}");
+            assert_eq!(kept(&dir.data_dir()), expected, "{step:?}");
+            let left = tree(&dir.data_dir());
+            assert!(!left.contains_key("index/components/old/segment"));
+            assert!(!left.contains_key(".database-damaged"), "{step:?}");
+        }
+    }
+
+    // The open that completes the rebuild is stopped too.
+    let finish_steps = &RebuildStep::ALL[3..];
+    assert_eq!(finish_steps[0], RebuildStep::StampRemoved);
+    for &step in finish_steps {
+        let (dir, expected) = fixture()?;
+        stopped(&dir, RebuildStep::Committed);
+        refused_as_damaged(open_with(&dir, FailPoint::Rebuild(step)));
+        assert_eq!(folders_after_open(&dir)?.len(), 3, "{step:?}");
+        assert_eq!(kept(&dir.data_dir()), expected, "{step:?}");
+    }
+    Ok(())
+}
+
+// SPEC-0006-R82: SQLite applies an old log to a new database of the same name.
+#[test]
+fn the_old_wal_never_meets_the_new_database() -> TestResult {
+    for &step in &RebuildStep::ALL[2..] {
+        let (dir, _) = damaged()?;
+        add_to_the_log(&dir)?;
+        let wal = dir.data_dir().join("seeky.db-wal");
+        assert!(std::fs::metadata(&wal)?.len() > 0, "there is an old log");
+        stopped(&dir, step);
+        assert!(
+            dir.data_dir().join("seeky.db.new").exists() || !wal.exists(),
+            "{step:?}: the new database has the name, beside the old log"
+        );
+        assert_eq!(folders_after_open(&dir)?.len(), 3, "{step:?}");
+        let report: String = raw(&dir).query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        assert_eq!(report, "ok", "{step:?}");
+    }
+    Ok(())
+}
+
+// SPEC-0006-R82
+#[test]
+fn a_new_database_without_the_marker_is_deleted_and_not_used() -> TestResult {
+    let (dir, roots) = store_with(&["a"])?;
+    let (other, _) = store_with(&["b"])?;
+    let new = dir.data_dir().join("seeky.db.new");
+    std::fs::copy(other.data_dir().join("seeky.db"), &new)?;
+    assert_eq!(folders_after_open(&dir)?, roots);
+    assert!(!new.exists());
+
+    // Also when there is no other database.
+    std::fs::copy(other.data_dir().join("seeky.db"), &new)?;
+    std::fs::remove_file(dir.data_dir().join("seeky.db"))?;
+    assert_eq!(folders_after_open(&dir)?, Vec::<String>::new());
+    assert!(!new.exists());
+    Ok(())
+}
+
+// SPEC-0006-R82: a healthy index is never replaced.
+#[test]
+fn an_index_without_the_marker_is_not_rebuilt() -> TestResult {
+    let (dir, _) = store_with(&["a"])?;
+    let before = tree(&dir.data_dir());
+    for accepts_empty_start in [false, true] {
+        let error = rebuild(&dir, accepts_empty_start, None).expect_err("no marker");
+        assert!(matches!(error, RebuildError::NoMarker), "{error:?}");
+    }
+    assert!(before == tree(&dir.data_dir()));
+    Ok(())
+}
+
+// SPEC-0006-R82
+#[test]
+fn a_finish_that_fails_is_reported_as_damage_and_can_be_repeated() -> TestResult {
+    let (dir, roots) = damaged()?;
+    let expected = kept(&dir.data_dir());
+    stopped(&dir, RebuildStep::Committed);
+    // A folder where a file is expected cannot be deleted as a file.
+    let blocked = dir.data_dir().join("seeky.db-shm");
+    std::fs::create_dir(&blocked)?;
+
+    refused_as_damaged(common::open(&dir));
+    assert!(dir.data_dir().join("seeky.db.new").is_file());
+    assert_eq!(kept(&dir.data_dir()), expected);
+    let error = rebuild(&dir, false, None).expect_err("still blocked");
+    assert!(matches!(error, RebuildError::Other(_)), "{error:?}");
+    assert!(dir.data_dir().join("seeky.db.new").is_file());
+
+    std::fs::remove_dir(&blocked)?;
+    let done = rebuild(&dir, false, None)?;
+    assert_eq!((done.folders, done.settings), (2, 2));
+    assert_eq!(folders_after_open(&dir)?, sorted(roots));
+    Ok(())
+}
+
+// SPEC-0006-R82, decision D2 of the plan.
+#[test]
+fn a_committed_file_never_replaces_a_database_made_after_it() -> TestResult {
+    let committed = || -> Result<TestDir, Box<dyn std::error::Error>> {
+        let (dir, _) = damaged()?;
+        stopped(&dir, RebuildStep::Committed);
+        Ok(dir)
+    };
+    let database = |dir: &TestDir| dir.data_dir().join("seeky.db");
+    let new = |dir: &TestDir| dir.data_dir().join("seeky.db.new");
+
+    // The person deletes the index, and an older Seeky makes a new one.
+    let dir = committed()?;
+    let (later, roots) = store_with(&["c"])?;
+    std::fs::copy(database(&later), database(&dir))?;
+    assert_eq!(folders_after_open(&dir)?, roots);
+    assert!(!new(&dir).exists());
+
+    // A marker that does not name the database.
+    type Change = fn(&Path, &Path) -> TestResult;
+    let emptied: Change = |marker, _| Ok(std::fs::write(marker, b"")?);
+    let cut_off: Change = |marker, _| {
+        let held = std::fs::read(marker)?;
+        Ok(std::fs::write(marker, &held[..held.len() - 1])?)
+    };
+    let another_time: Change = |_, database| {
+        let file = std::fs::OpenOptions::new().write(true).open(database)?;
+        let modified = file.metadata()?.modified()?;
+        Ok(file.set_modified(modified + std::time::Duration::from_secs(1))?)
+    };
+    for (name, change) in [
+        ("emptied", emptied),
+        ("cut off", cut_off),
+        ("another time", another_time),
+    ] {
+        let dir = committed()?;
+        change(&marker(&dir), &database(&dir))?;
+        let old = std::fs::read(database(&dir))?;
+        refused_as_damaged(common::open(&dir));
+        assert!(!new(&dir).exists(), "{name}");
+        assert!(std::fs::read(database(&dir))? == old, "{name}");
+    }
+
+    // Without any database, the committed one is all there is.
+    let dir = committed()?;
+    std::fs::remove_file(database(&dir))?;
+    assert_eq!(folders_after_open(&dir)?.len(), 2);
+
+    // A leftover must not begin to count when the next rebuild names the
+    // database in the marker.
+    let (dir, _) = damaged()?;
+    std::fs::copy(database(&later), new(&dir))?;
+    let old = std::fs::read(database(&dir))?;
+    stopped(&dir, RebuildStep::Identified);
+    refused_as_damaged(common::open(&dir));
+    assert!(std::fs::read(database(&dir))? == old);
+    assert!(!new(&dir).exists());
+    Ok(())
+}
+
+// SPEC-0006-R82: the identity of the replaced database is in the marker.
+#[test]
+fn a_later_damage_report_keeps_what_the_marker_holds() -> TestResult {
+    let (dir, _) = damaged()?;
+    stopped(&dir, RebuildStep::Identified);
+    let held = std::fs::read(marker(&dir))?;
+    assert!(held.starts_with(b"replaces "));
+
+    refused_as_damaged(common::open(&dir));
+    assert_eq!(std::fs::read(marker(&dir))?, held);
+    report_open_failure(
+        &dir.data_dir(),
+        StoreError::Corrupt {
+            component: seeky_core::StoreComponent::Database,
+        },
+    );
+    assert_eq!(std::fs::read(marker(&dir))?, held);
+    Ok(())
+}
+
+// SPEC-0006-R82
+#[test]
+fn readable_folders_are_kept_although_an_empty_start_was_accepted() -> TestResult {
+    let (dir, roots) = damaged()?;
+    assert_eq!(rebuild(&dir, true, None)?.folders, 2);
+    assert_eq!(folders_after_open(&dir)?, sorted(roots));
+
+    // Folders that were promised and cannot be read stop the rebuild.
+    let (dir, _) = damaged()?;
+    damage_table(&dir, "roots")?;
+    let before = tree(&dir.data_dir());
+    let error = rebuild(&dir, false, None).expect_err("promised folders");
+    assert!(
+        matches!(error, RebuildError::FoldersUnreadable),
+        "{error:?}"
+    );
+    assert!(before == tree(&dir.data_dir()));
+
+    let done = rebuild(&dir, true, None)?;
+    assert_eq!((done.folders, done.settings), (0, 0));
+    assert_eq!(folders_after_open(&dir)?, Vec::<String>::new());
+    Ok(())
+}
+
+// SPEC-0006-R82: "cannot be looked up" is not "there is no marker".
+#[test]
+fn a_marker_that_cannot_be_looked_up_deletes_nothing() -> TestResult {
+    let denied = |error: StoreError| {
+        assert!(
+            matches!(error, StoreError::Io(std::io::ErrorKind::PermissionDenied)),
+            "{error:?}"
+        );
+    };
+    let (dir, _) = damaged()?;
+    stopped(&dir, RebuildStep::Committed);
+    std::fs::write(dir.data_dir().join("seeky.db.new.tmp"), b"left over")?;
+    let quarantine = dir.data_dir().join("quarantine");
+    std::fs::create_dir(&quarantine)?;
+    let before = tree(&dir.data_dir());
+    denied(
+        open_with(&dir, FailPoint::MarkerLookup)
+            .map(|_| ())
+            .expect_err("unknown"),
+    );
+    let error = rebuild(&dir, true, Some(FailPoint::MarkerLookup)).expect_err("unknown");
+    assert!(matches!(error, RebuildError::Other(_)), "{error:?}");
+    assert!(before == tree(&dir.data_dir()));
+
+    // A start with nothing of a rebuild.
+    let (healthy, _) = store_with(&["a"])?;
+    std::fs::create_dir(healthy.data_dir().join("quarantine"))?;
+    let before = tree(&healthy.data_dir());
+    denied(
+        open_with(&healthy, FailPoint::MarkerLookup)
+            .map(|_| ())
+            .expect_err("unknown"),
+    );
+    assert!(before == tree(&healthy.data_dir()));
+
+    // A link to itself is a lookup that the system fails.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(marker(&dir))?;
+        std::os::unix::fs::symlink(marker(&dir), marker(&dir))?;
+        assert!(common::open(&dir).is_err());
+        for name in ["seeky.db", "seeky.db.new", "seeky.db.new.tmp"] {
+            assert!(dir.data_dir().join(name).is_file(), "{name}");
+        }
+        assert!(quarantine.is_dir());
+    }
+    Ok(())
+}
+
+// SPEC-0006-R82: a journal that stays would be applied to a later file.
+#[test]
+fn a_leftover_temporary_database_goes_with_its_side_files() -> TestResult {
+    let (dir, roots) = store_with(&["a"])?;
+    let names = ["", "-journal", "-wal", "-shm"]
+        .map(|suffix| dir.data_dir().join(format!("seeky.db.new.tmp{suffix}")));
+    for name in &names {
+        std::fs::write(name, b"half written")?;
+    }
+    assert_eq!(folders_after_open(&dir)?, roots);
+    for name in &names {
+        assert!(!name.exists(), "{}", name.display());
+    }
+    Ok(())
+}
+
+// SPEC-0006-R82
+#[test]
+fn a_quarantine_folder_of_an_older_version_is_deleted() -> TestResult {
+    let (dir, _) = store_with(&["a"])?;
+    let quarantine = dir.data_dir().join("quarantine");
+    std::fs::create_dir(&quarantine)?;
+    std::fs::write(quarantine.join("1-seeky.db"), b"old")?;
+    common::open(&dir)?.shutdown()?;
+    assert!(!quarantine.exists());
+    Ok(())
+}
+
+// SPEC-0006-R82: Windows. A program that holds a file of the old index stops
+// the rebuild before anything is changed.
+#[cfg(windows)]
+#[test]
+fn a_held_file_is_reported_as_in_use_and_changes_nothing() -> TestResult {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ_AND_WRITE: u32 = 3;
+    for held in ["seeky.db", "index/components/old/segment"] {
+        let (dir, _) = damaged()?;
+        let before = tree(&dir.data_dir());
+        let holder = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ_AND_WRITE)
+            .open(dir.data_dir().join(held))?;
+        let error = rebuild(&dir, false, None).expect_err("held");
+        assert!(matches!(error, RebuildError::InUse), "{held}: {error:?}");
+        drop(holder);
+        assert!(before == tree(&dir.data_dir()), "{held}");
+    }
     Ok(())
 }

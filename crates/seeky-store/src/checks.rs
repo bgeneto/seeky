@@ -8,7 +8,7 @@
 use crate::error::sqlite_to_store_error;
 use crate::flat_vector::{FLAT_INT8_MMAP, SegmentCheck, verify_segments};
 use crate::writer::live_instances;
-use crate::{Result, Store, StoreError, WriteCommand};
+use crate::{FailPoint, Result, Store, StoreError, WriteCommand};
 use rusqlite::{Connection, InterruptHandle};
 use seeky_core::{IndexKind, StoreComponent};
 use std::path::{Path, PathBuf};
@@ -25,8 +25,15 @@ pub(crate) fn damage_marker_path(data_dir: &Path) -> PathBuf {
     data_dir.join(DAMAGE_MARKER_FILE)
 }
 
-pub(crate) fn damage_marker_exists(data_dir: &Path) -> bool {
-    damage_marker_path(data_dir).exists()
+/// Whether the marker is there. A lookup that fails is an error and never "no"
+/// (SPEC-0006-R82).
+pub(crate) fn damage_marker_exists(data_dir: &Path, fail_point: Option<FailPoint>) -> Result<bool> {
+    if fail_point == Some(FailPoint::MarkerLookup) {
+        return Err(StoreError::Io(std::io::ErrorKind::PermissionDenied));
+    }
+    damage_marker_path(data_dir)
+        .try_exists()
+        .map_err(|error| StoreError::Io(error.kind()))
 }
 
 pub(crate) fn remove_damage_marker(data_dir: &Path) {
@@ -34,7 +41,15 @@ pub(crate) fn remove_damage_marker(data_dir: &Path) {
 }
 
 fn write_damage_marker(data_dir: &Path) {
-    if let Err(error) = std::fs::write(damage_marker_path(data_dir), b"") {
+    // Never truncated: a committed rebuild keeps the identity of the database
+    // that it replaces in the marker (SPEC-0006-R82).
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(damage_marker_path(data_dir))
+        .and_then(|marker| marker.sync_all());
+    if let Err(error) = written {
         tracing::warn!(kind = ?error.kind(), "the damage marker could not be written");
     }
 }
@@ -486,12 +501,12 @@ mod tests {
             dir.path(),
             &StoreError::Sqlite(ffi::SQLITE_BUSY)
         ));
-        assert!(!damage_marker_exists(dir.path()));
+        assert!(!damage_marker_exists(dir.path(), None).unwrap());
         assert!(mark_if_damage(
             dir.path(),
             &StoreError::Sqlite(ffi::SQLITE_IOERR_READ)
         ));
-        assert!(damage_marker_exists(dir.path()));
+        assert!(damage_marker_exists(dir.path(), None).unwrap());
     }
 
     // SPEC-0006-R61: a check ends while SQLite is still reading.
