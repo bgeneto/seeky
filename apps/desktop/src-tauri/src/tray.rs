@@ -5,6 +5,7 @@
 //! icon restores the window; right-clicking opens the context menu (Open,
 //! Settings, Pause/Resume indexing, Exit).
 
+use crate::window_geometry::{self, FirstShow, Geometry, Point};
 use anyhow::Context;
 use seeky_engine::{Engine, GovernorMode};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -193,8 +194,22 @@ pub(crate) fn show_and_focus_main(app: &AppHandle) {
         return;
     }
     if let Some(window) = app.get_webview_window("main") {
+        // Only a hidden window has its first show still to come.
+        let first_show = !window.is_visible().unwrap_or(true) && claim_first_show(app);
+        if first_show {
+            window_geometry::record_webview_window(Point::BeforeFirstShow, &window);
+        }
         restore_and_focus(&window);
+        if first_show {
+            window_geometry::record_webview_window(Point::AfterFirstShow, &window);
+        }
     }
+}
+
+/// Whether the caller is the one that records the first show of this run.
+pub(crate) fn claim_first_show(app: &AppHandle) -> bool {
+    app.try_state::<FirstShow>()
+        .is_some_and(|first_show| first_show.claim())
 }
 
 /// The tray's Pause/Resume menu item, kept so the engine-ready path can align
@@ -220,11 +235,21 @@ pub(crate) fn refresh_pause_label(app: &AppHandle) {
 /// Mandatory close-to-tray handler: closing the main window hides it instead of
 /// exiting so real-time file monitoring continues uninterrupted.
 pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
-    if let WindowEvent::CloseRequested { api, .. } = event
-        && window.label() == "main"
-    {
-        api.prevent_close();
-        let _ = window.hide();
+    if window.label() != "main" {
+        return;
+    }
+    match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let _ = window.hide();
+        }
+        // Something sizes a window that nobody sees: worth a record.
+        WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_)
+            if !window.is_visible().unwrap_or(true) =>
+        {
+            window_geometry::record(Point::ChangedWhileHidden, &Geometry::read(window));
+        }
+        _ => {}
     }
 }
 

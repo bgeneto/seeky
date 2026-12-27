@@ -30,8 +30,10 @@ mod sessions;
 mod shortcut;
 mod system_info;
 mod tray;
+mod window_geometry;
 
 use sessions::{CancelOutcome, SearchFilters, SessionRegistry};
+use window_geometry::{FirstShow, Point};
 
 struct TauriEvents {
     app: AppHandle,
@@ -699,12 +701,23 @@ fn spawn_startup_show_fallback(app: AppHandle, app_started: Instant, started_hid
                     step = "window.became_visible",
                     since_run_ms = app_started.elapsed().as_millis() as u64,
                 );
+                if tray::claim_first_show(&app) {
+                    window_geometry::record_webview_window(Point::AfterFirstShow, &window);
+                }
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
         if !shown_by_frontend && let Some(window) = app.get_webview_window("main") {
+            // An unknown visibility is not claimed: it may not be the first show.
+            let first_show = !window.is_visible().unwrap_or(true) && tray::claim_first_show(&app);
+            if first_show {
+                window_geometry::record_webview_window(Point::BeforeFirstShow, &window);
+            }
             let forced = show_if_hidden_for_launch(&window, started_hidden);
+            if first_show {
+                window_geometry::record_webview_window(Point::AfterFirstShow, &window);
+            }
             tracing::info!(
                 target: "seeky::startup",
                 step = "window.fallback_show",
@@ -964,6 +977,10 @@ pub fn run() {
             app.manage(gate.clone());
             app.manage(autostart::StartupMode { started_hidden });
             app.manage(Arc::new(SessionRegistry::default()));
+            app.manage(FirstShow::default());
+            if let Some(window) = app.get_webview_window("main") {
+                window_geometry::record_webview_window(Point::Created, &window);
+            }
             spawn_startup_show_fallback(app.handle().clone(), app_started, started_hidden);
             // SPEC-0014-R88/R89: OS file-type icons, cached per extension.
             let step = Instant::now();

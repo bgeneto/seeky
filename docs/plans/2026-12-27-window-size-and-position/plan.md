@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S1.1.
+- **Next:** S1.2: the four runs with the trial build.
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-desktop --lib tray::`
+- **Verify before continuing:** `cargo test -p seeky-desktop --lib window_`
 - **Notes for the next agent:**
   - The cause of the giant window is **not known**. S1.2 looks for it. The place of Wave 2 is useful with any cause, but it may not be the whole cure: do
     not call the giant window fixed before D1 says so.
@@ -109,8 +109,8 @@ would write the same file from two places. A missing, broken, or absurd file mea
 
 ### Wave 1 — Find the cause
 
-- [ ] S1.1 A log record `window.geometry` at three points: `created`, `before_first_show`, `after_first_show`. Each has the size, the position, the scale,
-  the maximized flag, and the work area. Only numbers (SPEC-0017-R4)
+- [x] S1.1 A log record `window.geometry` at three points: `created`, `before_first_show`, `after_first_show`. Each has the size, the position, the scale,
+  the maximized flag, and the work area. Only numbers (SPEC-0017-R4). A fourth point, `changed_while_hidden`, catches what sizes a window nobody sees
 - [ ] S1.2 Reproduce it with a trial build that has its own identifier, so it has its own data directory and no model or index. Four runs: a normal start;
   `--autostart`; `--autostart` started with a "maximized" request (`Start-Process -WindowStyle Maximized`); `--autostart` with a change of scale before the
   first opening. Write `trace.md` in this folder and D1 with the cause and the cure
@@ -185,7 +185,7 @@ repeat; with a second monitor, unplug it and open.
 
 ## Affected files and modules
 
-- `apps/desktop/src-tauri/src/`: `window_placement.rs` (new), `lib.rs`, `tray.rs`
+- `apps/desktop/src-tauri/src/`: `window_geometry.rs` (new, the log record), `window_placement.rs` (new), `lib.rs`, `tray.rs`
 - `docs/`: the ADR, SPEC-0014, the two indexes, `maintainer-queue.md`, this folder; `CHANGELOG.md`
 
 `tauri.conf.json`, `capabilities/default.json`, the frontend, and every engine crate stay as they are. D1 can add a file for the cure of B. If that cure needs
@@ -217,3 +217,4 @@ maximized, and no setting.
 - 2026-12-27 — llm:claude-opus-5-6 — plan written, from a report of the maintainer, a read of the code, of `tao` 0.38.0, `tauri` 2.13.0, and
   `tauri-plugin-window-state` 2.5.0, and the logs of the last week. The giant window was not reproduced.
 - 2026-12-27 — llm:claude-opus-5-6 — approved by the maintainer, with the three choices under Open questions. Work starts at S1.1.
+- 2026-12-27 — llm:claude-opus-5-6 — S1.1: the log record. A normal start has no `before_first_show`, because the frontend shows the window. Next: S1.2.
