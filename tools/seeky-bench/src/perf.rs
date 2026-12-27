@@ -300,7 +300,7 @@ impl SearchTarget for EngineTarget<'_> {
 
 /// Add one stage record to a pass's breakdown, summing repeats of the same
 /// stage (a pass that runs `snippets` twice reports one total for it).
-fn add_stage(stages: &mut Vec<StageSample>, stage: SearchStage, duration_ns: u64) {
+pub(crate) fn add_stage(stages: &mut Vec<StageSample>, stage: SearchStage, duration_ns: u64) {
     if let Some(existing) = stages.iter_mut().find(|sample| sample.stage == stage) {
         existing.duration_ns = existing.duration_ns.saturating_add(duration_ns);
     } else {
