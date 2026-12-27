@@ -1,8 +1,8 @@
 """Pinned source manifests, license gates, and the content-addressed cache.
 
-SPEC-0004 sections 4.2 and 5.2 and requirements R1, R2, R14. Only ``fetch``
-imports a network module; ``build`` and ``verify`` read cache objects and
-committed files only.
+SPEC-0004 sections 4.2 and 5.2 and requirements R1, R2, R14, R29. Only ``fetch``
+imports a network module; ``build`` and ``verify`` read cache objects, committed
+files, and local copies only (``desk_sources`` reads the local origins).
 """
 
 from __future__ import annotations
@@ -43,6 +43,14 @@ PERMISSIVE_LICENSES = {
     "CC-BY-4.0",
 }
 PUBLIC_DOMAIN_REF = "LicenseRef-Public-Domain"
+# Share-alike text is eligible only in a set of the class that isolates it.
+SHAREALIKE_LICENSES = {"CC-BY-SA-3.0", "CC-BY-SA-4.0"}
+# Sources that are read from a local copy. A committed corpus may not use them,
+# because nothing of them is redistributed by this repository (R29).
+LOCAL_ORIGINS = ("dataset", "repository")
+DATASET_LANGUAGES = ("pt", "en")
+_DATASET_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
 _DENIED_MARKERS = (
     "AGPL",
@@ -81,6 +89,30 @@ _ITEM_KEYS_SYNTHETIC = {
     "template_sha256",
     "license",
 }
+_ITEM_KEYS_DATASET = {
+    "source_item_id",
+    "origin",
+    "dataset_id",
+    "language",
+    "fingerprint",
+    "corpus_sha256",
+    "license",
+}
+_ITEM_KEYS_REPOSITORY = {
+    "source_item_id",
+    "origin",
+    "commit",
+    "include",
+    "exclude",
+    "files_sha256",
+    "license",
+}
+_ITEM_KEYS = {
+    "external": _ITEM_KEYS_EXTERNAL,
+    "synthetic": _ITEM_KEYS_SYNTHETIC,
+    "dataset": _ITEM_KEYS_DATASET,
+    "repository": _ITEM_KEYS_REPOSITORY,
+}
 _LICENSE_KEYS = {
     "id",
     "text_url",
@@ -112,6 +144,14 @@ class SourceItem:
     sha256: str | None = None
     template_id: str | None = None
     template_sha256: str | None = None
+    dataset_id: str | None = None
+    language: str | None = None
+    fingerprint: str | None = None
+    corpus_sha256: str | None = None
+    commit: str | None = None
+    include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+    files_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -145,9 +185,13 @@ def _is_https_url(value: Any) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
-def license_ineligible_reason(license_id: str, attribution: str) -> str | None:
-    """Return why a license is ineligible for the permissive core, or None."""
+def license_ineligible_reason(
+    license_id: str, attribution: str, redistribution_class: str = "permissive-core"
+) -> str | None:
+    """Return why a license is ineligible for a set of this class, or None."""
 
+    if redistribution_class == "sharealike-extension" and license_id in SHAREALIKE_LICENSES:
+        return None
     upper = license_id.upper()
     for marker in _DENIED_MARKERS:
         if marker in upper:
@@ -210,13 +254,13 @@ def _load_item(raw: Any, *, file: str, redistribution_class: str, source_set_id:
     _require(isinstance(raw, dict), SCHEMA_INVALID, "source item must be an object", file=file, field="items")
     origin = raw.get("origin")
     _require(
-        origin in ("external", "synthetic"),
+        isinstance(origin, str) and origin in _ITEM_KEYS,
         SCHEMA_INVALID,
-        f"origin must be 'external' or 'synthetic', got {origin!r}",
+        f"origin must be one of {sorted(_ITEM_KEYS)}, got {origin!r}",
         file=file,
         field="origin",
     )
-    allowed = _ITEM_KEYS_SYNTHETIC if origin == "synthetic" else _ITEM_KEYS_EXTERNAL
+    allowed = _ITEM_KEYS[origin]
     unknown = set(raw) - allowed
     _require(not unknown, SCHEMA_INVALID, f"unknown source item fields: {sorted(unknown)}", file=file, field="items")
     missing = allowed - set(raw)
@@ -232,6 +276,14 @@ def _load_item(raw: Any, *, file: str, redistribution_class: str, source_set_id:
     )
     license = _load_license(raw["license"], file=file)
 
+    if origin == "dataset":
+        return _load_dataset_item(
+            raw, file=file, license=license, redistribution_class=redistribution_class, source_set_id=source_set_id
+        )
+    if origin == "repository":
+        return _load_repository_item(
+            raw, file=file, license=license, redistribution_class=redistribution_class, source_set_id=source_set_id
+        )
     if origin == "synthetic":
         template_id = raw["template_id"]
         _require(
@@ -292,6 +344,72 @@ def _load_item(raw: Any, *, file: str, redistribution_class: str, source_set_id:
         byte_length=byte_length,
         media_type=raw["media_type"],
         sha256=raw["sha256"],
+    )
+
+
+def _require_pin(value: Any, pattern: re.Pattern[str], *, file: str, field: str) -> None:
+    _require(
+        isinstance(value, str) and pattern.fullmatch(value) is not None,
+        SOURCE_PIN_MISSING,
+        f"{field} must match {pattern.pattern}",
+        file=file,
+        field=field,
+    )
+
+
+def _load_dataset_item(
+    raw: dict[str, Any], *, file: str, license: License, redistribution_class: str, source_set_id: str
+) -> SourceItem:
+    # The ID is a folder name below the datasets directory.
+    _require_pin(raw["dataset_id"], _DATASET_ID, file=file, field="dataset_id")
+    _require(
+        raw["language"] in DATASET_LANGUAGES,
+        SCHEMA_INVALID,
+        f"language must be one of {DATASET_LANGUAGES}",
+        file=file,
+        field="language",
+    )
+    for field in ("fingerprint", "corpus_sha256"):
+        _require_pin(raw[field], _HEX64, file=file, field=field)
+    return SourceItem(
+        source_item_id=raw["source_item_id"],
+        origin="dataset",
+        license=license,
+        redistribution_class=redistribution_class,
+        source_set_id=source_set_id,
+        dataset_id=raw["dataset_id"],
+        language=raw["language"],
+        fingerprint=raw["fingerprint"],
+        corpus_sha256=raw["corpus_sha256"],
+    )
+
+
+def _load_repository_item(
+    raw: dict[str, Any], *, file: str, license: License, redistribution_class: str, source_set_id: str
+) -> SourceItem:
+    _require_pin(raw["commit"], _HEX40, file=file, field="commit")
+    _require_pin(raw["files_sha256"], _HEX64, file=file, field="files_sha256")
+    for field in ("include", "exclude"):
+        patterns = raw[field]
+        _require(
+            isinstance(patterns, list)
+            and (patterns or field == "exclude")
+            and all(isinstance(pattern, str) and pattern for pattern in patterns),
+            SCHEMA_INVALID,
+            f"{field} must be an array of path patterns",
+            file=file,
+            field=field,
+        )
+    return SourceItem(
+        source_item_id=raw["source_item_id"],
+        origin="repository",
+        license=license,
+        redistribution_class=redistribution_class,
+        source_set_id=source_set_id,
+        commit=raw["commit"],
+        include=tuple(raw["include"]),
+        exclude=tuple(raw["exclude"]),
+        files_sha256=raw["files_sha256"],
     )
 
 
@@ -416,19 +534,40 @@ def validate_source_set(
     repo_root: Path,
     require_permissive_core: bool = True,
 ) -> None:
-    """Enforce R1/R2 eligibility before a build touches output."""
+    """Enforce R1/R2/R29 eligibility before a build touches output.
+
+    ``require_permissive_core`` is true for a corpus that is committed. A
+    corpus that is never committed also takes share-alike sets and local
+    origins; no corpus takes a ``local-only`` set.
+    """
 
     display = f"sources/{source_set.path.name}"
     if require_permissive_core and source_set.redistribution_class != "permissive-core":
         raise SdcError(
             LICENSE_INELIGIBLE,
             f"{source_set.source_set_id} is {source_set.redistribution_class!r}; "
-            "only permissive-core sets may enter sdc-smoke",
+            "only permissive-core sets may enter a committed corpus",
+            file=display,
+            field="redistribution_class",
+        )
+    if source_set.redistribution_class == "local-only":
+        raise SdcError(
+            LICENSE_INELIGIBLE,
+            f"{source_set.source_set_id} is 'local-only', which is never a source of this corpus",
             file=display,
             field="redistribution_class",
         )
     for item in source_set.items:
-        reason = license_ineligible_reason(item.license.id, item.license.attribution)
+        if require_permissive_core and item.origin in LOCAL_ORIGINS:
+            raise SdcError(
+                LICENSE_INELIGIBLE,
+                f"a committed corpus takes no {item.origin!r} source",
+                file=display,
+                field=f"items.{item.source_item_id}.origin",
+            )
+        reason = license_ineligible_reason(
+            item.license.id, item.license.attribution, source_set.redistribution_class
+        )
         if reason is not None:
             raise SdcError(
                 LICENSE_INELIGIBLE,
@@ -454,22 +593,29 @@ def validate_source_set(
                     file=f"sources/templates/{item.template_id}.json",
                     field="template_sha256",
                 )
-            license_path = _repo_license_path(repo_root)
-            if not license_path.is_file():
-                raise SdcError(
-                    LICENSE_NOTICE_MISSING,
-                    "repository LICENSE file is required for synthetic source items",
-                    file="LICENSE",
-                )
-            license_digest = sha256_file(license_path)[0]
-            if license_digest != item.license.text_sha256:
-                raise SdcError(
-                    SOURCE_HASH_MISMATCH,
-                    f"repository LICENSE digest {license_digest} does not match "
-                    "the synthetic item's license text pin",
-                    file="LICENSE",
-                    field="license.text_sha256",
-                )
+        if item.origin in ("synthetic", "repository"):
+            _check_repo_license(repo_root, item)
+
+
+def _check_repo_license(repo_root: Path, item: SourceItem) -> None:
+    """Content of this repository carries the license text of this repository."""
+
+    license_path = _repo_license_path(repo_root)
+    if not license_path.is_file():
+        raise SdcError(
+            LICENSE_NOTICE_MISSING,
+            f"repository LICENSE file is required for {item.origin} source items",
+            file="LICENSE",
+        )
+    license_digest = sha256_file(license_path)[0]
+    if license_digest != item.license.text_sha256:
+        raise SdcError(
+            SOURCE_HASH_MISMATCH,
+            f"repository LICENSE digest {license_digest} does not match "
+            f"the {item.origin} item's license text pin",
+            file="LICENSE",
+            field="license.text_sha256",
+        )
 
 
 def load_templates(

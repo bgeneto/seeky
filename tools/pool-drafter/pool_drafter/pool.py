@@ -7,13 +7,27 @@ Pure and deterministic: no network, no clock.
 
 from __future__ import annotations
 
+import argparse
 import json
 from dataclasses import dataclass
 from pathlib import Path
 
 
+# The kinds of question that other files may answer too (SPEC-0004 R31).
+POOL_KINDS = ("conceptual", "two_languages", "code")
+
+
 class PoolError(ValueError):
     pass
+
+
+def parse_kinds(text: str) -> tuple[str, ...]:
+    """The ``--kinds`` argument."""
+
+    kinds = tuple(part.strip() for part in text.split(",") if part.strip())
+    if not kinds or set(kinds) - set(POOL_KINDS):
+        raise argparse.ArgumentTypeError(f"choose among {','.join(POOL_KINDS)}")
+    return kinds
 
 
 @dataclass(frozen=True)
@@ -50,13 +64,13 @@ class PoolRow:
         return (self.query_id, self.document_id, "", "run", self.run_id)
 
 
-def parse_run_spec(text: str) -> RunSpec:
+def parse_run_spec(text: str, flag: str = "--run") -> RunSpec:
     """``SYSTEM_ID=PATH`` or ``SYSTEM_ID:RUN_ID=PATH``."""
 
     label, sep, path = text.partition("=")
     system_id, _, run_id = label.partition(":")
     if not sep or not system_id.strip() or not path.strip() or (":" in label and not run_id.strip()):
-        raise PoolError(f"--run must be SYSTEM_ID[:RUN_ID]=PATH, got {text!r}")
+        raise PoolError(f"{flag} must be SYSTEM_ID[:RUN_ID]=PATH, got {text!r}")
     return RunSpec(system_id.strip(), Path(path.strip()), run_id.strip() or None)
 
 
@@ -136,25 +150,33 @@ def build_pool(
     corpus_hash: str,
     judged: set[tuple[str, str]],
     queries: set[str] | None = None,
+    scope: set[str] | None = None,
+    listed: list[tuple[RunSpec, list[PoolRow]]] = (),
 ) -> Pool:
-    if not runs:
-        raise PoolError("at least one --run is required")
-    if len({run.path.resolve() for run in runs}) != len(runs):
+    """``runs`` are TREC files; ``listed`` are files that another reader turned into rows.
+
+    A run may name only ``queries``. Rows of a query outside ``scope`` are left out.
+    """
+
+    sources = [(spec, None) for spec in runs] + list(listed)
+    if not sources:
+        raise PoolError("at least one --run or --lists is required")
+    if len({spec.path.resolve() for spec, _ in sources}) != len(sources):
         raise PoolError("the same run file is given twice")
     rows: list[PoolRow] = []
     owner: dict[str, Path] = {}
-    for spec in runs:
-        run_rows = read_run(spec, depth, corpus_hash)
+    for spec, read in sources:
+        run_rows = read_run(spec, depth, corpus_hash) if read is None else read
+        if read is None and queries is not None:
+            unknown = sorted({row.query_id for row in run_rows} - queries)
+            if unknown:
+                raise PoolError(f"run query ids absent from the judgment set: {unknown[:5]}")
         for run_id in {row.run_id for row in run_rows}:
             # run_id is part of the pool uniqueness key (SPEC-0004 4.6): two
             # runs sharing one would silently drop rows.
             if owner.setdefault(run_id, spec.path) != spec.path:
                 raise PoolError(f"run_id {run_id!r} is used by two runs; give one SYSTEM_ID:RUN_ID=PATH")
-        rows.extend(run_rows)
-    if queries is not None:
-        unknown = sorted({row.query_id for row in rows} - queries)
-        if unknown:
-            raise PoolError(f"run query ids absent from the judgment set: {unknown[:5]}")
+        rows.extend(row for row in run_rows if scope is None or row.query_id in scope)
     keys: dict[tuple, PoolRow] = {}
     for row in rows:
         keys.setdefault(row.sort_key(), row)

@@ -1399,6 +1399,8 @@ mod tests {
             .search(&SearchRequest {
                 query: "needle".to_string(),
                 limit: None,
+                utc_offset_minutes: None,
+                typing: false,
             })
             .expect("search");
         let hit = response.hits.first().expect("one hit");

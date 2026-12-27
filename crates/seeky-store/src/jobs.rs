@@ -46,8 +46,10 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
     let mut rearmed = Vec::new();
     // A folder that an exit found being removed takes no work (SPEC-0006-R69).
     let removed = crate::root_removal::recorded(conn)?;
+    // Whoever asks may not know yet that a generation ended.
+    let unused = unused_generations(conn)?;
     for job in jobs {
-        if removed.contains(&job.root_id) {
+        if removed.contains(&job.root_id) || unused.contains(&job.generation.0) {
             continue;
         }
         let lane = job.lane.as_str();
@@ -143,6 +145,49 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
     Ok(rearmed)
 }
 
+/// Give the semantic jobs of a file whose content was committed again a new
+/// number, greater than every other, and set them waiting, whatever their state
+/// (SPEC-0009-R40). An old run then finds no job of its own, and one that ended
+/// before the commit runs again. Returns whether the file had one.
+///
+/// A job that was waiting keeps its age; one that had ended waits from `now_ms`.
+pub(crate) fn renew_semantic(
+    conn: &Connection,
+    root_id: &str,
+    rel_path: &str,
+    now_ms: i64,
+) -> Result<bool> {
+    let ids = conn
+        .prepare_cached(
+            "SELECT id FROM jobs
+             WHERE root_id = ?1 AND rel_path = ?2 AND lane = 'semantic'
+               AND (generation_id = 0 OR generation_id IN
+                    (SELECT id FROM generations WHERE state IN ('active', 'building')))
+             ORDER BY id",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![root_id, rel_path], |row| row.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(sqlite_to_store_error)?;
+    let seq = next_seq_sql();
+    for id in &ids {
+        conn.execute(
+            &format!(
+                "UPDATE jobs SET id = (SELECT MAX(id) FROM jobs) + 1,
+                   enqueued_at = CASE state WHEN 'pending' THEN enqueued_at ELSE ?2 END,
+                   state = 'pending', attempts = 0, not_before = NULL,
+                   last_error_kind = NULL, updated_seq = {seq}
+                 WHERE id = ?1"
+            ),
+            params![id, now_ms],
+        )
+        .map_err(sqlite_to_store_error)?;
+    }
+    Ok(!ids.is_empty())
+}
+
 /// Record one job's terminal outcome (SPEC-0007-R10).
 pub(crate) fn finish(conn: &Connection, id: JobId, outcome: &JobOutcome) -> Result<()> {
     let seq = next_seq_sql();
@@ -167,6 +212,9 @@ pub(crate) fn finish(conn: &Connection, id: JobId, outcome: &JobOutcome) -> Resu
         ],
     )
     .map_err(sqlite_to_store_error)?;
+    if state == JobState::Failed {
+        settle_unused(conn)?;
+    }
     Ok(())
 }
 
@@ -195,7 +243,7 @@ pub(crate) fn defer(
         ],
     )
     .map_err(sqlite_to_store_error)?;
-    Ok(())
+    settle_unused(conn)
 }
 
 /// Make every waiting job with `reason` ready now; attempts stay as they are.
@@ -210,6 +258,87 @@ pub(crate) fn release_deferred(conn: &Connection, reason: JobErrorKind) -> Resul
     )
     .map_err(sqlite_to_store_error)?;
     Ok(())
+}
+
+/// Take the ended jobs of a renamed or moved file to its new root and path
+/// (SPEC-0007-R52): they record what its reading gave. The ended jobs the new
+/// path had tell of another file, and an incoming job also takes the place of
+/// a waiting one. Jobs of the old path that still wait stay: the caller arms
+/// them again.
+pub(crate) fn take_ended_along(
+    conn: &Connection,
+    from: (&str, &str),
+    to: (&str, &str),
+) -> Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    let pending = JobState::Pending.as_str();
+    conn.prepare_cached("DELETE FROM jobs WHERE root_id = ?1 AND rel_path = ?2 AND state <> ?3")
+        .and_then(|mut statement| statement.execute(params![to.0, to.1, pending]))
+        .map_err(sqlite_to_store_error)?;
+    let seq = next_seq_sql();
+    conn.prepare_cached(&format!(
+        "UPDATE OR REPLACE jobs SET root_id = ?1, rel_path = ?2, updated_seq = {seq}
+         WHERE root_id = ?3 AND rel_path = ?4 AND state <> ?5"
+    ))
+    .and_then(|mut statement| statement.execute(params![to.0, to.1, from.0, from.1, pending]))
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// End the jobs whose generation was given up or replaced: nobody runs them, so
+/// they are neither waiting nor failed work (SPEC-0007-R14).
+///
+/// A lane can still hold such a job, so this follows the end of a job as well as
+/// the end of a generation. `updated_seq` stays: nothing happened to the files.
+pub(crate) fn settle_unused(conn: &Connection) -> Result<()> {
+    let mut statement = conn
+        .prepare_cached(
+            "UPDATE jobs SET state = 'skipped', not_before = NULL,
+               last_error_kind = 'model_unavailable'
+             WHERE lane IN ('semantic', 'visual') AND state IN ('pending', 'failed')
+               AND generation_id IN (SELECT id FROM generations
+                                     WHERE state NOT IN ('active', 'building'))",
+        )
+        .map_err(sqlite_to_store_error)?;
+    statement.execute([]).map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// The generations whose jobs nobody runs.
+fn unused_generations(conn: &Connection) -> Result<Vec<i64>> {
+    conn.prepare_cached("SELECT id FROM generations WHERE state NOT IN ('active', 'building')")
+        .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+        .map_err(sqlite_to_store_error)
+}
+
+/// The ended jobs of one root that found out nothing about their file: the file,
+/// its disk, or the database was out of reach (SPEC-0007-R75).
+pub(crate) fn unread(conn: &Connection, root_id: &str) -> Result<Vec<IndexJob>> {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let sql = SQL.get_or_init(|| {
+        let reasons: Vec<String> = JobErrorKind::ALL
+            .iter()
+            .filter(|reason| reason.leaves_file_unread())
+            .map(|reason| format!("'{}'", reason.as_str()))
+            .collect();
+        // Most rows of a root are `done`; this index leaves them out.
+        format!(
+            "SELECT {JOB_COLUMNS}
+             FROM jobs j INDEXED BY idx_jobs_ready
+             WHERE j.lane IN ('fast', 'semantic', 'visual') AND j.state IN ('skipped', 'failed')
+               AND j.root_id = ?1 AND j.last_error_kind IN ({})",
+            reasons.join(", ")
+        )
+    });
+    conn.prepare_cached(sql)
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![root_id], job_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(sqlite_to_store_error)
 }
 
 /// Delete every job row of one root (SPEC-0007 §4.6 `PruneJobs`).

@@ -17,11 +17,13 @@ blake3.workspace = true
 calamine.workspace = true
 chardetng.workspace = true
 encoding_rs.workspace = true
+fax.workspace = true
 image.workspace = true
 pdfium-render.workspace = true
 regex.workspace = true
 seeky-core = { path = "../seeky-core" }
 thiserror.workspace = true
+tiff.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

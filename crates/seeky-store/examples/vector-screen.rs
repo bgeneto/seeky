@@ -810,10 +810,7 @@ variants:
     fn unit_hits(hits: Vec<seeky_core::Scored<UnitRef>>) -> Result<Vec<(i64, f32)>, IndexError> {
         Ok(hits
             .into_iter()
-            .map(|hit| match hit.unit {
-                UnitRef::Passage(id) => (id.0, hit.score),
-                UnitRef::Visual(id) => (id.0, hit.score),
-            })
+            .map(|hit| (hit.unit.id(), hit.score))
             .collect())
     }
 

@@ -1,24 +1,30 @@
 #![allow(dead_code)]
 #![allow(clippy::unwrap_used)]
 
-use seeky_engine::{Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress, SearchRequest};
+use seeky_core::{
+    CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
+    ExtractionService,
+};
+use seeky_engine::{
+    Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress, PIPELINE_VERSION,
+    QueryEmbeddingProbe, SearchRequest,
+};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fs::FileTimes;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+pub mod model;
+pub mod ocr;
+#[path = "../../src/indexing/fake_volume.rs"]
+pub mod volume;
 
 pub type TestResult = Result<(), Box<dyn Error>>;
 
 const POC_COMMIT: &str = "5943bc61a3354978fe93750af71c1a3a3d16eb44";
-/// Versioned-baseline header (SPEC-0002 §5.5 v1.2, D-0015). The extraction
-/// switch of WP-3.4 re-captured the lexical snapshot as baseline 2; the
-/// `hybrid-cpu` snapshot still carries baseline 1 because its capture needs a
-/// local embedder, ONNX Runtime, and PDFium.
-const LEXICAL_BASELINE_VERSION: u32 = 2;
-const HYBRID_BASELINE_VERSION: u32 = 1;
 const QUERIES: &[&str] = &[
     "renewal",
     "written notice",
@@ -33,6 +39,51 @@ const QUERIES: &[&str] = &[
     "thirty days",
     "zzyzx quaternion",
 ];
+
+/// Hold this while a test listens to what its own thread logs.
+///
+/// `tracing` remembers for each log statement whether anybody listens. While
+/// there is one listener, the first thread that reaches the statement decides
+/// it for all threads, and the thread of another test has no listener. With
+/// this second one, which wants everything, every statement stays on.
+pub fn keep_log_statements_on() -> tracing::Dispatch {
+    tracing::Dispatch::new(tracing_subscriber::registry())
+}
+
+/// Rename a file or folder of the fixture. Windows refuses to rename a folder
+/// while any process has a file open below it, and a virus scanner opens new
+/// files for a moment.
+pub fn rename_on_disk(from: &Path, to: &Path) -> std::io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && Instant::now() < deadline =>
+            {
+                std::thread::yield_now();
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Poll until `condition` holds; false when it never does.
+///
+/// The limit is only there so that a broken program does not hang the suite:
+/// on a busy computer the work takes much longer than alone. The sleep is a
+/// poll, not a synchronization; a busy loop takes processor time from the
+/// engine that it waits for.
+pub fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    condition()
+}
 
 #[derive(Clone, Copy)]
 pub enum Mode {
@@ -61,40 +112,36 @@ impl Mode {
             Self::HybridCpu => 1e-6,
         }
     }
-
-    fn baseline_version(self) -> u32 {
-        match self {
-            Self::Lexical => LEXICAL_BASELINE_VERSION,
-            Self::HybridCpu => HYBRID_BASELINE_VERSION,
-        }
-    }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct Snapshot {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Snapshot {
     poc_commit: String,
     backend: String,
-    seeky_version: String,
-    /// SPEC-0002 §5.5 v1.2 / D-0015: a snapshot is a versioned baseline.
-    golden_baseline_version: u32,
-    queries: Vec<QuerySnapshot>,
+    /// The embedding model of a hybrid file: another model gives another order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    pub seeky_version: String,
+    /// The `PIPELINE_VERSION` whose order the file holds (SPEC-0002-R4, §5.5).
+    pub golden_baseline_version: u32,
+    pub queries: Vec<QuerySnapshot>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct QuerySnapshot {
-    query: String,
-    hits: Vec<HitSnapshot>,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QuerySnapshot {
+    pub query: String,
+    pub hits: Vec<HitSnapshot>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct HitSnapshot {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HitSnapshot {
     rank: usize,
     path: String,
     start: i64,
     end: i64,
     page: Option<i64>,
     matched: Vec<String>,
-    score: f64,
+    pub score: f64,
 }
 
 pub struct NoopEvents;
@@ -151,6 +198,50 @@ impl EngineEvents for RecordingEvents {
                     Some(active.saturating_sub(1))
                 });
         }
+    }
+}
+
+/// The product's extraction. It notes the files it is given, and one that has
+/// begun does not end while the gate is locked.
+pub struct GatedExtraction {
+    inner: seeky_extract::InProcessExtraction,
+    pub gate: Mutex<()>,
+    given: Mutex<Vec<PathBuf>>,
+}
+
+impl GatedExtraction {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: seeky_extract::InProcessExtraction::new(),
+            gate: Mutex::new(()),
+            given: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Every file it was given, in order.
+    pub fn given(&self) -> Vec<PathBuf> {
+        self.given.lock().unwrap().clone()
+    }
+}
+
+impl ExtractionService for GatedExtraction {
+    fn extract(
+        &self,
+        input: &ExtractInput<'_>,
+        limits: &ExtractLimits,
+        cancel: &CancelToken,
+    ) -> Result<ExtractedDocument, ExtractError> {
+        self.given.lock().unwrap().push(input.path.to_path_buf());
+        drop(self.gate.lock().unwrap());
+        self.inner.extract(input, limits, cancel)
+    }
+
+    fn recipe_versions(
+        &self,
+        format: DocumentFormat,
+        extension: &str,
+    ) -> Option<seeky_core::RecipeVersions> {
+        self.inner.recipe_versions(format, extension)
     }
 }
 
@@ -331,6 +422,37 @@ fn write_manifest_json(dir: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// [`write_manifest_fixture`] as a reranker pack: the same files, with the
+/// manifest of a cross-encoder.
+pub fn write_reranker_fixture(test_dir: &TestDir) -> Result<PathBuf, Box<dyn Error>> {
+    let dir = write_manifest_fixture(test_dir)?;
+    let path = dir.join("model.json");
+    let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    manifest["id"] = "rerank/fixture".into();
+    manifest["role"] = "rerank".into();
+    manifest["space_id"] = serde_json::Value::Null;
+    manifest["default_channel"] = serde_json::Value::Null;
+    let component = &mut manifest["components"][0];
+    component["name"] = "cross_encoder".into();
+    component["prompts"] = serde_json::Value::Null;
+    component["tokenizer"]["pair_format"] = "tokenizer_pair".into();
+    let io = &mut component["io"];
+    io["outputs"] = serde_json::json!([{"name": "logits", "dtype": "f32", "role": "logits"}]);
+    io["pooling"] = "none".into();
+    io["normalize"] = false.into();
+    io["metric"] = serde_json::Value::Null;
+    io["dimension"] = serde_json::Value::Null;
+    let parity = &mut component["parity"];
+    parity["metric"] = "logit_delta".into();
+    parity["load_check_tolerance"] = 0.01.into();
+    parity["thresholds"]["min_mean_cosine"] = serde_json::Value::Null;
+    parity["thresholds"]["min_neighbor_recall_at_100"] = serde_json::Value::Null;
+    parity["thresholds"]["max_ndcg10_drop_points"] = serde_json::Value::Null;
+    parity["thresholds"]["min_kendall_tau_b"] = 0.95.into();
+    std::fs::write(&path, serde_json::to_string_pretty(&manifest)?)?;
+    Ok(dir)
+}
+
 pub fn write_documents(root: &Path, count: usize) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(root)?;
     for index in 0..count {
@@ -372,10 +494,13 @@ pub fn run_golden(mode: Mode) -> TestResult {
         Mode::Lexical => lexical_engine(&test_dir, events)?,
         #[cfg(feature = "hw-tests")]
         Mode::HybridCpu => {
-            // SPEC-0005-R19: a test-only manifest wraps the local artifact.
-            let manifest = seeky_engine::test_model::manifest_dir()?;
+            // SPEC-0005-R19: the pack that the application installs, from the
+            // directory that the developer names.
+            let manifest = std::env::var_os("SEEKY_MODEL_DIR")
+                .map(PathBuf::from)
+                .ok_or("set SEEKY_MODEL_DIR to the pack of the default embedding model")?;
             let ort_library = seeky_engine::test_model::ort_library()
-                .ok_or("ONNX Runtime library not found; run with --features hw-tests")?;
+                .ok_or("set SEEKY_ORT_LIB to the ONNX Runtime library")?;
             let engine = Engine::open_with_paths_for_test(
                 config(&test_dir),
                 events,
@@ -391,12 +516,20 @@ pub fn run_golden(mode: Mode) -> TestResult {
         }
     };
     engine.index_path(&demo)?;
+    let model = match engine.probe_query_embedding("golden")? {
+        QueryEmbeddingProbe::Available { model, .. } => {
+            Some(format!("{} {}", model.id, model.variant))
+        }
+        QueryEmbeddingProbe::Unavailable => None,
+    };
 
     let mut queries = Vec::with_capacity(QUERIES.len());
     for query in QUERIES {
         let response = engine.search(&SearchRequest {
             query: (*query).to_string(),
             limit: Some(20),
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         match mode {
             Mode::Lexical => assert!(!response.semantic_used),
@@ -429,20 +562,18 @@ pub fn run_golden(mode: Mode) -> TestResult {
     let actual = Snapshot {
         poc_commit: POC_COMMIT.to_string(),
         backend: mode.backend().to_string(),
+        model,
         seeky_version: env!("CARGO_PKG_VERSION").to_string(),
-        golden_baseline_version: mode.baseline_version(),
+        golden_baseline_version: PIPELINE_VERSION,
         queries,
     };
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("golden")
-        .join(format!("{}.json", mode.name()));
-    // An authorizing spec re-captures a baseline explicitly (SPEC-0002 §5.5
-    // v1.2, D-0015): `SEEKY_GOLDEN_CAPTURE=1` writes the snapshot this run
-    // produced instead of comparing. It is never set by CI.
+    let expected = committed_snapshot(mode)?;
+    // `SEEKY_GOLDEN_CAPTURE=1` writes the snapshot of this run instead of
+    // comparing (SPEC-0002 §5.5). It is never set by CI.
     if std::env::var_os("SEEKY_GOLDEN_CAPTURE").is_some_and(|value| value == "1") {
+        check_capture(mode, &expected, &actual)?;
         std::fs::write(
-            &path,
+            golden_path(mode),
             format!(
                 "{pretty}\n",
                 pretty = serde_json::to_string_pretty(&actual)?
@@ -450,28 +581,83 @@ pub fn run_golden(mode: Mode) -> TestResult {
         )?;
         return Ok(());
     }
-    let json = std::fs::read_to_string(path)?;
-    let expected: Snapshot = serde_json::from_str(&json)?;
     compare(mode, &expected, &actual)
+}
+
+fn golden_path(mode: Mode) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join(format!("{}.json", mode.name()))
+}
+
+/// The golden file of `mode`, as committed.
+pub fn committed_snapshot(mode: Mode) -> Result<Snapshot, Box<dyn Error>> {
+    Ok(serde_json::from_str(&std::fs::read_to_string(
+        golden_path(mode),
+    )?)?)
+}
+
+/// SPEC-0002-R4: a golden file with another order needs a higher
+/// [`PIPELINE_VERSION`]. The same order may be captured again under its number,
+/// as each release does.
+pub fn check_capture(mode: Mode, previous: &Snapshot, next: &Snapshot) -> TestResult {
+    let (old, new) = (
+        previous.golden_baseline_version,
+        next.golden_baseline_version,
+    );
+    if new < old {
+        return Err(format!("PIPELINE_VERSION went back from {old} to {new}").into());
+    }
+    if new == old {
+        compare_order(mode, previous, next).map_err(|error| {
+            format!("another order needs a PIPELINE_VERSION above {old}: {error}")
+        })?;
+    }
+    Ok(())
 }
 
 fn compare(mode: Mode, expected: &Snapshot, actual: &Snapshot) -> TestResult {
     assert_eq!(expected.poc_commit, actual.poc_commit);
     assert_eq!(expected.backend, actual.backend);
+    assert_eq!(
+        expected.model, actual.model,
+        "a hybrid file belongs to one model"
+    );
     assert_eq!(expected.seeky_version, actual.seeky_version);
     assert_eq!(
         expected.golden_baseline_version, actual.golden_baseline_version,
         "a snapshot is compared within one versioned baseline"
     );
-    assert_eq!(expected.queries.len(), actual.queries.len());
-    for (expected_query, actual_query) in expected.queries.iter().zip(&actual.queries) {
-        assert_eq!(expected_query.query, actual_query.query);
-        assert_eq!(
-            expected_query.hits.len(),
-            actual_query.hits.len(),
-            "result count changed for {:?}",
-            expected_query.query
-        );
+    let asked = |snapshot: &Snapshot| -> Vec<String> {
+        snapshot
+            .queries
+            .iter()
+            .map(|query| query.query.clone())
+            .collect()
+    };
+    assert_eq!(asked(expected), asked(actual));
+    compare_order(mode, expected, actual)
+}
+
+/// Compare the lists of the queries that both snapshots have.
+fn compare_order(mode: Mode, expected: &Snapshot, actual: &Snapshot) -> TestResult {
+    for expected_query in &expected.queries {
+        let Some(actual_query) = actual
+            .queries
+            .iter()
+            .find(|query| query.query == expected_query.query)
+        else {
+            continue;
+        };
+        let (before, now) = (expected_query.hits.len(), actual_query.hits.len());
+        if before != now {
+            return Err(format!(
+                "result count changed for {:?}: {before} before, {now} now",
+                expected_query.query
+            )
+            .into());
+        }
         compare_hits(mode, expected_query, actual_query)?;
     }
     Ok(())
@@ -593,4 +779,69 @@ pub fn write_stored_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
     out.extend_from_slice(&0u16.to_le_bytes());
 
     std::fs::write(path, out).expect("write zip");
+}
+
+/// An uncompressed BMP of one bit for each pixel, every pixel of `rgb`: a
+/// large picture in a small file.
+pub fn one_color_bmp(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let pixels = width.div_ceil(32) * 4 * height;
+    let offset = 14 + 40 + 8_u32;
+    let mut out = b"BM".to_vec();
+    for field in [offset + pixels, 0, offset, 40, width, height] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    // One plane, one bit, no compression, and two colours in the palette.
+    out.extend_from_slice(&[1, 0, 1, 0]);
+    for field in [0, pixels, 0, 0, 2, 0_u32] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    let [red, green, blue] = rgb;
+    out.extend_from_slice(&[0, 0, 0, 0, blue, green, red, 0]);
+    out.resize((offset + pixels) as usize, 0xFF);
+    out
+}
+
+/// The side of a page of [`tiff_of`], in pixels.
+pub const TIFF_PAGE_SIDE: u32 = 160;
+
+/// A little-endian TIFF of uncompressed pages, each of one colour. The strip
+/// of a `None` page lies past the end of the file: a damaged page.
+pub fn tiff_of(pages: &[Option<[u8; 3]>]) -> Vec<u8> {
+    let length = TIFF_PAGE_SIDE * TIFF_PAGE_SIDE * 3;
+    let mut out = b"II*\0\0\0\0\0".to_vec();
+    // Where the offset of the next directory is to be written.
+    let mut link = 4;
+    for colour in pages {
+        let strip = colour.map_or(u32::MAX - length, |colour| {
+            let at = out.len() as u32;
+            out.extend(colour.iter().cycle().take(length as usize));
+            at
+        });
+        let bits = out.len() as u32;
+        out.extend_from_slice(&[8, 0, 8, 0, 8, 0]);
+        let directory = out.len() as u32;
+        out[link..link + 4].copy_from_slice(&directory.to_le_bytes());
+        // Tag, type (3 is SHORT, 4 is LONG), count, value.
+        let tags: [(u16, u16, u32, u32); 9] = [
+            (256, 4, 1, TIFF_PAGE_SIDE),
+            (257, 4, 1, TIFF_PAGE_SIDE),
+            (258, 3, 3, bits),
+            (259, 3, 1, 1),
+            (262, 3, 1, 2),
+            (273, 4, 1, strip),
+            (277, 3, 1, 3),
+            (278, 4, 1, TIFF_PAGE_SIDE),
+            (279, 4, 1, length),
+        ];
+        out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+        for (tag, kind, count, value) in tags {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        link = out.len();
+        out.extend_from_slice(&[0; 4]);
+    }
+    out
 }

@@ -233,6 +233,8 @@ fn i4_reconcile_on_sdc_s() {
                 let _ = engine.search(&SearchRequest {
                     query: "renewal budget".into(),
                     limit: Some(20),
+                    utc_offset_minutes: None,
+                    typing: false,
                 });
                 barrier.wait();
                 while running.load(Ordering::Relaxed) {
@@ -240,6 +242,8 @@ fn i4_reconcile_on_sdc_s() {
                     let response = engine.search(&SearchRequest {
                         query: "renewal budget".into(),
                         limit: Some(20),
+                        utc_offset_minutes: None,
+                        typing: false,
                     });
                     let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
                     if response.is_ok()
@@ -302,6 +306,8 @@ fn measure_queries(engine: &Engine, count: usize) -> Vec<u64> {
     let _ = engine.search(&SearchRequest {
         query: "renewal budget".into(),
         limit: Some(20),
+        utc_offset_minutes: None,
+        typing: false,
     });
     for _ in 0..count {
         let started = Instant::now();
@@ -309,6 +315,8 @@ fn measure_queries(engine: &Engine, count: usize) -> Vec<u64> {
             .search(&SearchRequest {
                 query: "renewal budget".into(),
                 limit: Some(20),
+                utc_offset_minutes: None,
+                typing: false,
             })
             .is_ok()
         {

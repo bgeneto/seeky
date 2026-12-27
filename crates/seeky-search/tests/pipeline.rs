@@ -5,23 +5,31 @@
 //! every property test is deterministic (no clock, no network, no sleeps).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use seeky_core::S6_RERANK_BUDGET_MS;
 use seeky_core::{
-    ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChannelId,
-    ChunkContext, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
-    DocumentConfig, DocumentDigest, Emission, FileId, FileSet, FilenameIndex, FilterKind,
-    FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalIndex, LexicalQuery,
-    Metric, Modality, ModelRole, PassageId, Precision, ProviderKind, QueryVector, RankingConfig,
-    RankingEvent, RankingStage, RankingTag, RerankConfig, RerankOptions, RerankOutcome,
-    ResolvedFilter, RetrieverKind, Scored, SkipReason, StoreError, TaggedRanking, UnitFilter,
+    ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChunkContext,
+    CopyGroup, CrossEncoderReranker, DedupeConfig, DedupeHydration, DocumentConfig, DocumentDigest,
+    Emission, FileId, FileSet, FilenameIndex, FilterKind, FilterSupport, Hydration, IndexError,
+    IndexKind, InferError, LexicalAnswer, LexicalIndex, LexicalQuery, Metric, Modality, ModelRole,
+    NameAnswer, NameHit, OutputActivation, PassageId, Precision, ProviderKind, QueryVector,
+    RankingConfig, RankingEvent, RankingStage, RerankConfig, RerankOptions, RerankOutcome,
+    ResolvedFilter, Scored, SkipReason, StageEvent, StageSwitch, StoreError, UnitFilter, UnitPlace,
     UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
-    FirstStage, QueryEnvironment, RankingError, RankingOutcome, RerankCache, RerankWiring,
-    SearchParameters, SearchResult, search_first_stage, search_with_ranking,
-    search_with_ranking_in, search_with_ranking_progressive_in, search_with_ranking_reranked,
+    BlockingPass, FirstStage, IndexState, QueryEnvironment, RankingError, RankingOutcome,
+    RerankCache, RerankWiring, SearchParameters, SearchResult, finish_blocking_pass,
+    search_until_reranked_in, search_with_ranking, search_with_ranking_in,
+    search_with_ranking_progressive_in, search_with_ranking_reranked,
+};
+use seeky_search::{
+    EmissionObserver, EmissionPayload, NoDenseQuery, ProgressiveOptions, RefinedHandoffSink,
+    RefinedState, RerankTime, SnippetWiring, search_progressive, search_reranked_from_refined,
 };
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 /// Embedding dimension of the synthetic test vectors.
 const TEST_DIM: usize = 384;
@@ -47,6 +55,7 @@ struct FakeStore {
     cancel: Option<CancelToken>,
     cancel_on: Option<CancelPoint>,
     digests: std::collections::HashMap<String, DocumentDigest>,
+    copies: Vec<CopyGroup>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +63,7 @@ enum CancelPoint {
     Lexical,
     Filename,
     Hydrate,
+    Digests,
 }
 
 impl FakeStore {
@@ -98,6 +108,7 @@ impl FakeStore {
             cancel: None,
             cancel_on: None,
             digests: std::collections::HashMap::new(),
+            copies: Vec::new(),
         }
     }
 
@@ -138,8 +149,8 @@ impl FakeStore {
         Some(
             self.chunks
                 .iter()
-                .filter(|chunk| files.contains(FileId(chunk.chunk_id)))
-                .map(|chunk| chunk.chunk_id)
+                .filter(|chunk| files.contains(FileId(chunk.unit.id())))
+                .map(|chunk| chunk.unit.id())
                 .collect(),
         )
     }
@@ -159,7 +170,7 @@ impl LexicalIndex for FakeLexical<'_> {
         _query: &LexicalQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<Scored<PassageId>>, IndexError> {
+    ) -> std::result::Result<LexicalAnswer, IndexError> {
         self.store.lexical_calls.fetch_add(1, Ordering::SeqCst);
         self.store
             .lexical_limits
@@ -168,7 +179,7 @@ impl LexicalIndex for FakeLexical<'_> {
             .push(limit);
         self.store.arms_cancel(CancelPoint::Lexical);
         let allowed = self.store.allowed_ids(filter);
-        Ok(self
+        let passages = self
             .store
             .lexical
             .iter()
@@ -178,7 +189,12 @@ impl LexicalIndex for FakeLexical<'_> {
                 unit: PassageId(*id),
                 score: *score as f32,
             })
-            .collect())
+            .collect();
+        Ok(LexicalAnswer {
+            passages,
+            by_start: Vec::new(),
+            evidence: None,
+        })
     }
 }
 
@@ -196,7 +212,7 @@ impl FilenameIndex for FakeFilename<'_> {
         _query: &seeky_core::FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> std::result::Result<NameAnswer, IndexError> {
         self.store.filename_calls.fetch_add(1, Ordering::SeqCst);
         self.store
             .filename_limits
@@ -215,11 +231,17 @@ impl FilenameIndex for FakeFilename<'_> {
             .filter(|(file, _)| allowed.is_none_or(|allowed| allowed.contains(FileId(*file))))
             .take(limit)
             .enumerate()
-            .map(|(index, (file, _))| Scored {
-                unit: FileId(*file),
+            .map(|(index, (file, passage))| NameHit {
+                file: FileId(*file),
+                // The passage 0 stands for a file without a passage.
+                unit: match *passage {
+                    0 => UnitRef::File(FileId(*file)),
+                    id => UnitRef::Passage(PassageId(id)),
+                },
                 score: 1.0 / (index as f32 + 1.0),
             })
-            .collect())
+            .collect::<Vec<_>>()
+            .into())
     }
 }
 
@@ -291,33 +313,53 @@ impl Hydration for FakeStore {
             .filter_map(|id| {
                 self.chunks
                     .iter()
-                    .find(|chunk| chunk.chunk_id == id.0)
+                    .find(|chunk| chunk.unit.id() == id.0)
                     .cloned()
             })
             .collect())
     }
 
-    fn ordinal_zero_passages(
+    fn hydrate_files(
         &self,
         files: &[FileId],
-    ) -> std::result::Result<Vec<Option<PassageId>>, StoreError> {
+    ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
         Ok(files
             .iter()
-            .map(|file| {
-                self.filename
+            .filter_map(|file| {
+                self.chunks
                     .iter()
-                    .find(|(candidate, _)| FileId(*candidate) == *file)
-                    .map(|(_, passage)| PassageId(*passage))
+                    .find(|chunk| chunk.unit == UnitRef::File(*file))
+                    .cloned()
             })
             .collect())
+    }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> std::result::Result<FileSet, StoreError> {
+        Ok(FileSet::new(
+            self.chunks
+                .iter()
+                .filter(|chunk| context_matches(filter, chunk))
+                .map(|chunk| FileId(chunk.unit.id()))
+                .collect(),
+        ))
     }
 }
 
 impl DedupeHydration for FakeStore {
+    fn copy_groups(
+        &self,
+        _names: &seeky_core::FilenameQuery,
+        _units: &[UnitRef],
+        _files: Option<&FileSet>,
+    ) -> std::result::Result<Vec<CopyGroup>, StoreError> {
+        Ok(self.copies.clone())
+    }
+
     fn document_digests(
         &self,
         documents: &[String],
     ) -> std::result::Result<Vec<DocumentDigest>, StoreError> {
+        self.arms_cancel(CancelPoint::Digests);
         Ok(documents
             .iter()
             .filter_map(|document| self.digests.get(document).cloned())
@@ -327,7 +369,7 @@ impl DedupeHydration for FakeStore {
 
 fn context(chunk_id: i64, doc: &str, start: i64, end: i64, ext: &str) -> ChunkContext {
     ChunkContext {
-        chunk_id,
+        unit: UnitRef::Passage(PassageId(chunk_id)),
         doc_id: doc.into(),
         title: doc.into(),
         path: format!("C:/corpus/{doc}.{ext}"),
@@ -346,7 +388,7 @@ fn context(chunk_id: i64, doc: &str, start: i64, end: i64, ext: &str) -> ChunkCo
     }
 }
 
-/// Run the as-built pipeline over a fake corpus.
+/// Run the default ranking over a fake corpus, with the depths of the case.
 #[allow(clippy::too_many_arguments)]
 fn run(
     store: &FakeStore,
@@ -357,7 +399,11 @@ fn run(
     filter: Option<&ResolvedFilter>,
     filter_support: FilterSupport,
     telemetry: bool,
-) -> Result<SearchResult, seeky_search::Error> {
+) -> Result<SearchResult, RankingError> {
+    let mut config = RankingConfig::default();
+    config.candidate.filename = depths.filename;
+    config.candidate.lexical = depths.lexical;
+    config.candidate.dense = depths.dense;
     let lexical = FakeLexical { store };
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
@@ -367,30 +413,36 @@ fn run(
                 .chunks
                 .iter()
                 .filter(|chunk| filter.is_none_or(|filter| context_matches(filter, chunk)))
-                .map(|chunk| FileId(chunk.chunk_id))
+                .map(|chunk| FileId(chunk.unit.id()))
                 .collect(),
         ))
     } else {
         None
     };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
-    search_first_stage(&SearchParameters {
-        query,
-        query_vector,
-        limit,
-        candidate_depths: depths,
-        filter,
-        filter_support,
-        allowed_files: allowed_files.as_ref(),
-        first_stage,
-        hydration: store,
-        dedupe_hydration: None,
-        telemetry,
-    })
+    search_with_ranking(
+        &SearchParameters {
+            query,
+            typing: false,
+            query_vector,
+            usual_difference: None,
+            limit,
+            filter,
+            filter_support,
+            allowed_files: allowed_files.as_ref(),
+            first_stage,
+            hydration: store,
+            dedupe_hydration: None,
+            telemetry,
+        },
+        &config,
+        None,
+    )
+    .map(RankingOutcome::into_result)
 }
 
 fn context_matches(filter: &ResolvedFilter, context: &ChunkContext) -> bool {
@@ -418,20 +470,17 @@ fn run_ranking(
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking(
         &SearchParameters {
             query,
+            typing: false,
             query_vector,
+            usual_difference: None,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: None,
             filter_support: FilterSupport::FULL,
             allowed_files: None,
@@ -461,24 +510,21 @@ fn run_ranking_filtered(
             .chunks
             .iter()
             .filter(|chunk| context_matches(filter, chunk))
-            .map(|chunk| FileId(chunk.chunk_id))
+            .map(|chunk| FileId(chunk.unit.id()))
             .collect(),
     );
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking(
         &SearchParameters {
             query,
+            typing: false,
             query_vector: None,
+            usual_difference: None,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: Some(filter),
             filter_support: FilterSupport::NONE,
             allowed_files: Some(&allowed),
@@ -505,20 +551,17 @@ fn run_ranking_in(
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking_in(
         &SearchParameters {
             query,
+            typing: false,
             query_vector,
+            usual_difference: None,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: None,
             filter_support: FilterSupport::FULL,
             allowed_files: None,
@@ -562,90 +605,9 @@ fn small_store() -> FakeStore {
     )
 }
 
-/// A four-passage corpus with two short and two long passages (WP-4.6).
-///
-/// A bucket factor can only be observed on a corpus whose passages differ in
-/// length: the short passages fall in the first configured bucket and the long
-/// ones in the 512-token bucket, so scaling one bucket changes the relative
-/// dense order and every stage downstream of it.
-fn length_probe_store() -> FakeStore {
-    let long = "word ".repeat(300);
-    let chunks = vec![
-        ChunkContext {
-            text: "chunk 1 text".into(),
-            ..context(1, "a", 0, 10, "txt")
-        },
-        ChunkContext {
-            text: long.clone(),
-            ..context(2, "b", 0, 10, "txt")
-        },
-        ChunkContext {
-            text: "chunk 3 text".into(),
-            ..context(3, "c", 0, 10, "txt")
-        },
-        ChunkContext {
-            text: long,
-            ..context(4, "d", 0, 10, "txt")
-        },
-    ];
-    FakeStore::new(
-        chunks,
-        Vec::new(),
-        Vec::new(),
-        vec![
-            (1, dense_vec(4)),
-            (2, dense_vec(2)),
-            (3, dense_vec(3)),
-            (4, dense_vec(1)),
-        ],
-        true,
-    )
-}
-
 // ---------------------------------------------------------------------------
-// The v1 behavior must not change behind the refactor (SPEC-0010-R1)
+// Order, filters, and missing indexes under the default ranking
 // ---------------------------------------------------------------------------
-
-#[test]
-fn equal_scores_order_by_document_then_offsets() {
-    // SPEC-0002-R18
-    let chunks = vec![
-        context(2, "a", 0, 10, "txt"),
-        context(6, "c", 0, 10, "txt"),
-        context(5, "c", 5, 15, "txt"),
-    ];
-    let store = FakeStore::new(
-        chunks,
-        // One rank-0 candidate per channel: all three fuse to 1/61.
-        vec![(5, 1.0)],
-        vec![(2, 2)],
-        vec![(6, vec![1.0; TEST_DIM])],
-        true,
-    );
-    let query_vector = vec![1.0_f32; TEST_DIM];
-    let result = run(
-        &store,
-        "same",
-        Some(&query_vector),
-        10,
-        CandidateDepths {
-            filename: 40,
-            lexical: 80,
-            dense: 80,
-        },
-        None,
-        FilterSupport::FULL,
-        false,
-    )
-    .expect("search");
-    let order: Vec<(&str, i64)> = result
-        .hits
-        .iter()
-        .map(|hit| (hit.doc_id.as_str(), hit.start))
-        .collect();
-    // Document ascending, then chunk start ascending for the tie.
-    assert_eq!(order, vec![("a", 0), ("c", 0), ("c", 5)]);
-}
 
 #[test]
 fn post_filter_examines_pool_before_limit_truncation() {
@@ -817,7 +779,7 @@ fn filter_report_records_pushdown_mode_per_predicate() {
     assert!(!report.possibly_incomplete);
 }
 
-/// Property (SPEC-0002-R18): the fused ranking does not depend on the
+/// Property (SPEC-0002-R18): the ranking does not depend on the
 /// order in which a backend yields its candidates.
 #[test]
 fn candidate_insertion_order_does_not_change_ranking() {
@@ -898,27 +860,28 @@ fn missing_indexes_leave_the_other_channels_serving() {
         true,
     );
     let filename = FakeFilename { store: &store };
-    let result = search_first_stage(&SearchParameters {
-        query: "a",
-        query_vector: None,
-        limit: 10,
-        candidate_depths: CandidateDepths {
-            filename: 40,
-            lexical: 80,
-            dense: 0,
+    let result = search_with_ranking(
+        &SearchParameters {
+            query: "a",
+            typing: false,
+            query_vector: None,
+            usual_difference: None,
+            limit: 10,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Off,
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
+            },
+            hydration: &store,
+            dedupe_hydration: None,
+            telemetry: false,
         },
-        filter: None,
-        filter_support: FilterSupport::FULL,
-        allowed_files: None,
-        first_stage: FirstStage {
-            lexical: None,
-            filename: Some(&filename),
-            vector: None,
-        },
-        hydration: &store,
-        dedupe_hydration: None,
-        telemetry: false,
-    })
+        &RankingConfig::default(),
+        None,
+    )
     .expect("search");
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].matched, vec!["filename".to_string()]);
@@ -952,43 +915,6 @@ fn query_without_a_matching_space_degrades_to_lexical() {
     .expect("search");
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].matched, vec!["bm25".to_string()]);
-}
-
-// SPEC-0006-R30
-#[test]
-fn fusion_uses_ranks_not_raw_scores() {
-    let tag = |retriever: RetrieverKind| RankingTag {
-        retriever,
-        channel: ChannelId::text(),
-        modality: Modality::Text,
-    };
-    let lexical_a = vec![
-        Scored {
-            unit: UnitRef::Passage(PassageId(1)),
-            score: 100.0,
-        },
-        Scored {
-            unit: UnitRef::Passage(PassageId(2)),
-            score: 1.0,
-        },
-    ];
-    let lexical_b = vec![
-        Scored {
-            unit: UnitRef::Passage(PassageId(1)),
-            score: 0.001,
-        },
-        Scored {
-            unit: UnitRef::Passage(PassageId(2)),
-            score: 9.0e6,
-        },
-    ];
-    let ranking_a = TaggedRanking::from_scored(tag(RetrieverKind::Lexical), &lexical_a);
-    let ranking_b = TaggedRanking::from_scored(tag(RetrieverKind::Lexical), &lexical_b);
-    assert_eq!(
-        seeky_search::fuse_tagged_rankings(std::slice::from_ref(&ranking_a), 60.0),
-        seeky_search::fuse_tagged_rankings(&[ranking_b], 60.0)
-    );
-    assert!(seeky_search::fuse_tagged_rankings(&[], 60.0).is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,8 +957,6 @@ fn stages_run_in_canonical_order_once_per_emission() {
             (Emission::Hybrid, RankingStage::Fuse),
             (Emission::Hybrid, RankingStage::Document),
             (Emission::Hybrid, RankingStage::Dedupe),
-            (Emission::Hybrid, RankingStage::Length),
-            (Emission::Refined, RankingStage::Diversify),
             (Emission::Refined, RankingStage::Snippets),
         ]
     );
@@ -1105,7 +1029,7 @@ fn stages_never_invent_units() {
     )
     .expect("ranking");
     let corpus: std::collections::BTreeSet<i64> =
-        store.chunks.iter().map(|chunk| chunk.chunk_id).collect();
+        store.chunks.iter().map(|chunk| chunk.unit.id()).collect();
     for hit in &outcome.hits {
         assert!(
             corpus.contains(&hit.chunk_id),
@@ -1121,9 +1045,9 @@ fn stages_never_invent_units() {
     for document in &outcome.documents {
         for candidate in &document.candidates {
             assert!(
-                produced.contains(&candidate.passage.0),
+                produced.contains(&candidate.unit.id()),
                 "document layer invented passage {}",
-                candidate.passage.0
+                candidate.unit.id()
             );
         }
     }
@@ -1196,8 +1120,9 @@ fn ranking_is_deterministic_given_fixed_component_outcomes() {
 
 #[test]
 fn ties_are_broken_by_stable_ids() {
-    // SPEC-0010-R8: all scores forced equal (convex with one unit per ranking and
-    // all-equal per-ranking scores), so the order is document then passage.
+    // SPEC-0010-R8, R89: no passage has a count and there is no list by
+    // meaning, so every score is equal; the path, then the place in the file
+    // order them, whatever order the passages come in.
     let mut expected: Option<Vec<(String, i64)>> = None;
     for rotation in 0..4 {
         let mut chunks = vec![
@@ -1209,55 +1134,26 @@ fn ties_are_broken_by_stable_ids() {
         chunks.rotate_left(rotation);
         let store = FakeStore::new(
             chunks,
-            vec![(5, 1.0), (2, 1.0)],
+            vec![(5, 1.0), (2, 1.0), (1, 1.0)],
             vec![(9, 9)],
-            vec![(1, vec![1.0_f32; TEST_DIM])],
+            Vec::new(),
             true,
         );
-        let config = RankingConfig {
-            fusion: seeky_core::FusionConfig {
-                kind: seeky_core::FusionKind::Convex,
-                ..seeky_core::FusionConfig::default()
-            },
-            // R8 is a property of the final list; the diversity stage's
-            // selection is exercised by its own tests and by
-            // `disabled_diversity_preserves_previous_order`.
-            diversity: DiversityConfig {
-                enabled: false,
-                ..DiversityConfig::default()
-            },
-            ..RankingConfig::default()
-        };
-        let outcome = run_ranking(
-            &store,
-            "any",
-            Some(&vec![1.0_f32; TEST_DIM]),
-            10,
-            &config,
-            None,
-        )
-        .expect("ranking");
-        assert_eq!(
-            outcome
-                .ranked_hits
-                .iter()
-                .map(|hit| hit.score)
-                .collect::<Vec<_>>(),
-            vec![1.0, 1.0, 1.0],
-            "every document must tie"
-        );
+        let config = RankingConfig::default();
+        let outcome = run_ranking(&store, "any", None, 10, &config, None).expect("ranking");
+        let scores: Vec<f32> = outcome.ranked_hits.iter().map(|hit| hit.score).collect();
+        assert_eq!(scores, vec![scores[0]; 3], "every document must tie");
         let order: Vec<(String, i64)> = outcome
             .ranked_hits
             .iter()
             .map(|hit| (hit.doc_id.clone(), hit.passage_id.0))
             .collect();
-        // SPEC-0010-R8 + R9: one hit per document ordered by document ID
-        // ascending, picking the lowest passage ID (1 < 9) on a tie.
+        // One hit per document (R9); of `b` the passage that starts first.
         assert_eq!(
             order,
             vec![
                 ("a".to_string(), 2),
-                ("b".to_string(), 1),
+                ("b".to_string(), 9),
                 ("c".to_string(), 5),
             ]
         );
@@ -1268,52 +1164,20 @@ fn ties_are_broken_by_stable_ids() {
             .expect("doc b group")
             .candidates
             .iter()
-            .map(|candidate| candidate.passage.0)
+            .map(|candidate| candidate.unit.id())
             .collect();
-        assert_eq!(
-            b_passages,
-            vec![1, 9],
-            "within-document passage ties break ascending"
-        );
+        assert_eq!(b_passages, vec![9, 1], "ties inside a file follow its text");
         if let Some(expected) = &expected {
             assert_eq!(expected, &order);
         }
         expected = Some(order);
-
-        // With the document layer disabled (v1 passage view), all tied
-        // passages appear ordered by document then passage ascending.
-        let mut passage_config = config.clone();
-        passage_config.document.enabled = false;
-        let passage_outcome = run_ranking(
-            &store,
-            "any",
-            Some(&vec![1.0_f32; TEST_DIM]),
-            10,
-            &passage_config,
-            None,
-        )
-        .expect("passage ranking");
-        let passage_order: Vec<(String, i64)> = passage_outcome
-            .ranked_hits
-            .iter()
-            .map(|hit| (hit.doc_id.clone(), hit.passage_id.0))
-            .collect();
-        assert_eq!(
-            passage_order,
-            vec![
-                ("a".to_string(), 2),
-                ("b".to_string(), 1),
-                ("b".to_string(), 9),
-                ("c".to_string(), 5),
-            ]
-        );
     }
 }
 
 #[test]
 fn tie_break_is_total_and_ascending() {
-    // SPEC-0010-R8: no two ranked items compare equal, and equal scores order by
-    // document then passage ascending.
+    // SPEC-0010-R8: no two ranked items compare equal. In this store the path
+    // grows with the document, so equal scores order by document ascending.
     let store = small_store();
     let outcome = run_ranking(
         &store,
@@ -1345,65 +1209,6 @@ fn tie_break_is_total_and_ascending() {
             );
         }
     }
-}
-
-#[test]
-fn diversity_floor_reports_shortfall() {
-    // SPEC-0010-R52: an exhausted diverse pool is a short list with `shortfall`,
-    // never padding, and it contains no duplicate document.
-    let store = long_store();
-    let config = RankingConfig {
-        diversity: DiversityConfig {
-            enabled: true,
-            lambda: 1.0,
-            // Only the top document survives: the other two normalize below it.
-            min_rel_ratio: 0.75,
-            ..DiversityConfig::default()
-        },
-        ..RankingConfig::default()
-    };
-    let outcome = run_ranking_in(
-        &store,
-        "orçamento",
-        None,
-        3,
-        &config,
-        &QueryEnvironment::default(),
-    )
-    .expect("search");
-    assert!(outcome.hits.len() < 3, "a short list, not padding");
-    assert_eq!(outcome.shortfall, Some(3 - outcome.hits.len()));
-    let mut documents = std::collections::BTreeSet::new();
-    for hit in &outcome.hits {
-        assert!(documents.insert(hit.doc_id.clone()), "duplicate document");
-    }
-}
-
-#[test]
-fn diversity_floor_zero_candidate_keeps_the_requested_depth() {
-    // SPEC-0010-R52, R57: the WP-4.9 report's floor-0 candidate fills the
-    // requested depth from the same pool the initial 0.75 floor shortens.
-    let store = long_store();
-    let config = RankingConfig {
-        diversity: DiversityConfig {
-            enabled: true,
-            lambda: 1.0,
-            ..DiversityConfig::floor_zero_candidate()
-        },
-        ..RankingConfig::default()
-    };
-    assert_eq!(config.diversity.min_rel_ratio, 0.0);
-    let outcome = run_ranking_in(
-        &store,
-        "orçamento",
-        None,
-        3,
-        &config,
-        &QueryEnvironment::default(),
-    )
-    .expect("search");
-    assert_eq!(outcome.hits.len(), 3);
-    assert_eq!(outcome.shortfall, None);
 }
 
 #[test]
@@ -1441,7 +1246,7 @@ fn no_duplicate_documents_or_passages() {
         let mut passages = std::collections::BTreeSet::new();
         for candidate in &document.candidates {
             assert!(
-                passages.insert(candidate.passage.0),
+                passages.insert(candidate.unit.id()),
                 "duplicate passage in one document"
             );
         }
@@ -1450,16 +1255,12 @@ fn no_duplicate_documents_or_passages() {
 
 #[test]
 fn dedupe_and_mmr_preserve_uniqueness() {
-    // SPEC-0010-R9: dedupe and the diversity seam never duplicate a unit.
+    // SPEC-0010-R9: dedupe never duplicates a unit.
     let store = small_store();
     let config = RankingConfig {
         dedupe: DedupeConfig {
             enabled: true,
             ..DedupeConfig::default()
-        },
-        diversity: DiversityConfig {
-            enabled: true,
-            ..DiversityConfig::default()
         },
         ..RankingConfig::default()
     };
@@ -1486,11 +1287,10 @@ fn stage_work_is_bounded_by_config() {
             lexical: 2,
             dense: 2,
             visual: 0,
+            passages_per_document: 8,
         },
         document: DocumentConfig {
-            enabled: true,
             passages_per_document: 1,
-            ..DocumentConfig::default()
         },
         rerank: RerankConfig {
             enabled: true,
@@ -1505,8 +1305,8 @@ fn stage_work_is_bounded_by_config() {
         run_ranking(&store, "any", Some(&dense_vec(3)), 10, &config, None).expect("ranking");
     assert_eq!(
         *store.lexical_limits.lock().expect("limits"),
-        vec![2],
-        "lexical depth"
+        vec![4],
+        "twice the places of the text (R94)"
     );
     assert_eq!(
         *store.filename_limits.lock().expect("limits"),
@@ -1515,8 +1315,8 @@ fn stage_work_is_bounded_by_config() {
     );
     assert_eq!(
         *store.dense_limits.lock().expect("limits"),
-        vec![2],
-        "dense depth"
+        vec![4],
+        "twice the places of meaning (R94)"
     );
     assert!(outcome.hits.len() <= 10);
     for document in &outcome.documents {
@@ -1541,6 +1341,7 @@ fn zero_depth_disables_the_retriever_and_is_reported() {
             lexical: 0,
             dense: 0,
             visual: 0,
+            passages_per_document: 8,
         },
         ..RankingConfig::default()
     };
@@ -1564,6 +1365,7 @@ fn cancel_is_polled_at_every_stage_boundary() {
         Some(CancelPoint::Lexical),
         Some(CancelPoint::Filename),
         Some(CancelPoint::Hydrate),
+        Some(CancelPoint::Digests),
     ] {
         let token = CancelToken::new();
         if point.is_none() {
@@ -1598,7 +1400,7 @@ fn cancel_is_polled_at_every_stage_boundary() {
                 assert_eq!((lexical, dense, filename), (1, 0, 1));
                 assert_eq!(store.hydrate_calls.load(Ordering::SeqCst), 0);
             }
-            Some(CancelPoint::Hydrate) => {
+            Some(CancelPoint::Hydrate | CancelPoint::Digests) => {
                 assert_eq!((lexical, dense, filename), (1, 1, 1));
                 assert_eq!(store.hydrate_calls.load(Ordering::SeqCst), 1);
             }
@@ -1608,11 +1410,8 @@ fn cancel_is_polled_at_every_stage_boundary() {
 
 #[test]
 fn disabling_each_stage_restores_previous_order() {
-    // SPEC-0010-R12: dedupe, length, and rerank are inert on this fixture (no
-    // digests, no enabled correction, no model), so their enabled path equals
-    // the previous stage's order. Diversity gets an own fixture below where
-    // MMR is the identity, because on a score-stratified set it deliberately
-    // changes the selection (R51-R53) and the identity claim is R54's.
+    // SPEC-0010-R12: dedupe and rerank are inert on this fixture (no digests,
+    // no model), so their enabled path equals the previous stage's order.
     let store = small_store();
     let vector = dense_vec(3);
     let base = RankingConfig {
@@ -1623,10 +1422,6 @@ fn disabling_each_stage_restores_previous_order() {
         rerank: RerankConfig {
             enabled: false,
             ..RerankConfig::default()
-        },
-        diversity: DiversityConfig {
-            enabled: false,
-            ..DiversityConfig::default()
         },
         ..RankingConfig::default()
     };
@@ -1651,12 +1446,6 @@ fn disabling_each_stage_restores_previous_order() {
             },
             ..base.clone()
         },
-        // The length corrections are off by default (R38); re-enabling the
-        // default corrections is the same ordering by construction.
-        RankingConfig {
-            length: seeky_core::LengthConfig::default(),
-            ..base.clone()
-        },
     ];
     for variant in variants {
         let outcome =
@@ -1668,82 +1457,6 @@ fn disabling_each_stage_restores_previous_order() {
             .collect();
         assert_eq!(order, expected);
     }
-
-    // Diversity identity fixture: every document's aggregation score is equal
-    // (only `coverage` is weighted and it is uniform), each document has one
-    // passage, and the passages share no shingle, so MMR selects in the
-    // previous order with no penalty.
-    let identity_store = FakeStore::new(
-        vec![
-            context(1, "a", 0, 10, "txt"),
-            context(2, "b", 0, 10, "txt"),
-            context(3, "c", 0, 10, "txt"),
-        ],
-        vec![(1, 1.0), (2, 1.0), (3, 1.0)],
-        Vec::new(),
-        Vec::new(),
-        true,
-    );
-    let uniform = seeky_core::DocumentWeights {
-        p_max: 0.0,
-        p_topk: 0.0,
-        coverage: 1.0,
-        title: 0.0,
-        consensus: 0.0,
-        length: 0.0,
-    };
-    let identity_base = RankingConfig {
-        dedupe: DedupeConfig {
-            enabled: false,
-            ..DedupeConfig::default()
-        },
-        rerank: RerankConfig {
-            enabled: false,
-            ..RerankConfig::default()
-        },
-        diversity: DiversityConfig {
-            enabled: false,
-            ..DiversityConfig::default()
-        },
-        document: seeky_core::DocumentConfig {
-            weights: uniform,
-            ..seeky_core::DocumentConfig::default()
-        },
-        ..RankingConfig::default()
-    };
-    let identity_reference = run_ranking(
-        &identity_store,
-        "any",
-        Some(&vector),
-        10,
-        &identity_base,
-        None,
-    )
-    .expect("identity reference");
-    let identity_diverse = RankingConfig {
-        diversity: DiversityConfig {
-            enabled: true,
-            ..DiversityConfig::default()
-        },
-        ..identity_base
-    };
-    let identity_outcome = run_ranking(
-        &identity_store,
-        "any",
-        Some(&vector),
-        10,
-        &identity_diverse,
-        None,
-    )
-    .expect("identity diverse");
-    let order = |outcome: &seeky_search::RankingOutcome| {
-        outcome
-            .hits
-            .iter()
-            .map(|hit| (hit.doc_id.clone(), hit.chunk_id))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(order(&identity_outcome), order(&identity_reference));
 }
 
 #[test]
@@ -1783,6 +1496,7 @@ fn pipeline_never_panics_on_malformed_inputs() {
             lexical: 0,
             dense: 0,
             visual: 0,
+            passages_per_document: 8,
         },
         ..RankingConfig::default()
     };
@@ -1815,7 +1529,7 @@ fn ranking_spans_and_errors_contain_no_sentinels() {
             kind: FilterKind::Extension,
         },
         RankingError::InvalidConfig(seeky_core::RankingConfigError::InvalidField {
-            field: "fusion.k",
+            field: "score.saturation",
         }),
     ];
     for error in errors {
@@ -1832,17 +1546,14 @@ fn every_ranking_knob_is_threaded_from_config() {
     // Threaded knobs are probed by fingerprinting the observable outcome; inert
     // knobs are the §4.2 values whose stage lands in a later work package.
     const INERT: &[&str] = &[
-        "candidate.visual",                         // SPEC-0016
-        "fusion.weights.visual",                    // SPEC-0016 (no visual ranking)
-        "dedupe.simhash_hamming_threshold",         // WP-4.5
-        "dedupe.max_size_ratio",                    // WP-4.5
-        "dedupe.passage_cosine_threshold",          // WP-4.5
-        "dedupe.boilerplate_df_threshold",          // WP-4.5
-        "dedupe.boilerplate_factor",                // WP-4.5
-        "length.bm25_k1", // deferred: LexicalQuery (SPEC-0006) carries no BM25 parameters yet
-        "length.bm25_b",  // deferred: LexicalQuery (SPEC-0006) carries no BM25 parameters yet
-        "length.reference_tokens", // inert below the document length weight
-        "length.prior_gamma", // inert below the document length weight
+        "candidate.visual",                 // SPEC-0016
+        "dedupe.simhash_hamming_threshold", // WP-4.5
+        "dedupe.max_size_ratio",            // WP-4.5
+        "dedupe.passage_cosine_threshold",  // WP-4.5
+        "dedupe.boilerplate_df_threshold",  // WP-4.5
+        "dedupe.boilerplate_factor",        // WP-4.5
+        "length.bm25_k1", // the fakes ignore it: `bm25_parameters_reach_the_lexical_query`
+        "length.bm25_b",  // the fakes ignore it: `bm25_parameters_reach_the_lexical_query`
         "rerank.documents", // WP-4.8
         "rerank.passages_per_document", // WP-4.8
         "rerank.token_budget", // WP-4.8
@@ -1851,21 +1562,21 @@ fn every_ranking_knob_is_threaded_from_config() {
         "rerank.skip_margin", // WP-4.8
         "rerank.cache_capacity", // WP-4.8
         "rerank.latency_budget_ms", // WP-4.8
-        "diversity.lambda", // WP-4.9
-        "diversity.min_rel_ratio", // WP-4.9
-        "diversity.passages_per_document", // WP-4.9
-        "diversity.fallback_similarity", // WP-4.9
-        "fusion.class_weights.navigational.visual", // SPEC-0016 (no visual ranking)
-        "fusion.class_weights.identifier.visual", // SPEC-0016 (no visual ranking)
-        "fusion.class_weights.conceptual.visual", // SPEC-0016 (no visual ranking)
-        "fusion.class_weights.mixed.visual", // SPEC-0016 (no visual ranking)
     ];
 
     fn fingerprint(outcome: &RankingOutcome) -> String {
+        // The times of the stages differ in every run, and the hash of the
+        // config differs for every change of it. Either one would make every
+        // probe pass, also that of a knob that does nothing.
+        let mut diagnostics = outcome.diagnostics();
+        diagnostics.config_hash.clear();
+        for stage in &mut diagnostics.stages {
+            stage.duration_ns = 0;
+        }
         let mut parts = vec![
             format!("version:{}", outcome.config_version),
             format!("analysis:{:?}", outcome.analysis),
-            format!("diagnostics:{:?}", outcome.diagnostics()),
+            format!("diagnostics:{diagnostics:?}"),
         ];
         for hit in &outcome.hits {
             parts.push(format!(
@@ -1878,9 +1589,10 @@ fn every_ranking_knob_is_threaded_from_config() {
         }
         for document in &outcome.documents {
             parts.push(format!(
-                "doc:{}:{}",
+                "doc:{}:{}:{}",
                 document.doc_id,
-                document.candidates.len()
+                document.candidates.len(),
+                document.score
             ));
         }
         for ranked in &outcome.ranked_hits {
@@ -1897,7 +1609,16 @@ fn every_ranking_knob_is_threaded_from_config() {
             outcome
                 .events
                 .iter()
-                .map(|event| format!("{event:?}"))
+                .map(|event| match event {
+                    RankingEvent::Stage(stage) => format!(
+                        "{:?}",
+                        RankingEvent::Stage(StageEvent {
+                            duration_ns: 0,
+                            ..*stage
+                        })
+                    ),
+                    degraded => format!("{degraded:?}"),
+                })
                 .collect::<Vec<_>>()
                 .join(";")
         ));
@@ -1909,8 +1630,9 @@ fn every_ranking_knob_is_threaded_from_config() {
     let extensions = vec!["pdf".to_string()];
     let environment = seeky_search::QueryEnvironment {
         now_ns: Some(1_795_966_200_000_000_000),
+        utc_offset_minutes: 0,
         extensions: &extensions,
-        roots: &[],
+        folders: None,
     };
     let observe = |store: &FakeStore, query: &str, config: &RankingConfig| {
         fingerprint(
@@ -1918,22 +1640,12 @@ fn every_ranking_knob_is_threaded_from_config() {
                 .expect("probe run"),
         )
     };
-    // A length knob is only observable on a corpus whose passages differ in
-    // length; every other probe uses the standard small store (WP-4.6).
-    let probe_store = |name: &str| {
-        if name.starts_with("length.") {
-            length_probe_store()
-        } else {
-            small_store()
-        }
-    };
-
     // (knob, probe query, mutation). The query exercises the knob: a class
-    // weight is only observable for a query of that class, and a filter knob
+    // rule is only observable for a query that it matches, and a filter knob
     // only for a query that contains filter syntax.
     type Threaded = (&'static str, &'static str, fn(&mut RankingConfig));
     let threaded: Vec<Threaded> = vec![
-        ("version", "any", |config| config.version = 3),
+        ("version", "any", |config| config.version = 6),
         ("candidate.filename", "any", |config| {
             config.candidate.filename = 1;
         }),
@@ -1943,141 +1655,17 @@ fn every_ranking_knob_is_threaded_from_config() {
         ("candidate.dense", "any", |config| {
             config.candidate.dense = 1;
         }),
-        ("fusion.kind", "any", |config| {
-            config.fusion.kind = seeky_core::FusionKind::Convex;
-        }),
-        ("fusion.k", "any", |config| config.fusion.k = 1.0),
-        ("fusion.weights.filename", "any", |config| {
-            config.fusion.weights.filename = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
-        }),
-        ("fusion.weights.lexical", "any", |config| {
-            config.fusion.weights.lexical = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
-        }),
-        ("fusion.weights.dense", "any", |config| {
-            config.fusion.weights.dense = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
-        }),
-        ("fusion.class_weights.mixed.filename", "any", |config| {
-            config.fusion.class_weights.mixed.filename = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-        }),
-        ("fusion.class_weights.mixed.lexical", "any", |config| {
-            config.fusion.class_weights.mixed.lexical = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-        }),
-        ("fusion.class_weights.mixed.dense", "any", |config| {
-            config.fusion.class_weights.mixed.dense = 3.0;
-            config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-        }),
-        (
-            "fusion.class_weights.navigational.filename",
-            "annual_report.pdf",
-            |config| {
-                config.fusion.class_weights.navigational.filename = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.navigational.lexical",
-            "annual_report.pdf",
-            |config| {
-                config.fusion.class_weights.navigational.lexical = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.navigational.dense",
-            "annual_report.pdf",
-            |config| {
-                config.fusion.class_weights.navigational.dense = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.identifier.filename",
-            "123e4567-e89b-12d3-a456-426614174000",
-            |config| {
-                config.fusion.class_weights.identifier.filename = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.identifier.lexical",
-            "123e4567-e89b-12d3-a456-426614174000",
-            |config| {
-                config.fusion.class_weights.identifier.lexical = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.identifier.dense",
-            "123e4567-e89b-12d3-a456-426614174000",
-            |config| {
-                config.fusion.class_weights.identifier.dense = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.conceptual.filename",
-            "alpha beta gamma delta",
-            |config| {
-                config.fusion.class_weights.conceptual.filename = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.conceptual.lexical",
-            "alpha beta gamma delta",
-            |config| {
-                config.fusion.class_weights.conceptual.lexical = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        (
-            "fusion.class_weights.conceptual.dense",
-            "alpha beta gamma delta",
-            |config| {
-                config.fusion.class_weights.conceptual.dense = 3.0;
-                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
-            },
-        ),
-        ("document.enabled", "any", |config| {
-            config.document.enabled = false;
+        ("candidate.passages_per_document", "any", |config| {
+            config.candidate.passages_per_document = 1;
         }),
         ("document.passages_per_document", "any", |config| {
             config.document.passages_per_document = 1;
-        }),
-        ("document.topk_k", "chunk text", |config| {
-            config.document.topk_k = 1;
-        }),
-        ("document.weights.p_max", "chunk text", |config| {
-            config.document.weights.p_max = 0.0;
-        }),
-        ("document.weights.p_topk", "chunk text", |config| {
-            config.document.weights.p_topk = 0.0;
-        }),
-        ("document.weights.coverage", "chunk text", |config| {
-            config.document.weights.coverage = 0.0;
-        }),
-        ("document.weights.title", "chunk text", |config| {
-            config.document.weights.title = 0.0;
-        }),
-        ("document.weights.consensus", "chunk text", |config| {
-            config.document.weights.consensus = 0.0;
-        }),
-        ("document.weights.length", "chunk text", |config| {
-            config.document.weights.length = 1.0;
         }),
         ("dedupe.enabled", "any", |config| {
             config.dedupe.enabled = false;
         }),
         ("rerank.enabled", "any", |config| {
-            config.rerank.enabled = false;
-        }),
-        ("diversity.enabled", "any", |config| {
-            config.diversity.enabled = false;
+            config.rerank.enabled = true;
         }),
         ("snippets.enabled", "any", |config| {
             config.snippets.enabled = false;
@@ -2102,32 +1690,73 @@ fn every_ranking_knob_is_threaded_from_config() {
                 config.query.class_rules.navigational_max_phrase_terms = 1;
             },
         ),
-        (
-            "query.class_rules.conceptual_min_terms",
-            "alpha beta gamma delta",
-            |config| {
-                config.query.class_rules.conceptual_min_terms = 5;
-            },
-        ),
-        // WP-4.6: the dense calibration is observable only through the gate and
-        // the bucket table it enables, so each probe sets both (a neutral table
-        // with the gate on, or the gate on with a non-neutral bucket, is the
-        // identity by construction, R38).
-        ("length.dense_min_tokens", "chunk text", |config| {
-            config.length.dense_min_tokens = Some(1);
-            config.length.buckets[0].factor = 0.5;
-        }),
-        ("length.buckets", "chunk text", |config| {
-            config.length.dense_min_tokens = Some(1);
-            config.length.buckets[0].factor = 0.25;
-        }),
+        // The values of the score need the counts of a real index; the test
+        // `every_value_of_the_score_reaches_it` of `seeky-engine` probes them.
     ];
+    // The weight of the reranker acts only with a model (R91).
+    let reranker = OrdinalReranker::new();
+    let reranked = |weight: f64| {
+        let store = small_store();
+        let (lexical, filename, vector_index) = (
+            FakeLexical { store: &store },
+            FakeFilename { store: &store },
+            FakeVector { store: &store },
+        );
+        let mut config = base_config.clone();
+        config.rerank.enabled = true;
+        config.rerank.weight = weight;
+        let wiring = RerankWiring {
+            reranker: Some(&reranker),
+            ..RerankWiring::none()
+        };
+        let outcome = search_with_ranking_reranked(
+            &SearchParameters {
+                query: "chunk text",
+                typing: false,
+                query_vector: Some(&vector),
+                usual_difference: None,
+                limit: 10,
+                filter: None,
+                filter_support: FilterSupport::FULL,
+                allowed_files: None,
+                first_stage: FirstStage {
+                    lexical: IndexState::Ready(&lexical),
+                    filename: IndexState::Ready(&filename),
+                    vector: IndexState::Ready(&vector_index),
+                },
+                hydration: &store,
+                dedupe_hydration: None,
+                telemetry: false,
+            },
+            &config,
+            None,
+            &wiring,
+        )
+        .expect("probe run");
+        fingerprint(&outcome)
+    };
+    assert_eq!(
+        reranked(0.2),
+        reranked(0.2),
+        "two equal runs are told apart"
+    );
+    assert_ne!(
+        reranked(1.0),
+        reranked(0.2),
+        "knob rerank.weight is not observable"
+    );
+
     let threaded_names: Vec<&str> = threaded.iter().map(|(name, _, _)| *name).collect();
+    assert_eq!(
+        observe(&small_store(), "chunk text", &base_config),
+        observe(&small_store(), "chunk text", &base_config),
+        "two equal runs are told apart"
+    );
     for (name, query, apply) in &threaded {
         let mut config = base_config.clone();
         apply(&mut config);
         config.validate().expect("probe config is valid");
-        let store = probe_store(name);
+        let store = small_store();
         assert_ne!(
             observe(&store, query, &config),
             observe(&store, query, &base_config),
@@ -2141,7 +1770,7 @@ fn every_ranking_knob_is_threaded_from_config() {
             "{name} is both threaded and inert"
         );
     }
-    assert_eq!(INERT.len(), 27, "the inert list is the §4.2 remainder");
+    assert_eq!(INERT.len(), 16, "the inert list is the §4.2 remainder");
 }
 
 // ---------------------------------------------------------------------------
@@ -2188,6 +1817,10 @@ impl CrossEncoderReranker for OrdinalReranker {
         &self.descriptor
     }
 
+    fn output_activation(&self) -> OutputActivation {
+        OutputActivation::Sigmoid
+    }
+
     fn score_pairs(
         &self,
         _query: &str,
@@ -2197,7 +1830,7 @@ impl CrossEncoderReranker for OrdinalReranker {
     ) -> std::result::Result<Vec<f32>, InferError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         // The fixture text is "chunk {id} text"; prefer the later passages so
-        // the reranked ordering is observably different from the fused one.
+        // the reranked ordering is observably different from the one before it.
         Ok(passages
             .iter()
             .map(|text| {
@@ -2214,6 +1847,438 @@ impl CrossEncoderReranker for OrdinalReranker {
                 }
             })
             .collect())
+    }
+}
+
+/// Keeps every text that it is asked to read.
+struct KeepingReranker {
+    descriptor: ActiveModelDescriptor,
+    read: Mutex<Vec<String>>,
+}
+
+impl CrossEncoderReranker for KeepingReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> std::result::Result<Vec<f32>, InferError> {
+        let mut read = self.read.lock().unwrap();
+        read.extend(passages.iter().map(|passage| (*passage).to_string()));
+        Ok(passages.iter().map(|_| 0.5).collect())
+    }
+}
+
+/// A [`FakeStore`] that also says where its one file stands below its root.
+struct Placed<'a> {
+    store: &'a FakeStore,
+    below_root: &'a str,
+}
+
+impl Hydration for Placed<'_> {
+    fn hydrate(&self, ids: &[PassageId]) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.store.hydrate(ids)
+    }
+
+    fn hydrate_files(
+        &self,
+        files: &[FileId],
+    ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.store.hydrate_files(files)
+    }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> std::result::Result<FileSet, StoreError> {
+        self.store.matching_files(filter)
+    }
+
+    fn places(&self, units: &[UnitRef]) -> std::result::Result<Vec<UnitPlace>, StoreError> {
+        Ok(units
+            .iter()
+            .map(|&unit| UnitPlace {
+                unit,
+                file: FileId(unit.id()),
+                ordinal: 0,
+                rel_path: self.below_root.to_string(),
+                text_hash: None,
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn the_reranker_reads_the_name_and_folders_before_the_passage_only_when_asked() {
+    // One line with the folders below the root and the name without its
+    // extension, before the hidden context and the passage, so that the token
+    // budget cuts the passage and never the name. The cache of the scores does
+    // not give the score of one name to another (SPEC-0010-R47).
+    let mut chunk = context(1, "bill", 0, 40, "txt");
+    chunk.doc_context = Some("march 2026".into());
+    let store = FakeStore::new(vec![chunk], vec![(1, 1.0)], vec![], vec![], true);
+    let reranker = KeepingReranker {
+        descriptor: OrdinalReranker::new().descriptor,
+        read: Mutex::new(Vec::new()),
+    };
+    let cache = RerankCache::new(16);
+    let read = |with_name: bool, below_root: &str| -> Vec<String> {
+        let lexical = FakeLexical { store: &store };
+        let placed = Placed {
+            store: &store,
+            below_root,
+        };
+        let mut config = reranking_config();
+        config.rerank.with_name = with_name;
+        let outcome = search_with_ranking_reranked(
+            &SearchParameters {
+                query: "chunk",
+                typing: false,
+                query_vector: None,
+                usual_difference: None,
+                limit: 5,
+                filter: None,
+                filter_support: FilterSupport::FULL,
+                allowed_files: None,
+                first_stage: FirstStage {
+                    lexical: IndexState::Ready(&lexical),
+                    filename: IndexState::Off,
+                    vector: IndexState::Off,
+                },
+                hydration: &placed,
+                dedupe_hydration: None,
+                telemetry: false,
+            },
+            &config,
+            None,
+            &RerankWiring {
+                reranker: Some(&reranker),
+                cache: Some(&cache),
+                ..RerankWiring::none()
+            },
+        )
+        .expect("reranked");
+        assert!(outcome.rerank.is_applied());
+        assert_eq!(outcome.hits[0].snippet, "chunk 1 text");
+        std::mem::take(&mut *reranker.read.lock().unwrap())
+    };
+
+    let path = "reports/2026/budget plan.txt";
+    assert_eq!(read(false, path), ["march 2026\nchunk 1 text"]);
+    assert_eq!(
+        read(true, path),
+        ["reports/2026/budget plan\nmarch 2026\nchunk 1 text"]
+    );
+    assert_eq!(read(true, path), Vec::<String>::new(), "from the cache");
+    assert_eq!(
+        read(true, "reports/2027/budget plan.txt"),
+        ["reports/2027/budget plan\nmarch 2026\nchunk 1 text"]
+    );
+}
+
+#[test]
+fn a_blocking_pass_that_stops_before_the_reranker_ends_in_the_same_list() {
+    // SPEC-0010-R45: the caller gives its reads back between the two parts.
+    let store = three_document_store();
+    let config = reranking_config();
+    let reranker = OrdinalReranker::new();
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        ..RerankWiring::none()
+    };
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    let parameters = SearchParameters {
+        query: "chunk",
+        typing: false,
+        query_vector: None,
+        usual_difference: None,
+        limit: 10,
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: FirstStage {
+            lexical: IndexState::Ready(&lexical),
+            filename: IndexState::Ready(&filename),
+            vector: IndexState::Off,
+        },
+        hydration: &store,
+        dedupe_hydration: Some(&store),
+        telemetry: false,
+    };
+    let whole = search_with_ranking_reranked(&parameters, &config, None, &wiring).expect("whole");
+    assert!(whole.rerank.is_applied());
+
+    let environment = QueryEnvironment::default();
+    let first = search_until_reranked_in(&parameters, &config, &environment, &wiring, None)
+        .expect("first part");
+    assert!(matches!(first, BlockingPass::Rerank(_)), "a model reads");
+    let calls = reranker.calls();
+    let parts = finish_blocking_pass(first, &config, &wiring, None).expect("second part");
+    assert_eq!(
+        reranker.calls(),
+        calls + 1,
+        "the second part asks the model"
+    );
+    assert_eq!(hit_ids(&parts), hit_ids(&whole));
+    assert_eq!(parts.rerank, whole.rerank);
+
+    assert_eq!(parts.ranked_hits, whole.ranked_hits);
+    assert_eq!(stage_events(&parts), stage_events(&whole));
+
+    // Without a model there is nothing to stop for.
+    let none = RerankWiring::none();
+    let first = search_until_reranked_in(&parameters, &config, &environment, &none, None)
+        .expect("one part");
+    assert!(matches!(first, BlockingPass::Done(_)));
+}
+
+/// A clock that says how long a search has taken so far.
+struct UsedTime(u64);
+
+impl RerankTime for UsedTime {
+    fn now_ms(&self) -> u64 {
+        self.0
+    }
+}
+
+/// The word "chunk" over the three documents, without dense retrieval.
+fn three_document_parameters<'a>(
+    store: &'a FakeStore,
+    lexical: &'a FakeLexical<'a>,
+    filename: &'a FakeFilename<'a>,
+) -> SearchParameters<'a> {
+    SearchParameters {
+        query: "chunk",
+        typing: false,
+        query_vector: None,
+        usual_difference: None,
+        limit: 10,
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: FirstStage {
+            lexical: IndexState::Ready(lexical),
+            filename: IndexState::Ready(filename),
+            vector: IndexState::Off,
+        },
+        hydration: store,
+        dedupe_hydration: Some(store),
+        telemetry: false,
+    }
+}
+
+/// Keeps what was emitted and does `at_refined` while the list is not final.
+struct Emissions<F: FnMut()> {
+    seen: Vec<(Emission, bool)>,
+    at_refined: F,
+}
+
+impl<F: FnMut()> EmissionObserver for Emissions<F> {
+    fn emit(&mut self, payload: EmissionPayload) -> bool {
+        self.seen.push((payload.emission, payload.is_final));
+        if payload.emission == Emission::Refined && !payload.is_final {
+            (self.at_refined)();
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct KeptState(Option<RefinedState>);
+
+impl RefinedHandoffSink for KeptState {
+    fn publish(&mut self, state: RefinedState) {
+        self.0 = Some(state);
+    }
+}
+
+/// One session pass over the three documents that began at `started`.
+fn session_from<F: FnMut()>(
+    started: Instant,
+    wiring: &RerankWiring<'_>,
+    observer: &mut Emissions<F>,
+    handoff: Option<&mut KeptState>,
+) {
+    let store = three_document_store();
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    let mut dense = NoDenseQuery;
+    let mut options = ProgressiveOptions {
+        observer,
+        dense: &mut dense,
+        stop_after: None,
+        started,
+        handoff: handoff.map(|kept| kept as &mut dyn RefinedHandoffSink),
+    };
+    search_progressive(
+        &three_document_parameters(&store, &lexical, &filename),
+        &reranking_config(),
+        None,
+        &QueryEnvironment::default(),
+        wiring,
+        &SnippetWiring::none(),
+        &mut options,
+    )
+    .expect("session pass");
+}
+
+fn budget_time() -> Duration {
+    Duration::from_millis(S6_RERANK_BUDGET_MS)
+}
+
+#[test]
+fn the_reranker_gets_only_the_time_that_the_search_has_left() {
+    // SPEC-0010-R44: three pairs at 100 ms each need 300 ms of the 500.
+    let store = three_document_store();
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    for (used, per_pair_ms, read) in [
+        (150, Some(100.0), true),
+        (300, Some(100.0), false),
+        (S6_RERANK_BUDGET_MS, None, false),
+    ] {
+        let reranker = OrdinalReranker::new();
+        let clock = UsedTime(used);
+        let wiring = RerankWiring {
+            reranker: Some(&reranker),
+            per_pair_ms,
+            clock: Some(&clock),
+            ..RerankWiring::none()
+        };
+        let outcome = search_with_ranking_reranked(
+            &three_document_parameters(&store, &lexical, &filename),
+            &reranking_config(),
+            None,
+            &wiring,
+        )
+        .expect("search");
+        assert_eq!(outcome.rerank.is_applied(), read, "after {used} ms");
+        assert_eq!(reranker.calls(), usize::from(read), "after {used} ms");
+    }
+}
+
+#[test]
+fn a_blocking_search_counts_the_time_before_its_reranker_part() {
+    // SPEC-0010-R44: the time counts from the start of the search.
+    let store = three_document_store();
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    let reranker = OrdinalReranker::new();
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        ..RerankWiring::none()
+    };
+    let config = reranking_config();
+    let first = search_until_reranked_in(
+        &three_document_parameters(&store, &lexical, &filename),
+        &config,
+        &QueryEnvironment::default(),
+        &wiring,
+        None,
+    )
+    .expect("first part");
+    // Not a wait for anything: the search takes all of its time here.
+    std::thread::sleep(budget_time());
+    let outcome = finish_blocking_pass(first, &config, &wiring, None).expect("second part");
+    assert_eq!(
+        outcome.rerank,
+        RerankOutcome::Skipped {
+            reason: SkipReason::Budget
+        }
+    );
+    assert_eq!(reranker.calls(), 0);
+}
+
+#[test]
+fn a_session_counts_the_time_from_its_start_to_the_reranker() {
+    // SPEC-0010-R44: 400 ms before the pass and 100 ms after its `Refined`
+    // list are all of the time.
+    let reranker = OrdinalReranker::new();
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        ..RerankWiring::none()
+    };
+    let mut observer = Emissions {
+        seen: Vec::new(),
+        // Not a wait for anything: the search takes its time here.
+        at_refined: || std::thread::sleep(Duration::from_millis(100)),
+    };
+    let started = Instant::now()
+        .checked_sub(Duration::from_millis(S6_RERANK_BUDGET_MS - 100))
+        .expect("an earlier instant");
+    session_from(started, &wiring, &mut observer, None);
+    assert_eq!(reranker.calls(), 0);
+}
+
+#[test]
+fn a_session_that_has_used_its_time_ends_at_its_refined_list() {
+    // SPEC-0010-R44: the clock that the reranker reads also decides whether
+    // another list follows.
+    let reranker = OrdinalReranker::new();
+    let clock = UsedTime(S6_RERANK_BUDGET_MS);
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        clock: Some(&clock),
+        ..RerankWiring::none()
+    };
+    let mut observer = Emissions {
+        seen: Vec::new(),
+        at_refined: || {},
+    };
+    session_from(Instant::now(), &wiring, &mut observer, None);
+    let refined: Vec<bool> = observer
+        .seen
+        .iter()
+        .filter(|(emission, _)| *emission == Emission::Refined)
+        .map(|(_, is_final)| *is_final)
+        .collect();
+    assert_eq!(refined, [true]);
+    assert_eq!(reranker.calls(), 0);
+}
+
+#[test]
+fn the_upgrade_of_a_kept_list_counts_from_its_own_request() {
+    // SPEC-0002-R62, SPEC-0010-R44: the upgrade is a new request. The time of
+    // the search that kept the list is not its time.
+    let reranker = OrdinalReranker::new();
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        ..RerankWiring::none()
+    };
+    let long_ago = Instant::now()
+        .checked_sub(budget_time())
+        .expect("an earlier instant");
+    let mut observer = Emissions {
+        seen: Vec::new(),
+        at_refined: || {},
+    };
+    let mut kept = KeptState::default();
+    session_from(long_ago, &wiring, &mut observer, Some(&mut kept));
+    let state = kept.0.expect("a kept list");
+    assert_eq!(reranker.calls(), 0, "the first search had no time left");
+
+    for (started, calls) in [(long_ago, 0), (Instant::now(), 1)] {
+        let mut dense = NoDenseQuery;
+        let mut options = ProgressiveOptions {
+            observer: &mut observer,
+            dense: &mut dense,
+            stop_after: None,
+            started,
+            handoff: None,
+        };
+        search_reranked_from_refined(
+            state.clone(),
+            &reranking_config(),
+            None,
+            &wiring,
+            &SnippetWiring::none(),
+            &mut options,
+        )
+        .expect("upgrade");
+        assert_eq!(reranker.calls(), calls);
     }
 }
 
@@ -2235,20 +2300,17 @@ fn run_ranking_reranked(
     let filename = FakeFilename { store };
     let vector = FakeVector { store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: Some(&vector),
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Ready(&vector),
     };
     search_with_ranking_reranked(
         &SearchParameters {
             query,
+            typing: false,
             query_vector,
+            usual_difference: None,
             limit,
-            candidate_depths: CandidateDepths {
-                filename: config.candidate.filename,
-                lexical: config.candidate.lexical,
-                dense: config.candidate.dense,
-            },
             filter: None,
             filter_support: FilterSupport::FULL,
             allowed_files: None,
@@ -2265,19 +2327,15 @@ fn run_ranking_reranked(
 
 #[test]
 fn reranked_order_replaces_refined_order() {
-    // SPEC-0010-R49: Reaggregate then Diversify replace the refined ordering,
-    // and the reranked emission never runs a second Document stage.
+    // SPEC-0010-R91: what the reranker adds can change the order, and the
+    // reranked emission never runs a second Document stage.
     let store = small_store();
     let config = RankingConfig {
         rerank: RerankConfig {
             enabled: true,
+            // More than any two scores differ, so the reranker has its say.
+            weight: 1.0,
             ..RerankConfig::default()
-        },
-        // R49 tests the rerank -> reaggregate -> diversify replacement; the
-        // diversity selection itself is tested in `diversity` and by R54.
-        diversity: DiversityConfig {
-            enabled: false,
-            ..DiversityConfig::default()
         },
         ..RankingConfig::default()
     };
@@ -2335,7 +2393,7 @@ fn reranked_order_replaces_refined_order() {
         "no unit is invented or lost (R6)"
     );
 
-    // R5: the reranked emission reports its three stages in canonical order.
+    // R5: the reranked emission reports its two stages in canonical order.
     let stages: Vec<RankingStage> = reranked
         .events
         .iter()
@@ -2346,13 +2404,80 @@ fn reranked_order_replaces_refined_order() {
         .collect();
     assert_eq!(
         stages,
-        vec![
-            RankingStage::Rerank,
-            RankingStage::Reaggregate,
-            RankingStage::Diversify
-        ]
+        vec![RankingStage::Rerank, RankingStage::Reaggregate]
     );
     assert!(!stages.contains(&RankingStage::Document));
+}
+
+/// Three one-passage documents. The names of `first` and `last` match; the
+/// cross-encoder double scores `middle` highest.
+fn three_document_store() -> FakeStore {
+    FakeStore::new(
+        vec![
+            context(1, "first", 0, 40, "pdf"),
+            context(2, "middle", 0, 40, "pdf"),
+            context(3, "last", 0, 40, "pdf"),
+        ],
+        vec![(1, 3.0), (2, 2.0), (3, 1.0)],
+        vec![(1, 1), (3, 3)],
+        vec![],
+        true,
+    )
+}
+
+/// Run the three documents with the reranker on.
+fn rerank_three_documents(config: &RankingConfig) -> RankingOutcome {
+    let reranker = OrdinalReranker::new();
+    let outcome = run_ranking_reranked(
+        &three_document_store(),
+        "chunk",
+        None,
+        10,
+        config,
+        &RerankWiring {
+            reranker: Some(&reranker),
+            cache: None,
+            per_pair_ms: None,
+            clock: None,
+            cost_sink: None,
+        },
+    )
+    .expect("reranked");
+    assert!(outcome.rerank.is_applied());
+    outcome
+}
+
+fn reranking_config() -> RankingConfig {
+    let mut config = RankingConfig::default();
+    config.rerank.enabled = true;
+    config
+}
+
+#[test]
+fn reranked_pass_reports_reaggregate_not_document() {
+    // SPEC-0010-R5: the order after the reranker is the `Reaggregate` stage of
+    // the `Reranked` emission. The `Document` stage does not run again.
+    let outcome = rerank_three_documents(&reranking_config());
+    let runs = |wanted: RankingStage| -> Vec<(Emission, StageSwitch)> {
+        outcome
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                RankingEvent::Stage(stage) if stage.stage == wanted => {
+                    Some((stage.emission, stage.switch))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        runs(RankingStage::Reaggregate),
+        vec![(Emission::Reranked, StageSwitch::Enabled)]
+    );
+    assert_eq!(
+        runs(RankingStage::Document),
+        vec![(Emission::Hybrid, StageSwitch::Enabled)]
+    );
 }
 
 #[test]
@@ -2461,64 +2586,82 @@ fn identity(doc: &str, content_hash: [u8; 32], simhash: u64, ext: &str) -> Docum
     }
 }
 
+/// `small_store` with `b` as a copy of `a`: passage 3 of `b` is passage 1.
+/// `shown` is the passage that stands for both.
+fn store_with_a_copy(shown: i64, other: i64) -> FakeStore {
+    let mut store = small_store();
+    let passage = |id| UnitRef::Passage(PassageId(id));
+    store.copies = vec![CopyGroup {
+        units: vec![
+            (passage(1), Some(passage(shown))),
+            (passage(3), Some(passage(shown))),
+            (passage(2), None),
+        ],
+        joined: 1,
+        others: 1,
+        named: vec![FileId(other)],
+    }];
+    store.chunks.push(ChunkContext {
+        unit: UnitRef::File(FileId(other)),
+        ..context(other, "the-other", 0, 0, "txt")
+    });
+    store
+}
+
 #[test]
-fn exact_duplicate_documents_collapse_and_keep_the_top_result() {
-    // SPEC-0010-R28, R33: the pipeline hides the alternate from the hits and
-    // the document list, reports the collapse, and never removes the top
-    // result.
-    let digests = std::collections::HashMap::from([
-        ("a".to_string(), identity("a", [1; 32], 1, "txt")),
-        ("b".to_string(), identity("b", [1; 32], 1, "txt")),
-    ]);
-    let store = small_store().with_digests(digests);
+fn a_copy_of_another_list_gives_its_evidence_to_the_shown_one() {
+    // SPEC-0010-R76, R33: only `b` is shown. The text of `a` is in the lexical
+    // list and in the names; its evidence counts for `b`, and `a` is named.
+    let mut store = store_with_a_copy(3, 1);
+    store.lexical = vec![(1, 3.0), (4, 1.0)];
+    store.filename = Vec::new();
+    store.embeddings = vec![(3, dense_vec(3)), (4, dense_vec(1))];
     let config = RankingConfig {
-        document: DocumentConfig {
-            enabled: true,
-            ..DocumentConfig::default()
-        },
-        dedupe: DedupeConfig {
-            enabled: true,
-            ..DedupeConfig::default()
-        },
-        diversity: DiversityConfig {
-            enabled: false,
-            ..DiversityConfig::default()
-        },
         rerank: RerankConfig {
             enabled: false,
             ..RerankConfig::default()
         },
         ..RankingConfig::default()
     };
+
+    let outcome =
+        run_ranking(&store, "any", Some(&dense_vec(3)), 10, &config, None).expect("ranking");
+
+    let documents: Vec<&str> = outcome.hits.iter().map(|hit| hit.doc_id.as_str()).collect();
+    assert_eq!(documents, ["b", "c"]);
+    let shown = &outcome.hits[0];
+    assert_eq!(shown.chunk_id, 3);
+    assert_eq!(shown.matched, ["bm25", "semantic"]);
+    let copies = shown.copies.as_ref().expect("the shown file has a copy");
+    assert_eq!(copies.count, 1);
+    assert_eq!(copies.files.len(), 1);
+    assert_eq!(copies.files[0].doc_id, "the-other");
+    assert!(outcome.hits[1].copies.is_none());
+    assert_eq!(outcome.dedupe.expect("the stage ran").exact_collapsed, 1);
+    assert_eq!(
+        outcome.ranked_hits[0].ranks.len(),
+        2,
+        "one rank in each of the two lists"
+    );
+}
+
+#[test]
+fn disabled_dedupe_joins_no_copies() {
+    // SPEC-0010-R12
+    let store = store_with_a_copy(3, 1);
+    let config = RankingConfig {
+        dedupe: DedupeConfig {
+            enabled: false,
+            ..DedupeConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+
     let outcome = run_ranking(&store, "any", None, 10, &config, None).expect("ranking");
-    assert_eq!(
-        outcome
-            .documents
-            .iter()
-            .map(|document| document.doc_id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["a", "c"],
-        "the collapsed alternate is not a document result"
-    );
-    assert!(
-        outcome.hits.iter().all(|hit| hit.doc_id != "b"),
-        "the collapsed alternate is not a hit"
-    );
-    assert_eq!(
-        outcome.hits.first().map(|hit| hit.doc_id.as_str()),
-        Some("a"),
-        "the top result survives the collapse"
-    );
-    let cluster = outcome
-        .duplicates
-        .iter()
-        .find(|cluster| cluster.canonical == "a")
-        .expect("the canonical carries the cluster");
-    assert_eq!(cluster.alternates, vec!["b"]);
-    let report = outcome.dedupe.expect("the stage ran");
-    assert_eq!(report.exact_collapsed, 1);
-    assert_eq!(report.near_collapsed, 0);
-    assert_eq!(report.missing_digest, 1, "c has no recorded digest");
+
+    assert!(outcome.hits.iter().any(|hit| hit.doc_id == "a"));
+    assert!(outcome.hits.iter().any(|hit| hit.doc_id == "b"));
+    assert!(outcome.hits.iter().all(|hit| hit.copies.is_none()));
 }
 
 #[test]
@@ -2526,15 +2669,7 @@ fn missing_dedupe_hydration_is_a_counted_no_op() {
     // SPEC-0010-R30: without a dedupe seam every document is unique and
     // counted, never a panic or a guess.
     let store = small_store();
-    let config = RankingConfig {
-        // The dedupe report covers the pre-diversity document set; the
-        // diversity stage has its own tests.
-        diversity: DiversityConfig {
-            enabled: false,
-            ..DiversityConfig::default()
-        },
-        ..RankingConfig::default()
-    };
+    let config = RankingConfig::default();
     let outcome = run_ranking(&store, "any", None, 10, &config, None).expect("ranking");
     let documents = outcome.documents.len();
     assert!(documents > 0);
@@ -2559,7 +2694,8 @@ fn long_text(index: usize) -> String {
     )
 }
 
-/// Three long passages, one per document, ranked 1-2-3 by the lexical channel.
+/// Three long passages, one per document, ranked 1-2-3 by the lexical channel
+/// and, with a query vector, by meaning.
 fn long_store() -> FakeStore {
     let mut chunks = Vec::new();
     for (index, chunk_id) in [1_i64, 2, 3].into_iter().enumerate() {
@@ -2577,7 +2713,7 @@ fn long_store() -> FakeStore {
         chunks,
         vec![(1, 3.0), (2, 2.0), (3, 1.0)],
         vec![],
-        vec![],
+        vec![(1, dense_vec(3)), (2, dense_vec(2)), (3, dense_vec(1))],
         true,
     )
 }
@@ -2586,15 +2722,7 @@ fn long_store() -> FakeStore {
 fn heuristic_snippets_work_without_any_model() {
     // SPEC-0011-R23: the deployed no-model wiring dresses every hit.
     let store = long_store();
-    let config = RankingConfig {
-        // Snippets dress the results the ranking shows; diversity selection is
-        // not part of this requirement.
-        diversity: DiversityConfig {
-            enabled: false,
-            ..DiversityConfig::default()
-        },
-        ..RankingConfig::default()
-    };
+    let config = RankingConfig::default();
     let outcome = run_ranking_in(
         &store,
         "orçamento",
@@ -2612,7 +2740,7 @@ fn heuristic_snippets_work_without_any_model() {
         let chunk = store
             .chunks
             .iter()
-            .find(|chunk| chunk.chunk_id == hit.chunk_id)
+            .find(|chunk| chunk.unit.id() == hit.chunk_id)
             .expect("chunk");
         assert!(chunk.text.contains(hit.snippet.as_str()), "not a slice");
         assert!(!hit.snippet.contains('…'));
@@ -2675,58 +2803,241 @@ fn snippet_degradation_reports_the_snippets_stage() {
     )));
 }
 
+/// Each list of one progressive pass, with the calls of the scorer before it.
+struct CallsAtEmission<'a> {
+    scorer: &'a CountingScorer,
+    lists: Vec<(seeky_search::EmissionPayload, usize)>,
+}
+
+impl seeky_search::EmissionObserver for CallsAtEmission<'_> {
+    fn emit(&mut self, payload: seeky_search::EmissionPayload) -> bool {
+        self.lists.push((payload, self.scorer.calls()));
+        true
+    }
+}
+
+/// One progressive pass over the lexical and filename indexes of `store`.
+fn run_lists(
+    store: &FakeStore,
+    query: &str,
+    config: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    snippets: &seeky_search::SnippetWiring<'_>,
+    observer: &mut dyn seeky_search::EmissionObserver,
+) -> Result<RankingOutcome, RankingError> {
+    let lexical = FakeLexical { store };
+    let filename = FakeFilename { store };
+    let mut dense = seeky_search::NoDenseQuery;
+    let mut options = seeky_search::ProgressiveOptions {
+        observer,
+        dense: &mut dense,
+        stop_after: None,
+        started: std::time::Instant::now(),
+        handoff: None,
+    };
+    search_with_ranking_progressive_in(
+        &SearchParameters {
+            query,
+            typing: false,
+            query_vector: None,
+            usual_difference: None,
+            limit: 5,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
+            },
+            hydration: store,
+            dedupe_hydration: Some(store),
+            telemetry: false,
+        },
+        config,
+        cancel,
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        snippets,
+        &mut options,
+    )
+}
+
 #[test]
-fn hybrid_emits_before_any_snippet_is_computed() {
-    // SPEC-0011-R30: the Hybrid budget of an identifier query never computes a
-    // snippet, and the Refined emission reports snippets after diversity.
-    let store = small_store();
+fn the_first_lists_ask_no_snippet_model() {
+    // SPEC-0002-R80: `Instant` and `Hybrid` use the heuristic scorer, also when
+    // a model is configured, and report no fallback for it.
+    let store = long_store();
+    let mut config = RankingConfig::default();
+    config.snippets.engine = seeky_core::SnippetEngineKind::BiEncoder;
+    let scorer = CountingScorer::new();
+    let mut observer = CallsAtEmission {
+        scorer: &scorer,
+        lists: Vec::new(),
+    };
+    let wiring = seeky_search::SnippetWiring {
+        scorer: Some(&scorer),
+        clock: None,
+        headroom_ms: None,
+    };
+    run_lists(&store, "orçamento", &config, None, &wiring, &mut observer).expect("search");
+
+    let emissions: Vec<Emission> = observer
+        .lists
+        .iter()
+        .map(|(list, _)| list.emission)
+        .collect();
+    assert_eq!(
+        emissions,
+        vec![Emission::Instant, Emission::Hybrid, Emission::Refined]
+    );
+    for (list, calls) in &observer.lists[..2] {
+        assert_eq!(*calls, 0, "{:?} asked the model", list.emission);
+        assert!(!list.hits.is_empty());
+        for (hit, snippet) in list.hits.iter().zip(&list.snippets) {
+            assert!(!hit.snippet.is_empty(), "{:?}", list.emission);
+            assert_eq!(
+                snippet.as_ref().map(|snippet| snippet.strategy),
+                Some(seeky_core::SnippetStrategy::Heuristic)
+            );
+        }
+        assert!(
+            !list
+                .events
+                .iter()
+                .any(|event| matches!(event, RankingEvent::Degraded { .. })),
+            "{:?}",
+            list.events
+        );
+    }
+    // The model is asked for each hit of the list of the settings: nothing of a
+    // heuristic list is taken over for it.
+    let (refined, calls) = &observer.lists[2];
+    assert_eq!(*calls, refined.hits.len());
+
+    // A code ends at `Hybrid`, so its blocking search asks no model either.
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    let outcome = seeky_search::search_with_ranking_layered_in(
+        &SearchParameters {
+            query: "INV20240017",
+            typing: false,
+            query_vector: None,
+            usual_difference: None,
+            limit: 5,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
+            },
+            hydration: &store,
+            dedupe_hydration: Some(&store),
+            telemetry: false,
+        },
+        &config,
+        None,
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        &wiring,
+    )
+    .expect("search");
+    assert_eq!(
+        scorer.calls(),
+        refined.hits.len(),
+        "the blocking list asked"
+    );
+    assert!(!outcome.hits.is_empty());
+    assert!(outcome.hits.iter().all(|hit| !hit.snippet.is_empty()));
+}
+
+#[test]
+fn a_later_list_takes_over_the_snippet_of_the_same_passage() {
+    // SPEC-0002-R80, SPEC-0011-R15: the same passage and the same scorer give
+    // the same snippet, so it is not made again. The bytes are those of a
+    // search that makes each snippet once.
+    let store = long_store();
     let config = RankingConfig::default();
-    let hybrid = run_ranking_in(
+    let scorer = CountingScorer::new();
+    let mut observer = CallsAtEmission {
+        scorer: &scorer,
+        lists: Vec::new(),
+    };
+    let outcome = run_lists(
         &store,
-        "123e4567-e89b-12d3-a456-426614174000",
+        "orçamento",
+        &config,
+        None,
+        &seeky_search::SnippetWiring::none(),
+        &mut observer,
+    )
+    .expect("search");
+    assert_eq!(outcome.snippets.expect("report").computed, 0);
+    // A code ends at `Hybrid`: that list takes over from `Instant`.
+    let code = run_lists(
+        &store,
+        "INV20240017",
+        &config,
+        None,
+        &seeky_search::SnippetWiring::none(),
+        &mut EmissionCollector::default(),
+    )
+    .expect("search");
+    assert!(code.hits.iter().all(|hit| !hit.snippet.is_empty()));
+    assert_eq!(code.snippets.expect("report").computed, 0);
+
+    let fresh = run_ranking_in(
+        &store,
+        "orçamento",
         None,
         5,
         &config,
         &QueryEnvironment::default(),
     )
     .expect("search");
-    assert!(hybrid.hits.iter().all(|hit| hit.snippet.is_empty()));
-    assert!(hybrid.events.iter().any(|event| matches!(
-        event,
-        RankingEvent::Stage(seeky_core::StageEvent {
-            stage: RankingStage::Snippets,
-            switch: seeky_core::StageSwitch::SkippedByQueryClass,
-            ..
-        })
-    )));
+    assert!(!fresh.hits.is_empty());
+    for (list, _) in &observer.lists {
+        for hit in &list.hits {
+            let same = fresh
+                .hits
+                .iter()
+                .find(|other| other.chunk_id == hit.chunk_id)
+                .expect("the same passages");
+            assert_eq!(hit.snippet, same.snippet, "{:?}", list.emission);
+        }
+    }
+}
 
-    let refined = run_ranking_in(
-        &store,
-        "chunk text",
-        None,
-        5,
-        &config,
-        &seeky_search::QueryEnvironment::default(),
-    )
-    .expect("search");
-    assert!(refined.hits.iter().any(|hit| !hit.snippet.is_empty()));
-    let stages: Vec<RankingStage> = refined
-        .events
-        .iter()
-        .filter_map(|event| match event {
-            RankingEvent::Stage(stage) if stage.emission == Emission::Refined => Some(stage.stage),
-            _ => None,
-        })
-        .collect();
-    let diversify = stages
-        .iter()
-        .position(|stage| *stage == RankingStage::Diversify)
-        .expect("diversity ran");
-    let snippets = stages
-        .iter()
-        .position(|stage| *stage == RankingStage::Snippets)
-        .expect("snippets ran");
-    assert!(diversify < snippets, "snippets must follow diversity");
+#[test]
+fn a_cancelled_search_stops_in_the_snippet_stage_of_the_first_lists() {
+    // SPEC-0011-R17: the token is cancelled at the last read before the
+    // snippets of one list, and that list is not delivered.
+    for (point, delivered) in [
+        (CancelPoint::Hydrate, vec![]),
+        (CancelPoint::Digests, vec![Emission::Instant]),
+    ] {
+        let token = CancelToken::new();
+        let store = long_store().with_cancel(token.clone(), point);
+        let mut collector = EmissionCollector::default();
+        let error = run_lists(
+            &store,
+            "orçamento",
+            &RankingConfig::default(),
+            Some(&token),
+            &seeky_search::SnippetWiring::none(),
+            &mut collector,
+        )
+        .expect_err("cancelled");
+        assert!(matches!(error, RankingError::Cancelled), "{point:?}");
+        let emissions: Vec<Emission> = collector
+            .emissions
+            .iter()
+            .map(|list| list.emission)
+            .collect();
+        assert_eq!(emissions, delivered, "{point:?}");
+    }
 }
 
 #[test]
@@ -2735,13 +3046,7 @@ fn snippet_knobs_are_threaded_from_config() {
     // cap are all observable in the hit list.
     let store = long_store();
     let environment = QueryEnvironment::default();
-    let base = RankingConfig {
-        diversity: DiversityConfig {
-            enabled: false,
-            ..DiversityConfig::default()
-        },
-        ..RankingConfig::default()
-    };
+    let base = RankingConfig::default();
     let outcome =
         run_ranking_in(&store, "orçamento", None, 3, &base, &environment).expect("search");
     let base_len = outcome.hits[0].snippet.chars().count();
@@ -2803,11 +3108,10 @@ fn filter_report_returned_counts_the_emitted_hits() {
             lexical: 8,
             dense: 0,
             visual: 0,
+            passages_per_document: 8,
         },
         document: DocumentConfig {
-            enabled: true,
             passages_per_document: 1,
-            ..DocumentConfig::default()
         },
         ..RankingConfig::default()
     };
@@ -2829,7 +3133,7 @@ fn filter_report_returned_counts_the_emitted_hits() {
 
 #[test]
 fn dedupe_never_resurrects_filtered_document() {
-    // SPEC-0010-R20: "a" is the top-scored member of an exact-duplicate pair
+    // SPEC-0010-R20: "a" is the top-scored member of a near-duplicate pair
     // and would be the canonical result, but the request filter excludes it.
     // The backends ignore the filter (no pushdown), so the pipeline's own
     // filter must keep "a" out of the hits, the documents, and every dedupe
@@ -2840,9 +3144,11 @@ fn dedupe_never_resurrects_filtered_document() {
         context(3, "b", 0, 10, "md"),
         context(4, "c", 0, 10, "md"),
     ];
+    // The near rule pairs equal extensions only, so both are recorded as one;
+    // the filter reads the passages, where "a" is a text file.
     let digests = std::collections::HashMap::from([
-        ("a".to_string(), identity("a", [7; 32], 7, "txt")),
-        ("b".to_string(), identity("b", [7; 32], 7, "md")),
+        ("a".to_string(), identity("a", [7; 32], 7, "md")),
+        ("b".to_string(), identity("b", [8; 32], 7, "md")),
     ]);
     let store = FakeStore::new(
         chunks,
@@ -2858,18 +3164,12 @@ fn dedupe_never_resurrects_filtered_document() {
             lexical: 8,
             dense: 0,
             visual: 0,
-        },
-        document: DocumentConfig {
-            enabled: true,
-            ..DocumentConfig::default()
+            passages_per_document: 8,
         },
         dedupe: DedupeConfig {
             enabled: true,
+            simhash_hamming_threshold: Some(0),
             ..DedupeConfig::default()
-        },
-        diversity: DiversityConfig {
-            enabled: true,
-            ..DiversityConfig::default()
         },
         rerank: RerankConfig {
             enabled: false,
@@ -3019,6 +3319,7 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
             Some(seeky_search::DenseQuery {
                 vector: self.0.clone(),
                 timing: None,
+                usual_difference: None,
             })
         }
     }
@@ -3037,19 +3338,16 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
     let vector_index = FakeVector { store: &store };
     let filename = FakeFilename { store: &store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        vector: Some(&vector_index),
-        filename: Some(&filename),
+        lexical: IndexState::Ready(&lexical),
+        vector: IndexState::Ready(&vector_index),
+        filename: IndexState::Ready(&filename),
     };
     let params = SearchParameters {
         query: "build log",
+        typing: false,
         query_vector: None,
+        usual_difference: None,
         limit: 4,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
@@ -3088,7 +3386,7 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
     }
 
     // Quoted phrase (SPEC-0010-R14): chunk 5 contains the exact phrase even
-    // though chunk 3 had a higher fused score; the collapsed hit selects chunk 5.
+    // though chunk 3 had a higher score before it; the collapsed hit selects chunk 5.
     let phrase_outcome = run_ranking(
         &store,
         "\"exact build error\"",
@@ -3110,72 +3408,6 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
 }
 
 #[test]
-fn reranked_negative_logit_is_not_overridden_by_unscored_sibling_chunk() {
-    // SPEC-0010-R9 / R49: when a cross-encoder scores one passage of a
-    // multi-chunk document with a negative logit, collapsing to one hit per
-    // document must keep the reranked passage instead of falling back to an
-    // unscored sibling chunk's positive RRF score.
-    struct NegativeReranker {
-        descriptor: ActiveModelDescriptor,
-    }
-    impl CrossEncoderReranker for NegativeReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
-                .iter()
-                .map(|text| if text.contains("chunk 1") { -2.0 } else { -1.0 })
-                .collect())
-        }
-    }
-    let store = small_store();
-    let config = RankingConfig {
-        rerank: RerankConfig {
-            enabled: true,
-            passages_per_document: 1,
-            ..RerankConfig::default()
-        },
-        ..RankingConfig::default()
-    };
-    let reranker = NegativeReranker {
-        descriptor: OrdinalReranker::new().descriptor,
-    };
-    let cache = RerankCache::new(64);
-    let outcome = run_ranking_reranked(
-        &store,
-        "chunk",
-        Some(&dense_vec(3)),
-        10,
-        &config,
-        &RerankWiring {
-            reranker: Some(&reranker),
-            cache: Some(&cache),
-            per_pair_ms: None,
-            clock: None,
-            cost_sink: None,
-        },
-    )
-    .expect("reranked");
-    let doc_a_hits: Vec<_> = outcome
-        .hits
-        .iter()
-        .filter(|hit| hit.doc_id == "a")
-        .collect();
-    assert_eq!(doc_a_hits.len(), 1, "doc a appears once");
-    assert_eq!(
-        doc_a_hits[0].chunk_id, 1,
-        "scored chunk 1 (-2.0) must not be replaced by unscored chunk 2 (+RRF)"
-    );
-}
-
-#[test]
 fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel() {
     use seeky_search::{
         DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
@@ -3193,21 +3425,16 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
             Some(DenseQuery {
                 vector: dense_vec(3),
                 timing: None,
+                usual_difference: None,
             })
         }
     }
 
     struct RecordingObserver {
         payloads: Vec<EmissionPayload>,
-        cancel_on_instant: Option<CancelToken>,
     }
     impl EmissionObserver for RecordingObserver {
         fn emit(&mut self, payload: EmissionPayload) -> bool {
-            if payload.emission == Emission::Instant
-                && let Some(token) = &self.cancel_on_instant
-            {
-                token.cancel();
-            }
             self.payloads.push(payload);
             true
         }
@@ -3220,20 +3447,17 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
     let vector = FakeVector { store: &store };
     let params = SearchParameters {
         query: "chunk text",
+        typing: false,
         query_vector: None,
+        usual_difference: None,
         limit: 5,
-        candidate_depths: CandidateDepths {
-            filename: 10,
-            lexical: 10,
-            dense: 10,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
         first_stage: FirstStage {
-            lexical: Some(&lexical),
-            filename: Some(&filename),
-            vector: Some(&vector),
+            lexical: IndexState::Ready(&lexical),
+            filename: IndexState::Ready(&filename),
+            vector: IndexState::Ready(&vector),
         },
         hydration: &store,
         dedupe_hydration: None,
@@ -3247,7 +3471,6 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
     };
     let mut observer = RecordingObserver {
         payloads: Vec::new(),
-        cancel_on_instant: None,
     };
     let mut options = ProgressiveOptions {
         observer: &mut observer,
@@ -3291,14 +3514,21 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
         refined.stages
     );
 
-    // 2. Cancellation triggered during Instant must prevent dense embedding from running.
+    // 2. Cancellation during the quick list, while the model is still busy:
+    // its vector is used for nothing, so the vectors are not scanned (R83).
     let cancel = CancelToken::new();
-    let mut dense_cancelled = CountingDense {
-        calls: AtomicUsize::new(0),
+    let scans = store.dense_calls.load(Ordering::SeqCst);
+    let (release, released) = channel();
+    let mut dense_cancelled = SignallingDense {
+        release: Some(released),
+        ..SignallingDense::default()
     };
-    let mut cancel_observer = RecordingObserver {
-        payloads: Vec::new(),
-        cancel_on_instant: Some(cancel.clone()),
+    let mut cancel_observer = AtInstant {
+        at_instant: || {
+            cancel.cancel();
+            release.send(()).expect("the model waits");
+        },
+        emissions: Vec::new(),
     };
     let mut cancel_options = ProgressiveOptions {
         observer: &mut cancel_observer,
@@ -3318,10 +3548,11 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
     )
     .expect_err("cancelled after instant");
     assert!(matches!(err, RankingError::Cancelled));
+    assert_eq!(cancel_observer.emissions.len(), 1, "only the quick list");
     assert_eq!(
-        dense_cancelled.calls.load(Ordering::SeqCst),
-        0,
-        "dense_query must not run after cancellation"
+        store.dense_calls.load(Ordering::SeqCst),
+        scans,
+        "no scan after cancellation"
     );
 }
 
@@ -3351,7 +3582,7 @@ impl seeky_core::SnippetScorer for CountingScorer {
 
     fn score_sentences(
         &self,
-        _query: &str,
+        _query: &seeky_core::SnippetQuery<'_>,
         sentences: &[&str],
         _options: seeky_core::SnippetOptions,
         _cancel: &CancelToken,
@@ -3430,19 +3661,16 @@ fn reranked_emission_reuses_refined_snippets_for_unchanged_hits() {
     let lexical = FakeLexical { store: &store };
     let filename = FakeFilename { store: &store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: None,
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Off,
     };
     let params = SearchParameters {
         query: "chunk",
+        typing: false,
         query_vector: None,
+        usual_difference: None,
         limit: 4,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
@@ -3502,7 +3730,7 @@ fn reranked_emission_reuses_refined_snippets_for_unchanged_hits() {
 }
 
 /// SPEC-0002 §10.4.4, R5: the reranked emission's telemetry covers the stages
-/// that emission executes — `Rerank`, `Reaggregate`, `Diversify` — in canonical
+/// that emission executes — `Rerank`, `Reaggregate` — in canonical
 /// order, so a benchmark can report where the reranked latency goes instead of
 /// only the total.
 #[test]
@@ -3530,19 +3758,16 @@ fn reranked_emission_reports_its_own_stages_in_telemetry() {
     let lexical = FakeLexical { store: &store };
     let filename = FakeFilename { store: &store };
     let first_stage = FirstStage {
-        lexical: Some(&lexical),
-        filename: Some(&filename),
-        vector: None,
+        lexical: IndexState::Ready(&lexical),
+        filename: IndexState::Ready(&filename),
+        vector: IndexState::Off,
     };
     let params = SearchParameters {
         query: "chunk",
+        typing: false,
         query_vector: None,
+        usual_difference: None,
         limit: 4,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
@@ -3581,11 +3806,7 @@ fn reranked_emission_reports_its_own_stages_in_telemetry() {
     let stages: Vec<SearchStage> = reranked.stages.iter().map(|timing| timing.stage).collect();
     assert_eq!(
         stages,
-        vec![
-            SearchStage::Rerank,
-            SearchStage::Reaggregate,
-            SearchStage::Diversify
-        ],
+        vec![SearchStage::Rerank, SearchStage::Reaggregate],
         "the reranked emission reports only its own stages, in canonical order"
     );
     assert!(
@@ -3649,20 +3870,17 @@ fn reranker_receives_doc_context_without_leaking_into_snippets() {
     let filename = FakeFilename { store: &store };
     let params = SearchParameters {
         query: "luznorte march 2026",
+        typing: false,
         query_vector: Some(&[1.0, 0.0, 0.0, 0.0]),
+        usual_difference: None,
         limit: 5,
-        candidate_depths: CandidateDepths {
-            filename: config.candidate.filename,
-            lexical: config.candidate.lexical,
-            dense: config.candidate.dense,
-        },
         filter: None,
         filter_support: FilterSupport::FULL,
         allowed_files: None,
         first_stage: FirstStage {
-            lexical: Some(&lexical),
-            vector: Some(&vector_index),
-            filename: Some(&filename),
+            lexical: IndexState::Ready(&lexical),
+            vector: IndexState::Ready(&vector_index),
+            filename: IndexState::Ready(&filename),
         },
         hydration: &store,
         dedupe_hydration: Some(&store),
@@ -3773,584 +3991,765 @@ fn reranker_prepends_doc_context_before_truncation_budget() {
 }
 
 #[test]
-fn reranked_negative_logits_never_sink_below_unreranked_tail() {
-    // SPEC-0010-R49 / ADR-0081: when a cross-encoder scores the top-10 prefix
-    // with signed negative logits while tail documents (#11..#16) retain
-    // positive stage-1 RRF scores, every reranked document must remain
-    // strictly above every unreranked tail document.
-    struct AllNegativeReranker {
-        descriptor: ActiveModelDescriptor,
-    }
-    impl CrossEncoderReranker for AllNegativeReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
+fn typing_reaches_the_analysis_of_every_pass() {
+    // SPEC-0002-R75: the blocking pass of the engine's calls, and every
+    // emission of a session, read the query as typed.
+    let store = small_store();
+    let config = RankingConfig {
+        rerank: RerankConfig {
+            enabled: true,
+            ..RerankConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let reranker = OrdinalReranker::new();
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        cache: None,
+        per_pair_ms: None,
+        clock: None,
+        cost_sink: None,
+    };
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    for typing in [false, true] {
+        let params = SearchParameters {
+            query: "chunk text",
+            typing,
+            query_vector: None,
+            usual_difference: None,
+            limit: 4,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
+            },
+            hydration: &store,
+            dedupe_hydration: Some(&store),
+            telemetry: false,
+        };
+
+        let outcome = seeky_search::search_with_ranking_reranked(&params, &config, None, &wiring)
+            .expect("blocking pass");
+        let last = outcome.analysis.concepts.last().expect("a word");
+        assert_eq!(last.start == seeky_core::WordStart::Typing, typing);
+
+        let mut collector = EmissionCollector::default();
+        let mut dense = seeky_search::NoDenseQuery;
+        let mut options = seeky_search::ProgressiveOptions {
+            observer: &mut collector,
+            dense: &mut dense,
+            stop_after: None,
+            started: std::time::Instant::now(),
+            handoff: None,
+        };
+        search_with_ranking_progressive_in(
+            &params,
+            &config,
+            None,
+            &QueryEnvironment::default(),
+            &wiring,
+            &seeky_search::SnippetWiring::none(),
+            &mut options,
+        )
+        .expect("progressive pass");
+        collector.emission(Emission::Reranked);
+        for payload in &collector.emissions {
+            let marks: Vec<(&str, bool)> = payload
+                .marks
                 .iter()
-                .map(|text| if text.contains("doc-00") { -1.5 } else { -6.0 })
-                .collect())
+                .map(|mark| (mark.text.as_str(), mark.start))
+                .collect();
+            assert_eq!(marks.first(), Some(&("chunk", false)), "{marks:?}");
+            assert!(marks.contains(&("text", typing)), "{marks:?}");
         }
+    }
+}
+
+// ---- The search by meaning beside the first searches (SPEC-0002-R82) and
+// reads that were stopped (SPEC-0006-R78) ----
+
+/// A bound for a signal that has to come; no test sleeps to synchronize.
+const SIGNAL: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A model that counts its calls, says when it is asked, and can hold its
+/// answer until it is released.
+#[derive(Default)]
+struct SignallingDense {
+    asked: Option<Sender<()>>,
+    release: Option<Receiver<()>>,
+    calls: AtomicUsize,
+}
+
+impl seeky_search::DenseQuerySource for SignallingDense {
+    fn dense_query(&mut self) -> Option<seeky_search::DenseQuery> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(asked) = &self.asked {
+            asked.send(()).expect("the test waits");
+        }
+        if let Some(release) = &self.release {
+            release.recv_timeout(SIGNAL).expect("released");
+        }
+        Some(seeky_search::DenseQuery {
+            vector: dense_vec(3),
+            timing: None,
+            usual_difference: None,
+        })
+    }
+}
+
+/// The vectors of the fake store, saying when they were scanned.
+struct SignallingVector<'a> {
+    inner: FakeVector<'a>,
+    scanned: Sender<()>,
+}
+
+impl VectorIndex for SignallingVector<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        self.inner.descriptor()
     }
 
-    let mut chunks = Vec::new();
-    let mut lexical = Vec::new();
-    let mut dense = Vec::new();
-    for i in 0..16_i64 {
-        let mut ctx = context(i + 1, &format!("doc-{i:02}"), 0, 40, "pdf");
-        ctx.text = format!("chunk text for doc-{i:02}");
-        chunks.push(ctx);
-        lexical.push((i + 1, (20 - i) as f64));
-        dense.push((i + 1, vec![1.0 - (i as f32 * 0.02), 0.1, 0.0, 0.0]));
+    fn space(&self) -> &VectorSpace {
+        self.inner.space()
     }
-    let store = FakeStore::new(chunks, lexical, vec![(1, 1)], dense, true);
-    let mut config = RankingConfig::default();
-    config.rerank.enabled = true;
-    config.rerank.documents = 10;
-    config.rerank.passages_per_document = 1;
-    config.rerank.max_pairs = 10;
-    let reranker = AllNegativeReranker {
-        descriptor: OrdinalReranker::new().descriptor,
+
+    fn search(
+        &self,
+        query: &QueryVector<'_>,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<UnitRef>>, IndexError> {
+        let hits = self.inner.search(query, filter, limit);
+        self.scanned.send(()).expect("the test waits");
+        hits
+    }
+}
+
+/// Collects the lists and runs `at_instant` while the quick list is handed over.
+struct AtInstant<F: FnMut()> {
+    at_instant: F,
+    emissions: Vec<seeky_search::EmissionPayload>,
+}
+
+impl<F: FnMut()> seeky_search::EmissionObserver for AtInstant<F> {
+    fn emit(&mut self, payload: seeky_search::EmissionPayload) -> bool {
+        if payload.emission == Emission::Instant {
+            (self.at_instant)();
+        }
+        self.emissions.push(payload);
+        true
+    }
+}
+
+/// One progressive pass over the fake store with the given vectors.
+fn beside_pass(
+    store: &FakeStore,
+    config: &RankingConfig,
+    vector: IndexState<'_, dyn VectorIndex + '_>,
+    dense: &mut dyn seeky_search::DenseQuerySource,
+    observer: &mut dyn seeky_search::EmissionObserver,
+    stop_after: Option<Emission>,
+    allowed: Option<&FileSet>,
+) -> RankingOutcome {
+    let lexical = FakeLexical { store };
+    let filename = FakeFilename { store };
+    let filter = ResolvedFilter {
+        extensions: vec!["txt".to_string()],
+        ..ResolvedFilter::default()
     };
-    let outcome = run_ranking_reranked(
-        &store,
-        "chunk",
-        Some(&[1.0, 0.1, 0.0, 0.0]),
-        16,
-        &config,
-        &RerankWiring {
-            reranker: Some(&reranker),
-            cache: None,
-            per_pair_ms: None,
-            clock: None,
-            cost_sink: None,
+    let params = SearchParameters {
+        query: "chunk text",
+        typing: false,
+        query_vector: None,
+        usual_difference: None,
+        limit: 5,
+        filter: allowed.map(|_| &filter),
+        filter_support: FilterSupport::FULL,
+        allowed_files: allowed,
+        first_stage: FirstStage {
+            lexical: IndexState::Ready(&lexical),
+            filename: IndexState::Ready(&filename),
+            vector,
         },
+        hydration: store,
+        dedupe_hydration: Some(store),
+        telemetry: false,
+    };
+    let mut options = seeky_search::ProgressiveOptions {
+        observer,
+        dense,
+        stop_after,
+        started: std::time::Instant::now(),
+        handoff: None,
+    };
+    search_with_ranking_progressive_in(
+        &params,
+        config,
+        None,
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        &seeky_search::SnippetWiring::none(),
+        &mut options,
     )
-    .expect("reranked");
-    assert!(outcome.rerank.is_applied());
-    assert_eq!(outcome.hits.len(), 16);
-    assert_eq!(
-        outcome.hits[0].doc_id, "doc-00",
-        "highest reranked doc (-1.5) must lead even with a negative logit"
+    .expect("progressive pass")
+}
+
+// SPEC-0002-R82: the query is embedded, and the vectors are scanned, while the
+// quick list is still to be sent.
+#[test]
+fn the_dense_stage_starts_before_the_quick_list_is_sent() {
+    let store = small_store();
+    let (asked_tx, asked) = channel();
+    let (scanned_tx, scanned) = channel();
+    let vector = SignallingVector {
+        inner: FakeVector { store: &store },
+        scanned: scanned_tx,
+    };
+    let mut dense = SignallingDense {
+        asked: Some(asked_tx),
+        ..SignallingDense::default()
+    };
+    let mut observer = AtInstant {
+        at_instant: || {
+            asked
+                .recv_timeout(SIGNAL)
+                .expect("the embedding started before the quick list was sent");
+            scanned
+                .recv_timeout(SIGNAL)
+                .expect("the scan does not wait for the quick list");
+        },
+        emissions: Vec::new(),
+    };
+
+    beside_pass(
+        &store,
+        &RankingConfig::default(),
+        IndexState::Ready(&vector),
+        &mut dense,
+        &mut observer,
+        None,
+        None,
     );
-    let top10_ids: std::collections::HashSet<&str> = outcome.hits[..10]
-        .iter()
-        .map(|h| h.doc_id.as_str())
-        .collect();
-    for i in 0..10 {
-        let expected = format!("doc-{i:02}");
+
+    assert!(observer.emissions.last().expect("a list").semantic_used);
+}
+
+// SPEC-0002-R82: nothing is embedded for a pass that cannot use the vector.
+#[test]
+fn a_pass_that_ends_at_instant_embeds_nothing() {
+    let store = small_store();
+    let vector = FakeVector { store: &store };
+    let ready: IndexState<'_, dyn VectorIndex + '_> = IndexState::Ready(&vector);
+    let no_file = FileSet::default();
+    for (case, vector, stop_after, allowed) in [
+        ("ends at Instant", ready, Some(Emission::Instant), None),
+        ("no file can answer", ready, None, Some(&no_file)),
+        ("no vectors", IndexState::Off, None, None),
+    ] {
+        let mut dense = SignallingDense::default();
+        let mut observer = EmissionCollector::default();
+        beside_pass(
+            &store,
+            &RankingConfig::default(),
+            vector,
+            &mut dense,
+            &mut observer,
+            stop_after,
+            allowed,
+        );
+        assert_eq!(dense.calls.load(Ordering::SeqCst), 0, "{case}");
         assert!(
-            top10_ids.contains(expected.as_str()),
-            "reranked doc {expected} must stay in top 10, got {:?}",
-            outcome
-                .hits
-                .iter()
-                .map(|h| (&h.doc_id, h.score))
-                .collect::<Vec<_>>()
+            observer.emissions.iter().all(|list| !list.semantic_used),
+            "{case}"
         );
     }
-    assert!(
-        outcome.hits[9].score > outcome.hits[10].score,
-        "lowest reranked hit ({}) must strictly exceed highest unreranked tail hit ({})",
-        outcome.hits[9].score,
-        outcome.hits[10].score
-    );
 }
 
-#[test]
-fn reranked_multi_passage_doc_ignores_unscored_sibling_rrf_in_reaggregate() {
-    // SPEC-0010-R49 / ADR-0081: inside a multi-passage reranked document,
-    // `p_max` and `p_topk` must read only scored passages so an unscored
-    // sibling chunk's positive RRF score never overrides a negative logit.
-    struct SelectiveReranker {
-        descriptor: ActiveModelDescriptor,
-    }
-    impl CrossEncoderReranker for SelectiveReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
-                .iter()
-                .map(|text| {
-                    if text.contains("single-doc") {
-                        -1.0
-                    } else {
-                        -8.0
-                    }
-                })
-                .collect())
-        }
-    }
-
-    let mut c1 = context(1, "multi-doc", 0, 30, "pdf");
-    c1.text = "chunk multi-doc passage 0".into();
-    let mut c2 = context(2, "multi-doc", 30, 60, "pdf");
-    c2.text = "chunk multi-doc passage 1".into();
-    let mut c3 = context(3, "single-doc", 0, 30, "pdf");
-    c3.text = "chunk single-doc passage 0".into();
-    let store = FakeStore::new(
-        vec![c1, c2, c3],
-        vec![(1, 3.0), (2, 2.5), (3, 2.0)],
-        vec![],
-        vec![(1, dense_vec(3)), (2, dense_vec(2)), (3, dense_vec(2))],
-        true,
-    );
-    let mut config = RankingConfig::default();
-    config.rerank.enabled = true;
-    config.rerank.passages_per_document = 1;
-    let reranker = SelectiveReranker {
-        descriptor: OrdinalReranker::new().descriptor,
-    };
-    let outcome = run_ranking_reranked(
-        &store,
-        "chunk",
-        Some(&dense_vec(3)),
-        10,
-        &config,
-        &RerankWiring {
-            reranker: Some(&reranker),
-            cache: None,
-            per_pair_ms: None,
-            clock: None,
-            cost_sink: None,
-        },
-    )
-    .expect("reranked");
-    assert_eq!(
-        outcome.hits[0].doc_id, "single-doc",
-        "single-doc (-1.0) must beat multi-doc (-8.0) instead of multi-doc being rescued by unscored sibling RRF"
-    );
+/// The full text of the fake store, cancelling the search while it resolves the
+/// exact set of an AND query, which is before anything else starts.
+struct CancelsAtTheExactSet<'a> {
+    inner: FakeLexical<'a>,
+    token: &'a CancelToken,
 }
 
-#[test]
-fn reranked_hit_collapse_preserves_reaggregate_document_score_order() {
-    // SPEC-0010-R49 / ADR-0081: `collapse_to_document_hits` on the Reranked
-    // emission must emit `document.score` rather than raw passage `best.score`
-    // so document-level signals (`title`, `coverage`, `consensus`) are honored.
-    struct CloseLogitReranker {
-        descriptor: ActiveModelDescriptor,
-    }
-    impl CrossEncoderReranker for CloseLogitReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            // Give doc-a slightly lower logit than doc-b, but doc-a has title +
-            // full consensus + full coverage while doc-b has no title match.
-            Ok(passages
-                .iter()
-                .map(|text| {
-                    if text.contains("doc-a") {
-                        0.49
-                    } else if text.contains("doc-b") {
-                        0.50
-                    } else {
-                        -2.0
-                    }
-                })
-                .collect())
-        }
+impl LexicalIndex for CancelsAtTheExactSet<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        self.inner.descriptor()
     }
 
-    let mut ca = context(1, "doc-a", 0, 30, "pdf");
-    ca.text = "alpha beta doc-a".into();
-    let mut cb = context(2, "doc-b", 0, 30, "pdf");
-    cb.text = "alpha doc-b".into();
-    let mut cc = context(3, "doc-c", 0, 30, "pdf");
-    cc.text = "alpha doc-c".into();
-    let store = FakeStore::new(
-        vec![ca, cb, cc],
-        vec![(1, 3.0), (2, 2.0), (3, 1.0)],
-        vec![(1, 1)],
-        vec![(1, dense_vec(3)), (2, dense_vec(2)), (3, dense_vec(1))],
-        true,
-    );
-    let mut config = RankingConfig::default();
-    config.rerank.enabled = true;
-    let reranker = CloseLogitReranker {
-        descriptor: OrdinalReranker::new().descriptor,
+    fn search(
+        &self,
+        query: &LexicalQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<LexicalAnswer, IndexError> {
+        self.inner.search(query, filter, limit)
+    }
+
+    fn matching_files(
+        &self,
+        _expr: &seeky_core::BooleanExpr,
+        _filter: UnitFilter<'_>,
+    ) -> std::result::Result<Option<FileSet>, IndexError> {
+        self.token.cancel();
+        Ok(None)
+    }
+}
+
+// SPEC-0002-R82, R83: a search that was cancelled starts no embedding.
+#[test]
+fn a_cancelled_pass_starts_no_embedding() {
+    let store = small_store();
+    let token = CancelToken::new();
+    let lexical = CancelsAtTheExactSet {
+        inner: FakeLexical { store: &store },
+        token: &token,
     };
-    let outcome = run_ranking_reranked(
-        &store,
-        "alpha beta",
-        Some(&dense_vec(3)),
-        10,
-        &config,
-        &RerankWiring {
-            reranker: Some(&reranker),
-            cache: None,
-            per_pair_ms: None,
-            clock: None,
-            cost_sink: None,
+    let vector = FakeVector { store: &store };
+    let params = SearchParameters {
+        query: "chunk AND text",
+        typing: false,
+        query_vector: None,
+        usual_difference: None,
+        limit: 5,
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: FirstStage {
+            lexical: IndexState::Ready(&lexical),
+            filename: IndexState::Off,
+            vector: IndexState::Ready(&vector),
         },
-    )
-    .expect("reranked");
-    let expected_doc_order: Vec<&str> = outcome
-        .documents
+        hydration: &store,
+        dedupe_hydration: None,
+        telemetry: false,
+    };
+    let mut observer = EmissionCollector::default();
+    let mut dense = SignallingDense::default();
+    let mut options = seeky_search::ProgressiveOptions {
+        observer: &mut observer,
+        dense: &mut dense,
+        stop_after: None,
+        started: std::time::Instant::now(),
+        handoff: None,
+    };
+
+    let pass = search_with_ranking_progressive_in(
+        &params,
+        &RankingConfig::default(),
+        Some(&token),
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        &seeky_search::SnippetWiring::none(),
+        &mut options,
+    );
+
+    assert!(matches!(pass, Err(RankingError::Cancelled)), "{pass:?}");
+    assert_eq!(dense.calls.load(Ordering::SeqCst), 0);
+}
+
+/// The fake store, releasing the model when the pass lets go of its reads.
+struct ReleasesTheModel<'a> {
+    store: &'a FakeStore,
+    release: Sender<()>,
+}
+
+impl Hydration for ReleasesTheModel<'_> {
+    fn hydrate(&self, ids: &[PassageId]) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.store.hydrate(ids)
+    }
+
+    fn hydrate_files(
+        &self,
+        files: &[FileId],
+    ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.store.hydrate_files(files)
+    }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> std::result::Result<FileSet, StoreError> {
+        self.store.matching_files(filter)
+    }
+
+    fn release_reads(&self) {
+        self.release.send(()).expect("the model waits");
+    }
+}
+
+// SPEC-0002-R31: a pass that fails before its first list also lets go of its
+// reads before it waits for the model.
+#[test]
+fn a_pass_lets_go_of_its_reads_before_it_waits_for_the_model() {
+    let store = small_store();
+    let stopped = Stopped {
+        store: &store,
+        at: Read::Names,
+    };
+    let vector = FakeVector { store: &store };
+    let (release, released) = channel();
+    let hydration = ReleasesTheModel {
+        store: &store,
+        release,
+    };
+    let params = SearchParameters {
+        query: "chunk text",
+        typing: false,
+        query_vector: None,
+        usual_difference: None,
+        limit: 5,
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: FirstStage {
+            lexical: IndexState::Off,
+            filename: IndexState::Ready(&stopped),
+            vector: IndexState::Ready(&vector),
+        },
+        hydration: &hydration,
+        dedupe_hydration: None,
+        telemetry: false,
+    };
+    // The model answers only after the reads are let go.
+    let mut dense = SignallingDense {
+        release: Some(released),
+        ..SignallingDense::default()
+    };
+    let mut observer = EmissionCollector::default();
+    let mut options = seeky_search::ProgressiveOptions {
+        observer: &mut observer,
+        dense: &mut dense,
+        stop_after: None,
+        started: std::time::Instant::now(),
+        handoff: None,
+    };
+
+    let pass = search_with_ranking_progressive_in(
+        &params,
+        &RankingConfig::default(),
+        None,
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        &seeky_search::SnippetWiring::none(),
+        &mut options,
+    );
+
+    assert!(matches!(pass, Err(RankingError::Cancelled)), "{pass:?}");
+    assert!(observer.emissions.is_empty());
+}
+
+/// What a list says, without the times it took.
+fn without_times(emissions: &[seeky_search::EmissionPayload]) -> Vec<String> {
+    emissions
         .iter()
-        .map(|d| d.doc_id.as_str())
-        .collect();
-    let hit_doc_order: Vec<&str> = outcome.hits.iter().map(|h| h.doc_id.as_str()).collect();
-    assert_eq!(
-        hit_doc_order, expected_doc_order,
-        "reranked hits must preserve Reaggregate document.score ordering"
+        .map(|list| {
+            let events: Vec<String> = list
+                .events
+                .iter()
+                .map(|event| match event {
+                    RankingEvent::Stage(stage) => format!(
+                        "{:?} {:?} {:?} {:?} {:?}",
+                        stage.emission, stage.stage, stage.switch, stage.items_in, stage.items_out
+                    ),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            format!(
+                "{:?} {} {} {:?} {:?} {:?} {:?} {events:?}",
+                list.emission,
+                list.is_final,
+                list.semantic_used,
+                list.hits,
+                list.snippets,
+                list.depth,
+                list.filter,
+            )
+        })
+        .collect()
+}
+
+// SPEC-0002-R82, R37: when the model answers does not change what the lists say.
+#[test]
+fn an_early_embedding_changes_no_list() {
+    let store = small_store();
+    let config = RankingConfig::default();
+
+    // One after the other: the model answers after the quick list.
+    let (release, released) = channel();
+    let mut late = SignallingDense {
+        release: Some(released),
+        ..SignallingDense::default()
+    };
+    let mut after = AtInstant {
+        at_instant: || release.send(()).expect("the model waits"),
+        emissions: Vec::new(),
+    };
+    let vector = FakeVector { store: &store };
+    beside_pass(
+        &store,
+        &config,
+        IndexState::Ready(&vector),
+        &mut late,
+        &mut after,
+        None,
+        None,
     );
+
+    // Beside: the scan is over before the quick list is sent.
+    let (scanned_tx, scanned) = channel();
+    let signalling = SignallingVector {
+        inner: FakeVector { store: &store },
+        scanned: scanned_tx,
+    };
+    let mut early = SignallingDense::default();
+    let mut before = AtInstant {
+        at_instant: || scanned.recv_timeout(SIGNAL).expect("scanned"),
+        emissions: Vec::new(),
+    };
+    beside_pass(
+        &store,
+        &config,
+        IndexState::Ready(&signalling),
+        &mut early,
+        &mut before,
+        None,
+        None,
+    );
+
+    assert_eq!(after.emissions.len(), 3);
     assert_eq!(
-        outcome.hits[0].doc_id, "doc-a",
-        "doc-a's title + coverage + consensus signals must win over a 0.01 raw logit gap"
+        without_times(&after.emissions),
+        without_times(&before.emissions)
     );
 }
 
-#[test]
-fn reranked_prefix_strictly_outranks_unreranked_tail_property() {
-    // SPEC-0010-R49 / ADR-0081 property: across varied signed logit ranges
-    // (all-negative, mixed, all-positive, tied) and tail sizes, every reranked
-    // document strictly outranks every unreranked tail document and all hit
-    // scores remain finite and in (0, 1].
-    struct TableReranker {
-        descriptor: ActiveModelDescriptor,
-        logits: Vec<f32>,
-    }
-    impl CrossEncoderReranker for TableReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
+/// The read of a search that the store stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Read {
+    Lexical,
+    MatchingFiles,
+    Names,
+    Vectors,
+    Passages,
+    Places,
+    Copies,
+    Digests,
+}
+
+/// The fake store with one read that answers as a stopped one does.
+struct Stopped<'a> {
+    store: &'a FakeStore,
+    at: Read,
+}
+
+impl Stopped<'_> {
+    fn index<T>(
+        &self,
+        read: Read,
+        answer: impl FnOnce() -> std::result::Result<T, IndexError>,
+    ) -> std::result::Result<T, IndexError> {
+        if self.at == read {
+            return Err(IndexError::Cancelled);
         }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
-                .iter()
-                .enumerate()
-                .map(|(i, _)| self.logits[i % self.logits.len()])
-                .collect())
-        }
+        answer()
     }
 
-    let logit_cases: &[&[f32]] = &[
-        &[-10.0, -9.0, -8.0, -7.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0],
-        &[-5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0],
-        &[-8.0, 0.0, 4.5, -0.1, -12.0, 9.2, -3.3, 0.01, -0.01, 2.0],
-        &[
-            0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008, 0.009, 0.010,
-        ],
-    ];
-    for (case_idx, logits) in logit_cases.iter().enumerate() {
-        let mut chunks = Vec::new();
-        let mut lexical = Vec::new();
-        let mut dense = Vec::new();
-        for i in 0..18_i64 {
-            let mut ctx = context(i + 1, &format!("d-{i:02}"), 0, 30, "txt");
-            ctx.text = format!("query term doc {i:02}");
-            chunks.push(ctx);
-            lexical.push((i + 1, (30 - i) as f64));
-            dense.push((i + 1, vec![1.0 - (i as f32 * 0.01), 0.1, 0.0, 0.0]));
+    fn row<T>(
+        &self,
+        read: Read,
+        answer: impl FnOnce() -> std::result::Result<T, StoreError>,
+    ) -> std::result::Result<T, StoreError> {
+        if self.at == read {
+            return Err(StoreError::Cancelled);
         }
-        let store = FakeStore::new(chunks, lexical, vec![], dense, true);
-        let mut config = RankingConfig::default();
-        config.rerank.enabled = true;
-        config.rerank.documents = 10;
-        config.rerank.max_pairs = 10;
-        let reranker = TableReranker {
-            descriptor: OrdinalReranker::new().descriptor,
-            logits: logits.to_vec(),
+        answer()
+    }
+}
+
+impl LexicalIndex for Stopped<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.store.lexical_descriptor
+    }
+
+    fn search(
+        &self,
+        query: &LexicalQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<LexicalAnswer, IndexError> {
+        self.index(Read::Lexical, || {
+            FakeLexical { store: self.store }.search(query, filter, limit)
+        })
+    }
+
+    fn matching_files(
+        &self,
+        _expr: &seeky_core::BooleanExpr,
+        _filter: UnitFilter<'_>,
+    ) -> std::result::Result<Option<FileSet>, IndexError> {
+        self.index(Read::MatchingFiles, || Ok(None))
+    }
+}
+
+impl FilenameIndex for Stopped<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.store.filename_descriptor
+    }
+
+    fn search(
+        &self,
+        query: &seeky_core::FilenameQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<NameAnswer, IndexError> {
+        self.index(Read::Names, || {
+            FakeFilename { store: self.store }.search(query, filter, limit)
+        })
+    }
+}
+
+impl VectorIndex for Stopped<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.store.vector_descriptor
+    }
+
+    fn space(&self) -> &VectorSpace {
+        &self.store.space
+    }
+
+    fn search(
+        &self,
+        query: &QueryVector<'_>,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<UnitRef>>, IndexError> {
+        self.index(Read::Vectors, || {
+            FakeVector { store: self.store }.search(query, filter, limit)
+        })
+    }
+}
+
+impl Hydration for Stopped<'_> {
+    fn hydrate(&self, ids: &[PassageId]) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.row(Read::Passages, || self.store.hydrate(ids))
+    }
+
+    fn hydrate_files(
+        &self,
+        files: &[FileId],
+    ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.store.hydrate_files(files)
+    }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> std::result::Result<FileSet, StoreError> {
+        self.store.matching_files(filter)
+    }
+
+    fn places(&self, units: &[UnitRef]) -> std::result::Result<Vec<UnitPlace>, StoreError> {
+        self.row(Read::Places, || self.store.places(units))
+    }
+}
+
+impl DedupeHydration for Stopped<'_> {
+    fn copy_groups(
+        &self,
+        names: &seeky_core::FilenameQuery,
+        units: &[UnitRef],
+        files: Option<&FileSet>,
+    ) -> std::result::Result<Vec<CopyGroup>, StoreError> {
+        self.row(Read::Copies, || self.store.copy_groups(names, units, files))
+    }
+
+    fn document_digests(
+        &self,
+        documents: &[String],
+    ) -> std::result::Result<Vec<DocumentDigest>, StoreError> {
+        self.row(Read::Digests, || self.store.document_digests(documents))
+    }
+}
+
+// SPEC-0006-R78: a read that was stopped ends the search as cancelled. It is
+// never an index that did not answer.
+#[test]
+fn an_interrupted_search_is_cancelled_not_degraded() {
+    let store = small_store();
+    let config = RankingConfig::default();
+    for at in [
+        Read::Lexical,
+        Read::MatchingFiles,
+        Read::Names,
+        Read::Vectors,
+        Read::Passages,
+        Read::Places,
+        Read::Copies,
+        Read::Digests,
+    ] {
+        let stopped = Stopped { store: &store, at };
+        let query = if at == Read::MatchingFiles {
+            "chunk AND text"
+        } else {
+            "chunk text"
         };
-        let outcome = run_ranking_reranked(
-            &store,
-            "query term",
-            Some(&[1.0, 0.1, 0.0, 0.0]),
-            18,
-            &config,
-            &RerankWiring {
-                reranker: Some(&reranker),
-                cache: None,
-                per_pair_ms: None,
-                clock: None,
-                cost_sink: None,
+        let vector = dense_vec(3);
+        let params = SearchParameters {
+            query,
+            typing: false,
+            query_vector: Some(&vector),
+            usual_difference: None,
+            limit: 5,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Ready(&stopped),
+                filename: IndexState::Ready(&stopped),
+                vector: IndexState::Ready(&stopped),
             },
-        )
-        .expect("reranked");
-        assert_eq!(outcome.hits.len(), 18, "case {case_idx}");
-        for hit in &outcome.hits {
+            hydration: &stopped,
+            dedupe_hydration: Some(&stopped),
+            telemetry: false,
+        };
+
+        let blocking = search_with_ranking(&params, &config, None);
+        assert!(
+            matches!(blocking, Err(RankingError::Cancelled)),
+            "{at:?}: {blocking:?}"
+        );
+
+        let mut observer = EmissionCollector::default();
+        let mut dense = SignallingDense::default();
+        let mut options = seeky_search::ProgressiveOptions {
+            observer: &mut observer,
+            dense: &mut dense,
+            stop_after: None,
+            started: std::time::Instant::now(),
+            handoff: None,
+        };
+        let progressive = search_with_ranking_progressive_in(
+            &SearchParameters {
+                query_vector: None,
+                ..params
+            },
+            &config,
+            None,
+            &QueryEnvironment::default(),
+            &RerankWiring::none(),
+            &seeky_search::SnippetWiring::none(),
+            &mut options,
+        );
+        assert!(
+            matches!(progressive, Err(RankingError::Cancelled)),
+            "{at:?}: {progressive:?}"
+        );
+        for list in &observer.emissions {
             assert!(
-                hit.score.is_finite() && hit.score > 0.0 && hit.score <= 1.0,
-                "case {case_idx}: hit score out of (0, 1]: {}",
-                hit.score
+                list.events
+                    .iter()
+                    .all(|event| !matches!(event, RankingEvent::Degraded { .. })),
+                "{at:?}: {:?}",
+                list.events
             );
         }
-        assert!(
-            outcome.hits[9].score > outcome.hits[10].score,
-            "case {case_idx}: boundary violated ({} <= {})",
-            outcome.hits[9].score,
-            outcome.hits[10].score
-        );
     }
-}
-
-#[test]
-fn rerank_depth_respects_configured_document_limit_and_band_order() {
-    // SPEC-0010-R49 (ADR-0083 S3.2): moving `(documents, max_pairs)` together
-    // to `(15, 15)` or `(20, 20)` reranks exactly that prefix (even promoting
-    // the last document of the reranked prefix to rank 1) and stitches the
-    // reranked prefix strictly above the unreranked tail.
-    struct PromoteLastReranker {
-        descriptor: ActiveModelDescriptor,
-        target_marker: String,
-    }
-    impl CrossEncoderReranker for PromoteLastReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
-                .iter()
-                .map(|text| {
-                    if text.contains(&self.target_marker) {
-                        5.0
-                    } else {
-                        -2.0
-                    }
-                })
-                .collect())
-        }
-    }
-
-    for depth in [15_usize, 20] {
-        let total = 25_usize;
-        let mut chunks = Vec::new();
-        let mut lexical = Vec::new();
-        let mut dense = Vec::new();
-        for i in 0..total as i64 {
-            let mut ctx = context(i + 1, &format!("d-{i:02}"), 0, 30, "txt");
-            ctx.text = format!("conceptual query doc-{i:02}");
-            chunks.push(ctx);
-            lexical.push((i + 1, (50 - i) as f64));
-            dense.push((i + 1, vec![1.0 - (i as f32 * 0.01), 0.1, 0.0, 0.0]));
-        }
-        let store = FakeStore::new(chunks, lexical, vec![], dense, true);
-        let mut config = RankingConfig::default();
-        config.rerank.enabled = true;
-        config.rerank.documents = depth;
-        config.rerank.passages_per_document = 1;
-        config.rerank.max_pairs = depth;
-        let promoted_marker = format!("doc-{:02}", depth - 1);
-        let reranker = PromoteLastReranker {
-            descriptor: OrdinalReranker::new().descriptor,
-            target_marker: promoted_marker,
-        };
-        let outcome = run_ranking_reranked(
-            &store,
-            "conceptual query about long documents",
-            Some(&[1.0, 0.1, 0.0, 0.0]),
-            total,
-            &config,
-            &RerankWiring {
-                reranker: Some(&reranker),
-                cache: None,
-                per_pair_ms: None,
-                clock: None,
-                cost_sink: None,
-            },
-        )
-        .expect("reranked");
-        assert_eq!(outcome.hits.len(), total, "depth {depth}");
-        // The last document inside the configured rerank prefix (`depth - 1`)
-        // was promoted to rank 1 by the cross-encoder.
-        assert_eq!(
-            outcome.hits[0].doc_id,
-            format!("d-{:02}", depth - 1),
-            "depth {depth}: document at fused rank {depth} must be reranked to #1"
-        );
-        // Every reranked prefix document stays strictly above the unreranked tail.
-        assert!(
-            outcome.hits[depth - 1].score > outcome.hits[depth].score,
-            "depth {depth}: band boundary violated ({} <= {})",
-            outcome.hits[depth - 1].score,
-            outcome.hits[depth].score
-        );
-        // Tail order starts with the first unreranked document (`d-{depth}`).
-        assert_eq!(
-            outcome.hits[depth].doc_id,
-            format!("d-{depth:02}"),
-            "depth {depth}: first tail document must remain at index {depth}"
-        );
-    }
-}
-
-#[test]
-fn non_reranked_emission_orders_by_document_score_when_enabled() {
-    // ADR-0083 S3.4: when `order_non_reranked_by_document_score` is off (the
-    // as-built default), non-reranked emissions order by raw `best.score`;
-    // when enabled, they order by `document.score` (`p_max 10 : title 1`) so
-    // a filename hit breaks near-ties in favor of the named file.
-    let mut c1 = context(1, "doc-a", 0, 30, "txt");
-    c1.text = "acordo fornecimento manutencao predial".into();
-    let mut c2 = context(2, "doc-b", 0, 30, "txt");
-    c2.text = "acordo fornecimento manutencao predial".into();
-    let mut c3 = context(3, "doc-c", 0, 30, "txt");
-    c3.text = "outra nota arquivo".into();
-
-    // `doc-a` is lexical #1 + dense #1; `doc-b` is lexical #8 + dense #2 +
-    // filename #1, anchored by `doc-c` at lexical #7 (lexical-only min anchor)
-    // so `doc-a` leads on raw fused `best.score` while `p_max 10 : title 1`
-    // promotes `doc-b` above `doc-a`.
-    let mut chunks = vec![c1, c2, c3];
-    for i in 4..=8_i64 {
-        let mut filler = context(i, &format!("doc-z{i}"), 0, 30, "txt");
-        filler.text = format!("filler note {i}");
-        chunks.push(filler);
-    }
-    let lexical = vec![
-        (1, 10.0), // doc-a at lexical #1
-        (4, 9.0),
-        (5, 8.0),
-        (6, 7.0),
-        (7, 6.0),
-        (8, 5.0),
-        (3, 4.0), // doc-c at lexical #7 (lexical-only anchor for min)
-        (2, 1.0), // doc-b at lexical #8
-    ];
-    let dense = vec![
-        (1, vec![1.0, 0.0, 0.0, 0.0]),   // doc-a at dense #1
-        (2, vec![0.99, 0.05, 0.0, 0.0]), // doc-b at dense #2
-        (4, vec![0.7, 0.5, 0.0, 0.0]),
-        (5, vec![0.6, 0.6, 0.0, 0.0]),
-        (6, vec![0.5, 0.7, 0.0, 0.0]),
-        (7, vec![0.4, 0.8, 0.0, 0.0]),
-        (8, vec![0.3, 0.9, 0.0, 0.0]),
-    ];
-    // Only `doc-b` (`file_id = 2, ordinal_zero_passage = 2`) has a filename hit.
-    let filename = vec![(2, 2_i64)];
-    let store = FakeStore::new(chunks, lexical, filename, dense, true);
-
-    let mut config_off = RankingConfig::default();
-    config_off.rerank.enabled = false;
-    config_off.document.order_non_reranked_by_document_score = false;
-    let outcome_off = run_ranking(
-        &store,
-        "acordo fornecimento manutencao predial copia",
-        Some(&[1.0, 0.0, 0.0, 0.0]),
-        8,
-        &config_off,
-        None,
-    )
-    .expect("off");
-    assert_eq!(
-        outcome_off.hits[0].doc_id, "doc-a",
-        "with switch off, higher fused best.score (doc-a) leads"
-    );
-
-    let mut config_on = config_off;
-    config_on.document.order_non_reranked_by_document_score = true;
-    let outcome_on = run_ranking(
-        &store,
-        "acordo fornecimento manutencao predial copia",
-        Some(&[1.0, 0.0, 0.0, 0.0]),
-        8,
-        &config_on,
-        None,
-    )
-    .expect("on");
-    assert_eq!(
-        outcome_on.hits[0].doc_id, "doc-b",
-        "with switch on, p_max 10 : title 1 document.score promotes filename-matched doc-b above doc-a"
-    );
-}
-
-#[test]
-fn reranked_cross_language_hit_is_not_overruled_by_lexical_coverage_or_consensus() {
-    // SPEC-0010-R49 / ADR-0081 (Wave 4 sdc-v3 sweep): a cross-language document
-    // with zero literal term overlap (coverage=0, title=0, dense-only consensus)
-    // that wins decisively in the cross-encoder must outrank a lexical+title
-    // false positive in Reaggregate.
-    struct CrossLangReranker {
-        descriptor: ActiveModelDescriptor,
-    }
-    impl CrossEncoderReranker for CrossLangReranker {
-        fn descriptor(&self) -> &ActiveModelDescriptor {
-            &self.descriptor
-        }
-        fn score_pairs(
-            &self,
-            _query: &str,
-            passages: &[&str],
-            _options: RerankOptions,
-            _cancel: &CancelToken,
-        ) -> std::result::Result<Vec<f32>, InferError> {
-            Ok(passages
-                .iter()
-                .map(|text| {
-                    if text.contains("recibo imposto") {
-                        6.0
-                    } else {
-                        -2.0
-                    }
-                })
-                .collect())
-        }
-    }
-
-    let mut false_pos = context(1, "doc-en-false-pos", 0, 30, "pdf");
-    false_pos.text = "tax receipt template unrelated".into();
-    let mut pt_match = context(2, "doc-pt-true-match", 0, 30, "pdf");
-    pt_match.text = "recibo imposto renda declarado".into();
-    let store = FakeStore::new(
-        vec![false_pos, pt_match],
-        vec![(1, 5.0)],
-        vec![(1, 1)],
-        vec![(1, dense_vec(2)), (2, dense_vec(3))],
-        true,
-    );
-    let mut config = RankingConfig::default();
-    config.rerank.enabled = true;
-    let reranker = CrossLangReranker {
-        descriptor: OrdinalReranker::new().descriptor,
-    };
-    let outcome = run_ranking_reranked(
-        &store,
-        "tax receipt",
-        Some(&dense_vec(3)),
-        5,
-        &config,
-        &RerankWiring {
-            reranker: Some(&reranker),
-            cache: None,
-            per_pair_ms: None,
-            clock: None,
-            cost_sink: None,
-        },
-    )
-    .expect("reranked");
-    assert_eq!(
-        outcome.hits[0].doc_id, "doc-pt-true-match",
-        "cross-encoder winner (+6.0) must beat lexical+title false positive (-2.0)"
-    );
 }

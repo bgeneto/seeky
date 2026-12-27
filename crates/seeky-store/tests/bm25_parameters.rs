@@ -1,16 +1,17 @@
 //! WP-4.6 / SPEC-0010-R34: BM25 `k1`/`b` reach the lexical backend with the
-//! query, and the as-built default stays byte-identical.
+//! query, and the default pair scores like FTS5's `bm25()`.
 //!
-//! The carrier is query-time, not a generation build key: the custom scorer
-//! reads FTS5's auxiliary data on a `query_only` reader, so no table, build key,
-//! or recipe changes and no rebuild happens for a tuning point.
+//! The carrier is query-time, not a generation build key: the one scorer
+//! (SPEC-0006-R73) runs inside FTS5 on a `query_only` reader, so no table,
+//! build key, or recipe changes and no rebuild happens for a tuning point.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 
 use common::TestDir;
 use seeky_core::{
-    Bm25Parameters, IndexError, LexicalIndex, LexicalQuery, PassageId, Scored, UnitFilter,
+    Bm25Parameters, ConceptKind, IndexError, LexicalIndex, LexicalQuery, PassageId, Scored,
+    UnitFilter, WordStart,
 };
 use seeky_store::Store;
 use std::collections::HashMap;
@@ -37,21 +38,21 @@ fn scores(hits: &[Scored<PassageId>]) -> HashMap<i64, f32> {
     hits.iter().map(|hit| (hit.unit.0, hit.score)).collect()
 }
 
-fn search(
-    index: &dyn LexicalIndex,
-    bm25: Option<Bm25Parameters>,
-) -> Result<Vec<Scored<PassageId>>, IndexError> {
-    index.search_with_bm25(
-        &LexicalQuery {
-            text: "\"renewal\"*".to_string(),
-        },
-        bm25,
-        UnitFilter::All,
-        10,
-    )
+fn renewal(bm25: Bm25Parameters) -> LexicalQuery {
+    let mut query = LexicalQuery::of_words("renewal", WordStart::Never);
+    query.bm25 = bm25;
+    query
 }
 
-// SPEC-0010-R34: absent or as-built parameters keep FTS5's own scorer.
+fn search(
+    index: &dyn LexicalIndex,
+    bm25: Bm25Parameters,
+) -> Result<Vec<Scored<PassageId>>, IndexError> {
+    Ok(index.search(&renewal(bm25), UnitFilter::All, 10)?.passages)
+}
+
+// SPEC-0010-R34: the default pair gives the order and the scores of FTS5's own
+// `bm25()`.
 #[test]
 fn as_built_default_is_byte_identical() -> common::TestResult {
     let test_dir = TestDir::new()?;
@@ -77,23 +78,31 @@ fn as_built_default_is_byte_identical() -> common::TestResult {
 
     let snapshot = store.read()?;
     let index = snapshot.lexical()?.expect("a lexical index");
-    let query = LexicalQuery {
-        text: "\"renewal\"*".to_string(),
-    };
-    let baseline = index.search(&query, UnitFilter::All, 10)?;
-    let none = index.search_with_bm25(&query, None, UnitFilter::All, 10)?;
-    let explicit = index.search_with_bm25(
-        &query,
-        Some(Bm25Parameters::FTS5_DEFAULT),
-        UnitFilter::All,
-        10,
+    let hits = search(index, Bm25Parameters::FTS5_DEFAULT)?;
+    assert_eq!(hits.len(), 2);
+
+    let raw = common::raw(&test_dir);
+    let table: String = raw.query_row(
+        "SELECT name FROM sqlite_master WHERE sql LIKE 'CREATE VIRTUAL TABLE%'
+         AND name LIKE 'lexical_fts_%' ORDER BY name DESC LIMIT 1",
+        [],
+        |row| row.get(0),
     )?;
-    assert_eq!(baseline.len(), none.len());
-    for ((baseline, none), explicit) in baseline.iter().zip(&none).zip(&explicit) {
-        assert_eq!(baseline.unit, none.unit);
-        assert_eq!(baseline.score.to_bits(), none.score.to_bits());
-        assert_eq!(none.unit, explicit.unit);
-        assert_eq!(none.score.to_bits(), explicit.score.to_bits());
+    let stock: Vec<(i64, f64)> = raw
+        .prepare(&format!(
+            "SELECT rowid, -bm25({table}) AS score FROM {table}
+             WHERE {table} MATCH '\"renewal\"' ORDER BY score DESC, rowid"
+        ))?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(stock.len(), hits.len());
+    for (hit, (id, score)) in hits.iter().zip(stock) {
+        assert_eq!(hit.unit.0, id);
+        assert!(
+            (f64::from(hit.score) - score).abs() <= 1e-6 * score.abs().max(1e-6),
+            "{} against {score}",
+            hit.score
+        );
     }
     drop(snapshot);
     store.shutdown()?;
@@ -125,8 +134,8 @@ fn b_changes_the_length_normalization() -> common::TestResult {
 
     let snapshot = store.read()?;
     let index = snapshot.lexical()?.expect("a lexical index");
-    let b_zero = scores(&search(index, Some(Bm25Parameters { k1: 1.2, b: 0.0 }))?);
-    let b_one = scores(&search(index, Some(Bm25Parameters { k1: 1.2, b: 1.0 }))?);
+    let b_zero = scores(&search(index, Bm25Parameters { k1: 1.2, b: 0.0 })?);
+    let b_one = scores(&search(index, Bm25Parameters { k1: 1.2, b: 1.0 })?);
     let short_zero = b_zero[&short];
     let long_zero = b_zero[&long];
     assert!(
@@ -164,27 +173,26 @@ fn k1_zero_and_invalid_parameters_are_typed() -> common::TestResult {
 
     let snapshot = store.read()?;
     let index = snapshot.lexical()?.expect("a lexical index");
-    let hits = search(index, Some(Bm25Parameters { k1: 0.0, b: 0.75 }))?;
+    let hits = search(index, Bm25Parameters { k1: 0.0, b: 0.75 })?;
     assert!(!hits.is_empty());
     assert!(
         hits.iter().all(|hit| hit.score.is_finite()),
         "k1 = 0 still yields a finite score"
     );
 
-    let error = search(index, Some(Bm25Parameters { k1: -0.5, b: 0.75 }));
+    let error = search(index, Bm25Parameters { k1: -0.5, b: 0.75 });
     assert!(matches!(error, Err(IndexError::InvalidBm25Parameters)));
-    let error = search(index, Some(Bm25Parameters { k1: 1.2, b: 1.5 }));
+    let error = search(index, Bm25Parameters { k1: 1.2, b: 1.5 });
     assert!(matches!(error, Err(IndexError::InvalidBm25Parameters)));
     drop(snapshot);
     store.shutdown()?;
     Ok(())
 }
 
-// SPEC-0010-R34: an expression the custom scorer cannot decompose must never
-// silently run the stock scorer when an explicit pair was configured. The
-// identifier pipeline emits this shape: `("a"* OR "b"*) AND ("id")`.
+// SPEC-0010-R34: there is one scorer, so a query with a code takes the
+// configured pair like every other query.
 #[test]
-fn non_decomposable_expression_is_typed_not_overridden() -> common::TestResult {
+fn a_query_with_a_code_takes_the_configured_pair() -> common::TestResult {
     let test_dir = TestDir::new()?;
     let store = common::open(&test_dir)?;
     store.ensure_text_generation(common::lexical_recipe(
@@ -196,7 +204,7 @@ fn non_decomposable_expression_is_typed_not_overridden() -> common::TestResult {
         &root,
         &test_dir.join("corpus/renewal.txt"),
         "renewal",
-        "renewal contract",
+        "renewal contract inv2024",
     )?;
     common::write_file(
         &store,
@@ -208,36 +216,14 @@ fn non_decomposable_expression_is_typed_not_overridden() -> common::TestResult {
 
     let snapshot = store.read()?;
     let index = snapshot.lexical()?.expect("a lexical index");
-    let query = LexicalQuery {
-        text: "(\"renewal\"* OR \"budget\"*) AND (\"contract\")".to_string(),
-    };
-    let stock = index.search(&query, UnitFilter::All, 10)?;
-    assert!(!stock.is_empty(), "the expression matches the fixture");
-
-    // The as-built pair is the stock path, byte-for-byte.
-    let as_built = index.search_with_bm25(
-        &query,
-        Some(Bm25Parameters::FTS5_DEFAULT),
-        UnitFilter::All,
-        10,
-    )?;
-    assert_eq!(as_built.len(), stock.len());
-    for (as_built, stock) in as_built.iter().zip(&stock) {
-        assert_eq!(as_built.unit, stock.unit);
-        assert_eq!(as_built.score.to_bits(), stock.score.to_bits());
-    }
-
-    // An explicit non-default pair cannot be honored for this form: typed
-    // refusal, never the stock scorer with the configured values replaced.
-    let error = index
-        .search_with_bm25(
-            &query,
-            Some(Bm25Parameters { k1: 0.9, b: 0.4 }),
-            UnitFilter::All,
-            10,
-        )
-        .expect_err("a non-decomposable expression must be typed");
-    assert!(matches!(error, IndexError::InvalidBm25Parameters));
+    let mut query = LexicalQuery::of_words("inv2024 renewal", WordStart::Never);
+    query.concepts[0].kind = ConceptKind::Code;
+    let stock = index.search(&query, UnitFilter::All, 10)?.passages;
+    query.bm25 = Bm25Parameters { k1: 0.9, b: 0.4 };
+    let tuned = index.search(&query, UnitFilter::All, 10)?.passages;
+    assert_eq!(stock.len(), 1);
+    assert_eq!(tuned.len(), 1);
+    assert_ne!(stock[0].score.to_bits(), tuned[0].score.to_bits());
     drop(snapshot);
     store.shutdown()?;
     Ok(())

@@ -209,7 +209,8 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
       "the panel opens inside the same flat disclosure as its summary row",
     );
     assert.match(panel.textContent ?? "", /report\.pdf/);
-    assert.match(panel.textContent ?? "", /Relevance/);
+    // SPEC-0014-R139: no score of the result.
+    assert.doesNotMatch(panel.textContent ?? "", /Relevance|100/);
 
     fireEvent.click(toggle);
     assert.equal(toggle.getAttribute("aria-expanded"), "false");
@@ -350,6 +351,44 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
     await waitFor(() => {
       assert.ok(container.querySelector(".preview-page-stage.zoom-150"));
     });
+  });
+
+  // SPEC-0009-R39
+  test("preview_turns_the_pages_of_a_picture", async () => {
+    const hit = makeHit("tif1", 0, 1, { ext: "tif", page: 2 });
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    const calls: number[] = [];
+    const { container } = renderLocalized(
+      createElement(PreviewPane, {
+        hit,
+        snippet: null,
+        document: null,
+        previewInfo: { kind: "image", pages: 3 },
+        fetchPreviewPage: async (_id, page) => {
+          calls.push(page);
+          return pngBytes;
+        },
+        onClose: () => undefined,
+        onOpen: () => undefined,
+        onReveal: () => undefined,
+      }),
+      "en",
+    );
+
+    const next = await waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="${en["preview.page.next"]}"]`,
+      );
+      assert.ok(button);
+      return button;
+    });
+    assert.match(container.textContent ?? "", /Page 2 of 3/);
+    fireEvent.click(next);
+    await waitFor(() => {
+      assert.match(container.textContent ?? "", /Page 3 of 3/);
+    });
+    assert.deepEqual(calls, [2, 3]);
+    assert.equal(next.disabled, true);
   });
 
   test("preview_page_image_has_alt_text", async () => {
@@ -573,6 +612,11 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
     let pageCalls = 0;
 
+    const marks = [
+      { text: "orcamentos", start: false },
+      { text: "orcamento", start: false },
+    ];
+
     // 1. Highlight rectangles render cleanly over the base page image.
     const view = renderLocalized(
       createElement(PreviewPane, {
@@ -584,9 +628,11 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
           pageCalls += 1;
           return pngBytes;
         },
-        fetchPreviewPageHighlights: async (_id, page, terms) => {
+        marks,
+        fetchPreviewPageHighlights: async (_id, page, asked) => {
           assert.equal(page, 2);
-          assert.deepEqual(terms, ["Orçamento"]);
+          // The words of the query, not what the snippet shows.
+          assert.deepEqual(asked, marks);
           return {
             page: 2,
             page_count: 4,
@@ -622,6 +668,7 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
         document: null,
         previewInfo: { kind: "pdf", pages: 4 },
         fetchPreviewPage: async () => pngBytes,
+        marks,
         fetchPreviewPageHighlights: async () => {
           throw new Error("highlight IPC error");
         },
@@ -644,6 +691,48 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
       null,
       "highlight failure does not abort the page preview",
     );
+  });
+
+  // SPEC-0014-R118, R121: the engine marks a PDF page and an HTML file.
+  test("pdf_and_html_previews_ask_with_the_marks_of_the_search", async () => {
+    const marks = [{ text: "contratos", start: false }];
+    const asked: unknown[] = [];
+    const base = {
+      snippet: null,
+      document: null,
+      marks,
+      onClose: () => undefined,
+      onOpen: () => undefined,
+      onReveal: () => undefined,
+    };
+    renderLocalized(
+      createElement(PreviewPane, {
+        ...base,
+        hit: makeHit("pdf-m", 1, 1, { ext: "pdf" }),
+        previewInfo: { kind: "pdf", pages: 1 },
+        fetchPreviewPage: async () => new Uint8Array([0x89, 0x50]),
+        fetchPreviewPageHighlights: async (_id, _page, given) => {
+          asked.push(given);
+          return null;
+        },
+      }),
+      "en",
+    );
+    await waitFor(() => assert.equal(asked.length, 1));
+    resetDom();
+    renderLocalized(
+      createElement(PreviewPane, {
+        ...base,
+        hit: makeHit("html-m", 2, 1, { ext: "html" }),
+        fetchPreviewHtml: async (_id, given) => {
+          asked.push(given);
+          return null;
+        },
+      }),
+      "en",
+    );
+    await waitFor(() => assert.equal(asked.length, 2));
+    assert.deepEqual(asked, [marks, marks]);
   });
 
   test("preview_frontend_gzip_growth_stays_within_budget", async () => {

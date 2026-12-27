@@ -25,6 +25,8 @@ mod webgpu_adapter;
 
 #[cfg(test)]
 mod fake;
+#[cfg(feature = "made-up-sessions")]
+pub mod made_up;
 #[cfg(test)]
 mod test_support;
 
@@ -34,8 +36,8 @@ pub use manifest::{
 };
 pub use ocr_detrec::dev_ocr_dir_override;
 pub use reranker::RerankPackLoad;
-pub use runtime::describe_model;
 pub use runtime::{ModelRegistry, ORT_LABEL, OrtRuntimeConfig};
+pub use runtime::{describe_model, describe_rerank_pack};
 pub use webgpu_adapter::WebGpuAdapterChoice;
 
 /// Inference failure type; `seeky-core` owns the variants (SPEC-0005 §4.4).

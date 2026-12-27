@@ -180,7 +180,7 @@ exercise from the assembled rows:
 | `frozen_pool_has_no_unjudged_candidate` | `open` while pooled pairs lack a verified judgment, `fail` in a frozen set — the gate publication must close. |
 | `test_pool_panel_precedes_exposure` | `test_pool_system_ids` is nonempty while `test_exposure` is `unexposed`. |
 | `unverified_item_never_enters_test` | no test-split judgment is `draft` or `rejected`. |
-| `provenance_is_complete_for_human_and_llm_drafts` | every row carries `drafted_by`, `verified_by`, `state`; an LLM draft keeps `llm_prompt_sha256`; a tool draft keeps `tool_config_sha256`. |
+| `provenance_is_complete_for_human_llm_and_tool_drafts` | every row carries `drafted_by`, `verified_by`, `state`; an LLM draft keeps `llm_prompt_sha256`; a tool draft keeps `tool_config_sha256`. |
 | `explicit_zero_is_distinct_from_unjudged` | grade 0 is a written judgment; absent rows stay unjudged and are counted separately. |
 
 Exit codes: `assemble` 0 written (or dry run clean), 2 error. `check` 0 ready,

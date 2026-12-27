@@ -335,10 +335,10 @@ mod probe {
             .into_iter()
             .next()
             .ok_or("the file was not recorded")?;
-        seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[file])?
-            .into_iter()
-            .flatten()
-            .next()
+        snapshot
+            .passages_for_file(file)?
+            .first()
+            .map(|passage| seeky_core::PassageId(passage.id))
             .ok_or_else(|| "the file has no ordinal-0 passage".into())
     }
 

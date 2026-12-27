@@ -20,8 +20,8 @@ required PR check once H6 publishes `bench/qrels/sdc/sdc-smoke-v1/` on `main`.
   caches `${{ runner.temp }}/pdfium` across runs, and sets
   `SEEKY_PDFIUM_DLL=${{ runner.temp }}/pdfium/lib/libpdfium.so` for both the
   baseline (`main`) and candidate/repeat (PR head) runs.
-  - Current pin: `chromium/8179` (`pdfium-linux-x64.tgz`, SHA-256
-    `b4766a6bf2856efbcc6c3cc7d6ae9022bdc6bb36ddc1acdd92d1f1873f773f4b`).
+  - Current pin: `chromium/8193` (`pdfium-linux-x64.tgz`, SHA-256
+    `36c4e0662cd8189e43a67632dc39ed895ff80d68d51213058f17cc2d186845d3`).
   - Updating the pin: update `PDFIUM_TAG`, `PDFIUM_URL`, and `PDFIUM_SHA256`
     together in `.github/workflows/smoke-gate.yml`; both baseline and candidate
     use the same runner PDFium binary.
@@ -69,6 +69,19 @@ configuration (backed by an Accepted ADR and benchmark report):
 5. Once the PR merges into `main`, `main` itself becomes the new baseline for
    all subsequent PRs automatically — no hand-edited baseline file exists.
 
+### On `main`
+
+The gate also runs for every commit that arrives on `main`, because a release
+needs a green run of its own commit (SPEC-0015-R34).
+
+- The baseline is the last commit that passed on `main`. A drop that was merged
+  all the same therefore stays red until it is corrected.
+- What the merged PR was allowed to change stays allowed: the workflow reads the
+  label and the line of that PR. For a commit without a PR, run the workflow by
+  hand on `main` with `allow_config_change`.
+- When a run failed for a reason outside its commit, such as the network, run it
+  again first, and then the runs after it.
+
 ## 3. Post-H6 activation checklist
 
 Once H6 merges the verified, frozen `bench/qrels/sdc/sdc-smoke-v1/` onto
@@ -79,9 +92,6 @@ Once H6 merges the verified, frozen `bench/qrels/sdc/sdc-smoke-v1/` onto
    `Smoke gate (WP-1.8)` runs end-to-end (no longer dormant), downloads/caches
    the pinned PDFium runtime, extracts text PDFs cleanly, and passes
    `compare --gate wp1.8`.
-
-   As-built note: the lexical job downloads the pinned PDFium but does not use
-   it, so PDFs are skipped; see the known gap in §4.
 3. Add `WP-1.8 smoke gate (sdc-smoke-v1, lexical, hardware-free)` to `main`
    branch protection as a required status check.
 4. Mark WP-1.8 **Done** in `docs/plans/seeky-implementation-plan.md` §15.3 and
@@ -105,14 +115,12 @@ As of 2026-11-29, with `sdc-smoke-v1` published on `main`:
   branch-protection change. That is a repository-policy change, so the
   orchestrator is deferring it to the maintainer; this runbook does not
   change repository settings or CI.
-- **Known gap (observed, not yet decided):** the CI config is lexical-only
-  (`semantic = false`), and `Engine::open_lexical` deliberately points PDFium
-  at `<data-dir>/missing-pdfium.dll`
-  (`crates/seeky-engine/src/engine.rs`). The pinned-PDFium step above
-  therefore does not extract PDFs in this job: all 17 PDFs in `sdc-smoke` are
-  skipped, baseline and candidate alike. The gate still compares equal
-  inputs, but the smoke run indexes 93 of 180 documents. Whether the gate
-  should gain a lexical-with-extraction mode or be documented as PDF-free is
-  for the orchestrator to record (see
+- **Closed gap (2026-12-26, plan `2026-12-25-search-ranking`, step S1.3):**
+  until then a run without a model read no PDF, so this job indexed `sdc-smoke`
+  without the text of its 17 PDF files, although it downloaded PDFium for them
+  (see
   [`results/2026-11-29-smoke-eval/report.md`](results/2026-11-29-smoke-eval/report.md),
-  section 3).
+  section 3). Such a run now reads PDF files as the application does, and
+  `seeky-bench index` stops with `PDF_READER_MISSING` when the corpus has PDF
+  files and no reader is found. The record of each run says whether its index
+  read the text of PDFs.

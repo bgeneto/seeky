@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .canonical import FORMATS, PASSAGE_KINDS, sort_key_locator
+from .canonical import FORMATS, PASSAGE_KINDS, TEXTLESS_FORMATS, sort_key_locator
 from .derive import parse_iso_utc
 from .errors import OUTPUT_HASH_MISMATCH, SCHEMA_INVALID, SdcError
 from .jsonio import (
@@ -204,6 +204,13 @@ def verify_corpus(root: Path) -> dict[str, Any]:
         path = _relative_file(root, relative, field="relative_path")
         if metadata["format"] not in FORMATS:
             _bad("unknown format", file="corpus.jsonl", line=line, field="format")
+        if (row["text"] == "") != (metadata["format"] in TEXTLESS_FORMATS):
+            _bad(
+                "only a picture or an empty PDF is without text, and it must be",
+                file="corpus.jsonl",
+                line=line,
+                field="text",
+            )
         if metadata["file_class"] not in ("document", "source_code"):
             _bad("unknown file_class", file="corpus.jsonl", line=line, field="file_class")
         if metadata["file_class"] == "source_code":
@@ -260,6 +267,7 @@ def verify_corpus(root: Path) -> dict[str, Any]:
     passages_by_doc: dict[str, list[dict[str, Any]]] = {}
     passage_ids: set[str] = set()
     previous_passage = ""
+    encoded_texts: dict[str, bytes] = {}  # a long document has thousands of passages
     for line, row in enumerate(passage_rows, start=1):
         _check_keys(row, PASSAGE_KEYS, file="passages.jsonl", line=line)
         passage_id = row["_id"]
@@ -270,7 +278,9 @@ def verify_corpus(root: Path) -> dict[str, Any]:
         document = documents.get(row["document_id"])
         if document is None:
             _bad("dangling document_id", file="passages.jsonl", line=line)
-        encoded = document["text"].encode("utf-8")
+        encoded = encoded_texts.get(row["document_id"])
+        if encoded is None:
+            encoded = encoded_texts[row["document_id"]] = document["text"].encode("utf-8")
         start, end = row["start_utf8"], row["end_utf8"]
         if not (isinstance(start, int) and isinstance(end, int) and 0 <= start < end <= len(encoded)):
             _bad("passage offsets are out of bounds", file="passages.jsonl", line=line)
@@ -421,6 +431,8 @@ def verify_corpus(root: Path) -> dict[str, Any]:
             _bad("extraction truth row has the wrong fields", file="extraction-truth.jsonl", line=line)
         if row["document_id"] not in documents:
             _bad("extraction truth references an unknown document", file="extraction-truth.jsonl", line=line)
+        if documents[row["document_id"]]["metadata"]["format"] in TEXTLESS_FORMATS:
+            _bad("a file without text has no extraction truth", file="extraction-truth.jsonl", line=line)
         if not isinstance(row["locator"], dict) or not row["locator"]:
             _bad("extraction truth locator must be a nonempty object", file="extraction-truth.jsonl", line=line)
         key = (row["document_id"], sort_key_locator(row["locator"]))

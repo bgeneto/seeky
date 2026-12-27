@@ -96,6 +96,11 @@ pub(super) fn root_coverage(
             }
         }
     }
+    for (root_id, left_out) in data_files(conn, generation, chunking)? {
+        if let Some((total, _)) = counts.get_mut(&root_id) {
+            *total -= left_out;
+        }
+    }
 
     Ok(roots
         .into_iter()
@@ -340,6 +345,14 @@ pub(super) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
                     entry.passages_total -= left_out;
                 }
             }
+            // ADR-0116: a data file is complete and owes only the vectors
+            // that it has, with a model or without one.
+            for (_, left_out) in data_files(conn, generation, chunking)? {
+                if left_out > 0 || instances.is_empty() {
+                    entry.files_complete += 1;
+                    entry.passages_total -= left_out;
+                }
+            }
             entry.files_partial = entry.files_total.saturating_sub(entry.files_complete);
             // ADR-0058 decision 9: one reason per incomplete file, so the
             // breakdown always sums to `files_truncated`. Extraction coverage
@@ -498,6 +511,44 @@ fn semantic_complete_code_files(
     Ok(files
         .into_iter()
         .filter(|(extension, _, _)| is_code_extension(extension))
+        .map(|(_, root_id, left_out)| (root_id, left_out))
+        .collect())
+}
+
+/// The data files with a passage (ADR-0116, SPEC-0006-R81): the root of each,
+/// and how many of its passages have no vector.
+fn data_files(conn: &Connection, generation: i64, chunking: i64) -> Result<Vec<(String, u64)>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT f.ext, f.root_id, SUM(NOT EXISTS (
+                   SELECT 1 FROM vector_entries ve
+                   WHERE ve.instance_id IN (
+                           SELECT gc.instance_id
+                           FROM generation_components gc
+                           JOIN index_instances i ON i.id = gc.instance_id
+                           WHERE gc.generation_id = ?1
+                             AND i.kind = 'vector' AND i.modality = 'text')
+                     AND ve.unit_kind = 'passage' AND ve.unit_id = p.id))
+             FROM passages p
+             JOIN files f ON f.id = p.file_id
+             WHERE p.chunking_id = ?2
+             GROUP BY p.file_id",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let files = statement
+        .query_map(params![generation, chunking], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+            ))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    Ok(files
+        .into_iter()
+        .filter(|(extension, _, _)| seeky_core::is_data_extension(extension))
         .map(|(_, root_id, left_out)| (root_id, left_out))
         .collect())
 }

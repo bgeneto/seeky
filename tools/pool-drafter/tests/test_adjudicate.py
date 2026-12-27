@@ -183,6 +183,7 @@ def make_fixture(root: Path) -> dict:
                 "text": text,
                 "metadata": {
                     "relative_path": f"files/documents/secret/{doc}.txt",
+                    "source_set_id": "synthetic-office-v1",
                     "format": "txt",
                     "languages": ["en"],
                     "text_sha256": sha(text),

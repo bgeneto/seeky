@@ -63,4 +63,16 @@ def render(doc: Document) -> bytes:
         from .text import render_code
 
         return render_code(doc)
+    if doc.format in ("json", "xml", "csv", "yaml", "toml", "log"):
+        from .data import render_data
+
+        return render_data(doc)
+    if doc.format == "picture":
+        from .picture import render_picture
+
+        return render_picture(doc)
+    if doc.format == "empty-pdf":
+        from .picture import render_empty_pdf
+
+        return render_empty_pdf(doc)
     raise SdcError(UNSUPPORTED, f"no renderer for format {doc.format!r}")

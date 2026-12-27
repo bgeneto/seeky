@@ -2,18 +2,21 @@
 //! rendering (SPEC-0003 R19-R21; the WP-1.8 gate rules live in `smoke_gate`).
 
 use crate::corpus::{BenchPaths, Corpus};
-use crate::environment::{EvaluationSettings, sha256_hex};
+use crate::engine;
+use crate::environment::{EvaluationSettings, RERANKER_TASK, sha256_hex};
 use crate::{Failure, Result};
 use seeky_eval::{
-    Artifacts, CommitInfo, ComparisonReport, Dataset, Decision, DecisionStatus, EvaluationResult,
-    GateResult, GateStatus, Report, ReportKind, ReportMetadata, SCHEMA_VERSION, StatsOptions,
-    ToolInfo,
+    Artifacts, CommitInfo, ComparedCommits, ComparisonReport, Dataset, DatasetInfo, Decision,
+    DecisionStatus, EvaluationConfiguration, EvaluationResult, GateResult, GateStatus,
+    JoinedComparison, JoinedSet, KnobValues, PipelineInfo, QueryCategory, Report, ReportKind,
+    ReportMetadata, SCHEMA_VERSION, SetPair, SystemInfo, ToolInfo,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +71,10 @@ struct LedgerRow {
     config_hash: String,
     state: String,
     at: String,
+    /// The IDs of all systems that the confirmation declares. A row of before
+    /// this field has none.
+    #[serde(default)]
+    systems: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +85,8 @@ pub struct StartedExposure {
     system_id: String,
     systems: Vec<(String, String)>,
     output: PathBuf,
+    /// Held while the system runs.
+    _run: Arc<std::fs::File>,
 }
 
 impl StartedExposure {
@@ -167,15 +176,32 @@ fn validate_confirmation_against(
     config_hash: &str,
     settings: &EvaluationSettings,
 ) -> Result<ConfirmationSystem> {
-    let expected = &confirmation.dataset;
-    if expected.id != dataset.id
-        || expected.corpus_hash != dataset.corpus_hash
-        || expected.judgment_set_id != dataset.judgment_set_id
-        || expected.judgment_set_hash != dataset.judgment_set_hash
-    {
-        return Err(Failure::dataset(
-            "TEST_NOT_ALLOWED: confirmation dataset or judgment hashes do not match",
-        ));
+    let declared = &confirmation.dataset;
+    let wrong: Vec<String> = [
+        ("id", &dataset.id, &declared.id),
+        ("corpus_hash", &dataset.corpus_hash, &declared.corpus_hash),
+        (
+            "judgment_set_id",
+            &dataset.judgment_set_id,
+            &declared.judgment_set_id,
+        ),
+        (
+            "judgment_set_hash",
+            &dataset.judgment_set_hash,
+            &declared.judgment_set_hash,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, loaded, declared)| loaded != declared)
+    .map(|(field, loaded, declared)| {
+        format!("{field}: expected {loaded}, the confirmation has {declared}")
+    })
+    .collect();
+    if !wrong.is_empty() {
+        return Err(Failure::dataset(format!(
+            "TEST_NOT_ALLOWED: the confirmation does not fit the dataset; {}",
+            wrong.join("; ")
+        )));
     }
     if confirmation.evaluation.limit != settings.limit
         || confirmation.evaluation.seed != settings.seed
@@ -266,6 +292,50 @@ impl Drop for LedgerLock {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// A lock of the operating system, held while this process runs `system_id`.
+/// It ends with the process, however that ends, so that a failed run can be
+/// resumed. It stands in the git directory, where it makes no tree dirty.
+fn lock_run(paths: &BenchPaths, dataset_id: &str, system_id: &str) -> Result<std::fs::File> {
+    let system = sha256_hex(system_id.as_bytes());
+    let name = format!("seeky-exposure-{dataset_id}-{}.lock", &system[..16]);
+    let path = crate::run_git(&paths.root, &["rev-parse", "--git-path", &name])?;
+    let cannot = |error: std::io::Error| {
+        Failure::dataset(format!("TEST_NOT_ALLOWED: cannot lock the run: {error}"))
+    };
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(paths.root.join(path))
+        .map_err(cannot)?;
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => Failure::dataset(
+            "TEST_NOT_ALLOWED: this system already started under the confirmation \
+             and another process still runs it",
+        ),
+        std::fs::TryLockError::Error(error) => cannot(error),
+    })?;
+    Ok(file)
+}
+
+/// The first confirmation other than `id` with a declared system that has no
+/// `completed` row. A row without `systems` declares its own system only.
+fn unfinished_confirmation<'a>(rows: &'a [LedgerRow], id: &str) -> Option<&'a str> {
+    let completed: BTreeSet<(&str, &str)> = rows
+        .iter()
+        .filter(|row| row.state == "completed")
+        .map(|row| (row.confirmation_id.as_str(), row.system_id.as_str()))
+        .collect();
+    rows.iter()
+        .filter(|row| row.confirmation_id != id)
+        .find(|row| {
+            std::iter::once(&row.system_id)
+                .chain(&row.systems)
+                .any(|system| !completed.contains(&(&*row.confirmation_id, system.as_str())))
+        })
+        .map(|row| row.confirmation_id.as_str())
 }
 
 fn read_ledger(path: &Path) -> Result<Vec<LedgerRow>> {
@@ -383,25 +453,39 @@ pub fn begin_test_run(
     let _lock = LedgerLock::acquire(paths, &dataset.id)?;
     let ledger = ledger_path(paths, &dataset.id);
     let rows = read_ledger(&ledger)?;
-    let first_exposure = rows.is_empty();
 
-    if rows
+    let own: Vec<&LedgerRow> = rows
         .iter()
-        .any(|row| row.confirmation_id == confirmation.confirmation_id && row.state == "completed")
+        .filter(|row| row.confirmation_id == confirmation.confirmation_id)
+        .collect();
+    // Otherwise a configuration that was not declared before the first run
+    // could see the test split.
+    if own.iter().any(|row| {
+        row.confirmation_sha256 != sha
+            || !confirmation.systems.iter().any(|system| {
+                system.system_id == row.system_id && system.config_hash == row.config_hash
+            })
+    }) {
+        return Err(Failure::dataset(
+            "TEST_NOT_ALLOWED: the confirmation was changed after its first run",
+        ));
+    }
+    if own
+        .iter()
+        .any(|row| row.system_id == declared.system_id && row.state == "completed")
     {
         return Err(Failure::dataset(
             "TEST_NOT_ALLOWED: a completed confirmation cannot be rerun",
         ));
     }
-    if rows.iter().any(|row| {
-        row.confirmation_id == confirmation.confirmation_id
-            && row.system_id == declared.system_id
-            && row.state == "started"
-    }) {
-        return Err(Failure::dataset(
-            "TEST_NOT_ALLOWED: this system already started under the confirmation",
-        ));
+    if let Some(other) = unfinished_confirmation(&rows, &confirmation.confirmation_id) {
+        return Err(Failure::dataset(format!(
+            "TEST_NOT_ALLOWED: the confirmation {other} is not complete"
+        )));
     }
+    // A system that started and did not complete starts again, and the ledger
+    // gets a second `started` row. Only a run that still goes on refuses it.
+    let run = lock_run(paths, &dataset.id, &declared.system_id)?;
 
     append_ledger(
         &ledger,
@@ -414,6 +498,11 @@ pub fn begin_test_run(
             config_hash: config_hash.to_string(),
             state: "started".to_string(),
             at: crate::environment::rfc3339_now(),
+            systems: confirmation
+                .systems
+                .iter()
+                .map(|system| system.system_id.clone())
+                .collect(),
         },
     )?;
 
@@ -433,9 +522,8 @@ pub fn begin_test_run(
         ),
     )?;
 
-    if first_exposure {
-        mark_test_exposure(corpus)?;
-    }
+    // Also when it is not the first run: the first one may have ended before this.
+    mark_test_exposure(corpus)?;
 
     Ok(StartedExposure {
         dataset_id: dataset.id.clone(),
@@ -444,6 +532,7 @@ pub fn begin_test_run(
         system_id: declared.system_id,
         systems,
         output: output.to_path_buf(),
+        _run: Arc::new(run),
     })
 }
 
@@ -466,6 +555,7 @@ pub fn complete_test_run(
             config_hash: config_hash.to_string(),
             state: "completed".to_string(),
             at: crate::environment::rfc3339_now(),
+            systems: started.systems.iter().map(|(id, _)| id.clone()).collect(),
         },
     )?;
     let rows = read_ledger(&ledger)?;
@@ -501,19 +591,13 @@ pub fn mark_test_exposure(corpus: &Corpus) -> Result<()> {
             "TEST_NOT_ALLOWED: cannot read the judgment set: {error}"
         ))
     })?;
-    let mut value: Value = serde_json::from_str(&text).map_err(|error| {
-        Failure::dataset(format!("TEST_NOT_ALLOWED: invalid judgment set: {error}"))
+    // The other bytes stay: the judgment-set hash is made of them.
+    let updated = seeky_eval::with_test_exposure(&text, "exposed").ok_or_else(|| {
+        Failure::dataset("TEST_NOT_ALLOWED: the judgment set has no readable test_exposure")
     })?;
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| Failure::dataset("TEST_NOT_ALLOWED: judgment set is not an object"))?;
-    if object.get("test_exposure").and_then(Value::as_str) == Some("exposed") {
+    if updated == text {
         return Ok(());
     }
-    object.insert("test_exposure".to_string(), json!("exposed"));
-    let mut updated = serde_json::to_string_pretty(&value)
-        .map_err(|error| Failure::dataset(format!("cannot serialize the judgment set: {error}")))?;
-    updated.push('\n');
     let temporary = path.with_extension("json.tmp");
     std::fs::write(&temporary, updated)
         .map_err(|error| Failure::dataset(format!("cannot write the judgment set: {error}")))?;
@@ -537,7 +621,9 @@ pub fn read_report(path: &Path) -> Result<Report> {
     Ok(report)
 }
 
-/// Reconstruct the evaluator result carried by a quality report.
+/// Reconstruct the evaluator result carried by a quality report. A row does not
+/// say the configuration of its question, but only a `code_search` question is
+/// `code_enabled` (SPEC-0004 §4.5).
 pub fn result_from_report(report: &Report) -> Result<EvaluationResult> {
     let quality = report
         .quality
@@ -557,7 +643,12 @@ pub fn result_from_report(report: &Report) -> Result<EvaluationResult> {
                 seeky_eval::QueryContext {
                     category: row.category,
                     language_slice: row.language_slice,
-                    configuration: report.dataset.configuration,
+                    configuration: if row.category == QueryCategory::CodeSearch {
+                        EvaluationConfiguration::CodeEnabled
+                    } else {
+                        EvaluationConfiguration::Default
+                    },
+                    kind: row.kind,
                 },
             )
         })
@@ -583,10 +674,143 @@ pub fn result_from_report(report: &Report) -> Result<EvaluationResult> {
         macro_metrics,
         category_metrics: BTreeMap::new(),
         language_metrics: BTreeMap::new(),
+        kind_metrics: BTreeMap::new(),
         weighted_primary: quality.weighted_primary,
         queries_without_positive: quality.queries_without_positive as usize,
         unavailable_metrics,
     })
+}
+
+/// Refuse two records of different questions or answers.
+pub fn same_questions(left: &DatasetInfo, right: &DatasetInfo) -> Result<()> {
+    if left.id != right.id
+        || left.split != right.split
+        || left.configuration != right.configuration
+        || left.corpus_hash != right.corpus_hash
+        || left.fingerprint != right.fingerprint
+        || left.judgment_set_id != right.judgment_set_id
+        || left.judgment_set_hash != right.judgment_set_hash
+        || left.query_set_sha256 != right.query_set_sha256
+    {
+        return Err(Failure::report(
+            "STATS_INPUT_MISMATCH: dataset, split, judgment set, or query membership differs",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse two records whose searches differ in more than knobs of the ranking
+/// (SPEC-0003-R43), unless a decision allows it.
+pub fn same_search(
+    baseline: &SystemInfo,
+    candidate: &SystemInfo,
+    allow_config_change: Option<&str>,
+) -> Result<()> {
+    let Some(difference) = search_difference(baseline, candidate) else {
+        return Ok(());
+    };
+    match allow_config_change {
+        Some(adr) if crate::smoke_gate::is_valid_adr_id(adr) => Ok(()),
+        Some(_) => Err(Failure::usage(
+            "--allow-config-change must name an ADR identifier (for example ADR-0027)",
+        )),
+        None => Err(Failure::report(format!(
+            "STATS_INPUT_MISMATCH: {difference}; `compare` accepts it only with \
+             --allow-config-change ADR-NNNN, for an intentional re-baseline"
+        ))),
+    }
+}
+
+/// What makes two systems two searches, and not two rankings of one search.
+fn search_difference(baseline: &SystemInfo, candidate: &SystemInfo) -> Option<String> {
+    let (Some(left), Some(right)) = (&baseline.pipeline, &candidate.pipeline) else {
+        let side = if baseline.pipeline.is_none() {
+            "baseline"
+        } else {
+            "candidate"
+        };
+        return Some(format!(
+            "the {side} names no pipeline, so nobody knows which search it measured"
+        ));
+    };
+    let versions = |pipeline: &PipelineInfo| {
+        format!(
+            "`{}` version {} with ranking version {}",
+            pipeline.name, pipeline.version, pipeline.ranking_version
+        )
+    };
+    if versions(left) != versions(right) {
+        return Some(format!(
+            "the pipelines differ (baseline {}, candidate {})",
+            versions(left),
+            versions(right)
+        ));
+    }
+    if let Some(difference) = engine::reader_difference(
+        ("the baseline", &left.readers),
+        ("the candidate", &right.readers),
+    ) {
+        return Some(format!(
+            "the indexes have read different files: {difference}"
+        ));
+    }
+    if left.derived_sets != right.derived_sets {
+        let changed: Vec<_> = (left.derived_sets.iter())
+            .filter(|set| !right.derived_sets.contains(set))
+            .chain((right.derived_sets.iter()).filter(|set| !left.derived_sets.contains(set)))
+            .map(|set| format!("`{}` {}", set.name, set.version))
+            .collect();
+        return Some(format!(
+            "the rules of a derived set differ ({})",
+            changed.join(", ")
+        ));
+    }
+    if left.base_config_hash != right.base_config_hash {
+        return Some(format!(
+            "the configurations differ outside the ranking (baseline {}, candidate {})",
+            left.base_config_hash, right.base_config_hash
+        ));
+    }
+    // The base hash leaves the reranker out, because a knob switches it on.
+    let switched =
+        left.ranking_config["rerank"]["enabled"] != right.ranking_config["rerank"]["enabled"];
+    let (left, right) = (rerankers(baseline), rerankers(candidate));
+    (!switched && left != right)
+        .then(|| format!("the reranker differs (baseline {left:?}, candidate {right:?})"))
+}
+
+fn rerankers(system: &SystemInfo) -> Vec<[&str; 4]> {
+    (system.models.iter())
+        .filter(|model| model.task == RERANKER_TASK)
+        .map(|model| {
+            [&model.id, &model.variant, &model.sha256, &model.provider].map(String::as_str)
+        })
+        .collect()
+}
+
+/// Write into a comparison what changed between its two runs: the commits, and
+/// each knob of the ranking (SPEC-0003-R43).
+pub fn name_the_change(
+    comparison: &mut ComparisonReport,
+    baseline: (&CommitInfo, &SystemInfo),
+    candidate: (&CommitInfo, &SystemInfo),
+) {
+    comparison.commits = Some(ComparedCommits {
+        baseline: baseline.0.clone(),
+        candidate: candidate.0.clone(),
+    });
+    comparison.ranking_knobs = ranking_knobs(baseline.1, candidate.1);
+}
+
+fn ranking_knobs(
+    baseline: &SystemInfo,
+    candidate: &SystemInfo,
+) -> Option<BTreeMap<String, KnobValues>> {
+    let (left, right) = (baseline.pipeline.as_ref()?, candidate.pipeline.as_ref()?);
+    Some(crate::ranking::differences(
+        &left.ranking_config,
+        &right.ranking_config,
+    ))
 }
 
 fn compatible(
@@ -604,41 +828,8 @@ fn compatible(
             "STATS_INPUT_MISMATCH: comparisons require quality reports",
         ));
     }
-    let left = &baseline.dataset;
-    let right = &candidate.dataset;
-    if left.id != right.id
-        || left.split != right.split
-        || left.configuration != right.configuration
-        || left.corpus_hash != right.corpus_hash
-        || left.fingerprint != right.fingerprint
-        || left.judgment_set_id != right.judgment_set_id
-        || left.judgment_set_hash != right.judgment_set_hash
-        || left.query_set_sha256 != right.query_set_sha256
-    {
-        return Err(Failure::report(
-            "STATS_INPUT_MISMATCH: dataset, split, judgment set, or query membership differs",
-        ));
-    }
-    // SPEC-0003-R19/§4.9: two config hashes are different vector spaces of
-    // settings (for example a schema-1 and a schema-2 engine snapshot), so
-    // pairing them would compare numbers produced under different
-    // configurations. Refuse and name both, unless the caller records an
-    // intentional re-baseline through the smoke-gate `ADR-NNNN` convention.
-    if baseline.system.config_hash != candidate.system.config_hash {
-        if let Some(adr) = allow_config_change {
-            if !crate::smoke_gate::is_valid_adr_id(adr) {
-                return Err(Failure::usage(
-                    "--allow-config-change must name an ADR identifier (for example ADR-0027)",
-                ));
-            }
-        } else {
-            return Err(Failure::report(format!(
-                "STATS_INPUT_MISMATCH: config hashes differ (baseline {}, candidate {}); \
-                 pass --allow-config-change ADR-NNNN only for an intentional re-baseline",
-                baseline.system.config_hash, candidate.system.config_hash
-            )));
-        }
-    }
+    same_questions(&baseline.dataset, &candidate.dataset)?;
+    same_search(&baseline.system, &candidate.system, allow_config_change)?;
     let left_queries: BTreeSet<&str> = baseline
         .quality
         .as_ref()
@@ -711,13 +902,203 @@ pub fn compare(
         compatible(&baseline, &report, allow_config_change)?;
         candidates.push(report);
     }
-    let comparisons = paired_comparisons(&baseline, &candidates, seed)?;
+    let mut comparisons = paired_comparisons(&baseline, &candidates, seed)?;
+    for (comparison, candidate) in comparisons.iter_mut().zip(&candidates) {
+        comparison.show_without_answer(
+            &baseline.dataset.judgment_set_id,
+            baseline.quality.as_ref(),
+            candidate.quality.as_ref(),
+        );
+        name_the_change(
+            comparison,
+            (&baseline.commit, &baseline.system),
+            (&candidate.commit, &candidate.system),
+        );
+    }
+    write_comparison(paths, &baseline, comparisons, metadata, output, command)?;
+    println!(
+        "compared {} candidate(s) against {}",
+        candidates.len(),
+        baseline.system.system_id
+    );
+    Ok(())
+}
+
+/// One comparison of two systems over several judgment sets, where a question
+/// counts once, with its values in the newest set that holds it
+/// (SPEC-0003-R44).
+pub fn compare_pairs(
+    paths: &BenchPaths,
+    pairs: &[(PathBuf, PathBuf)],
+    allow_config_change: Option<&str>,
+    output: &Path,
+    seed: &str,
+    metadata: ReportMetadata,
+    command: &[String],
+) -> Result<()> {
+    let mut records = Vec::with_capacity(pairs.len());
+    for (baseline, candidate) in pairs {
+        let (baseline, candidate) = (read_report(baseline)?, read_report(candidate)?);
+        compatible(&baseline, &candidate, allow_config_change)?;
+        records.push((baseline, candidate));
+    }
+    let Some((baseline, candidate)) = records.first() else {
+        return Err(Failure::usage("compare requires at least one --pair"));
+    };
+    for (left, right) in &records {
+        one_system("baselines", baseline, left)?;
+        one_system("candidates", candidate, right)?;
+    }
+    let results = records
+        .iter()
+        .map(|(left, right)| Ok((result_from_report(left)?, result_from_report(right)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let sets: Vec<_> = records
+        .iter()
+        .zip(&results)
+        .map(|((record, _), (baseline, candidate))| SetPair {
+            judgment_set_id: &record.dataset.judgment_set_id,
+            supersedes: &record.dataset.supersedes,
+            baseline,
+            candidate,
+        })
+        .collect();
+    let joined = seeky_eval::compare_sets(
+        &sets,
+        &crate::stats_options(seed),
+        &baseline.system.system_id,
+        &candidate.system.system_id,
+    )
+    .map_err(|error| Failure::report(error.to_string()))?;
+    let mut comparison = ComparisonReport::from_comparison(&joined.comparison);
+    comparison.ranking_knobs = ranking_knobs(&baseline.system, &candidate.system);
+    for (left, right) in &records {
+        comparison.show_without_answer(
+            &left.dataset.judgment_set_id,
+            left.quality.as_ref(),
+            right.quality.as_ref(),
+        );
+    }
+    comparison.sets = records
+        .iter()
+        .zip(&joined.counted)
+        .map(|((left, right), counted)| JoinedSet {
+            judgment_set_id: left.dataset.judgment_set_id.clone(),
+            fingerprint: left.dataset.fingerprint.clone(),
+            questions: left.dataset.query_count,
+            counted: *counted as u64,
+            commits: ComparedCommits {
+                baseline: left.commit.clone(),
+                candidate: right.commit.clone(),
+            },
+        })
+        .collect();
+    let questions = joined.counted.iter().sum::<usize>();
+    let source = Report {
+        dataset: joined_dataset(&records, &joined),
+        ..baseline.clone()
+    };
+    write_comparison(paths, &source, vec![comparison], metadata, output, command)?;
+    println!(
+        "compared {} against {} over {questions} distinct questions of {} sets",
+        candidate.system.system_id,
+        baseline.system.system_id,
+        records.len()
+    );
+    Ok(())
+}
+
+/// Refuse records of one side that are not of one system: their questions could
+/// not be read as one set. The hash also holds the split, the configuration of
+/// the evaluation, and its metrics.
+fn one_system(side: &str, first: &Report, other: &Report) -> Result<()> {
+    if first.system.config_hash == other.system.config_hash {
+        return Ok(());
+    }
+    // The hash also holds what an index has read, which the corpus decides too.
+    let pipelines = first
+        .system
+        .pipeline
+        .as_ref()
+        .zip(other.system.pipeline.as_ref());
+    let read = pipelines.and_then(|(left, right)| {
+        engine::reader_difference(
+            (&first.dataset.judgment_set_id, &left.readers),
+            (&other.dataset.judgment_set_id, &right.readers),
+        )
+    });
+    let read = read.map_or_else(String::new, |difference| {
+        format!("; their indexes have read different files: {difference}")
+    });
+    Err(Failure::report(format!(
+        "STATS_INPUT_MISMATCH: the {side} of the pairs are two systems: configuration {} for {}, \
+         and {} for {}{read}",
+        first.system.config_hash,
+        first.dataset.judgment_set_id,
+        other.system.config_hash,
+        other.dataset.judgment_set_id
+    )))
+}
+
+/// The questions of several sets as one dataset. The names are joined with a
+/// plus sign; a hash that differs is the hash of all of them, in order.
+fn joined_dataset(records: &[(Report, Report)], joined: &JoinedComparison) -> DatasetInfo {
+    let sets = || records.iter().map(|(baseline, _)| &baseline.dataset);
+    let names = |name: fn(&DatasetInfo) -> &str| {
+        let mut names: Vec<&str> = Vec::new();
+        for name in sets().map(name) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    };
+    let hash = |hash: fn(&DatasetInfo) -> &str| match names(hash)[..] {
+        [only] => only.to_owned(),
+        _ => sha256_hex(sets().map(hash).collect::<Vec<_>>().join("\n").as_bytes()),
+    };
+    let first = &records[0].0.dataset;
+    DatasetInfo {
+        id: names(|set| &set.id).join("+"),
+        split: first.split,
+        configuration: first.configuration,
+        corpus_hash: hash(|set| &set.corpus_hash),
+        fingerprint: hash(|set| &set.fingerprint),
+        judgment_set_id: names(|set| &set.judgment_set_id).join("+"),
+        judgment_set_hash: hash(|set| &set.judgment_set_hash),
+        supersedes: Vec::new(),
+        query_count: sets().map(|set| set.query_count).sum(),
+        distinct_questions: Some(joined.counted.iter().sum::<usize>() as u64),
+        kinds: (joined.kinds.iter())
+            .map(|(kind, count)| (*kind, *count as u64))
+            .collect(),
+        query_set_sha256: hash(|set| &set.query_set_sha256),
+        visibility: if sets().all(|set| set.visibility == "public") {
+            "public".to_owned()
+        } else {
+            "private".to_owned()
+        },
+    }
+}
+
+/// Write a comparison, with the reading of gate Q2 for each candidate
+/// (SPEC-0003-R45). The gate is evidence for a decision: it does not change the
+/// exit code.
+fn write_comparison(
+    paths: &BenchPaths,
+    source: &Report,
+    comparisons: Vec<ComparisonReport>,
+    metadata: ReportMetadata,
+    output: &Path,
+    command: &[String],
+) -> Result<()> {
+    let gates = comparisons.iter().map(ComparisonReport::gate_q2).collect();
     let report = comparison_report(
         paths,
         ReportKind::Comparison,
-        &baseline,
+        source,
         comparisons,
-        Vec::new(),
+        gates,
         None,
         metadata,
         output,
@@ -731,14 +1112,7 @@ pub fn compare(
     artifacts.write_report("results.json", &report)?;
     artifacts.write_text("summary.md", &seeky_eval::render_markdown(&report))?;
     artifacts.write_json("environment.json", &report.environment)?;
-    artifacts.commit()?;
-
-    println!(
-        "compared {} candidate(s) against {}",
-        candidates.len(),
-        baseline.system.system_id
-    );
-    Ok(())
+    artifacts.commit()
 }
 
 fn paired_comparisons(
@@ -755,14 +1129,10 @@ fn paired_comparisons(
         .iter()
         .map(|(id, result)| (id.as_str(), result))
         .collect();
-    let options = StatsOptions {
-        seed: seed.to_string(),
-        ..StatsOptions::default()
-    };
     let comparisons = seeky_eval::compare_many(
         &baseline_result,
         &pair,
-        &options,
+        &crate::stats_options(seed),
         &baseline.system.system_id,
     )
     .map_err(|error| Failure::report(error.to_string()))?;
@@ -799,10 +1169,7 @@ fn comparison_report(
             version: env!("CARGO_PKG_VERSION").to_string(),
             eval_version: env!("CARGO_PKG_VERSION").to_string(),
         },
-        commit: CommitInfo {
-            sha: commit.sha,
-            dirty: commit.dirty,
-        },
+        commit,
         environment,
         dataset: source.dataset.clone(),
         system: source.system.clone(),

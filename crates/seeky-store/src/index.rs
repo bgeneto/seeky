@@ -13,19 +13,26 @@
 //! (section 4.4, R17), so no adapter implements it yet.
 
 use crate::db;
+use crate::error::sqlite_to_store_error;
+use crate::evidence::{self, Phrases, SearchEvidence};
 use crate::flat_vector::{FLAT_INT8_MMAP, FlatInt8MmapIndex};
-use crate::reader::InstanceRef;
+use crate::high_df::CommonTerms;
+use crate::names;
+use crate::reader::{InstanceRef, ReaderPool};
 use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
-    BackendDescriptor, Bm25Parameters, BooleanExpr, ChannelId, FileId, FileSet, FilenameIndex,
-    FilenameQuery, FilenameScoring, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric,
-    Modality, PassageId, QueryVector, Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    BackendDescriptor, BooleanExpr, CancelToken, ChannelId, Concept, FileSet, FilenameIndex,
+    FilenameQuery, FilenameScoring, IndexError, IndexKind, LexicalAnswer, LexicalIndex,
+    LexicalQuery, MAX_CONCEPTS, Metric, Modality, NameAnswer, NameHit, PassageId, QueryVector,
+    Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
+use std::cell::RefCell;
 use std::cmp::{Ordering as Rank, Reverse};
 use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use unicode_normalization::char::decompose_canonical;
 
 /// Maximum `FileSet` cardinality pushed down inline as `IN (?, ?, ...)`.
 /// Larger sets filter in Rust via `FileSet::contains` so queries never exceed
@@ -62,29 +69,133 @@ pub(crate) fn push_file_predicate(
     true
 }
 
+/// Virtual machine steps of SQLite between two looks at the token of a search
+/// (SPEC-0006-R78).
+const STEPS_BETWEEN_LOOKS: std::ffi::c_int = 100;
+
 /// The read snapshot's connection, shared with the adapters it opens.
 ///
-/// `rusqlite::Connection` is `Send` but not `Sync`, so the adapters reach it
-/// through a mutex; one snapshot serves one search, and the lock is never held
-/// across user-file I/O.
+/// `rusqlite::Connection` is `Send` but not `Sync`, so they reach it through a
+/// mutex; one snapshot serves one search, and the lock is never held across
+/// user-file I/O.
 #[derive(Clone)]
-pub(crate) struct SharedConnection(Arc<Mutex<Option<Connection>>>);
+pub(crate) struct SharedConnection(Arc<Lease>);
+
+struct Lease {
+    connection: Mutex<Option<Connection>>,
+    /// Where the connection goes back to.
+    pool: Option<Arc<ReaderPool>>,
+    /// The token of the search that reads, when it has one.
+    token: OnceLock<CancelToken>,
+    /// How often the handler looked at the token, for tests to wait on.
+    #[cfg(test)]
+    looks: Arc<AtomicUsize>,
+}
+
+/// The read transaction ends with its last owner. The connection goes back
+/// without the token, and one that keeps it is closed (SPEC-0006-R78).
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let Some(pool) = &self.pool else {
+            return;
+        };
+        if let Ok(slot) = self.connection.get_mut()
+            && let Some(mut connection) = slot.take()
+            && (self.token.get().is_none()
+                || connection.progress_handler(0, None::<fn() -> bool>).is_ok())
+        {
+            let _ = connection.execute_batch("ROLLBACK");
+            pool.open_snapshots.fetch_sub(1, Ordering::Relaxed);
+            pool.release(connection);
+        }
+    }
+}
 
 impl SharedConnection {
+    /// A connection that closes with its last owner.
+    #[cfg(test)]
     pub(crate) fn new(connection: Connection) -> Self {
-        Self(Arc::new(Mutex::new(Some(connection))))
+        Self::with_pool(connection, None)
     }
 
-    /// Take the connection back when the snapshot is dropped.
-    pub(crate) fn take(&self) -> Option<Connection> {
-        self.0.lock().ok().and_then(|mut slot| slot.take())
+    /// The connection of a snapshot, which its pool gets back.
+    pub(crate) fn pooled(connection: Connection, pool: Arc<ReaderPool>) -> Self {
+        pool.open_snapshots.fetch_add(1, Ordering::Relaxed);
+        Self::with_pool(connection, Some(pool))
     }
 
-    /// Run one query on the snapshot's connection.
+    fn with_pool(connection: Connection, pool: Option<Arc<ReaderPool>>) -> Self {
+        Self(Arc::new(Lease {
+            connection: Mutex::new(Some(connection)),
+            pool,
+            token: OnceLock::new(),
+            #[cfg(test)]
+            looks: Arc::default(),
+        }))
+    }
+
+    /// Make the reads of this connection stop when `token` is cancelled
+    /// (SPEC-0006-R78). The first token stays.
+    pub(crate) fn watch(&self, token: &CancelToken) -> Result<()> {
+        let mut guard = self
+            .0
+            .connection
+            .lock()
+            .map_err(|_| StoreError::WriterClosed)?;
+        let connection = guard.as_mut().ok_or(StoreError::WriterClosed)?;
+        if self.0.token.get().is_none() {
+            let seen = token.clone();
+            #[cfg(test)]
+            let looks = Arc::clone(&self.0.looks);
+            connection
+                .progress_handler(
+                    STEPS_BETWEEN_LOOKS,
+                    Some(move || {
+                        #[cfg(test)]
+                        looks.fetch_add(1, Ordering::SeqCst);
+                        seen.is_cancelled()
+                    }),
+                )
+                .map_err(sqlite_to_store_error)?;
+            // Only this function sets it, and the lock is still held.
+            let _ = self.0.token.set(token.clone());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn looks(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.0.looks)
+    }
+
+    /// Whether the search that reads was cancelled.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.token.get().is_some_and(CancelToken::is_cancelled)
+    }
+
+    /// `Err(Cancelled)` when the search that reads was cancelled.
+    pub(crate) fn check(&self) -> Result<()> {
+        if self.is_cancelled() {
+            return Err(StoreError::Cancelled);
+        }
+        Ok(())
+    }
+
+    /// Run one read on the snapshot's connection. When the search was
+    /// cancelled, the read ends as `Cancelled`, whatever it gave: what a
+    /// stopped read made is not kept, and the error of a stopped statement
+    /// does not say that something is broken (SPEC-0006-R78).
     pub(crate) fn with<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let guard = self.0.lock().map_err(|_| StoreError::WriterClosed)?;
+        let guard = self
+            .0
+            .connection
+            .lock()
+            .map_err(|_| StoreError::WriterClosed)?;
         let connection = guard.as_ref().ok_or(StoreError::WriterClosed)?;
-        run(connection)
+        self.check()?;
+        let made = run(connection);
+        self.check()?;
+        made
     }
 }
 
@@ -113,6 +224,7 @@ impl<T> Opened<T> {
 pub(crate) fn index_error(backend: &'static str, kind: IndexKind, error: StoreError) -> IndexError {
     match error {
         StoreError::Index(error) => error,
+        StoreError::Cancelled => IndexError::Cancelled,
         StoreError::Corrupt { .. } => IndexError::Corrupt { kind },
         StoreError::DiskFull => IndexError::DiskFull,
         StoreError::Io(kind) => IndexError::Io(kind),
@@ -177,6 +289,10 @@ pub struct SqliteLexicalIndex {
     instance_id: i64,
     analyzer: LexicalAnalyzer,
     high_df: crate::high_df::HighDfCache,
+    /// The table of names, for the exact set (SPEC-0010-R75), and the commit
+    /// that the connection reads.
+    names: names::NameTableCache,
+    commit_seq: u64,
 }
 
 impl SqliteLexicalIndex {
@@ -185,6 +301,8 @@ impl SqliteLexicalIndex {
         instance: &InstanceRef,
         analyzer: LexicalAnalyzer,
         high_df: crate::high_df::HighDfCache,
+        commit_seq: u64,
+        names: names::NameTableCache,
     ) -> Self {
         Self {
             connection,
@@ -192,6 +310,8 @@ impl SqliteLexicalIndex {
             instance_id: instance.instance_id,
             analyzer,
             high_df,
+            names,
+            commit_seq,
         }
     }
 
@@ -207,28 +327,244 @@ impl SqliteLexicalIndex {
         self.high_df.terms_for(self.instance_id)
     }
 
-    /// The FTS5 `MATCH` expression this analyzer accepts.
-    ///
-    /// The as-built `unicode61` path passes the caller's expression through
-    /// untouched (SPEC-0006-R23). The trigram tokenizer rejects a prefix `*`
-    /// and cannot match fewer than three characters, so the variant rewrites
-    /// the same terms into phrase alternatives; `None` means no term survives.
-    fn match_expression(&self, text: &str) -> Option<String> {
+    /// The best `limit` passages for the words of `query` (SPEC-0006-R73), and
+    /// what the pass read of them (R76). `by_start` gets, for each concept,
+    /// whether its start was searched.
+    fn ranked(
+        &self,
+        connection: &Connection,
+        query: &LexicalQuery,
+        files: Option<&FileSet>,
+        limit: usize,
+        by_start: &mut [bool],
+    ) -> Result<(Vec<(i64, f64)>, SearchEvidence)> {
+        let table = db::lexical_table_name(self.instance_id);
+        let kept_for = |found, concept_of: &[u8], left_unread| {
+            SearchEvidence::new(
+                self.descriptor.backend,
+                self.instance_id,
+                found,
+                concept_of,
+                query.concepts.len(),
+                left_unread,
+            )
+        };
+        let concepts = &query.concepts[..query.concepts.len().min(MAX_CONCEPTS)];
+        // The trigram variant matches parts of words as it is: it has no start
+        // of a word, and its vocabulary holds no words to call common.
         if !self.analyzer.is_trigram() {
-            return Some(text.to_string());
+            decide_starts(connection, &table, concepts, by_start)?;
         }
-        let terms = crate::analyzer::query_terms(text, self.analyzer.min_term_chars());
-        if terms.is_empty() {
-            return None;
+        let high_df = self.high_df_terms().filter(|_| !query.every_word);
+        let none = CommonTerms::default();
+        let kept = high_df.as_ref().map_or(&none, |terms| &terms.common).apply(
+            concepts,
+            &query.function_words,
+            by_start,
+        );
+
+        // Common words only: the newest passages are read (SPEC-0010-R95).
+        let newest_only = kept.only_common && !query.exact;
+        let shortest = self.analyzer.min_term_chars();
+        let mut expression = Expression::default();
+        for ((number, concept), stays) in (0_u8..).zip(concepts).zip(kept.concepts) {
+            if !stays {
+                continue;
+            }
+            let start = by_start.get(usize::from(number)) == Some(&true);
+            expression.concept(number, concept, start, shortest);
         }
-        Some(
-            terms
-                .iter()
-                .map(|term| format!("\"{term}\""))
-                .collect::<Vec<_>>()
-                .join(" OR "),
-        )
+        // The function words are whole words, numbered after the concepts while
+        // there is room.
+        let numbers = (0..MAX_CONCEPTS as u8).skip(concepts.len());
+        let words = query.function_words.iter().zip(kept.function_words);
+        for (number, (word, stays)) in numbers.zip(words) {
+            if stays {
+                expression.phrase(number, word, false, shortest);
+            }
+        }
+        if expression.concept_of.is_empty() {
+            let found = evidence::unmatched(connection, &table)?;
+            return Ok((Vec::new(), kept_for(found, &[], false)));
+        }
+        let phrases = Phrases {
+            expression: &expression.text,
+            concept_of: &expression.concept_of,
+        };
+        let (found, left_unread) = if newest_only {
+            let newest = evidence::newest(
+                connection,
+                &table,
+                phrases.expression,
+                files,
+                self.high_df.common_words_passages(),
+            )?;
+            let found = evidence::read_newest(connection, &table, &phrases, &newest)?;
+            (found, newest.more)
+        } else {
+            (evidence::read(connection, &table, &phrases)?, false)
+        };
+        let scores = found.scores(query.bm25, || self.connection.is_cancelled());
+        self.connection.check()?;
+        // Those with more codes of the query first (SPEC-0010-R88); within one
+        // number of codes by score, then by ID.
+        let mut rows = Vec::new();
+        for scores in found.by_codes(scores, code_mask(concepts)) {
+            let room = limit - rows.len();
+            rows.extend(evidence::best(connection, scores, files, room)?);
+            if rows.len() == limit {
+                break;
+            }
+        }
+        Ok((rows, kept_for(found, &expression.concept_of, left_unread)))
     }
+}
+
+/// The MATCH expression of a search, an `OR` of one phrase per form, and the
+/// concept of each phrase.
+#[derive(Default)]
+struct Expression {
+    text: String,
+    concept_of: Vec<u8>,
+}
+
+impl Expression {
+    /// Add a phrase for each form of `concept`. With `start`, the word itself
+    /// is searched by its start, and no other form is; a code has a start at
+    /// the end of each form (SPEC-0010-R79, R82). The word as typed is one more
+    /// spelling of the word itself when FTS5 does not fold it like the forms.
+    fn concept(&mut self, number: u8, concept: &Concept, start: bool, shortest: usize) {
+        if let Some(typed) = typed_spelling(&concept.word) {
+            self.phrase(number, typed, start, shortest);
+        }
+        for (at, form) in concept.forms.iter().enumerate() {
+            let start = start && (at == 0 || concept.kind.is_code());
+            self.phrase(number, form, start, shortest);
+        }
+    }
+
+    /// Add `form` as a phrase of the concept `number`. A form without a token,
+    /// or shorter than the tokenizer can match, gives no phrase.
+    fn phrase(&mut self, number: u8, form: &str, start: bool, shortest: usize) {
+        if !form.chars().any(char::is_alphanumeric) || form.chars().count() < shortest {
+            return;
+        }
+        if !self.text.is_empty() {
+            self.text.push_str(" OR ");
+        }
+        self.text.push_str(&quoted(form));
+        if start {
+            self.text.push('*');
+        }
+        self.concept_of.push(number);
+    }
+}
+
+/// `word` as typed, when it has a letter that FTS5 keeps and the forms of
+/// the analyzer write otherwise: `ß`, `ø`, `ł`, and capitals that are younger
+/// than the tables of FTS5. The fold changes such a letter, and it is no ASCII
+/// letter with a diacritic, which FTS5 removes itself (SPEC-0006-R45).
+fn typed_spelling(word: &str) -> Option<&str> {
+    let kept = |letter: char| {
+        if letter.is_ascii() || !letter.is_alphanumeric() {
+            return false;
+        }
+        let mut base = None;
+        decompose_canonical(letter, |part| {
+            base.get_or_insert(part);
+        });
+        !base.is_some_and(|base| base.is_ascii())
+            && seeky_core::fold(letter.encode_utf8(&mut [0; 4])) != letter.to_string()
+    };
+    word.chars().any(kept).then_some(word)
+}
+
+/// The most words of one quote whose spellings are mixed freely: each of them
+/// doubles the number of phrases.
+const MIXED_WORDS: usize = 6;
+
+/// The `MATCH` expression of the words of a strict query, one behind the other,
+/// each in either spelling (SPEC-0006-R45, SPEC-0010-R61). With more than
+/// [`MIXED_WORDS`] words of two spellings, all of them are asked as typed, or
+/// all written out.
+pub(crate) fn exact_phrase(words: &[String]) -> String {
+    let spellings: Vec<(Option<&str>, String)> = words
+        .iter()
+        .map(|word| (typed_spelling(word), seeky_core::fold(word)))
+        .collect();
+    let twofold = spellings
+        .iter()
+        .filter(|(typed, _)| typed.is_some())
+        .count();
+    // One bit of `choice` says for one word whether it is written out.
+    let bits = if twofold <= MIXED_WORDS { twofold } else { 1 };
+    let phrase = |choice: usize| {
+        let mut bit = 0;
+        let words: Vec<&str> = spellings
+            .iter()
+            .map(|(typed, folded)| {
+                let Some(typed) = typed else {
+                    return folded.as_str();
+                };
+                let written_out = (choice >> bit) & 1 == 1;
+                bit = (bit + 1).min(bits - 1);
+                if written_out { folded } else { typed }
+            })
+            .collect();
+        quoted(&words.join(" "))
+    };
+    (0..1_usize << bits)
+        .map(phrase)
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+/// `text` as one FTS5 phrase. FTS5 reads an expression up to its first NUL.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\"").replace('\0', " "))
+}
+
+/// Whether the start of each word is searched (SPEC-0010-R82). A word that
+/// needs it asks the whole instance, whatever the filter, with a query that
+/// reads one row at most for each form (SPEC-0006-R74).
+fn decide_starts(
+    connection: &Connection,
+    table: &str,
+    concepts: &[Concept],
+    by_start: &mut [bool],
+) -> Result<()> {
+    let sql = format!("SELECT 1 FROM {table} WHERE {table} MATCH ?1 LIMIT 1");
+    let failure = RefCell::new(None);
+    let has = |form: &str| {
+        connection
+            .prepare_cached(&sql)
+            .and_then(|mut statement| statement.exists([quoted(form)]))
+            .unwrap_or_else(|error| {
+                failure.borrow_mut().replace(error);
+                true
+            })
+    };
+    for (start, concept) in by_start.iter_mut().zip(concepts) {
+        // The index has the word itself when it has either spelling.
+        let typed = typed_spelling(&concept.word);
+        let word = concept.forms.first();
+        *start = concept.by_its_start(|form| {
+            has(form)
+                || typed.is_some_and(|typed| word.is_some_and(|word| word == form) && has(typed))
+        });
+    }
+    failure
+        .into_inner()
+        .map_or(Ok(()), |error| Err(sqlite_to_store_error(error)))
+}
+
+/// The concepts that are codes, one bit for each.
+fn code_mask(concepts: &[Concept]) -> u64 {
+    concepts
+        .iter()
+        .enumerate()
+        .filter(|(_, concept)| concept.kind.is_code())
+        .fold(0, |mask, (number, _)| mask | (1 << number))
 }
 
 impl LexicalIndex for SqliteLexicalIndex {
@@ -241,79 +577,26 @@ impl LexicalIndex for SqliteLexicalIndex {
         query: &LexicalQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<Scored<PassageId>>, IndexError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
+    ) -> std::result::Result<LexicalAnswer, IndexError> {
+        query.bm25.validate()?;
+        let mut by_start = vec![false; query.concepts.len()];
         let files = files_of(filter);
-        if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
+        if limit == 0 || files.is_some_and(FileSet::is_empty) {
+            return Ok(LexicalAnswer {
+                passages: Vec::new(),
+                by_start,
+                evidence: None,
+            });
         }
-        let Some(expression) = self.match_expression(&query.text) else {
-            return Ok(Vec::new());
-        };
-        let high_df = self.high_df_terms();
-        let rows = self
+        let (rows, evidence) = self
             .connection
-            .with(|connection| {
-                db::bm25_filtered(
-                    connection,
-                    self.instance_id,
-                    &expression,
-                    limit,
-                    files,
-                    high_df.as_ref().map(|terms| &terms.common),
-                )
-            })
+            .with(|connection| self.ranked(connection, query, files, limit, &mut by_start))
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
-        Ok(self.collect(rows, limit))
-    }
-
-    fn search_with_bm25(
-        &self,
-        query: &LexicalQuery,
-        bm25: Option<Bm25Parameters>,
-        filter: UnitFilter<'_>,
-        limit: usize,
-    ) -> std::result::Result<Vec<Scored<PassageId>>, IndexError> {
-        // `None` and the as-built pair keep FTS5's own scorer, byte-identical.
-        let Some(parameters) = bm25.filter(|parameters| !parameters.is_default()) else {
-            return self.search(query, filter, limit);
-        };
-        parameters.validate()?;
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let files = files_of(filter);
-        if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
-        }
-        let Some(expression) = self.match_expression(&query.text) else {
-            return Ok(Vec::new());
-        };
-        let high_df = self.high_df_terms();
-        let rows = self
-            .connection
-            .with(|connection| {
-                db::bm25_filtered_with(
-                    connection,
-                    self.instance_id,
-                    &expression,
-                    parameters,
-                    limit,
-                    files,
-                    high_df.as_ref().map(|terms| &terms.common),
-                )
-            })
-            .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
-        match rows {
-            Some(rows) => Ok(self.collect(rows, limit)),
-            // SPEC-0010-R34: an explicit pair that this backend cannot honor is
-            // a typed failure. Falling back to the stock scorer here would
-            // silently replace the configured k1/b, and the identifier
-            // pipeline's `("a"* OR "b"*) AND ("id")` form reaches this arm.
-            None => Err(IndexError::InvalidBm25Parameters),
-        }
+        Ok(LexicalAnswer {
+            passages: hits(rows),
+            by_start,
+            evidence: Some(Arc::new(evidence)),
+        })
     }
 
     fn matching_files(
@@ -326,48 +609,47 @@ impl LexicalIndex for SqliteLexicalIndex {
             return Ok(Some(FileSet::default()));
         }
         let matched = self
-            .connection
-            .with(|connection| {
-                db::boolean_matching_files(connection, self.instance_id, expr, files)
+            .names
+            .table(&self.connection, self.commit_seq)
+            .and_then(|names| {
+                self.connection.with(|connection| {
+                    db::boolean_matching_files(connection, self.instance_id, &names, expr, files)
+                })
             })
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
         Ok(Some(matched))
     }
 }
 
-impl SqliteLexicalIndex {
-    /// Convert `(passage, lower-is-better score)` rows into the trait's ranking.
-    fn collect(&self, rows: Vec<(i64, f64)>, limit: usize) -> Vec<Scored<PassageId>> {
-        let mut hits: Vec<Scored<PassageId>> = rows
-            .into_iter()
-            .map(|(id, score)| Scored {
-                unit: PassageId(id),
-                // BM25 is smaller when better; the trait wants higher.
-                score: -(score as f32),
-            })
-            .collect();
-        hits.sort_by(|left, right| {
-            right
-                .score
-                .total_cmp(&left.score)
-                .then_with(|| left.unit.cmp(&right.unit))
-        });
-        hits.truncate(limit);
-        hits
-    }
+/// The rows of the scorer as hits: by score, then by ID, also where two scores
+/// round to one `f32` (SPEC-0006-R21).
+fn hits(rows: Vec<(i64, f64)>) -> Vec<Scored<PassageId>> {
+    let mut hits: Vec<Scored<PassageId>> = rows
+        .into_iter()
+        .map(|(id, score)| Scored {
+            unit: PassageId(id),
+            score: score as f32,
+        })
+        .collect();
+    hits.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.unit.cmp(&right.unit))
+    });
+    hits
 }
 
 /// The SQL filename/path backend (SPEC-0006-R23).
 ///
 /// The as-built order is the PoC's: whole `modified` seconds descending, then
 /// title, then ordinal-0 passage id. The trait scores are the ranking positions
-/// this order defines; fusion uses ranks, never the raw filename scores
-/// (SPEC-0002 section 9.4, ADR-0023).
+/// this order defines (SPEC-0002 section 9.4, ADR-0023).
 pub struct SqlFilenameIndex {
     connection: SharedConnection,
     descriptor: BackendDescriptor,
     commit_seq: u64,
-    folded_cache: db::FoldedFilenameCache,
+    folded_cache: names::NameTableCache,
 }
 
 impl SqlFilenameIndex {
@@ -375,7 +657,7 @@ impl SqlFilenameIndex {
         connection: SharedConnection,
         instance: &InstanceRef,
         commit_seq: u64,
-        folded_cache: db::FoldedFilenameCache,
+        folded_cache: names::NameTableCache,
     ) -> Self {
         Self {
             connection,
@@ -396,41 +678,36 @@ impl FilenameIndex for SqlFilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> std::result::Result<NameAnswer, IndexError> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let files = files_of(filter);
         if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         match query.scoring {
             FilenameScoring::Substring => {
-                let ids = self
+                let rows = self
                     .connection
-                    .with(|connection| db::filename_files(connection, &query.text, limit, files))
+                    .with(|connection| names::filename_files(connection, &query.text, limit, files))
                     .map_err(|error| {
                         index_error(self.descriptor.backend, IndexKind::Filename, error)
                     })?;
-                let mut hits: Vec<Scored<FileId>> = Vec::with_capacity(ids.len());
-                for id in ids {
-                    let file = FileId(id);
-                    if hits.iter().any(|hit| hit.unit == file) {
+                // The first row of a file has its first passage.
+                let mut hits: Vec<NameHit> = Vec::with_capacity(rows.len());
+                for (file, passage) in rows {
+                    if hits.iter().any(|hit| hit.file == file) {
                         continue;
                     }
-                    hits.push(Scored {
-                        unit: file,
+                    hits.push(NameHit {
+                        file,
+                        unit: UnitRef::Passage(passage),
                         score: 1.0 / (hits.len() as f32 + 1.0),
                     });
                 }
-                hits.sort_by(|left, right| {
-                    right
-                        .score
-                        .total_cmp(&left.score)
-                        .then_with(|| left.unit.cmp(&right.unit))
-                });
                 hits.truncate(limit);
-                Ok(hits)
+                Ok(hits.into())
             }
             FilenameScoring::Scored => {
                 // SPEC-0006-R57 / ADR-0083 Decision 5: snapshot-pinned
@@ -438,23 +715,17 @@ impl FilenameIndex for SqlFilenameIndex {
                 // the 100k-file filename channel well under the 30 ms S1 budget.
                 let table = self
                     .folded_cache
-                    .get_or_load(self.commit_seq, || {
-                        self.connection.with(|connection| {
-                            db::FoldedFilenameTable::load(connection, self.commit_seq)
-                        })
-                    })
+                    .table(&self.connection, self.commit_seq)
                     .map_err(|error| {
                         index_error(self.descriptor.backend, IndexKind::Filename, error)
                     })?;
-                Ok(table
-                    .search(&query.text, limit, files)
-                    .into_iter()
-                    .take(limit)
-                    .map(|(id, score)| Scored {
-                        unit: FileId(id),
-                        score,
-                    })
-                    .collect())
+                let mut answer = table.search(query, limit, files);
+                answer.files.truncate(limit);
+                // The scan of the table is not a statement of SQLite.
+                self.connection.check().map_err(|error| {
+                    index_error(self.descriptor.backend, IndexKind::Filename, error)
+                })?;
+                Ok(answer)
             }
         }
     }
@@ -501,6 +772,26 @@ impl VectorIndex for ExactF32VectorIndex {
 
     fn space(&self) -> &VectorSpace {
         &self.space
+    }
+
+    fn has_vectors(&self, units: &[UnitRef]) -> std::result::Result<Option<Vec<bool>>, IndexError> {
+        let ids: Vec<i64> = units
+            .iter()
+            .filter_map(|unit| unit.passage())
+            .map(|passage| passage.0)
+            .collect();
+        let found = self
+            .connection
+            .with(|connection| {
+                db::passages_with_vector(connection, &self.space, self.instance_id, &ids)
+            })
+            .map_err(|error| index_error(self.descriptor.backend, IndexKind::Vector, error))?;
+        Ok(Some(
+            units
+                .iter()
+                .map(|unit| unit.passage().is_some_and(|id| found.contains(&id.0)))
+                .collect(),
+        ))
     }
 
     fn search(
@@ -657,6 +948,8 @@ impl IndexBackends {
         connection: SharedConnection,
         instance: &InstanceRef,
         high_df: &crate::high_df::HighDfCache,
+        commit_seq: u64,
+        names: &names::NameTableCache,
     ) -> Opened<SqliteLexicalIndex> {
         if instance.external {
             return Opened::Unavailable;
@@ -672,6 +965,8 @@ impl IndexBackends {
             instance,
             analyzer,
             high_df.clone(),
+            commit_seq,
+            names.clone(),
         )))
     }
 
@@ -680,7 +975,7 @@ impl IndexBackends {
         connection: SharedConnection,
         instance: &InstanceRef,
         commit_seq: u64,
-        folded_cache: &db::FoldedFilenameCache,
+        folded_cache: &names::NameTableCache,
     ) -> Opened<SqlFilenameIndex> {
         if instance.external || instance.backend != "sql-filename" {
             return Opened::Unavailable;
@@ -765,6 +1060,13 @@ impl VectorIndex for VectorBackend {
             Self::Flat(index) => index.search(query, filter, limit),
         }
     }
+
+    fn has_vectors(&self, units: &[UnitRef]) -> std::result::Result<Option<Vec<bool>>, IndexError> {
+        match self {
+            Self::Exact(index) => index.has_vectors(units),
+            Self::Flat(index) => index.has_vectors(units),
+        }
+    }
 }
 
 /// The adapter accessors a read snapshot exposes to the search pipeline.
@@ -844,7 +1146,7 @@ impl GenerationIndexes {
         counts: Option<Arc<BackendOpenCounts>>,
         high_df: &crate::high_df::HighDfCache,
         commit_seq: u64,
-        folded_cache: &db::FoldedFilenameCache,
+        folded_cache: &names::NameTableCache,
     ) -> Self {
         let backends = IndexBackends::as_built();
         let Some(generation) = generation else {
@@ -863,7 +1165,13 @@ impl GenerationIndexes {
                 if let Some(counts) = &counts {
                     counts.record_lexical();
                 }
-                backends.lexical(connection.clone(), instance, high_df)
+                backends.lexical(
+                    connection.clone(),
+                    instance,
+                    high_df,
+                    commit_seq,
+                    folded_cache,
+                )
             }
             (crate::Retriever::Unavailable(_), true) => Opened::Unavailable,
             _ => Opened::Absent,
@@ -948,6 +1256,358 @@ mod tests {
 
     use super::*;
     use rusqlite::params;
+    use seeky_core::{ConceptKind, WordStart};
+
+    /// A statement that never ends by itself.
+    const ENDLESS: &str = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n)
+                           SELECT count(*) FROM n";
+
+    /// The terms of the start of a word that has many of them.
+    const TERMS: usize = 100_000;
+
+    // SPEC-0006-R78
+    #[test]
+    fn a_cancelled_search_leaves_sqlite_within_the_budget() {
+        const RUNS: usize = 41;
+        let mut left_after = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let shared = SharedConnection::new(Connection::open_in_memory().unwrap());
+            let token = CancelToken::new();
+            shared.watch(&token).unwrap();
+            let (end, ended) = std::sync::mpsc::channel();
+            let search = shared.clone();
+            std::thread::spawn(move || {
+                let made = search.with(|connection| {
+                    connection
+                        .query_row(ENDLESS, [], |row| row.get::<_, i64>(0))
+                        .map_err(sqlite_to_store_error)
+                });
+                end.send(made).unwrap();
+            });
+            let waiting = std::time::Instant::now();
+            while shared.0.looks.load(Ordering::SeqCst) < 10 {
+                assert!(
+                    waiting.elapsed().as_secs() < 30,
+                    "nothing looks at the token"
+                );
+                std::thread::yield_now();
+            }
+            let start = std::time::Instant::now();
+            token.cancel();
+            let looks = shared.0.looks.load(Ordering::SeqCst);
+            let made = ended
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the statement ends");
+            left_after.push(start.elapsed());
+            assert!(matches!(made, Err(StoreError::Cancelled)), "{made:?}");
+            assert!(
+                shared.0.looks.load(Ordering::SeqCst) <= looks + 1,
+                "the next look ends the statement"
+            );
+        }
+        // S4 is 5 ms at p95. The median does not fail on a busy machine.
+        left_after.sort_unstable();
+        println!(
+            "a_cancelled_search: p50 {:?}, p95 {:?}",
+            left_after[RUNS / 2],
+            left_after[RUNS * 95 / 100]
+        );
+        assert!(left_after[RUNS / 2] < std::time::Duration::from_millis(5));
+
+        // The merge of the terms of a start of a word is one step of SQLite: it
+        // ends by itself, and the statement stops after it.
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("CREATE VIRTUAL TABLE words USING fts5(text)")
+            .unwrap();
+        let insert = connection.transaction().unwrap();
+        for term in 0..TERMS {
+            insert
+                .execute("INSERT INTO words VALUES (?1)", [format!("a{term}")])
+                .unwrap();
+        }
+        insert.commit().unwrap();
+        let shared = SharedConnection::new(connection);
+        let token = CancelToken::new();
+        shared.watch(&token).unwrap();
+        let mut start = std::time::Instant::now();
+        let mut interrupted = false;
+        let made = shared.with(|connection| {
+            token.cancel();
+            start = std::time::Instant::now();
+            let count = connection.query_row(
+                "SELECT count(*) FROM words WHERE words MATCH 'a*'",
+                [],
+                |row| row.get::<_, i64>(0),
+            );
+            interrupted = count.as_ref().is_err_and(|error| {
+                error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+            });
+            count.map_err(sqlite_to_store_error)
+        });
+        println!(
+            "a_cancelled_search: a* of {TERMS} terms left after {:?}",
+            start.elapsed()
+        );
+        assert!(interrupted, "the statement was stopped");
+        assert!(matches!(made, Err(StoreError::Cancelled)), "{made:?}");
+    }
+
+    // SPEC-0006-R78: nothing that a stopped read made is kept.
+    #[test]
+    fn a_stopped_read_gives_nothing() {
+        let shared = SharedConnection::new(Connection::open_in_memory().unwrap());
+        let token = CancelToken::new();
+        shared.watch(&token).unwrap();
+        let made = shared.with(|_| {
+            token.cancel();
+            Ok(7)
+        });
+        assert!(matches!(made, Err(StoreError::Cancelled)), "{made:?}");
+        let later = shared.with(|_| -> Result<()> { panic!("a cancelled search reads no more") });
+        assert!(matches!(later, Err(StoreError::Cancelled)), "{later:?}");
+    }
+
+    // SPEC-0006-R78, SPEC-0010-R95: the walk for the newest passages stops.
+    #[test]
+    fn a_cancelled_walk_for_the_newest_passages_stops() {
+        let filter = FileSet::new(vec![seeky_core::FileId(1)]);
+        for files in [None, Some(&filter)] {
+            let connection = Connection::open_in_memory().unwrap();
+            connection
+                .execute_batch(
+                    "CREATE VIRTUAL TABLE words USING fts5(text);
+                     CREATE TABLE passages(id INTEGER PRIMARY KEY, file_id INTEGER);
+                     WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1000)
+                     INSERT INTO words SELECT 'budget' FROM n;
+                     INSERT INTO passages SELECT rowid, 1 FROM words;",
+                )
+                .unwrap();
+            let search = SharedConnection::new(connection);
+            let token = CancelToken::new();
+            search.watch(&token).unwrap();
+            let mut interrupted = false;
+            let made = search.with(|connection| {
+                token.cancel();
+                let newest = evidence::newest(connection, "words", "budget", files, 10_000);
+                interrupted = newest.is_err();
+                newest.map(|_| ())
+            });
+            assert!(
+                interrupted,
+                "the walk was stopped, filter {}",
+                files.is_some()
+            );
+            assert!(matches!(made, Err(StoreError::Cancelled)), "{made:?}");
+        }
+    }
+
+    /// What the token costs a full-text statement.
+    #[test]
+    #[ignore = "release microbenchmark; run with --release --ignored"]
+    fn cancel_token_microbenchmark() {
+        const PASSAGES: usize = 50_000;
+        const RUNS: usize = 200;
+        let database = || {
+            let mut connection = Connection::open_in_memory().unwrap();
+            evidence::register(&connection).unwrap();
+            connection
+                .execute_batch("CREATE VIRTUAL TABLE words USING fts5(text)")
+                .unwrap();
+            let insert = connection.transaction().unwrap();
+            for passage in 0..PASSAGES {
+                let text: Vec<String> = (0..100)
+                    .map(|word| format!("w{}", (passage * 31 + word * 7) % 997))
+                    .collect();
+                insert
+                    .execute("INSERT INTO words VALUES (?1)", [text.join(" ")])
+                    .unwrap();
+            }
+            insert.commit().unwrap();
+            SharedConnection::new(connection)
+        };
+        let without = database();
+        let with = database();
+        with.watch(&CancelToken::new()).unwrap();
+        let time = |shared: &SharedConnection| {
+            let start = std::time::Instant::now();
+            shared
+                .with(|connection| {
+                    let phrases = Phrases {
+                        expression: "\"w1\" OR \"w2\" OR \"w3\"",
+                        concept_of: &[0, 1, 2],
+                    };
+                    let found = evidence::read(connection, "words", &phrases)?;
+                    Ok(std::hint::black_box(
+                        found.scores(seeky_core::Bm25Parameters::FTS5_DEFAULT, || {
+                            shared.is_cancelled()
+                        }),
+                    ))
+                })
+                .unwrap();
+            start.elapsed().as_secs_f64() * 1e3
+        };
+        let (mut plain, mut watched) = (Vec::new(), Vec::new());
+        for _ in 0..RUNS {
+            plain.push(time(&without));
+            watched.push(time(&with));
+        }
+        for (name, mut times) in [("no token", plain), ("token", watched)] {
+            times.sort_by(f64::total_cmp);
+            println!(
+                "cancel_token_microbenchmark: {name}: min {:.3} ms, p50 {:.3} ms, p95 {:.3} ms",
+                times[0],
+                times[RUNS / 2],
+                times[RUNS * 95 / 100]
+            );
+        }
+    }
+
+    // SPEC-0010-R79, R82: a form is a whole word. Only the word itself, or a
+    // code, is searched by its start.
+    #[test]
+    fn no_form_is_a_prefix_match() {
+        let concept = |forms: [&str; 2], kind| Concept {
+            word: forms[0].into(),
+            forms: forms.map(String::from).to_vec(),
+            kind,
+            start: WordStart::WhenAlone,
+        };
+        let mut expression = Expression::default();
+        let word = concept(["venda", "vendas"], ConceptKind::Word);
+        expression.concept(0, &word, false, 1);
+        let alone = concept(["garant", "garants"], ConceptKind::Word);
+        expression.concept(1, &alone, true, 1);
+        let code = concept(["xt 65", "xt65"], ConceptKind::Code);
+        expression.concept(2, &code, true, 1);
+        assert_eq!(
+            expression.text,
+            r#""venda" OR "vendas" OR "garant"* OR "garants" OR "xt 65"* OR "xt65"*"#
+        );
+        assert_eq!(expression.concept_of, [0, 0, 1, 1, 2, 2]);
+    }
+
+    /// A table of the tokenizer of the full text with one row for each text,
+    /// numbered from 1.
+    fn full_text(texts: impl Iterator<Item = String>) -> Connection {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE VIRTUAL TABLE t USING fts5(text, tokenize = 'unicode61 remove_diacritics 2');
+                 BEGIN;",
+            )
+            .unwrap();
+        let mut insert = connection
+            .prepare("INSERT INTO t (rowid, text) VALUES (?1, ?2)")
+            .unwrap();
+        for (row, text) in (1_i64..).zip(texts) {
+            insert.execute(params![row, text]).unwrap();
+        }
+        drop(insert);
+        connection.execute_batch("COMMIT;").unwrap();
+        connection
+    }
+
+    /// The concept of one typed word, with the forms as the analyzer folds them.
+    fn folded(word: &str, others: &[&str], start: WordStart) -> Concept {
+        Concept {
+            word: word.to_owned(),
+            forms: std::iter::once(word)
+                .chain(others.iter().copied())
+                .map(seeky_core::fold)
+                .collect(),
+            kind: ConceptKind::Word,
+            start,
+        }
+    }
+
+    /// The rows that the expression of `concept` finds, whether its start was
+    /// searched, and the expression.
+    fn rows_of(connection: &Connection, concept: &Concept) -> (Vec<i64>, bool, String) {
+        let mut by_start = [false];
+        let asked = std::slice::from_ref(concept);
+        decide_starts(connection, "t", asked, &mut by_start).unwrap();
+        let mut expression = Expression::default();
+        expression.concept(0, concept, by_start[0], 1);
+        let rows = connection
+            .prepare("SELECT rowid FROM t WHERE t MATCH ?1 ORDER BY rowid")
+            .unwrap()
+            .query_map([&expression.text], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<i64>>>()
+            .unwrap();
+        (rows, by_start[0], expression.text)
+    }
+
+    // SPEC-0006-R45, SPEC-0010-R79, R82: FTS5 keeps letters that the analyzer
+    // writes out, so the word as typed is asked too.
+    #[test]
+    fn a_letter_that_the_analyzer_writes_out_is_found_in_the_text() {
+        let texts = [
+            "die lange Stra\u{df}e",
+            "Reise nach \u{141}\u{f3}d\u{17a}",
+            "\u{c6}r\u{f8} liegt im Meer",
+            "eine Stra\u{df}enbahn",
+            "zwei Strassen",
+            "a\u{e7}\u{e3}o e rea\u{e7}\u{e3}o",
+        ];
+        let connection = full_text(texts.iter().map(|text| (*text).to_owned()));
+        let found = |word: &str, others: &[&str], start| {
+            let (rows, by_start, _) = rows_of(&connection, &folded(word, others, start));
+            (rows, by_start)
+        };
+
+        let never = WordStart::Never;
+        assert_eq!(found("stra\u{df}e", &[], never), (vec![1], false));
+        assert_eq!(found("\u{141}\u{f3}d\u{17a}", &[], never), (vec![2], false));
+        assert_eq!(found("\u{c6}r\u{f8}", &[], never), (vec![3], false));
+        // The word as typed is searched by its start like the word itself.
+        assert_eq!(
+            found("\u{141}\u{f3}", &[], WordStart::Typing),
+            (vec![2], true)
+        );
+
+        // The index has the word when either spelling is there: with another
+        // form of it, the start is not searched.
+        assert_eq!(
+            found("Stra\u{df}e", &["Stra\u{df}en"], WordStart::WhenAlone),
+            (vec![1, 5], false)
+        );
+        // In neither spelling: the start is searched, in both.
+        assert_eq!(
+            found("Stra\u{df}", &["Stra\u{df}s"], WordStart::WhenAlone),
+            (vec![1, 4, 5], true)
+        );
+
+        // A diacritic on a plain letter is folded by FTS5 too: one phrase.
+        let (rows, _, expression) = rows_of(&connection, &folded("a\u{e7}\u{e3}o", &[], never));
+        assert_eq!((rows, expression.as_str()), (vec![6], r#""acao""#));
+    }
+
+    // SPEC-0006-R45: every letter that a person types is found in a text that
+    // has it, by the folded forms or by the word as typed.
+    #[test]
+    fn every_letter_of_unicode_is_found_as_it_is_typed() {
+        let letters: Vec<char> = (char::MIN..=char::MAX)
+            .filter(|c| c.is_alphabetic())
+            .filter(|&c| !unicode_normalization::char::is_combining_mark(c))
+            .collect();
+        let word = |letter: char| format!("zz{letter}zz");
+        let connection = full_text(letters.iter().map(|&letter| word(letter)));
+        let mut find = connection
+            .prepare("SELECT 1 FROM t WHERE t MATCH ?1 AND rowid = ?2")
+            .unwrap();
+        let lost: Vec<String> = (1_i64..)
+            .zip(&letters)
+            .filter(|&(row, &letter)| {
+                let mut expression = Expression::default();
+                expression.concept(0, &folded(&word(letter), &[], WordStart::Never), false, 1);
+                !find.exists(params![expression.text, row]).unwrap()
+            })
+            .map(|(_, &letter)| format!("U+{:04X}", u32::from(letter)))
+            .collect();
+        assert!(lost.is_empty(), "{lost:?}");
+    }
 
     #[test]
     #[ignore = "PERF-3 exact scoring microbenchmark; run with --release --ignored"]
@@ -1078,7 +1738,7 @@ mod tests {
     }
 
     fn db<T>(shared: &SharedConnection, run: impl FnOnce(&Connection) -> T) -> T {
-        let guard = shared.0.lock().unwrap();
+        let guard = shared.0.connection.lock().unwrap();
         run(guard.as_ref().unwrap())
     }
 
@@ -1194,6 +1854,24 @@ mod tests {
             assert!((hits[0].score - 1.0).abs() < 1e-6, "dimension {dimension}");
             drop_instance(&shared, instance_id, dimension);
         }
+    }
+
+    #[test]
+    fn has_vectors_answers_for_many_units_at_once() {
+        // SPEC-0010-R86: a unit with a vector of the instance, a passage
+        // without one, and a unit that can have none.
+        let shared = memory();
+        let instance_id = db(&shared, |connection| insert_instance(connection, 4));
+        let index = ExactF32VectorIndex::new(shared.clone(), &instance_ref(instance_id, 4));
+        let units = [
+            UnitRef::Passage(PassageId(2)),
+            UnitRef::Passage(PassageId(1)),
+            UnitRef::File(seeky_core::FileId(1)),
+        ];
+        assert_eq!(
+            index.has_vectors(&units).expect("read"),
+            Some(vec![false, true, false])
+        );
     }
 
     #[test]

@@ -7,22 +7,27 @@
 //! never held across I/O. Hydration is authoritative: an index hit whose unit
 //! is absent from the snapshot's transaction is dropped and counted.
 
-use crate::db::{self, FileView, PassageView};
+use crate::db::{self, FileView, NoTextRecord, PassageView};
 use crate::error::sqlite_to_store_error;
 use crate::index::{BackendOpenCounts, GenerationIndexes, SharedConnection};
+use crate::names;
 use crate::{PublishedSnapshots, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use seeky_core::{
-    ChangeSeq, ChannelId, ChunkContext, Coverage, FileId, FileSet, FilenameIndex, GenerationId,
-    GenerationRecipe, Hydration, IndexKind, LexicalIndex, MetadataFilter, Metric, Modality,
-    PassageId, ResolvedFilter, Root, StoreComponent, UnavailableReason, VectorIndex,
+    CancelToken, ChangeSeq, ChannelId, ChunkContext, CopyGroup, Coverage, FileId, FileSet,
+    FilenameIndex, FilenameQuery, GenerationId, GenerationRecipe, Hydration, IndexKind,
+    LexicalIndex, MetadataFilter, Metric, Modality, PassageId, ResolvedFilter, Root,
+    StoreComponent, UnavailableReason, UnitPlace, UnitRef, VectorIndex,
 };
+use std::collections::HashMap;
 
 /// A pool of read-only connections.
 pub(crate) struct ReaderPool {
     path: std::path::PathBuf,
     idle: std::sync::Mutex<Vec<Connection>>,
     max_idle: usize,
+    /// Read snapshots that are open now (SPEC-0002-R31).
+    pub(crate) open_snapshots: std::sync::atomic::AtomicUsize,
 }
 
 impl ReaderPool {
@@ -31,6 +36,7 @@ impl ReaderPool {
             path,
             idle: std::sync::Mutex::new(Vec::new()),
             max_idle,
+            open_snapshots: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -97,6 +103,8 @@ pub(crate) fn open_reader(path: &std::path::Path) -> Result<Connection> {
         [],
         |row| row.get::<_, i64>(0),
     );
+    // The lexical search runs a function inside FTS5 (SPEC-0006-R73).
+    crate::evidence::register(&connection)?;
     Ok(connection)
 }
 
@@ -223,12 +231,14 @@ impl GenerationSnapshot {
 /// Read one committed state and the generation snapshots pinned with it.
 pub struct ReadSnapshot {
     connection: SharedConnection,
-    pool: std::sync::Arc<ReaderPool>,
     /// The lease that pins the generation set for this snapshot's life; the
     /// snapshot itself owns only the connection, so the pin outlives it when a
     /// caller holds the lease (SPEC-0002-R31, SPEC-0006-R37).
     lease: std::sync::Arc<crate::GenerationLease>,
     indexes: GenerationIndexes,
+    /// The table of names, and the commit that this transaction reads.
+    names: names::NameTableCache,
+    names_commit: u64,
     #[cfg(debug_assertions)]
     opened: std::time::Instant,
 }
@@ -243,9 +253,9 @@ impl ReadSnapshot {
         counts: Option<std::sync::Arc<BackendOpenCounts>>,
         high_df: &crate::high_df::HighDfCache,
         commit_seq: u64,
-        folded_filenames: &db::FoldedFilenameCache,
+        folded_filenames: &names::NameTableCache,
     ) -> Self {
-        let connection = SharedConnection::new(connection);
+        let connection = SharedConnection::pooled(connection, pool);
         let indexes = GenerationIndexes::open(
             &connection,
             index_dir,
@@ -257,16 +267,30 @@ impl ReadSnapshot {
         );
         Self {
             connection,
-            pool,
             lease,
             indexes,
+            names: folded_filenames.clone(),
+            names_commit: commit_seq,
             #[cfg(debug_assertions)]
             opened: std::time::Instant::now(),
         }
     }
 
+    /// Stop the reads of this snapshot when `token` is cancelled
+    /// (SPEC-0006-R78). A statement that runs ends within 100 steps of SQLite
+    /// and the scan of the vectors before its next block; every read that was
+    /// stopped or comes later returns `Cancelled`. The connection loses the
+    /// token when the snapshot is dropped. The first token stays.
+    ///
+    /// # Errors
+    ///
+    /// A typed store failure.
+    pub fn cancel_with(&self, token: &CancelToken) -> Result<()> {
+        self.connection.watch(token)
+    }
+
     /// Run one query on this snapshot's transaction.
-    fn with<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub(crate) fn with<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.connection.with(run)
     }
 
@@ -298,7 +322,8 @@ impl ReadSnapshot {
     }
 
     /// The distinct file extensions the index holds, lowercase, dotless, sorted
-    /// (WP-4.2).
+    /// (WP-4.2). They come from the table of names, which follows each commit by
+    /// its difference (SPEC-0006-R77).
     ///
     /// This is the analyzer's extension registry (SPEC-0010 §5.2, R16): a
     /// filename-like rule recognizes an extension token only when the corpus
@@ -309,20 +334,7 @@ impl ReadSnapshot {
     ///
     /// A typed store failure.
     pub fn file_extensions(&self) -> Result<Vec<String>> {
-        self.with(|connection| {
-            let mut statement = connection
-                .prepare(
-                    "SELECT DISTINCT ext FROM files
-                     WHERE ext != ''
-                     ORDER BY ext",
-                )
-                .map_err(sqlite_to_store_error)?;
-            statement
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(sqlite_to_store_error)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(sqlite_to_store_error)
-        })
+        Ok(self.name_table()?.extensions())
     }
 
     /// The lexical backend of the text channel's active generation (R20).
@@ -408,7 +420,31 @@ impl ReadSnapshot {
     /// Typed store errors only.
     pub fn filter_file_set(&self, filter: &ResolvedFilter) -> Result<FileSet> {
         let ids = self.with(|connection| db::file_ids_matching(connection, filter))?;
-        Ok(FileSet::new(ids.into_iter().map(FileId).collect()))
+        let files = FileSet::new(ids.into_iter().map(FileId).collect());
+        if filter.folder_chains.is_empty() {
+            return Ok(files);
+        }
+        let below = self.name_table()?.files_below(&filter.folder_chains);
+        Ok(files.intersect(&below))
+    }
+
+    /// The folded names of a chain of folders, each directly inside the one
+    /// before, when a file of the index lies below such a folder
+    /// (SPEC-0010-R74).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn find_folder(&self, names: &[&str]) -> Result<Option<Vec<String>>> {
+        let chain: Vec<String> = names
+            .iter()
+            .map(|name| crate::fold::fold_token(name))
+            .collect();
+        Ok(self.name_table()?.has_folder(&chain).then_some(chain))
+    }
+
+    pub(crate) fn name_table(&self) -> Result<std::sync::Arc<names::NameTable>> {
+        self.names.table(&self.connection, self.names_commit)
     }
 
     /// Hydrate passages in input order, dropping units absent from this state.
@@ -630,6 +666,16 @@ impl ReadSnapshot {
         path: &std::path::Path,
     ) -> Result<Option<seeky_core::FileSignature>> {
         self.with(|connection| db::document_signature(connection, path))
+    }
+
+    /// Size and time in the row of `file`, which an OCR pass compares when it
+    /// commits (SPEC-0009-R40).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn file_signature(&self, file: FileId) -> Result<Option<seeky_core::FileSignature>> {
+        self.with(|connection| db::file_signature(connection, file.0))
     }
 
     /// Committed file signatures of one root, for the startup reconcile
@@ -1057,7 +1103,8 @@ impl ReadSnapshot {
         })
     }
 
-    /// The active text generation's recipe (SPEC-0006 §4.3).
+    /// The recipe that the text channel is to serve (SPEC-0006 §4.3): the one of
+    /// its build, or else the active one.
     ///
     /// Analyzer routing (SPEC-0008-R16) rewrites only the recipe's `lexical`
     /// member, so every other component — embedding space, chunking, filename,
@@ -1072,7 +1119,8 @@ impl ReadSnapshot {
             connection
                 .query_row(
                     "SELECT recipe FROM generations
-                     WHERE channel_id = 'text' AND state = 'active'",
+                     WHERE channel_id = 'text' AND state IN ('active', 'building')
+                     ORDER BY state = 'building' DESC",
                     [],
                     |row| row.get(0),
                 )
@@ -1101,7 +1149,7 @@ impl ReadSnapshot {
                     params![path],
                     |row| {
                         Ok(FileIntegrity {
-                            content_hash: row.get::<_, Option<Vec<u8>>>(0)?.unwrap_or_default(),
+                            content_hash: db::stored_identity(row.get(0)?).unwrap_or_default(),
                             simhash: row.get::<_, Option<i64>>(1)?.unwrap_or(0),
                             language: row.get(2)?,
                         })
@@ -1156,6 +1204,12 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::root_extract_recipes(connection, root_id))
     }
 
+    /// Whether `file` has a passage, that is text in the index
+    /// (SPEC-0008-R38). `false` for a file that is not there.
+    pub fn file_has_passage(&self, file: FileId) -> Result<bool> {
+        self.with(|connection| crate::db::file_has_passage(connection, file.0))
+    }
+
     /// The stored extraction recipe stamp of `file` (ADR-0091,
     /// SPEC-0006-R59); `None` for a legacy row, read as recipe version 1.
     pub fn file_extract_recipe(&self, file: FileId) -> Result<Option<seeky_core::ExtractRecipe>> {
@@ -1202,16 +1256,31 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::short_document_backfill_candidates(connection, exts))
     }
 
-    /// Whether the one-shot existing-DB OCR `doc_context` backfill is pending (ADR-0081).
+    /// Whether an older index still waits for the identities of its files
+    /// (SPEC-0006-R71).
+    pub fn file_identity_repair_needed(&self) -> Result<bool> {
+        self.with(crate::db::file_identity_repair_needed)
+    }
+
+    /// Whether the one-shot repair of the dates of recognized documents is
+    /// pending (SPEC-0006-R56).
     pub fn ocr_doc_context_backfill_needed(&self) -> Result<bool> {
         self.with(crate::ocr::doc_context_backfill_needed)
     }
 
-    /// OCR files with `files.doc_context IS NULL` and their stored OCR texts (ADR-0081).
-    pub fn ocr_files_missing_doc_context(
-        &self,
-    ) -> Result<Vec<crate::ocr::OcrDocContextBackfillItem>> {
-        self.with(crate::ocr::files_missing_doc_context)
+    /// Whether the file has passages that are not recognized text.
+    pub fn has_own_text(&self, file: seeky_core::FileId) -> Result<bool> {
+        self.with(|conn| crate::ocr::has_own_text(conn, file.0))
+    }
+
+    /// The files that a recognition has a record of.
+    pub(crate) fn ocr_recognized_files(&self) -> Result<Vec<i64>> {
+        self.with(crate::ocr::recognized_files)
+    }
+
+    /// One recognized document as the repair of dates reads it.
+    pub(crate) fn ocr_stored_dates(&self, file_id: i64) -> Result<Option<crate::ocr::StoredDates>> {
+        self.with(|conn| crate::ocr::stored_dates(conn, file_id))
     }
 
     /// Passage ids for `file` that already have a vector entry in `generation`.
@@ -1268,6 +1337,25 @@ impl ReadSnapshot {
         self.with(|connection| crate::ocr::read(connection, file.0))
     }
 
+    /// What indexing recorded about the files of `doc_ids`, in one query. A
+    /// document that no file has is left out.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn no_text_records(&self, doc_ids: &[&str]) -> Result<HashMap<String, NoTextRecord>> {
+        self.with(|connection| db::no_text_records(connection, doc_ids))
+    }
+
+    /// Whether the file was recognized before. Also answers below schema 16.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure.
+    pub fn has_ocr_record(&self, file: FileId) -> Result<bool> {
+        self.with(|connection| crate::ocr::has_record(connection, file.0))
+    }
+
     /// Files whose OCR text can differ from what the active engine would
     /// produce, as `(root_id, rel_path)` pairs sorted (SPEC-0009-R14, R20).
     ///
@@ -1317,6 +1405,16 @@ impl ReadSnapshot {
         })
     }
 
+    /// The ended jobs of one root that found out nothing about their file
+    /// (SPEC-0007-R75).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn unread_jobs(&self, root_id: &str) -> Result<Vec<seeky_core::IndexJob>> {
+        self.with(|connection| crate::jobs::unread(connection, root_id))
+    }
+
     /// The generations in `building` state, by id: the background rebuilds
     /// the semantic lane fills behind the active backlog (SPEC-0007-R21).
     ///
@@ -1360,7 +1458,9 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn rebuild_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
-        self.with(|connection| crate::db::rebuild_targets(connection, generation, false))
+        self.with(|connection| {
+            crate::db::rebuild_targets(connection, generation, crate::db::Targets::All)
+        })
     }
 
     /// Rebuild targets without a pending semantic job for this generation.
@@ -1369,7 +1469,22 @@ impl ReadSnapshot {
     ///
     /// A typed SQLite read failure.
     pub fn backfill_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
-        self.with(|connection| crate::db::rebuild_targets(connection, generation, true))
+        self.with(|connection| {
+            crate::db::rebuild_targets(connection, generation, crate::db::Targets::Unqueued)
+        })
+    }
+
+    /// Backfill targets that no ended job of this generation saw as they are
+    /// now: the files that are new or that changed after the generation's build
+    /// began, never one that was tried and cannot get a vector (SPEC-0007-R21).
+    ///
+    /// # Errors
+    ///
+    /// A typed SQLite read failure.
+    pub fn untried_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
+        self.with(|connection| {
+            crate::db::rebuild_targets(connection, generation, crate::db::Targets::Untried)
+        })
     }
 }
 
@@ -1384,10 +1499,6 @@ impl Drop for ReadSnapshot {
                     "long-lived store read snapshot"
                 );
             }
-        }
-        if let Some(connection) = self.connection.take() {
-            let _ = connection.execute_batch("ROLLBACK");
-            self.pool.release(connection);
         }
         // The generation pin belongs to the lease, which may outlive this
         // snapshot; it is released when the last lease owner drops
@@ -1410,10 +1521,29 @@ impl Hydration for ReadSnapshot {
         self.with(|connection| db::chunk_contexts(connection, &raw))
     }
 
-    fn ordinal_zero_passages(&self, files: &[FileId]) -> Result<Vec<Option<PassageId>>> {
+    fn hydrate_files(&self, files: &[FileId]) -> Result<Vec<ChunkContext>> {
         let raw: Vec<i64> = files.iter().map(|id| id.0).collect();
-        let passages = self.with(|connection| db::ordinal_zero_passages(connection, &raw))?;
-        Ok(passages.into_iter().map(|id| id.map(PassageId)).collect())
+        self.with(|connection| db::file_unit_contexts(connection, &raw))
+    }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> Result<FileSet> {
+        self.filter_file_set(filter)
+    }
+
+    fn places(&self, units: &[UnitRef]) -> Result<Vec<UnitPlace>> {
+        self.with(|connection| db::unit_places(connection, units))
+    }
+
+    fn file_passages(&self, files: &FileSet, instance: i64) -> Result<Vec<(PassageId, FileId)>> {
+        self.with(|connection| crate::evidence::file_passages(connection, files, instance))
+    }
+
+    fn numbered_file_passages(
+        &self,
+        files: &FileSet,
+        instance: i64,
+    ) -> Result<Vec<(PassageId, FileId, u32)>> {
+        self.with(|connection| crate::evidence::numbered_file_passages(connection, files, instance))
     }
 }
 
@@ -1425,6 +1555,16 @@ impl seeky_core::DedupeHydration for ReadSnapshot {
 
     fn document_digests(&self, documents: &[String]) -> Result<Vec<seeky_core::DocumentDigest>> {
         self.with(|connection| db::document_digests(connection, documents))
+    }
+
+    fn copy_groups(
+        &self,
+        names: &FilenameQuery,
+        units: &[UnitRef],
+        files: Option<&FileSet>,
+    ) -> Result<Vec<CopyGroup>> {
+        let table = self.name_table()?;
+        self.with(|connection| db::copy_groups(connection, &table, names, units, files))
     }
 
     fn passage_document_frequencies(&self, hashes: &[[u8; 32]]) -> Result<Vec<([u8; 32], u32)>> {
@@ -1619,5 +1759,74 @@ fn modality_from_str(value: &str) -> Option<Modality> {
         "text" => Some(Modality::Text),
         "image" => Some(Modality::Image),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::{Store, StoreConfig, VolumeDiskSpace};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    fn number(snapshot: &ReadSnapshot, sql: &str) -> Result<i64> {
+        snapshot.with(|connection| {
+            connection
+                .query_row(sql, [], |row| row.get(0))
+                .map_err(sqlite_to_store_error)
+        })
+    }
+
+    // SPEC-0006-R78
+    #[test]
+    fn a_connection_that_was_stopped_serves_the_next_search() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            StoreConfig::new(directory.path()),
+            Arc::new(VolumeDiskSpace::new(directory.path())),
+        )
+        .unwrap();
+        let snapshot = store.read().unwrap();
+        // A mark that only this connection has.
+        snapshot
+            .with(|connection| {
+                connection
+                    .execute_batch("PRAGMA cache_size = -1234")
+                    .map_err(sqlite_to_store_error)
+            })
+            .unwrap();
+        let token = CancelToken::new();
+        snapshot.cancel_with(&token).unwrap();
+        let looks = snapshot.connection.looks();
+        let stopped = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let waiting = std::time::Instant::now();
+                while looks.load(Ordering::SeqCst) < 10 && waiting.elapsed().as_secs() < 30 {
+                    std::thread::yield_now();
+                }
+                token.cancel();
+            });
+            number(
+                &snapshot,
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 100000000)
+                 SELECT count(*) FROM n",
+            )
+        });
+        assert!(matches!(stopped, Err(StoreError::Cancelled)), "{stopped:?}");
+        drop(snapshot);
+
+        let next = store.read().unwrap();
+        assert_eq!(number(&next, "PRAGMA cache_size").unwrap(), -1234);
+        // Many more steps than a connection with the old token would take.
+        let counted = number(
+            &next,
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 100000)
+             SELECT count(*) FROM n",
+        );
+        assert_eq!(counted.unwrap(), 100_000);
+        drop(next);
+        store.shutdown().unwrap();
     }
 }

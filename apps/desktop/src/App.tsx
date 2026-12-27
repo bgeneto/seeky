@@ -59,6 +59,7 @@ import {
 } from "./onboarding/onboarding.ts";
 import { previewMode } from "./preview/adapters.ts";
 import { PreviewPane } from "./preview/PreviewPane.tsx";
+import { isFileOnly } from "./search/noText.ts";
 import { browserStorage, createPreferenceStore } from "./preferences";
 import type { ResultRow } from "./search/emissions.ts";
 import { createSearchController } from "./search/controller.ts";
@@ -71,7 +72,13 @@ import { createFileIconStore } from "./search/fileIcons.ts";
 import type { LiveInputKind } from "./search/liveSubmit.ts";
 import { SearchView } from "./search/SearchView.tsx";
 import { parseSearchLimit, SEARCH_LIMIT_KEY } from "./search/resultLimit.ts";
-import { isSearching } from "./search/store.ts";
+import {
+  contextDue,
+  followPreview,
+  isSearching,
+  searchOfResult,
+  type SearchRun,
+} from "./search/store.ts";
 import { useSearchState } from "./search/useSearchState.ts";
 import { createSettingsController } from "./settings/controller.ts";
 import {
@@ -83,7 +90,7 @@ import type { DocumentView, SearchHit } from "./types";
 
 type View = "search" | "files" | "settings";
 
-/** The hit the preview shows, kept by identity across emissions (R50). */
+/** The row the preview shows, kept by its key across emissions (R50, R136). */
 type PreviewTarget = {
   key: string;
   hit: SearchHit;
@@ -162,12 +169,16 @@ function App({ api }: { api: DesktopApi }) {
   const [previewInfo, setPreviewInfo] = useState<
     PreviewInfo | null | undefined
   >(undefined);
-  // The preview target: a hit identity plus the snippet of its last emission
-  // (R49, R50). It follows the identity, so a reorder never shows the wrong
+  // The preview target: a row key plus the hit and snippet of its last
+  // emission (R49, R50). It follows the key, so a reorder never shows the wrong
   // snippet and a later emission's snippet replaces an earlier one.
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
   // Ignores a `get_document` reply for a hit the user has already replaced.
   const previewRequest = useRef(0);
+  // The same for the context, which also changes with the passage (R136).
+  const contextRequest = useRef(0);
+  const askedChunk = useRef<number | null>(null);
+  const previewRef = useRef<HTMLElement>(null);
   const [probing, setProbing] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [previewWidth, setPreviewWidth] = useState(() =>
@@ -367,10 +378,6 @@ function App({ api }: { api: DesktopApi }) {
   }, [indexingController]);
 
   useEffect(() => {
-    void searchController.refreshCapabilities();
-  }, [searchController]);
-
-  useEffect(() => {
     if (api.onTrayOpenSettings === undefined) return;
     let active = true;
     let unlisten: (() => void) | null = null;
@@ -460,28 +467,58 @@ function App({ api }: { api: DesktopApi }) {
     }
   }, [view, searchController]);
 
-  // R50: across emissions the preview follows the hit's identity, so it picks
-  // up the snippet of a later emission (and never the snippet of the row that
-  // now occupies the hit's old position).
-  // F4: when the row the preview follows leaves the list — a cleared query, a
-  // new session, a leave — the preview goes with it, and any `get_document`
-  // reply still in flight is discarded instead of reopening a stale pane.
+  // R50, R136: the preview follows its row across emissions, so it picks up
+  // the snippet of a later emission (and never that of the row which now has
+  // its old position). It also goes with a list that is removed (F4), and any
+  // reply still in flight is then discarded instead of reopening a stale pane.
   useEffect(() => {
     if (preview === null) return;
-    // The list renders only with a draft; an empty query shows the welcome
-    // screen, so it can hold no preview either (F4).
-    const visible = query.trim() === "" ? [] : (search.view?.rows ?? []);
-    const row = visible.find((candidate) => candidate.key === preview.key);
-    if (row === undefined) {
-      previewRequest.current += 1;
-      setPreview(null);
-      setSelected(null);
+    const next = followPreview(search, preview.key);
+    if (next.kind === "waits") return;
+    if (next.kind === "ends") {
+      const held = previewRef.current?.contains(document.activeElement);
+      dropPreview();
+      if (held) {
+        const list = document.getElementById("search-results");
+        (list ?? queryRef.current)?.focus();
+      }
       return;
     }
-    if (row.hit !== preview.hit || row.snippet !== preview.snippet) {
-      setPreview({ key: row.key, hit: row.hit, snippet: row.snippet });
+    const { key, hit, snippet } = next.row;
+    // Another file: the row that holds this one as a copy.
+    if (hit.doc_id !== preview.hit.doc_id) {
+      void openPreview(next.row);
+      return;
     }
-  }, [search.view, preview, query]);
+    if (hit.chunk_id !== preview.hit.chunk_id) dropContext();
+    if (contextDue(askedChunk.current, next.row, isSearching(search))) {
+      askContext(next.row);
+    }
+    if (hit !== preview.hit || snippet !== preview.snippet) {
+      setPreview({ key, hit, snippet });
+    }
+  }, [search, preview]);
+
+  // R147: an action in the preview records the search that made its result,
+  // also while a newer list lacks the document.
+  const previewSearch = useRef<SearchRun | null>(null);
+  useEffect(() => {
+    previewSearch.current =
+      preview === null
+        ? null
+        : searchOfResult(search, preview.key, previewSearch.current);
+  }, [search, preview]);
+  const recordPreviewAction = () =>
+    searchController.recordAction(previewSearch.current);
+
+  /** An action of the preview on the file of its row, or on a copy of it. */
+  function actOnPreview(
+    action: (file: { doc_id: string }) => Promise<void>,
+    file: { doc_id: string },
+  ) {
+    recordPreviewAction();
+    void action(file);
+  }
 
   // §5.6 rule 6: a teardown cancels the active session, drops the capability
   // subscription, and ignores later calls. The cleanup must be replayable:
@@ -560,6 +597,32 @@ function App({ api }: { api: DesktopApi }) {
     }
   }
 
+  /** Forgets the context; a reply still in flight is dropped. */
+  function dropContext() {
+    contextRequest.current += 1;
+    askedChunk.current = null;
+    setPreviewContext(null);
+  }
+
+  /** Asks for the text around the passage of one row. */
+  function askContext(row: ResultRow) {
+    const request = ++contextRequest.current;
+    askedChunk.current = row.hit.chunk_id;
+    // A file without text has no passage to ask for (R131).
+    if (isFileOnly(row.hit)) return;
+    void api
+      .getPreviewContext?.(
+        row.hit.doc_id,
+        row.hit.chunk_id,
+        row.snippet?.start_utf8 ?? null,
+        row.snippet?.end_utf8 ?? null,
+      )
+      .then((context) => {
+        if (contextRequest.current === request) setPreviewContext(context);
+      })
+      .catch(() => undefined);
+  }
+
   /**
    * Opens the preview for one row (R50). The snippet comes from the row's
    * current emission; `get_document` supplies only the surrounding text and
@@ -569,16 +632,9 @@ function App({ api }: { api: DesktopApi }) {
     const request = ++previewRequest.current;
     setPreview({ key: row.key, hit: row.hit, snippet: row.snippet });
     setSelected(null);
-    setPreviewContext(null);
     setPreviewInfo(undefined);
-
-    const contextPromise =
-      api.getPreviewContext?.(
-        row.hit.doc_id,
-        row.hit.chunk_id,
-        row.snippet?.start_utf8 ?? null,
-        row.snippet?.end_utf8 ?? null,
-      ) ?? Promise.resolve(null);
+    // The effect that follows the row asks for its context.
+    dropContext();
 
     if (previewMode(row.hit.ext) !== "text" && api.getPreviewInfo) {
       void api
@@ -597,18 +653,8 @@ function App({ api }: { api: DesktopApi }) {
       setPreviewInfo(null);
     }
 
-    const docPromise = api.getDocument(row.hit.doc_id);
-
-    void contextPromise
-      .then((ctx) => {
-        if (previewRequest.current === request) {
-          setPreviewContext(ctx);
-        }
-      })
-      .catch(() => undefined);
-
     try {
-      const doc = await docPromise;
+      const doc = await api.getDocument(row.hit.doc_id);
       if (previewRequest.current !== request) return;
       setSelected(doc);
       if (doc === null && row.snippet === null) {
@@ -618,37 +664,42 @@ function App({ api }: { api: DesktopApi }) {
       if (previewRequest.current !== request) return;
       // With a snippet the preview is still complete; only the fallback body
       // needs the document, so only that case reports the failure (§5.12).
-      if (row.snippet === null) setError(OPERATION_ERROR_KEYS.loadPreview);
+      if (row.snippet === null && !isFileOnly(row.hit)) {
+        setError(OPERATION_ERROR_KEYS.loadPreview);
+      }
     }
   }
 
-  /** Closes the preview, drops any pending reply, and restores focus (R58). */
-  function closePreview() {
+  /** Takes the preview away and drops any pending reply. */
+  function dropPreview() {
     previewRequest.current += 1;
     setPreview(null);
     setSelected(null);
-    setPreviewContext(null);
+    dropContext();
     setPreviewInfo(undefined);
+  }
+
+  /** Closes the preview and restores focus (R58). */
+  function closePreview() {
+    dropPreview();
     // The results list is the control that opened the preview; it is one tab
     // stop, so focusing it keeps the selected row reachable.
     document.getElementById("search-results")?.focus();
   }
 
   /** R52: the primary action; the shell opens an allowlisted document. */
-  async function openPreviewDocument() {
-    if (preview === null) return;
+  async function openFile(file: { doc_id: string }) {
     try {
-      await api.openDocument(preview.hit.doc_id);
+      await api.openDocument(file.doc_id);
     } catch {
       setError(OPERATION_ERROR_KEYS.openFile);
     }
   }
 
   /** R52: the secondary action; the shell always reveals the document. */
-  async function revealPreviewDocument() {
-    if (preview === null) return;
+  async function revealFile(file: { doc_id: string }) {
     try {
-      await api.revealDocument(preview.hit.doc_id);
+      await api.revealDocument(file.doc_id);
     } catch {
       setError(OPERATION_ERROR_KEYS.openFile);
     }
@@ -657,18 +708,10 @@ function App({ api }: { api: DesktopApi }) {
   async function handleResultAction(action: ResultMenuAction, row: ResultRow) {
     switch (action) {
       case "open":
-        try {
-          await api.openDocument(row.hit.doc_id);
-        } catch {
-          setError(OPERATION_ERROR_KEYS.openFile);
-        }
+        await openFile(row.hit);
         return;
       case "reveal":
-        try {
-          await api.revealDocument(row.hit.doc_id);
-        } catch {
-          setError(OPERATION_ERROR_KEYS.openFile);
-        }
+        await revealFile(row.hit);
         return;
       case "copyFile":
         try {
@@ -723,7 +766,7 @@ function App({ api }: { api: DesktopApi }) {
         currentSearch.lastQuery !== null &&
         currentSearch.draft.trim() !== ""
       ) {
-        void searchController.submit();
+        void searchController.searchAgain("auto");
       }
     } finally {
       setRerankBusy(false);
@@ -1067,6 +1110,7 @@ function App({ api }: { api: DesktopApi }) {
 
           {preview && view === "search" && (
             <aside
+              ref={previewRef}
               className="preview"
               aria-label={t("preview.kicker")}
               onKeyDown={(event) => {
@@ -1075,6 +1119,7 @@ function App({ api }: { api: DesktopApi }) {
                   closePreview();
                 }
               }}
+              onCopy={recordPreviewAction}
             >
               <div
                 className="preview-resizer"
@@ -1093,6 +1138,9 @@ function App({ api }: { api: DesktopApi }) {
               <PreviewPane
                 hit={preview.hit}
                 snippet={preview.snippet}
+                marks={search.view?.marks}
+                final={search.view?.is_final === true}
+                searching={searching}
                 document={selected}
                 textContext={previewContext}
                 previewInfo={previewInfo}
@@ -1103,8 +1151,14 @@ function App({ api }: { api: DesktopApi }) {
                 fetchPreviewHtml={api.getPreviewHtml}
                 fetchPreviewOffice={api.getPreviewOffice}
                 onClose={closePreview}
-                onOpen={() => void openPreviewDocument()}
-                onReveal={() => void revealPreviewDocument()}
+                onOpen={() => actOnPreview(openFile, preview.hit)}
+                onReveal={() => actOnPreview(revealFile, preview.hit)}
+                onOpenCopy={(docId) =>
+                  actOnPreview(openFile, { doc_id: docId })
+                }
+                onRevealCopy={(docId) =>
+                  actOnPreview(revealFile, { doc_id: docId })
+                }
               />
             </aside>
           )}

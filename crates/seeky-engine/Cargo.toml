@@ -11,6 +11,7 @@ publish = false
 
 [features]
 bench-ocr = []
+measurement-variables = ["seeky-core/measurement-variables"]
 hw-tests = ["seeky-extract/hw-tests", "seeky-infer/hw-tests"]
 
 [dependencies]
@@ -31,6 +32,7 @@ walkdir.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+seeky-infer = { path = "../seeky-infer", features = ["made-up-sessions"] }
 serde_json.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 

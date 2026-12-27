@@ -13,8 +13,9 @@
 //! character boundaries, produced by one conversion in `seeky-search`
 //! (SPEC-0011-R33).
 
-use crate::{ActiveModelDescriptor, CancelToken, InferError, Locator, ModelRole};
+use crate::{ActiveModelDescriptor, CancelToken, InferError, Locator, ModelRole, QueryWords};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// The passage's span as the index records it: CHARACTERS into the canonical
 /// document text (SPEC-0008 `TextSpan`). Never bytes, never derived from the
@@ -29,16 +30,37 @@ pub struct PassageSpan {
     pub locator: Locator,
 }
 
+/// What a snippet is chosen and marked for.
+#[derive(Clone, Copy)]
+pub struct SnippetQuery<'a> {
+    /// NFC query text, original case, for a scorer that reads it with a model.
+    pub text: &'a str,
+    /// The words of the query as the full text searched them (SPEC-0010-R78).
+    pub words: &'a QueryWords,
+    /// The quoted phrases of the SPEC-0010 analysis.
+    pub phrases: &'a [String],
+}
+
+/// The text of the query stays out of logs (SPEC-0017).
+impl fmt::Debug for SnippetQuery<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SnippetQuery")
+            .field("text_len", &self.text.len())
+            .field("words", &self.words)
+            .field("phrases", &self.phrases.len())
+            .finish()
+    }
+}
+
 /// One snippet request (SPEC-0011 §4.1).
 ///
 /// Every input is caller-supplied: the engine performs no I/O, reads no file,
 /// store, or index, and needs no model (R1).
 #[derive(Clone, Copy, Debug)]
 pub struct SnippetRequest<'a> {
-    /// NFC query text, original case.
-    pub query: &'a str,
-    /// Folded query keys from the SPEC-0010 analysis (§4.4).
-    pub lexical_keys: &'a [String],
+    /// The query (§4.4).
+    pub query: SnippetQuery<'a>,
     /// Canonical document text; the passage's character span indexes it.
     pub document_text: &'a str,
     /// The passage to dress.
@@ -47,11 +69,11 @@ pub struct SnippetRequest<'a> {
     pub passage_rank: usize,
 }
 
-/// How a highlight relates to the query key it matched.
+/// How a highlight relates to the form of a query word that it matched.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HighlightKind {
-    /// The window text equals the key byte for byte.
+    /// The window text equals the form letter for letter.
     Exact,
     /// The match is case- or diacritic-insensitive.
     Folded,
@@ -159,7 +181,7 @@ pub trait SnippetScorer: Send + Sync {
     /// [`InferError`] when the model cannot run or the request is cancelled.
     fn score_sentences(
         &self,
-        query: &str,
+        query: &SnippetQuery<'_>,
         sentences: &[&str],
         options: SnippetOptions,
         cancel: &CancelToken,

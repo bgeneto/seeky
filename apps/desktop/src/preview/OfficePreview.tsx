@@ -5,15 +5,10 @@
 // script, and never a remote or file image (raster `data:` URLs only).
 // Highlights folded query terms and scrolls the first `<mark>`, else the
 // matched row or slide, into view on load.
-import {
-  Fragment,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
+import { useAnswer, usePassageScroll } from "./reasons.ts";
 import type {
+  Mark,
   OfficeDocBlock,
   OfficeSheet,
   OfficeSlide,
@@ -22,7 +17,8 @@ import type {
 } from "../api/types.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { OfficePreviewMode } from "./adapters.ts";
-import { splitFoldedHighlights } from "./markdown.ts";
+import { createMarker } from "./markdown.ts";
+import { passagePlace } from "./passage.ts";
 import {
   groupOfficeDocBlocks,
   groupOfficeSlideItems,
@@ -33,6 +29,11 @@ import {
   sheetRowSummary,
   type OfficeListNode,
 } from "./office.ts";
+
+/** What the screen writes around the text of the file. */
+const NOT_OF_THE_FILE =
+  ".preview-office-tabs, .preview-office-note, .preview-office-rownum, " +
+  ".preview-office-slide-number, .preview-office-notes > summary";
 
 export type FetchPreviewOffice = (
   id: string,
@@ -52,14 +53,15 @@ export type OfficePreviewProps = {
   /** 1-based slide from the hit's `slide` locator, if any. */
   slideHint: number | null;
   fetchOffice: FetchPreviewOffice;
-  highlightTerms: readonly string[];
+  /** The words to mark, from the update of the results (R123). */
+  marks: readonly Mark[];
+  /** The passage of the row: another one scrolls to its place (R137). */
+  passageId?: number;
+  /** The line of text of the row: where the preview opens (R138). */
+  passageText?: string;
   onSwitchToText: () => void;
   onFailed: () => void;
 };
-
-type LoadState =
-  | { status: "loading"; key: string }
-  | { status: "ready"; key: string; preview: PreviewOffice };
 
 export function OfficePreview({
   docId,
@@ -69,7 +71,9 @@ export function OfficePreview({
   rowHint,
   slideHint,
   fetchOffice,
-  highlightTerms,
+  marks,
+  passageId = 0,
+  passageText = "",
   onSwitchToText,
   onFailed,
 }: OfficePreviewProps) {
@@ -78,72 +82,62 @@ export function OfficePreview({
   const idBase = useId();
 
   const requestKey = `${docId}|${sheetHint ?? ""}|${rowHint ?? ""}|${slideHint ?? ""}`;
-  const [state, setState] = useState<LoadState>({
-    status: "loading",
-    key: requestKey,
-  });
+  const preview =
+    useAnswer(
+      "office",
+      requestKey,
+      async () => {
+        const reply = await fetchOffice(docId, sheetHint, rowHint, slideHint);
+        return reply?.kind === mode ? reply : null;
+      },
+      onFailed,
+    )?.value ?? null;
+
+  // A sheet that the person opened belongs to the passage it was opened on.
+  const sheetKey = `${requestKey}|${passageId}`;
   const [sheetChoice, setSheetChoice] = useState<{
     key: string;
     index: number;
   } | null>(null);
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const hinted =
+    preview?.kind === "spreadsheet"
+      ? initialSheetIndex(preview.active_sheet, preview.sheets.length)
+      : 0;
+  const selected =
+    preview?.kind === "spreadsheet" && sheetChoice?.key === sheetKey
+      ? initialSheetIndex(sheetChoice.index, preview.sheets.length)
+      : hinted;
 
-  useEffect(() => {
-    let active = true;
-    setState({ status: "loading", key: requestKey });
-    void fetchOffice(docId, sheetHint, rowHint, slideHint)
-      .then((preview) => {
-        if (!active) return;
-        if (preview === null || preview.kind !== mode) {
-          onFailed();
-          return;
-        }
-        setState({ status: "ready", key: requestKey, preview });
-      })
-      .catch(() => {
-        if (!active) return;
-        onFailed();
-      });
-    return () => {
-      active = false;
-    };
-  }, [
-    requestKey,
-    docId,
-    mode,
-    sheetHint,
-    rowHint,
-    slideHint,
-    fetchOffice,
-    onFailed,
-  ]);
+  const split = useMemo(() => createMarker(marks), [marks]);
 
-  const termsKey = highlightTerms.join("\u0000");
-  useEffect(() => {
-    if (state.status !== "ready") return;
-    const container = containerRef.current;
-    if (container === null) return;
-    // The locator's row or slide wins; a mark in a sheet tab never steals
-    // the scroll from the grid.
-    const firstContentMark = Array.from(
-      container.querySelectorAll("mark.snippet-hit"),
-    ).find((mark) => mark.closest(".preview-office-tabs") === null);
-    const target =
-      container.querySelector(".preview-office-row-matched mark.snippet-hit") ??
-      container.querySelector(
-        ".preview-office-slide-active mark.snippet-hit",
-      ) ??
-      container.querySelector(".preview-office-row-matched") ??
-      container.querySelector(".preview-office-slide-active") ??
-      firstContentMark ??
-      null;
-    if (target !== null && typeof target.scrollIntoView === "function") {
-      target.scrollIntoView({ block: "center" });
-    }
-  }, [state, termsKey]);
+  // The locator's row or slide wins, and the passage is looked for inside it.
+  const containerRef = usePassageScroll<HTMLDivElement>(
+    `${docId}\0${passageId}\0${selected}`,
+    (surface) => {
+      const named = surface.querySelector(
+        ".preview-office-row-matched, .preview-office-slide-active",
+      );
+      if (named !== null) {
+        return (
+          passagePlace(named, passageText, NOT_OF_THE_FILE) ??
+          named.querySelector("mark.snippet-hit") ??
+          named
+        );
+      }
+      const body = surface.querySelector(".preview-office-body") ?? surface;
+      // A mark in a sheet tab never steals the scroll from the grid.
+      return (
+        passagePlace(body, passageText, NOT_OF_THE_FILE) ??
+        Array.from(body.querySelectorAll("mark.snippet-hit")).find(
+          (mark) => mark.closest(".preview-office-tabs") === null,
+        ) ??
+        null
+      );
+    },
+  );
 
   const renderText = (text: string, keyPrefix: string): ReactNode => {
-    const segments = splitFoldedHighlights(text, highlightTerms);
+    const segments = split(text);
     if (segments.length === 1 && !segments[0].highlighted) {
       return segments[0].text;
     }
@@ -159,9 +153,7 @@ export function OfficePreview({
   };
 
   const hasHighlight = (text: string): boolean =>
-    splitFoldedHighlights(text, highlightTerms).some(
-      (segment) => segment.highlighted,
-    );
+    split(text).some((segment) => segment.highlighted);
 
   const renderRuns = (
     runs: readonly OfficeTextRun[],
@@ -371,16 +363,7 @@ export function OfficePreview({
 
   const renderSpreadsheet = (
     preview: Extract<PreviewOffice, { kind: "spreadsheet" }>,
-    key: string,
   ): ReactNode => {
-    const hinted = initialSheetIndex(
-      preview.active_sheet,
-      preview.sheets.length,
-    );
-    const selected =
-      sheetChoice !== null && sheetChoice.key === key
-        ? initialSheetIndex(sheetChoice.index, preview.sheets.length)
-        : hinted;
     const sheet = preview.sheets[selected];
     const panelId = `${idBase}-sheet-panel`;
     const tabId = (index: number) => `${idBase}-sheet-tab-${index}`;
@@ -405,7 +388,7 @@ export function OfficePreview({
               aria-controls={panelId}
               tabIndex={index === selected ? 0 : -1}
               className={`preview-office-tab${index === selected ? " active" : ""}`}
-              onClick={() => setSheetChoice({ key, index })}
+              onClick={() => setSheetChoice({ key: sheetKey, index })}
               onKeyDown={(event) => {
                 const last = preview.sheets.length - 1;
                 let next: number | null = null;
@@ -420,7 +403,7 @@ export function OfficePreview({
                 }
                 if (next === null) return;
                 event.preventDefault();
-                setSheetChoice({ key, index: next });
+                setSheetChoice({ key: sheetKey, index: next });
                 const target = document.getElementById(tabId(next));
                 target?.focus();
               }}
@@ -515,7 +498,7 @@ export function OfficePreview({
     );
   };
 
-  if (state.status === "loading" || state.key !== requestKey) {
+  if (preview === null) {
     return (
       <div className="preview-page-loading" role="status">
         {t("preview.source.loading")}
@@ -523,7 +506,6 @@ export function OfficePreview({
     );
   }
 
-  const { preview } = state;
   return (
     <div className="preview-office-surface" ref={containerRef}>
       {preview.truncated && (
@@ -545,7 +527,7 @@ export function OfficePreview({
         {preview.kind === "document"
           ? renderDocument(preview.blocks)
           : preview.kind === "spreadsheet"
-            ? renderSpreadsheet(preview, state.key)
+            ? renderSpreadsheet(preview)
             : renderPresentation(preview)}
       </article>
     </div>

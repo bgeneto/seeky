@@ -1,5 +1,4 @@
-//! Seeky search: query parsing, candidate generation, fusion, ranking, and
-//! snippets.
+//! Seeky search: query parsing, candidate generation, ranking, and snippets.
 //!
 //! First-stage retrieval goes only through the `seeky-core` index traits, so
 //! this crate depends on neither SQLite nor `seeky-store` (SPEC-0006-R20).
@@ -8,10 +7,10 @@
 //! 4.4).
 //!
 //! The retrieval path is composed of the stage modules of SPEC-0010 §4.1:
-//! `query/` analyzes, `retrieve/` runs the first-stage retrievers, `fuse.rs`
-//! fuses their ranks, `document/` groups, dedupes, and orders, `rerank.rs` and
-//! `diversity.rs` are the later-stage seams, and `pipeline.rs` is the only place
-//! that knows the stage order.
+//! `query/` analyzes, `retrieve/` runs the first-stage retrievers, `score/`
+//! gives each candidate its one score and orders them, `document/` joins copies,
+//! groups, and dedupes, `rerank.rs` is the later-stage seam, and `pipeline.rs`
+//! is the only place that knows the stage order.
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -74,6 +73,21 @@ pub enum RankingError {
     Snippet(#[from] seeky_core::SnippetError),
 }
 
+impl RankingError {
+    /// A read that the store stopped because its search was cancelled is a
+    /// cancellation, not a failed index or store (SPEC-0006-R78).
+    pub(crate) fn of_a_stopped_read(self) -> Self {
+        use seeky_core::{IndexError, StoreError};
+        match self {
+            Self::Index(IndexError::Cancelled)
+            | Self::Store(StoreError::Cancelled | StoreError::Index(IndexError::Cancelled)) => {
+                Self::Cancelled
+            }
+            other => other,
+        }
+    }
+}
+
 impl From<RankingError> for Error {
     fn from(error: RankingError) -> Self {
         match error {
@@ -86,46 +100,55 @@ impl From<RankingError> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-mod config;
-mod diversity;
+/// The version of the order that this pipeline gives (SPEC-0002-R4, ADR-0105).
+///
+/// Raise it in each commit that changes the order of the results for any
+/// index, also when the golden files do not show the change. The same commit
+/// captures the golden files again and names the decision behind the change.
+/// A record of `seeky-bench` carries this number, so that two builds with
+/// different orders never look like one.
+///
+/// Version 3 is the first order of the application in the golden files. The
+/// numbers before it belong to the pipeline of the prototype. What each version
+/// changed stands in `docs/benchmarks/decisions.md`.
+pub const PIPELINE_VERSION: u32 = 19;
+
 mod document;
-mod fuse;
 mod outcome;
 mod pipeline;
 pub mod progressive;
 mod query;
 mod rerank;
 mod retrieve;
+pub mod score;
 mod snippet;
 
-pub use diversity::{DiversityInput, DiversityOutcome, SimilarityUsed, diversify};
 pub use document::Candidate as PassageCandidate;
-pub use document::length as length_bias;
 pub use document::{
     Candidate, CollapseOutcome, CollapseReason, CollapseReport, DedupeOutcome, DocumentGroup,
-    DocumentLayerReport, DocumentSignal, DuplicateCluster, LengthBiasReport, LengthBucketRow,
-    ScoredDocument, SignalMask, collapse_documents, dedupe_passages, down_weight_boilerplate,
+    DocumentLayerReport, DuplicateCluster, collapse_documents, dedupe_passages,
+    down_weight_boilerplate,
 };
-pub use fuse::{FusedUnit, fuse, fuse_tagged_rankings};
 pub use outcome::{HitSources, RankingOutcome, SearchResult};
 pub use pipeline::{
-    RefinedState, SearchParameters, search, search_first_stage, search_reranked_from_refined,
-    search_with_ranking, search_with_ranking_in, search_with_ranking_layered_in,
-    search_with_ranking_progressive_in, search_with_ranking_reranked,
-    search_with_ranking_reranked_in,
+    BlockingPass, RefinedState, SearchParameters, finish_blocking_pass,
+    search_reranked_from_refined, search_until_reranked_in, search_with_ranking,
+    search_with_ranking_in, search_with_ranking_layered_in, search_with_ranking_progressive_in,
+    search_with_ranking_reranked, search_with_ranking_reranked_in,
 };
 pub use progressive::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, NoDenseQuery,
     ProgressiveOptions, RefinedHandoffSink, search_progressive,
 };
 pub use query::{
-    QueryEnvironment, QueryRoot, Route, analyze, phrase_matches, route, semantic_query, try_analyze,
+    FolderNames, QueryEnvironment, analyze, analyze_typing, phrase_matches, semantic_query,
+    try_analyze,
 };
 pub use rerank::{
     Pair, PassClock, RerankCache, RerankReport, RerankRequest, RerankTime, RerankWiring,
     confident_filename_skip, run as run_rerank, select_pairs,
 };
-pub use retrieve::FirstStage;
+pub use retrieve::{FirstStage, IndexState, Unanswered};
 pub use seeky_core::SearchHit;
 pub use snippet::{
     BatchOutcome, ExtractOptions, ExtractOutcome, HEURISTIC_VERSION, HeuristicScorer, PassageInput,

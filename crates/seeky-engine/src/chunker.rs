@@ -2,10 +2,10 @@
 //!
 //! The deployed pipeline chunks with the as-built fixed character window
 //! (`seeky_extract::chunk_text`). A benchmark run may select another boundary
-//! policy with `SEEKY_CHUNK_PROFILE` (a development override, like
-//! `SEEKY_MODEL_DIR` and `SEEKY_ORT_LIB`): the engine parses it once when it
-//! opens and refuses to run on a profile it cannot read, so a mistyped
-//! benchmark never silently measures the default.
+//! policy with `SEEKY_CHUNK_PROFILE`, which the released program does not
+//! know: the engine parses it once when it opens and refuses to run on a
+//! profile it cannot read, so a mistyped benchmark never silently measures the
+//! default.
 //!
 //! A profile selects only the chunking plan. The extraction is always the
 //! SPEC-0008 structured in-process extractor behind the hardened seam; the
@@ -23,7 +23,7 @@
 use crate::EngineError;
 use seeky_extract::ChunkPlan;
 
-/// Environment override that selects a non-default chunking profile.
+/// Variable of a measurement that selects a non-default chunking profile.
 pub const PROFILE_ENV: &str = "SEEKY_CHUNK_PROFILE";
 
 /// Parse the benchmark chunking profile.
@@ -38,6 +38,12 @@ pub fn resolve_plan(spec: Option<&str>) -> Result<Option<ChunkPlan>, EngineError
             .map(Some)
             .map_err(|error| EngineError::InvalidInput(format!("{PROFILE_ENV}: {error}"))),
     }
+}
+
+/// The plan of this process: the deployed one, unless a measurement asks for another.
+pub(crate) fn selected_plan() -> Result<Option<ChunkPlan>, EngineError> {
+    let asked = seeky_core::measurement_variable(PROFILE_ENV);
+    asked.map_or(Ok(None), |spec| resolve_plan(Some(&spec)))
 }
 
 #[cfg(test)]

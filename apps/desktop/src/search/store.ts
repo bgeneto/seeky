@@ -7,7 +7,7 @@ import type {
   FilterKind,
   FilterReport,
   MetadataFilter,
-  ProvisionCapabilities,
+  MissingMeaning,
   SearchUpdate,
   SessionFailure,
   SessionFailureCause,
@@ -20,17 +20,23 @@ import {
   stageName,
   type ResultRow,
   type ResultView,
+  type SearchPart,
 } from "./emissions.ts";
 import {
   emptyFilterDraft,
+  fromMetadataFilter,
+  toMetadataFilter,
   type FilterDraft,
-  type FilterError,
 } from "./filters.ts";
+import { filtersEqual } from "./historyCommit.ts";
+import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT } from "./resultLimit.ts";
 import { acceptUpdate, newSlot, type SessionSlot } from "./session.ts";
 import {
   DEFAULT_PAGE_SIZE,
   moveSelection,
   reconcileSelection,
+  rowIndex,
+  selectAt,
   selectedRow,
   type SelectionKey,
   type SelectionState,
@@ -51,6 +57,51 @@ export type StageLine = {
   is_final: boolean;
 };
 
+/** What one search asked for. */
+export type SearchRun = {
+  /** The same for a search and the searches that only extend it (R147). */
+  id: number;
+  /** The text of the search, its ends cut. */
+  text: string;
+  filters: MetadataFilter | null;
+  /** The number of rows that the setting asks for. */
+  limit: number;
+  /** A search of "Show more", which asks for the largest list (R146). */
+  more: boolean;
+  /** Whether reranking was on. */
+  reranking: boolean;
+  utcOffsetMinutes: number;
+  /** Whether it said that the person was still writing (R135). */
+  typing: boolean;
+  /** Whether it stopped before the reranker, whose pass is then still due. */
+  capped: boolean;
+  /**
+   * Enter may keep its list once (R145): the search started by itself and no
+   * Enter has kept the list yet.
+   */
+  keepable: boolean;
+};
+
+/** What a search asks for besides its text and filters. */
+export type RunSettings = Omit<SearchRun, "text" | "filters">;
+
+/** The settings of the search that would start at this moment. */
+export type SearchSettings = Pick<
+  SearchRun,
+  "limit" | "reranking" | "utcOffsetMinutes"
+>;
+
+const NO_SETTINGS: RunSettings = {
+  id: 0,
+  limit: DEFAULT_SEARCH_LIMIT,
+  more: false,
+  reranking: false,
+  utcOffsetMinutes: 0,
+  typing: false,
+  capped: false,
+  keepable: false,
+};
+
 /** Everything the search view renders. */
 export type SearchState = {
   status: SearchStatus;
@@ -62,13 +113,20 @@ export type SearchState = {
   filters: MetadataFilter | null;
   /** The filter form; the chips are its view (R37, R40). Never persisted. */
   filterDraft: FilterDraft;
-  /** Local validation findings from the last filtered submit (R38). */
-  filterErrors: FilterError[];
   /** A predicate the index cannot serve, named by kind only (R39). */
   filterUnavailable: FilterKind | null;
   slot: SessionSlot | null;
   /** The last adopted list; rows are the engine's order (R19). */
   view: ResultView | null;
+  /** The search that made that list (R143). */
+  shown: SearchRun | null;
+  /** The search of the last submit, which may not have a list yet. */
+  asked: SearchRun | null;
+  /**
+   * Whether the last update of `asked` marks a word by its start; `null` before
+   * its first update (R148).
+   */
+  askedByStart: boolean | null;
   stage: StageLine | null;
   selection: SelectionState;
   outcome: TerminalOutcome | null;
@@ -81,14 +139,14 @@ export type SearchState = {
   busy: boolean;
   /** The query a failed session may retry (R27). */
   retry: { query: string; filters: MetadataFilter | null } | null;
-  /** `false` means only filename/lexical matches were searched (R25). */
-  semanticReady: boolean | null;
   /** What a `SearchBusy` or rejected filter restores to (R26, R39). */
   resume: {
     status: SearchStatus;
     stage: StageLine | null;
     filters: MetadataFilter | null;
     lastQuery: string | null;
+    asked: SearchRun | null;
+    askedByStart: boolean | null;
   } | null;
   /** History disclosure open/closed; starts false, never persisted (R72). */
   historyOpen: boolean;
@@ -115,20 +173,22 @@ export function initialSearchState(
     lastQuery: null,
     filters: null,
     filterDraft: emptyFilterDraft(),
-    filterErrors: [],
     filterUnavailable: null,
     slot: null,
     view: null,
+    shown: null,
+    asked: null,
+    askedByStart: null,
     stage: null,
     selection: {
       selected: null,
       page_size: options.pageSize ?? DEFAULT_PAGE_SIZE,
+      place: null,
     },
     outcome: null,
     failure: null,
     busy: false,
     retry: null,
-    semanticReady: null,
     resume: null,
     historyOpen: false,
     historyEntries: [],
@@ -138,7 +198,14 @@ export function initialSearchState(
 
 /** A keystroke: it changes the draft and starts no session (R23). */
 export function setDraft(state: SearchState, draft: string): SearchState {
-  return state.draft === draft ? state : { ...state, draft };
+  if (state.draft === draft) return state;
+  // Without a text no list is on screen, so its selection ends, and the next
+  // list is another one: the arrows start at its top (R136).
+  const selection =
+    draft.trim() === ""
+      ? { ...state.selection, selected: null, place: null }
+      : state.selection;
+  return { ...state, draft, selection };
 }
 
 /**
@@ -155,7 +222,7 @@ export function submitSearch(
   state: SearchState,
   query: string,
   filters: MetadataFilter | null = state.filters,
-  adoption: UpdateAdoption = {},
+  adoption: UpdateAdoption & { run?: Partial<RunSettings> } = {},
 ): SearchState {
   const text = query.trim();
   if (text === "") return state;
@@ -178,19 +245,22 @@ export function submitSearch(
     ...state,
     lastQuery: text,
     filters,
+    asked: { ...NO_SETTINGS, ...adoption.run, text, filters },
+    askedByStart: null,
     status: preservedStage !== null ? "streaming" : "starting",
     stage: preservedStage,
     outcome: null,
     failure: null,
     busy: false,
     retry: null,
-    filterErrors: [],
     filterUnavailable: null,
     resume: {
       status: resumeStatus,
       stage: state.stage,
       filters: state.filters,
       lastQuery: state.lastQuery,
+      asked: state.asked,
+      askedByStart: state.askedByStart,
     },
   };
 }
@@ -281,11 +351,12 @@ export function applySearchUpdate(
   const hits = Array.isArray(update.response?.hits) ? update.response.hits : [];
   const adopt = !belowFloor && (update.is_final === true || hits.length > 0);
   const view = adopt ? applyUpdate(state.view, update) : state.view;
+  const shown = adopt ? state.asked : state.shown;
   const selection = adopt
     ? reconcileSelection(
         state.selection,
         view?.rows ?? [],
-        state.view?.rows ?? [],
+        update.is_final !== true,
       )
     : state.selection;
   const emitted: StageLine = {
@@ -303,6 +374,8 @@ export function applySearchUpdate(
     ...state,
     slot,
     view,
+    shown,
+    askedByStart: (update.marks ?? []).some((mark) => mark.start),
     stage,
     selection,
     status: update.is_final === true ? "settled" : "streaming",
@@ -310,10 +383,14 @@ export function applySearchUpdate(
     failure: null,
     busy: false,
     retry: null,
-    filterErrors: [],
     filterUnavailable: null,
     resume: null,
   };
+}
+
+/** A search that ends without a final list leaves the list as it is (R136). */
+function selectionAtTheEnd(state: SearchState): SelectionState {
+  return reconcileSelection(state.selection, resultRows(state), false);
 }
 
 /**
@@ -327,10 +404,12 @@ export function sessionFinished(
 ): SearchState {
   if (state.outcome !== null) return state;
   const slot = state.slot === null ? null : { ...state.slot, terminal: true };
+  const selection = selectionAtTheEnd(state);
   if (outcome === "failed") {
     const query = state.lastQuery ?? state.draft.trim();
     return {
       ...state,
+      selection,
       status: "settled",
       slot,
       outcome: "failed",
@@ -342,6 +421,7 @@ export function sessionFinished(
   }
   return {
     ...state,
+    selection,
     status: "settled",
     slot,
     outcome,
@@ -379,6 +459,7 @@ export function sessionFailed(
   const query = state.lastQuery ?? state.draft.trim();
   return {
     ...state,
+    selection: selectionAtTheEnd(state),
     status: "settled",
     slot: {
       id,
@@ -405,6 +486,8 @@ export function searchBusy(state: SearchState): SearchState {
     stage: state.resume?.stage ?? state.stage,
     filters: state.resume?.filters ?? state.filters,
     lastQuery: state.resume?.lastQuery ?? state.lastQuery,
+    asked: state.resume?.asked ?? state.asked,
+    askedByStart: state.resume?.askedByStart ?? state.askedByStart,
     busy: true,
     retry: null,
     filterUnavailable: null,
@@ -427,26 +510,16 @@ export function filterUnavailable(
     stage: state.resume?.stage ?? state.stage,
     filters: state.resume?.filters ?? state.filters,
     lastQuery: state.resume?.lastQuery ?? state.lastQuery,
+    asked: state.resume?.asked ?? state.asked,
+    askedByStart: state.resume?.askedByStart ?? state.askedByStart,
     filterUnavailable: kind,
-    filterErrors: [],
     busy: false,
     retry: null,
     resume: null,
   };
 }
 
-/** Records the local validation findings of a filtered submit (R38). */
-export function setFilterErrors(
-  state: SearchState,
-  errors: readonly FilterError[],
-): SearchState {
-  return { ...state, filterErrors: [...errors], filterUnavailable: null };
-}
-
-/**
- * Edits the in-memory filter form. No session starts: like a query keystroke,
- * the user applies the change explicitly (R23, R37).
- */
+/** Edits the in-memory filter form; the controller searches with it (R142). */
 export function setFilterDraft(
   state: SearchState,
   draft: FilterDraft,
@@ -454,7 +527,6 @@ export function setFilterDraft(
   return {
     ...state,
     filterDraft: draft,
-    filterErrors: [],
     filterUnavailable: null,
   };
 }
@@ -472,12 +544,16 @@ export function selectSearchRow(
   if (key === null) {
     return state.selection.selected === null
       ? state
-      : { ...state, selection: { ...state.selection, selected: null } };
+      : {
+          ...state,
+          selection: { ...state.selection, selected: null, place: null },
+        };
   }
   const rows = state.view?.rows ?? [];
-  if (!rows.some((row) => row.key === key)) return state;
-  if (state.selection.selected === key) return state;
-  return { ...state, selection: { ...state.selection, selected: key } };
+  const at = rows.findIndex((row) => row.key === key);
+  if (at < 0) return state;
+  const selection = selectAt(state.selection, rows, at);
+  return selection === state.selection ? state : { ...state, selection };
 }
 
 /** Roving-focus movement over the rendered list (R28). */
@@ -520,9 +596,11 @@ export function leaveSearch(state: SearchState): SearchState {
     resume: null,
     filters: null,
     filterDraft: emptyFilterDraft(),
-    filterErrors: [],
     filterUnavailable: null,
     view: filtered ? null : state.view,
+    shown: filtered ? null : state.shown,
+    asked: null,
+    askedByStart: null,
     selection: { ...state.selection, selected: null },
     historyOpen: false,
     historyError: null,
@@ -566,29 +644,6 @@ export function setHistoryError(
     : { ...state, historyError: error };
 }
 
-/** Applies a `get_capabilities` read; an absent semantic entry is unknown. */
-export function setCapabilities(
-  state: SearchState,
-  capabilities: ProvisionCapabilities,
-): SearchState {
-  const ready = semanticReady(capabilities);
-  return ready === state.semanticReady
-    ? state
-    : { ...state, semanticReady: ready };
-}
-
-/** Whether the semantic channel is usable, from `get_capabilities` (R18). */
-export function semanticReady(
-  capabilities: ProvisionCapabilities,
-): boolean | null {
-  if (!Array.isArray(capabilities) || capabilities.length === 0) return null;
-  const entry = capabilities.find(
-    (pair) => Array.isArray(pair) && pair[0] === "semantic",
-  );
-  if (!entry) return null;
-  return entry[1] === "ready";
-}
-
 /** The rendered rows, in the engine's order (R19). */
 export function resultRows(state: SearchState): ResultRow[] {
   return state.view?.rows ?? [];
@@ -604,22 +659,241 @@ export function isSearching(state: SearchState): boolean {
   return state.status === "starting" || state.status === "streaming";
 }
 
+/** What the open preview does with the state of the search (R136). */
+export type PreviewFollow =
+  | { kind: "row"; row: ResultRow }
+  /** The list lacks the document, but the search can still bring it. */
+  | { kind: "waits" }
+  | { kind: "ends" };
+
+/** Follows the previewed row, by its key, into the list on screen. */
+export function followPreview(state: SearchState, key: string): PreviewFollow {
+  // The list is on screen only with a text.
+  if (state.view === null || state.draft.trim() === "") return { kind: "ends" };
+  const at = rowIndex(state.view.rows, key);
+  if (at >= 0) return { kind: "row", row: state.view.rows[at] };
+  return isSearching(state) ? { kind: "waits" } : { kind: "ends" };
+}
+
+/**
+ * Whether the preview now asks for the context of the row's passage: once for
+ * each passage (R136). The request names the passage by the window of its
+ * snippet, so it waits for the snippet while the search can still bring it.
+ */
+export function contextDue(
+  askedChunk: number | null,
+  row: ResultRow,
+  searching: boolean,
+): boolean {
+  return (
+    askedChunk !== row.hit.chunk_id && (row.snippet !== null || !searching)
+  );
+}
+
+/**
+ * The filters as the form would send them back. A stored filter (R74) may hold
+ * a value that the form writes in another way.
+ */
+/** What the filter form would send for filters like these. */
+function asForm(filters: MetadataFilter | null): MetadataFilter | null {
+  return toMetadataFilter(fromMetadataFilter(filters)).filter;
+}
+
+/** Whether the text and the filters of this moment are those of a search. */
+function isOfNow(state: SearchState, search: SearchRun): boolean {
+  if (state.draft.trim() !== search.text) return false;
+  const now = toMetadataFilter(state.filterDraft).filter;
+  return filtersEqual(now, asForm(search.filters));
+}
+
+/**
+ * Whether the list on screen is that of another text or of other filters
+ * (R143). Everything that marks or hides an old list follows from this.
+ */
+export function isListOld(state: SearchState): boolean {
+  return state.shown !== null && !isOfNow(state, state.shown);
+}
+
+/** Whether a search has the settings of this moment (R145). */
+function hasSettings(search: SearchRun, now: SearchSettings): boolean {
+  return (
+    search.limit === now.limit &&
+    search.reranking === now.reranking &&
+    search.utcOffsetMinutes === now.utcOffsetMinutes
+  );
+}
+
+/**
+ * Whether Enter keeps the list on screen (R145): a search by itself made it, no
+ * Enter has kept it, and it is the final list of the text, the filters, and the
+ * settings, with no pass of the reranker due and no word that counted by its
+ * start.
+ */
+export function isListFinished(
+  state: SearchState,
+  now: SearchSettings,
+): boolean {
+  const { shown, view } = state;
+  if (shown === null || !shown.keepable || view?.is_final !== true) {
+    return false;
+  }
+  if (isListOld(state)) return false;
+  // A search that is on its way replaces the list, unless it only extends it.
+  if (isSearching(state) && state.asked?.id !== shown.id) return false;
+  return (
+    hasSettings(shown, now) &&
+    !shown.capped &&
+    !(shown.typing && view.marks.some((mark) => mark.start))
+  );
+}
+
+/**
+ * Whether a search is running that would be the one that Enter starts (R148).
+ * One that says `typing` is that only after an update showed that no word of it
+ * counts by its start.
+ */
+function isAskedRunning(state: SearchState, now: SearchSettings): boolean {
+  const { asked } = state;
+  return (
+    asked !== null &&
+    isSearching(state) &&
+    isOfNow(state, asked) &&
+    hasSettings(asked, now) &&
+    !asked.capped &&
+    !(asked.typing && state.askedByStart !== false)
+  );
+}
+
+/**
+ * The search that Enter and the Search button keep in place of starting one:
+ * that of a finished list (R145), or the one that runs (R148). `null` when they
+ * search.
+ */
+export function searchKeptByEnter(
+  state: SearchState,
+  now: SearchSettings,
+): SearchRun | null {
+  if (isListFinished(state, now)) return state.shown;
+  return isAskedRunning(state, now) ? state.asked : null;
+}
+
+/**
+ * Enter has kept the list: the next one searches again, so that files indexed
+ * in the meantime appear (R145).
+ */
+export function keepList(state: SearchState): SearchState {
+  return state.shown === null
+    ? state
+    : { ...state, shown: { ...state.shown, keepable: false } };
+}
+
+/**
+ * Whether "Show more" stands below the list (R146): a final list, as long as
+ * it was asked to be, that the engine could give longer.
+ */
+export function offersMore(state: SearchState): boolean {
+  const { view } = state;
+  if (view?.is_final !== true || view.rows.length === 0) return false;
+  if (isSearching(state) || isListOld(state)) return false;
+  const { requested, returned } = view.depth;
+  return returned === requested && requested < MAX_SEARCH_LIMIT;
+}
+
+/**
+ * The search that made the result that `key` names (R147): that of the list,
+ * or, when the list lacks it, the one that had it last.
+ */
+export function searchOfResult(
+  state: SearchState,
+  key: string,
+  last: SearchRun | null,
+): SearchRun | null {
+  return state.view !== null && rowIndex(state.view.rows, key) >= 0
+    ? state.shown
+    : last;
+}
+
+/** Whether "Search stopped" speaks of the search of this moment (R143). */
+export function isStopped(state: SearchState): boolean {
+  return (
+    state.outcome === "cancelled" &&
+    resultRows(state).length === 0 &&
+    state.asked !== null &&
+    isOfNow(state, state.asked)
+  );
+}
+
 /** Whether the final emission had no hits (the empty state, R25). */
 export function isEmptyResult(state: SearchState): boolean {
   return (
+    !isListOld(state) &&
     state.status === "settled" &&
     state.outcome === "completed" &&
     (state.view?.rows.length ?? 0) === 0
   );
 }
 
-/** Whether the semantic-only explanation is due (once, after an empty final). */
-export function showSemanticNotice(state: SearchState): boolean {
-  return isEmptyResult(state) && state.semanticReady === false;
+const MEANING_KEYS = {
+  failed: "search.meaning.failed",
+  not_ready: "search.status.semanticPending",
+  partial: "search.meaning.partial",
+} as const satisfies Record<MissingMeaning, MessageKey>;
+
+/**
+ * The last update, when it ends its search and its list is not old: nothing
+ * describes an old list (R143).
+ */
+function finalView(state: SearchState): ResultView | null {
+  return !isListOld(state) &&
+    state.stage?.is_final === true &&
+    state.view?.is_final === true
+    ? state.view
+    : null;
+}
+
+/** The line about the search by meaning of the last update (R144). */
+export function meaningNotice(state: SearchState): MessageKey | null {
+  const view = finalView(state);
+  const meaning = view?.meaning;
+  if (!meaning || !Object.hasOwn(MEANING_KEYS, meaning)) return null;
+  // That line says that names and keywords were searched; the text was not.
+  if (meaning === "not_ready" && view.notSearched.includes("text")) return null;
+  return MEANING_KEYS[meaning];
+}
+
+/** The line that no file has any word of the search (R139). */
+export function noWordNotice(state: SearchState): MessageKey | null {
+  const view = finalView(state);
+  if (view?.noWord !== true) return null;
+  return view.filter === null
+    ? "search.why.noWord"
+    : "search.why.noWordFiltered";
+}
+
+/**
+ * The parts to name beside the number of results (R134): those of the last
+ * update, so nothing is said while a search still runs.
+ */
+export function notSearchedParts(state: SearchState): SearchPart[] {
+  const view = finalView(state);
+  if (view === null) return [];
+  // The line of R144 says it of the meaning.
+  return view.meaning === "failed"
+    ? view.notSearched.filter((part) => part !== "meaning")
+    : view.notSearched;
+}
+
+/** Whether an empty result is due to the text not having been searched. */
+export function textWasNotSearched(state: SearchState): boolean {
+  return isEmptyResult(state) && notSearchedParts(state).includes("text");
 }
 
 /** The localized status line, as a descriptor the view formats (R24). */
 export function statusLine(state: SearchState): StatusLine | null {
+  // No count of an old list (R143).
+  if (isListOld(state)) {
+    return isSearching(state) ? { key: "search.status.searching" } : null;
+  }
   const stage = state.stage;
   if (stage !== null && !stage.is_final) {
     // The running count, not the stage's own latency: a stage that stalls for
@@ -691,7 +965,7 @@ export function filterNotices(state: SearchState): {
   incomplete: boolean;
   report: FilterReport | null;
 } {
-  const report = state.view?.filter ?? null;
+  const report = isListOld(state) ? null : (state.view?.filter ?? null);
   return {
     unavailable:
       state.filterUnavailable === null

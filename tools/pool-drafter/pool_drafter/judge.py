@@ -18,6 +18,8 @@ from .replies import reply_objects
 
 BRIEF_BEGIN = re.compile(r"<!-- BRIEF (v\d+) BEGIN -->\s*```text\n(.*?)\n```\s*<!-- BRIEF \1 END -->", re.DOTALL)
 _SNAKE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
+# The only formats whose files have no passage (SPEC-0004 R28).
+FILES_WITHOUT_TEXT = ("picture", "empty-pdf")
 
 
 class JudgmentError(ValueError):
@@ -47,9 +49,17 @@ class Document:
     title: str
     metadata: dict
     passages: tuple[tuple[str, str, str], ...]  # (passage_id, text_sha256, text)
+    # Only parts of the file are in ``passages``.
+    excerpt: bool = False
 
     def passage_ids(self) -> set[str]:
         return {passage_id for passage_id, _, _ in self.passages}
+
+
+def twin_passages(source: tuple, copy: tuple) -> dict[str, str]:
+    """Each passage ID of a file to that of its copy: the same passages in the same order."""
+
+    return {ours[0]: theirs[0] for ours, theirs in zip(source, copy, strict=True)}
 
 
 def user_message(query: dict, document: Document) -> str:
@@ -73,6 +83,9 @@ def user_message(query: dict, document: Document) -> str:
             "passages": [{"id": pid, "text": text} for pid, _, text in document.passages],
         },
     }
+    if document.excerpt:
+        # Only where it is true: the requests of whole files stay as they were.
+        payload["document"]["excerpt"] = True
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
@@ -113,6 +126,8 @@ def parse_judgment(content: str, query: dict, document: Document) -> Judgment:
     grade = data.get("grade")
     if not _is_grade(grade):
         raise JudgmentError("grade must be an integer from 0 to 3")
+    if grade and not document.passages:
+        raise JudgmentError("the document has no text: the grade is 0")
     raw_passages = data.get("passages", [])
     if not isinstance(raw_passages, list):
         raise JudgmentError("passages must be an array")

@@ -22,7 +22,7 @@
 //! ```
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
-use seeky_core::{IndexError, IndexKind, LexicalQuery, UnitFilter};
+use seeky_core::{IndexError, IndexKind, LexicalQuery, UnitFilter, WordStart};
 use seeky_store::{
     AnalyzerLanguage, BackendDefaults, DiskSpace, FileRecord, GenerationRecipe, LexicalAnalyzer,
     PassageRecord, Store, StoreConfig, WriteCommand,
@@ -123,11 +123,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut latencies = Vec::with_capacity(queries.len());
     let mut run_file = String::new();
     for (query_id, text) in &queries {
-        let Some(expression) = fts_expression(text) else {
+        let Some(query) = plain_words(text) else {
             continue;
         };
         let started = Instant::now();
-        let hits = indexed.search(&expression)?;
+        let hits = indexed.search(&query)?;
         latencies.push(started.elapsed().as_secs_f64() * 1000.0);
         // The evaluation is document-level: a passage hit maps to its document
         // and the best-ranked passage sets the document's rank, exactly as the
@@ -295,24 +295,18 @@ fn load_queries(
     Ok(queries)
 }
 
-/// The deployed lexical expression of a query.
-///
-/// Mirrors `seeky_search::fts_query`: every token of at least two characters
-/// becomes a quoted prefix term, joined with `OR`. The production function is
-/// pinned by the golden tests; passing the same shape keeps the comparison
-/// about the engine instead of the query builder.
-fn fts_expression(query: &str) -> Option<String> {
-    let mut terms: Vec<String> = Vec::new();
-    for token in query.split(|character: char| !character.is_alphanumeric()) {
-        let token = token.trim();
-        if token.chars().count() >= 2 {
-            let term = format!("\"{}\"*", token.replace('"', ""));
-            if !terms.contains(&term) {
-                terms.push(term);
-            }
+/// The words of a query as plain concepts: every token of at least two
+/// characters, once, searched as a whole word. The analyzer of the product is
+/// in `seeky-search`, which the store cannot use, so the comparison stays about
+/// the engine.
+fn plain_words(text: &str) -> Option<LexicalQuery> {
+    let mut words: Vec<&str> = Vec::new();
+    for word in text.split(|character: char| !character.is_alphanumeric()) {
+        if word.chars().count() >= 2 && !words.contains(&word) {
+            words.push(word);
         }
     }
-    (!terms.is_empty()).then(|| terms.join(" OR "))
+    (!words.is_empty()).then(|| LexicalQuery::of_words(&words.join(" "), WordStart::Never))
 }
 
 fn recipe(analyzer: LexicalAnalyzer) -> GenerationRecipe {
@@ -358,11 +352,8 @@ struct Indexed {
 }
 
 impl Indexed {
-    /// Retrieve one expression as passage numbers in corpus order.
-    fn search(&self, expression: &str) -> Result<Vec<(i64, f64)>, IndexError> {
-        let query = LexicalQuery {
-            text: expression.to_string(),
-        };
+    /// Retrieve one query as passage numbers in corpus order.
+    fn search(&self, query: &LexicalQuery) -> Result<Vec<(i64, f64)>, IndexError> {
         let unavailable = IndexError::Unavailable {
             kind: IndexKind::Lexical,
         };
@@ -376,13 +367,13 @@ impl Indexed {
                     kind: IndexKind::Lexical,
                 })?
                 .ok_or(unavailable)?;
-            index.search(&query, UnitFilter::All, self.depth)?
+            index.search(query, UnitFilter::All, self.depth)?
         } else {
             #[cfg(feature = "lexical-challenger")]
             {
                 use seeky_core::LexicalIndex;
                 let (index, _) = self.tantivy.as_ref().ok_or(unavailable)?;
-                index.search(&query, UnitFilter::All, self.depth)?
+                index.search(query, UnitFilter::All, self.depth)?
             }
             #[cfg(not(feature = "lexical-challenger"))]
             {
@@ -390,6 +381,7 @@ impl Indexed {
             }
         };
         Ok(hits
+            .passages
             .into_iter()
             .map(|hit| (hit.unit.0, f64::from(hit.score)))
             .collect())

@@ -6,7 +6,6 @@ import { describe, test } from "node:test";
 import {
   clampPage,
   createPreviewPageCache,
-  extractHighlightTerms,
   initialPreviewPage,
   pageCacheKey,
   stepPage,
@@ -50,12 +49,14 @@ describe("preview page state and cache (SPEC-0014 R116-R119)", () => {
       initialPreviewPage(makeHit("doc-2", 0, 1, { ext: "pdf" }), null),
       1,
     );
-    // Standalone image always starts on page 1 regardless of snippet/hit fields.
+    // A picture with pages (a TIFF) opens on the page of its hit, and one
+    // without a page on page 1 (SPEC-0009-R39).
     assert.equal(
-      initialPreviewPage(
-        makeHit("img-1", 0, 1, { ext: "png", page: 3 }),
-        locatorSnippet,
-      ),
+      initialPreviewPage(makeHit("img-1", 0, 1, { ext: "tif", page: 3 }), null),
+      3,
+    );
+    assert.equal(
+      initialPreviewPage(makeHit("img-2", 0, 1, { ext: "png" }), null),
       1,
     );
     // Page clamping & stepping obey 1..=totalPages.
@@ -85,25 +86,5 @@ describe("preview page state and cache (SPEC-0014 R116-R119)", () => {
     assert.equal(cache.has(k1), true);
     assert.equal(cache.has(k2), false);
     assert.equal(cache.has(k3), true);
-  });
-
-  test("extractHighlightTerms_uses_utf8_byte_offsets_and_caps_terms", () => {
-    const hit = makeHit("doc-pt", 0, 1, {
-      ext: "pdf",
-      snippet: "Orçamento aprovado rapidamente",
-    });
-    // "Orçamento" is 10 UTF-8 bytes; "aprovado" starts at byte 11..19.
-    const snippet = makeSnippet(0, [
-      makeHighlight(0, 10, "exact"),
-      makeHighlight(11, 19, "folded"),
-      makeHighlight(0, 10, "exact"),
-    ]);
-    assert.deepEqual(extractHighlightTerms(hit, snippet), [
-      "Orçamento",
-      "aprovado",
-    ]);
-    // Semantic-only hit (null snippet or empty highlights) extracts zero terms.
-    assert.deepEqual(extractHighlightTerms(hit, null), []);
-    assert.deepEqual(extractHighlightTerms(hit, makeSnippet(0, [])), []);
   });
 });

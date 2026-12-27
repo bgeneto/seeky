@@ -16,6 +16,8 @@ from typing import Any, Callable
 from . import GENERATOR_VERSION
 from .canonical import Document, sort_key_truth
 from .derive import parse_iso_utc
+from .desk import plan_desk
+from .desk_sources import DatasetTexts, RepositoryFiles
 from .errors import IO_ERROR, PROFILE_INVALID, SCHEMA_INVALID, SdcError
 from .jsonio import (
     canonical_json_sha256,
@@ -270,10 +272,15 @@ def build_corpus(
     cache: Path,
     output: Path,
     repo_root: Path,
+    datasets_dir: Path | None = None,
     render_fn: Callable[[Document], bytes] | None = None,
     verify_build: bool = True,
 ) -> dict[str, Any]:
-    """Build a corpus atomically and return its manifest."""
+    """Build a corpus atomically and return its manifest.
+
+    ``datasets_dir`` holds the prepared datasets that a profile with a desk
+    reads; the default is ``bench/datasets`` of the repository.
+    """
 
     if seed != seed.strip() or not seed or not seed.isascii():
         raise SdcError(
@@ -292,16 +299,38 @@ def build_corpus(
                 field="source_set_ids",
             )
         validate_source_set(
-            sources_dir, source_sets[set_id], repo_root=repo_root, require_permissive_core=True
+            sources_dir,
+            source_sets[set_id],
+            repo_root=repo_root,
+            # Only a corpus with a size limit is committed (R29).
+            require_permissive_core=profile.max_committed_bytes is not None,
         )
     templates = load_templates(sources_dir, source_sets)
-    plan = plan_corpus(
-        profile=profile,
-        seed=seed,
-        source_sets=source_sets,
-        templates=templates,
-        sdc_root=sources_dir.parent,
-    )
+    inputs = {
+        "profile": profile,
+        "seed": seed,
+        "source_sets": source_sets,
+        "templates": templates,
+        "sdc_root": sources_dir.parent,
+    }
+    if profile.desk is None:
+        plan = plan_corpus(**inputs)
+    else:
+        items = [item for set_id in profile.source_set_ids for item in source_sets[set_id].items]
+        plan = plan_desk(
+            **inputs,
+            texts=DatasetTexts(
+                (item for item in items if item.origin == "dataset"),
+                datasets_dir or repo_root / "bench" / "datasets",
+                seed,
+            ),
+            repository=[
+                file
+                for item in items
+                if item.origin == "repository"
+                for file in RepositoryFiles(item, repo_root)
+            ],
+        )
     _check_cache(plan, cache)
     renderer = render_fn or default_render
 

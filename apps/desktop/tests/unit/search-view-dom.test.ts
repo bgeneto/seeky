@@ -236,7 +236,7 @@ describe("search view keyboard and stability (SPEC-0014 R20, R28, R29)", () => {
       makeUpdate({ hits: [makeHit("a", 1), makeHit("b", 1), makeHit("c", 1)] }),
     );
     const { list } = await selectSecondRow();
-    assert.equal(controller.getState().selection.selected, "b:1");
+    assert.equal(controller.getState().selection.selected, "b");
 
     emit(
       fake,
@@ -285,7 +285,7 @@ describe("search view keyboard and stability (SPEC-0014 R20, R28, R29)", () => {
     );
 
     assert.equal(list.scrollTop, 120, "the container offset is untouched");
-    assert.equal(controller.getState().selection.selected, "b:1");
+    assert.equal(controller.getState().selection.selected, "b");
     assert.equal(
       list.getAttribute("aria-activedescendant"),
       "search-row-3",
@@ -358,11 +358,11 @@ describe("search view keyboard and stability (SPEC-0014 R20, R28, R29)", () => {
     list.focus();
     const user = userEvent.setup();
     await user.keyboard("{ArrowDown}");
-    assert.equal(controller.getState().selection.selected, "a:1");
+    assert.equal(controller.getState().selection.selected, "a");
     await user.keyboard("{Enter}");
 
     assert.equal(opened.length, 1);
-    assert.equal(opened[0].key, "a:1", "the whole row travels to the preview");
+    assert.equal(opened[0].key, "a", "the whole row travels to the preview");
     assert.equal(fake.channels.length, 1, "Enter starts no new session");
   });
 });

@@ -5,9 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
-use crate::dataset::LanguageSlice;
+use crate::dataset::{EvaluationConfiguration, LanguageSlice};
 use crate::error::{EvalError, Result};
-use crate::metrics::{EvaluationResult, QueryContext};
+use crate::groups::{GroupComparison, compare_groups};
+use crate::metrics::{EvaluationResult, QueryContext, weighted_primary};
+
+/// The metric of the weighted primary and of the groups of gate Q2.
+const PRIMARY_METRIC: &str = "ndcg_10";
 
 /// Paired statistics options.
 #[derive(Clone, Debug)]
@@ -73,6 +77,8 @@ pub struct Comparison {
     pub seed: String,
     /// Metric ID → paired statistic.
     pub metrics: BTreeMap<String, PairedStatistic>,
+    /// The paired nDCG@10 of each group of questions (SPEC-0003-R45).
+    pub groups: Vec<GroupComparison>,
 }
 
 /// Compare one baseline/candidate pair.
@@ -104,16 +110,24 @@ pub fn compare_many(
         ));
     }
     validate_compatible(baseline, candidates)?;
+    let draws = Draws::of(baseline.per_query.keys(), options);
     let mut comparisons = Vec::new();
     for (name, candidate) in candidates {
-        comparisons.push(build_comparison(
-            baseline,
-            candidate,
+        comparisons.push(compare_questions(
+            &question_rows(baseline, candidate)?,
+            baseline.weighted_primary.zip(candidate.weighted_primary),
+            &draws,
             options,
             baseline_name,
             name,
         )?);
     }
+    adjust_family(&mut comparisons)?;
+    Ok(comparisons)
+}
+
+/// Apply Holm to each metric of one family of comparisons.
+pub(crate) fn adjust_family(comparisons: &mut [Comparison]) -> Result<()> {
     let metric_ids: BTreeSet<String> = comparisons
         .iter()
         .flat_map(|comparison| comparison.metrics.keys().cloned())
@@ -131,13 +145,13 @@ pub fn compare_many(
             })
             .collect();
         let adjusted = holm_adjust(&raw)?;
-        for comparison in &mut comparisons {
+        for comparison in &mut *comparisons {
             if let Some(statistic) = comparison.metrics.get_mut(&metric) {
                 statistic.holm_p = adjusted.get(&comparison.candidate_system_ids[0]).copied();
             }
         }
     }
-    Ok(comparisons)
+    Ok(())
 }
 
 /// Holm step-down adjustment. Returns candidate ID → adjusted p-value.
@@ -169,7 +183,7 @@ pub fn holm_adjust(raw: &[(String, f64)]) -> Result<BTreeMap<String, f64>> {
     Ok(result)
 }
 
-fn validate_options(options: &StatsOptions) -> Result<()> {
+pub(crate) fn validate_options(options: &StatsOptions) -> Result<()> {
     if options.seed.is_empty()
         || options.seed.len() > 64
         || !options.seed.bytes().all(|byte| byte.is_ascii_graphic())
@@ -197,7 +211,7 @@ fn validate_options(options: &StatsOptions) -> Result<()> {
     Ok(())
 }
 
-fn validate_compatible(
+pub(crate) fn validate_compatible(
     baseline: &EvaluationResult,
     candidates: &[(&str, &EvaluationResult)],
 ) -> Result<()> {
@@ -245,83 +259,138 @@ fn validate_compatible(
     Ok(())
 }
 
-fn build_comparison(
-    baseline: &EvaluationResult,
-    candidate: &EvaluationResult,
+/// The metrics of two systems for one question.
+pub(crate) struct QuestionRows<'a> {
+    pub(crate) question: String,
+    pub(crate) context: QueryContext,
+    pub(crate) baseline: &'a BTreeMap<String, f64>,
+    pub(crate) candidate: &'a BTreeMap<String, f64>,
+}
+
+/// One metric of two systems for one question.
+#[derive(Clone, Debug)]
+pub(crate) struct QuestionValues {
+    pub(crate) question: String,
+    pub(crate) baseline: f64,
+    pub(crate) candidate: f64,
+    pub(crate) context: QueryContext,
+}
+
+/// Pair two compatible results by question, sorted by query ID.
+pub(crate) fn question_rows<'a>(
+    baseline: &'a EvaluationResult,
+    candidate: &'a EvaluationResult,
+) -> Result<Vec<QuestionRows<'a>>> {
+    let missing = |what: &str, query_id: &str| {
+        EvalError::data(
+            "STATS_INPUT_MISMATCH",
+            "compare",
+            format!("{what} missing for {query_id}"),
+        )
+    };
+    baseline
+        .per_query
+        .iter()
+        .map(|(query_id, rows)| {
+            Ok(QuestionRows {
+                question: query_id.clone(),
+                context: *(baseline.query_contexts.get(query_id))
+                    .ok_or_else(|| missing("query context is", query_id))?,
+                baseline: rows,
+                candidate: (candidate.per_query.get(query_id))
+                    .ok_or_else(|| missing("candidate metrics are", query_id))?,
+            })
+        })
+        .collect()
+}
+
+/// The random draws of a comparison. They depend on the question or on its
+/// position alone (SPEC-0003 §4.5), so every metric, every group, and every
+/// candidate reads the same ones.
+pub(crate) struct Draws {
+    /// For each question, whether each resample turns its difference around.
+    turned: BTreeMap<String, Vec<bool>>,
+    /// For each resample, the value of each position.
+    positions: Vec<Vec<f64>>,
+}
+
+impl Draws {
+    pub(crate) fn of<'a>(
+        questions: impl Iterator<Item = &'a String>,
+        options: &StatsOptions,
+    ) -> Self {
+        let draw = |purpose: &str, resample: usize, key: &dyn std::fmt::Display| {
+            unit(&options.seed, purpose, &format!("{resample}:{key}"))
+        };
+        let turned: BTreeMap<_, _> = questions
+            .map(|question| {
+                let turned = (0..options.resamples)
+                    .map(|resample| draw("paired-randomization", resample, question) < 0.5)
+                    .collect();
+                (question.clone(), turned)
+            })
+            .collect();
+        let positions = (0..options.resamples)
+            .map(|resample| {
+                (0..turned.len())
+                    .map(|position| draw("paired-bootstrap", resample, &position))
+                    .collect()
+            })
+            .collect();
+        Self { turned, positions }
+    }
+
+    /// The draw of a resample for one position, among `len` choices.
+    fn pick(&self, resample: usize, position: usize, len: usize) -> usize {
+        ((self.positions[resample][position] * len as f64) as usize).min(len - 1)
+    }
+}
+
+/// Compare two systems over distinct questions, sorted. `weighted` holds the
+/// weighted primary of both, where the results already have it.
+pub(crate) fn compare_questions(
+    questions: &[QuestionRows<'_>],
+    weighted: Option<(f64, f64)>,
+    draws: &Draws,
     options: &StatsOptions,
     baseline_name: &str,
     candidate_name: &str,
 ) -> Result<Comparison> {
-    let metric_ids = baseline
-        .per_query
-        .values()
-        .flat_map(|rows| rows.keys().cloned())
-        .collect::<BTreeSet<_>>();
+    let metric_ids: BTreeSet<&String> = questions
+        .iter()
+        .flat_map(|question| question.baseline.keys())
+        .collect();
     let mut metrics = BTreeMap::new();
     let mut paired_queries = 0;
+    let mut groups = Vec::new();
     for metric in metric_ids {
-        let mut pairs = Vec::new();
-        for (query_id, base_rows) in &baseline.per_query {
-            let Some(base_value) = base_rows.get(&metric) else {
-                continue;
-            };
-            let candidate_value = candidate
-                .per_query
-                .get(query_id)
-                .and_then(|rows| rows.get(&metric))
-                .ok_or_else(|| {
-                    EvalError::data(
-                        "STATS_INPUT_MISMATCH",
-                        "compare",
-                        format!("metric {metric} is missing for {query_id}"),
-                    )
-                })?;
-            let context = baseline.query_contexts.get(query_id).ok_or_else(|| {
-                EvalError::data(
-                    "STATS_INPUT_MISMATCH",
-                    "compare",
-                    "query context is missing",
-                )
-            })?;
-            pairs.push((query_id.clone(), *base_value, *candidate_value, *context));
-        }
-        if pairs.is_empty() {
-            continue;
-        }
-        paired_queries = paired_queries.max(pairs.len());
-        let statistic = paired_statistic(&pairs, options, false)?;
-        metrics.insert(metric, statistic);
-    }
-    if let (Some(baseline_weighted), Some(candidate_weighted)) =
-        (baseline.weighted_primary, candidate.weighted_primary)
-    {
-        let mut pairs = Vec::new();
-        for (query_id, context) in &baseline.query_contexts {
-            if context.configuration != crate::dataset::EvaluationConfiguration::Default {
-                continue;
+        let values = values_of(questions, metric)?;
+        paired_queries = paired_queries.max(values.len());
+        metrics.insert(
+            metric.clone(),
+            paired_statistic(&values, draws, options, false)?,
+        );
+        if metric == PRIMARY_METRIC {
+            groups = compare_groups(&values, draws, options)?;
+            let values: Vec<_> = values
+                .into_iter()
+                .filter(|value| {
+                    value.context.configuration == EvaluationConfiguration::Default
+                        && slice_weight(value.context.language_slice).is_some()
+                })
+                .collect();
+            let weighted = weighted.or_else(|| {
+                let primary = |side| weighted_primary(&slice_means(&values, side)).ok();
+                primary(|value| value.baseline).zip(primary(|value| value.candidate))
+            });
+            if let Some((baseline, candidate)) = weighted
+                && !values.is_empty()
+            {
+                let mut statistic = paired_statistic(&values, draws, options, true)?;
+                statistic.delta = candidate - baseline;
+                statistic.delta_points = 100.0 * statistic.delta;
+                metrics.insert("weighted_primary".to_owned(), statistic);
             }
-            if slice_weight(context.language_slice).is_none() {
-                continue;
-            }
-            let base_value = baseline
-                .per_query
-                .get(query_id)
-                .and_then(|rows| rows.get("ndcg_10"))
-                .copied();
-            let candidate_value = candidate
-                .per_query
-                .get(query_id)
-                .and_then(|rows| rows.get("ndcg_10"))
-                .copied();
-            if let (Some(base_value), Some(candidate_value)) = (base_value, candidate_value) {
-                pairs.push((query_id.clone(), base_value, candidate_value, *context));
-            }
-        }
-        if !pairs.is_empty() {
-            let mut statistic = paired_statistic(&pairs, options, true)?;
-            statistic.delta = candidate_weighted - baseline_weighted;
-            statistic.delta_points = 100.0 * statistic.delta;
-            metrics.insert("weighted_primary".to_owned(), statistic);
         }
     }
     Ok(Comparison {
@@ -330,7 +399,46 @@ fn build_comparison(
         paired_queries,
         seed: options.seed.clone(),
         metrics,
+        groups,
     })
+}
+
+/// The values of one metric, for the questions that have it.
+fn values_of(questions: &[QuestionRows<'_>], metric: &str) -> Result<Vec<QuestionValues>> {
+    questions
+        .iter()
+        .filter_map(|rows| Some((rows, *rows.baseline.get(metric)?)))
+        .map(|(rows, baseline)| {
+            let candidate = rows.candidate.get(metric).ok_or_else(|| {
+                EvalError::data(
+                    "STATS_INPUT_MISMATCH",
+                    "compare",
+                    format!("metric {metric} is missing for {}", rows.question),
+                )
+            })?;
+            Ok(QuestionValues {
+                question: rows.question.clone(),
+                baseline,
+                candidate: *candidate,
+                context: rows.context,
+            })
+        })
+        .collect()
+}
+
+fn slice_means(
+    values: &[QuestionValues],
+    side: fn(&QuestionValues) -> f64,
+) -> BTreeMap<LanguageSlice, f64> {
+    let mut sums: BTreeMap<LanguageSlice, (f64, usize)> = BTreeMap::new();
+    for value in values {
+        let entry = sums.entry(value.context.language_slice).or_default();
+        entry.0 += side(value);
+        entry.1 += 1;
+    }
+    sums.into_iter()
+        .map(|(slice, (sum, count))| (slice, sum / count as f64))
+        .collect()
 }
 
 fn slice_weight(slice: LanguageSlice) -> Option<f64> {
@@ -343,20 +451,21 @@ fn slice_weight(slice: LanguageSlice) -> Option<f64> {
     }
 }
 
-fn paired_statistic(
-    pairs: &[(String, f64, f64, QueryContext)],
+pub(crate) fn paired_statistic(
+    pairs: &[QuestionValues],
+    draws: &Draws,
     options: &StatsOptions,
     weighted: bool,
 ) -> Result<PairedStatistic> {
     let differences: Vec<f64> = pairs
         .iter()
-        .map(|(_, baseline, candidate, _)| candidate - baseline)
+        .map(|pair| pair.candidate - pair.baseline)
         .collect();
     let weights = if weighted {
         let counts = pair_slice_counts(pairs);
         pairs
             .iter()
-            .map(|(_, _, _, context)| {
+            .map(|QuestionValues { context, .. }| {
                 let weight = slice_weight(context.language_slice).ok_or_else(|| {
                     EvalError::data(
                         "STATS_INPUT_MISMATCH",
@@ -376,35 +485,35 @@ fn paired_statistic(
         .zip(&weights)
         .map(|(difference, weight)| difference * weight)
         .sum();
-    let mut extreme = 0;
-    for resample in 0..options.resamples {
-        let sampled: f64 = differences
-            .iter()
-            .enumerate()
-            .map(|(index, difference)| {
-                let sign = if unit(
-                    &options.seed,
-                    "paired-randomization",
-                    &format!("{resample}:{}", pairs[index].0),
-                ) < 0.5
-                {
-                    -1.0
-                } else {
-                    1.0
-                };
-                sign * difference * weights[index]
+    let turned = pairs
+        .iter()
+        .map(|pair| {
+            draws.turned.get(&pair.question).ok_or_else(|| {
+                EvalError::data(
+                    "STATS_INPUT_MISMATCH",
+                    "compare",
+                    format!("{} is not a question of this comparison", pair.question),
+                )
             })
-            .sum();
-        if sampled.abs() >= observed.abs() - 1e-15 {
-            extreme += 1;
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut sampled = vec![0.0_f64; options.resamples];
+    for ((difference, weight), turned) in differences.iter().zip(&weights).zip(turned) {
+        for (sum, turned) in sampled.iter_mut().zip(turned) {
+            let sign = if *turned { -1.0 } else { 1.0 };
+            *sum += sign * difference * weight;
         }
     }
+    let extreme = sampled
+        .iter()
+        .filter(|sampled| sampled.abs() >= observed.abs() - 1e-15)
+        .count();
     let p_value = (1.0 + extreme as f64) / (options.resamples as f64 + 1.0);
     let slice_positions = if weighted {
         let mut positions: BTreeMap<LanguageSlice, Vec<usize>> = BTreeMap::new();
-        for (index, (_, _, _, context)) in pairs.iter().enumerate() {
+        for (index, pair) in pairs.iter().enumerate() {
             positions
-                .entry(context.language_slice)
+                .entry(pair.context.language_slice)
                 .or_default()
                 .push(index);
         }
@@ -425,28 +534,15 @@ fn paired_statistic(
                     )
                 })?;
                 for global_index in indices {
-                    let pick = random_index(
-                        &options.seed,
-                        "paired-bootstrap",
-                        resample,
-                        *global_index,
-                        indices.len(),
-                    );
+                    let pick = draws.pick(resample, *global_index, indices.len());
                     sum += differences[indices[pick]] * weight / indices.len() as f64;
                 }
             }
             sum
         } else {
             let mut sum = 0.0;
-            for (index, weight) in weights.iter().enumerate().take(pairs.len()) {
-                let pick = random_index(
-                    &options.seed,
-                    "paired-bootstrap",
-                    resample,
-                    index,
-                    pairs.len(),
-                );
-                sum += differences[pick] * weight;
+            for (index, weight) in weights.iter().enumerate() {
+                sum += differences[draws.pick(resample, index, pairs.len())] * weight;
             }
             sum
         };
@@ -474,20 +570,12 @@ fn paired_statistic(
     })
 }
 
-fn pair_slice_counts(pairs: &[(String, f64, f64, QueryContext)]) -> BTreeMap<LanguageSlice, usize> {
+fn pair_slice_counts(pairs: &[QuestionValues]) -> BTreeMap<LanguageSlice, usize> {
     let mut counts = BTreeMap::new();
-    for (_, _, _, context) in pairs {
-        *counts.entry(context.language_slice).or_default() += 1;
+    for pair in pairs {
+        *counts.entry(pair.context.language_slice).or_default() += 1;
     }
     counts
-}
-
-fn random_index(seed: &str, purpose: &str, resample: usize, position: usize, len: usize) -> usize {
-    let key = format!("{resample}:{position}");
-    let value = unit(seed, purpose, &key);
-    usize::try_from((value * len as f64).floor() as u64)
-        .unwrap_or(0)
-        .min(len.saturating_sub(1))
 }
 
 fn unit(seed: &str, purpose: &str, key: &str) -> f64 {
@@ -512,32 +600,46 @@ fn quantile(values: &[f64], probability: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dataset::{EvaluationConfiguration, LanguageSlice, QueryCategory};
+    use crate::dataset::QueryCategory;
+
+    const CONTEXT: QueryContext = QueryContext {
+        category: QueryCategory::Conceptual,
+        language_slice: LanguageSlice::En,
+        configuration: EvaluationConfiguration::Default,
+        kind: None,
+    };
+
+    fn pair(question: &str, baseline: f64, candidate: f64) -> QuestionValues {
+        QuestionValues {
+            question: question.to_owned(),
+            baseline,
+            candidate,
+            context: CONTEXT,
+        }
+    }
+
+    fn statistic(
+        pairs: &[QuestionValues],
+        options: &StatsOptions,
+        weighted: bool,
+    ) -> Result<PairedStatistic> {
+        let draws = Draws::of(pairs.iter().map(|pair| &pair.question), options);
+        paired_statistic(pairs, &draws, options, weighted)
+    }
 
     #[test]
     fn randomization_and_bootstrap_match_fixed_seed_reference() {
         let pairs: Vec<_> = [0.00, 0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.16]
             .into_iter()
             .enumerate()
-            .map(|(index, difference)| {
-                (
-                    format!("q{:02}", index + 1),
-                    0.0,
-                    difference,
-                    QueryContext {
-                        category: QueryCategory::Conceptual,
-                        language_slice: LanguageSlice::En,
-                        configuration: EvaluationConfiguration::Default,
-                    },
-                )
-            })
+            .map(|(index, difference)| pair(&format!("q{:02}", index + 1), 0.0, difference))
             .collect();
         let options = StatsOptions {
             seed: "seeky-eval-reference-v1".to_owned(),
             resamples: 10_000,
             alpha: 0.05,
         };
-        let stat = paired_statistic(&pairs, &options, false).unwrap();
+        let stat = statistic(&pairs, &options, false).unwrap();
         let expected: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/reference-v1/expected.json"))
                 .unwrap();
@@ -563,28 +665,14 @@ mod tests {
 
     #[test]
     fn paired_statistics_are_seed_reproducible() {
-        let pairs: Vec<_> = ["q1", "q2", "q3"]
-            .into_iter()
-            .map(|id| {
-                (
-                    id.to_owned(),
-                    0.1,
-                    0.2,
-                    QueryContext {
-                        category: QueryCategory::Conceptual,
-                        language_slice: LanguageSlice::En,
-                        configuration: EvaluationConfiguration::Default,
-                    },
-                )
-            })
-            .collect();
+        let pairs = ["q1", "q2", "q3"].map(|id| pair(id, 0.1, 0.2));
         let options = StatsOptions {
             seed: "fixed".to_owned(),
             resamples: 100,
             alpha: 0.05,
         };
-        let first = paired_statistic(&pairs, &options, false).unwrap();
-        let second = paired_statistic(&pairs, &options, false).unwrap();
+        let first = statistic(&pairs, &options, false).unwrap();
+        let second = statistic(&pairs, &options, false).unwrap();
         assert_eq!(first.p_value, second.p_value);
         assert_eq!(first.ci95_low, second.ci95_low);
     }
@@ -592,16 +680,7 @@ mod tests {
     fn simple_result(offset: f64) -> EvaluationResult {
         let contexts = ["q1", "q2"]
             .into_iter()
-            .map(|id| {
-                (
-                    id.to_owned(),
-                    QueryContext {
-                        category: QueryCategory::Conceptual,
-                        language_slice: LanguageSlice::En,
-                        configuration: EvaluationConfiguration::Default,
-                    },
-                )
-            })
+            .map(|id| (id.to_owned(), CONTEXT))
             .collect();
         let per_query = ["q1", "q2"]
             .into_iter()
@@ -623,6 +702,7 @@ mod tests {
             macro_metrics: BTreeMap::new(),
             category_metrics: BTreeMap::new(),
             language_metrics: BTreeMap::new(),
+            kind_metrics: BTreeMap::new(),
             weighted_primary: None,
             queries_without_positive: 0,
             unavailable_metrics: BTreeSet::new(),
@@ -666,9 +746,8 @@ mod tests {
                     (
                         (*id).to_owned(),
                         QueryContext {
-                            category: QueryCategory::Conceptual,
                             language_slice: *slice,
-                            configuration: EvaluationConfiguration::Default,
+                            ..CONTEXT
                         },
                     )
                 })
@@ -692,6 +771,7 @@ mod tests {
                 macro_metrics: BTreeMap::new(),
                 category_metrics: BTreeMap::new(),
                 language_metrics: BTreeMap::new(),
+                kind_metrics: BTreeMap::new(),
                 weighted_primary: Some(0.51 + offset),
                 queries_without_positive: 0,
                 unavailable_metrics: BTreeSet::new(),
@@ -727,40 +807,22 @@ mod tests {
 
     #[test]
     fn property_sign_symmetry_and_query_permutation() {
-        let base = [
-            ("q1".to_owned(), 0.1),
-            ("q2".to_owned(), 0.2),
-            ("q3".to_owned(), -0.05),
-        ];
-        let mut pairs: Vec<_> = base
-            .into_iter()
-            .map(|(id, difference)| {
-                (
-                    id,
-                    0.0,
-                    difference,
-                    QueryContext {
-                        category: QueryCategory::Conceptual,
-                        language_slice: LanguageSlice::En,
-                        configuration: EvaluationConfiguration::Default,
-                    },
-                )
-            })
-            .collect();
+        let mut pairs = [("q1", 0.1), ("q2", 0.2), ("q3", -0.05)]
+            .map(|(id, difference)| pair(id, 0.0, difference));
         let options = StatsOptions {
             seed: "fixed".to_owned(),
             resamples: 1000,
             alpha: 0.05,
         };
-        let first = paired_statistic(&pairs, &options, false).unwrap();
+        let first = statistic(&pairs, &options, false).unwrap();
         pairs.reverse();
-        let permuted = paired_statistic(&pairs, &options, false).unwrap();
+        let permuted = statistic(&pairs, &options, false).unwrap();
         assert!((first.delta - permuted.delta).abs() < 1e-12);
         assert!((first.p_value - permuted.p_value).abs() < 1e-12);
         for pair in &mut pairs {
-            pair.2 = -pair.2;
+            pair.candidate = -pair.candidate;
         }
-        let reversed = paired_statistic(&pairs, &options, false).unwrap();
+        let reversed = statistic(&pairs, &options, false).unwrap();
         assert!((first.p_value - reversed.p_value).abs() < 1e-12);
     }
 }

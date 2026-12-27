@@ -4,61 +4,16 @@
   "backend": "cpu",
   "semantic": true,
   "ranking": {
-    "version": 2,
+    "version": 5,
     "candidate": {
       "filename": 40,
       "lexical": 200,
       "dense": 200,
+      "passages_per_document": 8,
       "visual": 0
     },
-    "fusion": {
-      "kind": "rrf",
-      "k": 60.0,
-      "weights": {
-        "filename": 1.0,
-        "lexical": 1.0,
-        "dense": 1.0,
-        "visual": 1.0
-      },
-      "class_weights": {
-        "navigational": {
-          "filename": 1.0,
-          "lexical": 1.0,
-          "dense": 1.0,
-          "visual": 1.0
-        },
-        "identifier": {
-          "filename": 1.0,
-          "lexical": 1.0,
-          "dense": 1.0,
-          "visual": 1.0
-        },
-        "conceptual": {
-          "filename": 1.0,
-          "lexical": 1.0,
-          "dense": 1.0,
-          "visual": 1.0
-        },
-        "mixed": {
-          "filename": 1.0,
-          "lexical": 1.0,
-          "dense": 1.0,
-          "visual": 1.0
-        }
-      }
-    },
     "document": {
-      "enabled": true,
-      "passages_per_document": 8,
-      "topk_k": 3,
-      "weights": {
-        "p_max": 1.0,
-        "p_topk": 1.0,
-        "coverage": 1.0,
-        "title": 1.0,
-        "consensus": 1.0,
-        "length": 0.0
-      }
+      "passages_per_document": 8
     },
     "dedupe": {
       "enabled": true,
@@ -70,40 +25,7 @@
     },
     "length": {
       "bm25_k1": 1.2,
-      "bm25_b": 0.75,
-      "dense_min_tokens": null,
-      "buckets": [
-        {
-          "tokens": 32,
-          "factor": 1.0
-        },
-        {
-          "tokens": 64,
-          "factor": 1.0
-        },
-        {
-          "tokens": 128,
-          "factor": 1.0
-        },
-        {
-          "tokens": 256,
-          "factor": 1.0
-        },
-        {
-          "tokens": 512,
-          "factor": 1.0
-        },
-        {
-          "tokens": 1024,
-          "factor": 1.0
-        },
-        {
-          "tokens": 2048,
-          "factor": 1.0
-        }
-      ],
-      "reference_tokens": 1000,
-      "prior_gamma": 0.1
+      "bm25_b": 0.75
     },
     "rerank": {
       "enabled": true,
@@ -115,13 +37,6 @@
       "skip_margin": null,
       "cache_capacity": 1024,
       "latency_budget_ms": null
-    },
-    "diversity": {
-      "enabled": true,
-      "lambda": 0.8,
-      "min_rel_ratio": 0.25,
-      "passages_per_document": 3,
-      "fallback_similarity": "jaccard_shingles"
     },
     "snippets": {
       "enabled": true,
@@ -144,8 +59,7 @@
       ],
       "class_rules": {
         "identifier_requires_no_phrase": true,
-        "navigational_max_phrase_terms": 3,
-        "conceptual_min_terms": 4
+        "navigational_max_phrase_terms": 3
       }
     }
   }

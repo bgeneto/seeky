@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Implemented |
-| Version | 0.9 |
+| Version | 0.12 (`main` and the plan `2026-12-25-search-ranking` joined, 2026-12-27; both used some version numbers for different changes, see the changelog); 0.11 (plan `2026-12-25-search-ranking`, step S3.1, [ADR-0109](../adr/0109-the-words-of-a-query-are-read-once.md)), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation); 0.10 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.1 (boundaries also bind WP-0.2 and WP-0.3) |
 | Crates touched | new: `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-provision`, `seeky-eval`; renamed: `apps/seeky` → `apps/desktop` |
@@ -55,7 +55,7 @@ relying on review.
 | SPEC-0001-R5 | Every member shall set `[lints] workspace = true`, and `cargo clippy --workspace --all-targets -- -D warnings` shall pass with the lint set in §4.3. | command | Implemented (WP-0.1) |
 | SPEC-0001-R6 | If code needs `unsafe`, then it shall carry an item-level `#[allow(unsafe_code)]`, a `// SAFETY:` comment, and an entry in §5.3; no other `unsafe` shall exist. | `grep -rn "allow(unsafe_code)"` matches §5.3 exactly | Implemented (WP-0.1) |
 | SPEC-0001-R7 | The repository shall pin the Rust toolchain in `rust-toolchain.toml` (channel `1.99.1`, components `rustfmt` and `clippy`), and CI shall use that file rather than a floating `stable`. | inspection of the file and `.github/workflows/ci.yml` | Implemented (WP-0.1) |
-| SPEC-0001-R8 | The root `Cargo.toml` shall define the `release` profile with the PoC values (`codegen-units = 1`, `lto = true`, `opt-level = 3`, `panic = "unwind"`, `strip = true`) and a `profiling` profile that inherits `release` with `debug = "line-tables-only"` and `strip = false`. | inspection; `cargo build --profile profiling -p seeky-desktop`; non-test `cargo run --release` gate that installs a deliberately panicking extractor and asserts typed `PanicContained`, plus the release profile inspection (ADR-0032) | Implemented (WP-0.1; R8 amended in v0.3) |
+| SPEC-0001-R8 | The root `Cargo.toml` shall define the `release` profile with these values (`codegen-units = 1`, `lto = "off"`, `opt-level = 3`, `panic = "unwind"`, `strip = true`) and a `profiling` profile that inherits `release` with `debug = "line-tables-only"` and `strip = false`. | inspection; `cargo build --profile profiling -p seeky-desktop`; non-test `cargo run --release` gate that installs a deliberately panicking extractor and asserts typed `PanicContained`, plus the release profile inspection (ADR-0032) | Implemented (WP-0.1; R8 amended in v0.3 and v0.10) |
 | SPEC-0001-R9 | The app shall move from `apps/seeky` to `apps/desktop` with `git mv`, so that `git log --follow` on a moved file shows its pre-rename history. | `git log --follow apps/desktop/src-tauri/src/lib.rs` | Implemented (WP-0.1) |
 | SPEC-0001-R10 | When the app is renamed, the product name (`Seeky`), the bundle identifier (`ai.seeky.desktop`), the version, the release executable name (`seeky`), and the app-data directory (and therefore the existing `seeky.db`) shall stay unchanged. | inspection of `tauri.conf.json` and `Cargo.toml`; manual run: an index built before the rename is listed after it | Implemented (WP-0.1) |
 | SPEC-0001-R11 | The workspace shall follow the internal dependency matrix in §4.4, enforced by `cargo-deny` `bans` entries with `wrappers` in `deny.toml`. | `cargo deny check bans` passes; a scratch commit that adds `seeky-store` to `seeky-extract` fails it | Implemented (WP-0.1) |
@@ -210,6 +210,12 @@ forwards to the crates whose hardware tests it runs (for example
 `seeky-engine/hw-tests = ["seeky-infer/hw-tests", "seeky-extract/hw-tests"]`).
 The shell keeps no hardware tests after WP-0.2.
 
+`measurement-variables` (v0.11) lets a release build read the environment
+variables of measurements, such as `SEEKY_CHUNK_PROFILE`. Only `seeky-bench`
+turns it on, and `seeky-engine` forwards it to `seeky-core`, which reads these
+variables for all crates. The released program neither reads them nor contains
+their names (SPEC-0015-R30).
+
 ### 5.3 Audited `unsafe`
 
 | Location (after WP-0.2) | Code | Justification | Removal |
@@ -222,6 +228,7 @@ The shell keeps no hardware tests after WP-0.2.
 | `crates/seeky-engine/src/extraction.rs`, Windows `windows_rss::resident_bytes`, `windows_rss::host_memory_bytes`, `windows_trim::trim_process_memory`, and Linux glibc `malloc_trim` (WP-8.6, ADR-0071, SPEC-0017-R10 / SPEC-0007-R31/R50) | Windows: `GetCurrentProcess`, `K32GetProcessMemoryInfo`, `GlobalMemoryStatusEx`, and `SetProcessWorkingSetSizeEx` (kernel32) through hand-written `#[repr(C)]` structs and `unsafe extern "system"`; Linux glibc: `malloc_trim(0)` via `unsafe extern "C"` — zero new crate dependencies | SPEC-0017-R10 (`index.summary` `rss_mb`) and SPEC-0007-R31/R50 need process RSS, host total/available physical RAM for the dynamic memory ceiling, and Stage 2/3 working-set/heap trimming. `GetCurrentProcess` returns an always-valid pseudo-handle; `K32GetProcessMemoryInfo` and `GlobalMemoryStatusEx` write only into live, zero-initialised locals given their exact byte sizes; `SetProcessWorkingSetSizeEx(h, usize::MAX, usize::MAX, 0)` and `malloc_trim(0)` take no pointers and return unused pages to the OS | Replace with a reviewed process-metrics crate if one is adopted |
 | `crates/seeky-store/src/mmap.rs`, `Mmap::map` of an immutable external vector component (ADR-0067, SPEC-0006-R43) | `memmap2::Mmap::map` over a read-only file handle | The dense backend must scan a contiguous, file-backed vector snapshot without copying it into private heap (R1/R2/R3, ADR-0064). The wrapper accepts only an already-open read-only file, validates the requested length against the file metadata and the component header before exposing a slice, keeps the map immutable for its whole lifetime, and maps no file a writer can mutate in place (snapshots are versioned and published by rename). A mapped file truncated or mutated by an outside process is not a contract the OS can prevent; every length check and typed decode runs before a slice is formed | None planned; `memmap2` is a direct `seeky-store` dependency under `deny.toml` |
 | `crates/seeky-store/src/page_check.rs`, `drop_modules` (ADR-0096, SPEC-0006-R61) | `sqlite3_drop_modules` through `rusqlite::ffi`, without a new dependency | The page check must skip the FTS5 integrity method, and `rusqlite` has no safe wrapper for the call. It takes the handle of a live, borrowed, read-only connection and a null keep-list (the documented "keep none" form), before any virtual table of that connection is used | When `rusqlite` wraps the call, or SQLite can exclude virtual tables from `quick_check` |
+| `crates/seeky-store/src/evidence.rs`, the scoring function inside FTS5 (ADR-0109, SPEC-0006-R73) | `fts5_api::xCreateFunction` and the calls of `Fts5ExtensionApi`, through `rusqlite::ffi`; the pointers (`fts5_api_ptr` and the state of a query) are bound with the feature `pointer` of `rusqlite`, without a new dependency | The forms of a word can only be counted as one word while FTS5 reads their places, and `rusqlite` has no safe wrapper for a function of FTS5. | When `rusqlite` wraps functions of FTS5 |
 
 ### 5.4 What does not change
 
@@ -281,3 +288,7 @@ measured in Phase 0 beyond the golden test.
 | 0.7 | 2026-12-05 | §5.3 adds the `crates/seeky-store/src/mmap.rs` read-only `memmap2` exemption (ADR-0067, SPEC-0006-R43); `memmap2` and `zstd` are `seeky-store`-owned dependencies in `deny.toml`. No requirement text changes |
 | 0.8 | 2026-12-05 | §5.3 extends the `crates/seeky-engine/src/extraction.rs` exemption to cover `GlobalMemoryStatusEx`, `SetProcessWorkingSetSizeEx` (Windows), and glibc `malloc_trim(0)` (Linux) for ADR-0071 dynamic host-RAM ceilings and Stage 2/3 memory trimming; no new crate dependency and no requirement text changes |
 | 0.9 | 2026-12-23 | §5.3 adds `crates/seeky-store/src/page_check.rs`, one `sqlite3_drop_modules` call (ADR-0096, plan `2026-12-22-large-index-responsiveness`). Accepted (delegated: llm:claude-opus-5-6@revision-unavailable, 2026-12-23, ADR-0029) |
+| 0.10 | 2026-12-26 | R8: release `lto` moves from `true` to `"off"` per [ADR-0108](../adr/0108-release-builds-without-lto.md); the other profile values are unchanged. Accepted (maintainer directive, 2026-12-26) |
+| 0.12 | 2026-12-27 | `main` and the plan `2026-12-25-search-ranking` are joined. Both had a version 0.11 |
+| 0.11 | 2026-12-26 | §5.3 adds `crates/seeky-store/src/evidence.rs`, the scoring function inside FTS5 ([ADR-0109](../adr/0109-the-words-of-a-query-are-read-once.md), plan `2026-12-25-search-ranking`), from step S4.2 on |
+| 0.11 | 2026-12-26 | §5.2 adds the feature `measurement-variables` (plan `2026-12-25-spec-promised-tests`, S4.4); no requirement text changes. Accepted with the plan (maintainer directive, 2026-12-26) |

@@ -20,11 +20,10 @@
 
 use crate::RankingError;
 use crate::document::DocumentGroup;
-use crate::document::length;
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, CrossEncoderReranker, DegradeReason, Emission, InferError,
-    LengthConfig, PassageId, QueryClass, RERANK_PAIR_FLOOR, RankingEvent, RankingStage,
-    RerankConfig, RerankOptions, RerankOutcome, RetrieverKind, S6_RERANK_BUDGET_MS, SkipReason,
+    OutputActivation, QueryClass, RERANK_PAIR_FLOOR, RankingEvent, RankingStage, RerankConfig,
+    RerankOptions, RerankOutcome, RetrieverKind, S6_RERANK_BUDGET_MS, SkipReason, UnitRef,
     sha256_hex_bytes,
 };
 use std::collections::BTreeMap;
@@ -36,8 +35,8 @@ use std::time::Instant;
 pub struct Pair {
     /// Zero-based rank of the owning document in the refined ordering.
     pub document_rank: usize,
-    /// Passage sent to the model.
-    pub passage: PassageId,
+    /// Unit whose text is sent to the model.
+    pub unit: UnitRef,
 }
 
 /// Select the reranking pairs of one pass (R44).
@@ -57,7 +56,15 @@ pub fn select_pairs(documents: &[DocumentGroup], config: &RerankConfig) -> Vec<P
             .saturating_mul(config.passages_per_document),
     );
     let mut pairs = Vec::with_capacity(capacity);
-    for (document_rank, document) in documents.iter().take(config.documents).enumerate() {
+    // A file without text has nothing to read: it is never sent, and it takes
+    // no place among the documents that are read (SPEC-0010-R71).
+    let readable = documents.iter().filter(|document| {
+        document
+            .candidates
+            .iter()
+            .any(|candidate| candidate.unit.file().is_none())
+    });
+    for (document_rank, document) in readable.take(config.documents).enumerate() {
         for candidate in document
             .candidates
             .iter()
@@ -68,7 +75,7 @@ pub fn select_pairs(documents: &[DocumentGroup], config: &RerankConfig) -> Vec<P
             }
             pairs.push(Pair {
                 document_rank,
-                passage: candidate.passage,
+                unit: candidate.unit,
             });
         }
     }
@@ -82,7 +89,12 @@ pub fn select_pairs(documents: &[DocumentGroup], config: &RerankConfig) -> Vec<P
 /// with that ceiling, or the sort would separate two pairs the model treats as
 /// equally long.
 fn pair_token_estimate(text: &str, token_budget: usize) -> usize {
-    length::tokens(text).min(token_budget.max(1))
+    tokens(text).min(token_budget.max(1))
+}
+
+/// Whitespace-separated tokens of a passage.
+fn tokens(text: &str) -> usize {
+    text.split_whitespace().count()
 }
 
 /// Tuple key of a cached score (R47): query digest, passage digest, variant
@@ -213,22 +225,23 @@ impl Default for RerankCache {
 /// Production uses [`PassClock`]; tests substitute a deterministic fake so a
 /// budget test never sleeps (AGENTS.md 6).
 pub trait RerankTime: Send + Sync {
-    /// Milliseconds since the pass started.
+    /// Milliseconds that the search has taken, from its start.
     fn now_ms(&self) -> u64;
 }
 
-/// Wall clock started when a pass begins; the S6 budget counts from query
-/// submission (ADR-0027 decision 2).
+/// Wall clock of one search. It starts when the search does, not when the
+/// reranker does, because the S6 budget counts from query submission
+/// (ADR-0027 decision 2).
 #[derive(Debug)]
 pub struct PassClock {
     start: Instant,
 }
 
-impl Default for PassClock {
-    fn default() -> Self {
-        Self {
-            start: Instant::now(),
-        }
+impl PassClock {
+    /// The clock of a search that began at `start`.
+    #[must_use]
+    pub fn since(start: Instant) -> Self {
+        Self { start }
     }
 }
 
@@ -250,7 +263,8 @@ pub struct RerankWiring<'a> {
     pub cache: Option<&'a RerankCache>,
     /// Rolling per-pair cost estimate in milliseconds; `None` until measured.
     pub per_pair_ms: Option<f64>,
-    /// Time source of the adaptive budget; `None` uses a [`PassClock`].
+    /// Time source of the adaptive budget; `None` uses a [`PassClock`] from
+    /// the start of the search.
     pub clock: Option<&'a dyn RerankTime>,
     /// Where a pass reports the per-pair cost it measured (S3.4).
     ///
@@ -285,10 +299,8 @@ pub struct RerankRequest<'a> {
     pub class: QueryClass,
     /// Documents in the refined ordering, best first.
     pub documents: &'a [DocumentGroup],
-    /// Hydrated text of the pass's passages, by passage ID.
-    pub texts: &'a BTreeMap<i64, &'a str>,
-    /// Length configuration: the cross-encoder bucket calibration (R36).
-    pub length: &'a LengthConfig,
+    /// Hydrated text of the pass's passages, by unit.
+    pub texts: &'a BTreeMap<UnitRef, &'a str>,
     /// Rolling per-pair cost estimate in milliseconds; `None` until measured.
     pub per_pair_ms: Option<f64>,
     /// Where the pass reports the per-pair cost it measured (S3.4).
@@ -303,7 +315,7 @@ pub struct RerankReport {
     /// Typed outcome for the diagnostics (R44, R48).
     pub outcome: RerankOutcome,
     /// Scores to integrate, empty unless [`RerankReport::applied`].
-    pub scores: BTreeMap<i64, f32>,
+    pub scores: BTreeMap<UnitRef, f32>,
     /// Pairs selected by [`select_pairs`].
     pub selected: usize,
     /// Pairs answered from the cache (R47).
@@ -442,14 +454,9 @@ pub fn run(
     };
 
     let selected = select_pairs(request.documents, config);
-    let pairs: Vec<(PassageId, &str)> = selected
+    let pairs: Vec<(UnitRef, &str)> = selected
         .iter()
-        .filter_map(|pair| {
-            request
-                .texts
-                .get(&pair.passage.0)
-                .map(|text| (pair.passage, *text))
-        })
+        .filter_map(|pair| request.texts.get(&pair.unit).map(|text| (pair.unit, *text)))
         .collect();
     if pairs.is_empty() {
         return Ok(RerankReport::skipped(
@@ -476,11 +483,14 @@ pub fn run(
     }
 
     let variant = variant_identity(reranker.descriptor());
+    let activation = reranker.output_activation();
+    // The cache keeps the model's own score; the pass makes a probability of it
+    // (R91).
     let query_digest = sha256_hex_bytes(request.query.as_bytes());
-    let mut scores: BTreeMap<i64, f32> = BTreeMap::new();
-    let mut uncached: Vec<(PassageId, String, &str)> = Vec::with_capacity(pairs.len());
+    let mut scores: BTreeMap<UnitRef, f32> = BTreeMap::new();
+    let mut uncached: Vec<(UnitRef, String, &str)> = Vec::with_capacity(pairs.len());
     let mut cache_hits = 0;
-    for (passage, text) in &pairs {
+    for (unit, text) in &pairs {
         let passage_digest = sha256_hex_bytes(text.as_bytes());
         let key = CacheKey {
             query: query_digest.clone(),
@@ -489,10 +499,10 @@ pub fn run(
         };
         match cache.get(&key) {
             Some(score) => {
-                scores.insert(passage.0, calibrated_score(score, text, request.length)?);
+                scores.insert(*unit, probability(score, activation));
                 cache_hits += 1;
             }
-            None => uncached.push((*passage, passage_digest, text)),
+            None => uncached.push((*unit, passage_digest, text)),
         }
     }
 
@@ -629,16 +639,14 @@ pub fn run(
         // completed batches so length-sorted late batches do not bias the
         // rolling estimate upward.
         measured_per_pair = Some(total_uncached_cost_ms / total_uncached_pairs as f64);
-        for ((passage, passage_digest, text), value) in batch.iter().zip(values) {
-            scores.insert(passage.0, calibrated_score(value, text, request.length)?);
+        for ((unit, passage_digest, _), value) in batch.iter().zip(values) {
+            scores.insert(*unit, probability(value, activation));
             cache.insert(
                 CacheKey {
                     query: query_digest.clone(),
                     passage: passage_digest.clone(),
                     variant: variant.clone(),
                 },
-                // The cache keeps the model's raw score: a bucket-table change
-                // must not reuse a score calibrated under the old table (R36).
                 value,
             );
         }
@@ -671,20 +679,17 @@ pub fn run(
     })
 }
 
-/// Cross-encoder length calibration of one model score (R36, R39).
+/// The probability that one score of the model stands for (SPEC-0010-R91).
 ///
-/// The bucket factor of the passage's token count multiplies the raw model
-/// score before it reaches re-aggregation, so a non-neutral bucket table changes
-/// the document evidence while the cache keeps the uncalibrated score.
-fn calibrated_score(raw: f32, text: &str, length: &LengthConfig) -> Result<f32, RankingError> {
-    let calibrated = length::rerank_calibrate(f64::from(raw), length::tokens(text), length)?;
-    let calibrated = calibrated as f32;
-    if !calibrated.is_finite() {
-        return Err(RankingError::NonFiniteScore {
-            retriever: "rerank",
-        });
+/// `score_pairs` has applied the activation of the manifest already, so only a
+/// logit is left to change. The manifest says which it is, never the value.
+fn probability(score: f32, activation: OutputActivation) -> f32 {
+    match activation {
+        OutputActivation::Sigmoid => score,
+        OutputActivation::None | OutputActivation::Relu | OutputActivation::Log1pRelu => {
+            OutputActivation::Sigmoid.apply(score)
+        }
     }
-    Ok(calibrated)
 }
 
 /// Stable variant identity of the cache key (R47).
@@ -715,13 +720,17 @@ mod tests {
     use super::*;
     use crate::document::Candidate;
     use seeky_core::{
-        DocumentSignals, Modality, ModelRole, Precision, ProviderKind, RankingConfig, RetrieverRank,
+        Modality, ModelRole, PassageId, Precision, ProviderKind, RankingConfig, RetrieverRank,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     // ------------------------------------------------------------------
     // Fixtures
     // ------------------------------------------------------------------
+
+    fn unit(passage: i64) -> UnitRef {
+        UnitRef::Passage(PassageId(passage))
+    }
 
     fn descriptor(sha: char) -> ActiveModelDescriptor {
         ActiveModelDescriptor {
@@ -744,7 +753,7 @@ mod tests {
 
     fn candidate(passage: i64, doc: &str, score: f64) -> Candidate {
         Candidate {
-            passage: PassageId(passage),
+            unit: unit(passage),
             doc_id: doc.to_string(),
             score,
             ranks: vec![RetrieverRank {
@@ -770,7 +779,6 @@ mod tests {
             doc_id: doc.to_string(),
             candidates,
             score,
-            signals: DocumentSignals::default(),
             dropped: 0,
         }
     }
@@ -779,7 +787,7 @@ mod tests {
     fn corpus(
         documents: usize,
         per_document: usize,
-    ) -> (Vec<DocumentGroup>, BTreeMap<i64, &'static str>) {
+    ) -> (Vec<DocumentGroup>, BTreeMap<UnitRef, &'static str>) {
         let mut groups = Vec::new();
         let mut texts = BTreeMap::new();
         for index in 0..documents {
@@ -793,7 +801,7 @@ mod tests {
                 ));
                 let text: &'static str =
                     Box::leak(format!("passage {passage} of document {index}").into_boxed_str());
-                texts.insert(passage, text);
+                texts.insert(unit(passage), text);
             }
             groups.push(document(
                 &format!("doc-{index:02}"),
@@ -818,6 +826,7 @@ mod tests {
         behaviour: Behaviour,
         calls: AtomicUsize,
         batches: Mutex<Vec<usize>>,
+        options: Mutex<Vec<RerankOptions>>,
         texts: Mutex<Vec<Vec<String>>>,
     }
 
@@ -828,6 +837,7 @@ mod tests {
                 behaviour,
                 calls: AtomicUsize::new(0),
                 batches: Mutex::new(Vec::new()),
+                options: Mutex::new(Vec::new()),
                 texts: Mutex::new(Vec::new()),
             }
         }
@@ -843,6 +853,14 @@ mod tests {
 
         fn batches(&self) -> Vec<usize> {
             self.batches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+
+        /// The options of every call, in call order (R45).
+        fn options(&self) -> Vec<RerankOptions> {
+            self.options
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone()
@@ -878,6 +896,10 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(passages.len());
+            self.options
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(options);
             self.texts
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -931,24 +953,18 @@ mod tests {
     fn request<'a>(
         config: &'a RerankConfig,
         documents: &'a [DocumentGroup],
-        texts: &'a BTreeMap<i64, &'a str>,
+        texts: &'a BTreeMap<UnitRef, &'a str>,
     ) -> RerankRequest<'a> {
         RerankRequest {
             config,
             query: "the query",
-            class: QueryClass::Conceptual,
+            class: QueryClass::Mixed,
             documents,
             texts,
-            length: default_length(),
             per_pair_ms: None,
             cost_sink: None,
             skip: None,
         }
-    }
-
-    /// A neutral length table: `RerankRequest` borrows it for the test's life.
-    fn default_length() -> &'static LengthConfig {
-        Box::leak(Box::new(LengthConfig::default()))
     }
 
     /// An enabled reranker config for unit tests exercising the active stage.
@@ -978,19 +994,49 @@ mod tests {
             vec![
                 Pair {
                     document_rank: 0,
-                    passage: PassageId(1)
+                    unit: unit(1)
                 },
                 Pair {
                     document_rank: 0,
-                    passage: PassageId(2)
+                    unit: unit(2)
                 },
                 Pair {
                     document_rank: 1,
-                    passage: PassageId(4)
+                    unit: unit(4)
                 },
                 Pair {
                     document_rank: 1,
-                    passage: PassageId(5)
+                    unit: unit(5)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_without_text_is_never_sent_to_the_reranker() {
+        // SPEC-0010-R71: it takes none of the places among the documents that
+        // are read, so the second document of two is still read.
+        let (mut documents, _) = corpus(3, 1);
+        let file = Candidate {
+            unit: UnitRef::File(seeky_core::FileId(1)),
+            ..candidate(0, "picture", 9.0)
+        };
+        documents.insert(0, document("picture", 9.0, vec![file]));
+        let config = RerankConfig {
+            documents: 2,
+            passages_per_document: 1,
+            ..RerankConfig::default()
+        };
+        assert_eq!(
+            select_pairs(&documents, &config),
+            vec![
+                Pair {
+                    document_rank: 0,
+                    unit: unit(1)
+                },
+                Pair {
+                    document_rank: 1,
+                    unit: unit(2)
                 },
             ]
         );
@@ -1082,10 +1128,10 @@ mod tests {
             }
             let mut seen = std::collections::BTreeSet::new();
             for pair in &pairs {
-                assert!(seen.insert(pair.passage), "a pair is requested twice");
+                assert!(seen.insert(pair.unit), "a pair is requested twice");
             }
             let mut ordered = pairs.clone();
-            ordered.sort_by_key(|pair| (pair.document_rank, pair.passage));
+            ordered.sort_by_key(|pair| (pair.document_rank, pair.unit));
             assert_eq!(ordered, pairs, "document rank then passage rank");
         }
     }
@@ -1192,79 +1238,6 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // R36 - cross-encoder length calibration
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn rerank_scores_are_calibrated_per_length_bucket() {
-        // SPEC-0010-R36: the bucket factor of a passage's token count is applied
-        // before re-aggregation, and the cache keeps the raw model score so a
-        // bucket-table change is never served from a stale calibrated value.
-        let (documents, _) = corpus(6, 2);
-        let short: &'static str = "alpha beta";
-        let long: &'static str = Box::leak("word ".repeat(40).into_boxed_str());
-        let mut texts: BTreeMap<i64, &str> = BTreeMap::new();
-        for document in &documents {
-            for candidate in &document.candidates {
-                let text = if candidate.passage.0 % 2 == 0 {
-                    long
-                } else {
-                    short
-                };
-                texts.insert(candidate.passage.0, text);
-            }
-        }
-        let config = enabled_config();
-        let reranker = FakeReranker::new(Behaviour::Scores);
-        let cache = RerankCache::new(64);
-        let clock = FakeClock::new(1);
-        let neutral = LengthConfig::default();
-        let mut neutral_request = request(&config, &documents, &texts);
-        neutral_request.length = &neutral;
-        let raw =
-            run(&neutral_request, Some(&reranker), None, &cache, &clock).expect("not cancelled");
-        assert!(raw.applied);
-
-        // Short passages are boosted, everything above 16 tokens is halved.
-        let calibrated_table = LengthConfig {
-            buckets: vec![
-                seeky_core::LengthBucket {
-                    tokens: 16,
-                    factor: 2.0,
-                },
-                seeky_core::LengthBucket {
-                    tokens: 1_000,
-                    factor: 0.5,
-                },
-            ],
-            ..LengthConfig::default()
-        };
-        let mut calibrated_request = request(&config, &documents, &texts);
-        calibrated_request.length = &calibrated_table;
-        let calibrated = run(&calibrated_request, Some(&reranker), None, &cache, &clock)
-            .expect("a cache hit still calibrates");
-        assert!(calibrated.applied);
-        assert_eq!(calibrated.cache_hits, calibrated.selected, "all cached");
-        for (passage, raw_score) in &raw.scores {
-            let text = texts.get(passage).expect("passage text");
-            let tokens = crate::document::length::tokens(text);
-            let factor = if tokens <= 16 { 2.0 } else { 0.5 };
-            let expected = f64::from(*raw_score) * factor;
-            let observed = f64::from(calibrated.scores[passage]);
-            assert!(
-                (observed - expected).abs() < 1e-4,
-                "{passage} ({tokens} tokens): {observed} != {expected}"
-            );
-        }
-        // The raw cache entry is unchanged by the calibration.
-        let mut neutral_again = request(&config, &documents, &texts);
-        neutral_again.length = &neutral;
-        let replayed =
-            run(&neutral_again, Some(&reranker), None, &cache, &clock).expect("not cancelled");
-        assert_eq!(replayed.scores, raw.scores);
-    }
-
-    // ------------------------------------------------------------------
     // R46 - confident filename skip
     // ------------------------------------------------------------------
 
@@ -1290,7 +1263,7 @@ mod tests {
         // A conceptual query, a larger margin, an unset margin, and a leader
         // that no filename hit surfaced never skip.
         assert_eq!(
-            confident_filename_skip(QueryClass::Conceptual, &config, &documents),
+            confident_filename_skip(QueryClass::Mixed, &config, &documents),
             None
         );
         assert_eq!(
@@ -1549,29 +1522,80 @@ mod tests {
     }
 
     #[test]
-    fn configured_options_reach_every_call() {
+    fn documents_and_passages_reach_the_model_until_the_pair_cap_cuts() {
+        // SPEC-0010-R44: the configured depth is what the model reads; the
+        // smallest of `documents * passages_per_document` and `max_pairs` cuts.
+        let (documents, texts) = corpus(40, 3);
+        for (top, passages, max_pairs, read) in [
+            (10, 1, 60, 10),
+            (20, 1, 60, 20),
+            (30, 1, 60, 30),
+            (10, 2, 60, 20),
+            (20, 2, 60, 40),
+            (30, 2, 60, 60),
+            (30, 2, 10, 10),
+        ] {
+            let config = RerankConfig {
+                documents: top,
+                passages_per_document: passages,
+                max_pairs,
+                latency_budget_ms: Some(10_000),
+                ..enabled_config()
+            };
+            let reranker = FakeReranker::new(Behaviour::Scores);
+            run(
+                &request(&config, &documents, &texts),
+                Some(&reranker),
+                None,
+                &RerankCache::new(64),
+                &FakeClock::new(1),
+            )
+            .expect("not cancelled");
+            assert_eq!(
+                reranker.batches().iter().sum::<usize>(),
+                read,
+                "{top} documents, {passages} passages, at most {max_pairs}"
+            );
+        }
+    }
+
+    #[test]
+    fn rerank_call_uses_configured_options() {
         // SPEC-0010-R45: token budget and micro-batch come from config.
         let (documents, texts) = corpus(10, 2);
-        let config = RerankConfig {
-            token_budget: 128,
-            micro_batch: 3,
-            ..enabled_config()
-        };
-        let reranker = FakeReranker::new(Behaviour::Scores);
-        let cache = RerankCache::new(64);
-        let clock = FakeClock::new(1);
-        let report = run(
-            &request(&config, &documents, &texts),
-            Some(&reranker),
-            None,
-            &cache,
-            &clock,
-        )
-        .expect("not cancelled");
-        assert!(report.applied);
-        let batches = reranker.batches();
-        assert_eq!(batches.iter().sum::<usize>(), report.selected);
-        assert!(batches.iter().all(|size| *size <= config.micro_batch));
+        for (token_budget, micro_batch) in [(128, 3), (384, 5)] {
+            let config = RerankConfig {
+                token_budget,
+                micro_batch,
+                ..enabled_config()
+            };
+            let reranker = FakeReranker::new(Behaviour::Scores);
+            let report = run(
+                &request(&config, &documents, &texts),
+                Some(&reranker),
+                None,
+                &RerankCache::new(64),
+                &FakeClock::new(1),
+            )
+            .expect("not cancelled");
+            assert!(report.applied);
+            let batches = reranker.batches();
+            assert!(batches.len() > 1, "more than one call: {batches:?}");
+            assert_eq!(batches.iter().sum::<usize>(), report.selected);
+            assert!(batches.iter().all(|size| *size <= micro_batch));
+            let options = reranker.options();
+            assert_eq!(options.len(), batches.len());
+            for (options, size) in options.iter().zip(batches) {
+                assert_eq!(
+                    (
+                        options.max_pair_tokens,
+                        options.micro_batch_size,
+                        options.max_pairs
+                    ),
+                    (token_budget, micro_batch, size)
+                );
+            }
+        }
     }
 
     #[test]
@@ -1633,7 +1657,7 @@ mod tests {
         // Deliberately interleaved word counts, in refined selection order.
         let word_counts = [1usize, 9, 2, 8, 3, 7, 4, 6, 5, 5, 10, 1];
         let mut documents: Vec<DocumentGroup> = Vec::new();
-        let mut texts: BTreeMap<i64, &'static str> = BTreeMap::new();
+        let mut texts: BTreeMap<UnitRef, &'static str> = BTreeMap::new();
         for document_index in 0..6 {
             let doc = format!("doc-{document_index:02}");
             let mut candidates = Vec::new();
@@ -1642,7 +1666,7 @@ mod tests {
                 let passage = position as i64 + 1;
                 let text: &'static str =
                     Box::leak(vec!["w"; word_counts[position]].join(" ").into_boxed_str());
-                texts.insert(passage, text);
+                texts.insert(unit(passage), text);
                 candidates.push(candidate(passage, &doc, 1.0 / (passage as f64 + 1.0)));
             }
             documents.push(document(&doc, candidates[0].score, candidates));
@@ -1662,7 +1686,7 @@ mod tests {
             .text_batches()
             .iter()
             .flatten()
-            .map(|text| length::tokens(text))
+            .map(|text| tokens(text))
             .collect();
         assert_eq!(scored.len(), word_counts.len(), "every pair is scored once");
         assert!(
@@ -1828,12 +1852,12 @@ mod tests {
         //   ranks 12..16 (passages 13..=16):  1 word  (shortest, lowest rank)
         let word_counts = [20, 20, 20, 20, 10, 10, 10, 10, 3, 3, 3, 3, 1, 1, 1, 1usize];
         let mut documents: Vec<DocumentGroup> = Vec::new();
-        let mut texts: BTreeMap<i64, &'static str> = BTreeMap::new();
+        let mut texts: BTreeMap<UnitRef, &'static str> = BTreeMap::new();
         for (rank, &words) in word_counts.iter().enumerate() {
             let doc = format!("doc-{rank:02}");
             let passage = rank as i64 + 1;
             let text: &'static str = Box::leak(vec!["w"; words].join(" ").into_boxed_str());
-            texts.insert(passage, text);
+            texts.insert(unit(passage), text);
             let score = 1.0 / (passage as f64 + 1.0);
             documents.push(document(&doc, score, vec![candidate(passage, &doc, score)]));
         }
@@ -1878,13 +1902,13 @@ mod tests {
         // shortest low-rank passages 13..=16 were dropped by rank-priority cutoff.
         for passage in 1..=12 {
             assert!(
-                report.scores.contains_key(&passage),
+                report.scores.contains_key(&unit(passage)),
                 "top-ranked passage {passage} must be preserved"
             );
         }
         for passage in 13..=16 {
             assert!(
-                !report.scores.contains_key(&passage),
+                !report.scores.contains_key(&unit(passage)),
                 "low-ranked passage {passage} must be cut off"
             );
         }
@@ -1893,7 +1917,7 @@ mod tests {
             .text_batches()
             .iter()
             .flatten()
-            .map(|text| length::tokens(text))
+            .map(|text| tokens(text))
             .collect();
         assert!(
             batch_lengths.windows(2).all(|pair| pair[0] <= pair[1]),

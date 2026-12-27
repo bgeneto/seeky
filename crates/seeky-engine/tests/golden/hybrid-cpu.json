@@ -1,8 +1,9 @@
 {
   "poc_commit": "5943bc61a3354978fe93750af71c1a3a3d16eb44",
   "backend": "CPU",
+  "model": "bekko-a8m/c721113d text-published_mixed",
   "seeky_version": "0.7.9",
-  "golden_baseline_version": 1,
+  "golden_baseline_version": 19,
   "queries": [
     {
       "query": "renewal",
@@ -12,7 +13,7 @@
           "path": "renewal.pdf",
           "start": 0,
           "end": 99,
-          "page": null,
+          "page": 1,
           "matched": [
             "bm25",
             "semantic",
@@ -31,7 +32,7 @@
             "semantic",
             "filename"
           ],
-          "score": 0.973
+          "score": 0.962
         },
         {
           "rank": 3,
@@ -43,29 +44,29 @@
             "bm25",
             "semantic"
           ],
-          "score": 0.656
+          "score": 0.689
         },
         {
           "rank": 4,
           "path": "budget.md",
           "start": 0,
-          "end": 107,
+          "end": 104,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.318
+          "score": 0.016
         },
         {
           "rank": 5,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.313
+          "score": 0.0
         }
       ]
     },
@@ -94,41 +95,41 @@
             "bm25",
             "semantic"
           ],
-          "score": 0.984
+          "score": 0.83
         },
         {
           "rank": 3,
           "path": "renewal.pdf",
           "start": 0,
           "end": 99,
-          "page": null,
+          "page": 1,
           "matched": [
             "bm25",
             "semantic"
           ],
-          "score": 0.968
+          "score": 0.238
         },
         {
           "rank": 4,
-          "path": "budget.md",
+          "path": "project.md",
           "start": 0,
-          "end": 107,
+          "end": 128,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.477
+          "score": 0.062
         },
         {
           "rank": 5,
-          "path": "project.md",
+          "path": "budget.md",
           "start": 0,
-          "end": 131,
+          "end": 104,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.469
+          "score": 0.0
         }
       ]
     },
@@ -139,7 +140,7 @@
           "rank": 1,
           "path": "budget.md",
           "start": 0,
-          "end": 107,
+          "end": 104,
           "page": null,
           "matched": [
             "bm25",
@@ -157,18 +158,18 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.328
+          "score": 0.046
         },
         {
           "rank": 3,
           "path": "renewal.pdf",
           "start": 0,
           "end": 99,
-          "page": null,
+          "page": 1,
           "matched": [
             "semantic"
           ],
-          "score": 0.323
+          "score": 0.036
         },
         {
           "rank": 4,
@@ -179,18 +180,18 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.318
+          "score": 0.021
         },
         {
           "rank": 5,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.313
+          "score": 0.0
         }
       ]
     },
@@ -201,7 +202,7 @@
           "rank": 1,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "bm25",
@@ -214,25 +215,14 @@
           "path": "renewal.pdf",
           "start": 0,
           "end": 99,
-          "page": null,
+          "page": 1,
           "matched": [
             "semantic"
           ],
-          "score": 0.492
+          "score": 0.038
         },
         {
           "rank": 3,
-          "path": "budget.md",
-          "start": 0,
-          "end": 107,
-          "page": null,
-          "matched": [
-            "semantic"
-          ],
-          "score": 0.484
-        },
-        {
-          "rank": 4,
           "path": "sample.docx",
           "start": 0,
           "end": 103,
@@ -240,10 +230,10 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.477
+          "score": 0.032
         },
         {
-          "rank": 5,
+          "rank": 4,
           "path": "renewal.txt",
           "start": 0,
           "end": 130,
@@ -251,7 +241,18 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.469
+          "score": 0.02
+        },
+        {
+          "rank": 5,
+          "path": "budget.md",
+          "start": 0,
+          "end": 104,
+          "page": null,
+          "matched": [
+            "semantic"
+          ],
+          "score": 0.0
         }
       ]
     },
@@ -274,34 +275,34 @@
           "rank": 2,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.512
+          "score": 0.17
         },
         {
           "rank": 3,
-          "path": "renewal.pdf",
+          "path": "budget.md",
           "start": 0,
-          "end": 99,
+          "end": 104,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.504
+          "score": 0.052
         },
         {
           "rank": 4,
-          "path": "budget.md",
+          "path": "renewal.pdf",
           "start": 0,
-          "end": 107,
-          "page": null,
+          "end": 99,
+          "page": 1,
           "matched": [
             "semantic"
           ],
-          "score": 0.496
+          "score": 0.029
         },
         {
           "rank": 5,
@@ -312,7 +313,7 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.48
+          "score": 0.0
         }
       ]
     },
@@ -323,7 +324,7 @@
           "rank": 1,
           "path": "budget.md",
           "start": 0,
-          "end": 107,
+          "end": 104,
           "page": null,
           "matched": [
             "bm25",
@@ -336,46 +337,13 @@
           "rank": 2,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "bm25",
             "semantic"
           ],
-          "score": 0.646
-        },
-        {
-          "rank": 3,
-          "path": "renewal.pdf",
-          "start": 0,
-          "end": 99,
-          "page": null,
-          "matched": [
-            "semantic"
-          ],
-          "score": 0.328
-        },
-        {
-          "rank": 4,
-          "path": "renewal.txt",
-          "start": 0,
-          "end": 130,
-          "page": null,
-          "matched": [
-            "semantic"
-          ],
-          "score": 0.323
-        },
-        {
-          "rank": 5,
-          "path": "sample.docx",
-          "start": 0,
-          "end": 103,
-          "page": null,
-          "matched": [
-            "semantic"
-          ],
-          "score": 0.313
+          "score": 0.115
         }
       ]
     },
@@ -384,9 +352,9 @@
       "hits": [
         {
           "rank": 1,
-          "path": "renewal.txt",
+          "path": "sample.docx",
           "start": 0,
-          "end": 130,
+          "end": 103,
           "page": null,
           "matched": [
             "semantic"
@@ -395,47 +363,47 @@
         },
         {
           "rank": 2,
-          "path": "renewal.pdf",
+          "path": "renewal.txt",
           "start": 0,
-          "end": 99,
+          "end": 130,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.984
+          "score": 0.954
         },
         {
           "rank": 3,
-          "path": "sample.docx",
+          "path": "renewal.pdf",
           "start": 0,
-          "end": 103,
-          "page": null,
+          "end": 99,
+          "page": 1,
           "matched": [
             "semantic"
           ],
-          "score": 0.968
+          "score": 0.931
         },
         {
           "rank": 4,
           "path": "budget.md",
           "start": 0,
-          "end": 107,
+          "end": 104,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.953
+          "score": 0.399
         },
         {
           "rank": 5,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.938
+          "score": 0.0
         }
       ]
     },
@@ -446,7 +414,7 @@
           "rank": 1,
           "path": "budget.md",
           "start": 0,
-          "end": 107,
+          "end": 104,
           "page": null,
           "matched": [
             "semantic"
@@ -462,18 +430,18 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.984
+          "score": 0.204
         },
         {
           "rank": 3,
           "path": "renewal.pdf",
           "start": 0,
           "end": 99,
-          "page": null,
+          "page": 1,
           "matched": [
             "semantic"
           ],
-          "score": 0.968
+          "score": 0.129
         },
         {
           "rank": 4,
@@ -484,18 +452,18 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.953
+          "score": 0.086
         },
         {
           "rank": 5,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.938
+          "score": 0.0
         }
       ]
     },
@@ -504,9 +472,9 @@
       "hits": [
         {
           "rank": 1,
-          "path": "renewal.pdf",
+          "path": "sample.docx",
           "start": 0,
-          "end": 99,
+          "end": 103,
           "page": null,
           "matched": [
             "semantic"
@@ -515,14 +483,14 @@
         },
         {
           "rank": 2,
-          "path": "sample.docx",
+          "path": "renewal.pdf",
           "start": 0,
-          "end": 103,
-          "page": null,
+          "end": 99,
+          "page": 1,
           "matched": [
             "semantic"
           ],
-          "score": 0.984
+          "score": 0.952
         },
         {
           "rank": 3,
@@ -533,29 +501,29 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.968
+          "score": 0.637
         },
         {
           "rank": 4,
           "path": "budget.md",
           "start": 0,
-          "end": 107,
+          "end": 104,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.953
+          "score": 0.294
         },
         {
           "rank": 5,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.938
+          "score": 0.0
         }
       ]
     },
@@ -566,12 +534,11 @@
           "rank": 1,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "bm25",
-            "semantic",
-            "filename"
+            "semantic"
           ],
           "score": 1.0
         },
@@ -579,38 +546,35 @@
           "rank": 2,
           "path": "budget.md",
           "start": 0,
-          "end": 107,
+          "end": 104,
           "page": null,
           "matched": [
             "bm25",
-            "semantic",
-            "filename"
+            "semantic"
           ],
-          "score": 0.995
+          "score": 0.211
         },
         {
           "rank": 3,
-          "path": "renewal.pdf",
-          "start": 0,
-          "end": 99,
-          "page": null,
-          "matched": [
-            "semantic",
-            "filename"
-          ],
-          "score": 0.649
-        },
-        {
-          "rank": 4,
           "path": "sample.docx",
           "start": 0,
           "end": 103,
           "page": null,
           "matched": [
-            "semantic",
-            "filename"
+            "semantic"
           ],
-          "score": 0.634
+          "score": 0.064
+        },
+        {
+          "rank": 4,
+          "path": "renewal.pdf",
+          "start": 0,
+          "end": 99,
+          "page": 1,
+          "matched": [
+            "semantic"
+          ],
+          "score": 0.006
         },
         {
           "rank": 5,
@@ -619,10 +583,9 @@
           "end": 130,
           "page": null,
           "matched": [
-            "semantic",
-            "filename"
+            "semantic"
           ],
-          "score": 0.634
+          "score": 0.0
         }
       ]
     },
@@ -646,11 +609,11 @@
           "path": "renewal.pdf",
           "start": 0,
           "end": 99,
-          "page": null,
+          "page": 1,
           "matched": [
             "semantic"
           ],
-          "score": 0.492
+          "score": 0.117
         },
         {
           "rank": 3,
@@ -661,29 +624,29 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.484
+          "score": 0.103
         },
         {
           "rank": 4,
-          "path": "budget.md",
+          "path": "project.md",
           "start": 0,
-          "end": 107,
+          "end": 128,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.477
+          "score": 0.003
         },
         {
           "rank": 5,
-          "path": "project.md",
+          "path": "budget.md",
           "start": 0,
-          "end": 131,
+          "end": 104,
           "page": null,
           "matched": [
             "semantic"
           ],
-          "score": 0.469
+          "score": 0.0
         }
       ]
     },
@@ -694,7 +657,7 @@
           "rank": 1,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "semantic"
@@ -703,28 +666,6 @@
         },
         {
           "rank": 2,
-          "path": "budget.md",
-          "start": 0,
-          "end": 107,
-          "page": null,
-          "matched": [
-            "semantic"
-          ],
-          "score": 0.984
-        },
-        {
-          "rank": 3,
-          "path": "renewal.pdf",
-          "start": 0,
-          "end": 99,
-          "page": null,
-          "matched": [
-            "semantic"
-          ],
-          "score": 0.968
-        },
-        {
-          "rank": 4,
           "path": "renewal.txt",
           "start": 0,
           "end": 130,
@@ -732,10 +673,10 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.953
+          "score": 0.17
         },
         {
-          "rank": 5,
+          "rank": 3,
           "path": "sample.docx",
           "start": 0,
           "end": 103,
@@ -743,7 +684,29 @@
           "matched": [
             "semantic"
           ],
-          "score": 0.938
+          "score": 0.13
+        },
+        {
+          "rank": 4,
+          "path": "budget.md",
+          "start": 0,
+          "end": 104,
+          "page": null,
+          "matched": [
+            "semantic"
+          ],
+          "score": 0.066
+        },
+        {
+          "rank": 5,
+          "path": "renewal.pdf",
+          "start": 0,
+          "end": 99,
+          "page": 1,
+          "matched": [
+            "semantic"
+          ],
+          "score": 0.0
         }
       ]
     }

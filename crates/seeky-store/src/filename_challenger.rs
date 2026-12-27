@@ -36,7 +36,7 @@ use fst::{IntoStreamer, Streamer};
 use rusqlite::Connection;
 use seeky_core::{
     BackendDescriptor, ChangeSeq, FileChange, FileId, FileSet, FilenameIndex, FilenameIndexWriter,
-    FilenameQuery, IndexError, IndexKind, Scored, UnitFilter,
+    FilenameQuery, IndexError, IndexKind, NameAnswer, NameHit, UnitFilter, UnitRef,
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -107,7 +107,7 @@ fn poc_order(left: (i64, &str, i64), right: (i64, &str, i64)) -> Ordering {
 }
 
 /// Lowercase and fold the diacritics of `text` using the store's shared
-/// SPEC-0006-R45 fold (`bm25::fold_into`: NFC, Unicode lowercase, Latin
+/// SPEC-0006-R45 fold (`fold::fold_into`: NFC, Unicode lowercase, Latin
 /// diacritics stripped, non-Latin scripts unchanged; ADR-0083).
 #[must_use]
 pub fn fold(text: &str) -> String {
@@ -116,7 +116,7 @@ pub fn fold(text: &str) -> String {
 
 /// The folded terms of one query, in first-seen order.
 ///
-/// Same split rule as [`crate::db::filename_terms`]: non-alphanumeric runs
+/// Same split rule as [`crate::names::filename_terms`]: non-alphanumeric runs
 /// separate terms, a term needs at least two characters, and duplicates are
 /// dropped. Folding happens before the length test so an accented two-letter
 /// term is not lost.
@@ -142,7 +142,7 @@ fn rank(
     documents: &[FilenameDocument],
     filter: Option<&FileSet>,
     limit: usize,
-) -> Vec<Scored<FileId>> {
+) -> Vec<NameHit> {
     let mut candidates: Vec<(usize, f32)> = scored
         .into_iter()
         .filter(|(index, score)| {
@@ -167,12 +167,21 @@ fn rank(
     candidates
         .into_iter()
         .filter_map(|(index, score)| {
-            documents.get(index).map(|document| Scored {
-                unit: document.file,
-                score,
-            })
+            documents
+                .get(index)
+                .map(|document| name_hit(document.file, score))
         })
         .collect()
+}
+
+/// A challenger knows files only, not their passages: every hit is the file as
+/// a unit (SPEC-0006-R72).
+fn name_hit(file: FileId, score: f32) -> NameHit {
+    NameHit {
+        file,
+        unit: UnitRef::File(file),
+        score,
+    }
 }
 
 fn files_of(filter: UnitFilter<'_>) -> Option<&FileSet> {
@@ -547,16 +556,16 @@ impl FilenameIndex for Fts5FilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> Result<NameAnswer, IndexError> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let files = files_of(filter);
         if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let Some(expression) = fts5_expression(&filename_query_terms(&query.text)) else {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         };
         let mut sql = String::from(
             "SELECT d.file_id, d.title, d.modified, bm25(filename_fts)
@@ -625,11 +634,9 @@ impl FilenameIndex for Fts5FilenameIndex {
         hits.truncate(limit);
         Ok(hits
             .into_iter()
-            .map(|(file, _, _, score)| Scored {
-                unit: FileId(file),
-                score,
-            })
-            .collect())
+            .map(|(file, _, _, score)| name_hit(FileId(file), score))
+            .collect::<Vec<_>>()
+            .into())
     }
 }
 
@@ -892,17 +899,17 @@ impl FilenameIndex for FstFilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> Result<NameAnswer, IndexError> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let files = files_of(filter);
         if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let terms = filename_query_terms(&query.text);
         if terms.is_empty() {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let mut scores: BTreeMap<usize, f32> = BTreeMap::new();
         for term in &terms {
@@ -933,7 +940,8 @@ impl FilenameIndex for FstFilenameIndex {
             &self.documents,
             files,
             limit,
-        ))
+        )
+        .into())
     }
 }
 
@@ -1246,17 +1254,17 @@ impl FilenameIndex for TrigramFilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<Scored<FileId>>, IndexError> {
+    ) -> Result<NameAnswer, IndexError> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let files = files_of(filter);
         if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let terms = filename_query_terms(&query.text);
         if terms.is_empty() {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let mut scores: BTreeMap<usize, f32> = BTreeMap::new();
         for term in &terms {
@@ -1286,7 +1294,8 @@ impl FilenameIndex for TrigramFilenameIndex {
             &self.documents,
             files,
             limit,
-        ))
+        )
+        .into())
     }
 }
 
@@ -1406,7 +1415,7 @@ mod tests {
 
     #[test]
     fn query_terms_follow_the_as_built_split_rule() {
-        // Same rule as `db::filename_terms`: >= 2 chars, deduplicated.
+        // Same rule as `names::filename_terms`: >= 2 chars, deduplicated.
         assert_eq!(
             filename_query_terms("Service Agreement - Client Alpha.epub"),
             vec!["service", "agreement", "client", "alpha", "epub"]

@@ -1,29 +1,36 @@
-//! Document layer (SPEC-0010 §5.4; WP-4.4 owns the aggregation behavior,
-//! WP-4.5 the dedupe behavior).
+//! Document layer (SPEC-0010 §5.4; WP-4.5 owns the dedupe behavior).
 //!
-//! The layer first classes document retrieval: [`group`] groups fused passage
-//! candidates by document and applies the configured per-document cap (R23);
+//! Before the candidates are scored, [`copies`] joins the files with the same
+//! text (R76). After the score, [`group`] groups the passage candidates by
+//! document and applies the configured per-document cap (R23);
 //! [`dedupe_passages`] collapses duplicate passages (R31) and
 //! [`down_weight_boilerplate`] lowers the score of a passage repeated across
-//! documents (R32); [`collapse_documents`] collapses exact and near-duplicate
-//! documents after aggregation (R28-R33); [`aggregate`] computes the named
-//! signals of §5.4, the configured weighted document score, and the document
-//! order (R24-R27). With the document layer disabled the pipeline keeps the
-//! as-built v1 view: no cap and a score equal to the best fused passage score
-//! (R12).
+//! documents (R32); [`collapse_documents`] collapses near-duplicate documents
+//! (R28-R33). A document is worth its best candidate (R87).
 
-pub mod aggregate;
+pub(crate) mod copies;
 pub mod dedupe;
 pub mod group;
-pub mod length;
 
-pub use aggregate::{
-    AggregateInput, DocumentLayerReport, DocumentSignal, PassageEvidence, RankingEvidence,
-    SignalMask, aggregate, order_by_best_passage_scoped,
-};
 pub use dedupe::{
     CollapseOutcome, CollapseReason, CollapseReport, DedupeOutcome, DuplicateCluster,
-    ScoredDocument, collapse_documents, dedupe_passages, down_weight_boilerplate,
+    collapse_documents, dedupe_passages, down_weight_boilerplate,
 };
-pub use group::{Candidate, DocumentGroup, Grouping, group};
-pub use length::{LengthBiasReport, LengthBucketRow};
+pub use group::{Candidate, DocumentGroup, group};
+
+/// What the document layer did in one pass (WP-4.4).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentLayerReport {
+    /// Documents the layer ordered.
+    pub documents: usize,
+    /// Passages dropped by the per-document cap over the whole set (R23).
+    pub dropped_by_cap: usize,
+}
+
+/// The report of the document layer for `documents`.
+pub(crate) fn report(documents: &[DocumentGroup]) -> DocumentLayerReport {
+    DocumentLayerReport {
+        documents: documents.len(),
+        dropped_by_cap: documents.iter().map(|document| document.dropped).sum(),
+    }
+}

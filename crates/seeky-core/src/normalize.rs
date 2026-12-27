@@ -1,16 +1,10 @@
-//! Shared Unicode normalization, case/diacritic folding, and bounded
-//! occurrence matching (SPEC-0010 §5.2 R13, SPEC-0002 §13 R66).
+//! Shared Unicode normalization and case/diacritic folding
+//! (SPEC-0010 §5.2 R13, SPEC-0002 §13 R66).
 //!
 //! Folding covers the Latin scripts Seeky's launch languages (`pt`, `en`) use;
 //! anything outside it is case-folded by Unicode and left otherwise intact, so
 //! an unknown script never panics and never loses its characters. Zero external
 //! dependencies are required.
-
-/// Maximum highlight terms accepted per page highlight request (SPEC-0002-R66).
-pub const MAX_HIGHLIGHT_TERMS: usize = 8;
-
-/// Maximum Unicode scalar characters per highlight term (SPEC-0002-R66).
-pub const MAX_HIGHLIGHT_TERM_CHARS: usize = 64;
 
 /// Maximum highlight rectangles returned per page (SPEC-0002-R66).
 pub const MAX_HIGHLIGHT_RECTS: usize = 128;
@@ -79,104 +73,7 @@ pub const fn is_combining_mark(character: char) -> bool {
     (character as u32) >= 0x0300 && (character as u32) <= 0x036F
 }
 
-/// Normalize highlight terms (bounded to `MAX_HIGHLIGHT_TERMS` items and
-/// `MAX_HIGHLIGHT_TERM_CHARS` scalars each), fold them, and return sorted
-/// half-open character index ranges `(start, end)` inside `chars`.
-///
-/// No regex is ever compiled from user or hit input, and an empty or blank
-/// term produces no match.
-#[must_use]
-pub fn find_folded_term_char_ranges(
-    chars: &[char],
-    terms: &[String],
-    max_matches: usize,
-) -> Vec<(usize, usize)> {
-    if chars.is_empty() || terms.is_empty() || max_matches == 0 {
-        return Vec::new();
-    }
-
-    let mut folded_terms: Vec<Vec<char>> = Vec::new();
-    for raw in terms.iter().take(MAX_HIGHLIGHT_TERMS) {
-        let trimmed: String = collapse_whitespace(raw)
-            .chars()
-            .take(MAX_HIGHLIGHT_TERM_CHARS)
-            .collect();
-        let folded: Vec<char> = fold(&trimmed).chars().collect();
-        if folded.is_empty() || folded_terms.iter().any(|existing| existing == &folded) {
-            continue;
-        }
-        folded_terms.push(folded);
-    }
-    if folded_terms.is_empty() {
-        return Vec::new();
-    }
-
-    let (folded_page, orig_indices) = fold_slice_with_map(chars);
-    if folded_page.is_empty() {
-        return Vec::new();
-    }
-
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for needle in &folded_terms {
-        let len = needle.len();
-        if len == 0 || len > folded_page.len() {
-            continue;
-        }
-        let mut cursor = 0usize;
-        while cursor + len <= folded_page.len() {
-            if &folded_page[cursor..cursor + len] == needle.as_slice() {
-                let start_orig = orig_indices[cursor];
-                let end_orig = orig_indices[cursor + len - 1] + 1;
-                if start_orig < end_orig && end_orig <= chars.len() {
-                    ranges.push((start_orig, end_orig));
-                    if ranges.len() >= max_matches {
-                        ranges.sort_unstable();
-                        ranges.dedup();
-                        return ranges;
-                    }
-                }
-                cursor += len;
-            } else {
-                cursor += 1;
-            }
-        }
-    }
-
-    ranges.sort_unstable();
-    ranges.dedup();
-    ranges.truncate(max_matches);
-    ranges
-}
-
-fn fold_slice_with_map(chars: &[char]) -> (Vec<char>, Vec<usize>) {
-    let mut folded = Vec::with_capacity(chars.len());
-    let mut orig_indices = Vec::with_capacity(chars.len());
-    let mut pending_space_orig: Option<usize> = None;
-
-    for (index, &ch) in chars.iter().enumerate() {
-        if is_combining_mark(ch) {
-            continue;
-        }
-        if ch.is_whitespace() {
-            if !folded.is_empty() && pending_space_orig.is_none() {
-                pending_space_orig = Some(index);
-            }
-            continue;
-        }
-        if let Some(space_orig) = pending_space_orig.take() {
-            folded.push(' ');
-            orig_indices.push(space_orig);
-        }
-        push_folded_char(ch, &mut |mapped| {
-            folded.push(mapped);
-            orig_indices.push(index);
-        });
-    }
-
-    (folded, orig_indices)
-}
-
-fn push_folded_char(character: char, emit: &mut impl FnMut(char)) {
+pub(crate) fn push_folded_char(character: char, emit: &mut impl FnMut(char)) {
     for lowered in character.to_lowercase() {
         match lowered {
             'æ' => {
@@ -313,44 +210,5 @@ const fn compose(base: char, mark: char) -> Option<char> {
         ('S', '\u{0326}') => Some('Ș'),
         ('T', '\u{0326}') => Some('Ț'),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn find_folded_term_char_ranges_handles_accents_whitespace_and_bounds() {
-        let chars: Vec<char> = "Orça-\u{00A0}mento   Anual\r\nRenovac\u{0327}a\u{0303}o e straße"
-            .chars()
-            .collect();
-        let terms = vec![
-            "renovacao".to_string(),
-            "anual\n".to_string(),
-            "STRASSE".to_string(),
-            "   ".to_string(),
-        ];
-        let ranges = find_folded_term_char_ranges(&chars, &terms, MAX_HIGHLIGHT_RECTS);
-        let matched: Vec<String> = ranges
-            .iter()
-            .map(|&(start, end)| chars[start..end].iter().collect())
-            .collect();
-        assert_eq!(
-            matched,
-            vec!["Anual", "Renovac\u{0327}a\u{0303}o", "straße"]
-        );
-    }
-
-    #[test]
-    fn find_folded_term_char_ranges_caps_terms_and_length() {
-        let chars: Vec<char> = "alpha beta gamma".chars().collect();
-        let many_terms: Vec<String> = (0..20).map(|idx| format!("term{idx}")).collect();
-        assert!(find_folded_term_char_ranges(&chars, &many_terms, MAX_HIGHLIGHT_RECTS).is_empty());
-
-        let long_term = "a".repeat(200);
-        let repeated: Vec<char> = format!("{} beta", "a".repeat(80)).chars().collect();
-        let ranges = find_folded_term_char_ranges(&repeated, &[long_term], 4);
-        assert_eq!(ranges, vec![(0, 64)]);
     }
 }

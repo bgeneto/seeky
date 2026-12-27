@@ -30,14 +30,22 @@ python -m sdc_generator build --help
 ```text
 python -m sdc_generator fetch --sources <sources> --cache <cache>
 python -m sdc_generator build --profile <profile.json> --seed <seed> \
-  --sources <sources> --cache <cache> --output <corpus-dir>
+  --sources <sources> --cache <cache> --output <corpus-dir> \
+  [--datasets <prepared-datasets>]
 python -m sdc_generator verify --output <corpus-dir>
 python -m sdc_generator stamp-mtimes --output <corpus-dir>
 python -m sdc_generator judgments validate --set <set-dir> \
   --corpus <corpus-dir> [--allow-draft]
-python -m sdc_generator judgments freeze-split --draft <draft-dir>
+python -m sdc_generator judgments draft --questions <file> [--questions <file>] \
+  --corpus <corpus-dir> --set-id <id> --output <draft-dir> \
+  [--missing-drafted-by llm:<id>@<revision> --missing-prompt-sha256 <hash>]
+python -m sdc_generator judgments trim --draft <draft-dir> [--per-kind <n>]
+python -m sdc_generator judgments freeze-split --draft <draft-dir> \
+  [--corpus <corpus-dir>]
+python -m sdc_generator judgments add-pool --draft <draft-dir> \
+  --pool <pool-dir> --corpus <corpus-dir>
 python -m sdc_generator judgments publish --draft <draft-dir> \
-  --output <frozen-dir>
+  --output <frozen-dir> [--corpus <corpus-dir>]
 ```
 
 Only `fetch` may open a network connection. `build`, `verify`, `stamp-mtimes`,
@@ -61,8 +69,10 @@ Paths in diagnostics are repository- or cache-relative.
 ## Corpus data
 
 `bench/corpora/sdc/` owns the manifests, profiles, renderer lock, notices, and
-the committed `sdc-smoke` tree. `sdc-s` and `sdc-m` are generated on demand and
-are not committed. See [its README](../../bench/corpora/sdc/README.md).
+the committed `sdc-smoke` tree. `sdc-s`, `sdc-m`, and `sdc-desk` are generated
+on demand and are not committed. A profile with a `desk` part is planned by
+`sdc_generator/desk.py`; it reads prepared datasets (`--datasets`, default
+`bench/datasets`) and files of a pinned commit of this repository. See [its README](../../bench/corpora/sdc/README.md).
 
 Rendered files carry their declared date: after writing each file the builder
 stamps the file's mtime with the row's `metadata.modified_at` (`os.utime`,
@@ -127,6 +137,58 @@ judgment-set ID, uses the full R16/R17 minima. `reviewers.json` is optional in
 a draft; when present, recognized reviewer IDs are checked against every human
 provenance value. Its only required content is pseudonymous IDs and roles.
 
+### A set split by family (`sdc-desk-v1`)
+
+A set whose manifest has `"split_by": "family"` follows SPEC-0004-R30 to R32:
+
+- every query has a `kind` and an `answer`;
+- the split goes by the family of a file (all files with the same bytes), so
+  `freeze-split` and `publish` need `--corpus`;
+- in place of the minima above, every kind has the same number of questions, at
+  least 50, in both splits, each split has at least 200 Portuguese and 200 English
+  questions, and no two questions have the same text;
+- questions without an answer are in `negative_queries.draft.jsonl`, at least 50
+  in each split. The manifest has `negative_query_counts` exactly when the set
+  has this file. The split of such a question comes from its ID;
+- `disputed_by` in the provenance of a record names a reviewer who disagrees with
+  it. `trim`, `freeze-split`, `add-pool`, and `publish` refuse the set until a
+  third reviewer has decided.
+
+The order of the work is: draft and review, `trim`, `freeze-split`, pooling,
+`add-pool`, `publish`. `freeze-split` refuses every pool row, so until then a question
+judges as relevant only files of its own split.
+
+`draft` makes the draft from files of questions: the file of
+`seeky-bench desk-questions` for the kinds that a rule makes, and a file of a
+model, which names `drafted_by` and `llm_prompt_sha256`, for `conceptual`,
+`two_languages`, and `code`. The searches about subjects that no file has are in the
+first file: a model writes them once with
+[`desk-missing-subjects-brief.md`](../../docs/benchmarks/desk-missing-subjects-brief.md),
+`desk-questions --missing` checks them, and `--missing-drafted-by` and
+`--missing-prompt-sha256` name their author and the instruction. `draft` leaves
+out a question whose targets lie in both splits, and all but one of the questions
+with one text. It prints both numbers.
+The rules are in SPEC-0004 section 5.4.
+
+`trim` cuts a reviewed `draft` to one number of questions of each kind and
+split. It keeps the first accepted ones, ordered by the number at the end of the
+ID and then by the ID, so that the reasons of the questions without an answer
+take turns. It removes the rest with their judgments and pool rows. Without `--per-kind` the number is the largest one that every
+kind has in both splits. A question that nobody has reviewed is not accepted and
+is removed, so run `trim` after the review.
+
+`add-pool` adds a reviewed pool to a `split_frozen` draft. `--pool` is a
+directory with the `pools.draft.jsonl` of `pool_drafter` and its two qrels
+files after the review. It adds the rows of the pool, a `known_target` row for
+each target of a `conceptual`, `two_languages`, or `code` question, and the
+`verified` or `adjudicated` judgments of the pooled pairs that the draft does
+not judge. It changes no judgment of the draft. It refuses the whole pool, and
+writes nothing, when a pooled pair has no such judgment, when the review of the
+pool rejected a question that the draft has, when the pool is of
+another corpus or names a question that the draft does not have or that has no
+pool, and when the result would not pass the checks of publication. A second
+run adds nothing.
+
 ## Determinism rules
 
 - Values derive from `SHA-256("SDC1\0" + seed + "\0" + purpose + "\0" + key)`
@@ -160,7 +222,7 @@ python -m unittest tests.test_renderers -v
 Known gaps for later work packages:
 
 - Query and qrels *data* belong to WP-1.4; these commands validate and publish
-  it but draft none of it.
+  it. `judgments draft` drafts only the set split by family.
 - Scanned fixtures use 150 dpi bilevel PNG with deterministic speckle/skew.
   JPEG compression artifacts require a deterministic JPEG encoder and are
   deferred; WP-2.11 can extend the real-scan slice.

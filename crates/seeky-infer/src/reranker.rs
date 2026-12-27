@@ -2,13 +2,12 @@
 //! (SPEC-0005-R13, ADR-0027).
 
 use crate::Result;
-use crate::embedder::apply_activation;
 use crate::manifest::ParityRecord;
 use crate::session::{NamedTensor, SessionRunner};
 use crate::tokens::{TokenizerBackend, pad_batch, prompt_for, with_prompt};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, ComponentIo, CrossEncoderReranker, InferError,
-    PromptTemplates, ProviderKind, RerankOptions, TensorRole,
+    OutputActivation, PromptTemplates, ProviderKind, RerankOptions, TensorRole,
 };
 use std::sync::{Arc, Mutex};
 
@@ -146,6 +145,10 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
         self.descriptor.provider
     }
 
+    fn output_activation(&self) -> OutputActivation {
+        self.io.output_activation
+    }
+
     fn score_pairs(
         &self,
         query: &str,
@@ -213,6 +216,11 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
                 }
             }
             let mut session = self.session.lock().map_err(|_| poisoned(self.provider()))?;
+            // Another search can have held the session for a long time
+            // (SPEC-0002-R83).
+            if cancel.is_cancelled() {
+                return Err(InferError::Cancelled);
+            }
             let outputs = session.run(&inputs, &self.io.outputs)?;
             let logits = outputs
                 .iter()
@@ -243,7 +251,7 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
                 if !value.is_finite() {
                     return Err(InferError::NonFiniteOutput);
                 }
-                scores[*original_index] = apply_activation(self.io.output_activation, value);
+                scores[*original_index] = self.io.output_activation.apply(value);
             }
         }
         // Pooling metadata is unused for logits.
@@ -312,6 +320,21 @@ mod tests {
     fn reranker(session: Box<dyn SessionRunner>, max_tokens: u32) -> OrtCrossEncoderReranker {
         let tokenizer: Arc<FakeTokenizer> = Arc::new(FakeTokenizer::new(max_tokens));
         OrtCrossEncoderReranker::new(descriptor(), io(), None, tokenizer, session)
+    }
+
+    // SPEC-0010-R91
+    #[test]
+    fn the_reranker_says_the_activation_of_its_manifest() {
+        for activation in [OutputActivation::None, OutputActivation::Sigmoid] {
+            let mut io = io();
+            io.output_activation = activation;
+            let tokenizer: Arc<FakeTokenizer> = Arc::new(FakeTokenizer::new(64));
+            let session = Box::new(FailOnce {
+                calls: AtomicUsize::new(0),
+            });
+            let reranker = OrtCrossEncoderReranker::new(descriptor(), io, None, tokenizer, session);
+            assert_eq!(reranker.output_activation(), activation);
+        }
     }
 
     /// Fake whose first call fails, later calls succeed.
@@ -405,6 +428,64 @@ mod tests {
             ),
             Err(InferError::Cancelled)
         ));
+    }
+
+    /// Cancels its token while the batch is padded, which is after the last
+    /// look before the wait for the session.
+    struct CancelsWhilePadding {
+        inner: FakeTokenizer,
+        cancel: CancelToken,
+    }
+
+    impl TokenizerBackend for CancelsWhilePadding {
+        fn encode_single(&self, text: &str) -> Result<crate::tokens::Encoded> {
+            self.inner.encode_single(text)
+        }
+
+        fn encode_pair(&self, query: &str, passage: &str) -> Result<crate::tokens::Encoded> {
+            self.inner.encode_pair(query, passage)
+        }
+
+        fn decode(&self, ids: &[u32]) -> Result<String> {
+            self.inner.decode(ids)
+        }
+
+        fn pad_id(&self) -> u32 {
+            self.cancel.cancel();
+            self.inner.pad_id()
+        }
+
+        fn padding_side(&self) -> seeky_core::PaddingSide {
+            self.inner.padding_side()
+        }
+
+        fn max_tokens(&self) -> u32 {
+            self.inner.max_tokens()
+        }
+    }
+
+    // SPEC-0002-R83
+    #[test]
+    fn a_reranker_that_was_cancelled_while_it_waited_makes_no_call() {
+        let cancel = CancelToken::new();
+        let tokenizer = Arc::new(CancelsWhilePadding {
+            inner: FakeTokenizer::new(64),
+            cancel: cancel.clone(),
+        });
+        let fake = FakeRunner::logits(ProviderKind::Cpu, Workload::Query);
+        let calls = Arc::clone(&fake.calls);
+        let reranker =
+            OrtCrossEncoderReranker::new(descriptor(), io(), None, tokenizer, Box::new(fake));
+        let options = RerankOptions {
+            max_pairs: 1,
+            max_pair_tokens: 64,
+            micro_batch_size: 1,
+        };
+
+        let scored = reranker.score_pairs("query", &["a"], options, &cancel);
+
+        assert!(matches!(scored, Err(InferError::Cancelled)), "{scored:?}");
+        assert!(calls.lock().expect("calls").is_empty());
     }
 
     // SPEC-0005-R13
@@ -647,6 +728,36 @@ mod tests {
                 .expect("scores"),
             vec![0.5]
         );
+    }
+
+    // SPEC-0002-R42: a pack is described without a session as the model that it
+    // loads, and a folder without a reranker has no description.
+    #[test]
+    fn rerank_pack_is_described_as_the_model_it_loads() {
+        let root = crate::test_support::TestDir::new("rerank-pack-described");
+        let registry = rerank_registry(&root, 0.5);
+        let config = seeky_core::SessionConfig::default();
+        let describe = |dir: &std::path::Path| {
+            crate::describe_rerank_pack(dir, config.provider_policy, &config).expect("readable")
+        };
+        let (value, parity) = rerank_manifest_value(0.5);
+        let manifest = serde_json::to_string_pretty(&value).expect("manifest json");
+        let dir = crate::test_support::write_model_dir(&root, "rerank", &manifest);
+        std::fs::write(dir.join("parity_text.jsonl"), parity).expect("parity");
+        let RerankPackLoad::Loaded(reranker) =
+            registry.load_rerank_pack(&dir, &config).expect("pack")
+        else {
+            panic!("the pack declares a cross-encoder");
+        };
+        assert_eq!(describe(&dir).as_ref(), Some(reranker.descriptor()));
+
+        let embed = crate::test_support::write_model_dir(
+            &root,
+            "embed",
+            &crate::test_support::base_manifest_json(),
+        );
+        assert_eq!(describe(&embed), None);
+        assert_eq!(describe(&root.path().join("missing")), None);
     }
 
     // SPEC-0005-R17: a CPU parity failure is a typed error, never a silent

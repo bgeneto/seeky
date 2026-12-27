@@ -1,0 +1,54 @@
+Desk corpus, public datasets - source notice
+=============================================
+
+Source set: desk-public-v1
+Redistribution class: sharealike-extension
+License: CC-BY-SA-4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
+
+The desk corpus takes texts from the datasets below. It is generated on demand
+and never committed. This repository redistributes none of these texts. Each
+dataset is read from the local copy that `tools/dataset-fetch` prepared. The
+texts are changed: they are split, renamed, and written into other file
+formats. A copy of the corpus that leaves the machine must keep this notice and
+the share-alike terms.
+
+Each dataset is downloaded for internal evaluation only. Redistribution in its
+manifest: download-only.
+
+mldr-pt-v1 (CC-BY-SA-4.0)
+-------------------------
+Attribution: Text of the Portuguese Wikipedia by its contributors, CC BY-SA 4.0, as prepared in the MLDR dataset.
+Source revision: d67138e705d963e346253a80e59676ddb418810a
+Source files:
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/mldr-v1.0-pt/corpus.jsonl.gz
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/mldr-v1.0-pt/dev.jsonl.gz
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/mldr-v1.0-pt/test.jsonl.gz
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/qrels/qrels.mldr-v1.0-pt-dev.tsv
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/qrels/qrels.mldr-v1.0-pt-test.tsv
+Terms: https://huggingface.co/datasets/Shitao/MLDR/raw/d67138e705d963e346253a80e59676ddb418810a/README.md
+Terms SHA-256: 6e86f341c878310299c0bea404e7941fba4d499da07476c0fc3780210b90a97c
+Dataset fingerprint: 471e4f47af3cca3559de978c77736ee5ffdbf4ac5618893fb340b97eb96bb7c9
+Corpus SHA-256: 4ebb4f421afa897a35b95b6c0390fea20a4d42b2d0fd114684f41ee9b25f87f3
+License of the dataset card: MIT (https://spdx.org/licenses/MIT.html).
+License of the text: CC-BY-SA-4.0. The text is long articles of the Portuguese
+Wikipedia, so the license of the text applies here.
+Terms of the authors: https://pt.wikipedia.org/wiki/Wikip%C3%A9dia:Direitos_autorais
+
+mldr-en-v1 (CC-BY-SA-4.0)
+-------------------------
+Attribution: Text of the English Wikipedia by its contributors, CC BY-SA 4.0, as prepared in the MLDR dataset.
+Source revision: d67138e705d963e346253a80e59676ddb418810a
+Source files:
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/mldr-v1.0-en/corpus.jsonl.gz
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/mldr-v1.0-en/dev.jsonl.gz
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/mldr-v1.0-en/test.jsonl.gz
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/qrels/qrels.mldr-v1.0-en-dev.tsv
+- https://huggingface.co/datasets/Shitao/MLDR/resolve/d67138e705d963e346253a80e59676ddb418810a/qrels/qrels.mldr-v1.0-en-test.tsv
+Terms: https://huggingface.co/datasets/Shitao/MLDR/raw/d67138e705d963e346253a80e59676ddb418810a/README.md
+Terms SHA-256: 6e86f341c878310299c0bea404e7941fba4d499da07476c0fc3780210b90a97c
+Dataset fingerprint: 98470904b91a28235e0d928c0a37b1090991349b3f4e9babf8c327b10c2709cb
+Corpus SHA-256: e684a1bb0def9e2a192d9a99b8dc8a8a54733598281f68c200e36c4d58289000
+License of the dataset card: MIT (https://spdx.org/licenses/MIT.html).
+License of the text: CC-BY-SA-4.0. The card says that the English texts are
+articles of Wikipedia, so the license of the text applies here.
+Terms of the authors: https://en.wikipedia.org/wiki/Wikipedia:Copyrights

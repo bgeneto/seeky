@@ -376,7 +376,7 @@ fn store_spans_contain_no_sentinels() -> TestResult {
     let path = corpus.join(format!("{SENTINEL}.txt"));
     write_file(&store, &root_id, &path, SENTINEL, SENTINEL)?;
     let snapshot = store.read()?;
-    let ids: Vec<PassageId> = lexical_ids(&snapshot, &format!("\"{SENTINEL}\"*"), 10)?
+    let ids: Vec<PassageId> = lexical_ids(&snapshot, SENTINEL, 10)?
         .into_iter()
         .map(PassageId)
         .collect();
@@ -460,6 +460,65 @@ fn disk_full_rolls_back_and_pauses_writer() -> TestResult {
     Ok(())
 }
 
+// SPEC-0006-R15: a commit that began before the writes were resumed says nothing
+// about the disk as it is now.
+#[test]
+fn a_refusal_from_before_the_resume_pauses_nothing() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let resumed: Arc<std::sync::OnceLock<Store>> = Arc::default();
+    let resumes = Arc::clone(&resumed);
+    let hooks = TestHooks {
+        before_commit_sql: Some(Arc::new(move || {
+            let store = resumes.get()?;
+            store.resume_writes().ok()?;
+            Some(
+                "PRAGMA max_page_count = 1;
+                 CREATE TABLE no_room AS SELECT zeroblob(10000000) AS bytes;"
+                    .to_owned(),
+            )
+        })),
+        ..TestHooks::default()
+    };
+    let store = open_with(&test_dir, hooks)?;
+    let events = store.subscribe();
+    assert!(resumed.set(store.clone()).is_ok());
+    let save = WriteCommand::Settings(vec![("theme".to_owned(), "dark".to_owned())]);
+    let refused = store.writer().submit(save)?.wait();
+    assert!(matches!(refused, Err(StoreError::DiskFull)), "{refused:?}");
+    assert!(!store.writes_paused());
+    assert_eq!(events.try_iter().count(), 0);
+    // The hook holds the store as well.
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006 R35, R38: the indexing takes a complete build into use on a thread of its
+// own. It can be first, and the model is installed all the same.
+#[test]
+fn a_build_that_another_thread_ended_serves_the_recipe() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let first: Arc<std::sync::OnceLock<Store>> = Arc::default();
+    let other = Arc::clone(&first);
+    store.on_commit(move |_| {
+        let building = other.get().and_then(|store| {
+            let builds = store.read().ok()?.building_generations().ok()?;
+            Some((store, *builds.first()?))
+        });
+        if let Some((store, building)) = building {
+            // The answer to the commit comes after this, so nobody asks sooner.
+            let _ = store.writer().submit(WriteCommand::Promote(building));
+        }
+    });
+    assert!(first.set(store.clone()).is_ok());
+    let recipe = semantic_recipe(4);
+    let generation = store.ensure_text_generation(recipe.clone())?;
+    assert_eq!(store.ensure_text_generation(recipe)?, generation);
+    assert_eq!(store.read()?.building_generations()?, []);
+    store.shutdown()?;
+    Ok(())
+}
+
 #[test]
 fn search_works_while_writer_paused() -> TestResult {
     // SPEC-0006-R15
@@ -493,7 +552,7 @@ fn search_works_while_writer_paused() -> TestResult {
     .expect_err("paused after the full-disk fault");
     let snapshot = store.read()?;
     assert_eq!(snapshot.counts()?.documents, 1);
-    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(lexical_ids(&snapshot, "alpha", 10)?.len(), 1);
     assert!(filename_passage_ids(&snapshot, "alpha", 10)?.len() == 1);
     Ok(())
 }

@@ -17,7 +17,7 @@ use seeky_core::{
     CancelToken, DocumentFormat, ExtractInput, ExtractLimits, ExtractionService,
     SUPPORTED_EXTENSIONS,
 };
-use seeky_extract::{InProcessExtraction, recipe_version};
+use seeky_extract::{InProcessExtraction, recipe_versions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -35,7 +35,7 @@ const PINS: &[(DocumentFormat, u32, &str)] = &[
     ),
     (
         DocumentFormat::Html,
-        1,
+        2,
         "346e68d2e83109f050fe873907e18c9bba3db033d49f577ffcc074cea00c99d8",
     ),
     (
@@ -45,7 +45,7 @@ const PINS: &[(DocumentFormat, u32, &str)] = &[
     ),
     (
         DocumentFormat::Xlsx,
-        1,
+        2,
         "4fbd28d4b842a3880e5168ebaaf9183796cc5c1f8179006ffc183a8b0d6487b9",
     ),
     (
@@ -70,22 +70,22 @@ const PINS: &[(DocumentFormat, u32, &str)] = &[
     ),
     (
         DocumentFormat::Rtf,
-        1,
+        2,
         "affa8fc945e8237381374d58af4ed109d4b649a41060458b28a61632b687b5a6",
     ),
     (
         DocumentFormat::Epub,
-        1,
+        2,
         "45931c0a3b85834d55385d4ef0adcaebda9f4c7a17bfbcf7cd1be2e1a53d73b5",
     ),
     (
         DocumentFormat::Eml,
-        1,
+        2,
         "60c4ed476314152c99758496dcbefe602c779f2f7c1bfcc4b8f453ab338ae329",
     ),
     (
         DocumentFormat::Mbox,
-        1,
+        2,
         "ce70c8cc80745af9b4e5e78aa33c082567e6a0a6dd14ee87d33cd8c307f358b0",
     ),
     (
@@ -135,7 +135,7 @@ const PINS: &[(DocumentFormat, u32, &str)] = &[
     ),
     (
         DocumentFormat::Image,
-        1,
+        2,
         "986a6eca890e665878b530330ea7b9672bb94307a2d1555fbc471cc532517907",
     ),
 ];
@@ -369,7 +369,8 @@ fn check_pin(
     if *pinned_hash != actual {
         return Err(format!(
             "{}: extracted output changed (hash {actual}) at recipe version {version}; \
-             bump the format in crates/seeky-extract/src/recipe.rs and update the pin, \
+             bump the format (add a change to its list) in \
+             crates/seeky-extract/src/recipe.rs and update the pin, \
              or justify the unchanged version beside the pin (ADR-0091)",
             format.label()
         ));
@@ -389,7 +390,10 @@ fn extract_recipe_pins_match_fixture_output() {
         let path = fixture(&scratch, format)
             .unwrap_or_else(|| panic!("{format:?} has neither a fixture nor an UNPINNED reason"));
         let actual = output_hash(&path, format);
-        if let Err(problem) = check_pin(PINS, format, recipe_version(format), &actual) {
+        // The pin holds the output of a file that can be read: its version is
+        // the first one.
+        let version = recipe_versions(format, "").with_text;
+        if let Err(problem) = check_pin(PINS, format, version, &actual) {
             problems.push(problem);
         }
     }

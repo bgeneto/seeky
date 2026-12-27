@@ -20,10 +20,10 @@
 
 ### Quality
 
-| System | Weighted nDCG@10 | pt | en | cross-lingual | other | Recall@100 | MRR@10 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| baseline | | | | | | | |
-| candidate | | | | | | | |
+| System | Questions | Macro nDCG@10 | Weighted nDCG@10 | pt | en | cross-lingual | other | Recall@100 | MRR@10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| baseline | | | | | | | | | |
+| candidate | | | | | | | | | |
 
 Per-category table, paired differences with 95 % CIs and p-values.
 

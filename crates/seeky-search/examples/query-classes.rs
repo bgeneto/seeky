@@ -3,7 +3,7 @@
 //! Internal measurement tooling for per-class benchmark breakdowns (plan
 //! `2026-12-07-search-relevance-funnel-bottlenecks`, step S1.3). The class
 //! rule table reads one index input, the extension set (`files.ext`, for the
-//! known-item `<name> <ext>` shape), so pass the index's extensions to get the
+//! names of files and paths), so pass the index's extensions to get the
 //! class the engine assigns under the default `QueryConfig`.
 //!
 //! Input on stdin: one `query_id<TAB>query text` per line. Output on stdout:
@@ -22,7 +22,6 @@ fn class_name(class: QueryClass) -> &'static str {
     match class {
         QueryClass::Navigational => "navigational",
         QueryClass::Identifier => "identifier",
-        QueryClass::Conceptual => "conceptual",
         QueryClass::Mixed => "mixed",
     }
 }

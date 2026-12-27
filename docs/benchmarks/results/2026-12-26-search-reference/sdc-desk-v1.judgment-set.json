@@ -1,0 +1,43 @@
+{
+  "compatible_corpus_hashes": [
+    "2a4d7b910b488a30e7d5572dd20f945e75242a1672b80d2d7214a476f1af994f"
+  ],
+  "file_sha256": {
+    "negative_queries.dev.jsonl": "68a9f18c14ccbd45be0c1e1d74e8c83fedefb5661cc734a54b37276e52790450",
+    "negative_queries.test.jsonl": "ea85bdf54751e54933dc14ba8867d3e553611b01a9ffd560080964cf0f01a571",
+    "pools.dev.jsonl": "ac92237f742165e06fcbf89f853eea70e236f547a13750493a1ae5f2bcb10b8a",
+    "pools.test.jsonl": "1a724ab657470bffacaa30523d16b885499de7267a0be27516da1ac5aaf27c88",
+    "qrels.dev.documents.jsonl": "96dfd22d890f653eab539cd53cae4410159f28fe100607bbc2abb2207768480d",
+    "qrels.dev.passages.jsonl": "b2727585e13ea5ddbac245e298e1458c50e4b549321b27352e0d0eaa741b6903",
+    "qrels.test.documents.jsonl": "0449184151afbbc2b5e95a170a1df0d419b52920544d3181be1cf3d4196e45ec",
+    "qrels.test.passages.jsonl": "d4082048c5b9b1f08b526d2040136a3f744015eb5eb8b67ae11c0aed4fce795d",
+    "queries.dev.jsonl": "cdfb7af9a2b8810f167e84215051c4b1fbf7e664590fb549ad0d680a7b25ce5c",
+    "queries.test.jsonl": "6f0fe69137c0d5afe835d707c653b0013dc0fd6df5f7c71f128ab86f10b2308f"
+  },
+  "judgment_set_id": "sdc-desk-v1",
+  "negative_query_counts": {
+    "dev": 52,
+    "test": 52
+  },
+  "query_counts": {
+    "dev": 988,
+    "test": 988
+  },
+  "query_file_sha256": {
+    "dev": "cdfb7af9a2b8810f167e84215051c4b1fbf7e664590fb549ad0d680a7b25ce5c",
+    "negative.dev": "68a9f18c14ccbd45be0c1e1d74e8c83fedefb5661cc734a54b37276e52790450",
+    "negative.test": "ea85bdf54751e54933dc14ba8867d3e553611b01a9ffd560080964cf0f01a571",
+    "test": "6f0fe69137c0d5afe835d707c653b0013dc0fd6df5f7c71f128ab86f10b2308f"
+  },
+  "schema_version": 1,
+  "split_by": "family",
+  "split_seed": "sdc-desk-v1-split-v1",
+  "state": "frozen",
+  "supersedes": null,
+  "test_exposure": "unexposed",
+  "test_pool_system_ids": [
+    "app",
+    "app-meaning",
+    "app-text"
+  ]
+}

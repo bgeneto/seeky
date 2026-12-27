@@ -240,6 +240,7 @@ export function Onboarding({
                 </div>
               ))}
             </dl>
+            <p className="onboarding-lead">{t("search.tour.tips.chips")}</p>
           </div>
         )}
 

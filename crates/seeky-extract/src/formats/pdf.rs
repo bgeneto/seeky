@@ -8,12 +8,13 @@
 
 use crate::blocks::Builder;
 use crate::ocr;
-use crate::read::{read_prefix, read_tail};
-use pdfium_render::prelude::{Pdfium, PdfiumError, PdfiumInternalError};
+use crate::read::{OpenDocument, io_error, read_prefix, read_tail};
+use pdfium_render::prelude::{PdfDocument, Pdfium, PdfiumError, PdfiumInternalError};
 use seeky_core::{
     BlockKind, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
     ExtractedDocument, Extractor, Locator, ParseStage, PartialReason,
 };
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -21,8 +22,12 @@ use std::time::Instant;
 /// `extract.ocr.text_threshold_chars_per_page` (§4.5), owned by SPEC-0009.
 pub(crate) const OCR_TEXT_THRESHOLD_CHARS_PER_PAGE: u32 = 40;
 
-/// Marker every PDF has at the start of the file.
+/// Marker every PDF has at or near the start of the file.
 const PDF_HEADER: &[u8] = b"%PDF-";
+
+/// Where the marker may stand: files with bytes before it exist, and PDFium
+/// reads them (SPEC-0008-R37 (a)).
+const PDF_HEADER_PROBE_BYTES: usize = 1_024;
 
 /// The cross-reference trailer's encryption entry.
 const PDF_ENCRYPT: &[u8] = b"/Encrypt";
@@ -61,10 +66,10 @@ impl Extractor for PdfExtractor {
         // tail's `/Encrypt` is only the library-free hint; PDFium's
         // PasswordError is the authority whenever PDFium is available.
         let declared = std::fs::metadata(input.path)
-            .map_err(|error| crate::read::io_error(&error))?
+            .map_err(|error| io_error(&error))?
             .len();
-        let header = read_prefix(input.path, PDF_HEADER.len() as u64, cancel)?;
-        if !header.starts_with(PDF_HEADER) {
+        let header = read_prefix(input.path, PDF_HEADER_PROBE_BYTES as u64, cancel)?;
+        if !has_signature(&header) {
             return Err(malformed(ParseStage::Open));
         }
         let tail = read_tail(input.path, PDF_TAIL_PROBE_BYTES, cancel)?;
@@ -78,10 +83,20 @@ impl Extractor for PdfExtractor {
             }
             Err(error) => return Err(error),
         };
-        let document = pdfium
-            .load_pdf_from_file(input.path, None)
-            .map_err(|error| classify_load_error(&error))?;
+        open_pdf(pdfium, input.path)?
+            .read(|document| Self::read_pages(document, declared, limits, cancel))
+            .map_err(|kind| ExtractError::Io { kind })?
+    }
+}
 
+impl PdfExtractor {
+    /// The text of the pages that one pass covers.
+    fn read_pages(
+        document: &PdfDocument<'_>,
+        declared: u64,
+        limits: &ExtractLimits,
+        cancel: &CancelToken,
+    ) -> Result<ExtractedDocument, ExtractError> {
         let mut builder = Builder::new(DocumentFormat::Pdf, limits.max_chars);
         builder.set_bytes_read(declared);
         builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
@@ -153,7 +168,8 @@ impl Extractor for PdfExtractor {
                 }
                 builder.block(BlockKind::Paragraph, locator, Some(number), line)?;
             }
-            chars_per_page[usize::try_from(index).unwrap_or(usize::MAX)] = page_chars;
+            chars_per_page[usize::try_from(index).unwrap_or(usize::MAX)] =
+                candidate_chars(&text, page_chars);
             visited = visited.saturating_add(1);
             if builder.deadline_expired() {
                 next_page = Some(number.saturating_add(1));
@@ -183,9 +199,10 @@ impl Extractor for PdfExtractor {
         }
 
         let candidates = ocr::scan_candidates(&chars_per_page, OCR_TEXT_THRESHOLD_CHARS_PER_PAGE);
-        let text_chars: u32 = chars_per_page.iter().copied().sum();
-        if text_chars == 0 && start == 1 {
-            builder.mark_image_only();
+        // SPEC-0008-R37 (b): the pages are pictures, whatever marks stand on
+        // them, so the file goes to OCR instead of being one without text.
+        if without_searchable_text(start, &chars_per_page) {
+            return Err(ExtractError::ImageOnly);
         }
         let normalized = crate::registry::finish(builder, limits, cancel)?;
         if normalized.text.trim().is_empty() {
@@ -193,6 +210,42 @@ impl Extractor for PdfExtractor {
         }
         Ok(normalized)
     }
+}
+
+/// Whether the signature stands in the first 1,024 bytes of `start`, the
+/// beginning of a file.
+pub(crate) fn has_signature(start: &[u8]) -> bool {
+    contains(
+        &start[..start.len().min(PDF_HEADER_PROBE_BYTES)],
+        PDF_HEADER,
+    )
+}
+
+/// How many of a page's characters count when the pages for OCR are chosen: none
+/// without a letter or a digit of any script (SPEC-0008-R37 (b), as in R35).
+fn candidate_chars(text: &str, page_chars: u32) -> u32 {
+    if text.chars().any(char::is_alphanumeric) {
+        page_chars
+    } else {
+        0
+    }
+}
+
+/// Whether a pass from the first page found no page with a letter or a digit. A
+/// later pass says nothing about the whole document.
+fn without_searchable_text(start: u32, chars_per_page: &[u32]) -> bool {
+    start == 1 && chars_per_page.iter().all(|chars| *chars == 0)
+}
+
+/// Open a PDF. PDFium reads its pages from the file when they are used.
+pub(crate) fn open_pdf<'a>(
+    pdfium: &'a Pdfium,
+    path: &Path,
+) -> Result<OpenDocument<PdfDocument<'a>>, ExtractError> {
+    let file = File::open(path).map_err(|error| io_error(&error))?;
+    OpenDocument::load(file, |file| pdfium.load_pdf_from_reader(file, None))
+        .map_err(|kind| ExtractError::Io { kind })?
+        .map_err(|error| classify_load_error(&error))
 }
 
 fn malformed(stage: ParseStage) -> ExtractError {
@@ -312,6 +365,118 @@ mod tests {
                 format: DocumentFormat::Pdf
             }
         );
+    }
+
+    // SPEC-0008-R37 (a). Without the library, a file that passes the signature
+    // check reaches the encryption hint.
+    #[test]
+    fn a_pdf_with_bytes_before_its_signature_is_read() {
+        let directory = std::env::temp_dir().join(format!("seeky-preamble-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let extractor = PdfExtractor::new(std::env::temp_dir().join("missing-pdfium.dll"));
+        let limits = ExtractLimits::for_format(DocumentFormat::Pdf);
+        let refusal = |preamble: usize| {
+            let path = directory.join(format!("{preamble}.pdf"));
+            let mut bytes = vec![b' '; preamble];
+            bytes.extend_from_slice(b"%PDF-1.7\ntrailer << /Encrypt 1 0 R >>\n%%EOF");
+            std::fs::write(&path, bytes).expect("write");
+            let input = ExtractInput {
+                path: &path,
+                format: DocumentFormat::Pdf,
+                class: seeky_core::FileClass::Document,
+            };
+            extractor
+                .extract(&input, &limits, &CancelToken::new())
+                .expect_err("no library")
+        };
+        let encrypted = ExtractError::Encrypted {
+            format: DocumentFormat::Pdf,
+        };
+        // 1,019 is the last place where the whole signature is in 1,024 bytes.
+        for preamble in [0, 3, 27, 1_019] {
+            assert_eq!(refusal(preamble), encrypted, "{preamble} bytes before");
+        }
+        for preamble in [1_020, 4_096] {
+            assert_eq!(
+                refusal(preamble),
+                malformed(ParseStage::Open),
+                "{preamble} bytes before"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    // SPEC-0008-R37 (b): marks are not text, and letters and digits of every
+    // script are.
+    #[test]
+    fn a_pdf_page_without_a_letter_is_a_candidate() {
+        let counted = |page: &str| {
+            candidate_chars(page, u32::try_from(page.chars().count()).expect("length"))
+        };
+        let marks = "\u{2022} \u{2014} \u{2026} ( ) . . . . . . . . . . . . . . . . . . . . .";
+        let pages = [
+            marks,
+            "Renova\u{00e7}\u{00e3}o autom\u{00e1}tica do contrato de arrendamento.",
+            "\u{5408}\u{540c}\u{7eed}\u{7ea6}\u{6761}\u{6b3e}\u{5408}\u{540c}\u{7eed}\u{7ea6}\
+             \u{6761}\u{6b3e}\u{5408}\u{540c}\u{7eed}\u{7ea6}\u{6761}\u{6b3e}\u{5408}\u{540c}\
+             \u{7eed}\u{7ea6}\u{6761}\u{6b3e}\u{5408}\u{540c}\u{7eed}\u{7ea6}\u{6761}\u{6b3e}\
+             \u{5408}\u{540c}\u{7eed}\u{7ea6}\u{6761}\u{6b3e}\u{5408}\u{540c}\u{7eed}\u{7ea6}\
+             \u{6761}\u{6b3e}\u{5408}\u{540c}\u{7eed}\u{7ea6}\u{6761}\u{6b3e}",
+            "12 345 678 901 234 567 890 123 456 789 012 345",
+        ];
+        let chars = pages.map(counted);
+        assert_eq!(chars[0], 0);
+        assert_eq!(
+            ocr::scan_candidates(&chars, OCR_TEXT_THRESHOLD_CHARS_PER_PAGE),
+            vec![1]
+        );
+
+        // A document of such pages only is pictures.
+        assert!(without_searchable_text(1, &[counted(marks), counted("")]));
+        assert!(!without_searchable_text(
+            1,
+            &[counted(marks), counted("- 3 -")]
+        ));
+        // A later pass of a long document says nothing about the whole.
+        assert!(!without_searchable_text(2, &[counted(marks)]));
+    }
+
+    // SPEC-0008 §5.9: PDFium reads the pages one by one. When the file cannot be
+    // read any more, the rest is not taken for empty pages.
+    #[cfg(windows)] // Only there does a lock keep other readers out.
+    #[test]
+    #[cfg_attr(
+        not(feature = "hw-tests"),
+        ignore = "needs a local PDFium library; run with --features hw-tests"
+    )]
+    fn pages_that_cannot_be_read_are_not_taken_for_empty_ones() {
+        let library = std::env::var_os("SEEKY_PDFIUM_DLL").expect("SEEKY_PDFIUM_DLL");
+        // One library serves the whole process; another test may have loaded it.
+        let loaded = Pdfium::bind_to_library(library);
+        let pdfium = loaded.map_or_else(|_| Pdfium::default(), Pdfium::new);
+        let directory = std::env::temp_dir().join(format!("seeky-held-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("four-pages.pdf");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/multi_page.pdf");
+        std::fs::copy(fixture, &path).expect("copy");
+        let limits = ExtractLimits::for_format(DocumentFormat::Pdf);
+        let text = |document: &PdfDocument<'_>| {
+            PdfExtractor::read_pages(document, 0, &limits, &CancelToken::new())
+        };
+
+        let document = open_pdf(&pdfium, &path).expect("open");
+        let other_program = File::options().write(true).open(&path).expect("open");
+        other_program.lock().expect("lock");
+        assert!(document.read(text).is_err());
+        let held = open_pdf(&pdfium, &path).err();
+        assert!(matches!(held, Some(ExtractError::Io { .. })), "{held:?}");
+
+        other_program.unlock().expect("unlock");
+        let document = open_pdf(&pdfium, &path).expect("open");
+        let read = document.read(text).expect("readable").expect("text");
+        assert!(read.text.contains("General context"));
+        drop(document);
+        std::fs::remove_dir_all(&directory).expect("clean");
     }
 
     #[test]

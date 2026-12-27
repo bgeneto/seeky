@@ -12,9 +12,7 @@ use seeky_core::{
     GovernorHint, InferError, NoopEventSink, PowerState, SelectionInputs, SessionConfig,
     select_with,
 };
-pub use seeky_extract::{
-    ImageDecodeCaps, OcrRasterConfig, PageRasterizer, PdfiumRasterizer, decode_image_file,
-};
+pub use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig, SelectionComponent, selection_key};
 
 /// Resolve a benchmark OCR provider policy against a persisted

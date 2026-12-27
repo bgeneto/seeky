@@ -11,7 +11,7 @@ import userEvent from "@testing-library/user-event";
 
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import { makeHit, makeUpdate } from "./search-fixtures.ts";
-import { renderApp, resetApp, settle } from "../support/app.tsx";
+import { renderApp, resetApp, settle, submitQuery } from "../support/app.tsx";
 
 const catalog = en as Record<string, string>;
 
@@ -42,14 +42,9 @@ function headLine(): string | null {
 async function searchWithTwoHits(): Promise<
   ReturnType<typeof renderApp>["fake"]
 > {
-  const user = userEvent.setup();
   const { fake } = renderApp("en");
   await settle();
-  const input = screen.getByPlaceholderText(
-    catalog["search.input.placeholder"],
-  );
-  await user.type(input, "renewal{Enter}");
-  await settle();
+  await submitQuery("renewal");
   act(() => {
     fake.emitSearch(
       0,

@@ -8,6 +8,7 @@ performance claims are accepted only with a reproducible report
 |---|---|
 | [`soak-runbook.md`](soak-runbook.md) | The accelerated and the wall-clock soak (WP-8.2) |
 | [`methodology.md`](methodology.md) | Protocol: datasets, metrics, hardware tiers, budgets, statistics, decision rules |
+| [`decisions.md`](decisions.md) | Which decisions still have a valid measurement behind them, and which have expired (ADR-0105) |
 | [`candidates.md`](candidates.md) | Candidate registry for every bake-off (models, OCR, extractors, index engines, fusion, chunking) |
 | [`judgment-review-prompt.md`](judgment-review-prompt.md) | Versioned instruction for a model reviewer of SDC queries and judgments (ADR-0026) |
 | [`query-drafting-brief.md`](query-drafting-brief.md) | Versioned brief for a model that hand-drafts SDC queries and judgments; its hash goes in `llm_prompt_sha256` |

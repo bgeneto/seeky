@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "renderer_lock_id": "sdc-renderers-desk-v1",
+  "python_requires": ">=3.12,<4",
+  "generator_implementation": "python-stdlib",
+  "formats": [
+    {"format": "json", "writer": "sdc_generator.renderers.data", "recipe": "json-utf8-v1"},
+    {"format": "xml", "writer": "sdc_generator.renderers.data", "recipe": "xml-utf8-v1"},
+    {"format": "csv", "writer": "sdc_generator.renderers.data", "recipe": "csv-utf8-v1"},
+    {"format": "yaml", "writer": "sdc_generator.renderers.data", "recipe": "yaml-utf8-v1"},
+    {"format": "toml", "writer": "sdc_generator.renderers.data", "recipe": "toml-utf8-v1"},
+    {"format": "log", "writer": "sdc_generator.renderers.data", "recipe": "log-utf8-v1"},
+    {"format": "picture", "writer": "sdc_generator.renderers.picture", "recipe": "picture-png-v1"},
+    {"format": "empty-pdf", "writer": "sdc_generator.renderers.picture", "recipe": "empty-pdf-v1"}
+  ],
+  "assets": [
+    {
+      "asset_id": "python-standard-library",
+      "kind": "runtime",
+      "license": "PSF-2.0",
+      "embedded": false,
+      "notice": "Rendering uses only the Python 3.12 standard library; no third-party renderer is installed or bundled."
+    }
+  ],
+  "scan_recipes": {
+    "clean-150dpi-bilevel-png": {
+      "dpi": 150,
+      "page": "A5",
+      "noise": "none",
+      "skew_millidegrees_max": 0,
+      "compression": "png-bilevel-stored",
+      "description": "Clean 150 dpi A5 bilevel page, no skew, no noise, stored-deflate PNG."
+    },
+    "noise-skew-150dpi-bilevel-png": {
+      "dpi": 150,
+      "page": "A5",
+      "noise": "speckle-1-in-1400",
+      "skew_millidegrees_max": 500,
+      "compression": "png-bilevel-stored",
+      "description": "150 dpi A5 bilevel page with at most 0.5 degree skew and deterministic speckle noise."
+    }
+  }
+}

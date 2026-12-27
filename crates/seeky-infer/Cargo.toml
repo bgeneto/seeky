@@ -12,6 +12,8 @@ publish = false
 [features]
 default = []
 hw-tests = []
+# Sessions made up by the tests of other crates; no program asks for it.
+made-up-sessions = []
 
 [dependencies]
 half.workspace = true

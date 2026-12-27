@@ -11,11 +11,13 @@
 use crate::db::{self, EmbeddedUnit, FileRecord, PassageRecord, UnitKind};
 use crate::error::sqlite_to_store_error;
 use crate::generations;
+use crate::high_df::Refresh;
 use crate::lexical_merge::LexicalDeletes;
+use crate::names::NameChanges;
 use crate::root_removal;
 use crate::status_rows::{self, Totals};
 use crate::{
-    CountingPace, FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs,
+    CountingPace, FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs, ocr,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
@@ -24,10 +26,9 @@ use seeky_core::{
     Modality, NewJob, RootId, StoreComponent,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
 
@@ -108,9 +109,12 @@ pub enum WriteCommand {
     /// R20). Replaces the changed pages' prior OCR text and touches no other
     /// file, generation, channel, or instance row (R21).
     CommitOcr(crate::OcrCommit),
-    /// One-shot idempotent backfill of `files.doc_context` and ordinal-0 FTS5
-    /// for existing OCR-transcribed files (ADR-0081, SPEC-0006-R56).
-    BackfillOcrDocContext(Vec<(i64, String)>),
+    /// Replace the dates of one recognized document and number its passages
+    /// when it has no first one, if it is still as it was read
+    /// (SPEC-0006-R56).
+    RepairOcrDocContext(Box<crate::OcrDocContextRepair>),
+    /// Every recognized document had its turn of that repair.
+    MarkOcrDocContextRepaired,
     /// Mark candidate files for encoding repair (`lossy_replacements = 1` when
     /// currently `0`) and enqueue their fast-lane re-extraction jobs in one
     /// transaction (ADR-0087, SPEC-0006-R58).
@@ -127,6 +131,13 @@ pub enum WriteCommand {
     /// (`short_document_backfill_v1`) as completed in `store_meta`
     /// (ADR-0090, SPEC-0008-R35).
     MarkShortDocumentBackfillDone,
+    /// One batch of the one-time repair of an older index: give at most
+    /// `max_files` files their identity, and set the mark when none is left
+    /// (SPEC-0006-R71). `file_identity_repair_needed` says whether more is left.
+    RepairFileIdentities {
+        /// Files that one transaction repairs at most.
+        max_files: usize,
+    },
     /// Delete one file and every derived unit.
     DeleteFile(FileId),
     /// Finish every job and delete every file row for one root-relative path in
@@ -235,7 +246,8 @@ pub enum WriteCommand {
     RecordRootExtractRecipes {
         /// Root identifier.
         root_id: String,
-        /// Canonical JSON `{label: version}` table.
+        /// Canonical JSON `{name: [with_text, without_text]}` table
+        /// (SPEC-0008-R38).
         recipes: String,
     },
     /// Unregister a root.
@@ -269,13 +281,6 @@ pub enum WriteCommand {
         /// Most orphan records (or backfilled cache rows) per batch.
         limit: u32,
     },
-    /// Delete the files of one root that are not in `keep`.
-    PruneMissing {
-        /// Root identifier.
-        root_id: String,
-        /// Absolute paths that still exist.
-        keep: Vec<PathBuf>,
-    },
     /// Return up to `pages` freelist pages to the filesystem (SPEC-0007-R54).
     /// Issued by idle maintenance after a cache-orphan sweep or generation GC;
     /// `auto_vacuum = INCREMENTAL` is set when a v11 database is created.
@@ -306,7 +311,11 @@ pub enum WriteCommand {
     /// Build the missing or stale high-DF sets on the writer connection
     /// (ADR-0095). Derived data only: changes no index row and does not
     /// advance `commit_seq`.
-    WarmHighDf,
+    WarmHighDf {
+        /// A set of any other number of passages is stale, and not only one
+        /// that is 20% away (SPEC-0002-R70).
+        exact: bool,
+    },
     /// Checkpoint and refresh the clean-shutdown stamp after an idle tick
     /// (ADR-0095). Writes only the `.clean-shutdown` sidecar; changes no
     /// database row and does not advance `commit_seq`.
@@ -332,6 +341,18 @@ pub enum WriteCommand {
     /// Remove index rows whose unit no longer exists, after a deferred page
     /// check (SPEC-0006-R61).
     PruneDeadRows,
+    /// Remove at most `max_entries` vector entries of data files, which an
+    /// older version made (SPEC-0006-R81). [`crate::Store::data_vectors_left`]
+    /// says whether some are left. While not every file has its status row, it
+    /// makes rows instead.
+    RemoveDataVectors {
+        /// Entries after which the step ends.
+        max_entries: usize,
+    },
+    /// Run the schema steps that waited for the page check (SPEC-0006-R63,
+    /// R80), each in a transaction of its own. Changes no row of a file and
+    /// does not advance `commit_seq`.
+    UpgradeSchema,
 }
 
 impl WriteCommand {
@@ -345,8 +366,9 @@ impl WriteCommand {
             Self::CacheEmbeddings { entries, .. } => 1 + entries.len(),
             Self::EnqueueJobs(jobs) => 1 + jobs.len(),
             Self::Settings(pairs) => 1 + pairs.len(),
-            Self::PruneMissing { keep, .. } => 1 + keep.len(),
             Self::RemovePaths { rel_paths, .. } => 1 + rel_paths.len(),
+            // So that two of these never share a transaction.
+            Self::RemoveDataVectors { max_entries } => *max_entries,
             _ => 1,
         }
     }
@@ -370,13 +392,58 @@ impl<T> Pending<T> {
             Err(_) => Err(StoreError::WriterClosed),
         }
     }
+
+    /// Wait for at most `timeout`. `None` means that the submission is not
+    /// resolved yet; the writer still runs it.
+    pub(crate) fn wait_timeout(self, timeout: Duration) -> Option<Result<T>> {
+        match self.receiver.recv_timeout(timeout) {
+            Ok(result) => Some(result),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Err(StoreError::WriterClosed)),
+        }
+    }
+}
+
+/// The pause of a full disk (SPEC-0006-R15).
+///
+/// One number: odd while writes are paused, and larger after every
+/// [`Self::resume`]. So a refusal can tell whether writes were resumed since its
+/// transaction began: it then says nothing about the disk as it is now.
+#[derive(Debug, Default)]
+pub(crate) struct WritePause(AtomicU64);
+
+impl WritePause {
+    pub(crate) fn is_on(&self) -> bool {
+        self.0.load(Ordering::SeqCst) % 2 == 1
+    }
+
+    /// What a transaction that begins now gives to [`Self::refused`]; `None`
+    /// while writes are paused.
+    fn begin(&self) -> Option<u64> {
+        let now = self.0.load(Ordering::SeqCst);
+        now.is_multiple_of(2).then_some(now)
+    }
+
+    /// The disk refused a transaction. Returns whether that paused the writes.
+    fn refused(&self, begun: u64) -> bool {
+        let paused = begun + 1;
+        self.0
+            .compare_exchange(begun, paused, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    pub(crate) fn resume(&self) {
+        // The next even number.
+        let next = |now: u64| (now | 1) + 1;
+        self.0.update(Ordering::SeqCst, Ordering::SeqCst, next);
+    }
 }
 
 /// Cheap cloneable handle that submits work to the writer actor.
 #[derive(Clone)]
 pub struct WriterHandle {
     pub(crate) sender: SyncSender<StoreMessage>,
-    pub(crate) paused: Arc<AtomicBool>,
+    pub(crate) pause: Arc<WritePause>,
 }
 
 impl WriterHandle {
@@ -387,7 +454,7 @@ impl WriterHandle {
     /// `WritesPaused` after a full-disk failure until
     /// [`crate::Store::resume_writes`], `WriterClosed` when the thread is gone.
     pub fn submit(&self, command: WriteCommand) -> Result<Pending<ChangeSeq>> {
-        if self.paused.load(Ordering::SeqCst) {
+        if self.pause.is_on() {
             return Err(StoreError::WritesPaused);
         }
         let (reply, receiver) = std::sync::mpsc::channel();
@@ -395,6 +462,26 @@ impl WriterHandle {
             .send(StoreMessage::Command(Box::new(command), reply))
             .map_err(|_| StoreError::WriterClosed)?;
         Ok(Pending { receiver })
+    }
+
+    /// Submit a command that may be left out: `None` when the queue is full.
+    ///
+    /// # Errors
+    ///
+    /// As [`WriterHandle::submit`].
+    pub(crate) fn try_submit(&self, command: WriteCommand) -> Result<Option<Pending<ChangeSeq>>> {
+        if self.pause.is_on() {
+            return Err(StoreError::WritesPaused);
+        }
+        let (reply, receiver) = std::sync::mpsc::channel();
+        match self
+            .sender
+            .try_send(StoreMessage::Command(Box::new(command), reply))
+        {
+            Ok(()) => Ok(Some(Pending { receiver })),
+            Err(TrySendError::Full(_)) => Ok(None),
+            Err(TrySendError::Disconnected(_)) => Err(StoreError::WriterClosed),
+        }
     }
 }
 
@@ -415,6 +502,8 @@ struct UnitDelta {
     queue_changed: bool,
     /// Files whose status row may have changed; applied with the command.
     status: status_rows::Changes,
+    /// What the table of names has to read again (SPEC-0006-R77).
+    names: NameChanges,
     /// Deleted full-text rows of the whole transaction, not only of this unit.
     lexical: LexicalDeletes,
 }
@@ -436,6 +525,7 @@ impl UnitDelta {
         }
         self.recount |= other.recount;
         self.queue_changed |= other.queue_changed;
+        self.names.add(other.names);
         self.lexical = other.lexical;
     }
 }
@@ -444,7 +534,8 @@ impl UnitDelta {
 pub(crate) struct WriterState {
     conn: Connection,
     commit_seq: u64,
-    paused: bool,
+    /// When the current transaction began (R15).
+    begun: u64,
     /// One-shot full-volume fault injected by a test hook.
     fail_sqlite_full: bool,
     /// Exact totals, so that no commit scans a table. `None` while the store
@@ -521,12 +612,15 @@ fn next_message(
 }
 
 fn count_step(inner: &StoreInner, state: &mut WriterState) {
-    if inner.checks.pages_pending() || inner.paused.load(Ordering::SeqCst) {
+    if inner.checks.pages_pending() || inner.pause.is_on() {
         state.counting.schedule(COUNTING_BLOCKED);
         return;
     }
     let started = Instant::now();
-    match status_rows::step(&state.conn, state.counting.pace.budget()) {
+    let step = status_rows::step(&state.conn, state.counting.pace.budget());
+    // Also when the step failed: the upgrade is the first thing it does.
+    announce_page_versions(inner, &state.conn);
+    match step {
         // Half of the time is left to whoever else wants the disk.
         Ok(true) => state.counting.schedule(started.elapsed()),
         Ok(false) => {
@@ -550,6 +644,18 @@ fn count_step(inner: &StoreInner, state: &mut WriterState) {
                 at_latest: again,
             });
         }
+    }
+}
+
+/// Tell the subscribers once that an upgrade after the open gave the store the
+/// version of each page (SPEC-0006-R80).
+fn announce_page_versions(inner: &StoreInner, conn: &Connection) {
+    if !inner.page_versions.load(Ordering::SeqCst)
+        && crate::schema::read_user_version(conn)
+            .is_ok_and(|version| version >= crate::schema::PAGE_VERSIONS_SCHEMA)
+    {
+        inner.page_versions.store(true, Ordering::SeqCst);
+        inner.emit(&StorageEvent::PageVersionsReady);
     }
 }
 
@@ -773,16 +879,18 @@ fn process_batch(
         return Vec::new();
     }
     // `PRAGMA incremental_vacuum` and `PRAGMA shrink_memory` run outside a
-    // write transaction (SPEC-0007-R54, ADR-0071), and a merge step is one of its
-    // own (SPEC-0006-R67). None changes data or advances `commit_seq`.
+    // write transaction (SPEC-0007-R54, ADR-0071), and a merge step or a schema
+    // step is one of its own (SPEC-0006-R67, R80). None changes data or advances
+    // `commit_seq`.
     let (maintenance, batch): (Vec<_>, Vec<_>) = batch.into_iter().partition(|flight| {
         matches!(
             flight.command,
             WriteCommand::IncrementalVacuum { .. }
                 | WriteCommand::MergeLexical { .. }
                 | WriteCommand::ShrinkMemory
-                | WriteCommand::WarmHighDf
+                | WriteCommand::WarmHighDf { .. }
                 | WriteCommand::StampClean
+                | WriteCommand::UpgradeSchema
         )
     });
     for flight in maintenance {
@@ -799,10 +907,15 @@ fn process_batch(
             }
             // The memo reads the lexical index and writes a row, so it waits for
             // the page check, which asks for it again (SPEC-0006-R61).
-            WriteCommand::WarmHighDf if inner.checks.pages_pending() => Ok(()),
-            WriteCommand::WarmHighDf => {
+            WriteCommand::WarmHighDf { .. } if inner.checks.pages_pending() => Ok(()),
+            WriteCommand::WarmHighDf { exact } => {
                 let started = std::time::Instant::now();
-                let result = inner.high_df.refresh_active(&state.conn);
+                let refresh = if *exact {
+                    Refresh::Changed
+                } else {
+                    Refresh::Grown
+                };
+                let result = inner.high_df.refresh_active(&state.conn, refresh);
                 tracing::debug!(
                     target: "seeky::startup",
                     step = "store.high_df_warm",
@@ -810,6 +923,13 @@ fn process_batch(
                     ok = result.is_ok(),
                     "asynchronous high-DF warm finished"
                 );
+                result
+            }
+            // An upgrade never runs on unchecked pages (ADR-0117).
+            WriteCommand::UpgradeSchema if inner.checks.pages_pending() => Ok(()),
+            WriteCommand::UpgradeSchema => {
+                let result = status_rows::prepare(&state.conn);
+                announce_page_versions(inner, &state.conn);
                 result
             }
             WriteCommand::StampClean if !inner.checks.settled() => {
@@ -876,16 +996,13 @@ fn process_batch(
         commit_seq = state.commit_seq
     );
     let _entered = span.enter();
-    if state.paused && !inner.paused.load(Ordering::SeqCst) {
-        // `resume_writes` cleared the store-level pause.
-        state.paused = false;
-    }
-    if state.paused || inner.paused.load(Ordering::SeqCst) {
+    let Some(begun) = inner.pause.begin() else {
         for flight in batch {
             let _ = flight.reply.send(Err(StoreError::WritesPaused));
         }
         return Vec::new();
-    }
+    };
+    state.begun = begun;
 
     if let Err(error) = state.conn.execute_batch("BEGIN IMMEDIATE") {
         let failure = sqlite_to_store_error(error);
@@ -1063,7 +1180,7 @@ fn process_batch(
                     );
                 }
                 if lexical_rebuilt {
-                    if let Err(error) = inner.high_df.refresh_active_forced(&state.conn) {
+                    if let Err(error) = inner.high_df.refresh_active(&state.conn, Refresh::Forced) {
                         tracing::debug!(
                             target: "seeky::store",
                             error = %error,
@@ -1071,7 +1188,7 @@ fn process_batch(
                         );
                     }
                 } else if lifecycle_changed
-                    && let Err(error) = inner.high_df.refresh_active(&state.conn)
+                    && let Err(error) = inner.high_df.refresh_active(&state.conn, Refresh::Grown)
                 {
                     tracing::debug!(
                         target: "seeky::store",
@@ -1106,9 +1223,13 @@ fn process_batch(
                 // collection released go now instead of waiting for the next
                 // idle tick (SPEC-0007-R54). Bounded, so a large removal never
                 // blocks the writer thread.
-                if let Err(error) =
-                    incremental_vacuum(&state.conn, VACUUM_AFTER_DELETE_PAGES, inner)
-                {
+                if let Err(error) = {
+                    let pages = inner
+                        .hooks
+                        .vacuum_after_delete_pages
+                        .unwrap_or(VACUUM_AFTER_DELETE_PAGES);
+                    incremental_vacuum(&state.conn, pages, inner)
+                } {
                     tracing::debug!(
                         target: "seeky::store",
                         error = %error,
@@ -1159,9 +1280,7 @@ fn fail_batch(
     batch: Vec<(InFlight, Result<()>)>,
     error: &StoreError,
 ) {
-    if matches!(error, StoreError::DiskFull) {
-        state.paused = true;
-        inner.paused.store(true, Ordering::SeqCst);
+    if matches!(error, StoreError::DiskFull) && inner.pause.refused(state.begun) {
         inner.emit(&StorageEvent::DiskFull);
     }
     for (flight, _) in batch {
@@ -1285,6 +1404,9 @@ fn commit_batch(
         return Err(StoreError::WriterClosed);
     }
     inner.announce_commit(crate::CommitStep::Committing);
+    // Before a reader can see the commit. When it fails, the files are read
+    // once more than needed.
+    inner.folded_filenames.note(new_seq.0, &delta.names);
     if let Err(error) = state.conn.execute_batch("COMMIT") {
         return Err(sqlite_to_store_error(error));
     }
@@ -1314,14 +1436,14 @@ fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
     if inner.checks.pages_pending() {
         return;
     }
+    let begun = inner.pause.begin();
     if let Err(error) =
         generations::apply_outbox(&state.conn, &inner.index_dir, applier.as_ref(), &|| {
             inner.exit.stopping()
         })
         && matches!(error, StoreError::DiskFull)
+        && begun.is_some_and(|begun| inner.pause.refused(begun))
     {
-        state.paused = true;
-        inner.paused.store(true, Ordering::SeqCst);
         inner.emit(&seeky_core::StorageEvent::DiskFull);
     }
     // Otherwise the outbox keeps the work; the next open replays it (R17).
@@ -1349,6 +1471,7 @@ fn apply_one(
             file,
             passages,
             None,
+            TextOf::Document,
             jobs_done,
             touched,
             touched_vectors,
@@ -1368,6 +1491,7 @@ fn apply_one(
                 file,
                 passages,
                 Some(coverage),
+                TextOf::Document,
                 jobs_done,
                 touched,
                 touched_vectors,
@@ -1405,6 +1529,8 @@ fn apply_one(
                 .map(|instance| instance.id)
                 .collect();
             delta.status.recount(commit.file_id);
+            // The first passage and the identity may change.
+            delta.names.files.insert(commit.file_id);
             delta.passages += crate::ocr::commit(
                 conn,
                 commit,
@@ -1417,7 +1543,7 @@ fn apply_one(
             )?;
             Ok(())
         }
-        WriteCommand::BackfillOcrDocContext(updates) => {
+        WriteCommand::RepairOcrDocContext(repair) => {
             let live = live_instances(conn)?;
             let lexical: Vec<i64> = live
                 .iter()
@@ -1426,14 +1552,33 @@ fn apply_one(
                 })
                 .map(|instance| instance.id)
                 .collect();
-            crate::ocr::backfill_doc_context(
+            delta.status.recount(repair.file_id());
+            delta.names.files.insert(repair.file_id());
+            let job = crate::ocr::repair_doc_context(
                 conn,
-                updates,
+                repair,
                 &lexical,
+                &live,
                 touched_vectors,
+                outbox,
+                &mut delta.vectors,
                 &mut delta.lexical,
-            )
+            )?;
+            match job {
+                Some(job) => enqueue_jobs(conn, &[job], delta),
+                None => Ok(()),
+            }
         }
+        // Like the memo, it waits for the page check (SPEC-0007-R64).
+        WriteCommand::RepairFileIdentities { .. } if inner.checks.pages_pending() => Ok(()),
+        WriteCommand::RepairFileIdentities { max_files } => db::repair_file_identities(
+            conn,
+            active_text_chunking(conn)?,
+            inner.config.one_reading,
+            *max_files,
+            &mut delta.names.files,
+        ),
+        WriteCommand::MarkOcrDocContextRepaired => crate::ocr::mark_doc_context_repaired(conn),
         WriteCommand::PrepareEncodingBackfill { file_ids, jobs } => {
             db::mark_files_need_encoding_repair(conn, file_ids)?;
             enqueue_jobs(conn, jobs, delta)
@@ -1643,6 +1788,7 @@ fn apply_one(
             Ok(())
         }
         WriteCommand::AddRoot { path } => {
+            delta.names.roots = true;
             let root = db::insert_root(conn, path)?;
             if root_removal::forget(conn, &root)? {
                 // As if the removal had ended and the folder were new.
@@ -1660,10 +1806,12 @@ fn apply_one(
             delta.queue_changed = true;
             let files = file_ids_of_root(conn, id)?;
             delete_files_of_root(conn, &files, touched, touched_vectors, outbox, delta)?;
+            delta.names.roots = true;
             delete_empty_root(conn, id)
         }
         WriteCommand::RecordRootRemoval { id } => {
             delta.queue_changed = true;
+            delta.names.roots = true;
             root_removal::record(conn, id)
         }
         WriteCommand::FinishRootRemovals { max_passages } => {
@@ -1676,6 +1824,7 @@ fn apply_one(
             if !root_removal::next_files(conn, &root, 1)?.is_empty() {
                 return Ok(());
             }
+            delta.names.roots = true;
             match delete_empty_root(conn, &root) {
                 // An older version may have removed it already.
                 Err(StoreError::NotFound(_)) => root_removal::forget(conn, &root).map(|_| ()),
@@ -1698,15 +1847,12 @@ fn apply_one(
             );
             Ok(())
         }
-        WriteCommand::PruneMissing { root_id, keep } => {
-            delta.queue_changed = true;
-            prune_missing(conn, root_id, keep, touched, touched_vectors, outbox, delta)
-        }
         WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(conn, *pages, inner),
         // Handled in the maintenance partition, outside any write transaction.
-        WriteCommand::WarmHighDf | WriteCommand::StampClean | WriteCommand::MergeLexical { .. } => {
-            Ok(())
-        }
+        WriteCommand::WarmHighDf { .. }
+        | WriteCommand::StampClean
+        | WriteCommand::MergeLexical { .. }
+        | WriteCommand::UpgradeSchema => Ok(()),
         WriteCommand::ShrinkMemory => conn
             .execute_batch("PRAGMA shrink_memory;")
             .map_err(sqlite_to_store_error),
@@ -1717,6 +1863,17 @@ fn apply_one(
         }
         WriteCommand::RebuildLexicalInstance(instance) => {
             crate::schema::recreate_lexical_instance(conn, *instance, &|| inner.checks.cancelled())
+        }
+        // It reads the rows and the vectors, so it waits for the page check
+        // (SPEC-0007-R64).
+        WriteCommand::RemoveDataVectors { .. } if inner.checks.pages_pending() => Ok(()),
+        WriteCommand::RemoveDataVectors { max_entries } => {
+            if status_rows::kept(conn)?
+                && status_rows::count_files(conn, inner.hooks.counting.budget())?
+            {
+                remove_data_vectors(conn, *max_entries, touched_vectors, outbox, delta)?;
+            }
+            Ok(())
         }
         WriteCommand::PruneDeadRows => {
             let pruned = db::prune_dead_vectors(conn)?;
@@ -1942,6 +2099,10 @@ fn rename_prefix(
     }
     let root_path = db::root_path(conn, root_id)?;
     let moving = files_under_rel_path(conn, root_id, from)?;
+    if moving.is_empty() {
+        // A rename told twice: the rows are at the destination already.
+        return Ok(());
+    }
     let moving_ids: BTreeSet<i64> = moving.iter().map(|(id, _)| *id).collect();
     for (id, _) in files_under_rel_path(conn, root_id, to)? {
         if !moving_ids.contains(&id) {
@@ -1987,11 +2148,11 @@ fn rename_prefix(
 }
 
 /// Point one file row at a new path, keeping its `FileId`, passages, vectors,
-/// and OCR rows (SPEC-0007-R23, R28, R52). A row already at the destination
-/// (a rename over an indexed file) is deleted first, releasing its cache keys
-/// as orphans; `doc_id` follows the path hash so a new file at the old path
-/// never collides on `files.doc_id`. `root_id`, when given, moves the row to
-/// another root (SPEC-0007-R52 cross-root move).
+/// OCR rows, and ended jobs (SPEC-0007-R23, R28, R52). A row already at the
+/// destination (a rename over an indexed file) is deleted first, releasing its
+/// cache keys as orphans; `doc_id` follows the path hash so a new file at the
+/// old path never collides on `files.doc_id`. `root_id`, when given, moves the
+/// row to another root (SPEC-0007-R52 cross-root move).
 #[allow(clippy::too_many_arguments)]
 fn rename_file(
     conn: &Connection,
@@ -2032,19 +2193,32 @@ fn rename_file(
         // The row is kept under the root's id.
         status_rows::forget_file(conn, id.0)?;
     }
-    let changed = conn
-        .execute(
-            "UPDATE files SET root_id = COALESCE(?1, root_id), rel_path = ?2, path = ?3,
+    let old: Option<(String, String)> = conn
+        .prepare_cached("SELECT root_id, rel_path FROM files WHERE id = ?1")
+        .and_then(|mut statement| {
+            statement
+                .query_row([id.0], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
+        .map_err(sqlite_to_store_error)?;
+    let Some((old_root, old_rel_path)) = old else {
+        return Err(StoreError::NotFound(EntityKind::File));
+    };
+    jobs::take_ended_along(
+        conn,
+        (&old_root, &old_rel_path),
+        (root_id.unwrap_or(&old_root), rel_path),
+    )?;
+    conn.execute(
+        "UPDATE files SET root_id = COALESCE(?1, root_id), rel_path = ?2, path = ?3,
                     doc_id = ?4, title = ?5, ext = ?6
              WHERE id = ?7",
-            params![root_id, rel_path, path, doc_id, title, ext, id.0],
-        )
-        .map_err(sqlite_to_store_error)?;
-    if changed == 0 {
-        return Err(StoreError::NotFound(EntityKind::File));
-    }
+        params![root_id, rel_path, path, doc_id, title, ext, id.0],
+    )
+    .map_err(sqlite_to_store_error)?;
     touched.insert(id.0);
     delta.status.refresh(id.0);
+    delta.names.files.insert(id.0);
     Ok(())
 }
 
@@ -2073,7 +2247,7 @@ fn building_generation_low_disk(
     Ok((free < inner.config.min_free_bytes).then_some(free))
 }
 
-fn active_text_chunking(conn: &Connection) -> Result<i64> {
+pub(crate) fn active_text_chunking(conn: &Connection) -> Result<i64> {
     let id: Option<i64> = conn
         .query_row(
             "SELECT chunking_id FROM generations
@@ -2180,6 +2354,15 @@ fn recipe_version(file: &FileRecord) -> Option<i64> {
     file.extract_recipe.map(|recipe| i64::from(recipe.version))
 }
 
+/// What the text of a commit is of its document (SPEC-0006-R71).
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TextOf {
+    /// The document, as far as the coverage says.
+    Document,
+    /// One range of it: the commit reads in parts.
+    OneRange,
+}
+
 /// Append one extraction range to an existing partial file (ADR-0058).
 ///
 /// The range's passages carry offsets relative to its own text. This function
@@ -2214,6 +2397,7 @@ fn commit_file_segment(
             file,
             passages,
             Some(coverage),
+            TextOf::OneRange,
             jobs_done,
             touched,
             touched_vectors,
@@ -2307,9 +2491,7 @@ fn commit_file_segment(
         merged.push(passage);
     }
     // The full document is no longer stored; the preview is reconstructed from
-    // these passages. The file record keeps this range's content for its hash.
-    let mut merged_file = file.clone();
-    merged_file.content = file.content.clone();
+    // these passages.
     let old_coverage = conn
         .query_row(
             "SELECT chars_indexed, chars_total, pages_indexed, pages_total
@@ -2344,9 +2526,10 @@ fn commit_file_segment(
     }
     commit_file(
         conn,
-        &merged_file,
+        file,
         &merged,
         Some(&merged_coverage),
+        TextOf::OneRange,
         jobs_done,
         touched,
         touched_vectors,
@@ -2361,6 +2544,7 @@ fn commit_file(
     file: &FileRecord,
     passages: &[PassageRecord],
     coverage: Option<&Coverage>,
+    text_of: TextOf,
     jobs_done: &[JobId],
     touched: &mut BTreeSet<i64>,
     touched_vectors: &mut BTreeSet<i64>,
@@ -2384,6 +2568,8 @@ fn commit_file(
         .optional()
         .map_err(sqlite_to_store_error)?;
     if let Some(id) = existing {
+        delta.queue_changed |=
+            jobs::renew_semantic(conn, &file.root_id, &rel_path, crate::schema::now_ms())?;
         // SPEC-0009-R20: a metadata-only fast-lane update for an image-only
         // document that already carries OCR provenance must preserve its
         // `files.id`, `ocr_files`, `ocr_pages`, and `source = 'ocr'` passages
@@ -2401,12 +2587,23 @@ fn commit_file(
                 .map_err(sqlite_to_store_error)?
                 .is_some();
         if preserve_ocr {
+            // Decided by the stamps and not by the file: a file that was also
+            // touched or changed gets the new stamp too (SPEC-0009-R33).
+            let replaces_stale_stamp = conn
+                .query_row(
+                    "SELECT COALESCE(extract_version, 1) < ?2 FROM files WHERE id = ?1",
+                    params![id, recipe_version(file)],
+                    |row| row.get::<_, Option<bool>>(0),
+                )
+                .map_err(sqlite_to_store_error)?;
+            if replaces_stale_stamp == Some(true) {
+                ocr::forget_failures(conn, id)?;
+            }
             conn.execute(
                 "UPDATE files
                     SET title = ?2, ext = ?3, size = ?4, modified = ?5,
-                        modified_ns = ?6, file_key = ?7, content_hash = ?8,
-                        simhash = ?9, language = ?10, indexed_at = ?11,
-                        extract_format = ?12, extract_version = ?13
+                        modified_ns = ?6, file_key = ?7, language = ?8, indexed_at = ?9,
+                        extract_format = ?10, extract_version = ?11
                   WHERE id = ?1",
                 params![
                     id,
@@ -2416,8 +2613,6 @@ fn commit_file(
                     file.modified,
                     file.modified_ns,
                     file.file_key,
-                    blake3::hash(file.content.as_bytes()).as_bytes().as_slice(),
-                    document_simhash(&file.content) as i64,
                     file.language,
                     db::now_secs(),
                     recipe_format(file),
@@ -2425,6 +2620,8 @@ fn commit_file(
                 ],
             )
             .map_err(sqlite_to_store_error)?;
+            // The text stays, so this changes only when the size does.
+            db::write_passage_identity(conn, active_text_chunking(conn)?, id)?;
             for job_id in jobs_done {
                 jobs::finish(
                     conn,
@@ -2437,6 +2634,7 @@ fn commit_file(
                 )?;
             }
             delta.status.refresh(id);
+            delta.names.files.insert(id);
             return Ok(());
         }
         delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
@@ -2449,6 +2647,11 @@ fn commit_file(
         .filter(|instance| instance.kind == IndexKind::Lexical && instance.location == "sqlite")
         .map(|instance| instance.id)
         .collect();
+
+    // SPEC-0006-R71: only a text that was read whole has the hash of its text.
+    // It is decided here, so that no caller can forget it.
+    let whole = text_of == TextOf::Document && coverage.is_none_or(|coverage| coverage.complete);
+    let hashed_text = (whole && !passages.is_empty()).then_some(file.content.as_str());
 
     conn.execute(
         "INSERT INTO files(
@@ -2468,8 +2671,8 @@ fn commit_file(
             file.modified,
             file.modified_ns,
             file.file_key,
-            blake3::hash(file.content.as_bytes()).as_bytes().as_slice(),
-            document_simhash(&file.content) as i64,
+            hashed_text.map(|text| blake3::hash(text.as_bytes()).as_bytes().to_vec()),
+            hashed_text.map(|text| document_simhash(text) as i64),
             file.language,
             file.doc_context,
             i64::from(file.lossy_replacements),
@@ -2568,9 +2771,13 @@ fn commit_file(
             touched_vectors.insert(*instance);
         }
     }
+    if !whole && !passages.is_empty() {
+        db::write_passage_identity(conn, chunking_id, file_id)?;
+    }
     delta.files += 1;
     delta.passages += i64::try_from(passages.len()).unwrap_or(0);
     delta.status.recount(file_id);
+    delta.names.files.insert(file_id);
     for id in jobs_done {
         jobs::finish(
             conn,
@@ -2725,6 +2932,55 @@ fn prune_removed_embedding_cache(
         }
         crate::cache_orphans::prune_if_unreferenced(conn, space_key, embed_key)?;
         crate::cache_orphans::forget(conn, space_key, embed_key)?;
+    }
+    Ok(())
+}
+
+/// Delete the vectors of data files, at most `max_entries` of them, the way
+/// every removed vector goes: outbox, counts, cache keys, status rows.
+fn remove_data_vectors(
+    conn: &Connection,
+    max_entries: usize,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
+) -> Result<()> {
+    let live = live_instances(conn)?;
+    let vector_instances = all_vector_instances(conn)?;
+    // A passage has at most one entry in each instance.
+    let mut room = (max_entries / vector_instances.len().max(1)).max(1);
+    for (generation, file) in status_rows::data_files_with_vectors(conn, room)? {
+        if room == 0 {
+            break;
+        }
+        let passages: Vec<i64> = conn
+            .prepare_cached(&format!("{} LIMIT ?3", db::INDEXED_PASSAGES_SQL))
+            .and_then(|mut statement| {
+                statement
+                    .query_map(
+                        params![generation, file, i64::try_from(room).unwrap_or(i64::MAX)],
+                        |row| row.get(0),
+                    )?
+                    .collect()
+            })
+            .map_err(sqlite_to_store_error)?;
+        for &passage in &passages {
+            delete_unit_vectors_tracked(
+                conn,
+                UnitKind::Passage,
+                passage,
+                &live,
+                &vector_instances,
+                touched_vectors,
+                outbox,
+                &mut delta.vectors,
+                None,
+            )?;
+        }
+        room = room.saturating_sub(passages.len());
+        // Also when the row named vectors that are gone: it is then corrected,
+        // and the file is not asked again.
+        delta.status.recount(file);
     }
     Ok(())
 }
@@ -2988,37 +3244,7 @@ fn delete_file_with(
     delta.files -= i64::try_from(deleted).unwrap_or(0);
     delta.passages -= i64::try_from(passages.len()).unwrap_or(0);
     touched.insert(file_id);
-    Ok(())
-}
-
-fn prune_missing(
-    conn: &Connection,
-    root_id: &str,
-    keep: &[PathBuf],
-    touched: &mut BTreeSet<i64>,
-    touched_vectors: &mut BTreeSet<i64>,
-    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
-    delta: &mut UnitDelta,
-) -> Result<()> {
-    let keep: std::collections::HashSet<String> = keep
-        .iter()
-        .map(|path| path.to_string_lossy().to_string())
-        .collect();
-    let existing: Vec<(i64, String)> = {
-        let mut statement = conn
-            .prepare("SELECT id, path FROM files WHERE root_id = ?1")
-            .map_err(sqlite_to_store_error)?;
-        statement
-            .query_map(params![root_id], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?
-    };
-    for (id, path) in existing {
-        if !keep.contains(&path) {
-            delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
-        }
-    }
+    delta.names.files.insert(file_id);
     Ok(())
 }
 
@@ -3151,12 +3377,18 @@ fn commit_embeddings(
         // file changed while it was in flight) names units that are gone; a
         // vector for them would be a leak, and a reused id would inherit it.
         // The entry is skipped and the batch is superseded (see above).
-        let owner_sql = match entry.unit {
-            seeky_core::UnitRef::Passage(_) => {
-                "SELECT file_id, chunking_id FROM passages WHERE id = ?1"
-            }
-            seeky_core::UnitRef::Visual(_) => {
-                "SELECT file_id, NULL FROM visual_units WHERE id = ?1"
+        let (kind, owner_sql) = match entry.unit {
+            seeky_core::UnitRef::Passage(_) => (
+                UnitKind::Passage,
+                "SELECT file_id, chunking_id FROM passages WHERE id = ?1",
+            ),
+            seeky_core::UnitRef::Visual(_) => (
+                UnitKind::Visual,
+                "SELECT file_id, NULL FROM visual_units WHERE id = ?1",
+            ),
+            // A file without a passage has nothing to embed.
+            seeky_core::UnitRef::File(_) => {
+                return Err(StoreError::NotFound(EntityKind::Passage));
             }
         };
         let owner: Option<(i64, Option<i64>)> = conn
@@ -3201,10 +3433,7 @@ fn commit_embeddings(
             // (SPEC-0007 §5.5, R24).
             let embed_key = *blake3::hash(entry.input.as_bytes()).as_bytes();
             write_cache(conn, &space_key, &embed_key, &entry.values)?;
-            let unit_kind_str = match entry.unit {
-                seeky_core::UnitRef::Passage(_) => UnitKind::Passage.as_str(),
-                seeky_core::UnitRef::Visual(_) => UnitKind::Visual.as_str(),
-            };
+            let unit_kind_str = kind.as_str();
             let inserted = conn
                 .prepare_cached(
                     "INSERT OR IGNORE INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
@@ -3260,15 +3489,7 @@ fn commit_embeddings(
             }
             touched_vectors.insert(instance.id);
             if instance.location != "sqlite" {
-                outbox.push((
-                    instance.id,
-                    match entry.unit {
-                        seeky_core::UnitRef::Passage(_) => UnitKind::Passage,
-                        seeky_core::UnitRef::Visual(_) => UnitKind::Visual,
-                    },
-                    entry.unit.id(),
-                    "upsert",
-                ));
+                outbox.push((instance.id, kind, entry.unit.id(), "upsert"));
             }
         }
         if matched == 0 {
@@ -3318,7 +3539,7 @@ pub(crate) fn writer_state(
     WriterState {
         conn,
         commit_seq,
-        paused: false,
+        begun: 0,
         fail_sqlite_full,
         totals,
         vector_counts: BTreeMap::new(),

@@ -4,6 +4,7 @@
 //!   and is findable by a word it contains (R2, SPEC-0007-R15);
 //! - an `Empty` or `ImageOnly` document keeps a file row and a typed reason
 //!   (R8);
+//! - a document that another program holds is read again later (SPEC-0007-R10);
 //! - source files are classified from Appendix A and stay out of the index
 //!   while `index.code_indexing` is off (R6, SPEC-0007-R40);
 //! - the fast-lane commit carries SPEC-0008-R21's versioned token estimate
@@ -16,12 +17,17 @@ mod common;
 
 use common::{TestDir, lexical_engine, write_stored_zip};
 use seeky_core::{
-    DocumentFormat, FileClass, GenerationId, IndexSummary, Lane, SearchRequest, classify_extension,
-    supported_formats,
+    CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
+    ExtractionService, FileClass, GenerationId, HitUnit, IndexSummary, JobErrorKind, Lane,
+    NoTextReason, ParseStage, RecipeVersions, SearchRequest, SkippedReasonCount,
+    classify_extension, supported_formats,
 };
+use seeky_engine::Engine;
 use seeky_store::{Store, StoreConfig, VolumeDiskSpace};
+use std::collections::HashMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 struct Fixture {
     name: &'static str,
@@ -224,7 +230,7 @@ fn every_document_format_indexes_and_is_findable() -> common::TestResult {
     let engine = if pdfium {
         // The normal engine retains the resolved PDFium library. The
         // hardware-free lexical-only constructor disables it by design.
-        seeky_engine::Engine::open_with_provider_paths_for_test(
+        Engine::open_with_provider_paths_for_test(
             common::config(&test_dir),
             events,
             None,
@@ -235,23 +241,7 @@ fn every_document_format_indexes_and_is_findable() -> common::TestResult {
         lexical_engine(&test_dir, events)?
     };
     let summary = engine.index_path(&corpus)?;
-    let mut missing = Vec::new();
-    for fixture in FIXTURES {
-        if fixture.needs_pdfium && !pdfium {
-            continue;
-        }
-        let response = engine.search(&SearchRequest {
-            query: fixture.marker.to_string(),
-            limit: Some(10),
-        })?;
-        if !response
-            .hits
-            .iter()
-            .any(|hit| hit.path.ends_with(fixture.name))
-        {
-            missing.push(format!("{} ({:?})", fixture.name, fixture.format));
-        }
-    }
+    let missing = not_findable(&engine, pdfium)?;
     assert!(missing.is_empty(), "not findable: {missing:?}; {summary:?}");
     engine.shutdown()?;
 
@@ -270,6 +260,112 @@ fn every_document_format_indexes_and_is_findable() -> common::TestResult {
         assert_eq!(job.state, seeky_core::JobState::Skipped);
         assert_eq!(job.last_error, Some(seeky_core::JobErrorKind::Unsupported));
         store.shutdown()?;
+    }
+    Ok(())
+}
+
+/// The fixtures that a search for their word does not find.
+fn not_findable(engine: &Engine, pdfium: bool) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut missing = Vec::new();
+    for fixture in FIXTURES {
+        if fixture.needs_pdfium && !pdfium {
+            continue;
+        }
+        let response = engine.search(&SearchRequest {
+            query: fixture.marker.to_string(),
+            limit: Some(10),
+            utc_offset_minutes: None,
+            typing: false,
+        })?;
+        if !response
+            .hits
+            .iter()
+            .any(|hit| hit.path.ends_with(fixture.name))
+        {
+            missing.push(format!("{} ({:?})", fixture.name, fixture.format));
+        }
+    }
+    Ok(missing)
+}
+
+/// The product's extraction, while another program holds each file until it was
+/// read once.
+struct HeldAtFirst {
+    extraction: seeky_extract::InProcessExtraction,
+    held: Mutex<HashMap<String, File>>,
+    /// Each file that was read, and the error that it gave.
+    reads: Mutex<Vec<(String, Option<ExtractError>)>>,
+}
+
+impl ExtractionService for HeldAtFirst {
+    fn extract(
+        &self,
+        input: &ExtractInput<'_>,
+        limits: &ExtractLimits,
+        cancel: &CancelToken,
+    ) -> Result<ExtractedDocument, ExtractError> {
+        let name = input.path.file_name().expect("a name").to_string_lossy();
+        let held = self.held.lock().expect("held files").remove(&*name);
+        let read = if held.is_some() && !cfg!(windows) {
+            // Only Windows lets a program keep the others out of a file.
+            let kind = std::io::ErrorKind::ResourceBusy;
+            Err(ExtractError::Io { kind })
+        } else {
+            self.extraction.extract(input, limits, cancel)
+        };
+        let error = read.as_ref().err().copied();
+        self.reads.lock().expect("reads").push((name.into(), error));
+        read
+    }
+
+    fn recipe_versions(&self, format: DocumentFormat, extension: &str) -> Option<RecipeVersions> {
+        self.extraction.recipe_versions(format, extension)
+    }
+}
+
+/// Hold a file as a program does that lets nobody else read it.
+fn hold(path: &Path) -> std::io::Result<File> {
+    let mut alone = File::options();
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut alone, 0);
+    alone.read(true).open(path)
+}
+
+// SPEC-0007-R10, R36: a file that another program holds is neither damaged nor given
+// up, whatever its format. It is in the index as soon as it can be read.
+#[test]
+fn a_held_file_of_every_format_is_read_again() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-held")?;
+    let corpus = test_dir.join("corpus");
+    copy_corpus(&corpus)?;
+    let mut held = HashMap::new();
+    for fixture in FIXTURES {
+        held.insert(fixture.name.to_owned(), hold(&corpus.join(fixture.name))?);
+    }
+    let extraction = Arc::new(HeldAtFirst {
+        extraction: seeky_extract::InProcessExtraction::new(),
+        held: Mutex::new(held),
+        reads: Mutex::new(Vec::new()),
+    });
+    let engine = Engine::open_lexical_with_extraction_for_test(
+        common::config(&test_dir),
+        Arc::new(common::NoopEvents),
+        extraction.clone(),
+    )?;
+    let summary = engine.index_path(&corpus)?;
+    let missing = not_findable(&engine, false)?;
+    assert!(missing.is_empty(), "not findable: {missing:?}; {summary:?}");
+    engine.shutdown()?;
+
+    let reads = extraction.reads.lock().expect("reads");
+    for fixture in FIXTURES.iter().filter(|fixture| !fixture.needs_pdfium) {
+        let of_this_one = reads.iter().filter(|(name, _)| name == fixture.name);
+        let answers = of_this_one.map(|(_, error)| *error).collect::<Vec<_>>();
+        assert!(
+            matches!(answers[..], [Some(ExtractError::Io { .. }), None]),
+            "{}: {answers:?}",
+            fixture.name
+        );
     }
     Ok(())
 }
@@ -366,6 +462,172 @@ fn empty_and_image_only_documents_keep_a_filename_entry() -> common::TestResult 
     Ok(())
 }
 
+/// An extraction service that finds no text layer in any file, as the PDF
+/// extractor answers for a scan. PDFium is not needed.
+struct NoTextLayer;
+
+impl ExtractionService for NoTextLayer {
+    fn extract(
+        &self,
+        _input: &ExtractInput<'_>,
+        _limits: &ExtractLimits,
+        _cancel: &CancelToken,
+    ) -> Result<ExtractedDocument, ExtractError> {
+        Err(ExtractError::ImageOnly)
+    }
+
+    fn recipe_versions(&self, _format: DocumentFormat, _extension: &str) -> Option<RecipeVersions> {
+        Some(RecipeVersions::same(1))
+    }
+}
+
+// SPEC-0008-R8: an image-only PDF keeps its file row and its filename entry,
+// health counts it under its typed reason, and its name finds it.
+#[test]
+fn image_only_pdf_keeps_its_filename_entry_with_a_typed_reason() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-scanned-pdf")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(corpus.join("quokka-receipt.pdf"), b"%PDF-1.4\n%%EOF\n")?;
+    let engine = Engine::open_lexical_with_extraction_for_test(
+        common::config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::new(NoTextLayer),
+    )?;
+    engine.index_path(&corpus)?;
+
+    let skipped = engine
+        .index_control()
+        .status()
+        .coverage
+        .into_iter()
+        .find(|entry| entry.active)
+        .ok_or("coverage of the active generation")?
+        .skipped_reasons;
+    let by_name: Vec<String> = engine
+        .search(&SearchRequest {
+            query: "quokka".into(),
+            limit: None,
+            utc_offset_minutes: None,
+            typing: false,
+        })?
+        .hits
+        .into_iter()
+        .filter_map(|hit| {
+            Path::new(&hit.path)
+                .file_name()?
+                .to_str()
+                .map(str::to_string)
+        })
+        .collect();
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let root = snapshot
+        .list_roots()?
+        .into_iter()
+        .next()
+        .ok_or("root row")?;
+    let path = std::fs::canonicalize(corpus.join("quokka-receipt.pdf"))?;
+    assert_eq!(snapshot.file_ids_under_path(&root.id, &path)?.len(), 1);
+    let job = snapshot
+        .job_row(&root.id, "quokka-receipt.pdf", Lane::Fast, GenerationId(0))?
+        .ok_or("the skipped job row")?;
+    assert_eq!(job.state, seeky_core::JobState::Skipped);
+    assert_eq!(job.last_error, Some(JobErrorKind::ImageOnly));
+    store.shutdown()?;
+
+    assert_eq!(
+        skipped,
+        vec![SkippedReasonCount {
+            reason: JobErrorKind::ImageOnly,
+            files: 1,
+        }],
+        "health names the reason"
+    );
+    assert_eq!(by_name, ["quokka-receipt.pdf"], "the name finds the file");
+    Ok(())
+}
+
+/// Fails every file as its extension says.
+struct RefusesByExtension;
+
+impl ExtractionService for RefusesByExtension {
+    fn extract(
+        &self,
+        input: &ExtractInput<'_>,
+        _limits: &ExtractLimits,
+        _cancel: &CancelToken,
+    ) -> Result<ExtractedDocument, ExtractError> {
+        Err(
+            match input.path.extension().and_then(|value| value.to_str()) {
+                Some("pdf") => ExtractError::ImageOnly,
+                Some("docx") => ExtractError::Encrypted {
+                    format: input.format,
+                },
+                Some("odt") => ExtractError::Malformed {
+                    format: input.format,
+                    stage: ParseStage::Parse,
+                },
+                _ => ExtractError::Empty,
+            },
+        )
+    }
+
+    fn recipe_versions(&self, _format: DocumentFormat, _extension: &str) -> Option<RecipeVersions> {
+        Some(RecipeVersions::same(1))
+    }
+}
+
+// SPEC-0002-R71: each file without text of a result list carries the reason
+// that follows from what indexing recorded for it.
+#[test]
+fn a_hit_for_a_file_names_why_it_has_no_text() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-reasons")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let cases = [
+        ("quokka-scan.pdf", NoTextReason::NotRecognized),
+        ("quokka-locked.docx", NoTextReason::Password),
+        ("quokka-broken.odt", NoTextReason::Damaged),
+        ("quokka-blank.txt", NoTextReason::Empty),
+    ];
+    for (name, _) in cases {
+        std::fs::write(corpus.join(name), b"bytes that the stand-in never reads")?;
+    }
+    let engine = Engine::open_lexical_with_extraction_for_test(
+        common::config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::new(RefusesByExtension),
+    )?;
+    engine.index_path(&corpus)?;
+
+    let hits = engine
+        .search(&SearchRequest {
+            query: "quokka".into(),
+            limit: None,
+            utc_offset_minutes: None,
+            typing: false,
+        })?
+        .hits;
+    engine.shutdown()?;
+
+    assert_eq!(hits.len(), cases.len());
+    for (name, reason) in cases {
+        let hit = hits
+            .iter()
+            .find(|hit| Path::new(&hit.path).ends_with(name))
+            .ok_or(name)?;
+        assert_eq!(
+            (hit.unit, hit.no_text),
+            (Some(HitUnit::File), Some(reason)),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
 // SPEC-0008-R35, SPEC-0007-R15 (ADR-0090): a one-line document under the
 // 40-character fragment floor is indexed with one passage and found by its
 // word, in every container format; a textless file stays `Empty`.
@@ -452,6 +714,8 @@ fn one_line_office_documents_are_findable_by_their_words() -> common::TestResult
         let response = engine.search(&SearchRequest {
             query: word.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         if !response.hits.iter().any(|hit| hit.path.ends_with(name)) {
             missing.push(name);
@@ -654,6 +918,8 @@ fn code_files_are_not_indexed_when_the_setting_is_off() -> common::TestResult {
     let by_words = engine.search(&SearchRequest {
         query: "coderustmarmot".into(),
         limit: Some(10),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         by_words.hits.is_empty(),
@@ -662,6 +928,8 @@ fn code_files_are_not_indexed_when_the_setting_is_off() -> common::TestResult {
     let document = engine.search(&SearchRequest {
         query: "maintenance".into(),
         limit: Some(10),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         document
@@ -750,6 +1018,8 @@ fn passages_preserve_extracted_locators_through_search_emissions() -> common::Te
             &SearchRequest {
                 query: query.to_string(),
                 limit: Some(10),
+                utc_offset_minutes: None,
+                typing: false,
             },
             &seeky_core::SearchSessionOptions::default(),
         )?;
@@ -794,25 +1064,22 @@ fn mhtml_and_mhtm_index_and_search_without_mime_noise() -> common::TestResult {
         "both mhtml and mhtm must index: {summary:?}"
     );
 
-    for query in ["mhtmlmarmot", "Renovação"] {
-        let response = engine.search(&SearchRequest {
-            query: query.to_string(),
-            limit: Some(10),
-        })?;
-        assert!(
-            response
-                .hits
-                .iter()
-                .any(|hit| hit.path.ends_with("archive.mhtml")),
-            "archive.mhtml missing for {query}: {response:?}"
-        );
-        assert!(
-            response
-                .hits
-                .iter()
-                .any(|hit| hit.path.ends_with("legacy.mhtm")),
-            "legacy.mhtm missing for {query}: {response:?}"
-        );
+    for word in ["mhtmlmarmot", "Renovação"] {
+        // The two files are copies, and a search shows one copy of a file: the
+        // filter asks for each of them.
+        for (extension, name) in [("mhtml", "archive.mhtml"), ("mhtm", "legacy.mhtm")] {
+            let query = format!("{word} ext:{extension}");
+            let response = engine.search(&SearchRequest {
+                query: query.clone(),
+                limit: Some(10),
+                utc_offset_minutes: None,
+                typing: false,
+            })?;
+            assert!(
+                response.hits.len() == 1 && response.hits[0].path.ends_with(name),
+                "{name} missing for {query}: {response:?}"
+            );
+        }
     }
 
     for noise in [
@@ -823,6 +1090,8 @@ fn mhtml_and_mhtm_index_and_search_without_mime_noise() -> common::TestResult {
         let response = engine.search(&SearchRequest {
             query: noise.to_string(),
             limit: Some(10),
+            utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             response.hits.is_empty(),

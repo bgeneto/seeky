@@ -1,0 +1,914 @@
+{
+ "schema_version": 1,
+ "template_id": "syn-desk-articles-pt-v1",
+ "kind": "texts",
+ "domain": "desk-articles-pt",
+ "texts": [
+  {
+   "id": "art-pt-001",
+   "language": "pt-BR",
+   "title": "A mancha no teto do banheiro não era do cano",
+   "topic": "casa",
+   "paragraphs": [
+    "Faz uns três meses apareceu uma mancha amarelada no canto do teto do meu banheiro, bem em cima do armário. Primeiro do tamanho de uma moeda, depois do tamanho de um prato. Falei com o seu Arlindo, que mora no apartamento de cima, e ele jurou que não tinha vazamento nenhum, porque o hidrômetro dele ficava parado com tudo fechado.",
+    "Chamei um encanador assim mesmo. Ele fez o teste que eu não conhecia: pediu para o seu Arlindo passar dois dias sem usar o box, só a pia e o vaso. No terceiro dia o gesso do meu teto já estava seco ao toque. Depois tamparam o ralo do box, encheram o piso com uns dois dedos de água colorida com corante de alimento e esperaram. Em menos de quatro horas a mancha voltou, e dessa vez azulada.",
+    "O problema era o rejunte. Estava trincado no encontro do piso com a parede, e a água do banho descia por ali, passava pela laje devagar e só aparecia no meu teto um metro adiante, onde a laje tem uma pequena inclinação. Por isso o hidrômetro não acusava nada: não havia cano furado, era água já usada escorrendo por onde não devia.",
+    "O conserto foi raspar o rejunte velho, aplicar rejunte à base de epóxi no piso inteiro e um selante flexível no canto, onde a alvenaria se mexe um pouco. Custou quatrocentos e oitenta reais, divididos sem briga porque o teste com corante deixou tudo à vista. Só pintei o meu teto seis semanas depois, para a laje terminar de secar."
+   ]
+  },
+  {
+   "id": "art-pt-002",
+   "language": "pt-BR",
+   "title": "Ata da assembleia sobre medição individual de água",
+   "topic": "casa",
+   "paragraphs": [
+    "Aos nove dias do mês de abril, às dezenove horas e trinta minutos, em segunda chamada, reuniram-se no salão de festas do Edifício Jacarandá os condôminos de dezessete das vinte e quatro unidades, conforme lista de presença anexa. A senhora Dalva Nogueira presidiu a reunião e o senhor Renato Pilar secretariou. O único assunto da pauta era a instalação de hidrômetros individuais.",
+    "O síndico informou que a conta de água do prédio subiu de uma média de quatro mil e duzentos reais para cinco mil e novecentos reais em um ano, sem mudança no número de moradores declarado. Apresentou dois orçamentos. O primeiro prevê um medidor por ponto de entrada em cada apartamento, três por unidade por causa da forma como as colunas foram construídas, com leitura por rádio. O segundo propõe refazer a distribuição para que cada unidade tenha uma única entrada, o que exige quebrar o forro do corredor de todos os andares.",
+    "A moradora do 302 questionou como ficaria a água das áreas comuns. Foi esclarecido que ela continuará rateada pela fração ideal e que corresponde à diferença entre o medidor geral da concessionária e a soma dos individuais. O morador do 501 observou que unidades vazias passariam a pagar quase nada de água, apenas a taxa mínima rateada, e considerou isso justo.",
+    "Colocada em votação, a primeira proposta foi aprovada por catorze votos a dois, com uma abstenção. O custo de trinta e um mil e duzentos reais será dividido em oito parcelas iguais por unidade, cobradas junto com a taxa condominial a partir de maio. Durante os três primeiros meses após a instalação, a cobrança continuará pelo rateio antigo, e cada morador receberá um demonstrativo mostrando quanto pagaria pelo novo critério, para que eventuais vazamentos internos sejam corrigidos antes.",
+    "Nada mais havendo a tratar, a reunião foi encerrada às vinte e uma horas e cinco minutos."
+   ]
+  },
+  {
+   "id": "art-pt-003",
+   "language": "pt-BR",
+   "title": "Por que o disjuntor caía toda manhã de sábado",
+   "topic": "casa",
+   "paragraphs": [
+    "Todo sábado, por volta das nove, a cozinha e a área de serviço ficavam sem energia. Eu ia ao quadro, religava o disjuntor e a vida seguia. Achei que a peça estava velha e quase comprei outra com amperagem maior, o que o eletricista depois me disse que seria a pior ideia possível.",
+    "O que acontecia é que sábado é o único dia em que a máquina de lavar com água quente, o forno elétrico e o ferro de passar trabalham ao mesmo tempo, todos no mesmo circuito. Somando as potências das etiquetas dava perto de seis mil watts em 127 volts, ou seja, algo como quarenta e cinco ampères. O disjuntor era de vinte e cinco e o fio, de dois e meio milímetros quadrados. Ele não estava com defeito. Estava fazendo exatamente o serviço dele, que é desligar antes que o fio esquente dentro do conduíte.",
+    "Se eu tivesse trocado por um disjuntor de cinquenta, o aviso sumiria e o fio passaria a aquecer escondido na parede, ressecando o isolamento até dar curto. O disjuntor protege o cabo, não o aparelho, e por isso a escolha dele depende da bitola do fio que sai dele.",
+    "A solução foi puxar um circuito novo só para o forno, com cabo de quatro milímetros e disjuntor próprio, aproveitando um conduíte vazio que ia até a cozinha. Levou uma manhã. Desde então nada caiu, e o eletricista ainda deixou escrito na porta do quadro, com caneta permanente, o que cada disjuntor alimenta."
+   ]
+  },
+  {
+   "id": "art-pt-004",
+   "language": "pt-BR",
+   "title": "Carta à vizinha sobre o cachorro que late sozinho",
+   "topic": "casa",
+   "paragraphs": [
+    "Dona Celeste, boa noite. Preferi escrever porque nossos horários quase nunca batem e não queria tocar a campainha da senhora tarde.",
+    "É sobre o Farofa. Trabalho em casa três dias por semana e, nesses dias, ele começa a chorar e latir poucos minutos depois que a senhora sai, lá pelas oito, e só se acalma perto do meio-dia. Acho que a senhora não sabe, porque quando volta ele já está quietinho. Na terça anotei os horários e gravei um trecho no celular, que mostro se quiser. Não é reclamação para o síndico nem ameaça de multa. Fiquei com pena dele, parece aflito de verdade.",
+    "Uma conhecida minha que cria cães me contou que isso costuma ser ansiedade de separação e que dá para melhorar aos poucos: sair por um minuto e voltar sem festa, depois cinco, depois quinze; não fazer despedida comprida na porta; deixar um brinquedo recheado com comida que só aparece quando a senhora sai. Ela disse também que passeio antes do expediente ajuda muito. Se for um caso mais forte, um veterinário especializado em comportamento pode orientar.",
+    "Eu fico em casa segunda, terça e quinta. Se a senhora estiver fazendo o treino e quiser alguém para observar quanto tempo ele aguenta quieto, anoto com gosto. Também posso descer com ele por quinze minutos no meu intervalo da manhã, se a senhora confiar e ele me aceitar.",
+    "Um abraço da vizinha do 74, Iolanda"
+   ]
+  },
+  {
+   "id": "art-pt-005",
+   "language": "pt-BR",
+   "title": "O mofo atrás do guarda-roupa do quarto das crianças",
+   "topic": "casa",
+   "paragraphs": [
+    "Quando arrastamos o guarda-roupa para trocar o piso, a parede atrás estava preta até a altura do ombro e o fundo do móvel, estufado. O curioso é que o resto do quarto estava perfeito. Meu marido apostou em infiltração pela chuva, já que aquela é a parede que dá para fora e pega o lado sul, que quase não vê sol.",
+    "Passamos a mão na parede externa depois de uma semana de chuva e o reboco não tinha trinca nem estufamento. O pedreiro explicou outra coisa. A parede de um tijolo só fica fria no inverno, o ar do quarto é úmido porque duas pessoas dormem ali de janela fechada e, ao encontrar a superfície gelada, o vapor vira gotinhas, como num copo de suco. Com o móvel encostado, o ar não circula e aquilo nunca seca.",
+    "Fizemos o teste de prender um pedaço de plástico transparente bem vedado na parede por dois dias. A água apareceu na face de fora do plástico, a do lado do quarto, e não entre o plástico e o reboco. Era condensação mesmo.",
+    "Limpamos com água sanitária diluída, deixamos secar com ventilador e mudamos três hábitos. O guarda-roupa foi para a parede que divide com o corredor. A janela fica dois dedos aberta à noite. E toalha molhada deixou de secar pendurada na cadeira do quarto. Passamos um inverno inteiro desde então e a tinta continua branca. O fundo do móvel, que era de fibra prensada, não se salvou e foi trocado por uma chapa nova."
+   ]
+  },
+  {
+   "id": "art-pt-006",
+   "language": "pt-BR",
+   "title": "Recado para quem vai ficar no apartamento em julho",
+   "topic": "casa",
+   "paragraphs": [
+    "Caio, obrigada por ficar aqui enquanto estamos fora. Deixo anotado o que não é óbvio.",
+    "A chave de baixo gira duas vezes e a porta precisa ser puxada contra o batente no segundo giro, senão parece trancada e não está. O porteiro da noite é o seu Valdir e já sabe o seu nome.",
+    "O gás da cozinha tem um registro atrás da porta do armário da pia. Feche se for passar o fim de semana fora. O aquecedor do chuveiro demora uns vinte segundos para acender; se piscar a luz vermelha, desligue o botão, espere um minuto e ligue de novo. Não insista mais de três vezes, me mande mensagem.",
+    "A samambaia da sala bebe em dias alternados, um copo. O vaso de suculentas na janela não precisa de nada, de verdade, a última pessoa que cuidou delas com carinho matou duas. A jiboia do banheiro aguenta uma vez por semana.",
+    "A geladeira apita se a porta ficar aberta. Se faltar luz e voltar, ela apita também e a mensagem no visor some apertando o botão redondo por três segundos. O freezer tem caldo de feijão em potes, pode comer, está datado.",
+    "Correspondência: deixe em cima do aparador, menos um envelope do cartório que estou esperando. Esse você fotografa e me manda no mesmo dia, porque tem prazo de quinze dias para responder.",
+    "Lixo reciclável desce terça e sexta antes das sete da noite. Vidro vai separado numa caixa de papelão na garagem, ao lado da vaga 12, que é a nossa e pode ser usada."
+   ]
+  },
+  {
+   "id": "art-pt-007",
+   "language": "pt-BR",
+   "title": "Como foram as três primeiras semanas do Bento na creche",
+   "topic": "familia",
+   "paragraphs": [
+    "A coordenadora propôs uma entrada em degraus e eu, que tinha só dez dias de folga, quase pedi para pular etapas. Ainda bem que não deu.",
+    "Na primeira semana o Bento, de um ano e quatro meses, ficou uma hora por dia e eu na sala junto, sentada no chão, sem puxar brincadeira. A ideia era ele ver que eu confiava naquelas pessoas. No quarto dia ele foi sozinho até a caixa de blocos e nem olhou para trás.",
+    "Na segunda semana eu passei a sair. A regra que me deram foi sempre avisar, com a mesma frase curta, e nunca escapar enquanto ele estava distraído. Doeu, porque sair escondida parece mais gentil. A professora Nice explicou que a criança que descobre o sumiço passa a vigiar o adulto o tempo todo. Ele chorou três dias seguidos, cada vez menos: onze minutos, seis, dois. Ela anotava.",
+    "O paninho de fralda que ele esfrega na orelha foi junto, com o nome bordado, e ficava ao alcance dele, não guardado na mochila. Também levamos uma foto nossa plastificada para o mural baixo.",
+    "Na terceira semana veio o almoço e depois o sono. O sono foi o mais difícil: ele só dormia no colo, balançando. Combinamos de tirar o balanço em casa duas semanas antes, coisa que eu deveria ter começado antes das aulas. Quando voltei ao trabalho ele ficava das oito às quatro, dormia cinquenta minutos no colchonete e me recebia mostrando alguma coisa, normalmente uma pedra."
+   ]
+  },
+  {
+   "id": "art-pt-008",
+   "language": "pt-BR",
+   "title": "Os remédios da vovó agora têm quadro na parede",
+   "topic": "familia",
+   "paragraphs": [
+    "Pessoal, escrevo no grupo da família para todos fazerem do mesmo jeito.",
+    "No domingo descobri que a vó Odete estava tomando o comprimido da pressão duas vezes e pulando o da tireoide. Não foi distração de um dia: contando o que sobrou nas cartelas, vinha acontecendo havia pelo menos duas semanas. A médica do posto trocou a marca de um deles e a caixa nova ficou parecida com a outra, branca com faixa azul, e ela se guia pela cor.",
+    "Levei todas as caixas à unidade de saúde na segunda. A enfermeira conferiu as receitas e achou também um anti-inflamatório antigo que ela ainda tomava para o joelho e que não combina com o remédio da pressão. Esse eu joguei no ponto de descarte da farmácia.",
+    "Como fica daqui para a frente. Há uma caixa organizadora com sete dias e quatro horários, que será montada por uma pessoa só, aos domingos; neste mês sou eu, no próximo a Priscila. O da tireoide é em jejum, ao acordar, com água, e o café só meia hora depois. No armário da cozinha colei um quadro com letra grande: nome do remédio, para que serve em palavras dela (\"do coração\", \"do açúcar\") e o horário desenhado num relógio.",
+    "Quem passar lá olha o compartimento do horário anterior. Se estiver cheio, não mandem ela tomar junto com o seguinte: liguem para mim ou para a unidade. E qualquer remédio novo, até pomada ou chá de farmácia, entra na folha que está presa na geladeira, para levarmos na consulta do dia 22."
+   ]
+  },
+  {
+   "id": "art-pt-009",
+   "language": "pt-BR",
+   "title": "Bilhete da escola sobre piolhos e o que fizemos",
+   "topic": "familia",
+   "paragraphs": [
+    "Chegou na agenda o aviso de sempre: casos de pediculose na turma do terceiro ano, favor verificar. Olhei o cabelo da Lorena por cima, não vi nada andando e achei que estava livre. Dois dias depois ela coçava a nuca na mesa do jantar.",
+    "O que aprendi é que procurar o bicho a olho nu falha muito, porque ele corre da luz. O que funciona é pentear o cabelo molhado e cheio de condicionador, mecha por mecha, com o pente fino, limpando o pente num papel toalha branco a cada passada. Apareceram quatro, além das lêndeas grudadas perto da raiz, atrás das orelhas. As que estavam longe do couro cabeludo eram cascas velhas, vazias.",
+    "A pediatra recomendou um tratamento de farmácia próprio para a idade e insistiu em duas coisas. Repetir a aplicação depois de uns sete a nove dias, porque o produto não mata todos os ovos, e continuar o pente fino dia sim, dia não, por duas semanas. Disse para não usar querosene, inseticida nem vinagre como se fosse remédio. Lavar a roupa de cama e os prendedores de cabelo basta; não precisa ensacar a casa inteira nem jogar fora travesseiro.",
+    "Avisei a mãe da colega que dormiu aqui no sábado. Fiquei sem graça por uns segundos, mas ela agradeceu. Piolho não é sinal de sujeira e, se cada família trata escondido e em datas diferentes, ele fica rodando a sala o semestre todo. Sugeri à professora que a escola peça a verificação de todos no mesmo fim de semana."
+   ]
+  },
+  {
+   "id": "art-pt-010",
+   "language": "pt-BR",
+   "title": "O banheiro do meu pai depois do tombo de agosto",
+   "topic": "familia",
+   "paragraphs": [
+    "Meu pai tem oitenta e um anos e caiu às três da manhã indo urinar. Não quebrou nada, ficou com um roxo enorme no quadril e, pior, com medo. Passou a segurar a vontade e a tomar menos líquido à noite e de dia também.",
+    "A terapeuta ocupacional do programa de atendimento domiciliar veio olhar a casa e foi direta: o problema não era ele, era o percurso. Entre a cama e o vaso havia um tapete solto, um degrau de três centímetros na porta, o corredor escuro e, dentro do banheiro, nada firme para segurar, só a pia e o porta-toalha, que já estava meio arrancado.",
+    "Fizemos, nesta ordem, o que ela marcou como mais urgente. Tiramos os dois tapetes. Colocamos luzes de tomada com sensor de presença no quarto, no corredor e no banheiro, fracas, para não ofuscar. Um marceneiro fez uma rampinha no degrau. Depois vieram as barras: uma ao lado do vaso e uma na parede do chuveiro, presas com bucha em alvenaria, nunca com ventosa. Um assento elevado de dez centímetros facilitou o levantar.",
+    "Ela também pediu para ele sentar na beira da cama e contar até trinta antes de ficar em pé, porque um dos remédios da pressão pode dar tontura nessa hora, e sugeriu levar o assunto ao geriatra. O médico mudou o diurético da noite para a manhã. Hoje ele levanta uma vez só, às vezes nenhuma, e voltou a tomar o chá depois do jantar. Gastamos menos de setecentos reais no total."
+   ]
+  },
+  {
+   "id": "art-pt-011",
+   "language": "pt-BR",
+   "title": "Nossa escala de quem leva o pai à hemodiálise",
+   "topic": "familia",
+   "paragraphs": [
+    "Depois de um mês de correria e de duas faltas minhas no serviço, sentamos os quatro irmãos no domingo e dividimos de um jeito que caiba na vida de cada um. Registro aqui para ninguém lembrar diferente.",
+    "As sessões são segunda, quarta e sexta, das onze às três, na clínica do centro. Levar é fácil; o complicado é a volta, porque ele sai fraco, às vezes com a pressão baixa, e não pode subir as escadas sozinho. Portanto quem busca precisa ficar em casa com ele até as cinco.",
+    "Gilmar, que é motorista de aplicativo e faz o próprio horário, fica com as três idas. Márcia busca na segunda, porque é a folga dela no salão. Eu busco na quarta e trabalho de casa à tarde. A sexta é do Paulinho, que mora longe e por isso paga a diária da dona Zuleide quando não puder vir. Quem não leva nem busca cuida da parte de papel: transporte da prefeitura, remédios de alto custo, exames.",
+    "Há coisas que todos precisam saber. O braço da fístula não recebe medida de pressão, coleta de sangue nem bolsa pendurada. Ele só pode tomar uns oitocentos mililitros de líquido por dia, contando sopa, gelatina e gelo. Carambola está proibida de qualquer jeito, mesmo um pedacinho, porque para quem não tem rim funcionando é perigosa. Banana e tomate, pouco, por causa do potássio.",
+    "A cada três meses revemos a escala. Se alguém estiver no limite, fala antes de estourar. A mãe não entra no rodízio, ela já faz o resto do dia inteiro."
+   ]
+  },
+  {
+   "id": "art-pt-012",
+   "language": "pt-BR",
+   "title": "O menino não era distraído, só não enxergava o quadro",
+   "topic": "familia",
+   "paragraphs": [
+    "Na reunião do primeiro bimestre a professora disse que o Davi copiava pela metade, levantava sem pedir e trocava números nas contas passadas na lousa. Saí de lá pensando em falta de atenção e já pesquisando psicólogo.",
+    "Quem matou a charada foi a minha sogra, que reparou que ele via desenho quase encostado na televisão e franzia os olhos para reconhecer o tio no portão. Ele nunca reclamou. Aos sete anos, como é que ia saber que os outros viam as folhas da árvore e ele via um borrão verde?",
+    "A consulta mostrou dois graus e meio de miopia em um olho e quase três no outro. A oftalmologista perguntou sobre dor de cabeça no fim do dia e se ele copiava do colega, e era exatamente isso: ele levantava para chegar perto da lousa. Ela recomendou também pelo menos duas horas por dia ao ar livre, que ajudam a frear a progressão, e pausas quando estiver em tela ou livro de perto. Retorno em seis meses.",
+    "Os óculos demoraram oito dias. Na primeira manhã ele ficou lendo placas em voz alta no caminho inteiro. No bimestre seguinte a professora escreveu que ele estava outro. Deixo o relato para quem tiver filho com fama de avoado: antes de qualquer rótulo, vale conferir a vista e o ouvido. O exame da escola no começo do ano tinha sido cancelado por falta de profissional, e ninguém em casa se lembrou de cobrar."
+   ]
+  },
+  {
+   "id": "art-pt-013",
+   "language": "pt-BR",
+   "title": "Passagem de turno: dona Hermínia está bebendo pouca água",
+   "topic": "familia",
+   "paragraphs": [
+    "Para a Rose, que assume à noite. Hoje, quinta.",
+    "Dona Hermínia acordou bem, tomou o café inteiro e fez a caminhada até o portão duas vezes. Depois do almoço ficou sonolenta e me chamou pelo nome da irmã, coisa que não é dela. Medi a temperatura, 36,4. A pressão deu 10 por 6, mais baixa que o costume. A urina estava escura e com cheiro forte, e ela só tinha ido ao banheiro uma vez desde as sete.",
+    "Somei o que entrou: meio copo no café, três goles com os remédios, o caldo do almoço. Não chega a meio litro até as duas da tarde. Ela diz que não tem sede, e nessa idade a sede engana mesmo. Se eu ofereço um copo cheio, ela empurra.",
+    "O que deu certo hoje: copo pequeno, de cafezinho grande, a cada meia hora, eu tomando um junto; gelatina; melancia picada; chá de erva-cidreira morno na xícara bonita, que ela aceita por causa da xícara. Até as seis foram mais setecentos mililitros e ela voltou a me chamar de Jussara.",
+    "Liguei para o filho e contei. Ele falou com a médica, que pediu para manter a oferta e levar ao pronto atendimento se a confusão voltar, se ela não urinar até as dez da noite ou se aparecer febre. O nome e o telefone dele estão na primeira página do caderno.",
+    "Anote na folha cada copo com a hora, por favor, inclusive os que ela deixar pela metade. Não dê líquido com ela deitada e não force se começar a tossir."
+   ]
+  },
+  {
+   "id": "art-pt-014",
+   "language": "pt-BR",
+   "title": "Orçamento de quem nunca sabe quanto vai ganhar no mês",
+   "topic": "dinheiro",
+   "paragraphs": [
+    "Sou manicure e atendo por conta própria há seis anos. Dezembro passa dos sete mil, fevereiro mal chega a dois e meio. Durante muito tempo fiz orçamento como se todo mês fosse a média, e a média é justamente o que quase nunca acontece.",
+    "Mudei a lógica: hoje eu me pago um salário. Tudo o que as clientes pagam cai numa conta separada, que não tem cartão. No dia 5 eu transfiro para a minha conta pessoal sempre o mesmo valor, três mil e duzentos reais, calculado sobre os meses mais fracos do ano passado e não sobre a média. O que sobra fica parado lá e cobre os meses em que entra menos do que o salário.",
+    "Antes de qualquer coisa saem dessa conta o material, o aluguel da cadeira no salão, a guia mensal de microempreendedora e dez por cento que guardo para as minhas férias, já que ninguém vai me pagar por elas.",
+    "Dentro da conta pessoal divido em quatro partes, que no começo eram envelopes de papel e agora são caixinhas no aplicativo do banco: casa e contas fixas, mercado, filho, e o resto. Quando o mercado acaba no dia 25, eu não puxo da casa; faço o que der com a despensa.",
+    "Uma vez por ano, em março, olho se o salário pode subir. Só subo se a reserva estiver com pelo menos quatro salários guardados. Este ano subiu duzentos reais. Parece pouco, mas foi o primeiro fevereiro da minha vida em que não atrasei a luz nem pedi adiantamento para cliente."
+   ]
+  },
+  {
+   "id": "art-pt-015",
+   "language": "pt-BR",
+   "title": "Caí na malha fina por causa de um recibo de dentista",
+   "topic": "dinheiro",
+   "paragraphs": [
+    "Em julho consultei o extrato da declaração e lá estava: pendência em despesas médicas. Tinha lançado três mil e seiscentos reais de tratamento dentário, pagos de verdade, em dinheiro e em parcelas, com um recibo único escrito à mão.",
+    "O recibo tinha o nome do dentista e o número do conselho, mas não o CPF dele, nem o endereço do consultório, nem o nome de quem foi o paciente. O tratamento era da minha filha, minha dependente, e nada no papel dizia isso. Além disso eu tinha digitado um número do CPF errado na ficha de pagamentos, que copiei de uma mensagem. Como o que o profissional informou não batia com o que informei, o sistema separou.",
+    "Fui atrás dele. Refez o recibo discriminando cada parcela com data, valor, forma de pagamento, nome e CPF dele e o nome da paciente. Juntei os saques do banco feitos nas mesmas semanas, que ajudam a mostrar que o dinheiro saiu. Como ainda não tinha sido intimado, enviei uma declaração retificadora corrigindo o CPF. Duas semanas depois a pendência sumiu do extrato e a restituição entrou no lote de setembro.",
+    "O que passei a fazer: pago consulta por transferência, mesmo quando pedem dinheiro; confiro o recibo no balcão, antes de ir embora; e guardo tudo em uma pasta por ano durante cinco anos. Lembrando também que dedução médica só vale para quem faz a declaração pelo modelo completo, coisa que a minha cunhada descobriu depois de juntar notas o ano inteiro."
+   ]
+  },
+  {
+   "id": "art-pt-016",
+   "language": "pt-BR",
+   "title": "Comparação entre o rotativo do cartão e o consignado",
+   "topic": "dinheiro",
+   "paragraphs": [
+    "Jonas, você me pediu a conta por escrito antes de decidir, então vai.",
+    "A sua fatura está em quatro mil e oitocentos reais. Se você paga só o mínimo, o restante entra no rotativo, que é o crédito mais caro que um banco oferece a uma pessoa comum. Os juros passam fácil de dez por cento ao mês, e depois de trinta dias o banco é obrigado a passar o saldo para um parcelamento, que também não é barato. A 12% ao mês, uma dívida que você deixa parada dobra em cerca de seis meses.",
+    "O consignado que o RH da sua empresa oferece saiu na simulação a 2,4% ao mês. Pegando os mesmos quatro mil e oitocentos em doze vezes, a parcela fica perto de quatrocentos e setenta reais e o total pago, uns cinco mil e seiscentos. São oitocentos de juros no ano inteiro, coisa que o rotativo cobraria em menos de dois meses.",
+    "Os contras, para você não dizer que não avisei. A parcela sai direto do salário, então você não escolhe atrasar. Se for demitido, parte da rescisão pode ser usada para abater e o que sobrar continua devido. E o erro clássico é quitar o cartão, ficar com o limite livre e encher de novo: aí você passa a ter as duas dívidas.",
+    "Meu conselho é pegar o consignado só no valor da fatura, nem um real a mais, pagar o cartão inteiro no mesmo dia e pedir ao banco para baixar o limite para mil e quinhentos. Antes de assinar, peça o custo efetivo total por escrito, que inclui seguro e tarifas e é o número que vale para comparar."
+   ]
+  },
+  {
+   "id": "art-pt-017",
+   "language": "pt-BR",
+   "title": "O que o seguro da casa não pagou depois do raio",
+   "topic": "dinheiro",
+   "paragraphs": [
+    "Na tempestade de outubro um raio caiu no poste da esquina. Queimaram a televisão, o roteador, a placa do portão eletrônico e o motor da bomba do poço. Pagávamos seguro residencial havia quatro anos e fiquei tranquilo cedo demais.",
+    "A apólice tinha uma cobertura de incêndio, raio e explosão de duzentos mil reais. Li o número e achei que sobrava. Só que essa cobertura vale para o dano que o próprio raio causa ao cair dentro do terreno. O estrago que chega pela rede elétrica é outra linha, chamada danos elétricos, com limite de três mil reais e franquia de quinhentos.",
+    "O orçamento total deu cinco mil e novecentos. Recebemos dois mil e quinhentos, que é o teto menos a franquia. A bomba do poço, a peça mais cara, ainda foi questionada porque fica fora da casa; só entrou depois que mostrei na própria apólice que o limite abrange as instalações dentro do terreno segurado.",
+    "A seguradora pediu laudo de cada equipamento, dizendo a causa da queima, e as peças trocadas guardadas até a vistoria. O técnico do portão já ia jogando a placa fora.",
+    "Na renovação subi o limite de danos elétricos para dez mil, e o prêmio anual aumentou só noventa reais. Instalamos também protetor contra surtos no quadro, que não segura um raio direto, mas reduz o que vem pela linha. Recomendo abrir a sua apólice hoje e procurar essa linha específica, com o valor e a franquia, sem se impressionar com o número grande da capa."
+   ]
+  },
+  {
+   "id": "art-pt-018",
+   "language": "pt-BR",
+   "title": "O boleto da faculdade que ia para a conta errada",
+   "topic": "dinheiro",
+   "paragraphs": [
+    "Recebi por e-mail um boleto da mensalidade com desconto de quinze por cento para pagamento até sexta. O valor, o meu nome, o curso e até o número de matrícula estavam certos. O logotipo também. Quase paguei no intervalo do almoço.",
+    "Parei na tela de confirmação, porque ali o aplicativo do banco mostra quem vai receber. Em vez do nome da instituição, aparecia o de uma pessoa física que nunca vi. Voltei e comparei o resto. Os três primeiros números da linha digitável indicam o banco emissor, e eram de um banco diferente do que veio em todos os meses anteriores. O desconto, que parecia um presente, era a isca para pagar depressa.",
+    "Entrei no portal do aluno digitando o endereço, sem clicar em nada da mensagem, e gerei a segunda via. Valor cheio, sem desconto, beneficiário correto. A secretaria confirmou que não tinha mandado nenhuma promoção e que outros alunos já haviam pago o falso. Para eles o dinheiro dificilmente volta, embora valha registrar boletim de ocorrência e acionar o banco imediatamente para tentar o bloqueio na conta de destino.",
+    "Fica a rotina que adotei em casa. Antes de confirmar qualquer pagamento, leio o nome e o documento do beneficiário. Boleto que chega por mensagem eu não uso; busco no site ou no aplicativo de quem cobra. E desconfio de qualquer cobrança que tenha pressa. Minha mãe agora me liga antes de pagar qualquer coisa acima de cem reais, o que às vezes cansa, mas já evitou uma falsa taxa de regularização de cadastro."
+   ]
+  },
+  {
+   "id": "art-pt-019",
+   "language": "pt-BR",
+   "title": "Como passamos a dividir as contas em proporção ao salário",
+   "topic": "dinheiro",
+   "paragraphs": [
+    "Por três anos rachamos tudo ao meio. No começo os salários eram parecidos. Depois a Renata virou gerente e passou a ganhar oito mil, e eu continuei nos quatro. Metade do aluguel do apartamento que ela queria era quase um terço do meu dinheiro, e eu vivia inventando desculpa para não sair no fim de semana.",
+    "A conversa só andou quando paramos de falar de justiça em tese e colocamos os números numa folha. Somamos as despesas comuns: aluguel, condomínio, energia, internet, mercado, faxina e a ração dos gatos. Deu cinco mil e quatrocentos. Como ela ganha dois terços da renda do casal, deposita três mil e seiscentos na conta conjunta, e eu, mil e oitocentos.",
+    "Três regras completam o acordo. Primeira: o que sobra para cada um é de cada um, sem prestar conta, seja tênis, curso ou bobagem. Segunda: presente para a família do outro sai do bolso de quem é filho. Terceira: compra para a casa acima de seiscentos reais só com os dois concordando.",
+    "Também combinamos o que acontece se um ficar sem renda. O outro cobre as comuns por até seis meses sem virar dívida, e depois a gente senta de novo. Parece frio escrever essas coisas, mas brigamos muito menos. Todo mês de janeiro refazemos a proporção com os holerites novos. Neste ano mudou pouco, fiquei com trinta e cinco por cento.",
+    "A conta conjunta não tem cartão de crédito, só débito, justamente para o mês fechar nele mesmo."
+   ]
+  },
+  {
+   "id": "art-pt-020",
+   "language": "pt-BR",
+   "title": "Geladeira nova com defeito e o prazo de trinta dias",
+   "topic": "direitos",
+   "paragraphs": [
+    "Comprei uma geladeira em março e, no décimo segundo dia, ela parou de gelar na parte de baixo. A loja disse para falar com o fabricante; o fabricante mandou um técnico, que levou a placa e sumiu. Passei a guardar leite no isopor com gelo.",
+    "Pelo Código de Defesa do Consumidor, loja e fabricante respondem juntos, então não precisei aceitar o empurra-empurra. O fornecedor tem até trinta dias para resolver o defeito. Passado o prazo sem conserto, quem escolhe o que acontece é o consumidor: trocar por outro produto em perfeitas condições, receber o dinheiro de volta corrigido ou ficar com a peça e abater o preço. Para produtos essenciais há o entendimento de que nem se precisa esperar os trinta dias, e geladeira costuma ser tratada assim, mas eu preferi ter as duas cartas na mão.",
+    "O que me salvou foi a papelada. Guardei a nota, anotei o número de cada protocolo com data e hora, pedi a ordem de serviço assinada na primeira visita e fotografei. É daquele documento que se conta o prazo.",
+    "No trigésimo primeiro dia mandei à loja, com aviso de recebimento, uma carta curta dizendo que o defeito não fora sanado e que eu escolhia a devolução do valor pago. Anexei cópias e dei cinco dias para resposta. Como não veio, registrei a reclamação no Procon da cidade.",
+    "A audiência de conciliação foi marcada para três semanas depois, mas o estorno caiu antes. Vieram buscar a geladeira velha num sábado, e só entreguei depois de ver o dinheiro na conta e de pedir recibo da retirada."
+   ]
+  },
+  {
+   "id": "art-pt-021",
+   "language": "pt-BR",
+   "title": "Caução do aluguel de volta depois da vistoria contestada",
+   "topic": "direitos",
+   "paragraphs": [
+    "Entreguei o apartamento em junho, depois de trinta meses. Tinha depositado três aluguéis de caução, quatro mil e quinhentos reais. A imobiliária respondeu que não sobraria quase nada: pintura completa, troca do piso laminado da sala e uma porta nova.",
+    "A lei do inquilinato manda devolver o imóvel no estado em que foi recebido, salvo os desgastes do uso normal. A palavra normal decide muita coisa. Parede desbotada atrás de quadro, marca de pé de móvel no piso e torneira que passou a pingar depois de dois anos são uso. Porta com buraco não é.",
+    "Peguei o laudo de entrada, que eu tinha assinado com doze fotos minhas anexadas e uma ressalva escrita à mão sobre o piso já descolado junto à varanda. Essa ressalva valeu ouro. A porta, reconheci, foi a minha mudança que rachou. A pintura estava no contrato como obrigação de entregar pintado, e isso eu não podia discutir.",
+    "Respondi por escrito, item por item, com as fotos de entrada e de saída lado a lado. Aceitei pagar pintura e porta, anexando dois orçamentos meus, mais baratos que os deles, e recusei o piso. Avisei que, sem acordo até o fim do mês, entraria no juizado especial pedindo a devolução do restante com correção, já que a caução em dinheiro deveria ter ficado numa poupança e rendido em meu favor.",
+    "Devolveram dois mil e novecentos reais, mais o rendimento. Para o próximo contrato: vistoria de entrada com vídeo, todos os registros abertos, todas as tomadas testadas e nada de assinar o laudo no mesmo minuto em que ele aparece."
+   ]
+  },
+  {
+   "id": "art-pt-022",
+   "language": "pt-BR",
+   "title": "O pintor sumiu e fui ao juizado especial sozinha",
+   "topic": "direitos",
+   "paragraphs": [
+    "Paguei dois mil reais adiantados a um pintor para fazer a fachada e o muro. Ele lixou metade do muro, apareceu mais uma manhã e parou de responder. Perguntei a um advogado conhecido quanto cobraria e ele mesmo me disse que não compensava: em causas de até vinte salários mínimos, no juizado especial cível, eu podia entrar sem advogado.",
+    "Fui ao setor de atermação do fórum, que é onde um servidor escreve o pedido a partir do que a pessoa conta. Levei identidade, comprovante de residência, o comprovante da transferência, as conversas impressas com data, fotos do muro e um orçamento de outro profissional para terminar. Não tinha contrato. O servidor explicou que contrato verbal também é contrato e que as mensagens em que ele combina o preço e o prazo serviam de prova. O que mais me preocupava era o endereço dele para a citação; consegui no recibo de uma loja de tintas onde ele comprava no meu nome.",
+    "Pedi a devolução de mil e quinhentos, descontando o que ele de fato fez, e não pedi dano moral. Achei que inflar o pedido só complicaria.",
+    "A conciliação demorou dois meses. Ele foi. Ofereceu pagar em seis vezes, eu aceitei em quatro, com multa de vinte por cento se atrasasse, e o conciliador registrou. O acordo homologado vale como sentença, de modo que, se não cumprisse, eu passaria direto à execução, sem discutir tudo outra vez. Pagou as três primeiras em dia e a quarta com uma semana de atraso e a multa junto."
+   ]
+  },
+  {
+   "id": "art-pt-023",
+   "language": "pt-BR",
+   "title": "Desisti da poltrona comprada pela internet em sete dias",
+   "topic": "direitos",
+   "paragraphs": [
+    "A poltrona chegou numa terça, bonita e do tamanho anunciado, só que dura como banco de praça. Sentei quarenta minutos e a lombar reclamou. Não tinha defeito nenhum, e é aí que muita gente acha que não há o que fazer.",
+    "Para compra feita fora do estabelecimento, pela internet, por telefone ou em casa com vendedor, o consumidor pode desistir em sete dias contados da entrega, sem precisar justificar. Os valores pagos voltam inteiros, inclusive o frete de ida, e o custo da devolução é do vendedor. Comprando na loja física, sentando na poltrona antes, esse direito não existe: aí troca por gosto é cortesia de quem vende.",
+    "Mandei o pedido na sexta pelo canal do site e, por garantia, repeti por e-mail, escrevendo a data da entrega e a frase \"exerço o direito de arrependimento\". O atendente respondeu que só aceitavam devolução com a embalagem original lacrada. Respondi que ninguém tem como experimentar um móvel sem abrir a caixa e que a lei não faz essa exigência. Eu tinha guardado o papelão, o que ajudou no transporte.",
+    "Depois tentaram descontar oitenta e nove reais de coleta. Pedi por escrito o fundamento da cobrança e o desconto desapareceu. A transportadora buscou no nono dia, o que não importa, porque o prazo se conta pela comunicação e não pela retirada. O estorno apareceu em duas faturas, uma anulando as parcelas já lançadas. Conferi as duas antes de arquivar o protocolo."
+   ]
+  },
+  {
+   "id": "art-pt-024",
+   "language": "pt-BR",
+   "title": "Meu sobrenome saiu errado na certidão de nascimento",
+   "topic": "direitos",
+   "paragraphs": [
+    "Nasci Figueiredo como meu pai, mas na minha certidão está Figueredo, sem o i. Vivi trinta e dois anos assim, com um documento de cada jeito: identidade copiada da certidão, diploma com a grafia da família porque a secretaria do colégio corrigiu por conta própria. Só virou problema quando fui juntar papéis para o casamento e a universidade pediu que os nomes coincidissem.",
+    "Erro evidente de grafia, daqueles que se comprovam com outro documento sem precisar de investigação, pode ser corrigido no próprio cartório de registro civil, sem processo e sem advogado. Levei a certidão com o erro, a certidão de casamento dos meus pais, a identidade do meu pai e a certidão de nascimento dele. O oficial comparou as quatro, fez um requerimento que assinei ali e reconheceu que o equívoco foi na transcrição.",
+    "Se fosse mudar o nome por vontade, incluir um sobrenome de avó ou contestar uma filiação, o caminho seria outro, e em alguns casos com juiz. Perguntei também sobre custo: quando o erro é do próprio cartório, a correção não pode ser cobrada; paguei apenas pela nova via que pedi com urgência.",
+    "Saiu em doze dias, com uma anotação na margem contando o que foi alterado. A parte chata veio depois, porque a certidão é só o começo da fila. Refiz a identidade, atualizei o CPF, o título de eleitor, o cadastro do banco e o registro no conselho da profissão. Fiz uma lista e risquei um por um durante dois meses."
+   ]
+  },
+  {
+   "id": "art-pt-025",
+   "language": "pt-BR",
+   "title": "Meu nome foi negativado por uma conta já quitada",
+   "topic": "direitos",
+   "paragraphs": [
+    "Descobri no caixa de uma loja de material de construção, com o carrinho cheio: crediário recusado. Havia uma restrição no meu nome, registrada por uma operadora de internet que eu tinha cancelado no ano anterior. A fatura apontada, de cento e trinta e sete reais, era a última, e eu a tinha pago cinco dias antes do vencimento.",
+    "Pedi o relatório completo nos serviços de proteção ao crédito, que é gratuito para o próprio consultado, e imprimi a data da inclusão. No extrato do banco localizei o pagamento, com o código de barras igual ao da fatura. Liguei para a operadora, ouvi que o sistema não tinha dado baixa e que sairia em até trinta dias. Não aceitei o prazo: pedi o protocolo, mandei o comprovante e exigi a retirada, já que a dívida nunca existiu depois do vencimento.",
+    "A restrição caiu em uma semana. Não parei ali. A inscrição indevida em cadastro de inadimplentes costuma gerar indenização por dano moral sem que se precise demonstrar o constrangimento, a não ser que a pessoa já tenha outra anotação legítima na mesma época. Eu não tinha. Entrei no juizado pedindo a declaração de que nada devo e a indenização, com o relatório, o comprovante e a recusa do crediário por escrito, que voltei à loja para pedir.",
+    "Saiu acordo na primeira audiência. Não vou contar o valor porque o termo pede discrição, mas pagou as telhas. O conselho prático é guardar comprovantes de quitação final por alguns anos, principalmente de contrato encerrado, que é quando a gente acha que acabou."
+   ]
+  },
+  {
+   "id": "art-pt-026",
+   "language": "pt-BR",
+   "title": "Arroz com pequi sem ninguém sair com espinho na língua",
+   "topic": "cozinha",
+   "paragraphs": [
+    "Minha nora é do Sul e nunca tinha visto um pequi. Antes de passar a receita passei o aviso, que é a parte mais importante: não se morde. Debaixo da polpa amarela há um caroço coberto de espinhos finíssimos, que grudam na língua e no céu da boca e dão trabalho de hospital para tirar. Come-se raspando com os dentes de leve, segurando com a mão, e larga o caroço quando a cor começar a clarear.",
+    "Para seis pessoas uso doze caroços frescos, três xícaras de arroz, uma cebola, três dentes de alho, um pedaço de pimenta de cheiro e óleo, nada de azeite. Começo refogando o pequi no óleo em fogo baixo, mexendo com cuidado para não furar, uns dez minutos, até o perfume tomar a casa inteira. Só então entram cebola e alho, depois o arroz, que frita um pouco naquela gordura já dourada.",
+    "A água vai quente, quase o dobro do arroz, com o sal. Tampo deixando uma fresta. Quando seca, desligo e espero dez minutos fechado. Cheiro verde por cima na hora de levar à mesa.",
+    "Dois cuidados que aprendi errando. Colher de pau, sem raspar o fundo com força, para não expor os espinhos. E quem vai servir avisa criança e visita, ou já tira os caroços numa travessa separada.",
+    "Fora da safra, que vai mais ou menos do fim do ano até fevereiro, uso o pequi congelado em caroço. O de conserva em vidro serve, mas puxa para o azedo e pede menos sal."
+   ]
+  },
+  {
+   "id": "art-pt-027",
+   "language": "pt-BR",
+   "title": "Figo verde em calda sem amargor e sem desmanchar",
+   "topic": "cozinha",
+   "paragraphs": [
+    "Minha mãe fazia esse doce no tacho de cobre e nunca escreveu nada. Levei quatro tentativas para chegar perto e anoto agora para não perder.",
+    "O figo tem de ser bem verde, firme, colhido antes de amolecer. Use luva, porque o leite queima a pele e mancha. Corte um pedacinho do cabo e faça uma cruz rasa na outra ponta. A pele áspera sai de dois jeitos: raspando na faca, que é demorado, ou congelando os figos de um dia para o outro e esfregando cada um debaixo da torneira. Descobri o congelamento na terceira vez e nunca mais raspei.",
+    "Depois vem a fervura para tirar o leite e o amargor. Cubra de água, deixe levantar fervura por dez minutos, escorra e repita com água nova. Na segunda, o garfo deve entrar com um pouco de resistência. Se ficar mole aqui, vira pasta na calda. Deixe na água fria até o dia seguinte, trocando uma vez.",
+    "A calda leva, para cada quilo de fruta, setecentos gramas de açúcar e um litro de água, com cravo e um pau de canela. Coloque os figos quando o açúcar tiver dissolvido, fogo bem baixo, panela destampada. Não mexa de colher: balance a panela. São duas horas, mais ou menos, desligando quando a calda estiver em fio fino e o figo escuro e brilhante.",
+    "O verde vivo dos doces de vitrine vem de corante ou de reações com o metal do tacho, e não recomendo forçar. O meu fica verde oliva e tem gosto de figo.",
+    "Vidros fervidos, doce quente, e geladeira depois de aberto. Dura bem um mês, se não acabar antes, o que aqui nunca aconteceu."
+   ]
+  },
+  {
+   "id": "art-pt-028",
+   "language": "pt-BR",
+   "title": "A válvula entupida da panela de pressão quase me pegou",
+   "topic": "cozinha",
+   "paragraphs": [
+    "Estava cozinhando feijão como faço toda semana e percebi que passaram quinze minutos sem o chiado. A panela em cima da chama alta, muda. O primeiro impulso foi sacudir o pino para ver se destravava. Não fiz, e foi a única coisa que fiz certo no começo.",
+    "O que se deve fazer é apagar o fogo e se afastar. Não levantar a válvula, não bater, não tentar abrir. Deixei esfriar sozinha quase uma hora na boca apagada. Só abri quando o pino de segurança tinha descido e a tampa girou sem força nenhuma.",
+    "Dentro, a explicação: eu tinha enchido a panela quase até a borda, com folha de louro solta por cima. A casca do feijão e a espuma subiram e uma folha foi tapar o orifício da válvula. O limite é dois terços do volume, e para alimentos que espumam ou incham, como feijão, grão-de-bico e arroz, é melhor ficar na metade. Uma colher de óleo ajuda a baixar a espuma.",
+    "Depois do susto conferi o resto. A borracha estava ressecada e com um pequeno rasgo, troquei. A válvula de segurança, aquela pecinha de silicone na tampa, nunca tinha sido trocada em seis anos; também foi para o lixo. O furo do pino eu agora olho contra a luz antes de fechar, e passo um palito fino se houver resto de comida. O peso da válvula lavo desmontando.",
+    "Comprar peça paralela qualquer não é boa ideia: procurei as que têm o selo do órgão de certificação e o diâmetro exato do modelo."
+   ]
+  },
+  {
+   "id": "art-pt-029",
+   "language": "pt-BR",
+   "title": "Por que meu pão de queijo murchava ao sair do forno",
+   "topic": "cozinha",
+   "paragraphs": [
+    "Crescia lindo, redondo, e em três minutos fora do forno virava um disco enrugado. Testei mudando uma coisa de cada vez, em cinco domingos, e a família comeu tudo sem reclamar da ciência.",
+    "O primeiro suspeito era o queijo. Troquei o meia cura muito fresco por um mais curado e a massa ficou menos úmida, o que ajudou um pouco. O segundo foi o ovo: eu punha quatro ovos sempre, sem olhar a massa. Agora bato três e junto o quarto aos poucos, parando quando ela fica macia mas ainda segura o formato na mão. Ovo grande demais deixa a massa escorrendo e sem estrutura.",
+    "O que resolveu mesmo, porém, foi o tempo de forno. Eu tirava quando a cor estava clarinha, porque tinha medo de endurecer. Por dentro ainda havia muita água; o vapor saía, o miolo não tinha firmado e tudo desabava. Hoje asso em forno já quente, a duzentos graus, por uns dez minutos, baixo para cento e oitenta e deixo mais quinze, até dourar de verdade e soar oco ao bater com o dedo.",
+    "Também passei a escaldar o polvilho direito: leite, água, óleo e sal fervendo, despejados de uma vez, mexendo com colher até esfarelar, e só quando amorna entra o ovo. Se o ovo entra com a massa quente, cozinha.",
+    "Sobre o polvilho, o azedo dá mais crescimento e casca, o doce dá miolo elástico. Uso dois terços de doce e um de azedo. Só com azedo ficou oco demais, com um buraco onde caberia o dedão."
+   ]
+  },
+  {
+   "id": "art-pt-030",
+   "language": "pt-BR",
+   "title": "Carne de sol curada na geladeira do apartamento",
+   "topic": "cozinha",
+   "paragraphs": [
+    "No sertão a carne pega sal e vento numa noite fresca e amanhece pronta. No meu décimo andar, numa cidade úmida de litoral, pendurar carne na janela é criar mosca e coisa pior. A versão de geladeira não é igual, mas fica muito boa e é segura.",
+    "Peça coxão mole ou contrafilé em um pedaço só, de mais ou menos um quilo e meio. Abra em manta, com cortes que deixem tudo com uns três centímetros de espessura, para o sal chegar ao meio. Vão trinta a quarenta gramas de sal por quilo, grosso moído no pilão misturado a um pouco do fino. Esfregue também dentro das dobras. Há quem ponha açúcar mascavo, uma colher rasa; eu ponho.",
+    "A carne vai sobre uma grade dentro de uma assadeira, na prateleira mais fria, sem tampa. A grade é essencial: sem ela a carne fica boiando no próprio líquido. Vire depois de doze horas e jogue fora o que escorreu. Com um dia e meio a superfície está seca ao toque e mais escura. Passando de três dias, começa a ficar dura demais para o meu gosto.",
+    "Antes de preparar, um banho rápido e, se salgou muito, meia hora de molho em leite. Depois seque bem. Na frigideira de ferro, com manteiga de garrafa, em fogo alto, sem furar. Sirvo com macaxeira cozida e cebola roxa amolecida no mesmo fundo.",
+    "Atenção para uma confusão comum: isso não é charque. Leva pouco sal e continua úmida por dentro, então é carne perecível. Três a quatro dias na geladeira ou porções no congelador."
+   ]
+  },
+  {
+   "id": "art-pt-031",
+   "language": "pt-BR",
+   "title": "O teste do açúcar mostrou que meu forno mentia",
+   "topic": "cozinha",
+   "paragraphs": [
+    "Três bolos queimados por fora e crus no meio, sempre seguindo o tempo da receita ao pé da letra. Antes de culpar a receita fui conferir o forno, um elétrico de embutir com botão que promete cento e oitenta graus.",
+    "Sem termômetro de forno, usei um truque de confeiteiro: o açúcar refinado derrete em torno de cento e oitenta e poucos graus. Pus uma colher num papel alumínio, marquei cento e sessenta no botão e esperei vinte minutos. Não devia acontecer nada. O açúcar virou caramelo escuro. Ou seja, no cento e sessenta ele passava de cento e noventa.",
+    "Depois comprei um termômetro de metal, desses de pendurar na grade, por trinta e poucos reais, e montei uma tabela. No botão em 150, ele marcava 185. Em 180, chegava a 215. A diferença ficava quase sempre em trinta e poucos graus, o que facilita: desconto trinta e acabou. Medindo também os cantos, descobri que o fundo à esquerda é mais quente, então viro a forma quando passa de dois terços do tempo, nunca antes, para o bolo não baixar.",
+    "O técnico que veio olhar disse que o sensor estava encostado na parede interna, fora do suporte, provavelmente desde a instalação. Reposicionou e o erro caiu para uns dez graus. O papel com a tabela antiga continua colado por dentro da porta do armário, riscado, como lembrança.",
+    "Uma observação: termômetro barato também erra. Testei o meu em água fervendo, marcou 99, o que é suficiente para quem faz bolo de fubá e não remédio."
+   ]
+  },
+  {
+   "id": "art-pt-032",
+   "language": "pt-BR",
+   "title": "Alho e pimenta em óleo exigem mais cuidado do que parece",
+   "topic": "cozinha",
+   "paragraphs": [
+    "Queridos colegas da feira, a Neide trouxe na última reunião uns vidros lindos de alho confitado em óleo para vender na barraca e eu fiquei de explicar por que pedi para segurar. Não é implicância.",
+    "A bactéria do botulismo vive na terra, vem grudada em alho, erva e pimenta, e forma esporos que a fervura comum não mata. Ela só produz toxina em um ambiente sem ar, pouco ácido, úmido e em temperatura ambiente. Alho debaixo de óleo, na prateleira da barraca ao sol, oferece exatamente as quatro coisas. A toxina não muda o cheiro nem o gosto e não precisa estufar a tampa. Por isso o teste de provar não serve para nada.",
+    "Cozinhar o alho no óleo antes também não resolve, porque o esporo sobrevive e depois encontra o vidro fechado. A indústria consegue vender isso porque acidifica o produto de forma controlada e mede o resultado, ou usa pressão e temperatura que a cozinha de casa não alcança com garantia.",
+    "O que dá para fazer e vender com tranquilidade é o alho em conserva de vinagre, com pelo menos metade de vinagre de cinco por cento de acidez na salmoura, ou a pimenta no vinagre. Quem quiser o alho no óleo para consumo próprio faz pouco, guarda na geladeira desde o primeiro minuto e usa em quatro dias; ou congela em forminhas de gelo.",
+    "Sugiro pedirmos à vigilância sanitária do município uma conversa de uma hora sobre rótulo e validade. Eles fazem isso de graça para feirantes cadastrados, e é melhor aprender com eles antes do que depois de alguém passar mal."
+   ]
+  },
+  {
+   "id": "art-pt-033",
+   "language": "pt-BR",
+   "title": "As galinhas pararam de botar quando o outono chegou",
+   "topic": "campo",
+   "paragraphs": [
+    "Tenho dezoito galinhas caipiras num piquete atrás do paiol. Em fevereiro colhia catorze ovos por dia; no fim de abril, três, às vezes dois. Pensei em doença, em cobra comendo ovo e até no vizinho.",
+    "Procurei ninho escondido no capim, achei um só, com quatro ovos velhos. Olhei as aves de perto, uma por uma, no poleiro à noite: sem piolho nas penas, sem olho inchado, fezes normais. Metade estava com o pescoço pelado e penas novas apontando como canudinhos. Era a muda. A galinha troca a plumagem uma vez por ano e, enquanto isso, desvia a proteína para as penas e para de botar por semanas.",
+    "A outra metade da explicação é a luz. A postura depende de o dia ter umas catorze a dezesseis horas claras. No outono o dia encurta, e a ave entende que não é época de criar pinto. Há quem ponha lâmpada no galinheiro, acendendo de madrugada para completar as horas. Funciona, mas resolvi não forçar este ano, porque o descanso poupa a galinha e eu não vivo da venda de ovos.",
+    "O que fiz foi reforçar a comida durante a muda: ração de postura no lugar do milho puro, que eu vinha dando por economia, um pouco de farelo de soja, folha verde e a casca dos próprios ovos torrada e triturada para o cálcio. Água limpa trocada duas vezes, porque sem água a postura some em um dia.",
+    "Em julho as primeiras voltaram. Em setembro, treze ovos. As que não voltaram têm quatro anos, e essas ficam assim mesmo, ciscando."
+   ]
+  },
+  {
+   "id": "art-pt-034",
+   "language": "pt-BR",
+   "title": "Fundo preto no tomate e a rega que eu fazia errado",
+   "topic": "campo",
+   "paragraphs": [
+    "Os primeiros tomates da horta vieram com uma mancha escura, funda e seca bem na ponta de baixo, o lado oposto ao cabo. Nas folhas, nada. Borrifei uma calda contra fungo por duas semanas sem mudar coisa alguma, porque não era fungo.",
+    "Chama-se podridão apical e é falta de cálcio no fruto. O detalhe que me enganou é que a terra tinha cálcio; eu tinha posto calcário no preparo. O cálcio só sobe na planta junto com a água, e vai primeiro para as folhas, que transpiram mais. Quando a rega falha, o fruto em crescimento é o último da fila. Eu regava a fundo no sábado e no domingo, deixava a semana inteira ao deus-dará, num canteiro raso em pleno novembro.",
+    "Mudei para rega curta todas as manhãs, direto no pé, sem molhar folha, e cobri o canteiro com uns cinco dedos de palha seca, que segura a umidade. Um dedo enfiado na terra diz se precisa: deve sair úmido, não enlameado. Também parei com o esterco de galinha fresco que punha de cobertura, pois o excesso de nitrogênio puxa folha demais e a amônia compete com o cálcio na raiz.",
+    "Os frutos já manchados não se recuperam. Tirei todos, para a planta não gastar com eles, e a parte boa de cima pode ser comida sem problema. Dos cachos que se formaram depois, de uns quarenta tomates, apareceram dois com o defeito, justamente numa semana em que viajei e ninguém regou."
+   ]
+  },
+  {
+   "id": "art-pt-035",
+   "language": "pt-BR",
+   "title": "Cisterna de água da chuva e o descarte das primeiras águas",
+   "topic": "campo",
+   "paragraphs": [
+    "Instalamos no sítio uma cisterna de dez mil litros ligada ao telhado do curral, para lavar piso, regar e dar de beber às plantas do viveiro. Na primeira chuva a água entrou marrom, com folha, titica de passarinho e a poeira de cinco meses de seca.",
+    "O que faltava era separar o começo da chuva. O telhado funciona como uma bandeja que junta sujeira, e os primeiros milímetros lavam tudo. A conta usada é descartar um a dois litros por metro quadrado de cobertura. Nosso telhado tem noventa metros quadrados, então montei, logo antes da entrada, um tambor plástico de uns cento e cinquenta litros sobre uma base de tijolos. A chuva enche esse tambor primeiro. Quando ele está cheio, a água passa por cima e segue para a cisterna. No fundo do tambor há um registro com um furinho, que o esvazia sozinho em um dia, pronto para a próxima.",
+    "Antes do tambor coloquei uma tela de nylon na calha, limpa a cada quinze dias. A cisterna ficou fechada, sem luz, para não criar lodo, e o ladrão tem tela fina, porque mosquito da dengue adora um reservatório esquecido. A entrada da água vai até perto do fundo, numa curva voltada para cima, para não revolver o sedimento.",
+    "Deixo claro para quem visita: essa água não é para beber nem cozinhar sem tratamento. Para isso continuamos com o poço, analisado todo ano. Uma torneira pintada de vermelho, com aviso, evita que criança se confunda.",
+    "Com as chuvas de janeiro a cisterna encheu em nove dias e a bomba do poço descansou quase três meses."
+   ]
+  },
+  {
+   "id": "art-pt-036",
+   "language": "pt-BR",
+   "title": "Os peixes boquejando na flor da água ao amanhecer",
+   "topic": "campo",
+   "paragraphs": [
+    "Relato para o grupo de piscicultores aqui da região o que aconteceu no meu viveiro na segunda-feira, porque quase perdi tudo.",
+    "Acordei às cinco e meia e as tilápias estavam todas na superfície, abrindo a boca para o ar. Duas já boiavam. O viveiro tem seiscentos metros quadrados e uns dois mil peixes, na faixa de quatrocentos gramas. Os três dias anteriores tinham sido nublados e abafados, sem vento, e no domingo, para adiantar a engorda, eu dei ração à vontade até tarde.",
+    "A explicação que o técnico me deu fecha com tudo. As algas que deixam a água verde produzem oxigênio de dia e consomem à noite. Sem sol, produziram pouco; a sobra de ração apodrecendo consumiu mais; água quente segura menos gás. O ponto mais baixo do oxigênio é justamente antes do sol nascer.",
+    "Liguei a bomba jogando a água do próprio viveiro para o alto, caindo espalhada, abri a entrada da nascente e suspendi a ração. Em uma hora os peixes foram descendo. Perdi onze.",
+    "Do que mudei. Aerador de pá com temporizador das duas da manhã às sete. Ração só até onde eles comem em quinze minutos, e metade em dia sem sol. Um disco branco preso numa vara para medir a transparência: se ele some antes de trinta centímetros, há alga demais e é hora de renovar parte da água. E comprei um medidor de oxigênio usado, rachado em três com o Nivaldo e o Ademir, que ficam a menos de dois quilômetros. Quem tiver previsão de vários dias fechados, não espere ver o peixe pedindo socorro."
+   ]
+  },
+  {
+   "id": "art-pt-037",
+   "language": "pt-BR",
+   "title": "Minha composteira fedia e juntava mosquinha",
+   "topic": "campo",
+   "paragraphs": [
+    "Três caixas empilhadas na varanda dos fundos, minhocas californianas, um sonho. No segundo mês, cheiro azedo que dava para sentir da sala e uma nuvem de mosquinhas quando levantava a tampa.",
+    "Abri tudo sobre uma lona. A caixa de cima estava encharcada e compacta, cheia de casca de melão, resto de macarrão com molho e meio limão atrás do outro. Quase não havia material seco. As minhocas tinham descido e se amontoado num canto, o que é o jeito delas de reclamar.",
+    "A regra que eu não respeitava é de proporção: para cada porção de resto de cozinha, pelo menos duas de matéria seca, como serragem de madeira sem verniz, folha seca ou papelão rasgado sem tinta brilhante. O seco absorve o líquido e deixa o ar passar. Sem ar, a decomposição vira fermentação, e é daí o fedor. E cada depósito deve ficar completamente coberto; fruta exposta é convite para mosca.",
+    "Também saíram da lista cítricos em quantidade, alho, cebola em excesso, carne, leite, gordura e comida temperada. Casca de ovo lavada e moída e borra de café ficaram e ajudam.",
+    "Para salvar a caixa misturei um saco de folhas secas que pedi ao jardineiro da praça, deixei a tampa entreaberta com tela por uns dias e parei de alimentar por três semanas. O chorume que saiu da torneira de baixo diluo em dez partes de água antes de usar nos vasos. Hoje o cheiro é de terra de mata depois da chuva, e o húmus escuro já foi para os pés de manjericão."
+   ]
+  },
+  {
+   "id": "art-pt-038",
+   "language": "pt-BR",
+   "title": "Teste da caneca de fundo escuro antes de cada ordenha",
+   "topic": "campo",
+   "paragraphs": [
+    "Orientação deixada ao Cleiton, que começa a tirar leite das nossas sete vacas na semana que vem.",
+    "Antes de ligar o balde ao úbere, tire os três primeiros jatos de cada teto numa caneca de fundo preto. Olhe contra a luz. Grumo, fiapo, leite aguado ou amarelado é sinal de mamite, a inflamação do úbere. Nunca tire esses jatos na mão ou no chão, porque é assim que o problema passa de uma vaca para a outra e para a gente. Apalpe o quarto: se estiver quente, duro ou a vaca escoicear quando encosta, avise na hora.",
+    "Há também a mamite que não se vê. Para essa fazemos, uma vez por mês, o teste da raquete com o reagente: um pouco de leite de cada teto em cada cavidade, o mesmo tanto do líquido, gira e observa se vira gel. Anote no caderno qual vaca e qual teto.",
+    "A ordem de ordenha importa. Primeiro as sadias, por último a que está em tratamento, e depois dela lavar e desinfetar tudo. A Mimosa está assim agora, no quarto traseiro esquerdo, tratando com remédio receitado pelo veterinário. O leite dela não vai para o latão de jeito nenhum até passar o prazo de carência escrito na bula, mesmo que já pareça normal. Resíduo de antibiótico faz o laticínio recusar o caminhão inteiro.",
+    "Depois da ordenha, mergulhe cada teto na solução de iodo e solte as vacas para o cocho com comida, de modo que fiquem de pé por meia hora. O canal do teto demora a fechar, e se ela deita logo na lama, a sujeira entra.",
+    "Na dúvida, separe o leite e me chame. Perder cinco litros não é nada."
+   ]
+  },
+  {
+   "id": "art-pt-039",
+   "language": "pt-BR",
+   "title": "As formigas cortadeiras e o pé de laranja pelado",
+   "topic": "campo",
+   "paragraphs": [
+    "Numa noite de sexta a laranjeira nova ficou sem uma folha. De manhã só se via o carreiro limpo, da largura de um palmo, saindo do tronco, cruzando o terreiro e sumindo no pasto.",
+    "Minha primeira reação foi jogar água fervendo no olheiro mais próximo. O olheiro é só uma porta; a sede do formigueiro estava uns trinta metros adiante, um murundu de terra solta que eu achava que era resto de obra. Matar operária na trilha também adianta pouco, porque a rainha continua lá embaixo produzindo outras.",
+    "Fui seguindo as folhas com lanterna por volta das nove da noite, que é quando elas trabalham no calor. O que resolveu foi a isca granulada própria, comprada em casa agropecuária, posta ao lado do carreiro, sem tocar com a mão, porque o cheiro de gente faz a formiga rejeitar. Ela leva o grão para dentro achando que é alimento para o fungo que cultiva, e é o fungo que sustenta a colônia. Não se aplica em dia de chuva nem em chão molhado. Coloquei em latas deitadas para o cachorro e as galinhas não alcançarem.",
+    "Em dez dias o movimento parou. Enquanto isso protegi a laranjeira com uma saia de garrafa plástica em volta do tronco, lisa por fora, que elas não sobem. A árvore rebrotou em dois meses.",
+    "Passei a andar pelo terreno uma vez por mês procurando terra remexida e formigueiro pequeno, que é fácil de controlar. O grande, de quatro anos, deu o trabalho que deu."
+   ]
+  },
+  {
+   "id": "art-pt-040",
+   "language": "pt-BR",
+   "title": "Os dez minutos de passagem de turno na padaria",
+   "topic": "trabalho",
+   "paragraphs": [
+    "Durante meses a turma da madrugada e a da tarde se falavam por bilhete grudado na geladeira. O resultado era massa de fermentação lenta sem data, encomenda de bolo esquecida e um forno com defeito que três pessoas descobriram separadamente, cada uma queimando a sua fornada.",
+    "Combinamos o seguinte. Quem chega entra dez minutos antes, e esses minutos são pagos, porque reunião de trabalho é trabalho. Os dois responsáveis ficam de pé diante de um quadro branco ao lado da câmara fria. O quadro tem quatro colunas fixas: o que está fermentando e desde que horas; encomendas das próximas vinte e quatro horas; equipamento com problema; e falta de ingrediente. Nada mais entra ali. Reclamação de escala, briga de limpeza e ideia de produto novo têm outra hora, que é a conversa mensal.",
+    "Quem sai fala, quem chega repete as encomendas em voz alta. A repetição pareceu boba na primeira semana. Na segunda, a Cida ouviu \"cem coxinhas para as quatro\" e corrigiu: eram quatrocentas, para as dez. O cliente era um casamento.",
+    "Cada item de equipamento ganha o nome de quem vai ligar para o conserto. Sem nome, não se resolve, e a coluna só é apagada quando o técnico termina, não quando é chamado.",
+    "No fim do turno alguém fotografa o quadro antes de limpar. Depois de três meses, as fotos mostraram que a batedeira grande aparecia como problema a cada onze dias, mais ou menos. Com isso conseguimos convencer o dono a trocar a peça inteira em vez de remendar."
+   ]
+  },
+  {
+   "id": "art-pt-041",
+   "language": "pt-BR",
+   "title": "Prova prática na seleção do auxiliar de escritório",
+   "topic": "trabalho",
+   "paragraphs": [
+    "Nas duas últimas contratações escolhemos pela conversa e erramos nas duas. Gente simpática, currículo arrumado, que se atrapalhava para montar uma planilha simples. Desta vez propus uma tarefa de quarenta minutos, igual para todos, e deixo aqui o que funcionou para repetirmos.",
+    "Entregamos a cada candidato uma pasta com doze notas fiscais fictícias, uma lista de fornecedores com dois nomes repetidos com grafias diferentes e um recado confuso de um gerente pedindo \"o total do mês por fornecedor, urgente\". Havia de propósito uma nota datada do mês anterior e outra sem valor legível. Computador com planilha, sem internet.",
+    "Não esperávamos perfeição. Olhamos três coisas: se o total batia, se a pessoa percebia as armadilhas e o que fazia com a dúvida. Quem perguntava ou deixava uma observação escrita somava pontos. Um rapaz entregou em quinze minutos um número errado e muito bem formatado. A candidata que contratamos demorou trinta e oito, separou a nota ilegível numa linha à parte e escreveu embaixo: falta confirmar este valor antes de enviar.",
+    "Para ser justo, o roteiro da entrevista também passou a ser o mesmo para todos, com cinco perguntas e uma ficha de pontuação preenchida antes de os entrevistadores conversarem entre si. Avisamos por escrito, no convite, que haveria prova e quanto tempo levaria. E respondemos a todos os que não passaram, o que levou uma hora e rendeu duas mensagens de agradecimento."
+   ]
+  },
+  {
+   "id": "art-pt-042",
+   "language": "pt-BR",
+   "title": "Relato de quase acidente com a escada do estoque",
+   "topic": "trabalho",
+   "paragraphs": [
+    "Data do ocorrido: quinta-feira, 17 de maio, por volta das 14h20. Local: corredor C do depósito, prateleira de tintas. Envolvido: o repositor Jeferson. Não houve lesão.",
+    "Descrição. Jeferson subiu na escada de abrir, de alumínio, para buscar um galão de dezoito litros na quarta prateleira, a cerca de dois metros e meio. A escada estava apoiada com um pé sobre a borda de um estrado de madeira. Ao puxar o galão com as duas mãos, o corpo se inclinou para o lado, o estrado cedeu e a escada balançou. Ele soltou o galão, que caiu e amassou, e se agarrou à estante. A estante, que não é fixada no chão, moveu-se alguns centímetros.",
+    "Causas apontadas pela equipe na conversa do dia seguinte, sem procura de culpado. O estrado estava no corredor porque não há lugar definido para mercadoria recém-chegada. A escada tem uma sapata de borracha faltando desde o ano passado, o que todos sabiam. Item pesado não deveria estar no alto. E a descida com dezoito quilos nas mãos não deixa nenhuma para segurar.",
+    "Providências. Escada retirada de uso no mesmo dia e substituída por uma de plataforma com guarda-corpo, já pedida, responsável Sueli, prazo quinze dias. Galões grandes passam para as duas prateleiras de baixo até sexta, responsável Jeferson. Área de recebimento demarcada com fita no chão. Fixação das estantes na parede orçada até o fim do mês.",
+    "Registro este relato para que o próximo não espere a queda para falar. Quem vir uma condição parecida anota na folha ao lado do bebedouro, com ou sem o nome."
+   ]
+  },
+  {
+   "id": "art-pt-043",
+   "language": "pt-BR",
+   "title": "Fim da reunião de segunda que durava duas horas",
+   "topic": "trabalho",
+   "paragraphs": [
+    "Somos nove numa empresa de instalação de toldos e coberturas. A reunião de segunda começava às oito e acabava quando alguém tinha cliente esperando, geralmente perto das dez. Cada um contava a semana inteira, o Marcos discutia parafuso com o estoque e os outros sete olhavam o celular.",
+    "Fiz a conta em voz alta: nove pessoas, duas horas, quatro semanas, setenta e duas horas de trabalho por mês. Dá mais do que uma obra média inteira.",
+    "O formato novo dura vinte e cinco minutos, em pé, no galpão. Primeiro, a lista de obras da semana no quadro, com endereço, equipe e veículo, que eu preencho na sexta para ninguém ditar nada na hora. Segundo, cada equipe responde apenas o que está impedindo o serviço: falta de material, medida não confirmada, cliente que não respondeu. Terceiro, um recado de segurança, de dois minutos, escolhido por quem for da vez.",
+    "Assunto que envolve só duas pessoas vira conversa das duas depois, com hora marcada. Eu anoto na margem do quadro e cobro. A primeira segunda foi estranha, porque o Marcos quis abrir a discussão do parafuso e tive de interromper, o que detesto fazer. Na terceira semana ele já dizia sozinho \"isso é depois\".",
+    "Depois de dois meses perguntei o que estava faltando. Pediram um momento para elogiar obra bem feita com foto. Entrou, um minuto. E uma vez por trimestre fazemos a reunião comprida, com pão e café, para o que merece tempo: preço, férias, ferramenta nova."
+   ]
+  },
+  {
+   "id": "art-pt-044",
+   "language": "pt-BR",
+   "title": "Regras para as férias de fim de ano da equipe",
+   "topic": "trabalho",
+   "paragraphs": [
+    "A todos da recepção e do atendimento da clínica,",
+    "Nos últimos dois anos a escala de dezembro e janeiro foi decidida no grito, em novembro, e quem falava mais baixo ficou com o plantão do Natal. A partir deste ano vale o que segue, discutido com vocês na reunião do dia 3.",
+    "Os pedidos para o período de 15 de dezembro a 31 de janeiro são entregues por escrito até o último dia de agosto. Cada pessoa indica a primeira e a segunda opção. A cobertura mínima é de três pessoas por turno na recepção e uma no telefone; datas que deixem o turno abaixo disso não serão aprovadas juntas.",
+    "Havendo conflito, tem preferência quem não tirou férias no mesmo período no ano anterior. Empatando, quem tem filho em idade escolar e, por fim, sorteio na presença dos interessados. Troca entre colegas é permitida até trinta dias antes, desde que avisada a mim e sem quebrar a cobertura.",
+    "Quem trabalhar na véspera do Natal fica automaticamente livre na véspera do Ano Novo, e o contrário também. A lista de quem fez cada uma fica num arquivo aberto a todos, para o rodízio não depender da memória de ninguém.",
+    "Lembro as regras da lei, que a escala não altera: o aviso de férias é dado com trinta dias de antecedência, o pagamento sai até dois dias antes do início e as férias não podem começar nos dois dias que antecedem feriado ou o descanso semanal.",
+    "A escala fechada será afixada até 20 de setembro, para que vocês consigam comprar passagem com preço de gente. Dúvidas, falem comigo, de preferência antes de agosto acabar."
+   ]
+  },
+  {
+   "id": "art-pt-045",
+   "language": "pt-BR",
+   "title": "Cadeado na chave geral antes de mexer na esteira",
+   "topic": "trabalho",
+   "paragraphs": [
+    "Resumo do treinamento de sábado, para quem faltou e para o mural.",
+    "A manutenção da esteira de seleção não se faz mais com o botão de parada apertado e um colega vigiando. Botão de parada é para parar, não para garantir que continue parado. Alguém que chega para o turno, vê a linha imóvel e aperta o verde não tem como saber que há uma mão lá dentro. Foi o que quase aconteceu em fevereiro.",
+    "O procedimento tem cinco passos. 1. Avisar o encarregado e quem trabalha na linha. 2. Desligar pelo comando e depois na chave seccionadora do painel. 3. Colocar o seu cadeado na chave, com a etiqueta com nome e hora. 4. Liberar a energia que sobra: a correia inclinada pode voltar sozinha com o peso do material, então vai o calço no tambor. 5. Testar apertando o botão de partida e vendo que nada se move.",
+    "Cada um tem o seu cadeado e só a própria pessoa tem a chave. Se dois vão trabalhar, vão dois cadeados, num fecho múltiplo, e a máquina só volta quando o último sair. Ninguém empresta cadeado e ninguém tira o do outro. Se alguém for embora esquecendo o cadeado, só o responsável de segurança pode removê-lo, depois de falar com a pessoa por telefone e conferir a máquina.",
+    "Vale também para desentupir, que é onde a gente mais se engana por achar que são trinta segundos. A meta de toneladas do dia não muda o procedimento. A parada entra na conta e está autorizada pela gerência, por escrito, abaixo deste texto."
+   ]
+  },
+  {
+   "id": "art-pt-046",
+   "language": "pt-BR",
+   "title": "Estrada de terra até a pousada depois de três dias de chuva",
+   "topic": "viagem",
+   "paragraphs": [
+    "Deixo registrado para quem pretende ir de carro comum até aquela pousada da serra onde passamos o feriado. São dezessete quilômetros de chão depois do trevo, e o mapa do celular promete vinte e cinco minutos. Fizemos em uma hora e quarenta.",
+    "Os primeiros nove são cascalho firme, sem susto. O problema começa na descida depois da ponte de madeira, onde a terra é um barro vermelho que, molhado, parece sabão. Ali o carro de trás atravessou de lado. Descemos em primeira marcha, deixando o motor segurar, sem pisar no freio de repente e sem girar o volante com pressa. Na subida seguinte, o contrário: embalo constante em segunda e não parar no meio por nada.",
+    "Em dois pontos havia poça cobrindo a estrada inteira. Descemos para medir a fundura com um galho antes de passar. A regra que o dono da pousada depois confirmou é não entrar em água que passe do meio da roda e nunca atravessar riacho correndo forte sobre o caminho, por mais raso que pareça.",
+    "O que faltou e o que ajudou. Faltou avisar o horário de chegada a alguém, porque sinal de telefone não há desde o trevo. Ajudaram um par de luvas, uma pá pequena, dois pedaços de carpete velho para pôr sob a roda, tanque cheio e água de beber.",
+    "Se tiver chovido mais de um dia seguido, ligue antes. Eles buscam hóspede de caminhonete no posto do trevo, cobrando cinquenta reais, e o carro fica no pátio do borracheiro. Pagaríamos o dobro."
+   ]
+  },
+  {
+   "id": "art-pt-047",
+   "language": "pt-BR",
+   "title": "O que levei para cinco dias de barco no rio",
+   "topic": "viagem",
+   "paragraphs": [
+    "Minha prima vai fazer a mesma travessia em agosto e pediu a lista. Respondo contando, que é mais útil.",
+    "O barco de linha tem três andares, e quem não paga camarote dorme em rede no convés, cada um pendurando a sua em ganchos no teto. Chegue ao porto várias horas antes da saída, porque os melhores lugares acabam cedo. Melhor é longe do motor, que faz barulho e esquenta, longe dos banheiros e não encostado na beirada, por causa da chuva com vento. A rede fica a um palmo da do vizinho, de modo que se arma uma com a cabeça para um lado e a outra com os pés.",
+    "Levei a rede, duas cordas sobrando, um lençol fino e uma manta leve, porque a madrugada no rio esfria mais do que se imagina. Uma mochila com cadeado, presa na própria rede, com o que não pode sumir. Documento e dinheiro comigo, inclusive para dormir. Protetor de ouvido valeu cada centavo, assim como chinelo para o banho, papel higiênico, repelente e um carregador reserva, pois há poucas tomadas e fila para todas.",
+    "A comida do barco está incluída na passagem em algumas linhas e vendida à parte em outras; pergunte. Levei castanha, biscoito e frutas de casca grossa. Água, um galão de cinco litros comprado no porto, já que não confiei no bebedouro.",
+    "Internet, só perto das cidades onde o barco para. Avise em casa. Leve um livro grosso e disposição para conversar, porque no terceiro dia o convés já é uma vizinhança com baralho, criança emprestada e dona de rede que divide café."
+   ]
+  },
+  {
+   "id": "art-pt-048",
+   "language": "pt-BR",
+   "title": "Trilha da cachoeira alta só com agendamento e guia",
+   "topic": "viagem",
+   "paragraphs": [
+    "Fomos ao parque nacional achando que era chegar e andar, como na visita de dez anos atrás. Voltamos da portaria no primeiro dia.",
+    "Hoje a trilha da cachoeira grande tem limite de oitenta pessoas por dia, inscrição antecipada pelo site do parque e acompanhamento obrigatório de condutor credenciado, um para cada grupo de até oito. A entrada no percurso se encerra às dez da manhã, para que ninguém volte no escuro. Não adianta argumentar que são só onze quilômetros.",
+    "Conseguimos vaga para dois dias depois e contratamos um guia na associação da vila. Cobrou duzentos e quarenta reais pelo grupo, que éramos quatro mais um casal que topou dividir. Valeu pelo que não saberíamos: onde a laje fica escorregadia mesmo seca, que a água do terceiro córrego não se bebe por causa do gado de cima, e que nuvem pesada na cabeceira é motivo para sair do poço na hora, porque a cabeça d'água chega sem chover onde você está. Ele apontou a marca de lama nos troncos, mais alta que eu.",
+    "Levar dois litros de água por pessoa, lanche, boné, protetor, calçado de sola com desenho fundo e já amaciado. Saco para trazer o lixo, inclusive casca de fruta. Caixinha de som e bicho de estimação são proibidos.",
+    "Os outros dois dias gastamos nas atrações de acesso livre, que são o mirante e o poço raso perto da entrada, bons para quem vai com criança pequena. A maior das crianças do casal fez a trilha inteira, reclamou na subida e não quis ir embora."
+   ]
+  },
+  {
+   "id": "art-pt-049",
+   "language": "pt-BR",
+   "title": "Doze horas de ônibus noturno com uma criança de quatro anos",
+   "topic": "viagem",
+   "paragraphs": [
+    "Eu temia a viagem havia um mês. No fim deu certo, mais por causa do planejamento das pequenas coisas do que por mérito meu.",
+    "Comprei duas poltronas, embora ela ainda coubesse no colo, porque de colo por doze horas ninguém aguenta. Escolhi as do meio do carro, que balançam menos que as de trás e ficam longe da porta do banheiro e do cheiro. Ela na janela, eu no corredor. Levei a certidão de nascimento dela e a minha identidade, que pediram no embarque; criança viajando com quem não é pai nem parente próximo precisa de autorização, e vi uma madrinha ser barrada na fila.",
+    "Jantamos cedo e leve, nada de fritura, uma hora antes. Como ela enjoa, o pediatra tinha receitado um remédio, dado no horário que ele indicou, e levei sacos plásticos com zíper, muda de roupa completa e lenço úmido na mochila de cima, não no bagageiro. Meias e um casaco para cada uma, porque o ar condicionado desses ônibus é de frigorífico.",
+    "A distração veio em pacotinhos embrulhados, abertos um por parada: adesivos, massinha, um bichinho novo de borracha. Tela ficou desligada para não piorar o enjoo. Às dez, pijama no banheiro da rodoviária da primeira parada, escova de dente e a mesma história de sempre, sussurrada. Dormiu até clarear.",
+    "Nas paradas descemos as duas juntas, sempre, e eu fotografava a placa e o número do ônibus, porque no pátio havia sete iguais. Na volta já quis levar a própria mochila."
+   ]
+  },
+  {
+   "id": "art-pt-050",
+   "language": "pt-BR",
+   "title": "As piscinas naturais só aparecem na maré certa",
+   "topic": "viagem",
+   "paragraphs": [
+    "Chegamos à praia cheios de entusiasmo, no terceiro dia de férias, para ver os peixinhos entre os recifes, e encontramos mar aberto até onde a vista alcançava. O jangadeiro riu com educação. Era maré alta e de lua em quarto.",
+    "O que ele explicou, encostado na jangada. Os recifes só ficam rasos e formam piscinas quando a maré desce bastante, e o ideal é a tábua marcar zero vírgula seis metro ou menos. Isso acontece nos dias de lua cheia e lua nova, quando a diferença entre a alta e a baixa é maior. Nas outras fases a maré baixa não baixa o suficiente. E o horário muda cerca de cinquenta minutos a cada dia, de modo que não adianta decorar.",
+    "Voltamos cinco dias depois, na lua nova, com a mínima de zero vírgula um às nove e meia da manhã. Saímos às oito e meia. A água dava na cintura, transparente, com cardumes listrados em volta das pernas. Uma hora e pouco depois o mar começou a subir e o homem chamou todo mundo de volta sem negociar.",
+    "Algumas coisas que valem para qualquer lugar parecido. Não pisar no recife, que é bicho vivo, além de cortar o pé. Não dar pão aos peixes. Sapatilha de borracha ajuda. Protetor solar aplicado meia hora antes, e camiseta com manga é ainda melhor. Antes de reservar hotel, consulte a tábua de marés do porto mais próximo, que é publicada para o ano inteiro. Teríamos marcado as férias uma semana depois."
+   ]
+  },
+  {
+   "id": "art-pt-051",
+   "language": "pt-BR",
+   "title": "Frio de geada na serra com roupa de cidade quente",
+   "topic": "viagem",
+   "paragraphs": [
+    "Saímos de uma cidade onde julho faz vinte e oito graus para visitar o compadre numa vila a mil e quatrocentos metros de altitude. Ele disse que estava um friozinho. O termômetro da varanda marcou dois graus negativos na primeira madrugada, e o capim amanheceu branco.",
+    "Eu tinha levado um moletom grosso e calça jeans. Descobri que jeans no frio úmido é uma parede gelada e que um único agasalho pesado serve mal, porque esquenta demais ao meio-dia, com sol a vinte graus, e não basta à noite. A comadre me vestiu em camadas do armário dela: uma blusa de manga comprida justa por baixo, um suéter de lã no meio, uma jaqueta que corta o vento por fora, meia de lã, gorro. Tira e põe conforme a hora.",
+    "As casas de lá não têm aquecimento, só o fogão a lenha na cozinha, e a conversa toda acontece em volta dele. Para dormir, o segredo é o cobertor embaixo também, sobre o colchão, e bolsa de água quente nos pés. Braseiro dentro do quarto fechado, nem pensar; um vizinho deles foi parar no hospital por causa da fumaça que não se vê.",
+    "Na estrada, outro aprendizado: de manhã cedo as pontes e as curvas na sombra ficam escorregadias, e a neblina fecha de repente. Farol baixo, velocidade de passeio e nada de pisca-alerta com o carro andando.",
+    "Para a próxima: ir na mesma época, porque o céu limpo e o pinhão assado na chapa compensam, mas com a mala certa e hidratante, que meus lábios racharam no segundo dia."
+   ]
+  },
+  {
+   "id": "art-pt-052",
+   "language": "pt-BR",
+   "title": "Devolutiva sobre o seu capítulo de método do TCC",
+   "topic": "ensino",
+   "paragraphs": [
+    "Cara Letícia, li o capítulo duas vezes. O texto está bem escrito e é visível que você foi a campo com vontade. O problema é anterior à redação: a pergunta não cabe no método.",
+    "Você quer saber \"se o uso de jogos melhora a aprendizagem de matemática no ensino fundamental\". São nove anos de escolaridade, qualquer jogo, qualquer conteúdo e uma palavra, aprendizagem, que ninguém consegue medir sem dizer de quê. O que você tem de fato são oito encontros com uma turma de quinto ano usando um dominó de frações que você mesma construiu. Isso é um ótimo objeto. Assuma o tamanho dele.",
+    "Minha sugestão de pergunta: como alunos de uma turma de quinto ano comparam frações antes e depois de uma sequência de atividades com o dominó? Note o \"como\". Com uma turma só, sem grupo de comparação, você não pode afirmar que o jogo causou a melhora, porque eles também tiveram aula regular no mesmo período. Pode, e muito bem, descrever as estratégias que aparecem e mudam. A aluna que no primeiro encontro dizia que um oitavo é maior que um quarto \"porque oito é maior\" e no sexto desenhou as duas barras vale mais que a média da turma.",
+    "Para o capítulo: descreva a turma, os encontros em um quadro, o que foi recolhido em cada um e como vai analisar. Falta dizer que os responsáveis autorizaram e que os nomes serão trocados; se o termo ainda não passou pelo comitê de ética, precisamos conversar esta semana.",
+    "Pode cortar as seis páginas sobre a história dos jogos na antiguidade. Sei que doeu escrever. Mande a nova versão até o dia 20."
+   ]
+  },
+  {
+   "id": "art-pt-053",
+   "language": "pt-BR",
+   "title": "Filtro de areia e carvão na feira de ciências",
+   "topic": "ensino",
+   "paragraphs": [
+    "A turma do sétimo ano queria fazer o vulcão. Convenci a tentar o filtro com a promessa de que ia ter lama.",
+    "Cada grupo cortou o fundo de uma garrafa de dois litros, virou de boca para baixo e montou camadas: algodão no gargalo, depois carvão ativado, areia fina, areia grossa e pedrisco em cima. Preparamos a mesma água suja para todos, com um balde só, para a comparação ser justa: terra do canteiro, folhas picadas e um pouco de corante azul de cozinha.",
+    "A parte boa foi quando cada grupo mudou uma coisa. Um tirou o carvão: a água saiu quase clara, mas azul, igual ao começo na cor. Outro inverteu a ordem, pedrisco embaixo, e a areia fina em cima entupiu em minutos. Um terceiro lavou a areia antes e percebeu que o primeiro copo de todos os outros saía mais turvo que o segundo. O carvão segurou grande parte do corante, e a discussão sobre por que ele agarra umas substâncias e não outras rendeu mais que a minha aula de abril sobre misturas.",
+    "O cuidado principal, repetido no cartaz e em voz alta para os pais na feira: água clara não é água potável. O filtro não retira micróbios nem substâncias dissolvidas como o sal. Fizemos a prova com água salgada, e um menino que quis provar o resultado fez uma careta que ficou nas fotos. Para beber, falta desinfetar, com fervura ou cloro, e isso virou a segunda parte do cartaz.",
+    "Custou quarenta e dois reais para cinco grupos, quase tudo no carvão de loja de aquário."
+   ]
+  },
+  {
+   "id": "art-pt-054",
+   "language": "pt-BR",
+   "title": "Alfabetização de adultos com rótulos e listas de compra",
+   "topic": "ensino",
+   "paragraphs": [
+    "No curso noturno da associação tenho onze alunos entre trinta e quatro e setenta e um anos. Começamos com a cartilha que sobrou de outro projeto, cheia de \"a pata nada\", e em três semanas quatro tinham desistido. O seu Agenor resumiu: trabalhou quarenta anos na roça para agora ler sobre pato.",
+    "Perguntei a cada um o que queria conseguir ler. Vieram respostas muito concretas: o letreiro do ônibus, a bula, a mensagem da filha, o nome do feijão no mercado, o contracheque, um salmo. Joguei a cartilha na gaveta e pedi que trouxessem embalagens de casa.",
+    "A primeira aula nova partiu da palavra FARINHA, que todos já reconheciam pelo desenho do pacote. Separamos em pedaços, FA-RI-NHA, e cada pedaço puxou outros: fava, farofa, linha, galinha. Quem não sabia ler descobriu que já sabia alguma coisa. O nome próprio veio logo depois, porque assinar em vez de pôr o dedo era, para dona Zefa, o motivo de estar ali.",
+    "Aprendi também o que não fazer. Não pedir leitura em voz alta na frente da turma antes de a pessoa se oferecer. Não usar folha com letra miúda, já que metade precisa de óculos e não tem. Não tratar erro de escrita como erro de fala.",
+    "Em novembro, o seu Agenor leu sozinho o destino de um ônibus e voltou a pé para me contar, perdendo aquele ônibus e o seguinte. Seguimos com nove. As aulas são às terças e quintas, e o lanche é de quem puder trazer."
+   ]
+  },
+  {
+   "id": "art-pt-055",
+   "language": "pt-BR",
+   "title": "A maquete do nosso bairro feita em escala de verdade",
+   "topic": "ensino",
+   "paragraphs": [
+    "O projeto juntou geografia e matemática no nono ano durante um bimestre. A proposta era representar os seis quarteirões em volta da escola numa mesa de um metro e meio por um, e a primeira briga foi sobre o tamanho das casas.",
+    "Cada grupo ficou com um quarteirão. Mediram a testada dos lotes com trena de vinte metros, acompanhados de um adulto, e calcularam a altura dos prédios pela sombra: finca-se uma vara de um metro, mede-se a sombra dela e a do edifício no mesmo instante, e a proporção entrega a altura. A igreja deu dezenove metros. O sacristão disse que eram vinte, e a turma comemorou como gol.",
+    "Adotamos um para duzentos, de modo que um centímetro vale dois metros. Na primeira versão um grupo usou outra escala sem perceber, e o mercadinho ficou maior que a escola. Deixei assim por um dia na mesa. Ninguém precisou de explicação sobre o que é escala depois de ver aquilo.",
+    "Os materiais foram papelão de caixa, palito, esponja pintada para árvores e areia peneirada colada para os terrenos vazios. Ao montar, apareceram coisas que ninguém tinha notado morando ali: o quarteirão do ponto de ônibus não tem uma sombra sequer, e a água da chuva de quatro ruas desce para a mesma esquina, justamente a que alaga.",
+    "A maquete foi levada à reunião do orçamento participativo, com os alunos explicando. Um vereador prometeu árvores. Vamos fotografar a rua em um ano para conferir, e isso também está no plano de aula."
+   ]
+  },
+  {
+   "id": "art-pt-056",
+   "language": "pt-BR",
+   "title": "Conselhos para quem vai compor a primeira banca de mestrado",
+   "topic": "ensino",
+   "paragraphs": [
+    "Você perguntou como se comportar do outro lado da mesa. Guardo o que aprendi mais errando do que lendo regulamento.",
+    "Leia a dissertação inteira pelo menos quinze dias antes e, se encontrar um defeito que impede a aprovação, avise o orientador já. A defesa não é lugar de surpresa. Ela serve para discutir um trabalho que, em princípio, está em condições de ser defendido; descobrir o contrário na frente da família do candidato é falha de todos os que leram.",
+    "Comece dizendo o que o trabalho faz bem, com exemplo de página. Não é gentileza protocolar: a pessoa está em pânico e não escuta nada antes disso. Depois faça poucas perguntas, três ou quatro de verdade, e deixe as vírgulas, referências incompletas e legendas trocadas anotadas no exemplar, entregue no fim.",
+    "Pergunte sobre o trabalho que foi feito, não sobre o que você faria. A tentação de dizer \"eu teria usado outro referencial\" é enorme e quase nunca ajuda. Se a escolha é defensável e está justificada, aceite. Se não está justificada, pergunte por quê, e espere. O silêncio de dez segundos parece um século; não o preencha respondendo por ele.",
+    "Cronometre a sua fala. O programa costuma dar de vinte a trinta minutos por examinador, contando as respostas, e há colega que usa cinquenta lendo a própria opinião.",
+    "Na reunião fechada, separe o que é condição para a versão final do que é sugestão para um artigo futuro, e escreva isso na ata com clareza. O estudante terá um prazo, em geral de sessenta ou noventa dias, e precisa saber exatamente o que entregar."
+   ]
+  },
+  {
+   "id": "art-pt-057",
+   "language": "pt-BR",
+   "title": "Os alunos passaram a corrigir a redação uns dos outros",
+   "topic": "ensino",
+   "paragraphs": [
+    "Com cinco turmas e quase cento e oitenta redações por proposta, eu devolvia os textos três semanas depois, quando ninguém lembrava o que tinha escrito. Resolvi testar a revisão em duplas no segundo ano do médio.",
+    "A primeira tentativa foi um fracasso instrutivo. Pedi que um lesse o do outro e comentasse. Voltou \"muito bom, parabéns\" em vinte e sete textos e \"melhorar a letra\" no resto.",
+    "Na segunda, cada um recebeu uma ficha com quatro perguntas respondíveis: copie a frase em que está a opinião do autor; qual argumento você entendeu menos e por quê; há algum parágrafo que poderia ser retirado sem falta; aponte uma frase que você gostaria de ter escrito. Os nomes foram trocados por números, para tirar o peso da amizade, e a ficha valia nota pelo cuidado, não a redação avaliada por ela.",
+    "Quem não consegue copiar a opinião do autor acaba de mostrar ao colega que ela não está lá, e essa descoberta dói menos vinda de um papel do que da minha caneta vermelha. Vi aluna riscar a própria introdução depois de ler a dos outros, sem que ninguém mandasse.",
+    "Não substitui a minha leitura. Recolho a versão reescrita, junto com a primeira e a ficha, e corrijo uma só vez um texto que já passou pelos erros mais grossos. O tempo de devolução caiu para oito dias. Continua havendo dupla que combina elogio, e nesses casos troco os pares sem anunciar o motivo.",
+    "No fim do bimestre perguntei o que achavam. A maioria disse que aprendeu mais lendo do que sendo lida."
+   ]
+  },
+  {
+   "id": "art-pt-058",
+   "language": "pt-BR",
+   "title": "A bateria do carro morria depois de dois dias parado",
+   "topic": "veiculos",
+   "paragraphs": [
+    "Troquei a bateria em janeiro e em março ela já não dava partida na segunda-feira, depois de o carro ficar o fim de semana na garagem. A loja testou, disse que a peça estava boa e que alguma coisa estava puxando corrente com tudo desligado.",
+    "O auto elétrico fez a medição que eu teria feito errado. Com a chave fora, portas fechadas e o porta-malas travado, ligou o multímetro em série com o cabo negativo e esperou uns vinte minutos, porque logo depois de desligar os módulos ainda estão acordados. Um carro desses deveria estar puxando algo em torno de trinta a cinquenta miliampères. O meu puxava quatrocentos e dez.",
+    "Depois foi tirando os fusíveis um a um, olhando o número cair. Caiu no fusível do som. Eu tinha instalado no fim do ano um rádio com tela grande, numa banquinha de rua, e o instalador ligou o fio que deveria ser do contato da chave direto na alimentação permanente. O aparelho parecia desligado, com a tela apagada, mas continuava funcionando por dentro a noite toda.",
+    "Refazer a ligação custou noventa reais e levou meia hora. A medição seguinte deu trinta e oito miliampères. A bateria nova sobreviveu, mas ele avisou que descarregar por completo várias vezes encurta a vida dela e mandou dar uma carga lenta.",
+    "Se o seu carro faz isso, antes de condenar a bateria pergunte o que foi instalado depois que ele saiu da fábrica: som, alarme, rastreador, carregador esquecido no acendedor. Na maioria das vezes, segundo ele, o ladrão é um acessório."
+   ]
+  },
+  {
+   "id": "art-pt-059",
+   "language": "pt-BR",
+   "title": "Regulando a folga da corrente da moto em casa",
+   "topic": "veiculos",
+   "paragraphs": [
+    "Comecei a ouvir um estalo nas arrancadas da minha moto de 160 cilindradas. Era a corrente frouxa, batendo na balança. Levo uns vinte minutos para resolver, e vai aqui o passo a passo que uso, lembrando que o número certo de folga está no manual e às vezes num adesivo na própria balança.",
+    "1. Com o motor desligado e frio, apoie no cavalete central. Ache o meio do trecho de baixo, entre a coroa e o pinhão, e empurre para cima e para baixo medindo o curso com uma régua. Na minha, o certo é de vinte a trinta milímetros. 2. Gire a roda e repita em vários pontos, porque corrente gasta estica desigual. Regule pelo ponto mais apertado. 3. Solte a porca do eixo sem tirar. 4. Aperte os esticadores dos dois lados, um quarto de volta de cada vez, sempre igual, conferindo as marcas de alinhamento na balança. 5. Aperte o eixo no torque do manual e meça de novo, porque a folga costuma mudar ao apertar.",
+    "Corrente esticada demais é pior que frouxa: força o rolamento e a saída do câmbio, e pode arrebentar quando a suspensão trabalha com garupa.",
+    "A cada quinhentos quilômetros, ou depois de chuva, limpo com querosene e uma escova macia, seco e aplico o lubrificante nos rolos, pelo lado de dentro, girando a roda com a mão. Nunca com o motor ligado e marcha engatada, que é assim que se perde dedo. Se ao puxar a corrente para trás na coroa aparecer quase o dente inteiro, ou os dentes estiverem com formato de gancho, acabou: troca-se corrente, coroa e pinhão juntos."
+   ]
+  },
+  {
+   "id": "art-pt-060",
+   "language": "pt-BR",
+   "title": "O freio a disco da bicicleta chiava como porco",
+   "topic": "veiculos",
+   "paragraphs": [
+    "Depois da lavagem de domingo, a bicicleta começou a guinchar em toda descida e a frear menos. Achei que o disco tinha entortado. Girei a roda olhando contra a parede branca: o disco corria reto, sem encostar em nada.",
+    "O culpado fui eu. Apliquei o óleo da corrente em spray com a roda de trás montada e a névoa pegou o rotor e as pastilhas. Pastilha de freio é porosa; o óleo entra e não sai com pano. O disco dá para salvar: limpei com álcool isopropílico e papel toalha até o papel sair branco, sem encostar o dedo depois.",
+    "Com as pastilhas tentei primeiro lixar de leve numa lixa fina sobre um vidro plano, tirando a camada brilhante, e passar álcool. Melhorou por dois dias e o chiado voltou. Troquei o par, quarenta reais. Ao instalar, afastei os pistões com uma espátula de plástico, soltei os dois parafusos da pinça, apertei o manete e, segurando, apertei os parafusos de novo, para a pinça se centrar sozinha.",
+    "Freio novo precisa assentar. Fiz umas vinte frenagens em sequência numa rua vazia, de velocidade média até quase parar, sem travar a roda. Nas primeiras quase não segurava; no fim estava mordendo como deve.",
+    "Agora lubrifico a corrente pingando gota por gota, com um papelão atrás, e tiro o excesso com um trapo. Na lavagem, uso um pano separado para o disco, que nunca passou pela corrente. E no passeio de sábado, quando um colega pegou no rotor para ver se estava quente, levou bronca e um papel com álcool."
+   ]
+  },
+  {
+   "id": "art-pt-061",
+   "language": "pt-BR",
+   "title": "Pneu murcho estava comendo o meu combustível",
+   "topic": "veiculos",
+   "paragraphs": [
+    "Anoto o consumo num caderninho desde que comprei o carro, mania herdada do meu pai, que era taxista. Por isso percebi: a média, que ficava em doze quilômetros por litro de gasolina no mesmo trajeto, escorregou para dez e meio ao longo de dois meses.",
+    "Verifiquei o óbvio. O posto era o mesmo, o caminho também, o ar condicionado usado como sempre. Só então pus o calibrador nos pneus, coisa que não fazia desde a última revisão, porque no olho pareciam normais. Os dois da frente estavam com vinte e duas libras, e o recomendado, na etiqueta da coluna da porta, é trinta e duas. Os de trás, vinte e quatro.",
+    "Pneu baixo se deforma mais a cada volta, gasta energia nisso, esquenta e desgasta as duas bordas, deixando o meio. O meu já mostrava esse desenho. No pior caso, estoura na estrada.",
+    "Três detalhes que quase ninguém segue. A medida é com o pneu frio, antes de rodar ou depois de poucos quilômetros; quente, a leitura sobe e você esvazia sem querer. Há um valor para o carro vazio e outro para carregado, e na viagem de fim de ano usa-se o segundo. E o estepe entra na conta: o meu estava com nove libras, inútil justamente no dia em que faria falta.",
+    "Calibrei, alinhei e balanceei. Nas três semanas seguintes a média voltou a onze e oito. Agora o caderno tem uma coluna nova, marcada todo dia primeiro e todo dia quinze. O calibrador do posto às vezes erra, por isso comprei um de bolso para tirar a prova."
+   ]
+  },
+  {
+   "id": "art-pt-062",
+   "language": "pt-BR",
+   "title": "A multa de radar chegou mas quem dirigia era meu cunhado",
+   "topic": "veiculos",
+   "paragraphs": [
+    "A notificação chegou vinte dias depois do feriado: velocidade acima do permitido numa rodovia, até vinte por cento, infração média. O carro está no meu nome, mas naquela tarde o volante era do meu cunhado, que buscou a sogra no interior.",
+    "O primeiro papel que chega não é a multa em si, é a notificação da autuação. Ela traz um formulário para indicar o condutor e um prazo, escrito ali, que não pode ser inferior a trinta dias. Preenchemos com os dados da habilitação dele, ele e eu assinamos igual às carteiras, juntei cópia dos dois documentos e protocolei no órgão que autuou, que aparece no cabeçalho e não é necessariamente o departamento de trânsito do estado. No nosso caso era a polícia rodoviária.",
+    "Se o prazo passa, os pontos vão para o proprietário, mesmo que ele estivesse em casa dormindo. O pagamento é outra história: a cobrança continua ligada ao veículo, e ele me reembolsou.",
+    "A mesma notificação abre a chance da defesa prévia, para erro formal: placa trocada, marca do carro diferente, local impossível, notificação expedida mais de trinta dias depois do fato. Conferi e estava tudo certo, inclusive a foto. Depois ainda existem dois níveis de recurso, mas recorrer sem argumento só consome tarde de sábado.",
+    "Pagando pelo sistema eletrônico de notificações e abrindo mão de recorrer, o desconto chega a quarenta por cento; do jeito comum, até o vencimento, é de vinte. Dica de família: antes de emprestar o carro, anote o número da habilitação de quem vai levar."
+   ]
+  },
+  {
+   "id": "art-pt-063",
+   "language": "pt-BR",
+   "title": "Fumaça no capô no meio do engarrafamento da ponte",
+   "topic": "veiculos",
+   "paragraphs": [
+    "O ponteiro da temperatura, que mora no meio do mostrador há anos, subiu até o vermelho com o trânsito parado na ponte. Na estrada, meia hora antes, estava perfeito. Saiu um vapor doce pela grade e acendeu a luz vermelha.",
+    "Fiz o que o instrutor da autoescola repetia e eu achava exagero. Encostei onde deu, desliguei o motor, abri o capô por fora do vapor e esperei. Não toquei na tampa do reservatório: o sistema trabalha sob pressão e aberto quente cospe líquido fervendo na cara. Jogar água fria no motor também não, porque o choque pode trincar metal. O socorro do seguro levou cinquenta minutos, e só com o motor frio completamos o nível.",
+    "A pista estava no próprio comportamento. Andando, o vento passa pelo radiador e dá conta do recado; parado, quem faz esse vento é a ventoinha elétrica. O mecânico esquentou o motor na oficina e ela não armou. Testou o fusível, inteiro; o relé, bom; alimentou o motor da ventoinha direto na bateria e nada. Motor queimado, com as escovas no fim.",
+    "Trocou a ventoinha, o líquido de arrefecimento, que estava com cor de ferrugem porque alguém completava com água de torneira, e o sensor por precaução. Explicou que o líquido certo é a mistura de aditivo com água desmineralizada, na proporção do manual, trocada no prazo.",
+    "Saiu por seiscentos e trinta reais. Se eu tivesse insistido em chegar em casa, disse ele, a conversa seria sobre junta do cabeçote e um valor com mais um algarismo."
+   ]
+  },
+  {
+   "id": "art-pt-064",
+   "language": "pt-BR",
+   "title": "Ensaio de sábado sobre respiração em frase comprida",
+   "topic": "cultura",
+   "paragraphs": [
+    "Coristas, escrevo o que combinamos, porque metade saiu antes do fim e os contraltos já me perguntaram.",
+    "O problema da peça de encerramento é a frase do compasso 33 ao 40, oito compassos lentos sem nenhuma pausa escrita. Do jeito que cantamos hoje, todo mundo respira no mesmo lugar, no meio da palavra \"claridade\", e ouve-se um buraco seguido de um susto. No último acorde dos tenores já não há ar e a afinação cai quase meio tom.",
+    "A solução é a respiração alternada, que só existe em coro. Cada um vai respirar em um ponto diferente do vizinho. Numerem-se de um a três dentro do naipe. O um respira depois do primeiro tempo do 35, o dois no 36, o três no 37. Ninguém respira em fim de compasso nem na troca de sílaba. Saia da nota diminuindo, pegue o ar pela boca e pelo nariz sem barulho e volte entrando de mansinho, no volume de quem está ao lado, nunca com um ataque.",
+    "Sobre o ar em si: não é encher o peito e levantar o ombro. Deixem as costelas abrirem para os lados e a barriga soltar, e na hora de cantar segurem essa abertura o máximo que puderem, deixando o ar sair devagar. Treinem em casa soprando um \"s\" contínuo e contando no relógio. Quem começa em quinze segundos chega a trinta em um mês.",
+    "Sopranos, o lá agudo no 39 é para flutuar, não para vencer as outras vozes.",
+    "Próximo ensaio sábado às três, na sala de cima, porque o salão vai ter bazar. Tragam lápis. Partitura sem marcação volta comigo para casa."
+   ]
+  },
+  {
+   "id": "art-pt-065",
+   "language": "pt-BR",
+   "title": "A noite em que o refletor queimou na estreia",
+   "topic": "cultura",
+   "paragraphs": [
+    "Faço teatro amador há onze anos, no grupo do centro comunitário, e a estreia de \"O Inventário da Tia Zulmira\", comédia nossa mesmo, vai ficar para a história pelos motivos errados.",
+    "No segundo ato há a cena do testamento, à noite, iluminada por um único refletor de cima para a mesa. No exato momento em que o Benê abriu o envelope, um estalo, cheiro de queimado e escuro. A plateia, de cento e poucas pessoas, achou que fazia parte. Ficou esperando.",
+    "A Lurdinha, que fazia a viúva e tem setenta anos e nenhuma paciência, não saiu do personagem. Disse no breu: \"Até a luz o falecido deixou sem pagar.\" Veio a maior risada da temporada. Alguém da coxia empurrou uma vela de verdade, o que hoje sei que não se faz num palco com cortina velha, e o Benê terminou a leitura segurando o papel perigosamente perto da chama.",
+    "Depois, na reunião, ninguém riu tanto. A lâmpada era a única daquele tipo e não havia reserva. O dimmer tinha mais carga do que aguentava, porque ligaram dois refletores numa saída. E vela acesa sem extintor na coxia é o tipo de coisa que só se conta rindo quando deu certo.",
+    "Agora há uma caixa com duas lâmpadas de cada modelo, um esquema de quanto pode ir em cada canal, vela de pilha e um extintor com validade conferida. Também ensaiamos o apagão: se a luz cair, quem está em cena conta até cinco, o técnico acende a geral e se continua.",
+    "A frase da Lurdinha entrou no texto. Para provocar o estalo, usamos um estalinho de festa."
+   ]
+  },
+  {
+   "id": "art-pt-066",
+   "language": "pt-BR",
+   "title": "A estação sem trem que deu origem à vila",
+   "topic": "cultura",
+   "paragraphs": [
+    "Quem passa hoje pela praça de Águas do Coqueiral vê um prédio comprido, de telhado com mãos francesas e uma plataforma que dá para um canteiro de grama. As crianças chamam de casa da biblioteca. Foi a estação, e a cidade existe por causa dela, não o contrário.",
+    "A linha chegou em 1913 para escoar café e gado. A locomotiva a vapor precisava beber a cada tantas léguas, e havia ali um córrego bom. Levantou-se uma caixa d'água, depois a casa do agente, depois uma venda para os trabalhadores. Em quinze anos já havia capela, escola e duas ruas, ambas de frente para os trilhos. Os mais velhos contam que os relógios das casas eram acertados pelo telégrafo da estação.",
+    "A decadência seguiu o roteiro de muitos ramais. A estrada de rodagem foi asfaltada nos anos sessenta, os caminhões levaram a carga, o trem de passageiros passou a três vezes por semana e, em 1976, a uma última viagem, com banda de música e gente chorando. Os trilhos foram arrancados dois anos depois.",
+    "O prédio virou depósito de adubo e quase veio abaixo. Em 1998 um grupo de moradores, puxado por uma professora aposentada, conseguiu o tombamento municipal e um telhado novo. Na reforma, debaixo do piso da bilheteria, apareceu um maço de bilhetes de segunda classe e um livro de despachos onde se lê a remessa de um piano.",
+    "A rua principal ainda faz uma curva sem motivo aparente. É o desenho exato do desvio onde os vagões de gado esperavam a vez."
+   ]
+  },
+  {
+   "id": "art-pt-067",
+   "language": "pt-BR",
+   "title": "Aprendendo renda de bilro com quem faz há sessenta anos",
+   "topic": "cultura",
+   "paragraphs": [
+    "A primeira coisa que dona Lindalva me ensinou foi a sentar. A almofada, um cilindro duro estofado de palha de bananeira, fica num cavalete, e quem senta torto não aguenta meia hora.",
+    "O desenho vem num papelão furado, o pique, que se prende na almofada. Cada furo recebe um alfinete ou um espinho de mandacaru, e a linha vai sendo trançada em volta deles. Os bilros são pauzinhos com uma bola de madeira na ponta onde se enrola a linha; trabalha-se com eles aos pares, e o movimento é só de dois tipos, cruzar e torcer. Toda a variedade, a trança, o ponto pano, a flor, sai da ordem em que se faz um e outro. Eu comecei com seis pares. Ela usa sessenta sem olhar.",
+    "O som é o que mais me marcou, um bater de madeira miúdo e sem parar. Pelo barulho ela sabe, de costas, que errei. Errar significa desfazer na ordem inversa, alfinete por alfinete. Na terceira semana desfiz uma tarde inteira.",
+    "Perguntei quanto custa um caminho de mesa que leva um mês. Disse o preço que o atravessador paga na feira e fiz a conta por hora, que não digo por vergonha. As filhas dela não aprenderam, foram trabalhar no hotel. A associação das rendeiras, com onze mulheres, agora vende direto, com uma etiqueta que leva o nome de quem fez, e dá aula na escola às quartas para meninas e, desde este ano, para dois meninos.",
+    "Meu primeiro bico, de um palmo e meio, está torto no meio. Ela mandou guardar para eu rir daqui a um ano."
+   ]
+  },
+  {
+   "id": "art-pt-068",
+   "language": "pt-BR",
+   "title": "A folia de reis que voltou a bater nas portas",
+   "topic": "cultura",
+   "paragraphs": [
+    "Meu avô era mestre de folia no bairro rural do Córrego Fundo. Quando morreu, em 2009, a bandeira foi para cima do guarda-roupa da minha tia e lá ficou treze anos. Este ano ela saiu.",
+    "Para quem nunca viu: entre o Natal e o dia 6 de janeiro, um grupo vai de casa em casa levando a bandeira dos três reis. Vai o mestre, que puxa o verso, os que respondem em vozes empilhadas até um falsete lá no alto, viola, caixa, pandeiro, e o palhaço, mascarado, que dança, diz graça e não pode passar na frente da bandeira. O dono da casa recebe, ouve, oferece café e dá o que puder, e tudo junto paga a festa do último dia, aberta a quem chegar.",
+    "A dificuldade foram os versos. Ninguém tinha escrito. Juntamos o seu Tião, que foi contramestre e tem oitenta e três anos, um primo que lembrava das melodias e uma fita cassete gravada num aniversário, com cachorro latindo no fundo. Recuperamos a chegada, o agradecimento e a despedida. Os da promessa em frente ao presépio se perderam, e o seu Tião improvisou do jeito que o mestre sempre fez, olhando o que havia na sala.",
+    "Visitamos vinte e três casas em quatro noites. Numa delas, uma senhora de cama pediu a bandeira sobre o lençol e acompanhou o canto mexendo os lábios, sem errar uma palavra. A filha disse que fazia semanas que ela não reconhecia ninguém.",
+    "Para o ano que vem, três adolescentes pediram para aprender viola. Começamos em março, que é para dar tempo."
+   ]
+  },
+  {
+   "id": "art-pt-069",
+   "language": "pt-BR",
+   "title": "O sino rachado da capela voltou a tocar",
+   "topic": "cultura",
+   "paragraphs": [
+    "Relatório à comunidade sobre o dinheiro da rifa e da quermesse.",
+    "O sino menor da capela de Santa Rita, fundido em 1887 segundo a inscrição na borda, estava mudo havia seis anos, desde que apareceu uma trinca de quase um palmo subindo da boca. Tocado assim, dava um som de lata e o risco de partir de vez.",
+    "A primeira ideia, de um morador de boa vontade, foi soldar numa serralheria. Consultamos antes o setor de patrimônio da prefeitura, que nos pôs em contato com uma fundição especializada em outro estado. Explicaram que sino é de bronze, uma liga de cobre com bastante estanho, e que solda comum, feita a frio, cria uma emenda dura que trinca ao lado na primeira semana. O reparo correto exige aquecer a peça inteira, devagar, até algumas centenas de graus, soldar com metal de composição parecida e esfriar ao longo de dias.",
+    "O sino viajou num caixote de madeira, escorado com serragem, e ficou três meses fora. O badalo original, gasto e batendo sempre no mesmo ponto, foi a provável causa da rachadura. Fizeram outro, de ferro mais macio que o bronze, e giraram o sino em um quarto de volta no suporte, para que a batida caia em parede sã.",
+    "Gastos: reparo, nove mil e quatrocentos reais; transporte de ida e volta, mil e cem; madeiramento novo da torre, dois mil e trezentos. Arrecadamos treze mil e duzentos. A diferença foi coberta por uma doação de quem pediu para não ser citado.",
+    "Tocará pela primeira vez no domingo dia 22, antes da missa das dez. Dona Aurora, que puxava a corda quando menina, fará a primeira badalada."
+   ]
+  },
+  {
+   "id": "art-pt-070",
+   "language": "pt-BR",
+   "title": "Salvando as fotografias antigas do clube antes da umidade",
+   "topic": "cultura",
+   "paragraphs": [
+    "Abrimos o armário da sede do clube para procurar uma ata e achamos três caixas de sapato com fotografias coladas umas nas outras, álbuns de folha preta e um envelope de negativos com cheiro de vinagre. Há ali times de futebol, bailes e a enchente de 1974.",
+    "Uma bibliotecária da faculdade vizinha passou uma tarde conosco e mudou quase tudo o que íamos fazer. Não descolar foto grudada à força nem molhar. Não limpar com pano, só com pincel macio, do centro para fora. Não usar fita adesiva, cola branca, clipe de metal nem plástico comum de PVC. O negativo com cheiro azedo é de um tipo de acetato que está se decompondo e contamina os vizinhos: vai separado, em envelope de papel, e é o primeiro a ser digitalizado.",
+    "Luvas, mesa limpa, café na outra sala. Cada foto recebe um número a lápis, de leve, na borda do verso, e vai para um envelope de papel neutro. A planilha guarda o número, a data provável, o local, quem aparece e quem contou. A digitalização é feita em seiscentos pontos por polegada, sem retoque no arquivo original, com duas cópias em lugares diferentes.",
+    "A parte urgente não é o papel, são as pessoas. Metade das imagens não tem legenda, e quem sabe os nomes tem mais de oitenta. Marcamos para o último domingo de cada mês uma roda no salão, com as fotos projetadas na parede e um gravador ligado. Na primeira, o seu Nicanor identificou onze jogadores e discutiu meia hora sobre o goleiro.",
+    "As caixas saíram do armário encostado no banheiro e foram para uma estante na secretaria, longe do chão e do sol."
+   ]
+  }
+ ]
+}

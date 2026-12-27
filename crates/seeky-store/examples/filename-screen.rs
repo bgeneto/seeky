@@ -282,8 +282,8 @@ variants:
                 kind: IndexKind::Filename,
             };
             let query = FilenameQuery {
-                text: text.to_string(),
                 scoring: self.scoring,
+                ..FilenameQuery::scored(text)
             };
             let hits = if let Some(index) = &self.index {
                 index.search(&query, UnitFilter::All, self.depth)?
@@ -297,8 +297,9 @@ variants:
                 index.search(&query, UnitFilter::All, self.depth)?
             };
             Ok(hits
+                .files
                 .into_iter()
-                .map(|hit| (hit.unit.0, hit.score))
+                .map(|hit| (hit.file.0, hit.score))
                 .collect())
         }
 

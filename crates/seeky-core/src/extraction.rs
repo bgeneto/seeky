@@ -1228,6 +1228,21 @@ pub const SUPPORTED_EXTENSIONS: &[ExtensionEntry] = &[
     },
 ];
 
+/// The data files of Appendix A (SPEC-0008-R39, ADR-0116): they are found by
+/// their words, so they get no vector. The only list; every layer asks
+/// [`is_data_extension`].
+pub const DATA_EXTENSIONS: &[&str] = &[
+    "json", "jsonl", "xml", "yaml", "yml", "toml", "csv", "tsv", "log",
+];
+
+/// Whether a file extension (without a dot, any case) is one of a data file.
+#[must_use]
+pub fn is_data_extension(extension: &str) -> bool {
+    DATA_EXTENSIONS
+        .iter()
+        .any(|data| extension.eq_ignore_ascii_case(data))
+}
+
 /// Classify a file extension (without a dot, any case) with Appendix A.
 ///
 /// `None` means the extension is outside the supported table, so the file is
@@ -1611,8 +1626,10 @@ pub struct ImageOcrFilterConfig {
     pub max_bytes: u64,
     /// `ocr.image.min_side_px`: skip images whose width or height is smaller.
     pub min_side_px: u32,
-    /// `ocr.max_pixels_per_page`: refuse images with more decoded pixels.
-    pub max_pixels: u32,
+    /// `ocr.image.max_decoded_pixels`: refuse images with more pixels. A
+    /// smaller picture that is above `ocr.max_pixels_per_page` is reduced
+    /// before recognition (ADR-0107).
+    pub max_decoded_pixels: u32,
     /// `ocr.image.min_alnum_chars`: minimum Unicode alphanumeric characters.
     pub min_alnum_chars: u32,
     /// `ocr.image.min_words`: minimum words with ≥ 2 alphanumeric chars (`3` = `> 2`).
@@ -1630,8 +1647,8 @@ impl ImageOcrFilterConfig {
     pub const DEFAULT_MAX_BYTES: u64 = 67_108_864;
     /// Provisional minimum width/height in pixels.
     pub const DEFAULT_MIN_SIDE_PX: u32 = 128;
-    /// Provisional maximum pixel count (`ocr.max_pixels_per_page`).
-    pub const DEFAULT_MAX_PIXELS: u32 = 16_777_216;
+    /// Provisional maximum of a picture that is decoded at all.
+    pub const DEFAULT_MAX_DECODED_PIXELS: u32 = 40_000_000;
     /// Provisional minimum Unicode alphanumeric characters (ADR-0078 D2).
     pub const DEFAULT_MIN_ALNUM_CHARS: u32 = 12;
     /// Provisional minimum words with ≥ 2 alnum chars (`> 2` words, ADR-0078 D2).
@@ -1648,7 +1665,7 @@ impl Default for ImageOcrFilterConfig {
             min_bytes: Self::DEFAULT_MIN_BYTES,
             max_bytes: Self::DEFAULT_MAX_BYTES,
             min_side_px: Self::DEFAULT_MIN_SIDE_PX,
-            max_pixels: Self::DEFAULT_MAX_PIXELS,
+            max_decoded_pixels: Self::DEFAULT_MAX_DECODED_PIXELS,
             min_alnum_chars: Self::DEFAULT_MIN_ALNUM_CHARS,
             min_words: Self::DEFAULT_MIN_WORDS,
             min_alnum_ratio: Self::DEFAULT_MIN_ALNUM_RATIO,
@@ -1798,10 +1815,52 @@ pub trait ExtractionService: Send + Sync {
         cancel: &crate::CancelToken,
     ) -> Result<ExtractedDocument, ExtractError>;
 
-    /// The extraction recipe version this service applies to `format`, or
-    /// `None` when it cannot extract that format in this build, such as PDF
-    /// without PDFium (SPEC-0008-R36, ADR-0091).
-    fn recipe_version(&self, format: DocumentFormat) -> Option<u32>;
+    /// The extraction recipe versions this service applies to a file of
+    /// `format` with `extension`, or `None` when it cannot extract that format
+    /// in this build, such as PDF without PDFium (SPEC-0008-R36, R38,
+    /// ADR-0091).
+    ///
+    /// `extension` is in lowercase and without a dot, and empty for the format
+    /// as a whole. Only [`TIFF_EXTENSIONS`] have versions of their own.
+    fn recipe_versions(&self, format: DocumentFormat, extension: &str) -> Option<RecipeVersions>;
+}
+
+/// The extensions of TIFF. A TIFF is an [`DocumentFormat::Image`] with recipe
+/// versions of its own, because it has pages (SPEC-0008-R38, ADR-0106).
+pub const TIFF_EXTENSIONS: &[&str] = &["tif", "tiff"];
+
+/// The two recipe versions of one format (SPEC-0008-R36, R38). A change that
+/// only makes readable what was refused or without text raises the second one,
+/// so that the files that have their text are not read again (ADR-0106).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecipeVersions {
+    /// A file with a passage is stale below this version.
+    pub with_text: u32,
+    /// A file without a passage is stale below this version, and every file is
+    /// stamped with it. Never below `with_text`.
+    pub without_text: u32,
+}
+
+impl RecipeVersions {
+    /// One version for all files.
+    #[must_use]
+    pub const fn same(version: u32) -> Self {
+        Self {
+            with_text: version,
+            without_text: version,
+        }
+    }
+
+    /// Whether a file stamped `stored` must be read again. The store's stale
+    /// query is the same rule in SQL (SPEC-0007-R62).
+    #[must_use]
+    pub const fn is_stale(self, stored: u32, has_passage: bool) -> bool {
+        if has_passage {
+            stored < self.with_text
+        } else {
+            stored < self.without_text
+        }
+    }
 }
 
 /// Which extraction recipe produced a file's stored text (SPEC-0008-R36,
@@ -1810,7 +1869,8 @@ pub trait ExtractionService: Send + Sync {
 pub struct ExtractRecipe {
     /// The content-detected format that produced the text.
     pub format: DocumentFormat,
-    /// That format's recipe version.
+    /// The stamp: that format's [`RecipeVersions::without_text`] when the row
+    /// was written, whatever the result of the reading was.
     pub version: u32,
 }
 
@@ -2262,6 +2322,24 @@ mod tests {
             "gif", "avif", "heic", "mp3", "mp4", "mkv", "db", "sqlite", "env",
         ] {
             assert_eq!(classify_extension(extension), None, "extension {extension}");
+        }
+    }
+
+    // SPEC-0008-R39: a data file is a document that is read like every other
+    // one of its format; only its vectors are left out.
+    #[test]
+    fn every_data_extension_is_a_supported_document() {
+        for extension in DATA_EXTENSIONS {
+            let (_, class) = classify_extension(extension).expect("in Appendix A");
+            assert_eq!(class, FileClass::Document, "extension {extension}");
+            assert!(is_data_extension(extension), "extension {extension}");
+            assert!(
+                is_data_extension(&extension.to_ascii_uppercase()),
+                "extension {extension} in capitals"
+            );
+        }
+        for extension in ["txt", "md", "pdf", "docx", "xlsx", "ods", "rs", "js", ""] {
+            assert!(!is_data_extension(extension), "extension {extension}");
         }
     }
 

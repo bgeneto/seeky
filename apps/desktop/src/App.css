@@ -595,11 +595,25 @@ button {
 
 .result-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   color: var(--color-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+/* R134: a notice, not an error; the words carry it, not the colour alone. */
+.result-notice {
+  color: var(--color-warning);
+}
+
+/* R139: why a row is there, and that no file has any word. */
+.result-why,
+.result-no-word {
+  margin: 4px 0 0;
+  color: var(--color-subtle);
+  font-size: 12px;
 }
 
 .result-list {
@@ -609,6 +623,12 @@ button {
   scrollbar-width: thin;
   scrollbar-color: var(--color-borderStrong) transparent;
   scrollbar-gutter: stable;
+}
+
+.show-more {
+  flex: none;
+  align-self: center;
+  margin: 8px 0;
 }
 
 /* SPEC-0014-R29: keep a reordered row stationary under the pointer. */
@@ -756,11 +776,31 @@ button {
   color: var(--color-muted);
   font-size: 13px;
   line-height: 1.45;
+  /* Both lines are reserved: a better list changes the text of a row, and the
+     rows below it must not move (SPEC-0014-R140). */
+  min-height: calc(2 * 1.45em);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+
+.result-copies {
+  flex: none;
+}
+
+/* SPEC-0014-R143: the rows of an old list are dimmed, a little late so that a
+   quick answer does not make the list flicker. */
+.result-list.old .result-title,
+.result-list.old .result-snippet {
+  color: var(--color-subtle);
+  transition: color 0s linear 200ms;
+}
+
+.result-list.old .result-icon {
+  opacity: 0.55;
+  transition: opacity 0s linear 200ms;
 }
 
 .result-snippet mark,
@@ -914,20 +954,6 @@ body.resizing {
   font-size: 12px;
 }
 
-.preview-meta:not(:has(+ .preview-modes)) {
-  border-bottom: 1px solid var(--color-border);
-  padding-bottom: 12px;
-}
-
-.preview-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  padding: 0 20px 6px;
-  color: var(--color-subtle);
-  font-size: 12px;
-}
-
 .preview-partial {
   color: var(--color-warning);
   font-weight: 600;
@@ -1037,14 +1063,54 @@ body.resizing {
   }
 }
 
-.preview-details-panel .preview-meta {
+.preview-details-panel .preview-modes {
   padding: 0;
   border-bottom: 0;
 }
 
-.preview-details-panel .preview-modes {
+/* R132: a long list scrolls in place and leaves the preview its room. */
+.preview-copies {
+  flex: none;
+  max-height: 30%;
+  overflow-y: auto;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 12px;
+  scrollbar-width: thin;
+}
+
+.preview-copies h4 {
+  margin: 0 0 4px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.preview-copies ul {
+  margin: 0;
   padding: 0;
-  border-bottom: 0;
+  list-style: none;
+}
+
+.preview-copies li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 12px;
+  padding: 3px 0;
+}
+
+.preview-copy-place {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 140px;
+  color: var(--color-subtle);
+}
+
+.preview-copies-more {
+  margin: 4px 0 0;
+  color: var(--color-subtle);
 }
 
 .preview-mode-bar {
@@ -2384,8 +2450,13 @@ body.resizing {
   color: var(--color-muted);
 }
 
-.filter-chip:hover {
+.filter-chip:hover:not(:disabled) {
   border-color: var(--color-borderStrong);
+}
+
+.filter-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .filter-clear {
@@ -2499,24 +2570,10 @@ body.resizing {
   width: 68px;
 }
 
-.filter-errors {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.filter-errors p {
+.filter-error {
   margin: 0;
   color: var(--color-danger);
   font-size: 12px;
-}
-
-.filter-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--color-border);
 }
 
 /* A text action beside a status line (Stop), with a 24 px pointer target. */

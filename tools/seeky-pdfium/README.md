@@ -138,15 +138,9 @@ with one matrix field per build entry:
 | `macos-x86_64` | `macos-x86_64` |
 | `linux-x86_64` | `linux-x86_64` |
 
-`tools/seeky-release` expects the same library under
-`<artifacts>/<build-entry>/pdfium/<library>`, so the release job also copies the
-staged file there before `record` runs.
-
-A packaging job that forgets the step still fails closed: with no staged
-library the bundle ships no PDFium (filename and lexical search keep working,
-PDF gets the typed `Unsupported` error), and `seeky-release record` refuses a
-build entry whose `pdfium/<library>` is missing, so a release cannot silently
-drop PDF extraction.
+A packaging job that forgets the step still fails closed: the release looks
+inside each installer (`tools/seeky-release/payload.py`) and refuses one without
+the library, so a release cannot silently drop PDF extraction.
 
 ## Tests
 

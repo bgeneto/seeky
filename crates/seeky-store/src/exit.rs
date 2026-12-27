@@ -68,10 +68,12 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::CommitEmbeddings { .. }
         | WriteCommand::CacheEmbeddings { .. }
         | WriteCommand::CommitOcr(_)
-        | WriteCommand::BackfillOcrDocContext(_)
+        | WriteCommand::RepairOcrDocContext(_)
+        | WriteCommand::MarkOcrDocContextRepaired
         | WriteCommand::PrepareEncodingBackfill { .. }
         | WriteCommand::MarkEncodingBackfillDone
         | WriteCommand::MarkShortDocumentBackfillDone
+        | WriteCommand::RepairFileIdentities { .. }
         | WriteCommand::DeleteFile(_)
         | WriteCommand::RemovePath { .. }
         | WriteCommand::RemovePaths { .. }
@@ -79,9 +81,10 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::MoveFile { .. }
         | WriteCommand::RenamePrefix { .. }
         | WriteCommand::RecordRootExtractRecipes { .. }
-        | WriteCommand::PruneMissing { .. }
         | WriteCommand::PruneJobs { .. }
         | WriteCommand::PruneDeadRows
+        | WriteCommand::RemoveDataVectors { .. }
+        | WriteCommand::UpgradeSchema
         | WriteCommand::FinishJob { .. }
         | WriteCommand::DeferJob { .. }
         | WriteCommand::ReleaseDeferredJobs { .. }
@@ -98,7 +101,7 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::MergeLexical { .. }
         | WriteCommand::IncrementalVacuum { .. }
         | WriteCommand::ShrinkMemory
-        | WriteCommand::WarmHighDf
+        | WriteCommand::WarmHighDf { .. }
         | WriteCommand::StampClean => None,
     }
 }

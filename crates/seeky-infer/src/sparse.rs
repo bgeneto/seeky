@@ -1,7 +1,6 @@
 //! Learned sparse encoder (SPEC-0005-R14).
 
 use crate::Result;
-use crate::embedder::apply_activation;
 use crate::session::{NamedTensor, SessionRunner};
 use crate::tokens::{TokenizerBackend, pad_batch, prompt_for, with_prompt};
 use seeky_core::{
@@ -126,7 +125,7 @@ pub(crate) fn build_sparse_vector(
 ) -> Result<SparseVector> {
     let mut entries: Vec<(u32, f32)> = Vec::new();
     for (token_id, raw) in row.iter().enumerate() {
-        let value = apply_activation(activation, *raw);
+        let value = activation.apply(*raw);
         if !value.is_finite() {
             return Err(InferError::NonFiniteOutput);
         }

@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config};
+use common::{NoopEvents, TestDir, config, rename_on_disk, wait_until};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
     ProviderKind, RelPath, SpaceRecipe, TaggedVector, TextEmbedder,
@@ -25,7 +25,7 @@ use seeky_store::{
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const DIMENSION: usize = 8;
 
@@ -136,17 +136,6 @@ impl TextEmbedder for CountingEmbedder {
 // ---------------------------------------------------------------------------
 // Harness
 // ---------------------------------------------------------------------------
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
 
 fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(parent) = path.parent() {
@@ -276,6 +265,8 @@ fn indexed_path_ends_with(engine: &Engine, suffix: &str) -> bool {
         .search(&SearchRequest {
             query: "renovação contratual".into(),
             limit: Some(5),
+            utc_offset_minutes: None,
+            typing: false,
         })
         .is_ok_and(|response| response.hits.iter().any(|hit| hit.path.ends_with(suffix)))
 }
@@ -344,6 +335,8 @@ fn rename_keeps_vectors() -> common::TestResult {
     let response = engine.search(&SearchRequest {
         query: "renovação contratual".into(),
         limit: Some(5),
+        utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         response
@@ -985,22 +978,6 @@ fn finished_jobs(
         .collect()
 }
 
-/// Rename a folder of the fixture. Windows refuses while any process has a file
-/// open below it, and a virus scanner opens new files for a moment.
-fn rename_folder(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut result = std::fs::rename(from, to);
-    wait_until(|| {
-        let refused = result
-            .as_ref()
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
-        if refused {
-            result = std::fs::rename(from, to);
-        }
-        !refused
-    });
-    result
-}
-
 /// Feed one Windows-shaped rename through the watcher batch.
 fn watch_rename(
     engine: &Engine,
@@ -1097,7 +1074,7 @@ fn watched_folder_rename_keeps_every_file_id() -> common::TestResult {
     let embedded = embedder.passages();
     let events = engine.index_control().subscribe();
 
-    rename_folder(&root.join("docs"), &root.join("papers"))?;
+    rename_on_disk(&root.join("docs"), &root.join("papers"))?;
     watch_rename(&engine, &root_id, &root.join("docs"), &root.join("papers"))?;
 
     assert!(wait_for_row(&engine, &root_id, "papers/deep/b.txt"));
@@ -1118,6 +1095,46 @@ fn watched_folder_rename_keeps_every_file_id() -> common::TestResult {
         "a folder rename embeds nothing"
     );
     assert!(coverage_complete(&engine, 3));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R52: a folder rename that the system tells twice leaves the rows
+// that the first message moved; a file that changed since is read again.
+#[test]
+fn a_folder_rename_told_twice_keeps_every_file_id() -> common::TestResult {
+    let test_dir = TestDir::new("folder-rename-twice")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus.join("docs/a.txt"), &long_document(3))?;
+    write(&corpus.join("docs/deep/b.txt"), &long_document(4))?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/folder-rename-twice")?;
+    index_and_wait(&engine, &corpus, 2)?;
+    let (root_id, root) = only_root(&engine)?;
+    let b = engine.file_id_for_test(&root_id, "docs/deep/b.txt")?;
+    let (docs, papers) = (root.join("docs"), root.join("papers"));
+    // The system tells the same changes at a time of its own.
+    engine.set_root_watching(&root_id, false)?;
+
+    rename_on_disk(&docs, &papers)?;
+    watch_rename(&engine, &root_id, &docs, &papers)?;
+    // The rows move before the files are looked at: wait for all of it.
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(60)));
+    assert!(wait_for_row(&engine, &root_id, "papers/deep/b.txt"));
+    let events = engine.index_control().subscribe();
+    let embedded = embedder.passages();
+    write(&papers.join("a.txt"), &paragraph(77))?;
+    watch_rename(&engine, &root_id, &docs, &papers)?;
+
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(60)));
+    assert!(wait_until(
+        || lanes_idle(&engine) && embedder.passages() > embedded
+    ));
+    assert_eq!(engine.file_id_for_test(&root_id, "papers/deep/b.txt")?, b);
+    let fast = finished_jobs(&events)
+        .into_iter()
+        .filter(|(lane, _)| *lane == seeky_core::Lane::Fast)
+        .count();
+    assert_eq!(fast, 1, "only the changed file is read");
     engine.shutdown()?;
     Ok(())
 }
@@ -1171,6 +1188,8 @@ fn renamed_with_changed_signature_gets_one_modify_job() -> common::TestResult {
     let (engine, _embedder) = fake_engine(&test_dir, "fake/rename-changed")?;
     index_and_wait(&engine, &corpus, 1)?;
     let (root_id, root) = only_root(&engine)?;
+    // The system tells the same change at a time of its own.
+    engine.set_root_watching(&root_id, false)?;
     let events = engine.index_control().subscribe();
 
     std::fs::rename(root.join("renewal.txt"), root.join("edited.txt"))?;

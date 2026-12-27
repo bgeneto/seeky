@@ -105,12 +105,11 @@ pub fn matches_document(expr: &BooleanExpr, passage_texts: &[&str]) -> bool {
 fn eval_doc(expr: &BooleanExpr, passages: &[Vec<String>]) -> bool {
     match expr {
         BooleanExpr::Term { term } => {
-            !term.is_empty()
-                && passages
-                    .iter()
-                    .any(|tokens| tokens.iter().any(|t| t == term))
+            let term = fold(term);
+            !term.is_empty() && passages.iter().any(|tokens| tokens.contains(&term))
         }
         BooleanExpr::Phrase { terms } => {
+            let terms: Vec<String> = terms.iter().map(|term| fold(term)).collect();
             !terms.is_empty()
                 && passages.iter().any(|tokens| {
                     tokens.len() >= terms.len()
@@ -129,19 +128,30 @@ fn eval_doc(expr: &BooleanExpr, passages: &[Vec<String>]) -> bool {
 /// remove_diacritics 2` alphanumeric boundaries.
 #[must_use]
 pub fn folded_tokens(text: &str) -> Vec<String> {
-    let normalized = nfc(text);
-    normalized
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|part| !part.is_empty())
+    words(&nfc(text))
         .map(fold)
         .filter(|part| !part.is_empty())
         .collect()
 }
 
+/// The tokens of [`folded_tokens`], as typed: the terms of a predicate. The
+/// full text keeps some letters that the fold writes out (SPEC-0006-R45).
+fn typed_tokens(text: &str) -> Vec<String> {
+    words(&nfc(text))
+        .filter(|part| !fold(part).is_empty())
+        .map(String::from)
+        .collect()
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+}
+
 fn atom_to_expr(atom: &Atom) -> Option<BooleanExpr> {
     match atom {
         Atom::Word(raw) => {
-            let tokens = folded_tokens(raw);
+            let tokens = typed_tokens(raw);
             match tokens.len() {
                 0 => None,
                 1 => Some(BooleanExpr::Term {
@@ -151,7 +161,7 @@ fn atom_to_expr(atom: &Atom) -> Option<BooleanExpr> {
             }
         }
         Atom::Quoted(inner) => {
-            let tokens = folded_tokens(inner);
+            let tokens = typed_tokens(inner);
             if tokens.is_empty() {
                 None
             } else {
@@ -667,6 +677,35 @@ mod tests {
                 ],
             })
         );
+    }
+
+    // SPEC-0010-R59, SPEC-0006-R45: the full text needs the word as typed.
+    #[test]
+    fn the_predicate_keeps_each_word_as_typed() {
+        assert_eq!(
+            parse("\"lange Straße\" -Łódź").expr,
+            Some(BooleanExpr::And {
+                children: vec![
+                    BooleanExpr::Phrase {
+                        terms: vec!["lange".into(), "Straße".into()],
+                    },
+                    BooleanExpr::Not {
+                        inner: Box::new(BooleanExpr::Term {
+                            term: "Łódź".into()
+                        }),
+                    },
+                ],
+            })
+        );
+    }
+
+    // SPEC-0010-R61
+    #[test]
+    fn a_document_is_checked_without_case_and_accents() {
+        let expr = parse("+Relatório \"Lange Straße\"").expr.unwrap();
+        assert!(matches_document(&expr, &["RELATORIO: die lange strasse"]));
+        assert!(!matches_document(&expr, &["relatorio: die lange Gasse"]));
+        assert!(!matches_document(&expr, &["die lange Straße"]));
     }
 
     // SPEC-0010-R59

@@ -14,7 +14,7 @@ Enforces the T1-emulated profile approved under Gate H3 (2026-11-27):
 .\tools\seeky-bench\scripts\run-t1-emulated.ps1 `
   -BenchExe .\target\release\seeky-bench.exe `
   -Corpus sdc-s `
-  -Config tools\seeky-bench\configs\b0-poc-cpu.json `
+  -Config tools\seeky-bench\configs\app-cpu.json `
   -DataDir D:\seeky-bench-data\b0-sdc-s `
   -Output docs\benchmarks\results\2026-11-27-baseline-b0\perf-cpu `
   -QueriesFile bench\qrels\sdc\drafts\sdc-v1\queries.draft.jsonl

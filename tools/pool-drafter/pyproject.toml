@@ -1,6 +1,6 @@
 [project]
 name = "pool-drafter"
-version = "0.3.0"
+version = "0.4.0"
 description = "Depth-20 pool drafting, review, and adjudication for SDC judgment sets (development only)"
 readme = "README.md"
 requires-python = ">=3.12"

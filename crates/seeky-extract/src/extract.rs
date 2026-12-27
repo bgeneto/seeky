@@ -1,3 +1,4 @@
+use crate::xml::decode_entities;
 use crate::{Context, Result};
 use calamine::{Reader, open_workbook_auto};
 use pdfium_render::prelude::*;
@@ -24,8 +25,6 @@ static HTML_SCRIPT_STYLE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static HTML_TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)<[^>]+>").expect("valid HTML tag regex"));
-static NUMERIC_ENTITY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"&#(x?[0-9a-fA-F]+);").expect("valid entity regex"));
 
 fn pdfium_instance(dll: &Path) -> Result<&'static Pdfium> {
     let instance = PDFIUM.get_or_init(|| {
@@ -202,36 +201,12 @@ fn extract_html(path: &Path) -> Result<String> {
     let raw = extract_text(path)?;
     let text = HTML_SCRIPT_STYLE.replace_all(&raw, " ");
     let text = HTML_TAG.replace_all(&text, " ");
-    Ok(decode_entities(&text))
+    Ok(decode_entities(&text).into_owned())
 }
 
 fn open_zip(path: &Path) -> Result<ZipArchive<File>> {
     let file = File::open(path).with_context(|| format!("open zip {}", path.display()))?;
     ZipArchive::new(file).with_context(|| format!("parse zip {}", path.display()))
-}
-
-fn decode_entities(input: &str) -> String {
-    let mut out = input
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#39;", "'");
-    out = NUMERIC_ENTITY
-        .replace_all(&out, |caps: &regex::Captures| {
-            let raw = &caps[1];
-            let code = if let Some(hex) = raw.strip_prefix('x') {
-                u32::from_str_radix(hex, 16).ok()
-            } else {
-                raw.parse::<u32>().ok()
-            };
-            code.and_then(char::from_u32)
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| caps[0].to_string())
-        })
-        .to_string();
-    out
 }
 
 #[cfg(test)]

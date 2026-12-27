@@ -18,6 +18,8 @@ mod health;
 mod history;
 mod indexer;
 pub mod indexing;
+mod meaning;
+mod measurement;
 mod preview;
 mod provider;
 pub mod rerank;
@@ -37,14 +39,15 @@ pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;
 pub use engine::{
     ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, Engine, EngineConfig, EngineError, EngineEvents,
-    GpuDevicePreferences, ResolvedEngineConfig, TestWatchError, TestWatchEvent,
-    pdfium_library_name,
+    GpuDevicePreferences, MakeRegistry, ResolvedEngineConfig, StandIns, TestWatchError,
+    TestWatchEvent, pdfium_library_name,
 };
 pub use exclusions::{
     ExclusionChange, ExclusionPreview, ExclusionRefusal, Exclusions, ExclusionsSaved,
     FolderExclusions, RefusedExclusion,
 };
 pub use history::{SearchHistoryEntry, SearchHistoryId};
+pub use measurement::IndexedFile;
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
 pub use rerank::{
     PackLoad, RegistryRerankLoader, RerankAbsence, RerankFailure, RerankPackConfig,
@@ -57,24 +60,26 @@ pub use seeky_core::{
     Backend, BenchmarkComponentKind, BenchmarkWinner, CandidateDepths, CapabilityFailure,
     CapabilityKind, CapabilityState, ComponentBenchmarkResult, ComponentRole,
     ComponentRoutingEntry, ComponentStatus, Counts, CpuStandIn, DEFAULT_PREVIEW_CONTEXT_MAX_BYTES,
-    DEFAULT_PREVIEW_SOURCE_MAX_BYTES, DeliveryStage, DependencyLicense, DepthReport, DocId,
-    DocumentView, Emission, EngineInfo, EngineStatus, FileSignature, FilterApplication, FilterKind,
-    FilterMode, FilterReport, FilterSupport, FolderFilter, GovernorMode, GovernorStatus, GpuInfo,
-    GpuVendor, HardwareProfile, HealthIssue, HealthIssueDomain, HealthIssueKind, HitSnippet,
-    IndexHealth, IndexProgress, IndexStatus, IndexSummary, IndexerEvent, IndexerEventReceiver,
-    MAX_PREVIEW_CONTEXT_BYTES, MAX_PREVIEW_SOURCE_BYTES, MIN_PREVIEW_SOURCE_BYTES,
-    MeasurementTable, MetadataFilter, ModelIdentity, NormalizedRect, OfficeDocBlock, OfficeSheet,
+    DEFAULT_PREVIEW_SOURCE_MAX_BYTES, DegradeReason, DeliveryStage, DependencyLicense, DepthReport,
+    DocId, DocumentView, Emission, EngineInfo, EngineStatus, FileSignature, FilterApplication,
+    FilterKind, FilterMode, FilterReport, FilterSupport, FolderFilter, GovernorMode,
+    GovernorStatus, GpuInfo, GpuVendor, HardwareProfile, HealthIssue, HealthIssueDomain,
+    HealthIssueKind, HitSnippet, HitUnit, HitWhy, HitWord, IndexHealth, IndexProgress, IndexStatus,
+    IndexSummary, IndexerEvent, IndexerEventReceiver, MAX_PREVIEW_CONTEXT_BYTES,
+    MAX_PREVIEW_SOURCE_BYTES, MIN_PREVIEW_SOURCE_BYTES, Mark, MeasurementTable, MetadataFilter,
+    MissingMeaning, ModelIdentity, NoTextReason, NormalizedRect, OfficeDocBlock, OfficeSheet,
     OfficeSheetRow, OfficeSlide, OfficeSlideItem, OfficeTextRun, PREVIEW_MAX_PIXELS,
     PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PreviewHtml,
     PreviewInfo, PreviewKind, PreviewOffice, PreviewPage, PreviewPageHighlights, PreviewSource,
     ProbeCompleteness, ProbeField, ProviderAvailability, ProviderBenchmarkReport,
     ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
     ProviderPolicy, ProviderRefusal, ProviderState, ProvisionCapabilities, QueryCacheConfig,
-    QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingDiagnostics, RefusalScope,
-    ReindexScope, Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome,
-    SearchRequest, SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry,
-    SearchUpdate, SequencedProviderEventSink, SessionId, StageTiming, Supersession,
-    TextContextWindow, ThirdPartyNotices, Workload,
+    QueryEmbeddingProbe, QueryEmbeddingTiming, QueryWord, RANKING_CONFIG_VERSION, RankedOutcome,
+    RankingConfig, RankingDiagnostics, RankingEvent, RankingStage, RefusalScope, ReindexScope,
+    Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
+    SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate,
+    SequencedProviderEventSink, SessionId, StageTiming, Supersession, TextContextWindow,
+    ThirdPartyNotices, Workload, fold,
 };
 pub use seeky_provision::{
     AssetRepair, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, RepairOutcome,
@@ -87,6 +92,14 @@ pub use seeky_store::{AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting};
 // runs on (an open migrates to it or refuses a newer one) and the ONNX
 // Runtime binding.
 pub use seeky_infer::ORT_LABEL;
+pub use seeky_search::PIPELINE_VERSION;
+// SPEC-0003: what `seeky-bench` needs to fit the score, which it computes with
+// the functions of the pipeline.
+pub use seeky_search::score::measure::{
+    CandidateInput, ConceptInput, Replay, ScoreInput, ScoreMeasurement, holds_one_more_word,
+};
+pub use seeky_search::score::{Meaning, Rarity, with_reranker};
+pub use seeky_store::DerivedSet;
 pub use seeky_store::LATEST_SCHEMA_VERSION as STORE_SCHEMA_VERSION;
 pub use session::{
     SearchPoll, SearchSession, SessionError, SessionFailure, SessionFailureCause, SessionMessage,

@@ -8,9 +8,9 @@
 //! equality of the final emission with the blocking pass (SPEC-0002-R37), which
 //! hold because the same pipeline body produces both.
 //!
-//! The dense query is supplied lazily: the engine embeds the query between the
-//! `Instant` and `Hybrid` emissions, so `Instant` never waits for a model
-//! (SPEC-0002-R28, gate S1).
+//! The dense query is supplied lazily: the pass asks for it on a thread of its
+//! own, beside the first searches, so `Instant` never waits for a model
+//! (SPEC-0002-R28, R82, gate S1).
 
 use crate::RankingOutcome;
 use crate::pipeline::{SearchParameters, search_with_ranking_progressive_in};
@@ -18,8 +18,8 @@ use crate::query::QueryEnvironment;
 use crate::rerank::RerankWiring;
 use crate::snippet::SnippetWiring;
 use seeky_core::{
-    CancelToken, DepthReport, Emission, FilterReport, QueryEmbeddingTiming, RankingConfig,
-    RankingEvent, SearchHit, SearchStage, Snippet, StageTiming,
+    CancelToken, DepthReport, Emission, FilterReport, Mark, QueryEmbeddingTiming, RankingConfig,
+    RankingEvent, Reasons, SearchHit, SearchStage, Snippet, StageTiming,
 };
 use std::time::Instant;
 
@@ -35,6 +35,10 @@ pub struct EmissionPayload {
     pub hits: Vec<SearchHit>,
     /// The structured snippet of each hit, aligned 1:1; `None` without one.
     pub snippets: Vec<Option<Snippet>>,
+    /// The words to mark in the texts of these hits (SPEC-0002-R76).
+    pub marks: Vec<Mark>,
+    /// The words of the query and why each hit is there (SPEC-0002-R79).
+    pub reasons: Reasons,
     /// The stages of this emission, canonical order, plus degraded signals.
     pub events: Vec<RankingEvent>,
     /// Depth diagnostics of this emission.
@@ -58,20 +62,23 @@ pub trait EmissionObserver {
     fn emit(&mut self, payload: EmissionPayload) -> bool;
 }
 
-/// The query embedding supplied between `Instant` and `Hybrid`.
+/// The query embedding of one pass.
 #[derive(Clone, Debug)]
 pub struct DenseQuery {
     /// The unit-length query vector.
     pub vector: Vec<f32>,
     /// Timing and provenance of the embedding, for telemetry.
     pub timing: Option<QueryEmbeddingTiming>,
+    /// The usual difference of the cosines of the model that made the vector.
+    pub usual_difference: Option<f64>,
 }
 
 /// Lazy source of the dense query vector.
 ///
 /// `None` is the v1 degradation path: the dense channel is absent and the pass
-/// continues with filename and lexical results (SPEC-0002-R35).
-pub trait DenseQuerySource {
+/// continues with filename and lexical results (SPEC-0002-R35). The pass asks
+/// from another thread (SPEC-0002-R82), at most once.
+pub trait DenseQuerySource: Send {
     /// Produce the query vector, or `None` when no model can serve it.
     fn dense_query(&mut self) -> Option<DenseQuery>;
 }
@@ -106,7 +113,8 @@ pub struct ProgressiveOptions<'a> {
     pub dense: &'a mut dyn DenseQuerySource,
     /// Only lowers the class budget of the query (SPEC-0002-R28).
     pub stop_after: Option<Emission>,
-    /// Monotonic session start, for the budget decisions that are reported.
+    /// When the request of this pass began. The S6 time of the reranker counts
+    /// from it (SPEC-0010-R44).
     pub started: Instant,
     /// Where a pass that ends at `Refined` publishes its state, when the caller
     /// keeps one for a later reranked-only pass (SPEC-0002-R28).

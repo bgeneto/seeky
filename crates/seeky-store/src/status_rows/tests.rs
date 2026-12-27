@@ -25,7 +25,7 @@ impl crate::DiskSpace for FreeDisk {
     }
 }
 
-const NAMES: [&str; 4] = ["a.txt", "b.rs", "c.pdf", "d.rs"];
+const NAMES: [&str; 5] = ["a.txt", "b.rs", "c.pdf", "d.rs", "e.json"];
 const REASONS: [Option<PartialReason>; 3] = [
     None,
     Some(PartialReason::CharBudget),
@@ -146,9 +146,9 @@ enum Op {
         root: usize,
         name: usize,
     },
-    PruneMissing {
+    RemovePaths {
         root: usize,
-        keep: usize,
+        names: usize,
     },
     PruneJobs {
         root: usize,
@@ -190,7 +190,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => root.clone().prop_map(|root| Op::RenameFolder { root }),
         1 => pick.clone().prop_map(|file| Op::Delete { file }),
         1 => (root.clone(), name.clone()).prop_map(|(root, name)| Op::RemovePath { root, name }),
-        1 => (root.clone(), pick).prop_map(|(root, keep)| Op::PruneMissing { root, keep }),
+        1 => (root.clone(), pick).prop_map(|(root, names)| Op::RemovePaths { root, names }),
         3 => root.clone().prop_map(|root| Op::PruneJobs { root }),
         1 => Just(Op::PruneDeadRows),
         5 => (0_usize..5).prop_map(|recipe| Op::Begin { recipe }),
@@ -421,14 +421,14 @@ impl World {
                     rel_path,
                 });
             }
-            Op::PruneMissing { root, keep } => {
-                let keep = (0..NAMES.len())
-                    .filter(|name| keep & (1 << name) != 0)
-                    .map(|name| PathBuf::from(self.place(root, name).1))
+            Op::RemovePaths { root, names } => {
+                let rel_paths = (0..NAMES.len())
+                    .filter(|name| names & (1 << name) != 0)
+                    .map(|name| self.place(root, name).0)
                     .collect();
-                self.submit(WriteCommand::PruneMissing {
+                self.submit(WriteCommand::RemovePaths {
                     root_id: self.root_id(root),
-                    keep,
+                    rel_paths,
                 });
             }
             Op::PruneJobs { root } => {
@@ -775,6 +775,12 @@ fn ocr(file_id: i64, outcome: usize, pages: usize, texts: usize) -> OcrCommit {
                 text: "scan".into(),
             })
             .collect(),
+        version: seeky_core::FileSignature {
+            size: 0,
+            modified_ns: 0,
+        },
+        confirmed_pages: Vec::new(),
+        expected_row: None,
         replaced_pages: vec![1],
         doc_context: None,
     }

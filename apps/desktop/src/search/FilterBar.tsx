@@ -2,8 +2,15 @@
 // as native, keyboard-operable controls and removable chips, and dispatches
 // intents to the controller; it performs no filtering and formats only through
 // the I18n helpers. The list itself is always the engine's.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  type ChangeEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Icon } from "../components/Icon.tsx";
+import type { TypedFilter } from "../api/types.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { formattingLocale } from "../i18n/locale.ts";
@@ -12,18 +19,20 @@ import type { Root } from "../types.ts";
 import type { SearchController } from "./controller.ts";
 import {
   SIZE_UNITS,
-  dayStartUtcNs,
   extensionTokens,
   filterChips,
-  filterErrorControl,
   filterErrorKey,
   filterLabelKey,
+  localDayStartNs,
+  localDays,
+  toMetadataFilter,
   type FilterChip,
   type FilterDraft,
   type FilterError,
   type SizeUnit,
 } from "./filters.ts";
 import { filterNotices } from "./store.ts";
+import { shownTypedFilters } from "./typedFilters.ts";
 import { useSearchState } from "./useSearchState.ts";
 
 const SIZE_UNIT_KEYS: Record<SizeUnit, MessageKey> = {
@@ -34,6 +43,29 @@ const SIZE_UNIT_KEYS: Record<SizeUnit, MessageKey> = {
 
 function errorId(error: FilterError): string {
   return `search-filter-error-${error}`;
+}
+
+/**
+ * A field that is typed into: it applies on Enter or when the focus leaves it
+ * (R142). `held` is what the draft holds; the field shows it when it changes.
+ */
+function useTypedField(held: string, apply: (text: string) => void) {
+  const [text, setText] = useState(held);
+  useEffect(() => setText(held), [held]);
+  const commit = () => {
+    if (text !== held) apply(text);
+  };
+  return {
+    value: text,
+    onChange: (event: ChangeEvent<HTMLInputElement>) =>
+      setText(event.target.value),
+    onBlur: commit,
+    onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      commit();
+    },
+  };
 }
 
 type FilterBarProps = {
@@ -57,52 +89,24 @@ export function FilterBar({
   const chips = filterChips(draft);
   const notices = filterNotices(state);
   const [open, setOpen] = useState(false);
-  const extensionKey = draft.extensions.join("\u0000");
-  const [extensionText, setExtensionText] = useState(
-    draft.extensions.join(", "),
-  );
-  const extensionRef = useRef<HTMLInputElement>(null);
-  const modifiedAfterRef = useRef<HTMLInputElement>(null);
-  const sizeMinRef = useRef<HTMLInputElement>(null);
-  const folderPrefixRef = useRef<HTMLInputElement>(null);
-
-  // A chip removal (or a clear-all) rewrites the draft; mirror it in the field.
-  useEffect(() => {
-    setExtensionText(draft.extensions.join(", "));
-  }, [extensionKey]);
-
-  // A rejected apply opens the panel so the inline message is visible.
-  useEffect(() => {
-    if (state.filterErrors.length > 0) setOpen(true);
-  }, [state.filterErrors.length]);
-
-  // R59/§5.12: focus returns to the control that caused the first finding.
-  useEffect(() => {
-    if (!open || state.filterErrors.length === 0) return;
-    const refs = {
-      extension: extensionRef,
-      modifiedAfter: modifiedAfterRef,
-      sizeMin: sizeMinRef,
-      folderPrefix: folderPrefixRef,
-    };
-    refs[filterErrorControl(state.filterErrors[0])].current?.focus();
-  }, [open, state.filterErrors]);
+  const { errors } = toMetadataFilter(draft);
 
   function update(patch: Partial<FilterDraft>) {
-    controller.setFilterDraft({ ...draft, ...patch });
+    void controller.setFilterDraft({ ...draft, ...patch });
   }
 
-  function commitExtensions() {
-    const tokens = extensionTokens(extensionText);
-    if (tokens.join("\u0000") !== extensionKey) {
-      update({ extensions: tokens });
-    }
-  }
-
-  function apply() {
-    commitExtensions();
-    void controller.applyFilters();
-  }
+  const extensionField = useTypedField(draft.extensions.join(", "), (text) =>
+    update({ extensions: extensionTokens(text) }),
+  );
+  const prefixField = useTypedField(draft.folderPrefix, (text) =>
+    update({ folderPrefix: text }),
+  );
+  const minSizeField = useTypedField(draft.minSize.value, (value) =>
+    update({ minSize: { ...draft.minSize, value } }),
+  );
+  const maxSizeField = useTypedField(draft.maxSize.value, (value) =>
+    update({ maxSize: { ...draft.maxSize, value } }),
+  );
 
   function rootName(rootId: string): string {
     const root = roots.find((candidate) => candidate.id === rootId);
@@ -110,24 +114,45 @@ export function FilterBar({
   }
 
   function dateText(value: string): string {
-    const ns = dayStartUtcNs(value);
-    return ns === null ? value : i18n.date(ns / 1_000_000_000, "UTC");
+    const ns = localDayStartNs(value);
+    return ns === null ? value : i18n.date(ns / 1_000_000_000);
+  }
+
+  /** The words for a range of days, "" for an open side. */
+  function rangeText(after: string, before: string): string {
+    if (after !== "" && before !== "") {
+      return t("search.filter.chip.dateRange", {
+        after: dateText(after),
+        before: dateText(before),
+      });
+    }
+    return after !== ""
+      ? t("search.filter.chip.after", { date: dateText(after) })
+      : t("search.filter.chip.before", { date: dateText(before) });
+  }
+
+  function typedText(filter: TypedFilter): string {
+    const { value } = filter;
+    switch (filter.kind) {
+      case "extension":
+        return t("search.filter.typed.extension", { value });
+      case "folder":
+        return t("search.filter.typed.folder", { value });
+      case "modified": {
+        const { after, before } = localDays(filter.after_ns, filter.before_ns);
+        const range =
+          after === before ? dateText(after) : rangeText(after, before);
+        return t("search.filter.typed.date", { value, range });
+      }
+    }
   }
 
   function chipText(chip: FilterChip): string {
     switch (chip.kind) {
       case "extension":
         return chip.extension.toUpperCase();
-      case "modified": {
-        const after = chip.after === "" ? "" : dateText(chip.after);
-        const before = chip.before === "" ? "" : dateText(chip.before);
-        if (after !== "" && before !== "") {
-          return t("search.filter.chip.dateRange", { after, before });
-        }
-        return after !== ""
-          ? t("search.filter.chip.after", { date: after })
-          : t("search.filter.chip.before", { date: before });
-      }
+      case "modified":
+        return rangeText(chip.after, chip.before);
       case "folder": {
         const root = rootName(chip.rootId);
         const prefix = chip.prefix
@@ -154,12 +179,35 @@ export function FilterBar({
     }
   }
 
-  function describedBy(...errors: FilterError[]): string | undefined {
-    const ids = errors
-      .filter((error) => state.filterErrors.includes(error))
-      .map(errorId);
-    return ids.length === 0 ? undefined : ids.join(" ");
+  /** Marks a field of an invalid value and links its message (R41). */
+  function invalid(error: FilterError) {
+    return errors.includes(error)
+      ? { "aria-invalid": true, "aria-describedby": errorId(error) }
+      : {};
   }
+
+  /** The message of an invalid value, shown at its field (R142). */
+  function message(error: FilterError) {
+    return errors.includes(error) ? (
+      <p id={errorId(error)} className="filter-error" role="alert">
+        {t(filterErrorKey(error))}
+      </p>
+    ) : null;
+  }
+
+  // The chips of the bar, then those of the typed words.
+  const active = [
+    ...chips.map((chip) => ({
+      id: chip.id,
+      label: chipText(chip),
+      remove: () => controller.removeFilterChip(chip),
+    })),
+    ...shownTypedFilters(state).map((filter) => ({
+      id: `typed-${filter.start_utf8}`,
+      label: typedText(filter),
+      remove: () => controller.removeTypedFilter(filter),
+    })),
+  ];
 
   const unavailableKind = notices.filterKind;
 
@@ -178,7 +226,7 @@ export function FilterBar({
         </button>
         {history}
 
-        {chips.length > 0 && (
+        {active.length > 0 && (
           <div
             className="filter-chips"
             role="list"
@@ -195,27 +243,24 @@ export function FilterBar({
               }
             }}
           >
-            {chips.map((chip) => {
-              const label = chipText(chip);
-              return (
-                <span key={chip.id} role="listitem">
-                  <button
-                    type="button"
-                    className="filter-chip"
-                    aria-label={t("search.filter.action.remove", { label })}
-                    title={t("search.filter.action.remove", { label })}
-                    onClick={() => void controller.removeFilterChip(chip)}
-                  >
-                    <span>{label}</span>
-                    <Icon name="x" />
-                  </button>
-                </span>
-              );
-            })}
+            {active.map(({ id, label, remove }) => (
+              <span key={id} role="listitem">
+                <button
+                  type="button"
+                  className="filter-chip"
+                  aria-label={t("search.filter.action.remove", { label })}
+                  title={t("search.filter.action.remove", { label })}
+                  onClick={() => void remove()}
+                >
+                  <span>{label}</span>
+                  <Icon name="x" />
+                </button>
+              </span>
+            ))}
           </div>
         )}
 
-        {chips.length > 0 && (
+        {active.length > 0 && (
           <button
             type="button"
             className="filter-clear"
@@ -249,32 +294,22 @@ export function FilterBar({
           className="filter-panel"
           role="group"
           aria-label={t("search.filter.panel.label")}
-          aria-describedby={describedBy("empty")}
         >
           <div className="filter-fields">
-            <label className="filter-field">
-              <span>{t("search.filter.extension.label")}</span>
-              <input
-                type="text"
-                ref={extensionRef}
-                value={extensionText}
-                placeholder={t("search.filter.extension.placeholder")}
-                onChange={(event) => setExtensionText(event.target.value)}
-                onBlur={commitExtensions}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    apply();
-                  }
-                }}
-                aria-label={t("search.filter.extension.label")}
-                aria-invalid={
-                  state.filterErrors.includes("extensionGrammar") || undefined
-                }
-                aria-describedby={describedBy("extensionGrammar")}
-                spellCheck={false}
-              />
-            </label>
+            <div className="filter-field">
+              <label>
+                <span>{t("search.filter.extension.label")}</span>
+                <input
+                  type="text"
+                  {...extensionField}
+                  placeholder={t("search.filter.extension.placeholder")}
+                  aria-label={t("search.filter.extension.label")}
+                  {...invalid("extensionGrammar")}
+                  spellCheck={false}
+                />
+              </label>
+              {message("extensionGrammar")}
+            </div>
 
             <div
               className="filter-field filter-field-pair"
@@ -286,16 +321,15 @@ export function FilterBar({
                 <input
                   type="date"
                   lang={formattingLocale(i18n.locale)}
-                  ref={modifiedAfterRef}
                   value={draft.modifiedAfter}
                   onChange={(event) =>
-                    update({ modifiedAfter: event.target.value })
+                    update({
+                      modifiedAfter: event.target.value,
+                      storedDates: null,
+                    })
                   }
                   aria-label={t("search.filter.date.afterLabel")}
-                  aria-invalid={
-                    state.filterErrors.includes("dateOrder") || undefined
-                  }
-                  aria-describedby={describedBy("dateOrder")}
+                  {...invalid("dateOrder")}
                 />
               </label>
               <label>
@@ -305,15 +339,16 @@ export function FilterBar({
                   lang={formattingLocale(i18n.locale)}
                   value={draft.modifiedBefore}
                   onChange={(event) =>
-                    update({ modifiedBefore: event.target.value })
+                    update({
+                      modifiedBefore: event.target.value,
+                      storedDates: null,
+                    })
                   }
                   aria-label={t("search.filter.date.beforeLabel")}
-                  aria-invalid={
-                    state.filterErrors.includes("dateOrder") || undefined
-                  }
-                  aria-describedby={describedBy("dateOrder")}
+                  {...invalid("dateOrder")}
                 />
               </label>
+              {message("dateOrder")}
             </div>
 
             <div className="filter-field filter-field-pair">
@@ -342,21 +377,15 @@ export function FilterBar({
                 <span>{t("search.filter.folder.prefix")}</span>
                 <input
                   type="text"
-                  ref={folderPrefixRef}
-                  value={draft.folderPrefix}
+                  {...prefixField}
                   placeholder={t("search.filter.folder.prefixPlaceholder")}
                   disabled={draft.folderRootId === ""}
-                  onChange={(event) =>
-                    update({ folderPrefix: event.target.value })
-                  }
                   aria-label={t("search.filter.folder.prefix")}
-                  aria-invalid={
-                    state.filterErrors.includes("folderPrefix") || undefined
-                  }
-                  aria-describedby={describedBy("folderPrefix")}
+                  {...invalid("folderPrefix")}
                   spellCheck={false}
                 />
               </label>
+              {message("folderPrefix")}
             </div>
 
             <div
@@ -369,23 +398,11 @@ export function FilterBar({
                 <span className="filter-size-row">
                   <input
                     type="number"
-                    ref={sizeMinRef}
                     min="0"
                     step="any"
-                    value={draft.minSize.value}
-                    onChange={(event) =>
-                      update({
-                        minSize: {
-                          ...draft.minSize,
-                          value: event.target.value,
-                        },
-                      })
-                    }
+                    {...minSizeField}
                     aria-label={t("search.filter.size.minLabel")}
-                    aria-invalid={
-                      state.filterErrors.includes("sizeOrder") || undefined
-                    }
-                    aria-describedby={describedBy("sizeOrder")}
+                    {...invalid("sizeOrder")}
                   />
                   <select
                     value={draft.minSize.unit}
@@ -414,20 +431,9 @@ export function FilterBar({
                     type="number"
                     min="0"
                     step="any"
-                    value={draft.maxSize.value}
-                    onChange={(event) =>
-                      update({
-                        maxSize: {
-                          ...draft.maxSize,
-                          value: event.target.value,
-                        },
-                      })
-                    }
+                    {...maxSizeField}
                     aria-label={t("search.filter.size.maxLabel")}
-                    aria-invalid={
-                      state.filterErrors.includes("sizeOrder") || undefined
-                    }
-                    aria-describedby={describedBy("sizeOrder")}
+                    {...invalid("sizeOrder")}
                   />
                   <select
                     value={draft.maxSize.unit}
@@ -449,33 +455,13 @@ export function FilterBar({
                   </select>
                 </span>
               </label>
+              {message("sizeOrder")}
             </div>
           </div>
 
           {notices.incomplete && (
             <p className="filter-note">{t("search.filter.incomplete")}</p>
           )}
-
-          {state.filterErrors.length > 0 && (
-            <div className="filter-errors">
-              {state.filterErrors.map((error) => (
-                <p key={error} id={errorId(error)} role="alert">
-                  {t(filterErrorKey(error))}
-                </p>
-              ))}
-            </div>
-          )}
-
-          <div className="filter-actions">
-            <button
-              type="button"
-              className="primary"
-              disabled={state.draft.trim() === ""}
-              onClick={apply}
-            >
-              {t("search.filter.action.apply")}
-            </button>
-          </div>
         </div>
       )}
     </div>

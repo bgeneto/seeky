@@ -332,7 +332,7 @@ fn analyzer_change_rebuilds_lexical_only() -> common::TestResult {
         &component(&after, "lexical").2,
         "the promoted lexical component is the routed one"
     );
-    let stemmed = common::lexical_ids(&snapshot, "\"renewing\"*", 10)?;
+    let stemmed = common::lexical_ids(&snapshot, "renewing", 10)?;
     assert_eq!(
         stemmed.len(),
         1,

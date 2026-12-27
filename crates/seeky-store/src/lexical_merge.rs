@@ -94,7 +94,7 @@ impl Store {
 
 /// A damaged or unchecked index must not be rewritten (SPEC-0006-R61).
 fn possible(inner: &StoreInner) -> bool {
-    inner.checks.settled() && !inner.paused.load(Ordering::SeqCst)
+    inner.checks.settled() && !inner.pause.is_on()
 }
 
 /// One step for each live full-text table (SPEC-0006-R67).

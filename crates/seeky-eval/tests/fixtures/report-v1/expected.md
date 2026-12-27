@@ -14,6 +14,7 @@
 
 - Dataset: `fixture`; split `dev`; configuration `default`.
 - Corpus hash: `corpus-hash`; judgment set: `judgment-set`; fingerprint: `fingerprint`.
+- Distinct questions: 2.
 - System: `system`; provider: `cpu`.
 - Command: `seeky-eval`.
 
@@ -21,9 +22,9 @@
 
 ### Quality
 
-| System | Weighted nDCG@10 | pt | en | cross-lingual | other | Recall@100 | MRR@10 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| system | — | 1.000000 | 1.000000 | — | — | 1.000000 | 1.000000 |
+| System | Questions | Macro nDCG@10 | Weighted nDCG@10 | pt | en | cross-lingual | other | Recall@100 | MRR@10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| system | 2 | 1.000000 | — | 1.000000 | 1.000000 | — | — | 1.000000 | 1.000000 |
 
 | Category | nDCG@10 |
 |---|---:|

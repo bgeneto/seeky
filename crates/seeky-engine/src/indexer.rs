@@ -155,6 +155,13 @@ pub(crate) fn local_metadata(root: &Path, path: &Path) -> std::io::Result<std::f
     Ok(metadata)
 }
 
+/// Whether an error of [`local_metadata`] says that no file is there. Any other
+/// error says nothing about the file (SPEC-0007-R36).
+pub(crate) fn is_gone(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
 /// Stat, extract, and chunk one file for the fast lane.
 ///
 /// Extraction goes through the hardened seam, so one file is bounded by its
@@ -300,13 +307,12 @@ pub fn prepare_file(
     };
     prepared.lossy_replacements = document.stats.lossy_replacements;
     // SPEC-0007-R62, ADR-0091: the stamp names the content-detected format.
-    prepared.extract_recipe =
-        extraction
-            .recipe_version(document.format)
-            .map(|version| seeky_core::ExtractRecipe {
-                format: document.format,
-                version,
-            });
+    prepared.extract_recipe = extraction
+        .recipe_versions(document.format, &prepared.ext)
+        .map(|versions| seeky_core::ExtractRecipe {
+            format: document.format,
+            version: versions.without_text,
+        });
     prepared.content = content;
     prepared.chunks = chunks;
     prepared.chunk_headings = chunk_headings;
@@ -344,11 +350,7 @@ fn locator_for_char_span(
 /// `content`/`chunks` empty; the job row carries the typed reason.
 #[must_use]
 pub fn file_row(path: &Path, metadata: &std::fs::Metadata) -> PreparedFile {
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let extension = extension_of(path);
     let duration = metadata
         .modified()
         .ok()
@@ -404,11 +406,16 @@ pub fn is_supported_file(path: &Path) -> bool {
 /// table (SPEC-0008-R3, §5.1).
 #[must_use]
 pub fn format_of(path: &Path) -> Option<DocumentFormat> {
+    seeky_core::classify_extension(&extension_of(path)).map(|(format, _class)| format)
+}
+
+/// The extension of `path` as the file row stores it: lowercase, without a
+/// dot, and empty when there is none.
+pub(crate) fn extension_of(path: &Path) -> String {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .and_then(|extension| seeky_core::classify_extension(&extension))
-        .map(|(format, _class)| format)
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 /// Single-segment defense-in-depth exclusion predicate (ADR-0079, SPEC-0007-R61).
@@ -740,6 +747,21 @@ mod tests {
 
     fn is_ignored_under(root: &Path, path: &Path) -> bool {
         RootExclusions::default().excludes_path(root, path, false)
+    }
+
+    // SPEC-0007-R36: only these errors say that no file is there.
+    #[test]
+    fn a_file_is_gone_with_its_name_or_its_folder() {
+        let root = std::env::temp_dir().join(format!("seeky-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // This file has taken the name of the folder.
+        std::fs::write(root.join("folder"), "text").unwrap();
+        let look = |name: &str| local_metadata(&root, &root.join(name)).unwrap_err();
+        assert!(is_gone(&look("gone.txt")));
+        assert!(is_gone(&look("folder/file.txt")));
+        // No system takes a name of this length.
+        assert!(!is_gone(&look(&"a".repeat(300))));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1132,8 +1154,12 @@ mod tests {
     struct FakeExtraction;
 
     impl ExtractionService for FakeExtraction {
-        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
-            Some(1)
+        fn recipe_versions(
+            &self,
+            _format: seeky_core::DocumentFormat,
+            _extension: &str,
+        ) -> Option<seeky_core::RecipeVersions> {
+            Some(seeky_core::RecipeVersions::same(1))
         }
 
         fn extract(
@@ -1159,8 +1185,12 @@ mod tests {
     struct HeadingExtraction;
 
     impl ExtractionService for HeadingExtraction {
-        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
-            Some(1)
+        fn recipe_versions(
+            &self,
+            _format: seeky_core::DocumentFormat,
+            _extension: &str,
+        ) -> Option<seeky_core::RecipeVersions> {
+            Some(seeky_core::RecipeVersions::same(1))
         }
 
         fn extract(
