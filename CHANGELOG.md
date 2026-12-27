@@ -22,6 +22,7 @@ lines, the oldest released versions move to
 ### Added
 
 - For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.
+- For developers: `seeky-bench perf --indexing-mode full` measures searches while Seeky indexes at full speed.
 
 ### Changed
 

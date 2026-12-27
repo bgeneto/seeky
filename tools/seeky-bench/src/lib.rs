@@ -28,6 +28,7 @@ pub mod smoke_gate;
 
 use artifact::ArtifactDir;
 use corpus::BenchPaths;
+use seeky_engine::GovernorMode;
 use seeky_eval::{MetricSelection, Split, StatsOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -245,7 +246,7 @@ fn print_usage() {
          Usage:\n\
            seeky-bench index   --corpus <id> --data-dir <dir> --config <path> --output <dir> [--code-enabled] [--fresh] [--without-pdf] [--with-images]\n\
            seeky-bench eval    --corpus <id> --split <dev|test> --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen|deploy|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean] [--seed <seed>]\n\
-           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled] [--without-pdf]\n\
+           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--indexing-mode <default|full>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled] [--without-pdf]\n\
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench compare --pair <baseline.json>,<candidate.json> [--pair ...] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--judgment-set <id>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
@@ -674,6 +675,7 @@ fn command_perf(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'_
         "--queries",
         "--queries-file",
         "--interference-corpus",
+        "--indexing-mode",
         "--tier",
         "--cpus",
         "--memory-limit",
@@ -702,6 +704,16 @@ fn command_perf(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'_
             "--interference-corpus requires the interference suite and a different corpus ID",
         ));
     }
+    let indexing_mode = match parsed.value("--indexing-mode") {
+        Some(_) if !suites.interference => {
+            return Err(Failure::usage(
+                "--indexing-mode requires the interference suite",
+            ));
+        }
+        None | Some("default") => GovernorMode::Default,
+        Some("full") => GovernorMode::FullSpeed,
+        Some(_) => return Err(Failure::usage("--indexing-mode must be default or full")),
+    };
     let stage = perf::parse_stage(parsed.value("--stage").unwrap_or("single"))?;
     let query_cache =
         perf::suites::QueryCacheMode::parse(parsed.value("--query-cache").unwrap_or("warm"))?;
@@ -758,6 +770,7 @@ fn command_perf(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'_
         query_cache,
         without_pdf: parsed.flag("--without-pdf"),
         interference_corpus,
+        indexing_mode,
         repetitions,
         queries,
         declaration,

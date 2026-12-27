@@ -22,9 +22,9 @@ use crate::environment::{self, EvaluationSettings};
 use crate::{Failure, Result};
 use budget::{Eligibility, HostFacts, QuietWindow, TierDeclaration};
 use seeky_engine::{
-    DegradeReason, Emission, Engine, EngineEvents, IndexHealth, IndexProgress, QueryEmbeddingProbe,
-    RankingConfig, RankingEvent, RankingStage, SearchMode, SearchOptions, SearchRequest,
-    SearchSessionOptions, SearchStage,
+    DegradeReason, Emission, Engine, EngineEvents, GovernorMode, IndexHealth, IndexProgress,
+    QueryEmbeddingProbe, RankingConfig, RankingEvent, RankingStage, SearchMode, SearchOptions,
+    SearchRequest, SearchSessionOptions, SearchStage,
 };
 use seeky_eval::{
     Artifacts, Decision, DecisionStatus, PerformanceReport, QueryEmbeddingMetrics, Report,
@@ -185,6 +185,8 @@ pub struct PerfOptions {
     pub without_pdf: bool,
     /// An optional independent indexing corpus and its manifest hash.
     pub interference_corpus: Option<(Corpus, String)>,
+    /// The governor mode in which the interference suite indexes.
+    pub indexing_mode: GovernorMode,
     /// Fixed-set repetitions.
     pub repetitions: u64,
     /// Dev queries in the fixed set.
@@ -454,6 +456,9 @@ pub(crate) fn run(
     );
     if let Some((background, hash)) = &options.interference_corpus {
         environment["interference_corpus"] = json!({ "id": background.id, "hash": hash });
+    }
+    if options.suites.interference {
+        environment["indexing_mode"] = json!(options.indexing_mode);
     }
     // A search latency is only comparable when the report names the query-cache
     // condition it was measured under (warm hits versus cold embeddings).
@@ -997,6 +1002,7 @@ fn fresh_index_suites(
                 .interference_corpus
                 .as_ref()
                 .map(|(corpus, _)| corpus),
+            options.indexing_mode,
             &corpus.roots,
             plan,
             &options.seed,
@@ -1133,6 +1139,7 @@ fn interference_suite(
     clock: &dyn Clock,
     adapter: &EngineAdapter,
     background: Option<&Corpus>,
+    mode: GovernorMode,
     search_roots: &[PathBuf],
     plan: &QueryPlan,
     seed: &str,
@@ -1159,6 +1166,10 @@ fn interference_suite(
     for root in roots {
         add_unwatched_root(engine, root)?;
     }
+    let control = engine.index_control();
+    control
+        .set_mode(mode)
+        .map_err(|error| Failure::engine(format!("the indexing mode: {error}")))?;
     let before = progress.events.load(Ordering::SeqCst);
     let done = AtomicBool::new(false);
     let cache_misses_before = if semantic {
@@ -1187,6 +1198,11 @@ fn interference_suite(
         joined.map_err(engine_failure)?;
         samples
     })?;
+    if control.status().governor.mode != mode {
+        collected.eligibility.reject(
+            "not budget-eligible: the indexing mode changed while the searches were measured",
+        );
+    }
     if semantic && engine.index_control().status().cache.misses == cache_misses_before {
         collected.eligibility.reject(
             "not budget-eligible: interference indexing reused embeddings without cache misses",

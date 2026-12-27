@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S2.5, the measurements. They need a quiet computer for a long time, so ask the maintainer for the moment first. S2.1 to S2.4 are done and
-  change nothing in the product: no session asks for a place yet (S3.1 connects the plan).
+- **Next:** S2.6, the two ADRs and the amendments of the specs. The [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md) of S2.5 chose
+  4 efficient threads for the default and one thread for each physical core at full speed. Nothing in the product follows the plan yet (S3.1).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-core -p seeky-infer -p seeky-bench`
 - **Notes for the next agent:**
@@ -20,11 +20,13 @@
     session gets. Keep it so: the CPU sessions that stand in for the card, and the comparison of R67, read the budget from the same spec.
   - The image model has one session for searches and for indexing, with the settings of a search. It still spins while it indexes pictures. S3.1 must
     look at it if a visual pack exists by then.
-  - S2.5 uses `tools/seeky-bench/scripts/modes.py` with a release build of `seeky-bench` and a list of cases. Its limit of 60 W at rest rejects every run
+  - S5.1 uses `tools/seeky-bench/scripts/modes.py` with a release build of `seeky-bench` and a list of cases. Its limit of 60 W at rest rejects every run
     while another program builds. `--work engine` measures the modes of the product as they are; `--work text` and `ocr` measure a candidate (D5).
   - On a processor with one class `modes` reports the power but not the clock that the table of the checks promises. The desktop here cannot show whether
     that is needed. Decide it when S5.2 has such a computer.
-  - Measure with no build running on the machine. The first attempts of this plan were lost to builds of other agents.
+  - Measure with no build running on the machine. The first attempts of this plan were lost to builds of other agents. With a quiet machine, 24 cases with
+    3 accepted runs each took 15 minutes, and the 12 runs of S5 took 5.
+  - S3.4: the sample of the thread that asks is right for 4 to 8 threads, and says too much for 16 (report, section 3). Use it for the default mode only.
 
 ## Context and goal
 
@@ -202,7 +204,7 @@ inference, for text and for OCR. On the CPU, full speed is not slower than the d
 - [x] S2.4 `seeky-bench modes`: one corpus, one mode, one processor; reports time, processor time per class, and passages, and marks the begin and the end
   for the meters. A script in `tools/seeky-bench/scripts/` reads the energy counters of Windows and `nvidia-smi`, and rejects a run when the power
   before and after differs
-- [ ] S2.5 Report `docs/benchmarks/results/<date>-indexing-modes/`: today's modes and the candidates (4, 6, and 8 efficient; performance only; all), for
+- [x] S2.5 Report `docs/benchmarks/results/<date>-indexing-modes/`: today's modes and the candidates (4, 6, and 8 efficient; performance only; all), for
   text and OCR, on the CPU and the GPU, at least 3 accepted runs each; S5 in each mode. It chooses the thread counts
 - [ ] S2.6 The ADR of the modes and the amendments of the specs, and the ADR for I3 (Q1), accepted. Until their tests exist, R2, R3, and R32 lose the
   word Implemented
@@ -286,6 +288,14 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 
 ## Decisions
 
+### D6 — How is S5 read in full speed before the engine uses the plan? (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: wait for Wave 4; a small option in `seeky-bench perf` that sets the mode before the files are indexed
+- Chosen: the second, `--indexing-mode`. It gives the numbers from before Wave 3, which the acceptance of Waves 3 and 4 needs. The index is that of `sdc-smoke`
+  and the files are those of `sdc-s`, so one run takes 23 s and not an hour. The ratio cannot be compared with the 5.8 of the earlier report
+- Revert: remove the option
+
 ### D5 — How can S2.5 measure a candidate before the engine uses the plan? (2026-12-27)
 
 - By: llm:claude-opus-5-6
@@ -335,3 +345,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — S2.1 and S2.2 done. The desktop reports 8 performance and 16 efficient cores, and the table gives a plan to each made-up processor. Diagnostics show the physical cores instead of the logical ones (F7).
 - 2026-12-27 — llm:claude-opus-5-6 — S2.3 done. In the `hw-tests` run, a thread that only asked for EcoQoS was on an efficient core in 2,325 of 2,344 samples (99 %), without CPU Sets.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.4 done. Tried once with the real models for text, OCR, and the whole engine, on the CPU and the card. The computer was busy, so those numbers are no measurement.
+- 2026-12-27 — llm:claude-opus-5-6 — S2.5 done: 72 accepted runs of 24 cases, and S5 in both modes. 4 efficient threads need 28 % (text) and 39 % (OCR) of the power of today's default; 6 miss the 40 %. All cores at high quality are 1.26 (text) and 1.07 (OCR) times as fast as today's default. S5 is missed in both modes (2.4 to 2.9). OCR at full speed is only 1.7 times the new default, below the target of 2; Wave 4 has to add the rest.
