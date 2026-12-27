@@ -1173,6 +1173,15 @@ to make, and the feature is off, not in any build that ships, and not in the CI.
 case where the full text may need another engine (finding D15), and then this comparison is needed.
 Who runs its tests on Windows has to expect that error.
 
+### D42 — Data files stay without vectors, and the loss has a number now (2026-12-27)
+
+The finished program lost 4.8 points [-11.0, +0.1] on the 48 questions of `sdc-context-dev-v1`: three small
+tables, asked for in other words ("credit card statement may 2026"), leave the first ten. ADR-0116 had said that no
+question of the sets asks for this. Three other rules were measured: a vector for the first passage only, and all vectors
+for files of up to 2 or 4 passages. Each brings the tables back and loses 4.0 points on the words of a name, which
+breaks Q2; no vectors at all loses 1.3 there and gains 0.7 over all 988 questions. So the rule stays. The ADR and the
+report of Wave 8 say what is lost.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1614,3 +1623,5 @@ Who runs its tests on Windows has to expect that error.
 - 2026-12-26 — llm:claude-opus-5-6 — S10.1, third part: the reader of the second part found that a rebuild took a folder
   that cannot be read for an empty one (B42). It now has the rule of the scan, and so has a change that is reported
   below a root that is gone. Four errors were put back, and each fails a test.
+- 2026-12-26 — llm:claude-opus-5-6 — The final runs of all sets found the price of Wave 8: tables asked for in other
+  words (D42).

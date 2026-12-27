@@ -56,8 +56,8 @@ On the copy of a real index (2,948 questions made by rule) it is a tie: the righ
 - For an idea in other words the first 100 results lose 3.3 points of recall [0.3, 7.2]; their order does not get worse.
 - **What is lost:** a data file that a person describes in other words than its own ("the settings of the printer" for a file with
   `spooler`) is not found by meaning any more. The same holds for a question in one language and a data file with
-  sentences in another, for example the translations of a program. No question of the sets asks for either, so this loss is not measured. The name
-  and the folder still count.
+  sentences in another, for example the translations of a program. Measured after the decision: of the four questions of
+  `sdc-context-dev-v1` that ask for a table in other words, three lose it from the first ten. The name and the folder still count.
 - An older version of Seeky that opens the index afterwards sees files without vectors and embeds them again. Nothing breaks.
 - The order of some searches changes, so the version of the order rises.
 
@@ -66,6 +66,7 @@ On the copy of a real index (2,948 questions made by rule) it is a tie: the righ
 | Alternative | Why not |
 |---|---|
 | Vectors for the first 16 passages of each data file | Gains nothing measurable, loses the first place more often, and keeps a part of the cost |
+| Vectors for the first passage of each data file, or for whole files of up to 2 or 4 passages (measured after the decision) | Each brings those tables back, and each loses 4.0 points [1.4, 7.1] for the words of a name, more than gate Q2 allows |
 | Leave data files out of the list by meaning at search time only | The same results, and the disk and the indexing time stay |
 | Read all files again with a new recipe | Hours of work on each computer to delete something |
 | A setting | Nobody can judge it, and the default would be this |
