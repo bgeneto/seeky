@@ -12,7 +12,7 @@ use seeky_core::{
     GovernorCeilings, GovernorHint, GovernorMode, GovernorStatus, IndexerEvent, Lane, LaneStatus,
     ModeChangeReason, PauseReason, PowerSource,
 };
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 /// The machine's power source; a trait so tests inject AC, battery, or unknown
 /// (SPEC-0007 §5.8).
@@ -870,61 +870,6 @@ fn lane_index(lane: Lane) -> usize {
     }
 }
 
-/// A token bucket over one measurement window (SPEC-0007-R32).
-///
-/// Indexing work may start while the window's consumed CPU time is at or below
-/// `share_percent` of the window. `full_speed` never throttles, and query work
-/// never passes through this bucket, so it is never counted or blocked
-/// (SPEC-0007-R32 inspection).
-pub struct CpuShare {
-    share_percent: u8,
-    window_ms: i64,
-    used_ms: Mutex<(i64, i64)>,
-    clock: Arc<dyn Clock>,
-}
-
-impl CpuShare {
-    /// A bucket over `window_ms` milliseconds.
-    #[must_use]
-    pub fn new(share_percent: u8, window_ms: i64, clock: Arc<dyn Clock>) -> Self {
-        Self {
-            share_percent: share_percent.min(100),
-            window_ms: window_ms.max(1),
-            used_ms: Mutex::new((0, 0)),
-            clock,
-        }
-    }
-
-    /// Whether `work_ms` of indexing CPU may start now.
-    pub fn acquire(&self, mode: GovernorMode, work_ms: i64) -> bool {
-        if mode != GovernorMode::Default {
-            return true;
-        }
-        let now = self.clock.now_ms();
-        let Ok(mut used) = self.used_ms.lock() else {
-            return true;
-        };
-        let (window_start, consumed) = *used;
-        if now.saturating_sub(window_start) >= self.window_ms {
-            *used = (now, work_ms);
-            return true;
-        }
-        let budget = self.window_ms * i64::from(self.share_percent) / 100;
-        if consumed + work_ms <= budget {
-            *used = (window_start, consumed + work_ms);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Consumed milliseconds in the current window.
-    #[must_use]
-    pub fn used_ms(&self) -> i64 {
-        self.used_ms.lock().map(|used| used.1).unwrap_or(0)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1099,27 +1044,6 @@ mod tests {
         // Setting the current mode is a no-op that emits nothing.
         governor.set_mode(GovernorMode::Paused).expect("idempotent");
         assert!(receiver.try_recv().is_err(), "no event for a no-op");
-    }
-
-    // SPEC-0007-R32: default mode respects the CPU share; full speed never
-    // throttles.
-    #[test]
-    fn default_mode_respects_indexing_cpu_share() {
-        let share = CpuShare::new(50, 1_000, Arc::new(FakeClock::new(0)));
-        assert!(share.acquire(GovernorMode::Default, 200));
-        assert!(share.acquire(GovernorMode::Default, 300));
-        // 500 ms of the 50 %-of-1 s budget is spent.
-        assert_eq!(share.used_ms(), 500);
-        assert!(!share.acquire(GovernorMode::Default, 200));
-    }
-
-    // SPEC-0007-R32: full speed does not throttle.
-    #[test]
-    fn full_speed_does_not_throttle() {
-        let share = CpuShare::new(10, 1_000, Arc::new(FakeClock::new(0)));
-        assert!(share.acquire(GovernorMode::FullSpeed, 5_000));
-        assert!(share.acquire(GovernorMode::FullSpeed, 5_000));
-        assert_eq!(share.used_ms(), 0);
     }
 
     // SPEC-0007-R31: the memory ceiling pauses the semantic lane and never

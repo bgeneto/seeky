@@ -620,7 +620,7 @@ pub enum ReindexScope {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GovernorMode {
-    /// Background priority under the CPU-share cap; no discrete GPU.
+    /// Background priority; no discrete GPU.
     Default,
     /// User-requested full speed until the backlog drains or AC is lost.
     FullSpeed,
@@ -711,8 +711,6 @@ pub enum BatteryBehavior {
 /// Governor ceilings (SPEC-0007 §4.3, §4.7).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GovernorCeilings {
-    /// Indexing CPU share over a measurement window, in percent.
-    pub cpu_share_percent: u8,
     /// Process memory ceiling; `0` derives it from the R3 budget.
     pub memory_ceiling_bytes: u64,
     /// Hysteresis for resuming after memory pressure, in percent.
@@ -724,7 +722,6 @@ pub struct GovernorCeilings {
 impl Default for GovernorCeilings {
     fn default() -> Self {
         Self {
-            cpu_share_percent: 50,
             memory_ceiling_bytes: 0,
             memory_recovery_percent: 90,
             battery_behavior: BatteryBehavior::PreferEfficient,
@@ -1405,6 +1402,26 @@ mod tests {
             default.hint().indexing_max_batch_size
         );
         assert!(!default.hint().allow_discrete_gpu);
+    }
+
+    // SPEC-0007-R32
+    #[test]
+    fn old_ceilings_payload_still_loads() {
+        let json = r#"{
+            "cpu_share_percent": 50,
+            "memory_ceiling_bytes": 7,
+            "memory_recovery_percent": 80,
+            "battery_behavior": "pause_semantic"
+        }"#;
+        let ceilings: GovernorCeilings = serde_json::from_str(json).expect("old payload");
+        assert_eq!(
+            ceilings,
+            GovernorCeilings {
+                memory_ceiling_bytes: 7,
+                memory_recovery_percent: 80,
+                battery_behavior: BatteryBehavior::PauseSemantic,
+            }
+        );
     }
 
     // SPEC-0007-R14: the status indexes lanes without searching.

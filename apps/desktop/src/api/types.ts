@@ -440,7 +440,6 @@ export type GovernorStatus = {
   reason: string;
   power: string;
   ceilings: {
-    cpu_share_percent: number;
     memory_ceiling_bytes: number;
     memory_recovery_percent: number;
     battery_behavior: string;
