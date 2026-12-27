@@ -551,9 +551,18 @@ function App({ api }: { api: DesktopApi }) {
     return () => document.removeEventListener("contextmenu", handleContextMenu);
   }, []);
 
+  // SPEC-0014-R155: the folder dialog blocks the window but not the tray menu.
+  const pickingFolder = useRef(false);
+
   async function addFolder(): Promise<boolean> {
+    if (pickingFolder.current) return false;
     try {
-      const picked = await api.pickFolder(t("folders.dialog.addTitle"));
+      pickingFolder.current = true;
+      const picked = await api
+        .pickFolder(t("folders.dialog.addTitle"))
+        .finally(() => {
+          pickingFolder.current = false;
+        });
       if (!picked) return false;
       await indexingController.addRoot(picked);
       setView("files");
@@ -563,6 +572,38 @@ function App({ api }: { api: DesktopApi }) {
       return false;
     }
   }
+
+  // The listener below lives as long as the app; the language and the tour of
+  // the moment come from the last render.
+  const addFolderFromTray = useRef(() => {});
+  useEffect(() => {
+    addFolderFromTray.current = () => {
+      void addFolder().then((added) => {
+        if (added && tour !== null) closeTour();
+      });
+    };
+  });
+
+  useEffect(() => {
+    if (api.onTrayAddFolder === undefined) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void api
+      .onTrayAddFolder(() => {
+        if (active) addFolderFromTray.current();
+      })
+      .then((off) => {
+        if (active) {
+          unlisten = off;
+        } else {
+          off();
+        }
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [api]);
 
   function rootById(id: string) {
     return indexing.roots.find((root) => root.id === id) ?? null;

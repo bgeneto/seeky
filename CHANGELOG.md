@@ -21,6 +21,7 @@ lines, the oldest released versions move to
 
 ### Added
 
+- The tray menu has **Add folder…**: it opens the folder dialog, and the folder you choose is added and indexed.
 - When its search index is damaged, Seeky says so at the start and offers to rebuild it. Folders,
   ignored subfolders, and settings stay; the search history goes, and the files are indexed again.
 

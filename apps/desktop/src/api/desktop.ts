@@ -181,6 +181,7 @@ export const EVENTS = {
   indexHealth: "index-health",
   providerDiagnostics: "provider-diagnostics",
   trayOpenSettings: "tray-open-settings",
+  trayAddFolder: "tray-add-folder",
   shortcutFocusSearch: "shortcut-focus-search",
 } as const;
 
@@ -216,6 +217,8 @@ export interface SearchApi {
   cancelSearch(sessionId: SessionId): Promise<CancelOutcome>;
   /** Tray context menu "Settings" item opens the Settings view. */
   onTrayOpenSettings?(listener: () => void): Promise<Unsubscribe>;
+  /** Tray context menu "Add folder…" item opens the folder dialog (R155). */
+  onTrayAddFolder?(listener: () => void): Promise<Unsubscribe>;
   /** Global shortcut pressed: switch to Search and focus the query input. */
   onShortcutFocusSearch?(listener: () => void): Promise<Unsubscribe>;
   /** SPEC-0014-R110: true when launched with `--autostart` (stay in tray). */
@@ -395,6 +398,8 @@ export interface SettingsApi {
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
   /** Tray context menu "Settings" item opens the Settings view. */
   onTrayOpenSettings?(listener: () => void): Promise<Unsubscribe>;
+  /** Tray context menu "Add folder…" item opens the folder dialog (R155). */
+  onTrayAddFolder?(listener: () => void): Promise<Unsubscribe>;
   /** Global shortcut pressed: switch to Search and focus the query input. */
   onShortcutFocusSearch?(listener: () => void): Promise<Unsubscribe>;
   /** SPEC-0014-R110: true when launched with `--autostart` (stay in tray). */
@@ -1022,6 +1027,9 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     onTrayOpenSettings(listener) {
       return transport.listen<void>(EVENTS.trayOpenSettings, () => listener());
     },
+    onTrayAddFolder(listener) {
+      return transport.listen<void>(EVENTS.trayAddFolder, () => listener());
+    },
     onShortcutFocusSearch(listener) {
       return transport.listen<void>(EVENTS.shortcutFocusSearch, () =>
         listener(),
@@ -1098,6 +1106,8 @@ export interface IndexingApi {
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
   /** Tray context menu "Settings" item opens the Settings view. */
   onTrayOpenSettings?(listener: () => void): Promise<Unsubscribe>;
+  /** Tray context menu "Add folder…" item opens the folder dialog (R155). */
+  onTrayAddFolder?(listener: () => void): Promise<Unsubscribe>;
   /** Global shortcut pressed: switch to Search and focus the query input. */
   onShortcutFocusSearch?(listener: () => void): Promise<Unsubscribe>;
   /** SPEC-0014-R110: true when launched with `--autostart` (stay in tray). */
