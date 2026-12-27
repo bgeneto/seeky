@@ -15,6 +15,7 @@ import {
   createLocaleState,
   formattingLocale,
   navigatorLanguages,
+  type CatalogLocale,
   type LocalePreference,
 } from "./locale";
 import { browserStorage, createPreferenceStore } from "../preferences";
@@ -36,7 +37,14 @@ interface I18nContextValue {
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
-export function I18nProvider({ children }: { children: ReactNode }) {
+export function I18nProvider({
+  children,
+  onLocale,
+}: {
+  children: ReactNode;
+  /** SPEC-0014-R156: hears the language at the start and after each change. */
+  onLocale?: (locale: CatalogLocale) => void;
+}) {
   const [state] = useState(() =>
     createLocaleState(
       createPreferenceStore(browserStorage),
@@ -67,6 +75,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     // rejects; the web title above already applied.
     setWindowTitle(title).catch(() => diagnostic("native window title"));
   }, [i18n]);
+
+  useEffect(() => onLocale?.(i18n.locale), [i18n, onLocale]);
 
   const value = useMemo<I18nContextValue>(
     () => ({

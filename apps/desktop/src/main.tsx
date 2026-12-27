@@ -5,6 +5,7 @@ import App from "./App";
 import { createDesktopApi } from "./api/desktop";
 import { tauriTransport } from "./api/tauri";
 import { I18nProvider } from "./i18n/I18nProvider";
+import type { CatalogLocale } from "./i18n/locale";
 import { browserStorage, createPreferenceStore } from "./preferences";
 import { ThemeProvider } from "./theme/ThemeProvider";
 import { createTauriThemeAdapter } from "./theme/tauriAdapter";
@@ -33,6 +34,10 @@ const controller = createThemeController({
   apply: (theme) => applyThemeToRoot(document.documentElement, theme),
   onDiagnostic: diagnostic,
 });
+// SPEC-0014-R156: the tray keeps its text when the shell cannot take the new one.
+function tellTray(locale: CatalogLocale) {
+  api.setTrayLocale(locale).catch(() => diagnostic("tray language"));
+}
 const root = ReactDOM.createRoot(
   document.getElementById("root") as HTMLElement,
 );
@@ -48,7 +53,7 @@ void initializeWindow({
       root.render(
         <React.StrictMode>
           <ThemeProvider controller={controller}>
-            <I18nProvider>
+            <I18nProvider onLocale={tellTray}>
               <EngineGate api={api}>
                 <App api={api} />
               </EngineGate>
