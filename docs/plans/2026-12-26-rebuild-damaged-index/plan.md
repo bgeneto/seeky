@@ -425,6 +425,18 @@ Answered on 2026-12-26: (a) for all three (D1).
 - A later damage report keeps what the marker holds, so it must not truncate the file
 - Eleven more tests. No change to what the user sees
 
+### D3 — Nothing of this plan runs while Seeky is idle (2026-12-27)
+
+- By: maintainer (bgeneto) via session directive: the rebuild must not add CPU or energy use
+  to an idle Seeky
+- So this plan adds no watchdog, timer, polling, file watcher, or thread that outlives a start
+  or a rebuild. Damage is recognized only where the database is read anyway: at the open, and
+  by the one check after an unclean stop that ADR-0096 already has
+- A sound start only looks for file names in the data folder. The failure screen waits for a
+  click and asks nothing in the background
+- Checked in the review of each wave (no new thread, timer, or loop) and, before the merge, by
+  `startup_open_report` before and after, and by the CPU time of an idle Seeky of both versions
+
 ## Log
 
 - 2026-12-26 — llm:claude-opus-5-6 — plan written. A second agent checked it against the
