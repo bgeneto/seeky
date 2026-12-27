@@ -21,6 +21,7 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- Indexing keeps far fewer processor cores busy at the same speed: threads that only wait no longer spin, and with a graphics card one thread waits instead of a whole pool ([measurements](docs/plans/2026-12-27-economical-and-full-speed-modes/measurements.md)).
 - Dates in a search follow your own clock: `hoje` and `today` begin at your midnight, not at midnight UTC. A date filters only with a word such as `after:`, `before:`, or `date:`; `ata 2024-03-15` now searches for this text. A range (`2024-01..2024-03`) includes its last day ([ADR-0106](docs/adr/0106-every-file-can-be-found.md)).
 - RTF documents are read completely: text after a picture, or after a group that Word marks as its own, was lost. Seeky reads the RTF files again once after the update.
 - PDFs with a few bytes before their header are read, and scans with only marks on their pages go to text recognition. Seeky reads the PDFs without text again once.
@@ -60,7 +61,8 @@ lines, the oldest released versions move to
 - Two ranking options that were off and gained nothing are gone, and the telemetry of a search has two stages less ([ADR-0118](docs/adr/0118-two-options-that-gain-nothing-leave.md)).
 - Data files (`json`, `xml`, `yaml`, `csv`, `log`, and others) are found by their text and name, and no longer by meaning. Indexing them takes much less time, and the index gets smaller. After the update the old vectors leave in the background; nothing is read again ([ADR-0116](docs/adr/0116-data-files-are-found-by-their-words.md), [report](docs/benchmarks/results/2026-12-26-search-wave-8/report.md)).
 - Search has a new order. Each word of the search counts where it stands (text, file name, folders), a file with more of the words comes before a file that repeats one, and meaning decides when words are missing. A file with a code such as `FR-2024-1242` comes first. On questions that no choice was made with, the right file is first in 79 % instead of 46 % ([ADR-0110](docs/adr/0110-one-relevance-score.md), [report](docs/benchmarks/results/2026-12-26-search-wave-4/report.md)).
-- The cards of the indexing status say whether the CPU or the GPU does the work that runs now, for text recognition and for the search by meaning apart, also after a change to the CPU ([ADR-0122](docs/adr/0122-the-screen-says-cpu-or-gpu.md)).
+- The cards of the indexing status say whether the CPU or the GPU does the work that runs now, for text recognition and for the search by meaning apart, also after a change to the CPU. The two badges are small and differ in color ([ADR-0122](docs/adr/0122-the-screen-says-cpu-or-gpu.md)).
+- Ignored subfolders in Local Files are small tags, with the button that takes one off the list right beside its name. The tag turns red under the pointer.
 - For contributors: the status of the governor and the log record `governor.changed` no longer have `indexing_provider`. It said `cpu` in every build; the new `processor` of a lane says where its work runs.
 - `seeky-bench`: a confirmation on the `test` split can now be finished when it declares a baseline and a candidate (SPEC-0003-R21).
 - For contributors: `seeky-bench desk-check` says how long the searches took, whole and by stage (SPEC-0003-R46).

@@ -9,14 +9,16 @@
 
 ## Current state
 
-- **Next:** S1.1 and S1.2, which change only `seeky-infer` (D3). S1.3 and everything after it wait until `2026-12-27-cpu-or-gpu-badge` (PR 250) is in `main`.
+- **Next:** S2.1, when the pull request of Wave 1 is merged. Wave 1 is done; S1.3 is dropped (D4).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-infer`
 - **Notes for the next agent:**
-  - The badge plan changes `governor.rs`, `lanes.rs`, `scheduler.rs`, and SPEC-0007 R2, R3, and §4.3 (its S4.1). Start from its result.
-  - It takes ADR-0122, SPEC-0007-R76, and SPEC-0014-R149, and `2026-12-26-rebuild-damaged-index` also wants an ADR. Look up the free numbers when S2.6 starts.
-  - An accelerator session and the CPU sessions that stand in for it share one `SessionSpec` (`indexing_rebuild`, `crates/seeky-infer/src/runtime.rs:1346`).
-    The thread count of S1.1 must not reach the CPU sessions: they would run on one thread, and R67 would compare the card with a slowed CPU.
+  - The badge plan is in `main` with ADR-0122, SPEC-0007-R76, and SPEC-0014-R149, and `2026-12-26-rebuild-damaged-index` also wants an ADR. Look up the
+    free numbers when S2.6 starts. Line numbers in this plan are those of `f6633d09`.
+  - `SessionSpec.intra_op_threads` is the CPU budget of the workload. Only `thread_settings` (`crates/seeky-infer/src/session.rs`) turns it into what a real
+    session gets. Keep it so: the CPU sessions that stand in for the card, and the comparison of R67, read the budget from the same spec.
+  - The image model has one session for searches and for indexing, with the settings of a search. It still spins while it indexes pictures. S3.1 must
+    look at it if a visual pack exists by then.
   - Measure with no build running on the machine. The first attempts of this plan were lost to builds of other agents.
 
 ## Context and goal
@@ -45,7 +47,7 @@ the performance cores, and the solution should check where Windows really puts t
 | F3 | With the WebGPU pack the default mode uses the dedicated card (ADR-0053 decision 8), and an explicit WebGPU choice uses it whatever the switch says | `indexing_accelerator_allowed`, `crates/seeky-engine/src/engine.rs:1836` |
 | F4 | Full speed asks for 4 times the batch, and `inference_hint` cuts both modes to the same 128 passages (GPU) or 32 (CPU). The [batch sweep](../../benchmarks/results/2026-12-01-batch-sweep/report.md) found no gain above 128 | `crates/seeky-engine/src/indexing/lanes.rs:1416` |
 | F5 | Two OCR pages at a time in full speed: `effective_concurrency()` has no caller outside tests | `crates/seeky-engine/src/indexing/ocr.rs:742` |
-| F6 | What is left is twice the threads: one per logical processor. On the CPU that is slower | `GovernorStatus::hint`, `crates/seeky-core/src/indexing.rs:859` |
+| F6 | What is left is twice the threads: one per logical processor. On the CPU that is slower, because they all spin (F8) | `GovernorStatus::hint`, `crates/seeky-core/src/indexing.rs:859` |
 | F7 | `physical_cores()` returns logical processors, in two places | `crates/seeky-core/src/infer.rs:757`, `crates/seeky-infer/src/provider/probe.rs:73` |
 | F8 | ONNX Runtime threads spin while they wait. With the GPU, about 11 cores do nothing but wait: one thread gives the same speed with 0.2 cores | `crates/seeky-infer/src/session.rs:308` |
 | F9 | Each lane has one worker, so the card waits for text and pages: it draws about 100 W in the engine and 230 W when it is fed | `start_threads`, `crates/seeky-engine/src/indexing/scheduler.rs:589` |
@@ -145,8 +147,9 @@ it on keeps it. An integrated GPU stays under the measured rule of `Auto`. For O
 
 ### Full speed does more at the same time
 
-More threads do not help one batch: the text model gains almost nothing above 8 to 12 threads. What helps is to prepare the next work while the current one
-runs. S4.2 takes the time apart first; then, in this order and only where S4.2 shows a wait:
+More threads help large batches (about a quarter more passages per second with 24 threads than with 12, once they do not spin), but not the whole
+engine: after Wave 1 it keeps only about 4 of 24 cores busy with small files, in both modes. What helps there is to prepare the next work while the
+current one runs. S4.2 takes the time apart first; then, in this order and only where S4.2 shows a wait:
 
 1. The semantic lane reads and prepares the next window while the model runs.
 2. OCR draws the next page while the current one is read (R22 already allows two).
@@ -177,14 +180,14 @@ The larger batch of full speed leaves the rules: it never had an effect, and the
 
 No rule changes here. It can ship alone.
 
-- [ ] S1.1 A session on an accelerator gets one thread; the CPU sessions that stand in for it or are compared with it (R67) keep the thread count of the CPU
-- [ ] S1.2 Indexing sessions do not spin (`with_intra_op_spinning(false)`); search sessions stay as they are
-- [ ] S1.3 Full speed never asks for more threads than the default until S4.1, because today that is slower
+- [x] S1.1 A session on an accelerator gets one thread; the CPU sessions that stand in for it or are compared with it (R67) keep the thread count of the CPU
+- [x] S1.2 Indexing sessions do not spin (`with_intra_op_spinning(false)`); search sessions stay as they are
+- [-] S1.3 Full speed never asks for more threads than the default until S4.1 — dropped: without spinning, more threads are faster (D4)
 
 **Acceptance:** with the GPU, the same passages per second as before (within the spread of 3 runs) and less than 1 core of processor time during
 inference, for text and for OCR. On the CPU, full speed is not slower than the default.
 **Tests:** `accelerator_session_runs_on_one_thread`, `cpu_stand_in_keeps_the_cpu_threads`, `pace_compares_with_the_cpu_threads`
-(`// SPEC-0012-R67`), `indexing_session_does_not_spin`, `query_session_is_unchanged`, `full_speed_never_asks_for_more_threads_than_help`.
+(`// SPEC-0012-R67`), `indexing_session_does_not_spin`, `query_session_is_unchanged`.
 
 ### Wave 2 — Know the processor, place a thread, measure, decide
 
@@ -255,7 +258,7 @@ inference, for text and for OCR. On the CPU, full speed is not slower than the d
 **Public contracts (AGENTS.md §4.2):** the default of a stored setting, `GovernorCeilings` in the status payload, fields of `index.summary` and of the
 diagnostics, a new command of `seeky-bench`. No migration of the database and no new dependency.
 
-**Overlap:** `2026-12-27-cpu-or-gpu-badge` (see Current state). Its badge will show CPU in the default mode and GPU in full speed, so this plan adds no
+**Overlap:** `2026-12-27-cpu-or-gpu-badge`, which is merged. Its badge will show CPU in the default mode and GPU in full speed, so this plan adds no
 sign of its own to the cards.
 
 ## Risks and rollback
@@ -277,6 +280,15 @@ Rollback: Waves 1, 3, and 4 are reverts without data. The switch of the card bri
 None. Q1 and Q2 were answered with the approval (D1, D2).
 
 ## Decisions
+
+### D4 — Is S1.3 still right? (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: S1.3 as written (full speed gets the threads of the default); drop it
+- Chosen: drop it. The step was a stopgap for F6, and S1.2 removed the cause. Without spinning, 24 threads embed 75 passages/s and 12 embed 59, and the
+  whole engine takes the same time in both modes on the CPU, where full speed took 21.4 s before (section 5 of [measurements.md](measurements.md)).
+  S1.3 would make full speed slower, and it contradicts SPEC-0007-R3 and its test. The acceptance of Wave 1 holds without it
+- Revert: S1.3 is a change of one line in `GovernorStatus::hint`
 
 ### D3 — Does Wave 1 wait for the badge plan? (2026-12-27)
 
@@ -305,3 +317,5 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written after measuring both modes and the placement of threads on one desktop. No product code changed.
 - 2026-12-27 — maintainer — approved in chat, with the recommended answers to Q1 and Q2. llm:claude-opus-5-6 starts S1.1 and S1.2 (D3).
+- 2026-12-27 — llm:claude-opus-5-6 — S1.1 and S1.2 done. Same speed; busy cores fall from 10.6 to 0.2 (text on the card), 11.9 to 8.8 (text on the CPU), and 22.4 to 4.1 (OCR on the CPU). OCR on the card already used 0.8. Section 4 of measurements.md.
+- 2026-12-27 — llm:claude-opus-5-6 — S1.3 measured and dropped (D4). Wave 1 is accepted: processor time of the whole engine on the CPU falls from 165 s to 47 s (default) and from 458 s to 46 to 48 s (full speed), and full speed is no longer slower than the default.

@@ -1979,7 +1979,7 @@ fn sparse_component(manifest: &ValidatedManifest) -> Result<&ComponentSpec> {
 mod tests {
     use super::*;
     use crate::fake::{CaptureSink, FakeFactory, FakeRunner, Micros, TimedRunner};
-    use crate::session::SessionSpec;
+    use crate::session::{SessionSpec, thread_settings};
     use crate::test_support::{TestDir, base_manifest_json, write_model_dir};
     use crate::tokens::{FakeTokenizer, TokenizerBackend};
     use seeky_core::{
@@ -2154,6 +2154,69 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    // SPEC-0012-R7: the card waits on one thread, the CPU that stands in for it
+    // does not.
+    #[test]
+    fn cpu_stand_in_keeps_the_cpu_threads() {
+        let dir = TestDir::new("stand-in-threads");
+        let fail = Arc::new(AtomicBool::new(false));
+        let fail_flag = Arc::clone(&fail);
+        let factory = FakeFactory::new(move |spec: &SessionSpec| {
+            let inner = FakeRunner::embedding(spec.provider, spec.workload, 8);
+            if spec.provider == ProviderKind::WebGpu {
+                Ok(Box::new(FaultyRunner {
+                    inner,
+                    fail: Arc::clone(&fail_flag),
+                    failed: Arc::default(),
+                }))
+            } else {
+                Ok(Box::new(inner))
+            }
+        });
+        let specs = Arc::clone(&factory.specs);
+        let (registry, _, _) = registry_in(&dir.path().join("ort"), factory, 512);
+        let manifest = parity_manifest(&dir, "model");
+        let embedder = registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    indexing_intra_op_threads: 12,
+                    ..split_text_config()
+                },
+            )
+            .expect("split load");
+        assert_eq!(embedder.indexing_provider(), ProviderKind::WebGpu);
+        fail.store(true, Ordering::SeqCst);
+        let embed = || {
+            embedder
+                .embed_passages(&["text"], &CancelToken::new())
+                .expect("served on CPU");
+        };
+        let cpu_indexing = || -> Vec<SessionSpec> {
+            specs
+                .lock()
+                .expect("specs")
+                .iter()
+                .filter(|spec| {
+                    spec.provider == ProviderKind::Cpu && spec.workload == Workload::Indexing
+                })
+                .cloned()
+                .collect()
+        };
+        assert!(cpu_indexing().is_empty());
+        embed();
+        assert_eq!(cpu_indexing().len(), 1, "stands in after the failure");
+        // The session that is created again later, too.
+        embedder.release_indexing_session();
+        embed();
+        let stand_ins = cpu_indexing();
+        assert_eq!(stand_ins.len(), 2);
+        for spec in &stand_ins {
+            assert_eq!(spec.intra_op_threads, 12);
+            assert_eq!(thread_settings(spec).intra_op_threads, 12);
+        }
     }
 
     // SPEC-0012-R54
@@ -3260,6 +3323,8 @@ mod tests {
         cpu: Arc<AtomicU64>,
         cpu_sessions: Arc<AtomicUsize>,
         cpu_fails: Arc<AtomicBool>,
+        /// Every session that was asked for.
+        specs: Arc<Mutex<Vec<SessionSpec>>>,
         _dir: TestDir,
     }
 
@@ -3293,6 +3358,7 @@ mod tests {
                     }))
                 }
             });
+            let specs = Arc::clone(&factory.specs);
             let (mut registry, _, sink) = registry(factory, 512);
             registry.paces = Arc::new(crate::provider::pace::Paces::new(micros.clock()));
             let dir = TestDir::new(name);
@@ -3304,16 +3370,22 @@ mod tests {
                 cpu,
                 cpu_sessions,
                 cpu_fails,
+                specs,
                 _dir: dir,
             }
         }
 
         fn load(&self) -> Arc<dyn TextEmbedder> {
+            self.load_with(SessionConfig::default().indexing_intra_op_threads)
+        }
+
+        fn load_with(&self, indexing_intra_op_threads: usize) -> Arc<dyn TextEmbedder> {
             self.registry
                 .load_text_embedder(
                     &self.manifest,
                     &SessionConfig {
                         provider_policy: ProviderPolicy::Explicit(ProviderKind::OpenVino),
+                        indexing_intra_op_threads,
                         ..SessionConfig::default()
                     },
                 )
@@ -3370,6 +3442,23 @@ mod tests {
         assert!(windows_until_the_cpu(&embedder, 90).is_some());
         assert_eq!(model.cpu_sessions.load(Ordering::SeqCst), 2);
         assert_eq!(model.taken_over(), 1);
+    }
+
+    // SPEC-0012-R67: the card waits on one thread, the CPU it is compared with
+    // does not.
+    #[test]
+    fn pace_compares_with_the_cpu_threads() {
+        let model = Timed::new("comparison-threads", 2, 1);
+        let embedder = model.load_with(12);
+        assert_eq!(windows_until_the_cpu(&embedder, 12), None);
+        assert_eq!(model.cpu_sessions.load(Ordering::SeqCst), 1, "compared");
+        let specs = model.specs.lock().expect("specs");
+        let compared = specs
+            .iter()
+            .find(|spec| spec.provider == ProviderKind::Cpu && spec.workload == Workload::Indexing)
+            .expect("the CPU session of the comparison");
+        assert_eq!(compared.intra_op_threads, 12);
+        assert_eq!(thread_settings(compared).intra_op_threads, 12);
     }
 
     // SPEC-0012-R67: full speed gives the CPU more threads, so it is another CPU.

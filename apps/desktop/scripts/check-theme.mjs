@@ -262,6 +262,12 @@ const FOCUS_SURFACES = [
 export const NONTEXT_PAIRS = [
   ...pairs(
     "nontext",
+    "ignored subfolder: its button and frame under the pointer",
+    ["danger"],
+    ["panel", "panelRaised", ["panelRaised", "dangerBg"]],
+  ),
+  ...pairs(
+    "nontext",
     "keyboard focus indicator",
     ["focusRing"],
     FOCUS_SURFACES,
