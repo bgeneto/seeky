@@ -19,6 +19,11 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Added
+
+- When its search index is damaged, Seeky says so at the start and offers to rebuild it. Folders,
+  ignored subfolders, and settings stay; the search history goes, and the files are indexed again.
+
 ### Changed
 
 - Dates in a search follow your own clock: `hoje` and `today` begin at your midnight, not at midnight UTC. A date filters only with a word such as `after:`, `before:`, or `date:`; `ata 2024-03-15` now searches for this text. A range (`2024-01..2024-03`) includes its last day ([ADR-0106](docs/adr/0106-every-file-can-be-found.md)).

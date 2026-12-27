@@ -150,10 +150,11 @@ impl Engine {
     pub fn shutdown(self) -> Result<(), EngineError>;
 
     // SPEC-0006-R82, v0.29: for a start that failed on damage. Both take the `EngineConfig`,
-    // need no open `Engine`, and hold the instance lock (SPEC-0007-R13). Step S2.5 adds the
-    // signatures here.
-    //   Engine::damaged_index(&config)              the folders that a rebuild can keep, or none
-    //   Engine::rebuild_damaged_index(&config, ..)  the rebuild, with typed errors
+    // need no open `Engine`, and hold the instance lock (SPEC-0007-R13). `Ok(None)`: the folders
+    // cannot be read. `RebuildFailure::code` gives the codes of SPEC-0014-R149.
+    pub fn damaged_index(config: &EngineConfig) -> Result<Option<Vec<PathBuf>>, RebuildFailure>;
+    pub fn rebuild_damaged_index(config: &EngineConfig, without_folders: bool)
+        -> Result<(), RebuildFailure>;
 }
 ```
 

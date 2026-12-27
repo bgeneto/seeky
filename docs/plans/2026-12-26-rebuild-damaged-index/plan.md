@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S3.1 and S3.2, then the checks before the merge (D3). Both plans that this one waited for are in `main`, and `main` is
+- **Next:** the checks before the merge (D3), an independent review, and the pull request. Both plans that this one waited for are in `main`, and `main` is
   merged into this branch.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test deferred_checks --test storage`
@@ -322,8 +322,8 @@ the wave. No search or indexing path changes.
 
 ### Wave 3 — The startup screen
 
-- [ ] S3.1 Shell: the reason of a failed start
-- [ ] S3.2 Shell: the command, and a gate that can start again
+- [x] S3.1 Shell: the reason of a failed start
+- [x] S3.2 Shell: the command, and a gate that can start again
 - [x] S3.3 Screen: states as a pure function, the button, the dialog, and the texts in en/pt
 - [x] S3.4 The health text of a running Seeky in en/pt
 - [x] S3.5 User guide in en/pt, `docs/architecture/indexing.md` §4, and the manual check for
@@ -483,3 +483,6 @@ Answered on 2026-12-26: (a) for all three (D1).
   maintainer queue. Its recipe for damaging a copy was not tried yet.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.5 done (`Engine::damaged_index`, `Engine::rebuild_damaged_index`):
   seeky-engine 1,127 passed, 0 failed. The hardware-free tests of S2.1 to S2.3 pass on Linux in CI.
+- 2026-12-27 — llm:claude-opus-5-6 — S3.1 and S3.2 done (`startup.rs`): shell 107 passed, 0 failed. CI of
+  `f3e52be9` is green on Windows and Linux. While another program holds the index lock, the screen
+  keeps the folders that it had (SPEC-0014-R149).
