@@ -15,7 +15,7 @@ use crate::schema::{remove_dir_if_present, remove_file_if_present};
 use crate::{
     FailPoint, Result, StoreConfig, StoreError, TestHooks, checks, db, page_check, schema,
 };
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, params};
 use seeky_core::StoreComponent;
 use std::io::{self, Write};
@@ -72,7 +72,8 @@ pub struct KeptFolder {
     /// Whether changes in it are watched.
     pub watch_enabled: bool,
     /// The excluded subfolders as they are stored, readable or not: a list that
-    /// cannot be read keeps the folder blocked (SPEC-0007-R70).
+    /// cannot be read keeps the folder blocked (SPEC-0007-R70). Text that is
+    /// not UTF-8 is held as a blob of its bytes, which cannot be read either.
     pub exclusions: Value,
 }
 
@@ -228,6 +229,9 @@ pub fn rebuild_damaged_store(
     wait_until_free(data_dir).map_err(|error| discard(file_error(error)))?;
     record_identity(data_dir).map_err(|error| discard(file_error(error)))?;
     stop_after(fail, RebuildStep::Identified)?;
+    // A file system that cannot sync a folder would refuse every finish. Ask
+    // while nothing of the old index has changed.
+    sync_folder(data_dir, fail).map_err(|error| discard(error.into()))?;
     std::fs::rename(data_dir.join(TEMPORARY), data_dir.join(NEW))
         .map_err(|error| discard(file_error(error)))?;
     stop_after(fail, RebuildStep::Committed)?;
@@ -282,7 +286,8 @@ enum NewDatabase {
 ///
 /// It counts with the marker, and only while `seeky.db` is absent or still the
 /// file that the rebuild meant to replace. A database that was made later is
-/// never overwritten.
+/// never overwritten. The disk may have failed since the commit, so while there
+/// is an old database, the new one has to be readable.
 fn new_database(data_dir: &Path, fail: Option<FailPoint>) -> Result<NewDatabase> {
     if !exists(&data_dir.join(NEW))? {
         return Ok(NewDatabase::Absent);
@@ -296,10 +301,15 @@ fn new_database(data_dir: &Path, fail: Option<FailPoint>) -> Result<NewDatabase>
     }
     let recorded = std::fs::read(checks::damage_marker_path(data_dir)).map_err(io_error)?;
     let current = identity(&database).map_err(io_error)?;
-    Ok(if recorded == current.as_bytes() {
-        NewDatabase::Committed
-    } else {
-        NewDatabase::Leftover
+    if recorded != current.as_bytes() {
+        return Ok(NewDatabase::Leftover);
+    }
+    Ok(match salvage(&data_dir.join(NEW))? {
+        Salvage::Kept { .. } => NewDatabase::Committed,
+        Salvage::Lost(reason) => {
+            tracing::warn!(reason = ?reason, "the new database of a rebuild cannot be used");
+            NewDatabase::Leftover
+        }
     })
 }
 
@@ -386,7 +396,7 @@ fn write_new(
 /// can be done again.
 fn finish(data_dir: &Path, fail: Option<FailPoint>) -> Result<()> {
     // The commit must be on disk before anything of the old index goes.
-    sync_folder(data_dir)?;
+    sync_folder(data_dir, fail)?;
     let index = data_dir.join("index");
     // A mapped file cannot be deleted on Windows.
     crate::flat_vector::invalidate_snapshot_cache_under(&index);
@@ -400,10 +410,10 @@ fn finish(data_dir: &Path, fail: Option<FailPoint>) -> Result<()> {
     stop_after(fail, RebuildStep::LogRemoved)?;
     remove_file_if_present(&data_dir.join("seeky.db-shm"))?;
     stop_after(fail, RebuildStep::LogIndexRemoved)?;
-    sync_folder(data_dir)?;
+    sync_folder(data_dir, fail)?;
     std::fs::rename(data_dir.join(NEW), data_dir.join(DATABASE)).map_err(io_error)?;
     stop_after(fail, RebuildStep::Renamed)?;
-    sync_folder(data_dir)?;
+    sync_folder(data_dir, fail)?;
     checks::remove_damage_marker(data_dir);
     stop_after(fail, RebuildStep::MarkerRemoved)
 }
@@ -436,7 +446,10 @@ fn remove_temporary(data_dir: &Path) -> Result<()> {
 
 /// On Linux and macOS a power cut can undo the order of renames and deletions
 /// until the folder is synced.
-fn sync_folder(data_dir: &Path) -> Result<()> {
+fn sync_folder(data_dir: &Path, fail: Option<FailPoint>) -> Result<()> {
+    if fail == Some(FailPoint::FolderSync) {
+        return Err(StoreError::Io(io::ErrorKind::Unsupported));
+    }
     if cfg!(unix) {
         std::fs::File::open(data_dir)
             .and_then(|folder| folder.sync_all())
@@ -694,7 +707,13 @@ fn folders(connection: &Connection) -> Result<Vec<KeptFolder>> {
                         path: row.get(1)?,
                         created_at: row.get(2)?,
                         watch_enabled: row.get(3)?,
-                        exclusions: row.get(4)?,
+                        exclusions: match row.get_ref(4)? {
+                            // No `String` holds these bytes. A blob keeps them.
+                            ValueRef::Text(bytes) if std::str::from_utf8(bytes).is_err() => {
+                                Value::Blob(bytes.to_vec())
+                            }
+                            value => value.try_into()?,
+                        },
                     })
                 })?
                 .collect()

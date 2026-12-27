@@ -315,6 +315,48 @@ fn an_unreadable_settings_table_keeps_nothing() -> TestResult {
     Ok(())
 }
 
+// SPEC-0006-R82: `integrity_check` passes such a row, and no `String` holds it.
+#[test]
+fn text_that_is_not_utf8_keeps_nothing() -> TestResult {
+    for sql in [
+        "UPDATE settings SET value = CAST(x'63ff' AS TEXT) WHERE key = 'alpha'",
+        "UPDATE settings SET key = CAST(x'63ff' AS TEXT) WHERE key = 'alpha'",
+        "UPDATE roots SET path = CAST(x'63ff' AS TEXT) WHERE watch_enabled",
+    ] {
+        let (dir, _) = damaged()?;
+        raw(&dir).execute(sql, [])?;
+        assert_eq!(lost(&dir.data_dir()), LossReason::Damaged, "{sql}");
+        let error = rebuild(&dir, false, None).expect_err("promised folders");
+        assert!(
+            matches!(error, RebuildError::FoldersUnreadable),
+            "{sql}: {error:?}"
+        );
+        assert_eq!(rebuild(&dir, true, None)?.folders, 0, "{sql}");
+        assert_eq!(folders_after_open(&dir)?, Vec::<String>::new(), "{sql}");
+    }
+    Ok(())
+}
+
+// SPEC-0006-R82, SPEC-0007-R70: the bytes stay, and the folder stays blocked.
+#[test]
+fn an_exclusion_list_that_is_not_utf8_stays_unreadable() -> TestResult {
+    let (dir, roots) = damaged()?;
+    raw(&dir).execute(
+        "UPDATE roots SET exclusions = CAST(x'5bff5d' AS TEXT) WHERE id = ?1",
+        [&roots[1]],
+    )?;
+    rebuild(&dir, false, None)?;
+
+    let store = common::open(&dir)?;
+    let lists = store.read()?.root_exclusions()?;
+    store.shutdown()?;
+    assert!(lists.contains(&(roots[1].clone(), seeky_store::SavedList::Unreadable)));
+    let (folders, _) = kept(&dir.data_dir());
+    let blocked = folders.iter().find(|folder| folder.id == roots[1]).unwrap();
+    assert_eq!(blocked.exclusions, Value::Blob(vec![0x5B, 0xFF, 0x5D]));
+    Ok(())
+}
+
 // SPEC-0006-R82: without it a removed folder would come back.
 #[test]
 fn a_damaged_store_meta_keeps_nothing() -> TestResult {
@@ -806,6 +848,74 @@ fn a_committed_file_never_replaces_a_database_made_after_it() -> TestResult {
     refused_as_damaged(common::open(&dir));
     assert!(std::fs::read(database(&dir))? == old);
     assert!(!new(&dir).exists());
+    Ok(())
+}
+
+// SPEC-0006-R82: the disk may fail between the commit and the finish.
+#[test]
+fn a_committed_file_that_went_bad_is_not_used_while_the_old_one_exists() -> TestResult {
+    let database = |dir: &TestDir| dir.data_dir().join("seeky.db");
+    let new = |dir: &TestDir| dir.data_dir().join("seeky.db.new");
+    let gone_bad = || -> Result<_, Box<dyn std::error::Error>> {
+        let (dir, roots) = damaged()?;
+        stopped(&dir, RebuildStep::Committed);
+        std::fs::write(new(&dir), [7_u8; 2_048])?;
+        Ok((dir, roots))
+    };
+
+    let (dir, _) = gone_bad()?;
+    let old = std::fs::read(database(&dir))?;
+    assert_eq!(kept(&dir.data_dir()).0.len(), 2, "read from the old one");
+    refused_as_damaged(common::open(&dir));
+    assert!(!new(&dir).exists());
+    assert!(std::fs::read(database(&dir))? == old);
+
+    let (dir, roots) = gone_bad()?;
+    assert_eq!(rebuild(&dir, false, None)?.folders, 2);
+    assert_eq!(folders_after_open(&dir)?, sorted(roots));
+
+    // With nothing better, the finish goes on: a message, and no empty index.
+    let (dir, _) = gone_bad()?;
+    std::fs::remove_file(database(&dir))?;
+    refused_as_damaged(common::open(&dir));
+    assert!(database(&dir).is_file() && !new(&dir).exists());
+
+    // A lock is no damage.
+    let (dir, _) = damaged()?;
+    stopped(&dir, RebuildStep::Committed);
+    let holder = rusqlite::Connection::open(new(&dir))?;
+    holder.execute_batch("BEGIN EXCLUSIVE")?;
+    let before = std::fs::read(database(&dir))?;
+    let locked = common::open(&dir).map(|_| ());
+    assert!(
+        matches!(locked, Err(StoreError::Sqlite(rusqlite::ffi::SQLITE_BUSY))),
+        "{locked:?}"
+    );
+    drop(holder);
+    assert!(new(&dir).is_file());
+    assert!(std::fs::read(database(&dir))? == before);
+    assert_eq!(folders_after_open(&dir)?.len(), 2);
+    Ok(())
+}
+
+// SPEC-0006-R82: a file system that cannot sync a folder would refuse the
+// finish for ever, so the refusal comes before the commit.
+#[test]
+fn a_folder_that_cannot_be_synced_stops_the_rebuild_before_the_commit() -> TestResult {
+    let (dir, _) = damaged()?;
+    add_to_the_log(&dir)?;
+    let expected = kept(&dir.data_dir());
+    let all_but_the_marker = || {
+        let mut found = tree(&dir.data_dir());
+        found.remove(".database-damaged");
+        found
+    };
+    let before = all_but_the_marker();
+    let error = rebuild(&dir, false, Some(FailPoint::FolderSync)).expect_err("refused");
+    assert!(matches!(error, RebuildError::Other(_)), "{error:?}");
+    assert!(before == all_but_the_marker());
+    refused_as_damaged(common::open(&dir));
+    assert_eq!(kept(&dir.data_dir()), expected);
     Ok(())
 }
 

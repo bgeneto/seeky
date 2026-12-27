@@ -8,6 +8,7 @@
 use crate::{diagnostics, logging, projections, tray};
 use seeky_engine::{Engine, EngineError, RebuildFailure, StoreComponent, StoreError};
 use serde::Serialize;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -146,7 +147,7 @@ fn ready<O: IndexOps>(gate: &StartupGate, ops: &O, opened: O::Opened) {
 
 /// Open the index and settle the starting gate. Returns whether it is ready.
 pub(crate) fn start(gate: &StartupGate, ops: &impl IndexOps) -> bool {
-    match ops.open() {
+    let settle = || match ops.open() {
         Ok(opened) => {
             ready(gate, ops, opened);
             true
@@ -159,7 +160,12 @@ pub(crate) fn start(gate: &StartupGate, ops: &impl IndexOps) -> bool {
             });
             false
         }
-    }
+    };
+    // A panic must not leave the window waiting on a starting gate.
+    panic::catch_unwind(AssertUnwindSafe(settle)).unwrap_or_else(|_| {
+        gate.set(StartupPhase::Failed(StartupFailure::Failed));
+        false
+    })
 }
 
 /// SPEC-0014-R149: what `rebuild_damaged_index` does on its worker thread.
@@ -479,6 +485,18 @@ mod tests {
         assert!(start(&gate, &index));
         assert_eq!(settled(&gate), Ok(()));
         assert_eq!(index.calls(), ["open", "publish"]);
+    }
+
+    // ADR-0095: a panic on the start thread must not leave the window waiting.
+    #[test]
+    fn a_panic_while_opening_settles_the_gate() {
+        let gate = StartupGate::default();
+        let index = FakeIndex::new(&gate);
+        index
+            .during_open
+            .set(Some(Box::new(|| panic!("the open panics"))));
+        assert!(!start(&gate, &index));
+        assert_eq!(settled(&gate), Err(StartupFailure::Failed));
     }
 
     // SPEC-0014-R149

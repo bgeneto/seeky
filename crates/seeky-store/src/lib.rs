@@ -369,6 +369,9 @@ pub enum FailPoint {
     Rebuild(RebuildStep),
     /// Fail the lookup of the damage marker.
     MarkerLookup,
+    /// Fail a sync of the data folder during a rebuild or its finish, as a
+    /// file system does that cannot sync a folder.
+    FolderSync,
 }
 
 /// One outbox entry handed to an external index applier.

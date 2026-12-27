@@ -115,6 +115,43 @@ fn a_damaged_folder_list_fails_the_open_and_leaves_the_marker() -> TestResult {
     Ok(())
 }
 
+/// Set the high bit of the first byte of a stored value, as a disk flips it:
+/// the page stays sound, and the value is no text.
+fn flip_a_bit(dir: &TestDir, key: &str, value: &str) -> TestResult {
+    let path = dir.join("data").join("seeky.db");
+    let mut bytes = std::fs::read(&path)?;
+    let row = format!("{key}{value}");
+    let found: Vec<usize> = bytes
+        .windows(row.len())
+        .enumerate()
+        .filter_map(|(at, window)| (window == row.as_bytes()).then_some(at))
+        .collect();
+    assert_eq!(found.len(), 1, "the row is stored once");
+    bytes[found[0] + key.len()] |= 0x80;
+    std::fs::write(&path, &bytes)?;
+    Ok(())
+}
+
+// SPEC-0006-R82: the page check passes such a value; only its reader meets it.
+// The second key is read by the parser of the OCR settings alone.
+#[test]
+fn a_setting_that_is_not_utf8_fails_the_open_as_damage() -> TestResult {
+    for (name, key, value) in [
+        ("flipped-policy", "providers.policy", "cpu-only"),
+        ("flipped-ocr", "ocr.page_dpi", "150"),
+    ] {
+        let dir = TestDir::new(name)?;
+        closed_index(&dir, &[(key, value)])?;
+        flip_a_bit(&dir, key, value)?;
+        assert!(!marker(&dir).exists(), "nothing has read the value yet");
+
+        assert_damage(open(&dir));
+        assert!(marker(&dir).is_file(), "{key}");
+        assert_damage(open(&dir));
+    }
+    Ok(())
+}
+
 /// The open fails and nothing of it stays: no thread holds the store, and its
 /// files can be deleted.
 fn assert_nothing_stays_open(dir: &TestDir) -> TestResult {

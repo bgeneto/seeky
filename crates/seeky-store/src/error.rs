@@ -29,6 +29,10 @@ pub(crate) fn sqlite_to_store_error(error: rusqlite::Error) -> StoreError {
         },
         rusqlite::Error::InvalidColumnType(..)
         | rusqlite::Error::FromSqlConversionFailure(..)
+        // The page check passes a value that no Rust type holds, for example
+        // text with a flipped bit.
+        | rusqlite::Error::Utf8Error(..)
+        | rusqlite::Error::IntegralValueOutOfRange(..)
         | rusqlite::Error::InvalidQuery => StoreError::Corrupt {
             component: StoreComponent::Database,
         },
@@ -36,6 +40,39 @@ pub(crate) fn sqlite_to_store_error(error: rusqlite::Error) -> StoreError {
         other => {
             let _ = other;
             StoreError::Sqlite(-1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+    use rusqlite::types::FromSql;
+
+    // SPEC-0006-R82: `integrity_check` passes these, so the read reports them.
+    #[test]
+    fn a_value_that_cannot_be_read_is_damage() {
+        fn read<T: FromSql>(sql: &str) -> Option<StoreError> {
+            let connection = Connection::open_in_memory().expect("connection");
+            connection
+                .query_row(sql, [], |row| row.get::<_, T>(0))
+                .err()
+                .map(sqlite_to_store_error)
+        }
+        for error in [
+            read::<String>("SELECT CAST(x'63ff' AS TEXT)"),
+            read::<u32>("SELECT -1"),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    Some(StoreError::Corrupt {
+                        component: StoreComponent::Database
+                    })
+                ),
+                "{error:?}"
+            );
         }
     }
 }
