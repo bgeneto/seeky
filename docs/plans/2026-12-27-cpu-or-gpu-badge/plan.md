@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1 to S2.3 in the engine, being written in the working tree. The screen (S3) is ready and shows nothing until the engine sends the field.
+- **Next:** S4.1, the removal of the field that always says `cpu`; then every check of AGENTS.md §5 and the pull request.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-engine --lib indexing::activity_tests`
 - **Notes for the next agent:** the spec text of S4.1 is reviewed and waits in `s4.1-spec-0007.patch`; apply it with `git apply` and delete it. Do not connect the badge to `governor.indexing_provider`. That field says `cpu` always (see Context).
@@ -104,11 +104,11 @@ no setting changes.
 
 ### Wave 2 — The engine says it
 
-- [ ] S2.1 `Processor`, `ProviderKind::processor()`, and `LaneStatus.processor` in `seeky-core`; the activity slot of `Control` holds both values; the
+- [x] S2.1 `Processor`, `ProviderKind::processor()`, and `LaneStatus.processor` in `seeky-core`; the activity slot of `Control` holds both values; the
   embedding window reports its processor
-- [ ] S2.2 The OCR page reports its processor: `OcrPassHooks::report_activity` takes it with the activity (D3). A page of a pass
+- [x] S2.2 The OCR page reports its processor: `OcrPassHooks::report_activity` takes it with the activity (D3). A page of a pass
   without an engine (`Reader::Nothing`) reports none
-- [ ] S2.3 The fast lane reports `cpu` while a job is in flight. R76 becomes Implemented
+- [x] S2.3 The fast lane reports `cpu` while a job is in flight. R76 becomes Implemented
 
 **Acceptance:** `get_index_status` has the right value for each kind of work with fake models, also after a fallback, and answers while a window runs.
 **Tests** (written first, `// SPEC-0007-R76`):
@@ -222,3 +222,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — maintainer — approved; Q1: no, Q2: yes. llm:claude-opus-5-6 starts S1.1.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.1 done: ADR-0122, R76, and R149 accepted by a delegated review after six changes. S2 and S3 are being written.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.1 and S3.2 done: the badge, its strings, five tests (748 frontend tests pass). Seen with the real styles in both themes and languages at a narrow width, not in the application; that check is in the maintainer queue.
+- 2026-12-27 — llm:claude-opus-5-6 — S2.1 to S2.3 done: the lanes report the processor; nine tests, 1286 tests of `seeky-core` and `seeky-engine` pass, clippy is clean. The badge now has its value.

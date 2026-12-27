@@ -926,6 +926,18 @@ pub enum LaneActivity {
     },
 }
 
+/// The class of the processor that runs a lane's work (SPEC-0007-R76).
+///
+/// A class only: it names no provider, model, or device.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Processor {
+    /// The central processor.
+    Cpu,
+    /// A graphics processor.
+    Gpu,
+}
+
 /// One lane's status (SPEC-0007 §4.4).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneStatus {
@@ -950,6 +962,10 @@ pub struct LaneStatus {
     /// Older payloads omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<LaneActivity>,
+    /// Where that work runs, when the engine knows it (R76). Older payloads
+    /// omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processor: Option<Processor>,
 }
 
 impl LaneStatus {
@@ -965,6 +981,7 @@ impl LaneStatus {
             eta_s: None,
             paused: None,
             activity: None,
+            processor: None,
         }
     }
 }
@@ -1435,6 +1452,27 @@ mod tests {
         for lane in Lane::ALL {
             assert_eq!(status.lane(lane).lane, lane);
         }
+    }
+
+    // SPEC-0007-R76: an older payload without the optional field still loads,
+    // and a lane without it omits it entirely.
+    #[test]
+    fn lane_status_without_a_processor_omits_the_field() {
+        let json = serde_json::to_string(&LaneStatus::idle(Lane::Semantic)).expect("serializes");
+        assert!(!json.contains("processor"), "{json}");
+        let parsed: LaneStatus = serde_json::from_str(&json).expect("old payload loads");
+        assert_eq!(parsed.processor, None);
+
+        let with_null = json.replacen('}', ",\"processor\":null}", 1);
+        let parsed: LaneStatus = serde_json::from_str(&with_null).expect("a null loads");
+        assert_eq!(parsed.processor, None);
+
+        let working = LaneStatus {
+            processor: Some(Processor::Gpu),
+            ..LaneStatus::idle(Lane::Semantic)
+        };
+        let json = serde_json::to_string(&working).expect("serializes");
+        assert!(json.contains("\"processor\":\"gpu\""), "{json}");
     }
 
     // SPEC-0007-R2: a discrete-GPU identity is the WebGPU provider.

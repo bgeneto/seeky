@@ -69,7 +69,8 @@ pub use scheduler::{Scheduler, SchedulerConfig, ShutdownReport};
 pub use seeky_core::{OcrFailure, OcrFileOutcome};
 
 use seeky_core::{
-    IndexerEvent, JobErrorKind, JobOutcome, Lane, LaneActivity, ReindexScope, RelPath, RootId,
+    IndexerEvent, JobErrorKind, JobOutcome, Lane, LaneActivity, Processor, ReindexScope, RelPath,
+    RootId,
 };
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -614,9 +615,10 @@ pub(crate) struct Control {
     cancelled: Arc<Mutex<std::collections::HashSet<JobKey>>>,
     /// How often everything was cancelled.
     cancels: Arc<std::sync::atomic::AtomicU64>,
-    /// What each lane's in-flight job is doing (SPEC-0007-R49). In memory only:
-    /// no path, file name, or text, and nothing persisted.
-    activity: Arc<Mutex<[Option<LaneActivity>; 3]>>,
+    /// What each lane's in-flight job is doing (SPEC-0007-R49) and where it
+    /// runs (R76). In memory only: no path, file name, or text, and nothing
+    /// persisted.
+    activity: Arc<Mutex<[Option<LaneWork>; 3]>>,
     /// Speed-test quiesce depth (SPEC-0012-R60). Not the user's pause: never
     /// persisted, never reported in `LaneStatus`, and released by the guard.
     benchmark_quiesce: Arc<std::sync::atomic::AtomicUsize>,
@@ -759,18 +761,18 @@ impl Control {
         self.queries.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
 
-    /// Record what one lane's in-flight job is doing (SPEC-0007-R49).
+    /// Record what one lane's in-flight job is doing (SPEC-0007-R49, R76).
     ///
     /// Counts only; the snapshot reads this slot on the next poll. In memory, so
     /// nothing about a file survives a restart.
-    pub(crate) fn set_activity(&self, lane: Lane, activity: Option<LaneActivity>) {
+    pub(crate) fn set_activity(&self, lane: Lane, work: Option<LaneWork>) {
         if let Ok(mut slots) = self.activity.lock() {
-            slots[lane_slot(lane)] = activity;
+            slots[lane_slot(lane)] = work;
         }
     }
 
     /// The activity one lane last reported, if any.
-    pub(crate) fn activity(&self, lane: Lane) -> Option<LaneActivity> {
+    pub(crate) fn activity(&self, lane: Lane) -> Option<LaneWork> {
         self.activity
             .lock()
             .ok()
@@ -1114,6 +1116,16 @@ pub(crate) fn earliest(
         .map(|in_ms| in_ms.max(1))
 }
 
+/// What a lane's in-flight job is doing and where it runs. One value, so that the
+/// two are set and leave together (SPEC-0007-R49, R76).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LaneWork {
+    /// What the job is doing.
+    pub activity: LaneActivity,
+    /// The class of the processor that does it, when one is known.
+    pub processor: Option<Processor>,
+}
+
 /// The in-memory activity slot of one lane (SPEC-0007-R49).
 const fn lane_slot(lane: Lane) -> usize {
     match lane {
@@ -1132,8 +1144,8 @@ pub(crate) struct ActivityGuard {
 
 impl ActivityGuard {
     /// Replace the activity the lane reports while this guard is held.
-    pub(crate) fn set(&self, activity: Option<LaneActivity>) {
-        self.control.set_activity(self.lane, activity);
+    pub(crate) fn set(&self, work: Option<LaneWork>) {
+        self.control.set_activity(self.lane, work);
     }
 }
 
@@ -1222,6 +1234,17 @@ mod activity_tests {
     use super::*;
     use seeky_core::{LaneActivity, LaneStatus};
 
+    fn work(activity: LaneActivity) -> LaneWork {
+        LaneWork {
+            activity,
+            processor: None,
+        }
+    }
+
+    fn activity_of(control: &Control) -> Option<LaneActivity> {
+        control.activity(Lane::Semantic).map(|work| work.activity)
+    }
+
     // SPEC-0007-R49: the snapshot carries the OCR page and embedding window as
     // counts only, and the guard clears the slot on every exit path.
     #[test]
@@ -1229,13 +1252,13 @@ mod activity_tests {
         let control = Control::new();
         control.set_activity(
             Lane::Semantic,
-            Some(LaneActivity::Ocr {
+            Some(work(LaneActivity::Ocr {
                 page: 3,
                 total_pages: 120,
-            }),
+            })),
         );
         let status = LaneStatus {
-            activity: control.activity(Lane::Semantic),
+            activity: activity_of(&control),
             ..LaneStatus::idle(Lane::Semantic)
         };
         let json = serde_json::to_string(&status).expect("serializes");
@@ -1248,10 +1271,10 @@ mod activity_tests {
 
         control.set_activity(
             Lane::Semantic,
-            Some(LaneActivity::Embedding { done: 4, total: 9 }),
+            Some(work(LaneActivity::Embedding { done: 4, total: 9 })),
         );
         let status = LaneStatus {
-            activity: control.activity(Lane::Semantic),
+            activity: activity_of(&control),
             ..LaneStatus::idle(Lane::Semantic)
         };
         let json = serde_json::to_string(&status).expect("serializes");
@@ -1261,12 +1284,12 @@ mod activity_tests {
         );
 
         let guard = control.activity_guard(Lane::Semantic);
-        guard.set(Some(LaneActivity::Ocr {
+        guard.set(Some(work(LaneActivity::Ocr {
             page: 1,
             total_pages: 2,
-        }));
+        })));
         assert_eq!(
-            control.activity(Lane::Semantic),
+            activity_of(&control),
             Some(LaneActivity::Ocr {
                 page: 1,
                 total_pages: 2
