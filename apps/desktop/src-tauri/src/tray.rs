@@ -3,12 +3,12 @@
 //! Closing the main window always hides it to the system tray so real-time
 //! file watching and background indexing keep running. Left-clicking the tray
 //! icon restores the window; right-clicking opens the context menu (Open,
-//! Settings, Pause/Resume indexing, Exit).
+//! Add folder, Settings, Pause/Resume indexing, Exit).
 
 use crate::main_window::{self, Change, MainWindow, PlacedWindow};
 use crate::window_geometry::{self, FirstShow, Geometry, Point};
 use anyhow::Context;
-use seeky_engine::{Engine, GovernorMode};
+use seeky_engine::{Engine, GovernorMode, IndexerEvent};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -18,10 +18,15 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 /// Tauri event emitted when the user picks "Settings" from the tray menu.
 pub(crate) const TRAY_OPEN_SETTINGS_EVENT: &str = "tray-open-settings";
 
+/// Tauri event emitted when the user picks "Add folder…" from the tray menu
+/// (SPEC-0014-R155). The window owns the folder dialog.
+pub(crate) const TRAY_ADD_FOLDER_EVENT: &str = "tray-add-folder";
+
 /// The tray icon id the shell registers.
 pub(crate) const TRAY_ID: &str = "seeky-tray";
 
 pub(crate) const MENU_OPEN_ID: &str = "tray_open";
+pub(crate) const MENU_ADD_FOLDER_ID: &str = "tray_add_folder";
 pub(crate) const MENU_SETTINGS_ID: &str = "tray_settings";
 pub(crate) const MENU_TOGGLE_PAUSE_ID: &str = "tray_toggle_pause";
 pub(crate) const MENU_EXIT_ID: &str = "tray_exit";
@@ -30,6 +35,7 @@ pub(crate) const MENU_EXIT_ID: &str = "tray_exit";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TrayAction {
     Open,
+    AddFolder,
     Settings,
     TogglePause,
     Exit,
@@ -40,6 +46,7 @@ impl TrayAction {
     pub(crate) fn from_id(id: &str) -> Option<Self> {
         match id {
             MENU_OPEN_ID => Some(Self::Open),
+            MENU_ADD_FOLDER_ID => Some(Self::AddFolder),
             MENU_SETTINGS_ID => Some(Self::Settings),
             MENU_TOGGLE_PAUSE_ID => Some(Self::TogglePause),
             MENU_EXIT_ID => Some(Self::Exit),
@@ -52,6 +59,7 @@ impl TrayAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct TrayLabels {
     pub open: &'static str,
+    pub add_folder: &'static str,
     pub settings: &'static str,
     pub pause: &'static str,
     pub resume: &'static str,
@@ -63,6 +71,7 @@ pub(crate) fn tray_labels(portuguese: bool) -> TrayLabels {
     if portuguese {
         TrayLabels {
             open: "Abrir Seeky",
+            add_folder: "Adicionar pasta…",
             settings: "Configurações",
             pause: "Pausar indexação",
             resume: "Retomar indexação",
@@ -71,10 +80,22 @@ pub(crate) fn tray_labels(portuguese: bool) -> TrayLabels {
     } else {
         TrayLabels {
             open: "Open Seeky",
+            add_folder: "Add folder…",
             settings: "Settings",
             pause: "Pause indexing",
             resume: "Resume indexing",
             exit: "Exit",
+        }
+    }
+}
+
+impl TrayLabels {
+    /// The Pause/Resume item names what a click does in `mode`.
+    fn toggle_pause(self, mode: GovernorMode) -> &'static str {
+        if mode == GovernorMode::Paused {
+            self.resume
+        } else {
+            self.pause
         }
     }
 }
@@ -250,8 +271,8 @@ pub(crate) fn claim_first_show(app: &AppHandle) -> bool {
         .is_some_and(|first_show| first_show.claim())
 }
 
-/// The tray's Pause/Resume menu item, kept so the engine-ready path can align
-/// its label with the governor it loaded (ADR-0095).
+/// The tray's Pause/Resume menu item, kept so its label can follow the
+/// governor: when the engine is ready (ADR-0095), and on each change of mode.
 pub(crate) struct TrayPauseItem(pub(crate) MenuItem<tauri::Wry>);
 
 /// ADR-0095: the tray is created before the engine opens, so its Pause/Resume
@@ -261,13 +282,33 @@ pub(crate) fn refresh_pause_label(app: &AppHandle) {
     let Some(item) = app.try_state::<TrayPauseItem>() else {
         return;
     };
-    let paused = app
+    let mode = app
         .try_state::<Engine>()
-        .is_some_and(|engine| engine.index_control().mode().mode == GovernorMode::Paused);
-    let labels = tray_labels(is_portuguese_env());
+        .map_or(GovernorMode::Default, |engine| {
+            engine.index_control().mode().mode
+        });
     let _ = item
         .0
-        .set_text(if paused { labels.resume } else { labels.pause });
+        .set_text(tray_labels(is_portuguese_env()).toggle_pause(mode));
+}
+
+/// The new Pause/Resume label when `event` changes the mode. The window, the
+/// tray, and the engine itself can all change it, so the label follows the
+/// engine's event and not the click.
+pub(crate) fn pause_label_after(event: &IndexerEvent, labels: TrayLabels) -> Option<&'static str> {
+    match event {
+        IndexerEvent::ModeChanged { status, .. } => Some(labels.toggle_pause(status.mode)),
+        _ => None,
+    }
+}
+
+/// Keep the tray's Pause/Resume label in step with the engine.
+pub(crate) fn follow_index_event(app: &AppHandle, event: &IndexerEvent) {
+    if let Some(label) = pause_label_after(event, tray_labels(is_portuguese_env()))
+        && let Some(item) = app.try_state::<TrayPauseItem>()
+    {
+        let _ = item.0.set_text(label);
+    }
 }
 
 /// SPEC-0014-R154: writes the window's place, off the main thread.
@@ -310,21 +351,25 @@ pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
 /// Build and attach the system tray icon and context menu.
 pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
     let labels = tray_labels(is_portuguese_env());
-    let paused = app
-        .try_state::<Engine>()
-        .is_some_and(|engine| engine.index_control().mode().mode == GovernorMode::Paused);
 
     let open_item = MenuItem::with_id(app, MENU_OPEN_ID, labels.open, true, None::<&str>)
         .context("build tray Open menu item")?;
+    let add_folder_item = MenuItem::with_id(
+        app,
+        MENU_ADD_FOLDER_ID,
+        labels.add_folder,
+        true,
+        None::<&str>,
+    )
+    .context("build tray Add folder menu item")?;
     let settings_item =
         MenuItem::with_id(app, MENU_SETTINGS_ID, labels.settings, true, None::<&str>)
             .context("build tray Settings menu item")?;
-    let toggle_label = if paused { labels.resume } else { labels.pause };
+    // ADR-0095: there is no engine yet; `refresh_pause_label` corrects the
+    // label of a paused app when it is ready.
     let toggle_item =
-        MenuItem::with_id(app, MENU_TOGGLE_PAUSE_ID, toggle_label, true, None::<&str>)
+        MenuItem::with_id(app, MENU_TOGGLE_PAUSE_ID, labels.pause, true, None::<&str>)
             .context("build tray Pause/Resume menu item")?;
-    // ADR-0095: keep the item so the engine-ready path can correct a paused
-    // app's label after the tray was created before the engine.
     app.manage(TrayPauseItem(toggle_item.clone()));
     let separator = PredefinedMenuItem::separator(app).context("build tray separator")?;
     let exit_item = MenuItem::with_id(app, MENU_EXIT_ID, labels.exit, true, None::<&str>)
@@ -334,6 +379,7 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
         app,
         &[
             &open_item,
+            &add_folder_item,
             &settings_item,
             &toggle_item,
             &separator,
@@ -342,7 +388,6 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
     )
     .context("build tray context menu")?;
 
-    let toggle_handle = toggle_item.clone();
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Seeky")
         .menu(&menu)
@@ -350,6 +395,10 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
         .on_menu_event(
             move |app, event| match TrayAction::from_id(event.id.as_ref()) {
                 Some(TrayAction::Open) => show_and_focus_main(app),
+                Some(TrayAction::AddFolder) => {
+                    show_and_focus_main(app);
+                    let _ = app.emit(TRAY_ADD_FOLDER_EVENT, ());
+                }
                 Some(TrayAction::Settings) => {
                     show_and_focus_main(app);
                     let _ = app.emit(TRAY_OPEN_SETTINGS_EVENT, ());
@@ -357,9 +406,9 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
                 Some(TrayAction::TogglePause) => {
                     if let Some(engine) = app.try_state::<Engine>() {
                         let engine = engine.inner().clone();
-                        let toggle_handle = toggle_handle.clone();
                         tauri::async_runtime::spawn(async move {
-                            let result = crate::run_settings_change(
+                            // The label follows the engine's event.
+                            let _ = crate::run_settings_change(
                                 crate::SettingsLane::Mode,
                                 "tray_toggle_pause",
                                 move || {
@@ -377,14 +426,6 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
                                 },
                             )
                             .await;
-                            if let Ok(status) = result {
-                                let next_label = if status.mode == GovernorMode::Paused {
-                                    labels.resume
-                                } else {
-                                    labels.pause
-                                };
-                                let _ = toggle_handle.set_text(next_label);
-                            }
                         });
                     }
                 }
@@ -417,6 +458,10 @@ mod tests {
     fn tray_actions_parse_all_declared_menu_ids() {
         assert_eq!(TrayAction::from_id(MENU_OPEN_ID), Some(TrayAction::Open));
         assert_eq!(
+            TrayAction::from_id(MENU_ADD_FOLDER_ID),
+            Some(TrayAction::AddFolder)
+        );
+        assert_eq!(
             TrayAction::from_id(MENU_SETTINGS_ID),
             Some(TrayAction::Settings)
         );
@@ -433,6 +478,7 @@ mod tests {
         let en = tray_labels(false);
         let pt = tray_labels(true);
         assert_ne!(en.open, pt.open);
+        assert_ne!(en.add_folder, pt.add_folder);
         assert_ne!(en.settings, pt.settings);
         assert_ne!(en.pause, pt.pause);
         assert_ne!(en.resume, pt.resume);

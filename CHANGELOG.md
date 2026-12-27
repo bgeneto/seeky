@@ -21,6 +21,7 @@ lines, the oldest released versions move to
 
 ### Added
 
+- The tray menu has **Add folder…**: it opens the folder dialog, and the folder you choose is added and indexed.
 - When its search index is damaged, Seeky says so at the start and offers to rebuild it. Folders,
   ignored subfolders, and settings stay; the search history goes, and the files are indexed again.
 
@@ -108,6 +109,7 @@ lines, the oldest released versions move to
 - A window that waited in the tray since the start of Windows no longer opens over the whole screen: it gets its size and position before it is shown.
 - Seeky no longer starts as if it had no folders when it cannot read them from its index; it says
   that the index could not be opened.
+- The tray menu offers "Resume indexing" whenever indexing is paused. Until now it kept saying "Pause indexing" after a pause from the window.
 - A pause of the indexing also holds a file that a queue was just about to start. In rare cases that one file was still read.
 - The technical configuration in Settings names the reranking model when reranking is on, with its version and provider. It showed only the text model.
 - A search with quotation marks, `+`, `-`, `AND`, or `OR` also finds words written with `ß`, `ø`, `đ`, or `ł`.
