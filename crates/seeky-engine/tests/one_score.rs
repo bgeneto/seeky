@@ -476,6 +476,35 @@ fn without_vectors_the_order_is_the_text_order() -> TestResult {
     Ok(())
 }
 
+/// SPEC-0010-R85: a search without a letter or digit has no word of which any
+/// file could have a count. The search by meaning answers it.
+#[test]
+fn a_search_without_a_letter_answers() -> TestResult {
+    let test_dir = TestDir::new("score-no-letter")?;
+    let engine = hybrid(
+        &test_dir,
+        &[
+            ("a.txt", "Budget forecast for the year."),
+            ("b.txt", "Forecast of rain."),
+            ("c.txt", "A list of the coast."),
+        ],
+    )?;
+    for query in ["???", "\u{1F642}"] {
+        let response = engine.search(&request(query))?;
+        let mut found: Vec<String> = response.hits.iter().map(|hit| name_of(&hit.path)).collect();
+        found.sort();
+        assert_eq!(found, ["a.txt", "b.txt", "c.txt"], "{query}");
+        assert!(response.hits.iter().all(|hit| hit.score.is_finite()));
+
+        let list = ranked(&engine, query)?.ranking.score.pop().unwrap();
+        assert!(list.meaning_list.is_some(), "{query}");
+        assert_eq!(list.cover, 0.0);
+        assert!(list.results.iter().all(|result| result.text == 0.0));
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// SPEC-0010-R93: every value of the score section reaches the search.
 #[test]
 fn every_value_of_the_score_reaches_it() -> TestResult {

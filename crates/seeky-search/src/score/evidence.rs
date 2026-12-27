@@ -260,7 +260,10 @@ impl Evidence {
         let width = concepts.len();
         let mut counts = vec![Counts::default(); contexts.len() * width];
         let mut lengths = Vec::with_capacity(contexts.len());
-        for (context, row) in contexts.iter().zip(counts.chunks_mut(width.max(1))) {
+        // One `Lengths` for each candidate, also for a query without a concept,
+        // whose rows are empty: the score counts its candidates by them.
+        for (number, context) in contexts.iter().enumerate() {
+            let row = &mut counts[number * width..][..width];
             let file = self.places.get(&context.unit).map(|place| place.file);
             let passage = context.unit.passage().and_then(|id| self.passages.get(&id));
             let text = file.and_then(|file| self.text_files.get(&file));

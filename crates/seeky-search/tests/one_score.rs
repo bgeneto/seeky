@@ -60,6 +60,8 @@ struct Fake {
     text_fails: bool,
     /// The names also find a file without text, whose name has every word.
     bare: bool,
+    /// The text and the names find no passage, as for a query without a word.
+    wordless: bool,
     descriptor: BackendDescriptor,
     space: VectorSpace,
 }
@@ -71,6 +73,7 @@ impl Fake {
             reads: Arc::default(),
             text_fails: false,
             bare: false,
+            wordless: false,
             descriptor: BackendDescriptor {
                 kind: IndexKind::Lexical,
                 backend: "fake",
@@ -229,7 +232,7 @@ impl LexicalIndex for Fake {
     ) -> Result<LexicalAnswer, IndexError> {
         Ok(LexicalAnswer {
             passages: (1..=self.passages)
-                .take(limit)
+                .take(if self.wordless { 0 } else { limit })
                 .map(|id| Scored {
                     unit: PassageId(id),
                     score: 1.0 / id as f32,
@@ -265,10 +268,11 @@ impl FilenameIndex for Fake {
             unit: UnitRef::File(FileId(BARE)),
             score: 2.0,
         });
+        let passages = if self.wordless { 0 } else { self.passages / 4 };
         Ok(NameAnswer {
             files: bare
                 .into_iter()
-                .chain((1..=self.passages / 4).map(|id| NameHit {
+                .chain((1..=passages).map(|id| NameHit {
                     file: FileId(id),
                     unit: UnitRef::Passage(PassageId(id)),
                     score: 1.0,
@@ -437,6 +441,48 @@ fn nothing_is_counted_twice() {
     assert!(lists.len() > 1);
     assert_eq!(fake.reads.counted.load(Ordering::Relaxed), 20);
     assert_eq!(fake.reads.text.load(Ordering::Relaxed), 1);
+}
+
+/// SPEC-0010-R85: a query without a letter or digit has no concept. Every
+/// candidate is still scored: meaning orders them, and without a list by
+/// meaning they are equal.
+#[test]
+fn a_query_without_a_word_is_ordered_by_meaning() {
+    let mut fake = Fake::new(8);
+    fake.wordless = true;
+    fake.bare = true;
+    let config = RankingConfig::default();
+    let vector = [1.0, 0.0];
+    let without_a_word = |vector| {
+        let params = SearchParameters {
+            query: "???",
+            ..fake.params(vector)
+        };
+        search_with_ranking(&params, &config, None).expect("search")
+    };
+
+    let outcome = without_a_word(Some(&vector));
+    // The cosines fall with the number of the passage. The last passage and
+    // the file without a vector both score 0, and their paths order them.
+    assert_eq!(
+        shown(&outcome),
+        ["d0001", "d0002", "d0003", "d0004", "d1000"]
+    );
+    let list = &outcome.score[0];
+    assert_eq!(list.cover, 0.0);
+    assert_eq!(list.meaning_share, config.score.share_max);
+    assert!(list.results.iter().all(|result| result.text == 0.0));
+    let meaning: Vec<f64> = list.results.iter().map(|result| result.meaning).collect();
+    assert_eq!(meaning[0], config.score.meaning_height);
+    assert!(meaning[..4].windows(2).all(|pair| pair[0] > pair[1]));
+    assert_eq!(meaning[3..], [0.0, 0.0]);
+    assert!(outcome.hits.iter().all(|hit| hit.score.is_finite()));
+
+    // Without a vector of the query only the name brings a candidate here.
+    let outcome = without_a_word(None);
+    assert_eq!(shown(&outcome), ["d1000"]);
+    assert_eq!(outcome.score[0].meaning_list, None);
+    assert!(outcome.hits.iter().all(|hit| hit.score.is_finite()));
 }
 
 /// A reranker that says for each passage what `of` says for its number.
