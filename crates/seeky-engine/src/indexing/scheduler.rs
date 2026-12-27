@@ -1323,6 +1323,12 @@ impl Scheduler {
         Ok(enqueued)
     }
 
+    /// The writer leaves a repair undone while the pages are unchecked, and the
+    /// end of their check starts the repairs again (SPEC-0007-R64).
+    fn may_repair(&self) -> bool {
+        !self.is_stopping() && !self.inner.store.page_check_pending()
+    }
+
     /// One-time repair of an older index (SPEC-0006-R71): each file gets the
     /// identity of the text that the index holds, from the stored passages. It
     /// writes one batch at a time, so a commit of the indexer waits only
@@ -1332,7 +1338,7 @@ impl Scheduler {
     ///
     /// Typed store errors only.
     pub fn repair_file_identities(&self) -> Result<(), IndexerError> {
-        while !self.is_stopping() && self.inner.store.read()?.file_identity_repair_needed()? {
+        while self.may_repair() && self.inner.store.read()?.file_identity_repair_needed()? {
             self.inner
                 .store
                 .writer()
@@ -1352,7 +1358,7 @@ impl Scheduler {
     ///
     /// Typed store errors only.
     pub(crate) fn remove_data_vectors(&self) -> Result<(), IndexerError> {
-        while !self.is_stopping()
+        while self.may_repair()
             && self
                 .inner
                 .store

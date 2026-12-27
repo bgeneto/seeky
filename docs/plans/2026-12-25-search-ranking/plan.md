@@ -1684,3 +1684,6 @@ report of Wave 8 say what is lost.
 - 2026-12-27 — llm:claude-opus-5-6 — `main` is joined with all waves on `plan/2026-12-25-search-ranking-land` (D44).
 - 2026-12-27 — llm:claude-opus-5-6 — The whole suite of AGENTS §5 without hardware on the joined tree: 3,549 tests pass,
   none fails.
+- 2026-12-27 — llm:claude-opus-5-6 — An independent reader of the join (llm:claude-sonnet-5-6) accepted it: no test and
+  no requirement of either side is lost. It found that a repair of an older index could ask in a circle during a page
+  check; repaired, with a test that fails without it.

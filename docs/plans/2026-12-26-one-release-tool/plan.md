@@ -139,7 +139,7 @@ that run the code of the workflow; `spec_tests.py --check` passes with no new li
 ## Affected files and modules
 
 `tools/seeky-release/`, `.github/workflows/release.yml`, `docs/specs/SPEC-0015-*.md` and its row in
-the index, `docs/adr/0110-*.md` and its row, the status lines of ADR-0042 and ADR-0062, `crates/seeky-provision/{src/lib.rs,src/trust_report.rs,
+the index, `docs/adr/0120-*.md` and its row, the status lines of ADR-0042 and ADR-0062, `crates/seeky-provision/{src/lib.rs,src/trust_report.rs,
 examples/release_trust.rs,tests/release_trust.rs}`, `tools/seeky-pdfium/{README.md,fetch_pdfium.py,
 tests/}` (they name the old settings), `.github/workflows/ci.yml` (one step), `README.md`,
 `docs/architecture/distribution-and-provisioning.md` (one line), `CHANGELOG.md`, and the table of findings of the

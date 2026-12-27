@@ -4136,6 +4136,15 @@ impl Engine {
         self.inner.control.clone()
     }
 
+    /// The one-time repairs that a start runs for an index of an older version.
+    #[cfg(test)]
+    pub(crate) fn repair_older_index_for_test(
+        &self,
+    ) -> std::result::Result<(), crate::indexing::IndexerError> {
+        self.inner.scheduler.repair_file_identities()?;
+        self.inner.scheduler.remove_data_vectors()
+    }
+
     /// Submit one change as the watcher would, for tests that need a
     /// deterministic removal or change without waiting for a filesystem event.
     #[doc(hidden)]
