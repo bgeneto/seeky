@@ -8,7 +8,7 @@ running. S2.4 and S2.5 replace it. No number here may be used to claim that some
 - Desktop with 24 cores and 24 logical processors, Windows 11, power plan "High performance", RTX 3090 (driver 32.0.16.1088). Windows reports 8 cores of
   class 1 (performance: 0, 1, 10 to 13, 22, 23) and 16 of class 0 (efficient).
 - Product code of `f6633d09`, release build without link-time optimization, the deployed text model, ONNX Runtime 1.32.0, WebGPU pack 0.6.0-seeky.2.
-- Files: parts of the generated corpus `sdc-s`, without PDF and pictures. **OCR was not measured.**
+- Files: parts of the generated corpus `sdc-s`, without PDF and pictures. OCR was measured only for section 4.
 - Power of the processor: the counter `Energy Meter(RAPL_Package0_PKG)` of Windows. Card: the energy counter of NVML. "Above idle" subtracts the
   power just before (and, where it says so, after) the run.
 - Text model alone: the same 128 passages of 900 to 1,400 characters again and again, for 4 to 7 s after a warm-up.
@@ -98,6 +98,30 @@ Requests made for each thread, one run each. "CPU Sets" is a preference and not 
 
 Attempts to repeat the whole table with a quiet machine accepted almost no run, because other programs were building all the time. The placement of the
 rows with a high "before" is an indication only.
+
+## 4. Before and after S1.1 and S1.2
+
+The same program built from `cc72052f` and from the change, alternating, 3 rounds of 3 s each, 12 threads asked for. Median and range. The OCR ran on 6
+pages of printed text at 150 dots per inch, drawn from the public corpus. "Busy cores" is the processor time of the process per second.
+
+| Work | Rate before | Rate after | Busy cores before | Busy cores after |
+|---|---:|---:|---:|---:|
+| Text model, card (passages/s) | 185 (185 to 188) | 188 (184 to 191) | 10.6 (10.5 to 10.7) | 0.2 (0.2 to 0.3) |
+| Text model, CPU (passages/s) | 68 (66 to 69) | 70 (69 to 71) | 11.9 (11.9 to 11.9) | 8.8 (8.7 to 8.8) |
+| OCR, card (pages/s) | 3.24 (3.23 to 3.26) | 3.25 (3.24 to 3.28) | 0.8 (0.8 to 0.8) | 0.8 (0.8 to 0.8) |
+| OCR, CPU (pages/s) | 2.66 (2.54 to 2.72) | 2.66 (2.62 to 2.69) | 22.4 (22.0 to 22.6) | 4.1 (4.1 to 4.2) |
+
+The speed is the same within the ranges. OCR has two models with a pool of threads each, so 24 threads were spinning for the work of 4: OCR may need far
+fewer than 12 threads (for S2.5).
+
+Mean power of the processor package during the runs, other programs included:
+
+| Work | Before | After |
+|---|---:|---:|
+| Text model, card | 94 to 96 W | 52 to 90 W |
+| Text model, CPU | 164 to 179 W | 147 to 163 W |
+| OCR, card | 50 to 59 W | 50 to 87 W |
+| OCR, CPU | 149 to 154 W | 105 to 122 W |
 
 ## Limits
 

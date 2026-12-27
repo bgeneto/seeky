@@ -9,14 +9,16 @@
 
 ## Current state
 
-- **Next:** S1.1 and S1.2, which change only `seeky-infer` (D3). S1.3 and everything after it wait until `2026-12-27-cpu-or-gpu-badge` (PR 250) is in `main`.
+- **Next:** S1.3. The badge plan (PR 250) is in `main`, so nothing waits any more. Measure first: without spinning, more threads may no longer be slower.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-infer`
 - **Notes for the next agent:**
   - The badge plan changes `governor.rs`, `lanes.rs`, `scheduler.rs`, and SPEC-0007 R2, R3, and §4.3 (its S4.1). Start from its result.
   - It takes ADR-0122, SPEC-0007-R76, and SPEC-0014-R149, and `2026-12-26-rebuild-damaged-index` also wants an ADR. Look up the free numbers when S2.6 starts.
-  - An accelerator session and the CPU sessions that stand in for it share one `SessionSpec` (`indexing_rebuild`, `crates/seeky-infer/src/runtime.rs:1346`).
-    The thread count of S1.1 must not reach the CPU sessions: they would run on one thread, and R67 would compare the card with a slowed CPU.
+  - `SessionSpec.intra_op_threads` is the CPU budget of the workload. Only `thread_settings` (`crates/seeky-infer/src/session.rs`) turns it into what a real
+    session gets. Keep it so: the CPU sessions that stand in for the card, and the comparison of R67, read the budget from the same spec.
+  - The image model has one session for searches and for indexing, with the settings of a search. It still spins while it indexes pictures. S3.1 must
+    look at it if a visual pack exists by then.
   - Measure with no build running on the machine. The first attempts of this plan were lost to builds of other agents.
 
 ## Context and goal
@@ -177,8 +179,8 @@ The larger batch of full speed leaves the rules: it never had an effect, and the
 
 No rule changes here. It can ship alone.
 
-- [ ] S1.1 A session on an accelerator gets one thread; the CPU sessions that stand in for it or are compared with it (R67) keep the thread count of the CPU
-- [ ] S1.2 Indexing sessions do not spin (`with_intra_op_spinning(false)`); search sessions stay as they are
+- [x] S1.1 A session on an accelerator gets one thread; the CPU sessions that stand in for it or are compared with it (R67) keep the thread count of the CPU
+- [x] S1.2 Indexing sessions do not spin (`with_intra_op_spinning(false)`); search sessions stay as they are
 - [ ] S1.3 Full speed never asks for more threads than the default until S4.1, because today that is slower
 
 **Acceptance:** with the GPU, the same passages per second as before (within the spread of 3 runs) and less than 1 core of processor time during
@@ -305,3 +307,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written after measuring both modes and the placement of threads on one desktop. No product code changed.
 - 2026-12-27 — maintainer — approved in chat, with the recommended answers to Q1 and Q2. llm:claude-opus-5-6 starts S1.1 and S1.2 (D3).
+- 2026-12-27 — llm:claude-opus-5-6 — S1.1 and S1.2 done. Same speed; busy cores fall from 10.6 to 0.2 (text on the card), 11.9 to 8.8 (text on the CPU), and 22.4 to 4.1 (OCR on the CPU). OCR on the card already used 0.8. Section 4 of measurements.md.
