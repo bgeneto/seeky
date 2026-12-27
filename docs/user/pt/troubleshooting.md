@@ -197,9 +197,10 @@ aviso desaparece.
 Liberte espaço antes de tentar de novo. O aprovisionamento compara o espaço
 necessário com o disponível antes de instalar e para antes de uma instalação
 parcial ([SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md)).
-Quando uma escrita falha por falta de espaço, a indexação pausa e a pesquisa
-continua a servir o que já está indexado; libertar espaço e tentar de novo retoma
-o trabalho sem perder o índice.
+Quando uma escrita falha por falta de espaço, a indexação pausa, **Arquivos
+locais** avisa, e a pesquisa continua a servir o que já está indexado. Liberte algum
+espaço e espere: em meio minuto o Seeky continua sozinho e volta a olhar as suas
+pastas para ver o que mudou entretanto.
 
 ## Onde o Seeky guarda os dados e como reiniciar
 

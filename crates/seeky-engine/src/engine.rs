@@ -21,8 +21,8 @@ use crate::session::{SearchSession, SessionError, SessionOutcome, SessionRegistr
 use crate::shutdown::{Deadline, close_store, join_within};
 use crate::text_model_use::TextModelUse;
 use crate::watcher::{
-    RecoveryAction, Transition, WORKER_RESTART_BACKOFF, WatchErrorClass, WatchRecovery, backoff,
-    classify,
+    RecoveryAction, Transition, WORKER_RESTART_BACKOFF, Waiting, WatchErrorClass, WatchQueue,
+    WatchRecovery, backoff, classify,
 };
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -38,7 +38,7 @@ use seeky_core::{
     RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
     SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
     SequencedProviderEventSink, SessionConfig, SessionId, Supersession, TextEmbedder, TypedFilter,
-    Workload,
+    Workload, development_variable,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
@@ -298,6 +298,30 @@ enum Background {
     Off,
 }
 
+/// Makes the registry of a test, which tells its events to the engine.
+#[doc(hidden)]
+pub type MakeRegistry =
+    Box<dyn Fn(Arc<dyn seeky_core::InferEventSink>) -> ModelRegistry + Send + Sync>;
+
+/// What a hardware-free test puts in the place of the real thing.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct StandIns {
+    pub embedder: Option<Arc<dyn TextEmbedder>>,
+    /// The folder of the text model, and what makes the registry that loads it.
+    pub models: Option<(PathBuf, MakeRegistry)>,
+    pub ocr: Option<Arc<crate::indexing::OcrLane>>,
+    pub extraction: Option<Arc<dyn ExtractionService>>,
+    /// The volume of the index, and the hooks of its store.
+    pub volume: Option<(Arc<dyn seeky_store::DiskSpace>, seeky_store::TestHooks)>,
+    /// How long an exit waits for a writer that was told to stop.
+    pub stop_limit: Option<Duration>,
+}
+
+/// A test opens the same index again. On a computer whose disk stalls for longer than the
+/// shipped limit, the index would stay locked (SPEC-0007-R67).
+const STOP_LIMIT_OF_A_TEST: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Debug)]
 pub struct ResolvedEngineConfig {
     pub data_dir: PathBuf,
@@ -356,21 +380,27 @@ impl EngineConfig {
         let installed = InstalledAssets::read(&self.data_dir);
         Ok(ResolvedEngineConfig {
             db_path: self.data_dir.join("seeky.db"),
-            model_dir: dev_path_override(std::env::var_os("SEEKY_MODEL_DIR"), allow_overrides)
+            model_dir: dev_path_override(development_variable("SEEKY_MODEL_DIR"), allow_overrides)
                 .or_else(|| installed.embedding_model_dir()),
-            ort_lib: dev_path_override(std::env::var_os("SEEKY_ORT_LIB"), allow_overrides)
+            ort_lib: dev_path_override(development_variable("SEEKY_ORT_LIB"), allow_overrides)
                 .or_else(|| installed.runtime_library()),
-            webgpu_lib: dev_path_override(std::env::var_os("SEEKY_WEBGPU_LIB"), allow_overrides)
-                .or_else(|| installed.webgpu_library()),
+            webgpu_lib: dev_path_override(
+                development_variable("SEEKY_WEBGPU_LIB"),
+                allow_overrides,
+            )
+            .or_else(|| installed.webgpu_library()),
             cache_dir: self.data_dir.join("cache").join("ort"),
             pdfium_dll: resolve_pdfium(
                 self.resource_dir.as_deref(),
                 allow_overrides,
-                std::env::var_os("SEEKY_PDFIUM_DLL"),
+                development_variable("SEEKY_PDFIUM_DLL"),
                 installed.pdfium_library(),
             ),
-            rerank_dir: dev_path_override(std::env::var_os("SEEKY_RERANK_DIR"), allow_overrides)
-                .or_else(|| installed.rerank_model_dir()),
+            rerank_dir: dev_path_override(
+                development_variable("SEEKY_RERANK_DIR"),
+                allow_overrides,
+            )
+            .or_else(|| installed.rerank_model_dir()),
             data_dir: self.data_dir.clone(),
             background: Background::Run,
         })
@@ -512,7 +542,6 @@ struct Inner {
     watcher: Arc<WatchManager>,
     health: Arc<Mutex<IndexHealth>>,
     index_lock: Arc<Mutex<()>>,
-    cancel_index: Arc<AtomicBool>,
     model_dir: Option<PathBuf>,
     ort_lib: Option<PathBuf>,
     webgpu_lib: Option<PathBuf>,
@@ -523,6 +552,8 @@ struct Inner {
     watch_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Runs the store checks that the open deferred (ADR-0096).
     store_checks: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Runs the one-time backfills. Only tests wait for them.
+    backfills: Mutex<Option<std::thread::JoinHandle<()>>>,
     test_lexical: bool,
 
     scheduler: Arc<Scheduler>,
@@ -547,6 +578,8 @@ struct Inner {
     /// providers and reported fallbacks must survive a policy change, so the
     /// engine creates it once instead of once per model load.
     provider_registry: Mutex<Option<Arc<ModelRegistry>>>,
+    /// Only a test has one.
+    make_registry: Option<MakeRegistry>,
     /// Written by the registry; empty until it starts (SPEC-0012-R70).
     cpu_stand_in: std::sync::OnceLock<Arc<seeky_core::CpuStandInState>>,
     /// Whether the last load of the text model asked for an accelerator.
@@ -875,6 +908,28 @@ pub enum TestWatchEvent {
     RenameFrom(PathBuf),
     /// The destination half of a rename.
     RenameTo(PathBuf),
+    /// Events were lost.
+    Rescan,
+}
+
+impl TestWatchEvent {
+    fn into_notify(self) -> Event {
+        use notify::event::{CreateKind, DataChange, RemoveKind};
+        let (kind, path) = match self {
+            Self::Create(path) => (EventKind::Create(CreateKind::Any), path),
+            Self::Modify(path) => (
+                EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+                path,
+            ),
+            Self::Remove(path) => (EventKind::Remove(RemoveKind::Any), path),
+            Self::RenameFrom(path) => (EventKind::Modify(ModifyKind::Name(RenameMode::From)), path),
+            Self::RenameTo(path) => (EventKind::Modify(ModifyKind::Name(RenameMode::To)), path),
+            Self::Rescan => {
+                return Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+            }
+        };
+        Event::new(kind).add_path(path)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -888,6 +943,8 @@ enum WatchMessage {
     Fs {
         root_id: String,
         event: Event,
+        /// Its place in the queue. A test that skips the queue has none.
+        _waiting: Option<Waiting>,
     },
     Error {
         root_id: String,
@@ -944,7 +1001,7 @@ struct WatchStartFailure {
 struct WatchManager {
     watchers: Mutex<HashMap<String, RecommendedWatcher>>,
     tx: Sender<WatchMessage>,
-    pending: Arc<AtomicUsize>,
+    queue: WatchQueue,
     /// Runtime state of degraded roots; `Root.watch_enabled` stays the
     /// user's preference (ADR-0092 §3).
     recovery: Mutex<WatchRecovery>,
@@ -966,7 +1023,7 @@ impl WatchManager {
         Self {
             watchers: Mutex::new(HashMap::new()),
             tx,
-            pending: Arc::new(AtomicUsize::new(0)),
+            queue: WatchQueue::new(),
             recovery: Mutex::new(WatchRecovery::default()),
             log_throttle: Mutex::new(crate::diagnostics::LogThrottle::default()),
             shutting_down: AtomicBool::new(false),
@@ -1009,6 +1066,33 @@ impl WatchManager {
             .allow(event, root_id, now)
     }
 
+    /// What a root's watcher does with each event and error: hand it to the
+    /// worker, and never wait for it.
+    fn handler(&self, root_id: &str) -> impl Fn(notify::Result<Event>) + Send + 'static {
+        let tx = self.tx.clone();
+        let folder = self.queue.folder();
+        let root_id = root_id.to_string();
+        move |result| {
+            let message = match result {
+                Ok(event) => {
+                    let Some((event, waiting)) = folder.admit(event) else {
+                        return;
+                    };
+                    WatchMessage::Fs {
+                        root_id: root_id.clone(),
+                        event,
+                        _waiting: Some(waiting),
+                    }
+                }
+                Err(error) => WatchMessage::Error {
+                    root_id: root_id.clone(),
+                    error,
+                },
+            };
+            let _ = tx.send(message);
+        }
+    }
+
     /// Install the root's recursive watcher (ADR-0005), built from
     /// [`crate::watcher::watcher_config`] (ADR-0092 §1).
     fn start(
@@ -1038,26 +1122,9 @@ impl WatchManager {
             return Err(fail(&failure.to_notify()));
         }
 
-        let tx = self.tx.clone();
-        let pending = self.pending.clone();
-        let root_id = root.id.clone();
-        let handler = move |result: notify::Result<Event>| match result {
-            Ok(event) => {
-                pending.fetch_add(1, Ordering::Relaxed);
-                let _ = tx.send(WatchMessage::Fs {
-                    root_id: root_id.clone(),
-                    event,
-                });
-            }
-            Err(error) => {
-                let _ = tx.send(WatchMessage::Error {
-                    root_id: root_id.clone(),
-                    error,
-                });
-            }
-        };
-        let mut watcher = RecommendedWatcher::new(handler, crate::watcher::watcher_config())
-            .map_err(|error| fail(&error))?;
+        let mut watcher =
+            RecommendedWatcher::new(self.handler(&root.id), crate::watcher::watcher_config())
+                .map_err(|error| fail(&error))?;
         watcher
             .watch(root_path, RecursiveMode::Recursive)
             .map_err(|error| fail(&error))?;
@@ -1141,7 +1208,10 @@ fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>
 /// Queue the files whose OCR text the active OCR engine can improve
 /// (SPEC-0009-R14).
 fn reenqueue_ocr_candidates(state: &Arc<Inner>) -> Result<usize> {
-    let identity = state.ocr.active_identity();
+    let identity = state
+        .ocr
+        .active_identity()
+        .or_else(|| state.ocr.reading_identity());
     let active = identity.as_ref().map(|identity| {
         (
             identity.engine_id.as_str(),
@@ -1550,24 +1620,11 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
         attach_installed_webgpu(state, &registry);
         return Ok(registry);
     }
-    let ort_lib = state
-        .ort_lib
-        .clone()
-        .or_else(|| provisioning(state).and_then(|link| link.runtime_library()))
-        .ok_or(EngineError::AssetUnavailable(ASSET_RUNTIME))?;
-    let webgpu_library = state
-        .webgpu_lib
-        .clone()
-        .or_else(|| provisioning(state).and_then(|link| link.webgpu_library()));
-    let registry = Arc::new(ModelRegistry::init_with_webgpu_preference(
-        OrtRuntimeConfig {
-            ort_library_path: ort_lib.clone(),
-            cache_dir: state.cache_dir.clone(),
-            webgpu_library_path: webgpu_library,
-        },
-        Arc::clone(&state.text_model_use) as Arc<dyn seeky_core::InferEventSink>,
-        state.startup_webgpu_adapter.as_deref(),
-    )?);
+    let events = Arc::clone(&state.text_model_use) as Arc<dyn seeky_core::InferEventSink>;
+    let registry = Arc::new(match &state.make_registry {
+        Some(make) => make(events),
+        None => runtime_registry(state, events)?,
+    });
     registry
         .set_provider_event_sink(Arc::clone(&state.provider_events) as Arc<dyn ProviderEventSink>);
     // SPEC-0012-R3, §5.2: probe once when the provider layer comes up. A failed
@@ -1586,6 +1643,31 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
     let _ = state.cpu_stand_in.set(registry.cpu_stand_in());
     *slot = Some(Arc::clone(&registry));
     Ok(registry)
+}
+
+/// The registry over the installed ONNX Runtime.
+fn runtime_registry(
+    state: &Inner,
+    events: Arc<dyn seeky_core::InferEventSink>,
+) -> Result<ModelRegistry> {
+    let ort_library_path = state
+        .ort_lib
+        .clone()
+        .or_else(|| provisioning(state).and_then(|link| link.runtime_library()))
+        .ok_or(EngineError::AssetUnavailable(ASSET_RUNTIME))?;
+    let webgpu_library_path = state
+        .webgpu_lib
+        .clone()
+        .or_else(|| provisioning(state).and_then(|link| link.webgpu_library()));
+    Ok(ModelRegistry::init_with_webgpu_preference(
+        OrtRuntimeConfig {
+            ort_library_path,
+            cache_dir: state.cache_dir.clone(),
+            webgpu_library_path,
+        },
+        events,
+        state.startup_webgpu_adapter.as_deref(),
+    )?)
 }
 
 /// Hand a WebGPU pack installed after the registry started to the registry,
@@ -1915,21 +1997,62 @@ fn prepare_text_generation(
     state: &Inner,
     descriptor: &seeky_core::ActiveModelDescriptor,
 ) -> Result<()> {
-    ensure_semantic_generation(&state.store, descriptor, analyzer_policy(state))?;
-    crate::generations::resume_build(&state.store)?;
+    let begun = ensure_semantic_generation(&state.store, descriptor, analyzer_policy(state));
+    or_wait_for_room(state, begun)?;
+    or_wait_for_room(state, crate::generations::resume_build(&state.store))
+}
+
+/// Too little room for a new generation is no failure: the active one serves until
+/// there is some (SPEC-0006-R39, SPEC-0007-R33).
+fn or_wait_for_room<T>(state: &Inner, step: Result<T>) -> Result<()> {
+    if let Some(refused) = refused_for_room(step)? {
+        state.scheduler.wait_for_room(&refused);
+    }
     Ok(())
 }
 
-/// Do what the open left out while the store's pages were unchecked
-/// (SPEC-0007-R64): apply the analyzer, start the lanes and the reconcile, sweep
-/// the classes that were switched, resume the build, queue what a model or an
-/// OCR engine loaded meanwhile can work on, and run the one-time backfills.
-fn resume_after_page_check(state: &Arc<Inner>) {
-    if let Err(error) = crate::analyzer::apply(&state.store, analyzer_policy(state)) {
-        tracing::warn!(error = %error, "the analyzer was not applied after the page check");
+/// The refusal of a step for which the disk has no room. Somebody has to wait for it.
+fn refused_for_room<T>(step: Result<T>) -> Result<Option<seeky_store::StoreError>> {
+    match step {
+        Ok(_) => Ok(None),
+        Err(EngineError::Storage(refused)) if refused.is_out_of_room() => {
+            tracing::warn!(error = %refused, "a new generation waits for room on the disk");
+            Ok(Some(refused))
+        }
+        Err(error) => Err(error),
     }
+}
+
+/// Do what the open left out while the store's pages were unchecked
+/// (SPEC-0007-R64): start the lanes and the reconcile, sweep the classes that were
+/// switched, and what [`resume_work`] does.
+fn resume_after_page_check(state: &Arc<Inner>) {
+    apply_analyzer(state);
     state.scheduler.page_check_passed();
     state.class_changes.page_check_passed();
+    resume_work(state);
+}
+
+/// Do what an open does, because nobody took note of what a full disk refused
+/// (SPEC-0007-R33). The walk of every folder is the scheduler's.
+fn resume_after_full_disk(state: &Arc<Inner>) {
+    apply_analyzer(state);
+    if let Err(error) = state.class_changes.resume_exclusions() {
+        tracing::warn!(error = %error, "changed exclusions were not applied");
+    }
+    resume_work(state);
+}
+
+fn apply_analyzer(state: &Inner) {
+    let applied = crate::analyzer::apply(&state.store, analyzer_policy(state));
+    if let Err(error) = or_wait_for_room(state, applied) {
+        tracing::warn!(error = %error, "the analyzer was not applied");
+    }
+}
+
+/// Resume the build, queue what a model or an OCR engine loaded meanwhile can work
+/// on, finish the removals of folders, and run the one-time backfills.
+fn resume_work(state: &Arc<Inner>) {
     // A model that is loading prepares its own generation; one of the two does
     // it at a time.
     let loading = state.engine_load.lock();
@@ -1940,11 +2063,11 @@ fn resume_after_page_check(state: &Arc<Inner>) {
     let has_model = loaded.is_some();
     let prepared = match loaded {
         Some(embedder) => prepare_text_generation(state, embedder.descriptor()),
-        None => crate::generations::resume_build(&state.store).map(|_| ()),
+        None => or_wait_for_room(state, crate::generations::resume_build(&state.store)),
     };
     drop(loading);
     if let Err(error) = prepared {
-        tracing::warn!(error = %error, "semantic build resume failed after the page check");
+        tracing::warn!(error = %error, "the build of the vectors was not resumed");
     }
     if has_model {
         let _ = state.scheduler.reenqueue_model_failures();
@@ -1952,7 +2075,7 @@ fn resume_after_page_check(state: &Arc<Inner>) {
     if state.ocr.active_identity().is_some()
         && let Err(error) = reenqueue_ocr_candidates(state)
     {
-        tracing::warn!(error = %error, "OCR candidates were not queued after the page check");
+        tracing::warn!(error = %error, "OCR candidates were not queued");
     }
     finish_root_removals(state);
     start_backfills(state);
@@ -2056,10 +2179,11 @@ fn start_backfills(state: &Inner) {
     // `U+FFFD` replacement characters, preserving the R5 cold-start budget.
     let store = state.store.clone();
     let scheduler = state.scheduler.clone();
-    let _ = std::thread::Builder::new()
+    let started = std::thread::Builder::new()
         .name("seeky-startup-backfill".into())
         .spawn(move || {
-            Engine::run_ocr_doc_context_backfill(&store);
+            Engine::run_ocr_doc_context_backfill(&store, || scheduler.is_stopping());
+            scheduler.wake();
             let _ = scheduler.reenqueue_encoding_candidates();
             // ADR-0090: one-shot re-enqueue of files skipped as `Empty` under
             // the old short-document floor (SPEC-0008-R35).
@@ -2072,6 +2196,9 @@ fn start_backfills(state: &Inner) {
                 tracing::warn!(error = %error, "vectors of data files are left; the next start goes on");
             }
         });
+    if let Ok(mut backfills) = state.backfills.lock() {
+        *backfills = started.ok();
+    }
 }
 
 /// The least that one reading of a supported format gives (SPEC-0006-R71).
@@ -3108,17 +3235,10 @@ fn log_webgpu_refusal(error: &seeky_provision::ProvisionError) {
     );
 }
 
-/// The memory gauge that the engine reads. A unit test has a fixed one, which
-/// never pauses, so that it does not depend on the free memory of the computer.
-#[cfg(not(test))]
-type Gauge = crate::extraction::ProcessMemory;
-#[cfg(test)]
-type Gauge = crate::indexing::UnknownMemory;
-
 impl Engine {
     #[allow(clippy::needless_pass_by_value)] // SPEC-0002 section 4.2 takes the config by value
     pub fn open(config: EngineConfig, events: Arc<dyn EngineEvents>) -> Result<Engine> {
-        Self::open_resolved(config.resolve()?, events, false, None)
+        Self::open_resolved_with(config.resolve()?, events, false, StandIns::default())
     }
 
     #[doc(hidden)]
@@ -3127,7 +3247,7 @@ impl Engine {
         config: EngineConfig,
         events: Arc<dyn EngineEvents>,
     ) -> Result<Engine> {
-        Self::open_lexical(config, events)
+        Self::open_with_stand_ins_for_test(config, events, StandIns::default())
     }
 
     /// Open an engine without a model: no text model, no ONNX Runtime, no
@@ -3141,7 +3261,8 @@ impl Engine {
         config: EngineConfig,
         events: Arc<dyn EngineEvents>,
     ) -> Result<Engine> {
-        Self::open_resolved(resolve_without_model(&config)?, events, true, None)
+        let resolved = resolve_without_model(&config)?;
+        Self::open_resolved_with(resolved, events, true, StandIns::default())
     }
 
     /// Open without a model and without a PDF reader, so that a hardware-free
@@ -3150,7 +3271,7 @@ impl Engine {
     pub fn open_lexical(config: EngineConfig, events: Arc<dyn EngineEvents>) -> Result<Engine> {
         let mut resolved = resolve_without_model(&config)?;
         resolved.pdfium_dll = None;
-        Self::open_resolved(resolved, events, true, None)
+        Self::open_resolved_with(resolved, events, true, StandIns::default())
     }
 
     /// Open a lexical-only engine over an injected extraction service, for
@@ -3165,7 +3286,31 @@ impl Engine {
     ) -> Result<Engine> {
         let mut resolved = resolve_without_model(&config)?;
         resolved.pdfium_dll = None;
-        Self::open_resolved_with_ocr(resolved, events, true, None, None, Some(extraction))
+        let stand_ins = StandIns {
+            extraction: Some(extraction),
+            ..StandIns::default()
+        };
+        Self::open_for_test(resolved, events, true, stand_ins)
+    }
+
+    /// Open with every stand-in that a hardware-free test brings. Without an embedder
+    /// it is the `open_lexical` engine.
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_with_stand_ins_for_test(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        stand_ins: StandIns,
+    ) -> Result<Engine> {
+        let mut resolved = config.resolve()?;
+        let lexical = stand_ins.embedder.is_none() && stand_ins.models.is_none();
+        if lexical {
+            resolved.model_dir = None;
+            resolved.ort_lib = None;
+            resolved.webgpu_lib = None;
+            resolved.pdfium_dll = None;
+        }
+        Self::open_for_test(resolved, events, lexical, stand_ins)
     }
 
     /// Inject a deterministic embedder for hardware-free tests.
@@ -3181,7 +3326,11 @@ impl Engine {
         events: Arc<dyn EngineEvents>,
         embedder: Arc<dyn TextEmbedder>,
     ) -> Result<Engine> {
-        Self::open_resolved(config.resolve()?, events, false, Some(embedder))
+        let stand_ins = StandIns {
+            embedder: Some(embedder),
+            ..StandIns::default()
+        };
+        Self::open_for_test(config.resolve()?, events, false, stand_ins)
     }
 
     /// Inject the OCR step for hardware-free tests (SPEC-0009-R22).
@@ -3198,14 +3347,12 @@ impl Engine {
         embedder: Arc<dyn TextEmbedder>,
         ocr: Arc<crate::indexing::OcrLane>,
     ) -> Result<Engine> {
-        Self::open_resolved_with_ocr(
-            config.resolve()?,
-            events,
-            false,
-            Some(embedder),
-            Some(ocr),
-            None,
-        )
+        let stand_ins = StandIns {
+            embedder: Some(embedder),
+            ocr: Some(ocr),
+            ..StandIns::default()
+        };
+        Self::open_for_test(config.resolve()?, events, false, stand_ins)
     }
 
     /// Install the OCR engine a capability transition made available
@@ -3248,7 +3395,7 @@ impl Engine {
     ) -> Result<Engine> {
         let mut resolved = config.resolve()?;
         resolved.model_dir = model_dir;
-        Self::open_resolved(resolved, events, false, None)
+        Self::open_for_test(resolved, events, false, StandIns::default())
     }
 
     /// Override manifest and ORT library paths without touching the process
@@ -3276,7 +3423,7 @@ impl Engine {
         webgpu_lib: Option<PathBuf>,
     ) -> Result<Engine> {
         let resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
-        Self::open_resolved(resolved, events, false, None)
+        Self::open_for_test(resolved, events, false, StandIns::default())
     }
 
     /// The same without a PDF reader, also when `config` resolves one
@@ -3292,7 +3439,7 @@ impl Engine {
     ) -> Result<Engine> {
         let mut resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
         resolved.pdfium_dll = None;
-        Self::open_resolved(resolved, events, false, None)
+        Self::open_for_test(resolved, events, false, StandIns::default())
     }
 
     /// Open the copy of an index to measure it. It takes the paths of
@@ -3316,7 +3463,7 @@ impl Engine {
     ) -> Result<Engine> {
         let mut resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
         resolved.background = Background::Off;
-        Self::open_resolved(resolved, events, false, None)
+        Self::open_resolved_with(resolved, events, false, StandIns::default())
     }
 
     /// [`Engine::open_for_measurement`] without a model, as
@@ -3329,26 +3476,45 @@ impl Engine {
     ) -> Result<Engine> {
         let mut resolved = resolve_without_model(&config)?;
         resolved.background = Background::Off;
-        Self::open_resolved(resolved, events, true, None)
+        Self::open_resolved_with(resolved, events, true, StandIns::default())
     }
 
-    fn open_resolved(
+    fn open_for_test(
         config: ResolvedEngineConfig,
         events: Arc<dyn EngineEvents>,
-        test_lexical: bool,
-        injected_embedder: Option<Arc<dyn TextEmbedder>>,
+        lexical: bool,
+        mut stand_ins: StandIns,
     ) -> Result<Engine> {
-        Self::open_resolved_with_ocr(config, events, test_lexical, injected_embedder, None, None)
+        stand_ins.stop_limit.get_or_insert(STOP_LIMIT_OF_A_TEST);
+        Self::open_resolved_with(config, events, lexical, stand_ins)
     }
 
-    fn open_resolved_with_ocr(
-        config: ResolvedEngineConfig,
+    fn open_resolved_with(
+        mut config: ResolvedEngineConfig,
         events: Arc<dyn EngineEvents>,
         test_lexical: bool,
-        injected_embedder: Option<Arc<dyn TextEmbedder>>,
-        injected_ocr: Option<Arc<crate::indexing::OcrLane>>,
-        injected_extraction: Option<Arc<dyn ExtractionService>>,
+        stand_ins: StandIns,
     ) -> Result<Engine> {
+        let StandIns {
+            embedder: injected_embedder,
+            models,
+            ocr: injected_ocr,
+            extraction: injected_extraction,
+            volume,
+            stop_limit,
+        } = stand_ins;
+        // The memory that other programs leave free decides nothing in a unit test,
+        // or in a test with a made-up model.
+        let made_up = cfg!(test) || injected_embedder.is_some() || models.is_some();
+        let memory: Arc<dyn crate::indexing::MemoryGauge> = if made_up {
+            Arc::new(crate::indexing::UnknownMemory)
+        } else {
+            Arc::new(crate::extraction::ProcessMemory)
+        };
+        let make_registry = models.map(|(model_dir, make)| {
+            config.model_dir = Some(model_dir);
+            make
+        });
         let mut phases = OpenPhases::start();
         std::fs::create_dir_all(&config.data_dir).ok();
         // R13: the instance lock is taken before the store is opened, so a
@@ -3358,14 +3524,20 @@ impl Engine {
             InstanceLock::acquire(&config.data_dir).map_err(|error| map_lock_error(&error))?;
         phases.end("engine.instance_lock");
         let background = config.background;
+        let (disk, mut hooks) = volume.unwrap_or_else(|| {
+            let disk = VolumeDiskSpace::new(config.data_dir.clone());
+            (Arc::new(disk), seeky_store::TestHooks::default())
+        });
+        hooks.stop_limit = hooks.stop_limit.or(stop_limit);
         // ADR-0096: the checks that read the whole index run after the open.
-        let store = Store::open(
+        let store = Store::open_with(
             StoreConfig {
                 defer_checks: background == Background::Run,
                 one_reading: one_reading(),
                 ..StoreConfig::new(config.data_dir.clone())
             },
-            Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
+            disk,
+            hooks,
         )?;
         let unchecked = store.page_check_pending();
         phases.end("engine.store_open");
@@ -3376,16 +3548,13 @@ impl Engine {
         // WP-3.9: the engine owns the corpus-language policy, reads the store's
         // document tags, and asks for the routed analyzer. The default is
         // `Uniform`, whose recipe is unchanged, so this starts no build.
-        let analyzer_policy = crate::analyzer::resolve_policy(
-            std::env::var(crate::analyzer::ANALYZER_POLICY_ENV)
-                .ok()
-                .as_deref(),
-        )?;
+        let analyzer_policy = crate::analyzer::selected_policy()?;
         // What the open may start to change. A measurement reads the index as it
         // is.
         let may_write = background == Background::Run && !unchecked;
+        let mut refused = None;
         if may_write {
-            crate::analyzer::apply(&store, analyzer_policy)?;
+            refused = refused_for_room(crate::analyzer::apply(&store, analyzer_policy))?;
         }
         phases.end("engine.analyzer_apply");
         // A test-injected embedder and its semantic generation are in place
@@ -3471,9 +3640,7 @@ impl Engine {
         let clock: Arc<dyn Clock> = Arc::new(crate::indexing::SystemClock);
         // The benchmark chunking profile is read once, before any file work, so
         // a mistyped profile fails the open instead of the index (WP-2.10).
-        let chunk_plan = crate::chunker::resolve_plan(
-            std::env::var(crate::chunker::PROFILE_ENV).ok().as_deref(),
-        )?;
+        let chunk_plan = crate::chunker::selected_plan()?;
         // The structured extraction path is the engine's default for every
         // profile: `SEEKY_CHUNK_PROFILE` selects the chunking plan for a
         // benchmark, never the extractor (SPEC-0008-R2, R6, R8). The hardened
@@ -3541,7 +3708,7 @@ impl Engine {
                 )),
                 Arc::new(crate::indexing::SystemClock),
                 Arc::new(crate::indexing::CeilingPressure::dynamic(
-                    Arc::<Gauge>::default(),
+                    memory.clone(),
                     // The governor's dynamic host-RAM ceiling, the same helper
                     // the indexing lanes size their windows with (ADR-0071,
                     // SPEC-0009-R26): read on every check, so the step stops at
@@ -3587,14 +3754,14 @@ impl Engine {
                     Arc::new(crate::extraction::GuardedExtraction::new(
                         extraction,
                         clock.clone(),
-                        Arc::<Gauge>::default(),
+                        memory.clone(),
                     )),
                     test_lexical,
                     chunk_plan,
                     control_channel.clone(),
                     Some(ocr.clone()),
                 )
-                .with_memory_gauge(Arc::<Gauge>::default())
+                .with_memory_gauge(memory.clone())
                 .with_loaded_embedder(loaded_embedder)
                 .with_idle_reranker_evictor({
                     let state = Arc::clone(&engine_state);
@@ -3656,7 +3823,7 @@ impl Engine {
             scheduler_config,
             code_indexing,
             metrics,
-            Arc::<Gauge>::default(),
+            memory,
             reconcile,
         ));
         scheduler.set_image_ocr(image_ocr);
@@ -3686,7 +3853,6 @@ impl Engine {
             watcher,
             health,
             index_lock: Arc::new(Mutex::new(())),
-            cancel_index: Arc::new(AtomicBool::new(false)),
             model_dir: config.model_dir,
             ort_lib: config.ort_lib,
             webgpu_lib: config.webgpu_lib,
@@ -3696,6 +3862,7 @@ impl Engine {
             events,
             watch_worker: Mutex::new(None),
             store_checks: Mutex::new(None),
+            backfills: Mutex::new(None),
             test_lexical,
             scheduler,
             control,
@@ -3706,6 +3873,7 @@ impl Engine {
             gpu_picker: Mutex::default(),
             provider_events: Arc::new(ProviderEvents::default()),
             provider_registry: Mutex::new(None),
+            make_registry,
             cpu_stand_in: std::sync::OnceLock::new(),
             text_asks_accelerator: AtomicBool::new(false),
             provider_profile: RwLock::new(None),
@@ -3742,6 +3910,32 @@ impl Engine {
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
         phases.end("engine.build_pipeline");
+        let weak = Arc::downgrade(&inner);
+        inner.scheduler.on_room_again(move || {
+            let weak = weak.clone();
+            // Off the lane's thread: a model that is loading holds it up.
+            let _ = std::thread::Builder::new()
+                .name("seeky-room-again".into())
+                .spawn(move || {
+                    if let Some(state) = weak.upgrade() {
+                        resume_after_full_disk(&state);
+                    }
+                });
+        });
+        // The scheduler listens since it was made, so no upgrade is missed; the
+        // search for files that need OCR finds nothing before it (SPEC-0006-R80).
+        let weak = Arc::downgrade(&inner);
+        inner.scheduler.on_page_versions_ready(move || {
+            if let Some(state) = weak.upgrade()
+                && state.ocr.reading_identity().is_some()
+                && let Err(error) = reenqueue_ocr_candidates(&state)
+            {
+                tracing::warn!(error = %error, "OCR candidates were not queued after the upgrade");
+            }
+        });
+        if let Some(refused) = &refused {
+            inner.scheduler.wait_for_room(refused);
+        }
         let engine = Engine {
             inner,
             lock: Arc::new(Mutex::new(Some(instance_lock))),
@@ -3875,51 +4069,31 @@ impl Engine {
         Ok(())
     }
 
-    /// One-shot background backfill of `files.doc_context` and ordinal-0 FTS5 for
-    /// existing v12 databases with OCR-transcribed files (ADR-0081, SPEC-0006-R56).
-    fn run_ocr_doc_context_backfill(store: &Store) {
-        let files = {
-            let Ok(snapshot) = store.read() else {
-                return;
-            };
-            if !snapshot.ocr_doc_context_backfill_needed().unwrap_or(false) {
-                return;
-            }
-            match snapshot.ocr_files_missing_doc_context() {
-                Ok(files) => files,
-                Err(_) => return,
-            }
-        };
-        let mut updates: Vec<(i64, String)> = Vec::new();
-        for (file_id, _root_id, rel_path, texts) in files {
-            if crate::indexing::class_of_rel_path(&rel_path)
-                == Some(crate::indexing::FileClass::Code)
-            {
-                continue;
-            }
-            let passages: Vec<crate::indexing::OcrPassage> = texts
-                .into_iter()
-                .enumerate()
-                .map(|(idx, text)| crate::indexing::OcrPassage {
-                    page: u32::try_from(idx + 1).unwrap_or(u32::MAX),
-                    text,
+    /// Make the dates of the recognized documents of an existing database once
+    /// more from their stored text, without OCR (ADR-0081, SPEC-0006-R56).
+    fn run_ocr_doc_context_backfill(store: &Store, stop: impl Fn() -> bool) {
+        let dates = |recognized: &[seeky_store::OcrPassageRecord]| {
+            let passages: Vec<_> = recognized
+                .iter()
+                .map(|passage| crate::indexing::OcrPassage {
+                    page: passage.page,
+                    text: passage.text.clone(),
                 })
                 .collect();
-            if let Some(ctx) = crate::indexing::ocr_doc_context(&passages) {
-                updates.push((file_id.0, ctx));
-            }
-        }
-        let updated = updates.len();
-        if let Ok(pending) = store
-            .writer()
-            .submit(WriteCommand::BackfillOcrDocContext(updates))
-        {
-            let _ = pending.wait();
-            tracing::info!(
+            crate::indexing::ocr_doc_context(&passages)
+        };
+        match store.repair_ocr_doc_context(stop, dates) {
+            Ok(0) => {}
+            Ok(updated) => tracing::info!(
                 target: "seeky::startup",
                 step = "ocr_doc_context_backfill",
                 updated,
-            );
+            ),
+            Err(error) => tracing::warn!(
+                target: "seeky::startup",
+                error = %error,
+                "the dates of recognized documents are repaired at the next start"
+            ),
         }
     }
 
@@ -3999,31 +4173,31 @@ impl Engine {
     /// Store errors from the batch.
     #[doc(hidden)]
     pub fn submit_watch_batch_for_test(&self, events: Vec<(String, TestWatchEvent)>) -> Result<()> {
-        use notify::event::{CreateKind, DataChange, RemoveKind};
         let messages = events
             .into_iter()
-            .map(|(root_id, test_event)| {
-                let (kind, path) = match test_event {
-                    TestWatchEvent::Create(path) => (EventKind::Create(CreateKind::Any), path),
-                    TestWatchEvent::Modify(path) => (
-                        EventKind::Modify(ModifyKind::Data(DataChange::Content)),
-                        path,
-                    ),
-                    TestWatchEvent::Remove(path) => (EventKind::Remove(RemoveKind::Any), path),
-                    TestWatchEvent::RenameFrom(path) => {
-                        (EventKind::Modify(ModifyKind::Name(RenameMode::From)), path)
-                    }
-                    TestWatchEvent::RenameTo(path) => {
-                        (EventKind::Modify(ModifyKind::Name(RenameMode::To)), path)
-                    }
-                };
-                WatchMessage::Fs {
-                    root_id,
-                    event: Event::new(kind).add_path(path),
-                }
+            .map(|(root_id, event)| WatchMessage::Fs {
+                root_id,
+                event: event.into_notify(),
+                _waiting: None,
             })
             .collect();
         process_watch_batch(&self.inner, messages)
+    }
+
+    /// Report events as the watcher of `root_id` does: through the queue, to the
+    /// worker, without waiting for it.
+    #[doc(hidden)]
+    pub fn report_watch_events_for_test(&self, root_id: &str, events: Vec<TestWatchEvent>) {
+        let report = self.inner.watcher.handler(root_id);
+        for event in events {
+            report(Ok(event.into_notify()));
+        }
+    }
+
+    /// Let only this many watcher events wait (SPEC-0007-R20).
+    #[doc(hidden)]
+    pub fn limit_watch_queue_for_test(&self, events: usize) {
+        self.inner.watcher.queue.set_limit(events);
     }
 
     /// The store's `FileId` for one root-relative path, so a test can tell a
@@ -4099,9 +4273,7 @@ impl Engine {
         // A model or space change clears the query-embedding cache
         // (SPEC-0002-R44).
         self.clear_query_cache();
-        ensure_semantic_generation(&self.inner.store, &descriptor, analyzer_policy(&self.inner))?;
-        crate::generations::resume_build(&self.inner.store)?;
-        Ok(())
+        prepare_text_generation(&self.inner, &descriptor)
     }
 
     /// Per-channel generation status, for the WP-3.7 lifecycle tests.
@@ -5197,7 +5369,16 @@ impl Engine {
         self.inner.ocr_enabled.store(enabled, Ordering::Release);
         self.inner.ocr.set_enabled(enabled);
         if enabled {
+            // Loading an engine searches for the files that wait for OCR; one
+            // that stayed loaded needs the search too (SPEC-0009-R14).
+            let loaded = self.inner.ocr.active_identity().is_some();
             self.activate_installed_ocr();
+            if loaded {
+                if let Err(error) = reenqueue_ocr_candidates(&self.inner) {
+                    tracing::warn!(error = %error, "OCR candidates were not queued");
+                }
+                self.inner.control.wake();
+            }
         }
         Ok(enabled)
     }
@@ -5654,10 +5835,15 @@ impl Engine {
         Ok(self.inner.store.root_coverage()?)
     }
 
-    /// Committed store sequence for atomicity tests.
+    /// Committed store sequence for atomicity tests. The one-time backfills have
+    /// ended by then: they commit some transactions of their own after the open.
     #[doc(hidden)]
     #[must_use]
     pub fn store_commit_seq_for_test(&self) -> seeky_core::ChangeSeq {
+        let backfills = self.inner.backfills.lock().ok();
+        if let Some(running) = backfills.and_then(|mut slot| slot.take()) {
+            let _ = running.join();
+        }
         self.inner.store.commit_seq()
     }
 
@@ -5712,14 +5898,7 @@ impl Engine {
     /// The worker stopped.
     #[doc(hidden)]
     pub fn inject_watch_error_for_test(&self, root_id: &str, error: &TestWatchError) -> Result<()> {
-        self.inner
-            .watcher
-            .tx
-            .send(WatchMessage::Error {
-                root_id: root_id.to_string(),
-                error: error.to_notify(),
-            })
-            .map_err(|_| internal!("watch worker stopped"))?;
+        self.inner.watcher.handler(root_id)(Err(error.to_notify()));
         self.flush_watcher_for_test()
     }
 
@@ -5730,15 +5909,7 @@ impl Engine {
     /// The worker stopped.
     #[doc(hidden)]
     pub fn inject_watch_rescan_for_test(&self, root_id: &str) -> Result<()> {
-        let event = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
-        self.inner
-            .watcher
-            .tx
-            .send(WatchMessage::Fs {
-                root_id: root_id.to_string(),
-                event,
-            })
-            .map_err(|_| internal!("watch worker stopped"))?;
+        self.report_watch_events_for_test(root_id, vec![TestWatchEvent::Rescan]);
         self.flush_watcher_for_test()
     }
 
@@ -5987,7 +6158,8 @@ impl Engine {
     pub fn index_path(&self, path: &Path) -> Result<IndexSummary> {
         // SPEC-0007-R41: the v1 method is a façade over the scheduler.
         let _span = tracing::info_span!("index.path").entered();
-        self.inner.cancel_index.store(false, Ordering::SeqCst);
+        // A cancel can come while this call waits for a model or for another call.
+        let cancels = self.inner.control.cancels();
         let canonical = canonical_local_root(path)?;
         // SPEC-0013-R17/R24: missing or unusable neural assets cannot block
         // the fast lane. A present model still prepares semantic jobs.
@@ -6052,7 +6224,7 @@ impl Engine {
         let result = match self
             .inner
             .control
-            .reindex(ReindexScope::Root(root.id.clone()))
+            .reindex_since(ReindexScope::Root(root.id.clone()), cancels)
         {
             Ok(handle) => {
                 // Emitted after the scope exists, so a cancel triggered from a
@@ -6119,7 +6291,6 @@ impl Engine {
     pub fn cancel_indexing(&self) {
         // R41: cancelling `All` unblocks a waiting `index_path` with
         // `cancelled` set; unfinished jobs stay pending.
-        self.inner.cancel_index.store(true, Ordering::SeqCst);
         self.inner.control.cancel(&ReindexScope::All);
     }
 
@@ -8636,12 +8807,12 @@ fn collect_watch_changes(messages: Vec<WatchMessage>) -> CollectedWatch {
             WatchMessage::Shutdown | WatchMessage::Barrier(_) => {}
             // SPEC-0007-R63: lost events (queue overflow, ERROR_NOTIFY_ENUM_DIR,
             // MustScanSubDirs) are a reconcile of the root, not an update.
-            WatchMessage::Fs { root_id, event } if event.need_rescan() => {
+            WatchMessage::Fs { root_id, event, .. } if event.need_rescan() => {
                 if !rescans.contains(&root_id) {
                     rescans.push(root_id);
                 }
             }
-            WatchMessage::Fs { root_id, event } => {
+            WatchMessage::Fs { root_id, event, .. } => {
                 let root = root_id.as_str();
                 let tracker = event.attrs.tracker();
                 match &event.kind {
@@ -8732,11 +8903,14 @@ fn rename_event(
         (true, true) => {
             let mut path = root_path.to_path_buf();
             path.extend(to_rel.as_str().split('/'));
-            match indexer::local_metadata(root_path, &path) {
-                Ok(metadata) if !exclusions.excludes(to_rel.as_str(), metadata.is_dir()) => {
-                    RenameMapping::Renamed(from_rel)
-                }
-                _ => RenameMapping::RemoveSource(from_rel),
+            let leaves = match indexer::local_metadata(root_path, &path) {
+                Ok(metadata) => exclusions.excludes(to_rel.as_str(), metadata.is_dir()),
+                Err(error) => indexer::is_gone(&error),
+            };
+            if leaves {
+                RenameMapping::RemoveSource(from_rel)
+            } else {
+                RenameMapping::Renamed(from_rel)
             }
         }
         (true, false) => RenameMapping::RemoveSource(from_rel),
@@ -8843,7 +9017,7 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
         changes = tracing::field::Empty
     )
     .entered();
-    let pending = state.watcher.pending.swap(0, Ordering::Relaxed);
+    let pending = state.watcher.queue.waiting();
     let (changes, watch_errors, rescans) = collect_watch_changes(messages);
     tracing::Span::current().record("changes", changes.len());
     // ADR-0092 §2: a watcher error is a typed watcher issue of its root, never
@@ -8861,13 +9035,13 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
         let class = classify(&error, Path::new(&root.path), &exclusions, false);
         note_watch_failure(state, &root.id, &root.path, class);
     }
-    for root_id in rescans {
-        if state.watcher.throttle("watcher.rescan", &root_id) {
-            crate::diagnostics::watcher_rescan(&root_id);
+    for root_id in &rescans {
+        if state.watcher.throttle("watcher.rescan", root_id) {
+            crate::diagnostics::watcher_rescan(root_id);
         }
         state
             .scheduler
-            .start_reconcile(crate::indexing::ReconcileScope::Root(root_id));
+            .start_reconcile(crate::indexing::ReconcileScope::Root(root_id.clone()));
     }
     if changes.is_empty() {
         return Ok(());
@@ -8946,7 +9120,7 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
                 if indexer::local_metadata(root_path, &path).is_ok_and(|metadata| metadata.is_dir())
                 {
                     if scan_dir && !exclusions.excludes(rel_path.as_str(), true) {
-                        for file in indexer::scan_root(root_path, &path, &exclusions).files {
+                        for file in indexer::scan_root(root_path, &path, &exclusions) {
                             events.push(FileChangeEvent {
                                 root_id: change.root_id.clone(),
                                 rel_path: indexer::relative_rel_path(root_path, &file),
@@ -8972,6 +9146,14 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
     for change in moves {
         state.scheduler.submit_move(change);
     }
+    // The walks that were just asked for find what arrived or changed.
+    events.retain(|event| {
+        !rescans.contains(&event.root_id)
+            || !matches!(
+                event.kind,
+                IndexChangeKind::Created | IndexChangeKind::Modified
+            )
+    });
     state.scheduler.submit_batch(&events);
     update_health(state, |health| {
         health.pending = pending;
@@ -9178,17 +9360,21 @@ fn run_watch_worker(
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+        let ends_batch = |message: &WatchMessage| {
+            matches!(message, WatchMessage::Barrier(_) | WatchMessage::Shutdown)
+        };
+        let mut ended = messages.iter().any(ends_batch);
         let deadline = Instant::now() + Duration::from_millis(600);
-        while !messages
-            .iter()
-            .any(|message| matches!(message, WatchMessage::Barrier(_) | WatchMessage::Shutdown))
-        {
+        while !ended {
             let now = Instant::now();
             if now >= deadline {
                 break;
             }
             match receiver.recv_timeout(deadline - now) {
-                Ok(message) => messages.push(message),
+                Ok(message) => {
+                    ended = ends_batch(&message);
+                    messages.push(message);
+                }
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -9790,8 +9976,13 @@ mod tests {
         .expect("config");
         config.model_dir = Some(directory.join("model"));
         let model = ProviderTaggedEmbedder::loaded_on(provider);
-        let engine =
-            Engine::open_resolved(config, Arc::new(NoopEvents), false, Some(model)).expect("open");
+        let engine = {
+            let stand_ins = StandIns {
+                embedder: Some(model),
+                ..StandIns::default()
+            };
+            Engine::open_for_test(config, Arc::new(NoopEvents), false, stand_ins).expect("open")
+        };
         let clock = Arc::new(crate::indexing::FakeClock::new(1_000));
         engine.set_clock_for_test(Arc::clone(&clock) as Arc<dyn Clock>);
         engine.inner.text_model_use.indexed();
@@ -10427,6 +10618,7 @@ mod tests {
         WatchMessage::Fs {
             root_id: "root".into(),
             event,
+            _waiting: None,
         }
     }
 
@@ -10496,6 +10688,7 @@ mod tests {
         WatchMessage::Fs {
             root_id: "r1".into(),
             event,
+            _waiting: None,
         }
     }
 
@@ -10638,6 +10831,23 @@ mod tests {
         );
     }
 
+    // SPEC-0007-R36, R52: a new name that is gone again only takes the old one out.
+    // One that cannot be looked at now may still be there.
+    #[test]
+    fn a_rename_to_a_file_that_cannot_be_looked_at_stays_a_rename() {
+        let root = scratch_dir("rename-unreadable");
+        let rename_to = |to: &str| {
+            let rules = RootExclusions::default();
+            rename_event(&root, &rules, &root.join("old.txt"), &root.join(to))
+        };
+        let old = || seeky_core::RelPath("old.txt".into());
+        assert_eq!(rename_to("gone.txt"), RenameMapping::RemoveSource(old()));
+        // No system takes a name of this length.
+        let unreadable = format!("{}.txt", "a".repeat(300));
+        assert_eq!(rename_to(&unreadable), RenameMapping::Renamed(old()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn indexing_power_permission_falls_back_to_profile_and_checks_all_discrete_gpus() {
         let hybrid_profile = |power| seeky_core::HardwareProfile {
@@ -10725,6 +10935,7 @@ mod tests {
                     paths: vec![vanished_dir.clone()],
                     attrs: Default::default(),
                 },
+                _waiting: None,
             },
             WatchMessage::Fs {
                 root_id: "r1".into(),
@@ -10735,6 +10946,7 @@ mod tests {
                     paths: vec![existing_dir.clone()],
                     attrs: Default::default(),
                 },
+                _waiting: None,
             },
         ];
         let (changes, errors, _) = collect_watch_changes(messages);

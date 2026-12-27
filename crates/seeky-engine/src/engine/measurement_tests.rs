@@ -268,13 +268,12 @@ fn it_gives_the_same_list_as_the_usual_engine() {
     std::fs::remove_file(scratch.config().data_dir.join(".clean-shutdown")).expect("stamp");
     let mut resolved = resolve_without_model(&scratch.config()).expect("paths");
     resolved.background = Background::Off;
-    let engine = Engine::open_resolved(
-        resolved,
-        Arc::new(NoopEvents),
-        false,
-        Some(embedder.clone()),
-    )
-    .expect("open");
+    let stand_ins = StandIns {
+        embedder: Some(embedder.clone()),
+        ..StandIns::default()
+    };
+    let engine =
+        Engine::open_for_test(resolved, Arc::new(NoopEvents), false, stand_ins).expect("open");
     assert!(
         !engine.store().page_check_pending(),
         "the open checked the pages, because nothing else would"
@@ -379,7 +378,8 @@ fn a_model_that_loads_for_a_measurement_queues_no_job_and_starts_no_generation()
 
     let mut resolved = resolve_without_model(&scratch.config()).expect("paths");
     resolved.background = Background::Off;
-    let engine = Engine::open_resolved(resolved, Arc::new(NoopEvents), false, None).expect("open");
+    let engine = Engine::open_for_test(resolved, Arc::new(NoopEvents), false, StandIns::default())
+        .expect("open");
     leave_a_failed_job(&engine, "notes.txt");
     let before = owed_work(&engine);
 

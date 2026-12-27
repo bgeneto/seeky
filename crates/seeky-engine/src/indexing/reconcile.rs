@@ -12,14 +12,16 @@
 //! `docs/benchmarks/results/2026-11-29-reconcile/`.
 
 use super::governor::Governor;
+use super::removal::{check_in_reach, remove_files};
+use super::scheduler::queue_jobs;
 use super::{Clock, EventBus, FileKey, IndexerError, Pages};
 use crate::exclusions::RootExclusions;
 use seeky_core::{
-    BAND_RECONCILE, FileId, FileSignature, GenerationId, GovernorMode, IndexerEvent, JobErrorKind,
-    JobState, JobTrigger, Lane, NewJob, ReconcileFile, ReconcileReport, ReconcileState, RelPath,
-    Root, RootId,
+    BAND_RECONCILE, EntityKind, FileId, FileSignature, GenerationId, GovernorMode, IndexerEvent,
+    JobErrorKind, JobState, JobTrigger, Lane, NewJob, ReconcileFile, ReconcileReport,
+    ReconcileState, RelPath, Root, RootId,
 };
-use seeky_store::{ReadSnapshot, Store, WriteCommand};
+use seeky_store::{ReadSnapshot, Store, StoreError, WriteCommand};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -92,20 +94,40 @@ type RenameOutcome<'a> = (HashSet<FileId>, Vec<&'a ObservedFile>, Vec<NewJob>);
 
 /// One file the walk observed.
 #[derive(Clone, Debug)]
-struct ObservedFile {
-    path: String,
-    rel_path: String,
-    signature: FileSignature,
-    file_key: Option<FileKey>,
+pub(super) struct ObservedFile {
+    pub(super) path: String,
+    pub(super) rel_path: String,
+    pub(super) signature: FileSignature,
+    pub(super) file_key: Option<FileKey>,
 }
 
 /// What one root's walk produced.
 #[derive(Default)]
-struct WalkResult {
-    files: Vec<ObservedFile>,
-    unreadable: Vec<PathBuf>,
+pub(super) struct WalkResult {
+    pub(super) files: Vec<ObservedFile>,
+    /// Folders that could not be read, or not to the end.
+    pub(super) unreadable: HashSet<PathBuf>,
     scanned: u64,
-    root_unavailable: bool,
+}
+
+impl WalkResult {
+    /// The stored files that the walk did not find.
+    ///
+    /// Nothing is known about what is below a folder that could not be read, so
+    /// those files are not missing: a folder out of reach is degraded, never
+    /// emptied (SPEC-0007-R73).
+    pub(super) fn missing<'a>(&self, stored: &'a [ReconcileFile]) -> Vec<&'a ReconcileFile> {
+        let seen: HashSet<&str> = self.files.iter().map(|file| file.path.as_str()).collect();
+        stored
+            .iter()
+            .filter(|file| !seen.contains(file.path.as_str()))
+            .filter(|file| {
+                !Path::new(&file.path)
+                    .ancestors()
+                    .any(|folder| self.unreadable.contains(folder))
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -348,10 +370,16 @@ impl ReconcileCoordinator {
     /// (SPEC-0007-R63): a rescan or a degraded-watcher reconcile must not be
     /// dropped because another walk happened to be running.
     ///
-    /// While the store's pages are unchecked nothing starts: a run over every
-    /// root follows the check (SPEC-0007-R64).
+    /// While the store's pages are unchecked or the disk is full nothing starts: a
+    /// run over every root follows (SPEC-0007 R33, R64).
     pub(crate) fn spawn(self: &Arc<Self>, scope: ReconcileScope) {
         self.start(scope, false);
+    }
+
+    /// Whether a full disk holds the runs back. A run over every root follows
+    /// (SPEC-0007-R33).
+    pub(super) fn no_room(&self) -> bool {
+        super::room::no_room(&self.store, &self.governor)
     }
 
     /// Hold every run back until the store's pages are checked. A caller that
@@ -388,9 +416,15 @@ impl ReconcileCoordinator {
                 return;
             }
             let control = self.governor.control();
-            if control.pages() == Pages::Damaged || control.is_stopping() {
+            if control.pages() == Pages::Damaged || control.is_stopping() || self.no_room() {
                 return;
             }
+            // This run takes the place of one that waited for the end of a pause.
+            let scope = if std::mem::take(&mut state.deferred) {
+                ReconcileScope::All
+            } else {
+                scope
+            };
             if state.running {
                 state.queued = Some(merge_scope(state.queued.take(), scope));
                 return;
@@ -402,7 +436,6 @@ impl ReconcileCoordinator {
             let scope = merge_scope(state.queued.take(), scope);
             state.running = true;
             state.thread_active = true;
-            state.deferred = false;
             state.cancel = Some(Arc::new(AtomicBool::new(false)));
             state.failed = None;
             self.scanned.store(0, Ordering::SeqCst);
@@ -461,7 +494,7 @@ impl ReconcileCoordinator {
             }
             return ReconcileReport::default();
         }
-        self.begin();
+        self.begin(scope);
         self.execute(scope)
     }
 
@@ -493,11 +526,7 @@ impl ReconcileCoordinator {
 
     /// Resume a run deferred by a paused governor.
     pub(crate) fn resume_deferred(self: &Arc<Self>) {
-        let deferred = self
-            .state
-            .lock()
-            .map(|state| state.deferred && !state.running)
-            .unwrap_or(false);
+        let deferred = self.state.lock().is_ok_and(|state| state.deferred);
         if deferred && self.governor.status().mode != GovernorMode::Paused {
             self.spawn(ReconcileScope::All);
         }
@@ -529,12 +558,6 @@ impl ReconcileCoordinator {
         self.pause.release();
     }
 
-    /// Test hook: the folder walk of a rebuild stops at the same pause point as
-    /// a reconcile walk. It does nothing when no test asked for a pause.
-    pub(crate) fn pause_point(&self, scanned: usize) {
-        self.pause.tick(u64::try_from(scanned).unwrap_or(u64::MAX));
-    }
-
     /// Serialize a bulk walk with a reconcile run (one discovery pass at a
     /// time, so a v1 `index_path` racing the startup walk cannot double-walk).
     pub(crate) fn lock_run(&self) -> RunGuard<'_> {
@@ -552,11 +575,11 @@ impl ReconcileCoordinator {
         self.execute(scope);
     }
 
-    fn begin(&self) {
+    fn begin(&self, scope: &ReconcileScope) {
         self.pause.release();
         if let Ok(mut state) = self.state.lock() {
             state.running = true;
-            state.deferred = false;
+            state.deferred &= *scope != ReconcileScope::All;
             state.cancel = Some(Arc::new(AtomicBool::new(false)));
             state.failed = None;
         }
@@ -592,7 +615,6 @@ impl ReconcileCoordinator {
                 break;
             }
             report.roots += 1;
-            let root_path = PathBuf::from(&root.path);
             let exclusions = self.governor.control().exclusions.root(&root.id);
             if exclusions.blocked() {
                 // Without its exclusions the walk would take in what the user
@@ -601,33 +623,12 @@ impl ReconcileCoordinator {
                 report.degraded = true;
                 continue;
             }
-            // Read before the walk: a row that the watcher or a class switch adds
-            // during the walk is not missing, although the walk did not see it.
-            let Ok(before) = self
-                .store
-                .read()
-                .and_then(|snapshot| snapshot.file_rel_paths(&root.id))
-            else {
-                report.failed = Some(JobErrorKind::Store);
-                report.degraded = true;
-                continue;
-            };
-            let before: HashSet<String> = before.into_iter().collect();
-            let walk = walk_root(
-                &root_path,
-                &exclusions,
-                self.config.parallelism,
-                self.code_indexing.load(Ordering::Acquire),
-                self.image_ocr.load(Ordering::Acquire),
-                &cancel,
-                &self.scanned,
-                &self.pause,
-            );
-            if walk.root_unavailable {
+            let Ok(walk) = self.walk(&root, &exclusions, &cancel) else {
                 report.failed = Some(JobErrorKind::Io);
                 report.degraded = true;
                 continue;
-            }
+            };
+            self.scanned.fetch_add(walk.scanned, Ordering::Relaxed);
             if cancel.load(Ordering::SeqCst) {
                 report.cancelled = true;
                 break 'roots;
@@ -654,7 +655,6 @@ impl ReconcileCoordinator {
             };
             let applied = self.apply_root(
                 &root,
-                &before,
                 &stored,
                 &walk,
                 generation,
@@ -663,9 +663,16 @@ impl ReconcileCoordinator {
                 &mut batches,
                 &mut report,
             );
-            if applied.is_err() {
-                report.failed = Some(JobErrorKind::Store);
+            if let Err(error) = &applied {
+                report.failed = Some(match error {
+                    IndexerError::Io(_) => JobErrorKind::Io,
+                    _ => JobErrorKind::Store,
+                });
                 report.degraded = true;
+                if self.no_room() {
+                    // The other roots would not find any either.
+                    break;
+                }
             }
             if cancel.load(Ordering::SeqCst) {
                 report.cancelled = true;
@@ -691,6 +698,46 @@ impl ReconcileCoordinator {
         report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.finish(report);
         report
+    }
+
+    /// Walk one root. The reconcile and a manual reindex see a folder in the
+    /// same way (SPEC-0007 §5.6).
+    ///
+    /// # Errors
+    ///
+    /// The folder is out of reach. Nothing is known about its files then, so its
+    /// entries stay (SPEC-0007-R73).
+    pub(super) fn walk(
+        &self,
+        root: &Root,
+        exclusions: &RootExclusions,
+        cancel: &AtomicBool,
+    ) -> std::io::Result<WalkResult> {
+        let span = tracing::info_span!("index.scan", files = tracing::field::Empty);
+        let _entered = span.enter();
+        let rules = WalkRules {
+            root: Path::new(&root.path),
+            exclusions,
+            code_indexing: self.code_indexing.load(Ordering::Acquire),
+            image_ocr: self.image_ocr.load(Ordering::Acquire),
+        };
+        let walk = walk_root(&rules, self.config.parallelism, cancel, &self.pause)?;
+        span.record("files", walk.files.len());
+        if !walk.unreadable.is_empty() {
+            tracing::warn!(
+                folders = walk.unreadable.len(),
+                "folders that cannot be read keep their entries"
+            );
+        }
+        Ok(walk)
+    }
+
+    /// Note how the walk of a manual reindex ended: it is the last scan of
+    /// [`Self::state`] like any other.
+    pub(super) fn note_reindex(&self, failed: Option<JobErrorKind>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.failed = failed;
+        }
     }
 
     /// The per-root extractor upgrade sweep (SPEC-0007-R62, ADR-0091).
@@ -754,10 +801,8 @@ impl ReconcileCoordinator {
             if cancel.load(Ordering::SeqCst) {
                 return Ok(());
             }
-            self.store
-                .writer()
-                .submit(WriteCommand::EnqueueJobs(batch.to_vec()))?
-                .wait()?;
+            let control = self.governor.control();
+            queue_jobs(&self.store, control, batch.to_vec(), None)?;
             report.enqueued += u64::try_from(batch.len()).unwrap_or(u64::MAX);
             std::thread::yield_now();
         }
@@ -787,17 +832,13 @@ impl ReconcileCoordinator {
     }
 
     fn active_generation(&self) -> Option<GenerationId> {
-        let snapshot = self.store.read().ok()?;
-        let text = snapshot.text()?;
-        text.space_key.as_ref()?;
-        Some(text.generation)
+        active_text(&self.store.read().ok()?)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn apply_root(
         &self,
         root: &Root,
-        before: &HashSet<String>,
         stored: &[ReconcileFile],
         walk: &WalkResult,
         generation: Option<GenerationId>,
@@ -812,38 +853,41 @@ impl ReconcileCoordinator {
         for file in stored {
             stored_by_path.insert(file.path.as_str(), file);
         }
-        let mut seen: HashSet<&str> = HashSet::with_capacity(walk.files.len());
         let mut created: Vec<&ObservedFile> = Vec::new();
         let mut modified: Vec<&ObservedFile> = Vec::new();
+        let mut unread = unread_jobs(&self.store.read()?, &root.id, now)?;
+        let mut again: Vec<NewJob> = Vec::new();
         for file in &walk.files {
-            seen.insert(file.path.as_str());
             match stored_by_path.get(file.path.as_str()) {
                 Some(committed) if signature_matches(committed, file) => {
                     report.unchanged += 1;
+                    again.extend(unread.remove(&file.rel_path).unwrap_or_default());
                 }
                 Some(_) => modified.push(file),
                 None => created.push(file),
             }
         }
 
-        // Rows from before the walk that it did not see, except under an
-        // unreadable directory: an unavailable volume is degraded, never emptied
-        // (SPEC-0007 §7 Q11).
-        let missing: Vec<&ReconcileFile> = stored
-            .iter()
-            .filter(|file| !seen.contains(file.path.as_str()))
-            .filter(|file| before.contains(&file.rel_path))
-            .filter(|file| !is_unread(&file.path, &walk.unreadable))
-            .collect();
-
+        let missing = walk.missing(stored);
         let (paired, still_created, after_rename) =
             self.apply_renames(&root.id, &missing, created, generation, now, report)?;
         created = still_created;
-        let removed = missing
-            .iter()
+        let missing: Vec<String> = missing
+            .into_iter()
             .filter(|file| !paired.contains(&file.file_id))
-            .copied()
-            .collect::<Vec<_>>();
+            .map(|file| file.rel_path.clone())
+            .collect();
+        // Before the new jobs: a folder can have taken the name of a file, and
+        // the removal of a path reaches what is below it.
+        let removed = remove_files(
+            &self.store,
+            self.governor.control(),
+            root,
+            &missing,
+            &walk.files,
+            || !cancel.load(Ordering::SeqCst),
+        )?;
+        report.removed += u64::try_from(removed).unwrap_or(u64::MAX);
         report.created += u64::try_from(created.len()).unwrap_or(u64::MAX);
         report.modified += u64::try_from(modified.len()).unwrap_or(u64::MAX);
 
@@ -859,16 +903,15 @@ impl ReconcileCoordinator {
             ));
         }
         jobs.extend(after_rename);
+        jobs.extend(again);
 
         for batch in jobs.chunks(self.config.batch_size.max(1)) {
             if cancel.load(Ordering::SeqCst) {
                 report.cancelled = true;
                 return Ok(());
             }
-            self.store
-                .writer()
-                .submit(WriteCommand::EnqueueJobs(batch.to_vec()))?
-                .wait()?;
+            let control = self.governor.control();
+            queue_jobs(&self.store, control, batch.to_vec(), None)?;
             report.enqueued += u64::try_from(batch.len()).unwrap_or(u64::MAX);
             *batches += 1;
             maybe_abort_after_batch(*batches);
@@ -878,33 +921,6 @@ impl ReconcileCoordinator {
                 return Ok(());
             }
             std::thread::yield_now();
-        }
-
-        for file in removed {
-            if cancel.load(Ordering::SeqCst) {
-                report.cancelled = true;
-                return Ok(());
-            }
-            for job in self
-                .store
-                .read()?
-                .job_ids_for_path(&root.id, &file.rel_path)?
-            {
-                self.store
-                    .writer()
-                    .submit(WriteCommand::FinishJob {
-                        id: job,
-                        outcome: seeky_core::JobOutcome::Skipped {
-                            reason: JobErrorKind::Vanished,
-                        },
-                    })?
-                    .wait()?;
-            }
-            self.store
-                .writer()
-                .submit(WriteCommand::DeleteFile(file.file_id))?
-                .wait()?;
-            report.removed += 1;
         }
         Ok(())
     }
@@ -949,8 +965,12 @@ impl ReconcileCoordinator {
                 still_created.push(file);
                 continue;
             };
+            if std::fs::symlink_metadata(&file.path).is_err() {
+                // Renamed again, or deleted, since the walk saw it. The watcher
+                // follows it.
+                continue;
+            }
             let old = candidates.remove(position);
-            paired.insert(old.file_id);
             // Read before the rename takes the ended jobs away from the old
             // path.
             let jobs = jobs_for(
@@ -961,19 +981,27 @@ impl ReconcileCoordinator {
                 generation,
                 now,
             );
-            waiting.extend(jobs_to_arm_again(
-                &self.store.read()?,
-                (root_id, &old.rel_path),
-                jobs,
-            )?);
-            self.store
+            let to_arm = jobs_to_arm_again(&self.store.read()?, (root_id, &old.rel_path), jobs)?;
+            let renamed = self
+                .store
                 .writer()
                 .submit(WriteCommand::RenameFile {
                     id: old.file_id,
                     rel_path: file.rel_path.clone(),
                     path: file.path.clone(),
                 })?
-                .wait()?;
+                .wait();
+            match renamed {
+                Ok(_) => {}
+                Err(StoreError::NotFound(EntityKind::File)) => {
+                    // The watcher removed the old name first.
+                    still_created.push(file);
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            }
+            paired.insert(old.file_id);
+            waiting.extend(to_arm);
             report.renamed += 1;
         }
         Ok((paired, still_created, waiting))
@@ -987,7 +1015,7 @@ impl ReconcileCoordinator {
         if let Ok(mut state) = self.state.lock() {
             state.failed = report.failed;
             state.last = Some(report);
-            if stopping {
+            if stopping || self.no_room() {
                 state.queued = None;
             }
             // Hand a queued request to the spawn thread without a gap, so
@@ -1091,6 +1119,49 @@ pub(super) fn jobs_to_arm_again(
     Ok(again)
 }
 
+/// The text generation that answers queries, once it has a vector space.
+pub(super) fn active_text(snapshot: &ReadSnapshot) -> Option<GenerationId> {
+    let text = snapshot.text()?;
+    text.space_key.as_ref()?;
+    Some(text.generation)
+}
+
+/// Jobs by the path of their file.
+pub(super) type JobsByPath = HashMap<String, Vec<NewJob>>;
+
+/// What a walk asks again of the files that it finds as they were. The last job
+/// could not reach the file, its disk, or the database, and nothing about the
+/// file changes when that is over (SPEC-0007-R75).
+pub(super) fn unread_jobs(
+    snapshot: &ReadSnapshot,
+    root_id: &str,
+    now_ms: i64,
+) -> Result<JobsByPath, StoreError> {
+    let active = active_text(snapshot);
+    let mut by_path = JobsByPath::new();
+    for job in snapshot.unread_jobs(root_id)? {
+        let (path, trigger) = (&job.rel_path, job.trigger);
+        // The trigger stays: it says whether the pages of a scan may be old
+        // (SPEC-0009-R33).
+        let band = seeky_core::band_for_change(trigger, now_ms, None, None);
+        let jobs = by_path.entry(path.0.clone()).or_default();
+        if job.lane == Lane::Fast {
+            jobs.extend(jobs_for(root_id, path, trigger, band, active, now_ms));
+        } else {
+            jobs.push(NewJob {
+                root_id: root_id.to_string(),
+                rel_path: path.clone(),
+                lane: job.lane,
+                trigger,
+                priority: band,
+                generation: job.generation,
+                enqueued_at_ms: now_ms,
+            });
+        }
+    }
+    Ok(by_path)
+}
+
 /// One semantic-lane job for a path, with no fast job (SPEC-0009-R14).
 ///
 /// R14's re-enqueue adds no scheduler rule: the row is the semantic half of
@@ -1185,112 +1256,134 @@ fn signature_matches(committed: &ReconcileFile, observed: &ObservedFile) -> bool
 /// A test-only process abort after a committed reconcile batch, mirroring the
 /// store's crash-test fail points (SPEC-0007 §6.1, R37).
 fn maybe_abort_after_batch(batch: u64) {
-    if cfg!(debug_assertions)
-        && let Ok(value) = std::env::var("SEEKY_RECONCILE_ABORT_AFTER_BATCH")
-        && value.parse::<u64>().ok() == Some(batch)
-    {
+    let asked = seeky_core::development_variable("SEEKY_RECONCILE_ABORT_AFTER_BATCH");
+    if asked.is_some_and(|asked| asked == *batch.to_string()) {
         std::process::abort();
     }
 }
 
-/// Fails for a root that is not there or is not a folder. Such a root is not
-/// walked, and nothing of it is removed (SPEC-0007 §7 Q11).
-pub(crate) fn check_root(root_path: &Path) -> std::io::Result<()> {
-    if std::fs::metadata(root_path)?.is_dir() {
-        Ok(())
-    } else {
-        Err(std::io::ErrorKind::NotADirectory.into())
-    }
+/// What a walk takes in below one root.
+struct WalkRules<'a> {
+    root: &'a Path,
+    exclusions: &'a RootExclusions,
+    code_indexing: bool,
+    image_ocr: bool,
 }
 
-/// Whether a walk could not look where `path` is. The file of such a row is not
-/// missing (SPEC-0007 §7 Q11).
-pub(crate) fn is_unread(path: &str, unreadable: &[PathBuf]) -> bool {
-    unreadable
-        .iter()
-        .any(|folder| Path::new(path).starts_with(folder))
+/// What the listing of one folder gave. The default is a folder that could not
+/// be opened.
+#[derive(Default)]
+struct Listing {
+    files: Vec<ObservedFile>,
+    entries: u64,
+    /// Every entry was seen. After an error nothing is known about the rest.
+    complete: bool,
+}
+
+impl WalkRules<'_> {
+    /// Read the entries of one folder; `enter` gets each folder to walk next.
+    fn list(
+        &self,
+        entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
+        cancel: &AtomicBool,
+        mut enter: impl FnMut(PathBuf),
+    ) -> Listing {
+        let mut listing = Listing {
+            complete: true,
+            ..Listing::default()
+        };
+        for entry in entries {
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(entry) = entry else {
+                listing.complete = false;
+                break;
+            };
+            listing.entries += 1;
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let relative = crate::indexer::relative_rel_path(self.root, &path);
+            if self
+                .exclusions
+                .excludes_found(relative.as_str(), file_type.is_dir())
+            {
+                continue;
+            }
+            if file_type.is_dir() {
+                if !entry
+                    .metadata()
+                    .is_ok_and(|metadata| crate::indexer::is_hidden_metadata(&metadata))
+                {
+                    enter(path);
+                }
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(class) = super::ingress::class_of_rel_path(relative.as_str()) else {
+                continue;
+            };
+            if (class == super::ingress::FileClass::Code && !self.code_indexing)
+                || (class == super::ingress::FileClass::Image && !self.image_ocr)
+            {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if crate::indexer::is_hidden_metadata(&metadata) {
+                continue;
+            }
+            listing.files.push(ObservedFile {
+                path: path.to_string_lossy().to_string(),
+                rel_path: relative.as_str().to_string(),
+                signature: FileSignature::from_metadata(&metadata),
+                file_key: FileKey::of_metadata(&metadata),
+            });
+        }
+        listing
+    }
 }
 
 /// Walk one root with bounded parallelism and no store lock held (SPEC-0007
-/// §5.6 steps 1-2).
-#[allow(clippy::too_many_arguments)]
+/// §5.6 steps 1-2). An error means that the root itself is out of reach.
 fn walk_root(
-    root_path: &Path,
-    exclusions: &RootExclusions,
+    rules: &WalkRules<'_>,
     parallelism: usize,
-    code_indexing: bool,
-    image_ocr: bool,
     cancel: &AtomicBool,
-    scanned: &AtomicU64,
     pause: &PauseGate,
-) -> WalkResult {
-    let mut result = WalkResult::default();
-    if check_root(root_path).is_err() {
-        result.root_unavailable = true;
-        return result;
-    }
-    let workers = parallelism.clamp(1, 32);
+) -> std::io::Result<WalkResult> {
+    check_in_reach(rules.root)?;
     let queue = Mutex::new(QueueState {
-        dirs: VecDeque::from([root_path.to_path_buf()]),
+        dirs: VecDeque::from([rules.root.to_path_buf()]),
         active: 0,
     });
     let ready = Condvar::new();
-    let files = Mutex::new(Vec::new());
-    let unreadable = Mutex::new(Vec::new());
-    let scanned_count = Mutex::new(0_u64);
-    let root = root_path.to_path_buf();
-
+    let found = Mutex::new(WalkResult::default());
     std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let queue = &queue;
-            let ready = &ready;
-            let files = &files;
-            let unreadable = &unreadable;
-            let scanned_count = &scanned_count;
-            let root = &root;
-            scope.spawn(move || {
-                walk_worker(
-                    root,
-                    exclusions,
-                    queue,
-                    ready,
-                    files,
-                    unreadable,
-                    scanned_count,
-                    cancel,
-                    code_indexing,
-                    image_ocr,
-                    pause,
-                );
-            });
+        for _ in 0..parallelism.clamp(1, 32) {
+            scope.spawn(|| walk_worker(rules, &queue, &ready, &found, cancel, pause));
         }
     });
-
-    result.files = files
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    result.unreadable = unreadable
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    result.scanned = scanned_count
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    scanned.fetch_add(result.scanned, Ordering::Relaxed);
+    let mut result = found.into_inner().unwrap_or_else(PoisonError::into_inner);
+    // The threads end in any order, and the same folder has to give the same index
+    // each time.
     result
+        .files
+        .sort_unstable_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(result)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn walk_worker(
-    root: &Path,
-    exclusions: &RootExclusions,
+    rules: &WalkRules<'_>,
     queue: &Mutex<QueueState>,
     ready: &Condvar,
-    files: &Mutex<Vec<ObservedFile>>,
-    unreadable: &Mutex<Vec<PathBuf>>,
-    scanned_count: &Mutex<u64>,
+    found: &Mutex<WalkResult>,
     cancel: &AtomicBool,
-    code_indexing: bool,
-    image_ocr: bool,
     pause: &PauseGate,
 ) {
     loop {
@@ -1318,90 +1411,26 @@ fn walk_worker(
                 state = waited.0;
             }
         };
-        let mut local = Vec::new();
-        let mut local_count = 0_u64;
-        let mut local_unreadable = Vec::new();
-        match std::fs::read_dir(&directory) {
-            Ok(entries) => {
-                for entry in entries {
-                    let Ok(entry) = entry else {
-                        local_unreadable.push(directory.clone());
-                        continue;
-                    };
-                    if cancel.load(Ordering::SeqCst) {
-                        break;
+        let listing = std::fs::read_dir(&directory)
+            .map(|entries| {
+                rules.list(entries, cancel, |folder| {
+                    if let Ok(mut state) = queue.lock() {
+                        state.dirs.push_back(folder);
+                        drop(state);
+                        ready.notify_one();
                     }
-                    local_count += 1;
-                    let path = entry.path();
-                    let Ok(file_type) = entry.file_type() else {
-                        local_unreadable.push(path);
-                        continue;
-                    };
-                    let relative = crate::indexer::relative_rel_path(root, &path);
-                    if exclusions.excludes_found(relative.as_str(), file_type.is_dir()) {
-                        continue;
-                    }
-                    if file_type.is_dir() {
-                        if !entry
-                            .metadata()
-                            .is_ok_and(|metadata| crate::indexer::is_hidden_metadata(&metadata))
-                        {
-                            let Ok(mut state) = queue.lock() else {
-                                return;
-                            };
-                            state.dirs.push_back(path);
-                            drop(state);
-                            ready.notify_one();
-                        }
-                        continue;
-                    }
-                    if !file_type.is_file() {
-                        continue;
-                    }
-                    let Some(class) = super::ingress::class_of_rel_path(relative.as_str()) else {
-                        continue;
-                    };
-                    if (class == super::ingress::FileClass::Code && !code_indexing)
-                        || (class == super::ingress::FileClass::Image && !image_ocr)
-                    {
-                        continue;
-                    }
-                    let metadata = match entry.metadata() {
-                        Ok(metadata) => metadata,
-                        Err(error) => {
-                            if error.kind() != std::io::ErrorKind::NotFound {
-                                local_unreadable.push(path);
-                            }
-                            continue;
-                        }
-                    };
-                    if crate::indexer::is_hidden_metadata(&metadata) {
-                        continue;
-                    }
-                    local.push(ObservedFile {
-                        path: path.to_string_lossy().to_string(),
-                        rel_path: relative.as_str().to_string(),
-                        signature: FileSignature::from_metadata(&metadata),
-                        file_key: FileKey::of_metadata(&metadata),
-                    });
-                }
+                })
+            })
+            .unwrap_or_default();
+        let entries = listing.entries;
+        if let Ok(mut found) = found.lock() {
+            found.files.extend(listing.files);
+            found.scanned += entries;
+            if !listing.complete {
+                found.unreadable.insert(directory);
             }
-            Err(_) => local_unreadable.push(directory.clone()),
         }
-        if !local.is_empty()
-            && let Ok(mut files) = files.lock()
-        {
-            files.extend(local);
-        }
-        if !local_unreadable.is_empty()
-            && let Ok(mut unreadable) = unreadable.lock()
-        {
-            unreadable.extend(local_unreadable);
-        }
-        if let Ok(mut count) = scanned_count.lock() {
-            *count += local_count;
-        }
-        pause.tick(local_count);
+        pause.tick(entries);
         {
             let Ok(mut state) = queue.lock() else {
                 return;
@@ -1416,6 +1445,7 @@ fn walk_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seeky_core::{Lane, PauseReason};
 
     // SPEC-0007-R29: no journal is enabled by default; the walk is the only
     // reconcile path in this build.
@@ -1427,28 +1457,188 @@ mod tests {
         assert_eq!(config.full_walk_every_hours, 168);
     }
 
-    fn coordinator(store: Store, control: crate::indexing::Control) -> Arc<ReconcileCoordinator> {
-        use crate::indexing::{Clock, CpuOnlyProvider, SystemPower};
-        use seeky_core::GovernorCeilings;
-        let events = Arc::new(EventBus::default());
-        let clock: Arc<dyn Clock> = Arc::new(crate::indexing::FakeClock::new(1_000));
-        let governor = Governor::new(
-            GovernorCeilings::default(),
-            Arc::new(SystemPower),
-            Arc::new(CpuOnlyProvider),
-            events.clone(),
-            control,
-            clock.clone(),
-            false,
-        );
-        ReconcileCoordinator::new(
-            store,
-            governor,
-            events,
-            clock,
-            ReconcileConfig::default(),
-            Arc::new(AtomicBool::new(false)),
-        )
+    /// A coordinator over an empty store in a folder of its own.
+    struct Scratch {
+        dir: PathBuf,
+        store: Store,
+        control: crate::indexing::Control,
+        coordinator: Arc<ReconcileCoordinator>,
+    }
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            use crate::indexing::{Clock, Control, CpuOnlyProvider, SystemPower};
+            let dir =
+                std::env::temp_dir().join(format!("seeky-reconcile-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("docs")).expect("scratch dir");
+            let store = Store::open(
+                seeky_store::StoreConfig::new(dir.join("data")),
+                Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+            )
+            .expect("store");
+            let events = Arc::new(EventBus::default());
+            let control = Control::new();
+            let clock: Arc<dyn Clock> = Arc::new(crate::indexing::FakeClock::new(1_000));
+            let governor = Governor::new(
+                seeky_core::GovernorCeilings::default(),
+                Arc::new(SystemPower),
+                Arc::new(CpuOnlyProvider),
+                events.clone(),
+                control.clone(),
+                clock.clone(),
+                false,
+            );
+            let coordinator = ReconcileCoordinator::new(
+                store.clone(),
+                governor,
+                events,
+                clock,
+                ReconcileConfig::default(),
+                Arc::new(AtomicBool::new(false)),
+            );
+            Self {
+                dir,
+                store,
+                control,
+                coordinator,
+            }
+        }
+
+        /// A file with the given name in the scratch folder, as a walk sees it,
+        /// with an identity that every system gives here.
+        fn seen(&self, name: &str) -> ObservedFile {
+            ObservedFile {
+                path: self.dir.join("docs").join(name).display().to_string(),
+                rel_path: name.into(),
+                signature: FileSignature {
+                    size: 10,
+                    modified_ns: 1_700_000_000_000_000_000,
+                },
+                file_key: Some(FileKey([7; 16])),
+            }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = self.store.clone().shutdown();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// As if a thread were in the middle of a run.
+    fn pretend_to_run(coordinator: &ReconcileCoordinator, queued: Option<ReconcileScope>) {
+        let mut state = coordinator.state.lock().expect("state");
+        state.running = true;
+        state.thread_active = true;
+        state.queued = queued;
+    }
+
+    // SPEC-0007-R33, R64: a run that was queued behind the one that a shutdown cancels
+    // or that a full disk ends does not start. After the full disk one follows.
+    #[test]
+    fn a_queued_run_is_dropped_when_the_engine_stops() {
+        for (what, dropped) in [("goes on", false), ("stops", true), ("full", true)] {
+            let scratch = Scratch::new(&format!("stop-{what}"));
+            let coordinator = &scratch.coordinator;
+            pretend_to_run(coordinator, Some(ReconcileScope::All));
+            if what == "stops" {
+                scratch.control.stop();
+            } else if what == "full" {
+                let governor = &coordinator.governor;
+                governor.add_lane_pause_and_emit(Lane::Fast, PauseReason::DiskFull);
+            }
+            coordinator.finish(ReconcileReport::default());
+            assert_eq!(coordinator.claim_queued().is_none(), dropped, "{what}");
+        }
+    }
+
+    // SPEC-0007 §5.6: a run that waits for the end of a pause covers every folder. One
+    // that starts first for a single folder does not take that away.
+    #[test]
+    fn a_run_that_waits_for_the_end_of_a_pause_is_not_lost() {
+        let scratch = Scratch::new("deferred");
+        let coordinator = &scratch.coordinator;
+        let mode = |mode| coordinator.governor.set_mode(mode).expect("mode");
+        let deferred = || coordinator.state.lock().expect("state").deferred;
+        let one = ReconcileScope::Root("one".into());
+        mode(GovernorMode::Paused);
+        coordinator.spawn(ReconcileScope::All);
+        assert!(deferred());
+        mode(GovernorMode::Default);
+        let _ = coordinator.run_blocking(&one);
+        assert!(deferred(), "it still waits");
+        let _ = coordinator.run_blocking(&ReconcileScope::All);
+        assert!(!deferred(), "every folder was looked at");
+
+        mode(GovernorMode::Paused);
+        coordinator.spawn(one.clone());
+        assert!(deferred());
+        mode(GovernorMode::Default);
+        pretend_to_run(coordinator, None);
+        coordinator.spawn(one);
+        coordinator.finish(ReconcileReport::default());
+        assert_eq!(coordinator.claim_queued(), Some(ReconcileScope::All));
+        assert!(!deferred(), "this run takes its place");
+    }
+
+    // SPEC-0007-R73: when the listing of a folder ends with an error, the files
+    // that it did not show are unknown, not missing.
+    #[test]
+    fn a_listing_that_ends_with_an_error_is_not_complete() {
+        let scratch = Scratch::new("listing");
+        let folder = scratch.dir.join("docs");
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(folder.join(name), "text").expect("file");
+        }
+        let rules = WalkRules {
+            root: &folder,
+            exclusions: &RootExclusions::default(),
+            code_indexing: false,
+            image_ocr: false,
+        };
+        let list = |broken: Option<std::io::Error>| {
+            let entries = std::fs::read_dir(&folder).expect("folder");
+            let entries = entries.chain(broken.map(Err));
+            rules.list(entries, &AtomicBool::new(false), |_| {})
+        };
+        let whole = list(None);
+        assert!(whole.complete);
+        assert_eq!(whole.files.len(), 2);
+        let broken = list(Some(std::io::ErrorKind::Other.into()));
+        assert!(!broken.complete);
+        assert_eq!(broken.files.len(), 2, "what it did show counts");
+    }
+
+    // SPEC-0007 §5.6: the same folder gives its files in the same order, the order of
+    // their paths, however many threads walk it.
+    #[test]
+    fn a_walk_gives_its_files_in_the_order_of_their_paths() {
+        let scratch = Scratch::new("order");
+        let folder = scratch.dir.join("docs");
+        let files = ["a.txt", "b/1.txt", "b/a/2.txt", "c.txt", "d/3.txt", "e.txt"];
+        for name in files {
+            let path = folder.join(name);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            std::fs::write(path, "text").expect("file");
+        }
+        let rules = WalkRules {
+            root: &folder,
+            exclusions: &RootExclusions::default(),
+            code_indexing: false,
+            image_ocr: false,
+        };
+        for threads in [1, 8] {
+            let cancel = AtomicBool::new(false);
+            let walk = walk_root(&rules, threads, &cancel, &PauseGate::default()).expect("walk");
+            let found: Vec<&str> = walk
+                .files
+                .iter()
+                .map(|file| file.rel_path.as_str())
+                .collect();
+            assert_eq!(found, files, "threads: {threads}");
+        }
     }
 
     // SPEC-0007-R23, R28, R52: a rename that reconcile finds arms only the jobs
@@ -1460,17 +1650,8 @@ mod tests {
         use seeky_core::JobOutcome;
         use seeky_store::WriteCommand;
 
-        let dir = std::env::temp_dir().join(format!(
-            "seeky-reconcile-rename-jobs-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("corpus")).expect("scratch dir");
-        let store = Store::open(
-            seeky_store::StoreConfig::new(dir.join("data")),
-            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
-        )
-        .expect("store");
+        let scratch = Scratch::new("rename-jobs");
+        let (dir, store) = (&scratch.dir, &scratch.store);
         let submit = |command| {
             store
                 .writer()
@@ -1480,7 +1661,7 @@ mod tests {
                 .expect("write");
         };
         submit(WriteCommand::AddRoot {
-            path: dir.join("corpus").to_string_lossy().to_string(),
+            path: dir.join("docs").to_string_lossy().to_string(),
         });
         let root = store.read().expect("read").list_roots().expect("roots")[0].clone();
 
@@ -1509,7 +1690,7 @@ mod tests {
         ];
         let mut walk = WalkResult::default();
         for (key, (name, of_fast, of_semantic)) in (1_u8..).zip(&before) {
-            let old = dir.join("corpus").join(format!("{name}.txt"));
+            let old = dir.join("docs").join(format!("{name}.txt"));
             std::fs::write(&old, name).expect("file");
             let metadata = std::fs::metadata(&old).expect("metadata");
             let prepared = crate::indexer::file_row(&old, &metadata);
@@ -1544,7 +1725,7 @@ mod tests {
                     });
                 }
             }
-            let new = dir.join("corpus").join(format!("{name}-new.txt"));
+            let new = dir.join("docs").join(format!("{name}-new.txt"));
             std::fs::rename(&old, &new).expect("rename");
             let mut signature = FileSignature::from_metadata(&metadata);
             if *name == "changed" {
@@ -1558,17 +1739,16 @@ mod tests {
             });
         }
 
-        let coordinator = coordinator(store.clone(), crate::indexing::Control::new());
         let stored = store
             .read()
             .expect("read")
             .reconcile_files(&root.id)
             .expect("stored files");
         let mut report = ReconcileReport::default();
-        coordinator
+        scratch
+            .coordinator
             .apply_root(
                 &root,
-                &stored.iter().map(|file| file.rel_path.clone()).collect(),
                 &stored,
                 &walk,
                 Some(GenerationId(1)),
@@ -1596,44 +1776,36 @@ mod tests {
         assert_eq!(after("empty"), [kept, kept]);
         assert_eq!(after("gone"), [waits, kept]);
         assert_eq!(after("changed"), [waits, waits]);
-        drop(snapshot);
-        store.shutdown().expect("shutdown");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // SPEC-0007-R64: a run that was queued behind the one a shutdown cancels
-    // does not start.
+    // SPEC-0007-R28: a walk is old news when its renames are applied. A row
+    // that the watcher removed meanwhile does not fail the run, and a file that
+    // has moved on is left to the watcher.
     #[test]
-    fn a_queued_run_is_dropped_when_the_engine_stops() {
-        use crate::indexing::Control;
-        for stops in [false, true] {
-            let dir = std::env::temp_dir().join(format!(
-                "seeky-reconcile-stop-{stops}-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("scratch dir");
-            let store = Store::open(
-                seeky_store::StoreConfig::new(dir.join("data")),
-                Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
-            )
-            .expect("store");
-            let control = Control::new();
-            let coordinator = coordinator(store.clone(), control.clone());
-            {
-                let mut state = coordinator.state.lock().expect("state");
-                state.running = true;
-                state.thread_active = true;
-                state.queued = Some(ReconcileScope::All);
-            }
-            if stops {
-                control.stop();
-            }
-            coordinator.finish(ReconcileReport::default());
-            assert_eq!(coordinator.claim_queued().is_none(), stops);
-            store.shutdown().expect("shutdown");
-            let _ = std::fs::remove_dir_all(&dir);
-        }
+    fn a_rename_that_is_old_news_does_not_fail_the_run() {
+        let scratch = Scratch::new("rename");
+        let gone = ReconcileFile {
+            file_id: FileId(99),
+            path: scratch.seen("old.txt").path,
+            rel_path: "old.txt".into(),
+            size: 10,
+            modified_ns: 1_700_000_000_000_000_000,
+            file_key: Some(FileKey([7; 16]).to_hex()),
+        };
+        let seen = scratch.seen("new.txt");
+        let mut report = ReconcileReport::default();
+        let mut apply = || {
+            scratch
+                .coordinator
+                .apply_renames("root", &[&gone], vec![&seen], None, 0, &mut report)
+                .map(|(paired, created, waiting)| (paired.len(), created.len(), waiting.len()))
+        };
+        // The file is not there any more: there is nothing to do.
+        assert!(matches!(apply(), Ok((0, 0, 0))));
+        // It is there, and the row of its old name is not: a new file.
+        std::fs::write(&seen.path, "0123456789").expect("file");
+        assert!(matches!(apply(), Ok((0, 1, 0))));
+        assert_eq!(report.renamed, 0);
     }
 
     // SPEC-0007-R28: the persisted identity is the rename signal; without it,

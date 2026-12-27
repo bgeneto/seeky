@@ -740,7 +740,7 @@ impl Governor {
         previous
     }
 
-    fn emit_lane_pauses(&self) {
+    pub(super) fn emit_lane_pauses(&self) {
         self.control.wake();
         let reasons = self.lane_pauses();
         for lane in [Lane::Fast, Lane::Semantic, Lane::Visual] {
@@ -1525,7 +1525,7 @@ mod tests {
         governor.observe_memory(ceiling.saturating_add(1024));
         assert_eq!(governor.lane_pauses()[1], Some(PauseReason::MemoryPressure));
 
-        // Simulate disk_loop setting DiskFull and then clearing DiskFull on retry.
+        // The disk is full, and then there is room again.
         governor.add_lane_pause_and_emit(Lane::Semantic, PauseReason::DiskFull);
         assert_eq!(governor.lane_pauses()[1], Some(PauseReason::DiskFull));
 

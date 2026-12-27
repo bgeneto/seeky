@@ -770,6 +770,29 @@ mod tests {
     }
 
     #[test]
+    fn rounding_a_score_moves_no_result() {
+        // SPEC-0010-R8, SPEC-0002-R18: both show 1.0, and the one with the
+        // higher score stays first, although its ID is the higher one.
+        let pass = Pass::new(false, &[]);
+        let built = build_hits(
+            vec![
+                (context(2, "b", 0).into(), 1.0),
+                (context(1, "a", 0).into(), 0.9999),
+            ],
+            "any",
+            &sources(),
+            &pass.pass(),
+        )
+        .expect("hits");
+        let shown: Vec<_> = built
+            .hits
+            .iter()
+            .map(|hit| (hit.doc_id.as_str(), hit.score))
+            .collect();
+        assert_eq!(shown, vec![("b", 1.0), ("a", 1.0)]);
+    }
+
+    #[test]
     fn non_finite_fused_score_is_a_typed_error() {
         // SPEC-0010-R56.
         let pass = Pass::new(true, &["any"]);

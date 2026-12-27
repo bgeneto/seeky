@@ -247,6 +247,9 @@ pub(crate) fn storage_event(event: &StorageEvent) {
             kind = ?kind,
             "index instance invalid; it will be rebuilt"
         ),
+        StorageEvent::PageVersionsReady => {
+            tracing::info!(event = "store.page_versions_ready", "store upgraded");
+        }
     }
 }
 
@@ -750,6 +753,9 @@ pub(crate) mod capture {
 
     /// Run `body` with a capture installed on this thread.
     pub(crate) fn capture(body: impl FnOnce()) -> Vec<Captured> {
+        // With a single subscriber, `tracing` asks only the thread that first meets a
+        // log line whether anybody listens, and another test can be the first.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
         let recorder = Recorder::default();
         let subscriber = tracing_subscriber::registry().with(recorder.clone());
         tracing::subscriber::with_default(subscriber, body);

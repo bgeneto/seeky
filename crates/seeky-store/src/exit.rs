@@ -68,7 +68,8 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::CommitEmbeddings { .. }
         | WriteCommand::CacheEmbeddings { .. }
         | WriteCommand::CommitOcr(_)
-        | WriteCommand::BackfillOcrDocContext(_)
+        | WriteCommand::RepairOcrDocContext(_)
+        | WriteCommand::MarkOcrDocContextRepaired
         | WriteCommand::PrepareEncodingBackfill { .. }
         | WriteCommand::MarkEncodingBackfillDone
         | WriteCommand::MarkShortDocumentBackfillDone
@@ -80,10 +81,10 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::MoveFile { .. }
         | WriteCommand::RenamePrefix { .. }
         | WriteCommand::RecordRootExtractRecipes { .. }
-        | WriteCommand::PruneMissing { .. }
         | WriteCommand::PruneJobs { .. }
         | WriteCommand::PruneDeadRows
         | WriteCommand::RemoveDataVectors { .. }
+        | WriteCommand::UpgradeSchema
         | WriteCommand::FinishJob { .. }
         | WriteCommand::DeferJob { .. }
         | WriteCommand::ReleaseDeferredJobs { .. }

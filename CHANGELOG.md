@@ -44,7 +44,7 @@ lines, the oldest released versions move to
 - The text of files is searched for whole words, in singular and plural, in Portuguese and English: `contratos` also finds `contrato`, and `ata` no longer finds `atacado`. A word that you are still typing, or that no file has, is found by its start as before.
 - The text shown for a result marks what the search found: singular and plural, codes in every spelling, and never a part of a longer word. It is also chosen by these words.
 - Names of files and folders are searched by the same words as the text: `contratos` finds `contrato.pdf`, `nota fiscal` finds `NotaFiscal123.xml`, `xt 6578` finds `XT-6578.pdf`, and `de` or `the` count for nothing. After Enter, `ata` no longer finds `atacado` when another name has the word itself.
-- A better passage of a document no longer moves the selection or closes the preview, and no other row is selected when a document leaves the list.
+- Another passage of a document no longer moves the selection or closes the preview, and no other row is selected when a document leaves the list.
 - Filters apply as soon as you choose them, dates are days of your own clock, and an invalid value is explained. A filter that you type (`ext:pdf`, `hoje`) also shows as a chip that you can remove.
 - While new results are on their way, the old rows are dimmed and nothing counts them any more. The results say when the search by meaning did not cover everything.
 - "Show more" below a full list asks for up to 50 results. Enter keeps a finished list the first time and searches again the second time.
@@ -53,18 +53,18 @@ lines, the oldest released versions move to
 - Letters and signs that web pages, e-books, and mail write by name (`&ccedil;`, `&mdash;`) are read, so those words are found. Seeky reads these files again once.
 - Every list of results shows its line of text, also the first one and for codes and version numbers; a row without a passage says so.
 - Each result says which words of your search it has in its name, folder, or text, or that meaning found it. The relevance percentage is gone.
-- Search has a new order. Each word of the search counts where it stands (text, file name, folders), a file with more of the words comes before a file that repeats one, and meaning decides when words are missing. A file with a code such as `FR-2024-1242` comes first.
 - The first search after a change to the index no longer reloads all file names or opens all vector files again.
 - Results appear without waiting for the model. A search that you replace by typing on stops at once and no longer makes the search busy, and Enter does not start again a search that is running.
 - Equal passages share one place among the candidates, and one document takes at most 8, so more different files are compared. A search for common words only reads the newest 20,000 passages that have one of them.
 - The time limit of the reranker counts from the start of the search and no longer from the start of its own step.
 - Two ranking options that were off and gained nothing are gone, and the telemetry of a search has two stages less ([ADR-0118](docs/adr/0118-two-options-that-gain-nothing-leave.md)).
-- Data files (`json`, `xml`, `yaml`, `csv`, `log`, and others) are found by their text and name, and no longer by meaning. Indexing them takes much less time, and the index gets smaller. After the update the old vectors leave in the background; nothing is read again ([ADR-0116](docs/adr/0116-data-files-are-found-by-their-words.md)).
+- Data files (`json`, `xml`, `yaml`, `csv`, `log`, and others) are found by their text and name, and no longer by meaning. Indexing them takes much less time, and the index gets smaller. After the update the old vectors leave in the background; nothing is read again ([ADR-0116](docs/adr/0116-data-files-are-found-by-their-words.md), [report](docs/benchmarks/results/2026-12-26-search-wave-8/report.md)).
 - Search has a new order. Each word of the search counts where it stands (text, file name, folders), a file with more of the words comes before a file that repeats one, and meaning decides when words are missing. A file with a code such as `FR-2024-1242` comes first. On questions that no choice was made with, the right file is first in 79 % instead of 46 % ([ADR-0110](docs/adr/0110-one-relevance-score.md), [report](docs/benchmarks/results/2026-12-26-search-wave-4/report.md)).
 - `seeky-bench`: a confirmation on the `test` split can now be finished when it declares a baseline and a candidate (SPEC-0003-R21).
 - For contributors: `seeky-bench desk-check` says how long the searches took, whole and by stage (SPEC-0003-R46).
 - For contributors: `seeky-bench`, a new confirmation on the `test` split waits until the one before is complete, and a system whose run failed can run again (SPEC-0003-R21).
 - For contributors: `seeky-bench score-inputs`, `usual-range`, and `score-fit` fit the new score on the `dev` half of a judged set. The fit first shows that it gives the same order as the engine.
+- The notes of a release are in English and Portuguese. They say which system each file needs and that no file is signed.
 - Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
 - For contributors: the engine has one search, the one of the application, from every entry point. The ranking of the prototype, which `seeky-bench` measured by default, is gone, and the golden files hold the order of the application (`PIPELINE_VERSION` 3). Numbers of older reports about the order of results have expired ([decisions](docs/benchmarks/decisions.md), [ADR-0105](docs/adr/0105-a-measurement-names-what-it-measured-and-expires.md)).
 - For contributors: every command of `seeky-bench` runs the search of the application. A `ranking` section names only the knobs that it changes, records name what they measured, and `compare` names the knobs and the commits that differ, or refuses two different searches. An index that `seeky-bench` made before has to be made again ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) R41 to R43).
@@ -80,21 +80,43 @@ lines, the oldest released versions move to
 - For contributors: the questions of a set that is split by family have their tools: `seeky-bench desk-questions` makes them from the files of a corpus, `judgments draft` makes the set, and `pool_drafter review-questions` lets a second model check them, with synthetic files only unless the caller allows the others. A model writes those that no rule can make (`pool_drafter draft-questions`), and `judgments add-pool` adds their judged pool ([SPEC-0004](docs/specs/SPEC-0004-sdc-corpus-and-judgments.md) §4.1, §5.4 to §5.6).
 - For contributors: the tools that send files to a model (`pool_drafter draft`, `review`, `adjudicate`) refuse files that are not synthetic unless `--all-sources` is given, a set cannot be frozen or published while two reviewers disagree on a question, and a run with missing replies no longer writes over judgments that are there ([SPEC-0004](docs/specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5).
 - For contributors: a rule judges the public files in the pool of a question about an invented file, a model on this computer checks the rule (`pool_drafter check-others`), and a question that such a file satisfies leaves the set. No hosted model reads these files ([SPEC-0004](docs/specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.6).
-- For contributors: the summary of `seeky-bench eval` starts with the number of questions and the plain mean of nDCG@10, before the weighted one.
-- For contributors: `seeky-bench blind` makes one HTML page with two lists for each search, from two builds or two configurations. A person says which list is better without knowing which one is new, and only totals come out ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) §4.8, R47).
+- For contributors: the summary of `seeky-bench eval` starts with the number of questions and the plain mean of the gain, before the weighted one.
+- For contributors: `seeky-bench blind` makes one HTML page with two lists for each search, from two builds or two configurations. A person says which list they prefer without knowing which one is new, and only totals come out ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) §4.8, R47).
 - For contributors: a report says how the application finds and orders before the plan of the ranking changes it, on the judged sets, on `sdc-desk`, and on a copy of a real index ([report](docs/benchmarks/results/2026-12-26-search-reference/report.md)). The new judged set `sdc-desk-v1` (1,976 questions of 19 kinds) lives in a private repository; the report has its hashes.
+- For contributors: the environment variables of measurements, such as `SEEKY_CHUNK_PROFILE`, work only in `seeky-bench` now, no longer in the released program. `OCR_REC_MAX_BATCH` is now `SEEKY_OCR_REC_MAX_BATCH`.
+- For contributors: each exception of `deny.toml` has a last day, 2027-03-31 for the present ones. After it, no release is built.
+- For contributors: the Release workflow, started by hand without a tag, builds and checks the installers of a branch and publishes nothing.
+- For contributors: a release looks inside each installer before anybody can download it, and refuses an unexpected file, an unknown address, a secret, or a trace of the builder. The Windows program no longer carries the time of its build.
+- Each release has a `release.json` that says what every installer is: its size, digest, build, and files, what it needs, that it is not signed, and which models it downloads. A tag is refused while one of these models is not public.
+- For contributors: a release builds every installer twice, on two machines, and stops when a file inside differs. The programs that pack the AppImage are exact files now. `tools/seeky-release/seeky_release.py`, which no release used, is gone ([ADR-0120](docs/adr/0120-a-release-is-checked-by-its-workflow.md)).
+- For contributors: the smoke gate also runs for each commit of `main`, compared with the last one that passed there. A release needs a green run of CI and of the smoke gate for its own commit; the run of a pull request does not count. A version older than the public one, or a tag that was moved during the build, is not published.
+- For contributors: an entry of this file that claims speed or quality needs a link to a committed report. CI and the release refuse it without one.
+- For contributors: the check of the tests that the specs promise (`tools/spec-tests`) also reads the Verification column of each requirement and the test tables of an extension. A test name that stands only there must exist too.
 
 ### Fixed
 
-- A file that was indexed while a folder was scanned, for example right after turning on text recognition or source code, was taken out again by that scan until the next one.
 - A pause of the indexing also holds a file that a queue was just about to start. In rare cases that one file was still read.
 - The technical configuration in Settings names the reranking model when reranking is on, with its version and provider. It showed only the text model.
 - A search with quotation marks, `+`, `-`, `AND`, or `OR` also finds words written with `ß`, `ø`, `đ`, or `ł`.
-- Rebuilding a folder keeps a file that is made and indexed while the rebuild runs. Until now it could leave the index until the next scan.
 - The text of large TIFF pages is read up to the same size as in other pictures.
-- Rebuilding a folder on a disk that is not connected, or with a subfolder that cannot be read, no longer removes its files from the index.
 - For contributors: `seeky-bench index --with-images` fails with `PICTURES_NOT_READ` when the pictures of the run were not read.
 - For contributors: in a run of `seeky-bench` with source code, a question that declares a folder found nothing, because the folder was looked up in the root of the source code.
+- A scanned document that changes no longer stays in the search with its old text: its pages are compared, and those that differ are read by OCR again. This also holds for long scans, for lost pages, and for changes while OCR was off; turning OCR on again reads what waited, without a new start. After the update, Seeky looks once at the scans that may have old text ([plan](docs/plans/2026-12-26-changed-scans/plan.md)).
+- A search for a date no longer finds a scan by a date that is gone from it, and finds scans whose dates it had lost.
+- The index of this version cannot be opened by an older Seeky ([ADR-0117](docs/adr/0117-schema-16-waits-for-the-page-check.md)).
+- After a full disk, Seeky goes on as soon as there is room. In rare cases it waited up to half an hour more. A change of model no longer ends with an error when the indexing had already taken the new vectors into use.
+- **Reindex** no longer empties the index of a folder that is out of reach, such as an external disk that is not plugged in: its files stay in the search, and Seeky says that the scan did not finish. The files of a subfolder that Seeky may not read stay too. **Reindex all folders** goes on with the other folders.
+- A file that arrives, or that a program saves again, while Seeky checks its folder stays in the search. Until now the check could take it out until the next start.
+- Opening an index again in the same process no longer loses its search history; two tests failed at times for this reason.
+- On Linux, ejecting a disk while Seeky watches it no longer takes its files out of the search.
+- **Reindex all folders** goes on when you remove one of them meanwhile; until now it stopped with an error. Removing a folder during its first scan no longer slows down the indexing of the others, and a folder that answers late (a network drive) can no longer take a file of the next folder out of the search. A reindex gives its memory back when it ends.
+- A reindex waits for the files that Seeky tries again. Until now it could end with an error for a file that was in the search a moment later.
+- When very many files arrive in an indexed folder at once (more than about 10,000), Seeky looks through the folder once in place of noting each file by itself. Its memory no longer grows with the number of files that arrive.
+- A file that Seeky cannot read for a moment, because another program holds it or its disk is away, is tried again, also a scanned page that waits for its text recognition. Until now it could stay out of the search until the next start, and a scanned page could stay without text for good. When access to a file is denied, Seeky says so.
+- When a disk or a network folder goes away while Seeky reads its files, the next check of the folder goes on with what is missing: scans that wait for their text recognition, the rest of a long document, and files that an update reads once more. Until now some of them stayed without their text for good.
+- A full disk no longer makes Seeky miss files. What arrives, changes, or leaves while there is no room is taken in by itself as soon as there is some; until now that needed a restart. A model that was just loaded stays in use.
+- A spreadsheet or an image that another program holds while Seeky reads it is no longer called damaged, and a spreadsheet with the wrong extension (an `.xlsx` named `.xls`) is read. After the update, Seeky reads the spreadsheets and images once more, in the background.
+- For contributors: a change of the embedding model ends without a restart, also when files arrive or leave meanwhile, and a model no longer writes vectors into the index of another one. No released version has a second model.
 
 ## 0.7.9 - 2026-12-24
 

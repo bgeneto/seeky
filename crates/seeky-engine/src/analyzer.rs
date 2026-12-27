@@ -19,7 +19,7 @@
 use crate::{EngineError, Result};
 use seeky_store::{AnalyzerPolicy, AnalyzerRouting, Store};
 
-/// Environment override that selects a non-default analyzer policy.
+/// Variable of a measurement that selects a non-default analyzer policy.
 ///
 /// `uniform` (the default) and `by-document-language` are the only values;
 /// anything else fails the open so a mistyped benchmark never silently measures
@@ -43,6 +43,14 @@ pub fn resolve_policy(spec: Option<&str>) -> Result<AnalyzerPolicy> {
             "{ANALYZER_POLICY_ENV}: unknown policy {other:?}"
         ))),
     }
+}
+
+/// The policy of this process: the default, unless a measurement asks for another.
+pub(crate) fn selected_policy() -> Result<AnalyzerPolicy> {
+    let asked = seeky_core::measurement_variable(ANALYZER_POLICY_ENV);
+    asked.map_or(Ok(AnalyzerPolicy::Uniform), |spec| {
+        resolve_policy(Some(&spec))
+    })
 }
 
 /// Route the corpus language tags the store records to one analyzer.

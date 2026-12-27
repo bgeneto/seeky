@@ -336,6 +336,7 @@ impl PageSet {
             let Some((rasterizer, count)) = self
                 .rasterizers
                 .rasterizer(&document.path)
+                .ok()
                 .filter(|(_, count)| *count > 0)
             else {
                 let reason = "cannot be opened or has no page".to_string();
@@ -1087,13 +1088,16 @@ mod tests {
     }
 
     impl OcrRasterizers for CountingRasterizers {
-        fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+        fn rasterizer(
+            &self,
+            _path: &Path,
+        ) -> std::result::Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
             let pages = CountingRasterizers {
                 reads: Arc::clone(&self.reads),
                 live: Weak::clone(&self.live),
                 renders: Arc::clone(&self.renders),
             };
-            Some((Arc::new(pages), 3))
+            Ok((Arc::new(pages), 3))
         }
     }
 

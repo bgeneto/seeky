@@ -99,7 +99,9 @@ pub use history::{
 pub use index::{
     BackendOpenCounts, ExactF32VectorIndex, IndexBackends, SqlFilenameIndex, SqliteLexicalIndex,
 };
-pub use ocr::{OcrCommit, OcrFileRow, OcrPageRecord, OcrPageRow, OcrPassageRecord};
+pub use ocr::{
+    OcrCommit, OcrDocContextRepair, OcrFileRow, OcrPageRecord, OcrPageRow, OcrPassageRecord,
+};
 pub use reader::{
     FileIntegrity, GenerationSnapshot, GenerationSpace, Hydrated, InstanceRef, ReadSnapshot,
     Retriever,
@@ -636,16 +638,18 @@ pub(crate) struct StoreInner {
     /// Open read snapshots per generation (SPEC-0006-R37).
     pub(crate) generation_readers: Arc<GenerationReaders>,
     pub(crate) commit_seq: AtomicU64,
+    /// Whether the store is at schema 16 (SPEC-0006-R80).
+    pub(crate) page_versions: AtomicBool,
     /// Monotonic counter incremented whenever the jobs queue changes outside a
     /// routine `CommitFile` / `CommitEmbeddings` completion (`EnqueueJobs`,
-    /// `DeferJob`, `FinishJob`, `RemovePath`, `PruneJobs`, `PruneMissing`,
-    /// `RemoveRoot`). Lets the scheduler's fast lane safely prefetch ready jobs
-    /// without polling SQLite on every file.
+    /// `DeferJob`, `FinishJob`, `RemovePath`, `PruneJobs`, `RemoveRoot`). Lets
+    /// the scheduler's fast lane safely prefetch ready jobs without polling
+    /// SQLite on every file.
     pub(crate) job_queue_seq: AtomicU64,
     pub(crate) subscribers: Mutex<Vec<EventSubscriber>>,
     /// Told about every commit (SPEC-0007-R72).
     pub(crate) commit_listeners: RwLock<Vec<CommitListener>>,
-    pub(crate) paused: Arc<AtomicBool>,
+    pub(crate) pause: Arc<writer::WritePause>,
     pub(crate) external: Option<Arc<dyn ExternalIndexApplier>>,
     pub(crate) backend_counts: Option<Arc<index::BackendOpenCounts>>,
     /// Corpus-adaptive high-DF term sets (ADR-0070, SPEC-0006-R44).
@@ -803,8 +807,8 @@ impl Store {
         //
         // ADR-0096: a caller may defer the check. The open still runs it when
         // the last one found damage, before a migration, and when the file does
-        // not match its own header. The step from v14 to v15 alone can wait for
-        // the check, so it does not hold the open back (ADR-0097).
+        // not match its own header. The steps from v14 on can wait
+        // for the check, so they do not hold the open back (ADR-0097, ADR-0117).
         let owes_check =
             existed && (!clean_shutdown || checks::damage_marker_exists(&config.data_dir));
         let pages_deferred = owes_check
@@ -815,7 +819,9 @@ impl Store {
                 matches!(
                     state,
                     schema::SchemaState::Current
-                        | schema::SchemaState::Older(schema::EXTRACT_RECIPE_SCHEMA)
+                        | schema::SchemaState::Older(
+                            schema::EXTRACT_RECIPE_SCHEMA | schema::STATUS_ROWS_SCHEMA
+                        )
                 )
             });
         let lexical_deferred = owes_check && config.defer_checks;
@@ -869,7 +875,7 @@ impl Store {
                 if version < schema::EXTRACT_RECIPE_SCHEMA {
                     schema::migrate_v13_to_v14(&mut connection)?;
                 }
-                // The step to v15 follows below, or later on the writer thread.
+                // The later steps follow below, or on the writer thread.
                 apply_pragmas(&connection)?;
                 schema_state = schema::SchemaState::Current;
                 if version < schema::EXTRACT_RECIPE_SCHEMA {
@@ -1077,7 +1083,8 @@ impl Store {
             total_ms = started.elapsed().as_millis() as u64,
         );
 
-        let paused = Arc::new(AtomicBool::new(false));
+        let page_versions = schema::read_user_version(&connection)? >= schema::PAGE_VERSIONS_SCHEMA;
+        let pause = Arc::new(writer::WritePause::default());
         let fail_sqlite_full = hooks.fail_point == Some(FailPoint::SqliteFull);
         let backend_counts = hooks.backend_counts.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel(config.writer_queue.max(1));
@@ -1093,10 +1100,11 @@ impl Store {
             published: RwLock::new(Arc::new(published)),
             generation_readers: Arc::new(GenerationReaders::default()),
             commit_seq: AtomicU64::new(commit_seq),
+            page_versions: AtomicBool::new(page_versions),
             job_queue_seq: AtomicU64::new(0),
             subscribers: Mutex::new(Vec::new()),
             commit_listeners: RwLock::default(),
-            paused: paused.clone(),
+            pause: pause.clone(),
             external: hooks.external.clone(),
             backend_counts,
             high_df,
@@ -1111,7 +1119,7 @@ impl Store {
             .exit
             .watch(&mut connection)
             .map_err(error::sqlite_to_store_error)?;
-        let writer = WriterHandle { sender, paused };
+        let writer = WriterHandle { sender, pause };
         let registry_guard = history::install(&inner, &writer, &db_path);
         let state = writer::writer_state(
             connection,
@@ -1391,6 +1399,16 @@ impl Store {
         ChangeSeq(self.inner.commit_seq.load(Ordering::Acquire))
     }
 
+    /// Whether the store can say from which version of a file a page was read
+    /// (schema 16, SPEC-0006-R80). While it cannot, the upgrade waits for the
+    /// page check or for a failed step to be tried again, and
+    /// [`StorageEvent::PageVersionsReady`] says when it is done: subscribe
+    /// first, then ask.
+    #[must_use]
+    pub fn page_versions_known(&self) -> bool {
+        self.inner.page_versions.load(Ordering::SeqCst)
+    }
+
     /// Bytes per component and unit counts per generation (R14).
     ///
     /// # Errors
@@ -1403,14 +1421,36 @@ impl Store {
         result
     }
 
-    /// Clear the write pause installed by a full-disk failure (R15).
+    /// End the write pause of a full disk (R15). A commit that began before this
+    /// call and is refused after it does not pause the writes again.
     ///
     /// # Errors
     ///
     /// Never fails today; the signature is the spec's.
     pub fn resume_writes(&self) -> Result<()> {
-        self.inner.paused.store(false, Ordering::SeqCst);
+        self.inner.pause.resume();
         Ok(())
+    }
+
+    /// Whether a full disk paused the writes, until [`Self::resume_writes`] (R15).
+    #[must_use]
+    pub fn writes_paused(&self) -> bool {
+        self.inner.pause.is_on()
+    }
+
+    /// Free bytes on the volume of the data directory.
+    ///
+    /// # Errors
+    ///
+    /// The I/O failure of the probe.
+    pub fn free_bytes(&self) -> std::io::Result<u64> {
+        self.inner.disk.free_bytes()
+    }
+
+    /// The least free bytes with which a generation is built (R39).
+    #[must_use]
+    pub fn min_free_bytes(&self) -> u64 {
+        self.inner.config.min_free_bytes
     }
 
     /// Typed store events (full disk, low disk, invalid instance, state change).
@@ -1437,12 +1477,33 @@ impl Store {
         }
     }
 
+    /// Take a text build into use, and return whether it serves now: `false` when it
+    /// is not complete. The indexing does the same on its own and can be first.
+    fn promote_text(&self, building: GenerationId) -> Result<bool> {
+        match self.writer.submit(WriteCommand::Promote(building))?.wait() {
+            Ok(_) => Ok(true),
+            Err(StoreError::GenerationConflict(
+                GenerationConflict::BelowCoverage(_) | GenerationConflict::NotCaughtUp(_),
+            )) => Ok(false),
+            Err(error) => {
+                let status = self.generation_status()?;
+                let mut text = status.iter().filter(|s| s.channel == ChannelId::text());
+                if text.any(|status| status.active == Some(building)) {
+                    Ok(true)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
     /// Ensure the text channel serves `recipe`, starting a background build when
     /// the recipe differs from the active generation (SPEC-0006 §5.3, R38, R40).
     ///
     /// - The active generation already recording this recipe is returned and
-    ///   nothing is started. A provider or precision change inside one parity
-    ///   group leaves `space_key` unchanged, so it lands here (R40).
+    ///   nothing is started; a `building` one of another recipe is abandoned
+    ///   (R38). A provider or precision change inside one parity group leaves
+    ///   `space_key` unchanged, so it lands here (R40).
     /// - A `building` generation recording this recipe is a resumed build: it is
     ///   promoted if it already passes R35, and otherwise the active generation
     ///   keeps serving while the build continues (the caller drives it).
@@ -1469,7 +1530,21 @@ impl Store {
         if let Some(active) = active
             && active_recipe == Some(requested.as_str())
         {
-            return Ok(active);
+            let other = building.filter(|_| building_recipe != Some(requested.as_str()));
+            let Some(building) = other else {
+                return Ok(active);
+            };
+            match self.writer.submit(WriteCommand::Abandon(building))?.wait() {
+                Ok(_) => {
+                    self.writer.submit(WriteCommand::CollectGarbage)?.wait()?;
+                    return Ok(active);
+                }
+                // The build ended meanwhile, so another generation serves now.
+                Err(StoreError::GenerationConflict(GenerationConflict::NotBuilding(_))) => {
+                    return self.ensure_text_generation(recipe);
+                }
+                Err(error) => return Err(error),
+            }
         }
         if let Some(building) = building
             && building_recipe == Some(requested.as_str())
@@ -1477,17 +1552,12 @@ impl Store {
             // Resume: a build that already covers the active generation can be
             // switched now; one that does not keeps the active generation in
             // place until the manager reports the last unit.
-            match self.writer.submit(WriteCommand::Promote(building))?.wait() {
-                Ok(_) => return Ok(building),
-                Err(StoreError::GenerationConflict(
-                    GenerationConflict::BelowCoverage(_) | GenerationConflict::NotCaughtUp(_),
-                )) => {
-                    return active.ok_or(StoreError::GenerationConflict(
-                        GenerationConflict::NoActive(ChannelId::text()),
-                    ));
-                }
-                Err(error) => return Err(error),
+            if self.promote_text(building)? {
+                return Ok(building);
             }
+            return active.ok_or(StoreError::GenerationConflict(
+                GenerationConflict::NoActive(ChannelId::text()),
+            ));
         }
         self.writer
             .submit(WriteCommand::BeginGeneration(recipe))?
@@ -1498,14 +1568,10 @@ impl Store {
             .find(|status| status.channel == ChannelId::text())
             .and_then(|status| status.building);
         if let Some(building) = building {
-            match self.writer.submit(WriteCommand::Promote(building))?.wait() {
-                Ok(_) => return Ok(building),
-                // A build that is not complete yet stays in the background; the
-                // active generation keeps answering every query meanwhile.
-                Err(StoreError::GenerationConflict(
-                    GenerationConflict::BelowCoverage(_) | GenerationConflict::NotCaughtUp(_),
-                )) => {}
-                Err(error) => return Err(error),
+            // A build that is not complete yet stays in the background; the
+            // active generation keeps answering every query meanwhile.
+            if self.promote_text(building)? {
+                return Ok(building);
             }
         }
         if let Some(active) = active {
@@ -1521,12 +1587,13 @@ impl Store {
 
     /// Ensure the text channel serves `routing`'s analyzer (SPEC-0008-R16).
     ///
-    /// The active generation's recipe is read back and only its `lexical` member
-    /// is replaced, so the call changes nothing else: the embedding space,
-    /// chunking, filename, and vector components stay the same and the rebuild is
-    /// lexical-only, with every vector reused from the embedding cache. Routing
-    /// to [`AnalyzerRouting::DEFAULT`] on an already-neutral generation starts no
-    /// build at all, so the as-built store is byte-identical.
+    /// The recipe of the build, or else of the active generation, is read back
+    /// and only its `lexical` member is replaced, so the call changes nothing
+    /// else: the embedding space, chunking, filename, and vector components stay
+    /// the same and the rebuild is lexical-only, with every vector reused from the
+    /// embedding cache. Routing to [`AnalyzerRouting::DEFAULT`] on an
+    /// already-neutral generation starts no build at all, so the as-built store is
+    /// byte-identical, and the build of a new model that has the analyzer goes on.
     ///
     /// # Errors
     ///
@@ -1741,25 +1808,25 @@ impl Store {
 }
 
 fn hooks_with_environment(mut hooks: TestHooks) -> TestHooks {
-    if let Ok(value) = std::env::var("SEEKY_HIGH_DF_RATIO")
+    if let Some(value) = seeky_core::measurement_variable("SEEKY_HIGH_DF_RATIO")
         && let Ok(ratio) = value.parse::<f64>()
     {
         hooks.high_df_ratio = Some(ratio);
     }
-    if let Ok(value) = std::env::var("SEEKY_HIGH_DF_MIN_PASSAGES")
+    if let Some(value) = seeky_core::measurement_variable("SEEKY_HIGH_DF_MIN_PASSAGES")
         && let Ok(passages) = value.parse::<u64>()
     {
         hooks.high_df_min_passages = Some(passages);
     }
-    let Ok(value) = std::env::var("SEEKY_STORE_FAIL_POINT") else {
+    let Some(value) = seeky_core::development_variable("SEEKY_STORE_FAIL_POINT") else {
         return hooks;
     };
-    hooks.fail_point = match value.as_str() {
-        "before_commit" => Some(FailPoint::BeforeCommit),
-        "after_sqlite_commit" => Some(FailPoint::AfterSqliteCommit),
-        "sqlite_full" => Some(FailPoint::SqliteFull),
-        "migration_step" => Some(FailPoint::MigrationStep),
-        "during_gc" => Some(FailPoint::DuringGarbageCollection),
+    hooks.fail_point = match value.to_str() {
+        Some("before_commit") => Some(FailPoint::BeforeCommit),
+        Some("after_sqlite_commit") => Some(FailPoint::AfterSqliteCommit),
+        Some("sqlite_full") => Some(FailPoint::SqliteFull),
+        Some("migration_step") => Some(FailPoint::MigrationStep),
+        Some("during_gc") => Some(FailPoint::DuringGarbageCollection),
         _ => hooks.fail_point,
     };
     hooks
@@ -1912,8 +1979,8 @@ pub(crate) fn clean_shutdown_verified(data_dir: &Path, db_path: &Path) -> bool {
     let Some(current) = read_db_stamp(db_path) else {
         return false;
     };
-    // A clean stop at v14 counts (SPEC-0006-R60): the step to v15 needs no
-    // page check then.
+    // A clean stop at v14 or v15 counts (SPEC-0006-R60): the later steps need
+    // no page check then.
     saved == current
         && (schema::EXTRACT_RECIPE_SCHEMA..=schema::LATEST_SCHEMA).contains(&current.schema_version)
 }

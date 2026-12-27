@@ -28,6 +28,8 @@ const TIFF: &[Change] = &[
     Change::WithoutText,
     // 3: every page is read, and Group 3 and palette pictures (ADR-0106).
     Change::Every,
+    // 4: a picture that another program held was recorded as damaged.
+    Change::WithoutText,
 ];
 
 /// The extraction recipe versions of a file of `format` with `extension`
@@ -59,6 +61,9 @@ fn changes(format: DocumentFormat, extension: &str, tiff: &'static [Change]) -> 
         // 2: keeps the space between formatted runs (`e552dfec`); `pptx` also
         // drops slide-number and date placeholders (`ba7eb5fb`).
         DocumentFormat::Docx | DocumentFormat::Pptx | DocumentFormat::Odt => &[Change::Every],
+        // 2: 0.7.9 and earlier builds recorded a file that another program held
+        // as damaged, and a spreadsheet with the wrong extension too.
+        DocumentFormat::Xlsx | DocumentFormat::Xls => &[Change::Every],
         // 2: a group that is not text hides nothing outside itself, and `\u`
         // above 32,767 is read (SPEC-0008-R37).
         DocumentFormat::Rtf => &[Change::Every],
@@ -75,8 +80,6 @@ fn changes(format: DocumentFormat, extension: &str, tiff: &'static [Change]) -> 
         | DocumentFormat::Mbox => &[Change::Every],
         DocumentFormat::PlainText
         | DocumentFormat::Markdown
-        | DocumentFormat::Xlsx
-        | DocumentFormat::Xls
         | DocumentFormat::Ods
         | DocumentFormat::Odp
         | DocumentFormat::Csv
@@ -88,9 +91,10 @@ fn changes(format: DocumentFormat, extension: &str, tiff: &'static [Change]) -> 
         | DocumentFormat::Rst
         | DocumentFormat::Log
         | DocumentFormat::CodeText => &[],
-        // 2: a picture above the limit of the recognizer is reduced, not
-        // refused (ADR-0107).
-        DocumentFormat::Image => &[Change::WithoutText],
+        // 2: 0.7.9 and earlier builds recorded a picture that another program
+        // held as damaged. 3: a picture above the limit of the recognizer is
+        // reduced, not refused (ADR-0107).
+        DocumentFormat::Image => &[Change::Every, Change::WithoutText],
     }
 }
 
@@ -113,6 +117,8 @@ mod tests {
         for format in DocumentFormat::ALL {
             let expected = match format {
                 DocumentFormat::Docx
+                | DocumentFormat::Xlsx
+                | DocumentFormat::Xls
                 | DocumentFormat::Pptx
                 | DocumentFormat::Odt
                 | DocumentFormat::Rtf
@@ -120,14 +126,55 @@ mod tests {
                 | DocumentFormat::Epub
                 | DocumentFormat::Eml
                 | DocumentFormat::Mbox => RecipeVersions::same(2),
-                DocumentFormat::Pdf | DocumentFormat::Image => RecipeVersions {
+                DocumentFormat::Pdf => RecipeVersions {
                     with_text: 1,
                     without_text: 2,
+                },
+                DocumentFormat::Image => RecipeVersions {
+                    with_text: 2,
+                    without_text: 3,
                 },
                 _ => RecipeVersions::same(1),
             };
             assert_eq!(recipe_versions(format, ""), expected, "{format:?}");
         }
+        for extension in TIFF_EXTENSIONS {
+            assert_eq!(
+                recipe_versions(DocumentFormat::Image, extension),
+                RecipeVersions {
+                    with_text: 3,
+                    without_text: 4,
+                },
+                "{extension}"
+            );
+        }
+    }
+
+    // SPEC-0008-R36: each bump makes every installation read all the files of the
+    // format again, so this list only grows on purpose.
+    #[test]
+    fn recipe_table_bumps_only_the_formats_of_the_spec() {
+        let bumped: Vec<(DocumentFormat, u32)> = DocumentFormat::ALL
+            .into_iter()
+            .map(|format| (format, recipe_versions(format, "").with_text))
+            .filter(|(_, version)| *version != 1)
+            .collect();
+        assert_eq!(
+            bumped,
+            vec![
+                (DocumentFormat::Html, 2),
+                (DocumentFormat::Docx, 2),
+                (DocumentFormat::Xlsx, 2),
+                (DocumentFormat::Xls, 2),
+                (DocumentFormat::Pptx, 2),
+                (DocumentFormat::Odt, 2),
+                (DocumentFormat::Rtf, 2),
+                (DocumentFormat::Epub, 2),
+                (DocumentFormat::Eml, 2),
+                (DocumentFormat::Mbox, 2),
+                (DocumentFormat::Image, 2),
+            ]
+        );
     }
 
     /// Every list of up to four changes.

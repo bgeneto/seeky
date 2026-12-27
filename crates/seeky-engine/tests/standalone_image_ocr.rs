@@ -20,7 +20,7 @@ use seeky_engine::indexing::{
     OcrRunConfig, SystemClock,
 };
 use seeky_engine::{Engine, TestWatchEvent};
-use seeky_extract::PageRasterizer;
+use seeky_extract::{PageRasterizer, RasterError};
 use seeky_store::{FileRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -279,7 +279,7 @@ fn a_damaged_tiff_page_fails_alone() -> TestResult {
 struct OnePage;
 
 impl OcrRasterizers for OnePage {
-    fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+    fn rasterizer(&self, path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
         ImagePages
             .rasterizer(path)
             .map(|(rasterizer, _)| (rasterizer, 1))
@@ -494,8 +494,8 @@ fn open_and_settle(test_dir: &TestDir) -> Result<(usize, usize), Box<dyn std::er
 }
 
 // SPEC-0009-R33, ADR-0107: the new stamp of a file that was touched around the
-// update must not leave its failed page behind for ever. A touch without an
-// update is no reason to try the page again.
+// update must not leave its failed page behind for ever. A start without a change
+// of the file and without an update is no reason to try the page again.
 #[test]
 fn a_failed_page_is_tried_again_although_the_file_was_touched() -> TestResult {
     let test_dir = TestDir::new("img-ocr-retry-touched")?;
@@ -506,7 +506,6 @@ fn a_failed_page_is_tried_again_although_the_file_was_touched() -> TestResult {
             .open(&bill)?
             .set_modified(SystemTime::now() - Duration::from_secs(seconds_ago))
     };
-    touch(7_200)?;
     assert_eq!(open_and_settle(&test_dir)?, (0, 0));
 
     stamp_as_an_older_build(&test_dir, &bill);
@@ -519,8 +518,8 @@ fn a_failed_page_is_tried_again_although_the_file_was_touched() -> TestResult {
 struct CannotOpen;
 
 impl OcrRasterizers for CannotOpen {
-    fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-        None
+    fn rasterizer(&self, _path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+        Err(RasterError::Render)
     }
 }
 
@@ -626,6 +625,14 @@ fn failed_pages_are_tried_again_once_after_an_update() -> TestResult {
         engine.shutdown()?;
     }
     Ok(())
+}
+
+fn open_store(test_dir: &TestDir) -> Result<Store, Box<dyn std::error::Error>> {
+    let data = config(test_dir).data_dir;
+    Ok(Store::open(
+        StoreConfig::new(data.clone()),
+        Arc::new(VolumeDiskSpace::new(data)),
+    )?)
 }
 
 fn wait_for_idle(engine: &Engine) {
@@ -778,6 +785,90 @@ fn disabling_image_ocr_removes_image_entries_only() -> TestResult {
         after_lease.hits
     );
     engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R62, SPEC-0009-R20: an update may ask for every image to be read once
+// more. What the OCR found stays, and no image goes through the OCR again.
+#[test]
+fn an_image_that_is_read_once_more_keeps_its_ocr_text() -> TestResult {
+    let test_dir = TestDir::new("img-ocr-recipe")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(corpus.join("bill.bmp"), make_bmp(160, 160, 220, 40, 40))?;
+    std::fs::write(corpus.join("photo.bmp"), make_bmp(160, 160, 30, 120, 200))?;
+    let (engine, ocr) = open_test_engine(&test_dir);
+    engine.set_image_ocr(true)?;
+    common::settle_class_changes(&engine);
+    engine.index_path(&corpus)?;
+    wait_for_idle(&engine);
+    assert_eq!(ocr.calls(), 2);
+    engine.shutdown()?;
+
+    let image = |version| {
+        Some(ExtractRecipe {
+            format: DocumentFormat::Image,
+            version,
+        })
+    };
+    let names = ["bill", "photo"];
+    // As an older version left them.
+    let store = open_store(&test_dir)?;
+    let root = store.read()?.list_roots()?.remove(0);
+    for name in names {
+        let path = std::path::Path::new(&root.path).join(format!("{name}.bmp"));
+        let sig = FileSignature::from_metadata(&std::fs::metadata(&path)?);
+        let file = FileRecord {
+            root_id: root.id.clone(),
+            path,
+            title: name.into(),
+            ext: "bmp".into(),
+            size: sig.size,
+            modified: sig.modified_ns / 1_000_000_000,
+            modified_ns: sig.modified_ns,
+            file_key: None,
+            language: None,
+            doc_context: None,
+            lossy_replacements: 0,
+            extract_recipe: image(1),
+            content: String::new(),
+        };
+        let command = WriteCommand::CommitFile {
+            file,
+            passages: Vec::new(),
+            jobs_done: Vec::new(),
+        };
+        store.writer().submit(command)?.wait()?;
+    }
+    let command = WriteCommand::RecordRootExtractRecipes {
+        root_id: root.id.clone(),
+        recipes: "{}".into(),
+    };
+    store.writer().submit(command)?.wait()?;
+    store.shutdown()?;
+
+    let (engine, ocr) = open_test_engine(&test_dir);
+    engine
+        .index_control()
+        .wait_for_reconcile(Duration::from_secs(60))
+        .expect("the check of the start");
+    wait_for_idle(&engine);
+    assert_eq!(ocr.calls(), 0, "no image goes through the OCR again");
+    let hits = engine.search(&search_req("Fatura energia eletrica"))?.hits;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].path.ends_with("bill.bmp"));
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    for name in names {
+        let file = snapshot
+            .file_id_by_rel_path(&root.id, &format!("{name}.bmp"))?
+            .expect(name);
+        assert_eq!(snapshot.file_extract_recipe(file)?, image(3), "{name}");
+    }
+    drop(snapshot);
+    store.shutdown()?;
     Ok(())
 }
 

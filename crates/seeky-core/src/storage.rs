@@ -1679,6 +1679,18 @@ pub enum StoreError {
     Index(IndexError),
 }
 
+impl StoreError {
+    /// Whether the write only found no room on the disk. The same write can succeed
+    /// when there is some.
+    #[must_use]
+    pub const fn is_out_of_room(&self) -> bool {
+        matches!(
+            self,
+            Self::DiskFull | Self::WritesPaused | Self::InsufficientDisk { .. }
+        )
+    }
+}
+
 impl From<IndexError> for StoreError {
     fn from(error: IndexError) -> Self {
         Self::Index(error)
@@ -1712,6 +1724,9 @@ pub enum StorageEvent {
         /// New state.
         state: GenerationState,
     },
+    /// The upgrade to schema 16 that the open left for later is done: the store
+    /// now knows from which version of a file a page was read (SPEC-0006-R80).
+    PageVersionsReady,
 }
 
 #[cfg(test)]

@@ -90,22 +90,16 @@ impl PrepareError {
     }
 }
 
-/// What a walk of [`scan_root`] found.
-pub(crate) struct Listing {
-    /// Every supported file, in walk order.
-    pub(crate) files: Vec<PathBuf>,
-    /// Where the walk could not look: a file at or below one of these can be
-    /// there although `files` does not have it.
-    pub(crate) unreadable: Vec<PathBuf>,
-}
-
-/// List the files under `start`. `start` is `root_path` or a folder in it that
-/// is not excluded; `exclusions` are those of the root.
-pub(crate) fn scan_root(root_path: &Path, start: &Path, exclusions: &RootExclusions) -> Listing {
+/// Every supported file under `start`, in walk order. `start` is `root_path` or
+/// a folder in it that is not excluded; `exclusions` are those of the root.
+pub(crate) fn scan_root(
+    root_path: &Path,
+    start: &Path,
+    exclusions: &RootExclusions,
+) -> Vec<PathBuf> {
     let span = tracing::info_span!("index.scan", files = tracing::field::Empty);
     let _entered = span.enter();
     let mut files = Vec::new();
-    let mut unreadable = Vec::new();
     for entry in WalkDir::new(start)
         .follow_links(false)
         .follow_root_links(false)
@@ -120,13 +114,8 @@ pub(crate) fn scan_root(root_path: &Path, start: &Path, exclusions: &RootExclusi
                     .is_ok_and(|metadata| is_hidden_metadata(&metadata)))
         })
     {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                // An error without a path can be about any place.
-                unreadable.push(error.path().unwrap_or(start).to_path_buf());
-                continue;
-            }
+        let Ok(entry) = entry else {
+            continue;
         };
         if !entry.file_type().is_file() {
             continue;
@@ -137,7 +126,7 @@ pub(crate) fn scan_root(root_path: &Path, start: &Path, exclusions: &RootExclusi
         }
     }
     span.record("files", files.len());
-    Listing { files, unreadable }
+    files
 }
 
 /// Stat a path below a registered root without following a symlink or
@@ -164,6 +153,13 @@ pub(crate) fn local_metadata(root: &Path, path: &Path) -> std::io::Result<std::f
         return Err(Error::from(ErrorKind::NotFound));
     }
     Ok(metadata)
+}
+
+/// Whether an error of [`local_metadata`] says that no file is there. Any other
+/// error says nothing about the file (SPEC-0007-R36).
+pub(crate) fn is_gone(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 /// Stat, extract, and chunk one file for the fast lane.
@@ -751,6 +747,21 @@ mod tests {
 
     fn is_ignored_under(root: &Path, path: &Path) -> bool {
         RootExclusions::default().excludes_path(root, path, false)
+    }
+
+    // SPEC-0007-R36: only these errors say that no file is there.
+    #[test]
+    fn a_file_is_gone_with_its_name_or_its_folder() {
+        let root = std::env::temp_dir().join(format!("seeky-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // This file has taken the name of the folder.
+        std::fs::write(root.join("folder"), "text").unwrap();
+        let look = |name: &str| local_metadata(&root, &root.join(name)).unwrap_err();
+        assert!(is_gone(&look("gone.txt")));
+        assert!(is_gone(&look("folder/file.txt")));
+        // No system takes a name of this length.
+        assert!(!is_gone(&look(&"a".repeat(300))));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

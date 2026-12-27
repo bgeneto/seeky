@@ -224,6 +224,12 @@ jobs:
           echo "== context-bakeoff, corpus"
           python -m unittest discover -s tools/context-bakeoff/tests -p test_corpus.py
 
+      - name: The release workflow and its scripts (SPEC-0015)
+        run: python -m unittest discover -s tools/seeky-release/tests
+
+      - name: The tool that fetches PDFium (SPEC-0013-R24)
+        run: python -m unittest discover -s tools/seeky-pdfium/tests
+
   compile:
     name: Compile (${{ matrix.os }})
     strategy:

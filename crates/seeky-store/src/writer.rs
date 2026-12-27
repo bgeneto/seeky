@@ -26,9 +26,8 @@ use seeky_core::{
     Modality, NewJob, RootId, StoreComponent,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
@@ -110,9 +109,12 @@ pub enum WriteCommand {
     /// R20). Replaces the changed pages' prior OCR text and touches no other
     /// file, generation, channel, or instance row (R21).
     CommitOcr(crate::OcrCommit),
-    /// One-shot idempotent backfill of `files.doc_context` and ordinal-0 FTS5
-    /// for existing OCR-transcribed files (ADR-0081, SPEC-0006-R56).
-    BackfillOcrDocContext(Vec<(i64, String)>),
+    /// Replace the dates of one recognized document and number its passages
+    /// when it has no first one, if it is still as it was read
+    /// (SPEC-0006-R56).
+    RepairOcrDocContext(Box<crate::OcrDocContextRepair>),
+    /// Every recognized document had its turn of that repair.
+    MarkOcrDocContextRepaired,
     /// Mark candidate files for encoding repair (`lossy_replacements = 1` when
     /// currently `0`) and enqueue their fast-lane re-extraction jobs in one
     /// transaction (ADR-0087, SPEC-0006-R58).
@@ -279,13 +281,6 @@ pub enum WriteCommand {
         /// Most orphan records (or backfilled cache rows) per batch.
         limit: u32,
     },
-    /// Delete the files of one root that are not in `keep`.
-    PruneMissing {
-        /// Root identifier.
-        root_id: String,
-        /// Absolute paths that still exist.
-        keep: Vec<PathBuf>,
-    },
     /// Return up to `pages` freelist pages to the filesystem (SPEC-0007-R54).
     /// Issued by idle maintenance after a cache-orphan sweep or generation GC;
     /// `auto_vacuum = INCREMENTAL` is set when a v11 database is created.
@@ -354,6 +349,10 @@ pub enum WriteCommand {
         /// Entries after which the step ends.
         max_entries: usize,
     },
+    /// Run the schema steps that waited for the page check (SPEC-0006-R63,
+    /// R80), each in a transaction of its own. Changes no row of a file and
+    /// does not advance `commit_seq`.
+    UpgradeSchema,
 }
 
 impl WriteCommand {
@@ -367,7 +366,6 @@ impl WriteCommand {
             Self::CacheEmbeddings { entries, .. } => 1 + entries.len(),
             Self::EnqueueJobs(jobs) => 1 + jobs.len(),
             Self::Settings(pairs) => 1 + pairs.len(),
-            Self::PruneMissing { keep, .. } => 1 + keep.len(),
             Self::RemovePaths { rel_paths, .. } => 1 + rel_paths.len(),
             // So that two of these never share a transaction.
             Self::RemoveDataVectors { max_entries } => *max_entries,
@@ -406,11 +404,46 @@ impl<T> Pending<T> {
     }
 }
 
+/// The pause of a full disk (SPEC-0006-R15).
+///
+/// One number: odd while writes are paused, and larger after every
+/// [`Self::resume`]. So a refusal can tell whether writes were resumed since its
+/// transaction began: it then says nothing about the disk as it is now.
+#[derive(Debug, Default)]
+pub(crate) struct WritePause(AtomicU64);
+
+impl WritePause {
+    pub(crate) fn is_on(&self) -> bool {
+        self.0.load(Ordering::SeqCst) % 2 == 1
+    }
+
+    /// What a transaction that begins now gives to [`Self::refused`]; `None`
+    /// while writes are paused.
+    fn begin(&self) -> Option<u64> {
+        let now = self.0.load(Ordering::SeqCst);
+        now.is_multiple_of(2).then_some(now)
+    }
+
+    /// The disk refused a transaction. Returns whether that paused the writes.
+    fn refused(&self, begun: u64) -> bool {
+        let paused = begun + 1;
+        self.0
+            .compare_exchange(begun, paused, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    pub(crate) fn resume(&self) {
+        // The next even number.
+        let next = |now: u64| (now | 1) + 1;
+        self.0.update(Ordering::SeqCst, Ordering::SeqCst, next);
+    }
+}
+
 /// Cheap cloneable handle that submits work to the writer actor.
 #[derive(Clone)]
 pub struct WriterHandle {
     pub(crate) sender: SyncSender<StoreMessage>,
-    pub(crate) paused: Arc<AtomicBool>,
+    pub(crate) pause: Arc<WritePause>,
 }
 
 impl WriterHandle {
@@ -421,7 +454,7 @@ impl WriterHandle {
     /// `WritesPaused` after a full-disk failure until
     /// [`crate::Store::resume_writes`], `WriterClosed` when the thread is gone.
     pub fn submit(&self, command: WriteCommand) -> Result<Pending<ChangeSeq>> {
-        if self.paused.load(Ordering::SeqCst) {
+        if self.pause.is_on() {
             return Err(StoreError::WritesPaused);
         }
         let (reply, receiver) = std::sync::mpsc::channel();
@@ -437,7 +470,7 @@ impl WriterHandle {
     ///
     /// As [`WriterHandle::submit`].
     pub(crate) fn try_submit(&self, command: WriteCommand) -> Result<Option<Pending<ChangeSeq>>> {
-        if self.paused.load(Ordering::SeqCst) {
+        if self.pause.is_on() {
             return Err(StoreError::WritesPaused);
         }
         let (reply, receiver) = std::sync::mpsc::channel();
@@ -501,7 +534,8 @@ impl UnitDelta {
 pub(crate) struct WriterState {
     conn: Connection,
     commit_seq: u64,
-    paused: bool,
+    /// When the current transaction began (R15).
+    begun: u64,
     /// One-shot full-volume fault injected by a test hook.
     fail_sqlite_full: bool,
     /// Exact totals, so that no commit scans a table. `None` while the store
@@ -578,12 +612,15 @@ fn next_message(
 }
 
 fn count_step(inner: &StoreInner, state: &mut WriterState) {
-    if inner.checks.pages_pending() || inner.paused.load(Ordering::SeqCst) {
+    if inner.checks.pages_pending() || inner.pause.is_on() {
         state.counting.schedule(COUNTING_BLOCKED);
         return;
     }
     let started = Instant::now();
-    match status_rows::step(&state.conn, state.counting.pace.budget()) {
+    let step = status_rows::step(&state.conn, state.counting.pace.budget());
+    // Also when the step failed: the upgrade is the first thing it does.
+    announce_page_versions(inner, &state.conn);
+    match step {
         // Half of the time is left to whoever else wants the disk.
         Ok(true) => state.counting.schedule(started.elapsed()),
         Ok(false) => {
@@ -607,6 +644,18 @@ fn count_step(inner: &StoreInner, state: &mut WriterState) {
                 at_latest: again,
             });
         }
+    }
+}
+
+/// Tell the subscribers once that an upgrade after the open gave the store the
+/// version of each page (SPEC-0006-R80).
+fn announce_page_versions(inner: &StoreInner, conn: &Connection) {
+    if !inner.page_versions.load(Ordering::SeqCst)
+        && crate::schema::read_user_version(conn)
+            .is_ok_and(|version| version >= crate::schema::PAGE_VERSIONS_SCHEMA)
+    {
+        inner.page_versions.store(true, Ordering::SeqCst);
+        inner.emit(&StorageEvent::PageVersionsReady);
     }
 }
 
@@ -830,8 +879,9 @@ fn process_batch(
         return Vec::new();
     }
     // `PRAGMA incremental_vacuum` and `PRAGMA shrink_memory` run outside a
-    // write transaction (SPEC-0007-R54, ADR-0071), and a merge step is one of its
-    // own (SPEC-0006-R67). None changes data or advances `commit_seq`.
+    // write transaction (SPEC-0007-R54, ADR-0071), and a merge step or a schema
+    // step is one of its own (SPEC-0006-R67, R80). None changes data or advances
+    // `commit_seq`.
     let (maintenance, batch): (Vec<_>, Vec<_>) = batch.into_iter().partition(|flight| {
         matches!(
             flight.command,
@@ -840,6 +890,7 @@ fn process_batch(
                 | WriteCommand::ShrinkMemory
                 | WriteCommand::WarmHighDf { .. }
                 | WriteCommand::StampClean
+                | WriteCommand::UpgradeSchema
         )
     });
     for flight in maintenance {
@@ -872,6 +923,13 @@ fn process_batch(
                     ok = result.is_ok(),
                     "asynchronous high-DF warm finished"
                 );
+                result
+            }
+            // An upgrade never runs on unchecked pages (ADR-0117).
+            WriteCommand::UpgradeSchema if inner.checks.pages_pending() => Ok(()),
+            WriteCommand::UpgradeSchema => {
+                let result = status_rows::prepare(&state.conn);
+                announce_page_versions(inner, &state.conn);
                 result
             }
             WriteCommand::StampClean if !inner.checks.settled() => {
@@ -938,16 +996,13 @@ fn process_batch(
         commit_seq = state.commit_seq
     );
     let _entered = span.enter();
-    if state.paused && !inner.paused.load(Ordering::SeqCst) {
-        // `resume_writes` cleared the store-level pause.
-        state.paused = false;
-    }
-    if state.paused || inner.paused.load(Ordering::SeqCst) {
+    let Some(begun) = inner.pause.begin() else {
         for flight in batch {
             let _ = flight.reply.send(Err(StoreError::WritesPaused));
         }
         return Vec::new();
-    }
+    };
+    state.begun = begun;
 
     if let Err(error) = state.conn.execute_batch("BEGIN IMMEDIATE") {
         let failure = sqlite_to_store_error(error);
@@ -1225,9 +1280,7 @@ fn fail_batch(
     batch: Vec<(InFlight, Result<()>)>,
     error: &StoreError,
 ) {
-    if matches!(error, StoreError::DiskFull) {
-        state.paused = true;
-        inner.paused.store(true, Ordering::SeqCst);
+    if matches!(error, StoreError::DiskFull) && inner.pause.refused(state.begun) {
         inner.emit(&StorageEvent::DiskFull);
     }
     for (flight, _) in batch {
@@ -1383,14 +1436,14 @@ fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
     if inner.checks.pages_pending() {
         return;
     }
+    let begun = inner.pause.begin();
     if let Err(error) =
         generations::apply_outbox(&state.conn, &inner.index_dir, applier.as_ref(), &|| {
             inner.exit.stopping()
         })
         && matches!(error, StoreError::DiskFull)
+        && begun.is_some_and(|begun| inner.pause.refused(begun))
     {
-        state.paused = true;
-        inner.paused.store(true, Ordering::SeqCst);
         inner.emit(&seeky_core::StorageEvent::DiskFull);
     }
     // Otherwise the outbox keeps the work; the next open replays it (R17).
@@ -1490,7 +1543,7 @@ fn apply_one(
             )?;
             Ok(())
         }
-        WriteCommand::BackfillOcrDocContext(updates) => {
+        WriteCommand::RepairOcrDocContext(repair) => {
             let live = live_instances(conn)?;
             let lexical: Vec<i64> = live
                 .iter()
@@ -1499,13 +1552,22 @@ fn apply_one(
                 })
                 .map(|instance| instance.id)
                 .collect();
-            crate::ocr::backfill_doc_context(
+            delta.status.recount(repair.file_id());
+            delta.names.files.insert(repair.file_id());
+            let job = crate::ocr::repair_doc_context(
                 conn,
-                updates,
+                repair,
                 &lexical,
+                &live,
                 touched_vectors,
+                outbox,
+                &mut delta.vectors,
                 &mut delta.lexical,
-            )
+            )?;
+            match job {
+                Some(job) => enqueue_jobs(conn, &[job], delta),
+                None => Ok(()),
+            }
         }
         // Like the memo, it waits for the page check (SPEC-0007-R64).
         WriteCommand::RepairFileIdentities { .. } if inner.checks.pages_pending() => Ok(()),
@@ -1516,6 +1578,7 @@ fn apply_one(
             *max_files,
             &mut delta.names.files,
         ),
+        WriteCommand::MarkOcrDocContextRepaired => crate::ocr::mark_doc_context_repaired(conn),
         WriteCommand::PrepareEncodingBackfill { file_ids, jobs } => {
             db::mark_files_need_encoding_repair(conn, file_ids)?;
             enqueue_jobs(conn, jobs, delta)
@@ -1784,15 +1847,12 @@ fn apply_one(
             );
             Ok(())
         }
-        WriteCommand::PruneMissing { root_id, keep } => {
-            delta.queue_changed = true;
-            prune_missing(conn, root_id, keep, touched, touched_vectors, outbox, delta)
-        }
         WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(conn, *pages, inner),
         // Handled in the maintenance partition, outside any write transaction.
         WriteCommand::WarmHighDf { .. }
         | WriteCommand::StampClean
-        | WriteCommand::MergeLexical { .. } => Ok(()),
+        | WriteCommand::MergeLexical { .. }
+        | WriteCommand::UpgradeSchema => Ok(()),
         WriteCommand::ShrinkMemory => conn
             .execute_batch("PRAGMA shrink_memory;")
             .map_err(sqlite_to_store_error),
@@ -2508,6 +2568,8 @@ fn commit_file(
         .optional()
         .map_err(sqlite_to_store_error)?;
     if let Some(id) = existing {
+        delta.queue_changed |=
+            jobs::renew_semantic(conn, &file.root_id, &rel_path, crate::schema::now_ms())?;
         // SPEC-0009-R20: a metadata-only fast-lane update for an image-only
         // document that already carries OCR provenance must preserve its
         // `files.id`, `ocr_files`, `ocr_pages`, and `source = 'ocr'` passages
@@ -3186,37 +3248,6 @@ fn delete_file_with(
     Ok(())
 }
 
-fn prune_missing(
-    conn: &Connection,
-    root_id: &str,
-    keep: &[PathBuf],
-    touched: &mut BTreeSet<i64>,
-    touched_vectors: &mut BTreeSet<i64>,
-    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
-    delta: &mut UnitDelta,
-) -> Result<()> {
-    let keep: std::collections::HashSet<String> = keep
-        .iter()
-        .map(|path| path.to_string_lossy().to_string())
-        .collect();
-    let existing: Vec<(i64, String)> = {
-        let mut statement = conn
-            .prepare("SELECT id, path FROM files WHERE root_id = ?1")
-            .map_err(sqlite_to_store_error)?;
-        statement
-            .query_map(params![root_id], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?
-    };
-    for (id, path) in existing {
-        if !keep.contains(&path) {
-            delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
-        }
-    }
-    Ok(())
-}
-
 struct VectorInstanceRow {
     id: i64,
     space_key: Option<String>,
@@ -3508,7 +3539,7 @@ pub(crate) fn writer_state(
     WriterState {
         conn,
         commit_seq,
-        paused: false,
+        begun: 0,
         fail_sqlite_full,
         totals,
         vector_counts: BTreeMap::new(),

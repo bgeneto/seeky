@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-seeky-engine = { path = "../../crates/seeky-engine", features = ["bench-ocr"] }
+seeky-engine = { path = "../../crates/seeky-engine", features = ["bench-ocr", "measurement-variables"] }
 seeky-eval = { path = "../../crates/seeky-eval" }
 serde.workspace = true
 serde_json.workspace = true

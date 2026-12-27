@@ -430,6 +430,16 @@ impl JobErrorKind {
             Self::Busy | Self::ModelUnavailable | Self::Io | Self::Store | Self::Inference
         )
     }
+
+    /// Whether a job that ended like this found out nothing about its file: the
+    /// file, its disk, or the database was out of reach (SPEC-0007-R75).
+    #[must_use]
+    pub fn leaves_file_unread(self) -> bool {
+        matches!(
+            self,
+            Self::PermissionDenied | Self::Vanished | Self::Io | Self::Busy | Self::Store
+        )
+    }
 }
 
 /// One job's terminal outcome (SPEC-0007 §4.1).

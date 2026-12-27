@@ -54,9 +54,13 @@ impl Extractor for DocxExtractor {
             if builder.is_truncated() {
                 break;
             }
-            let Ok(part) =
-                zip_support::read_entry(&mut archive, &name, DocumentFormat::Docx, limits)
-            else {
+            let part = zip_support::read_optional_entry(
+                &mut archive,
+                &name,
+                DocumentFormat::Docx,
+                limits,
+            )?;
+            let Some(part) = part else {
                 continue;
             };
             build_body(&mut builder, &part, true, cancel)?;
@@ -385,8 +389,9 @@ impl Extractor for PptxExtractor {
             if builder.is_truncated() {
                 break;
             }
-            let Ok(xml) = zip_support::read_entry(&mut archive, name, DocumentFormat::Pptx, limits)
-            else {
+            let xml =
+                zip_support::read_optional_entry(&mut archive, name, DocumentFormat::Pptx, limits)?;
+            let Some(xml) = xml else {
                 continue;
             };
             let locator = Some(Locator::Slide {

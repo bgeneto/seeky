@@ -4,7 +4,7 @@
 - **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-25
 - **Updated:** 2026-12-27
-- **Branch:** plan/2026-12-25-search-ranking (each wave lands by its own pull request)
+- **Branch:** plan/2026-12-25-search-ranking (all waves land with one pull request, D44)
 - **Records:** see the table [Records](#records). New ADRs: measurements expire (Wave 1); every
   file can be found (Wave 2); one reading of the query (Wave 3); one relevance score (Wave 4,
   supersedes ADR-0054 and decision 2 of ADR-0086); reranker (Wave 7); what goes into the index,
@@ -12,8 +12,9 @@
 
 ## Current state
 
-- **Next:** S4.13, the blind pairs, and S8.2, the two other embedding models. Both wait for the maintainer (queue), as
-  does the label `smoke-rebaseline` of the pull requests 234, 244, 245, and 247. No other step is open.
+- **Next:** The pull request of `plan/2026-12-25-search-ranking-land` into `main` waits for the maintainer: the blind
+  pairs (S4.13, D36) and the label `smoke-rebaseline`. After it S8.2, the two other embedding models, which also wait
+  for the maintainer (queue). No other step is open.
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
@@ -1194,6 +1195,23 @@ report of Wave 8 say what is lost.
   index to be measured, one without the other does not reach the limit, and the copy of the real index, 7 times smaller, is within it.
 - Revert: give the full text a step in this wave.
 
+### D44 — The waves go into `main` with one pull request (2026-12-27)
+
+- By: llm:claude-opus-5-6. The maintainer allowed the merges and the resolution of conflicts on 2026-12-27
+- The plan said that each wave lands by its own pull request. The nine are stacked, and `main` meanwhile has the
+  plans `2026-12-25-spec-promised-tests`, `2026-12-26-one-release-tool`, and `2026-12-26-changed-scans`, which
+  changed 47 of the same files. So `main` was merged once, on `plan/2026-12-25-search-ranking-land`, and that
+  branch has the pull request into `main`. The nine stay open for reading, and close when it is merged
+- It needs one label (`smoke-rebaseline: ADR-0110`) in place of four. The records that the gate wrote for Wave 10
+  were compared here with that allowance: it passes, nDCG@10 of `sdc-smoke-v1`, full text only, is 34.5 points higher
+- Where both sides had repaired the same defect (files below a folder that cannot be read, files made during a
+  scan, one transaction per file), the version of `main` stays, with the tests of both
+- The recipe versions of pictures and spreadsheets are above those of both sides, so those files are read once more
+  whichever build made the index. The decisions 0110 and 0116 of the other plans are now ADR-0120 and ADR-0121
+- The stronger check of promised tests found one that Wave 4 had deleted by mistake
+  (`rounding_a_score_moves_no_result`). It is written again
+- Revert: the merge commit of that pull request
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1663,3 +1681,6 @@ report of Wave 8 say what is lost.
   88.1, on the copy of the real index the right file is first in 92.1 % of the questions and was in 40.8 %. S5 is
   missed. Each of the 210 findings is done or refused, but C10 (S4.13) and F2 (S8.2). The whole suite of AGENTS §5
   without hardware: 3,403 tests pass, none fails.
+- 2026-12-27 — llm:claude-opus-5-6 — `main` is joined with all waves on `plan/2026-12-25-search-ranking-land` (D44).
+- 2026-12-27 — llm:claude-opus-5-6 — The whole suite of AGENTS §5 without hardware on the joined tree: 3,549 tests pass,
+  none fails.

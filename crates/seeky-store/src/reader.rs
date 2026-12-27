@@ -668,6 +668,16 @@ impl ReadSnapshot {
         self.with(|connection| db::document_signature(connection, path))
     }
 
+    /// Size and time in the row of `file`, which an OCR pass compares when it
+    /// commits (SPEC-0009-R40).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn file_signature(&self, file: FileId) -> Result<Option<seeky_core::FileSignature>> {
+        self.with(|connection| db::file_signature(connection, file.0))
+    }
+
     /// Committed file signatures of one root, for the startup reconcile
     /// (SPEC-0007 §5.6, R27-R28).
     ///
@@ -1093,7 +1103,8 @@ impl ReadSnapshot {
         })
     }
 
-    /// The active text generation's recipe (SPEC-0006 §4.3).
+    /// The recipe that the text channel is to serve (SPEC-0006 §4.3): the one of
+    /// its build, or else the active one.
     ///
     /// Analyzer routing (SPEC-0008-R16) rewrites only the recipe's `lexical`
     /// member, so every other component — embedding space, chunking, filename,
@@ -1108,7 +1119,8 @@ impl ReadSnapshot {
             connection
                 .query_row(
                     "SELECT recipe FROM generations
-                     WHERE channel_id = 'text' AND state = 'active'",
+                     WHERE channel_id = 'text' AND state IN ('active', 'building')
+                     ORDER BY state = 'building' DESC",
                     [],
                     |row| row.get(0),
                 )
@@ -1250,16 +1262,25 @@ impl ReadSnapshot {
         self.with(crate::db::file_identity_repair_needed)
     }
 
-    /// Whether the one-shot existing-DB OCR `doc_context` backfill is pending (ADR-0081).
+    /// Whether the one-shot repair of the dates of recognized documents is
+    /// pending (SPEC-0006-R56).
     pub fn ocr_doc_context_backfill_needed(&self) -> Result<bool> {
         self.with(crate::ocr::doc_context_backfill_needed)
     }
 
-    /// OCR files with `files.doc_context IS NULL` and their stored OCR texts (ADR-0081).
-    pub fn ocr_files_missing_doc_context(
-        &self,
-    ) -> Result<Vec<crate::ocr::OcrDocContextBackfillItem>> {
-        self.with(crate::ocr::files_missing_doc_context)
+    /// Whether the file has passages that are not recognized text.
+    pub fn has_own_text(&self, file: seeky_core::FileId) -> Result<bool> {
+        self.with(|conn| crate::ocr::has_own_text(conn, file.0))
+    }
+
+    /// The files that a recognition has a record of.
+    pub(crate) fn ocr_recognized_files(&self) -> Result<Vec<i64>> {
+        self.with(crate::ocr::recognized_files)
+    }
+
+    /// One recognized document as the repair of dates reads it.
+    pub(crate) fn ocr_stored_dates(&self, file_id: i64) -> Result<Option<crate::ocr::StoredDates>> {
+        self.with(|conn| crate::ocr::stored_dates(conn, file_id))
     }
 
     /// Passage ids for `file` that already have a vector entry in `generation`.
@@ -1326,6 +1347,15 @@ impl ReadSnapshot {
         self.with(|connection| db::no_text_records(connection, doc_ids))
     }
 
+    /// Whether the file was recognized before. Also answers below schema 16.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure.
+    pub fn has_ocr_record(&self, file: FileId) -> Result<bool> {
+        self.with(|connection| crate::ocr::has_record(connection, file.0))
+    }
+
     /// Files whose OCR text can differ from what the active engine would
     /// produce, as `(root_id, rel_path)` pairs sorted (SPEC-0009-R14, R20).
     ///
@@ -1375,6 +1405,16 @@ impl ReadSnapshot {
         })
     }
 
+    /// The ended jobs of one root that found out nothing about their file
+    /// (SPEC-0007-R75).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn unread_jobs(&self, root_id: &str) -> Result<Vec<seeky_core::IndexJob>> {
+        self.with(|connection| crate::jobs::unread(connection, root_id))
+    }
+
     /// The generations in `building` state, by id: the background rebuilds
     /// the semantic lane fills behind the active backlog (SPEC-0007-R21).
     ///
@@ -1418,7 +1458,9 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn rebuild_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
-        self.with(|connection| crate::db::rebuild_targets(connection, generation, false))
+        self.with(|connection| {
+            crate::db::rebuild_targets(connection, generation, crate::db::Targets::All)
+        })
     }
 
     /// Rebuild targets without a pending semantic job for this generation.
@@ -1427,7 +1469,22 @@ impl ReadSnapshot {
     ///
     /// A typed SQLite read failure.
     pub fn backfill_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
-        self.with(|connection| crate::db::rebuild_targets(connection, generation, true))
+        self.with(|connection| {
+            crate::db::rebuild_targets(connection, generation, crate::db::Targets::Unqueued)
+        })
+    }
+
+    /// Backfill targets that no ended job of this generation saw as they are
+    /// now: the files that are new or that changed after the generation's build
+    /// began, never one that was tried and cannot get a vector (SPEC-0007-R21).
+    ///
+    /// # Errors
+    ///
+    /// A typed SQLite read failure.
+    pub fn untried_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
+        self.with(|connection| {
+            crate::db::rebuild_targets(connection, generation, crate::db::Targets::Untried)
+        })
     }
 }
 

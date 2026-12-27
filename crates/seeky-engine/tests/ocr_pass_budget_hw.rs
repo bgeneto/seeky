@@ -24,12 +24,13 @@
 )]
 
 use seeky_core::{
-    CancelToken, GovernorMode, NoopEventSink, OcrEngine, OcrFileOutcome, SessionConfig,
+    CancelToken, FileSignature, GovernorMode, NoopEventSink, OcrEngine, OcrFileOutcome,
+    SessionConfig,
 };
 use seeky_engine::indexing::{
     NoMemoryPressure, OcrAvailability, OcrEngineSlot, OcrOutcome, OcrPageSource, OcrPass,
-    OcrPassRequest, OcrProvenanceStore, OcrRunConfig, OcrWrite, OcrWriteError, RawOcrFileRow,
-    RawOcrPageRow, SystemClock,
+    OcrPassRequest, OcrProvenanceStore, OcrReadError, OcrRunConfig, OcrWrite, OcrWriteError,
+    RawOcrFileRow, RawOcrPageRow, SystemClock,
 };
 use seeky_extract::{PageImage, RasterError};
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
@@ -96,6 +97,12 @@ impl OcrPageSource for FixedPage {
     }
 }
 
+/// The version of the file that each pass of this run reads.
+const VERSION: FileSignature = FileSignature {
+    size: 1,
+    modified_ns: 1_000_000_000,
+};
+
 /// In-memory provenance with commit timestamps.
 #[derive(Default)]
 struct Store {
@@ -105,12 +112,16 @@ struct Store {
 }
 
 impl OcrProvenanceStore for Store {
-    fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
-        self.file.lock().expect("file").clone()
+    fn file_version(&self) -> FileSignature {
+        VERSION
     }
 
-    fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
-        self.pages.lock().expect("pages").clone()
+    fn read_file_row(&self, _file_id: i64) -> Result<Option<RawOcrFileRow>, OcrReadError> {
+        Ok(self.file.lock().expect("file").clone())
+    }
+
+    fn read_page_rows(&self, _file_id: i64) -> Result<Vec<RawOcrPageRow>, OcrReadError> {
+        Ok(self.pages.lock().expect("pages").clone())
     }
 
     fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
@@ -128,6 +139,10 @@ impl OcrProvenanceStore for Store {
                     .iter()
                     .find(|passage| passage.page == page.page)
                     .map(|passage| passage.text.clone()),
+                engine_id: write.file.engine_id.clone(),
+                engine_revision: write.file.engine_revision.clone(),
+                preprocessing_version: i64::from(write.file.preprocessing_version),
+                source: Some(VERSION),
             });
         }
         pages.sort_by_key(|row| row.page);

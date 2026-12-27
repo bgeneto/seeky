@@ -1,6 +1,10 @@
 #![allow(dead_code)]
 #![allow(clippy::unwrap_used)]
 
+use seeky_core::{
+    CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
+    ExtractionService,
+};
 use seeky_engine::{
     Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress, PIPELINE_VERSION,
     QueryEmbeddingProbe, SearchRequest,
@@ -12,6 +16,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
+
+pub mod model;
+pub mod ocr;
+#[path = "../../src/indexing/fake_volume.rs"]
+pub mod volume;
 
 pub type TestResult = Result<(), Box<dyn Error>>;
 
@@ -189,6 +198,50 @@ impl EngineEvents for RecordingEvents {
                     Some(active.saturating_sub(1))
                 });
         }
+    }
+}
+
+/// The product's extraction. It notes the files it is given, and one that has
+/// begun does not end while the gate is locked.
+pub struct GatedExtraction {
+    inner: seeky_extract::InProcessExtraction,
+    pub gate: Mutex<()>,
+    given: Mutex<Vec<PathBuf>>,
+}
+
+impl GatedExtraction {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: seeky_extract::InProcessExtraction::new(),
+            gate: Mutex::new(()),
+            given: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Every file it was given, in order.
+    pub fn given(&self) -> Vec<PathBuf> {
+        self.given.lock().unwrap().clone()
+    }
+}
+
+impl ExtractionService for GatedExtraction {
+    fn extract(
+        &self,
+        input: &ExtractInput<'_>,
+        limits: &ExtractLimits,
+        cancel: &CancelToken,
+    ) -> Result<ExtractedDocument, ExtractError> {
+        self.given.lock().unwrap().push(input.path.to_path_buf());
+        drop(self.gate.lock().unwrap());
+        self.inner.extract(input, limits, cancel)
+    }
+
+    fn recipe_versions(
+        &self,
+        format: DocumentFormat,
+        extension: &str,
+    ) -> Option<seeky_core::RecipeVersions> {
+        self.inner.recipe_versions(format, extension)
     }
 }
 

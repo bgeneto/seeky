@@ -9,9 +9,9 @@ use crate::{
 };
 use proptest::prelude::*;
 use seeky_core::{
-    BackendChoice, ChannelId, Concept, ConceptKind, Coverage, FileId, FileSet, FilenameQuery,
-    FilenameScoring, GenerationId, GenerationRecipe, Metric, Modality, NameCounts, NameHit,
-    PassageId, SpaceRecipe, UnitRef, VectorChoice, WordStart,
+    BackendChoice, ChannelId, Concept, ConceptKind, Coverage, FileId, FileSet, FileSignature,
+    FilenameQuery, FilenameScoring, GenerationId, GenerationRecipe, Metric, Modality, NameCounts,
+    NameHit, PassageId, SpaceRecipe, UnitRef, VectorChoice, WordStart,
 };
 use std::path::PathBuf;
 
@@ -362,7 +362,6 @@ enum Op {
     Delete(usize),
     RemovePath(usize, usize),
     RemovePaths(usize, usize, usize),
-    PruneMissing(usize, usize),
     Embed,
     AddRoot(usize),
     RemoveRoot(usize),
@@ -389,7 +388,6 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (0..20_usize).prop_map(Op::Delete),
         1 => (root.clone(), folder.clone()).prop_map(|(a, b)| Op::RemovePath(a, b)),
         1 => (root.clone(), folder.clone(), name).prop_map(|(a, b, c)| Op::RemovePaths(a, b, c)),
-        1 => (root.clone(), folder).prop_map(|(a, b)| Op::PruneMissing(a, b)),
         1 => Just(Op::Embed),
         1 => root.clone().prop_map(Op::AddRoot),
         1 => root.clone().prop_map(Op::RemoveRoot),
@@ -451,6 +449,12 @@ fn apply(world: &World, op: &Op) {
                     passages,
                     replaced_pages: vec![1],
                     doc_context: None,
+                    version: FileSignature {
+                        size: 0,
+                        modified_ns: 0,
+                    },
+                    confirmed_pages: Vec::new(),
+                    expected_row: None,
                 }));
             }
         }
@@ -495,15 +499,6 @@ fn apply(world: &World, op: &Op) {
             world.run(WriteCommand::RemovePaths {
                 root_id: world.root_id(root),
                 rel_paths: vec![rel_path(dir, name), rel_path(0, name)],
-            });
-        }
-        Op::PruneMissing(root, dir) => {
-            let keep = (0..NAMES.len())
-                .map(|name| world.path(root, &rel_path(dir, name)))
-                .collect();
-            world.run(WriteCommand::PruneMissing {
-                root_id: world.root_id(root),
-                keep,
             });
         }
         Op::Embed => {

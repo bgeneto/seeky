@@ -44,7 +44,7 @@ Template: [`_template.md`](_template.md).
 | [0019](0019-single-inference-engine.md) | ONNX Runtime as the single inference engine, with a validation gate | Accepted |
 | [0020](0020-pluggable-index-backends.md) | Pluggable lexical/vector index backends; SQLite as metadata source of truth | Accepted |
 | [0021](0021-no-generative-models-in-product.md) | No generative models in the shipped product | Accepted (amended by 0026, 0028) |
-| [0022](0022-permissive-license-gate.md) | Permissive-license gate for code, models, and data | Accepted (amended by 0053) |
+| [0022](0022-permissive-license-gate.md) | Permissive-license gate for code, models, and data | Accepted (amended by 0053 and 0121) |
 | [0023](0023-multimodal-ready-engine.md) | Multimodal-ready engine; visual retrieval as an optional, gated pack | Accepted |
 | [0024](0024-source-code-indexing-opt-in.md) | Source-code indexing is opt-in; source files are never opened directly | Accepted |
 | [0025](0025-automatic-provider-opt-in-gpu-tier-full-speed.md) | Automatic provider selection, opt-in GPU quality tier, and full-speed indexing (amends 0016) | Accepted (amended by 0053; decision 1 refined by 0061; item 5 amended by 0073) |
@@ -64,7 +64,7 @@ Template: [`_template.md`](_template.md).
 | [0039](0039-config-snapshot-v2-rebaseline.md) | The v2 config-snapshot schema re-baselines the WP-1.8 smoke gate | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0040](0040-locked-budgets-v1.md) | Locked budgets v1 (S/I/R/D; O/V provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0041](0041-checkout-independent-order-and-identity.md) | Checkout-independent deterministic order and document identity | Proposed |
-| [0042](0042-pinned-asset-manifest-on-github-releases.md) | Pinned asset manifest, assets on GitHub Releases | Accepted (maintainer decision, 2026-11-30; amended by 0053) |
+| [0042](0042-pinned-asset-manifest-on-github-releases.md) | Pinned asset manifest, assets on GitHub Releases | Accepted (maintainer decision, 2026-11-30; amended by 0053 and 0120) |
 | [0043](0043-default-text-embedding-model.md) | Default text embedding model (provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0044](0044-structured-extraction-default.md) | Structured extraction is the engine's default | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0045](0045-local-search-history.md) | Local search history is a required UI feature | Accepted (maintainer decision, 2026-11-30; decision 4 superseded by [0080](0080-search-history-deduplication.md)); decision 3 changed by [0111](0111-the-screen-says-what-happened.md): no record after a time on the screen |
@@ -84,7 +84,7 @@ Template: [`_template.md`](_template.md).
 | [0059](0059-plan-driven-change-process.md) | Plan-driven change process (supersedes 0017 decision 1 and 0029 decisions 3 and 6) | Accepted (maintainer decision, 2026-12-04) |
 | [0060](0060-incremental-ocr-passes.md) | An OCR pass ends at a wall-clock budget (supersedes in part 0058 decisions 2 and 7) | Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029) |
 | [0061](0061-speed-test-methodology-and-auto-tie-rule.md) | Provider speed tests measure a stable median, and a tie keeps CPU (refines 0053 decision 7, 0025 decision 1) | Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029) |
-| [0062](0062-installer-budget-200-mb.md) | D1 installer budget becomes 200 MB (supersedes 0040's D1 value only) | Accepted (maintainer, 2026-12-04) |
+| [0062](0062-installer-budget-200-mb.md) | D1 installer budget becomes 200 MB (supersedes 0040's D1 value only) | Accepted (maintainer, 2026-12-04; decision 5 amended by 0120) |
 | [0063](0063-linux-minimum-ubuntu-24-04.md) | The Linux minimum is Ubuntu 24.04 (glibc 2.39) | Accepted (maintainer, 2026-12-04) |
 | [0064](0064-memory-pressure-relief.md) | Memory-pressure relief and R3 at 1.75 GB (supersedes 0040's R3 value only) | Accepted (delegated: llm:deepseek-v4.1-flash-fast@revision-unavailable, 2026-12-05, ADR-0029; same-model-family limitation) — decisions 2, 3, and 5 and runtime-ceiling coupling superseded by [0071](0071-memory-footprint-and-pressure-liveness.md) |
 | [0065](0065-embedding-cache-orphan-grace.md) | Embedding-cache rows of deleted units are reclaimed after a 24-hour grace | Accepted (maintainer, 2026-12-05) |
@@ -139,5 +139,8 @@ Template: [`_template.md`](_template.md).
 | [0114](0114-hosted-models-read-public-evaluation-texts.md) | Hosted models may read the public texts of an evaluation corpus, after a decision of the maintainer for the corpus; the files of a person never leave the computer (amends 0026, 0028) | Accepted (maintainer directive, 2026-12-26; plan `2026-12-25-search-ranking`) |
 | [0115](0115-a-word-that-no-file-has-is-missing.md) | A word that no file has counts as missing when the share of meaning is set, and the values that the fit of the score chose (changes ADR-0110) | Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation) |
 | [0116](0116-data-files-are-found-by-their-words.md) | Data files are found by their words, not by meaning | Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation) |
+| [0117](0117-schema-16-waits-for-the-page-check.md) | The upgrade to schema 16 waits for the page check, as the one to 15 does (extends 0096 and 0097) | Accepted (delegated review, 2026-12-26; plan `2026-12-26-changed-scans`) |
 | [0118](0118-two-options-that-gain-nothing-leave.md) | Two options that gain nothing leave the search: diversity by MMR and the length corrections (ends that part of ADR-0013 and ADR-0051) | Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation) |
 | [0119](0119-the-reranker-stays-off-by-default.md) | The reranker stays off by default (answers decision 5 of ADR-0027 for the score of ADR-0110) | Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation) |
+| [0120](0120-a-release-is-checked-by-its-workflow.md) | A release is checked by its workflow alone, has a `release.json`, and every installer is built twice (amends 0042 and 0062) | Accepted (delegated review, 2026-12-26; plan `2026-12-26-one-release-tool`) |
+| [0121](0121-the-appimage-carries-system-libraries.md) | The AppImage carries the system's own libraries, also under the GPL (amends 0022 for this case only) | Accepted (maintainer directive, 2026-12-26) |

@@ -5,50 +5,25 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, TestResult, config, rename_on_disk, wait_until};
+use common::volume::Volume;
+use common::{
+    GatedExtraction, NoopEvents, TestDir, TestResult, config, rename_on_disk, wait_until,
+};
 use seeky_core::{
-    CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
-    ExtractionService, GenerationId, HealthIssueKind, JobErrorKind, JobTrigger, Lane, NewJob,
+    GenerationId, HealthIssueKind, JobErrorKind, JobTrigger, Lane, NewJob, PauseReason,
     ReindexScope, RelPath,
 };
-use seeky_engine::{Engine, ExclusionChange, ExclusionRefusal, GovernorMode, TestWatchEvent};
+use seeky_engine::{
+    Engine, ExclusionChange, ExclusionRefusal, GovernorMode, SearchRequest, StandIns,
+    TestWatchEvent,
+};
 use seeky_store::{SavedList, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_secs(30);
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
-
-/// The product's extraction, keeping the files it is given.
-struct Counting {
-    inner: seeky_extract::InProcessExtraction,
-    /// One entry for each read.
-    files: Mutex<Vec<PathBuf>>,
-    /// While locked, an extraction that has begun does not end.
-    gate: Mutex<()>,
-}
-
-impl ExtractionService for Counting {
-    fn extract(
-        &self,
-        input: &ExtractInput<'_>,
-        limits: &ExtractLimits,
-        cancel: &CancelToken,
-    ) -> Result<ExtractedDocument, ExtractError> {
-        self.files.lock().unwrap().push(input.path.to_path_buf());
-        drop(self.gate.lock().unwrap());
-        self.inner.extract(input, limits, cancel)
-    }
-
-    fn recipe_versions(
-        &self,
-        format: DocumentFormat,
-        extension: &str,
-    ) -> Option<seeky_core::RecipeVersions> {
-        self.inner.recipe_versions(format, extension)
-    }
-}
 
 /// One added folder whose exclusions are written while no engine runs.
 struct World {
@@ -56,7 +31,7 @@ struct World {
     /// The added folder as the engine saves it. The watcher reports paths below
     /// this form, which differs from `dir` when that has a short (8.3) name.
     corpus: PathBuf,
-    reads: Arc<Counting>,
+    reads: Arc<GatedExtraction>,
 }
 
 fn json(entries: &[&str]) -> String {
@@ -72,11 +47,7 @@ impl World {
         let world = Self {
             dir,
             corpus,
-            reads: Arc::new(Counting {
-                inner: seeky_extract::InProcessExtraction::new(),
-                files: Mutex::new(Vec::new()),
-                gate: Mutex::new(()),
-            }),
+            reads: GatedExtraction::new(),
         };
         for file in files {
             world.write(file)?;
@@ -167,14 +138,10 @@ impl World {
 
 impl World {
     /// How many times a file was read.
-    fn reads(&self) -> usize {
-        self.reads.files.lock().unwrap().len()
-    }
-
     /// The files that were read, each named once: a check of a folder can queue
     /// a file that a watched change has queued too.
     fn files_read(&self) -> Vec<String> {
-        let paths = self.reads.files.lock().unwrap();
+        let paths = self.reads.given();
         let mut names: Vec<String> = paths
             .iter()
             .map(|path| {
@@ -350,13 +317,13 @@ fn a_burst_in_an_excluded_folder_creates_no_work() -> TestResult {
     let world = World::new("burst", &["keep.txt"])?;
     world.save(&json(&["*.log"]), &["Build"])?;
     let engine = world.open()?;
-    let reads = world.reads();
+    let reads = world.reads.given().len();
     let commits = engine.store_commit_seq_for_test();
     let events = (0..CHANGES)
         .map(|n| TestWatchEvent::Modify(world.path(&format!("Build/{}/out {n}.txt", n % 50))))
         .collect();
     watch(&engine, events);
-    assert_eq!(world.reads(), reads);
+    assert_eq!(world.reads.given().len(), reads);
     assert_eq!(engine.store_commit_seq_for_test(), commits, "no job at all");
     assert_eq!(indexed(&engine), ["keep.txt"]);
     engine.shutdown()?;
@@ -394,14 +361,14 @@ fn an_unreadable_list_stops_new_files_and_keeps_the_index() -> TestResult {
             before,
             "{name}: nothing new, nothing gone"
         );
-        let reads = world.reads();
+        let reads = world.reads.given().len();
         let corpus = world.dir.join("corpus");
         assert!(engine.index_path(&corpus).is_err(), "{name}");
         // The other folders are still indexed, so this one is only left out.
         engine.index_control().reindex(ReindexScope::All)?.wait();
         watch(&engine, vec![TestWatchEvent::Modify(world.path("new.txt"))]);
         assert_eq!(indexed(&engine), before, "{name}");
-        assert_eq!(world.reads(), reads, "{name}");
+        assert_eq!(world.reads.given().len(), reads, "{name}");
 
         // What is gone leaves the index all the same.
         std::fs::remove_file(world.path("b.txt"))?;
@@ -620,6 +587,98 @@ fn an_interrupted_exclusion_is_finished_at_the_next_start() -> TestResult {
         world.setting("index.exclusions_sweep_pending")?.as_deref(),
         Some("0")
     );
+    Ok(())
+}
+
+// SPEC-0007-R33: the disk is full right after a change was saved. What the change
+// takes out or lets in follows when there is room, also out of a folder that is away.
+#[test]
+fn a_saved_change_is_finished_when_there_is_room() -> TestResult {
+    type Change = fn(&World, &Engine) -> TestResult;
+    let exclude: Change = |world, engine| {
+        let saved = engine.set_exclusions(&world.subfolder(engine, "Archive"))?;
+        assert_eq!(saved.refused, []);
+        Ok(())
+    };
+    let code: Change = |_, engine| {
+        engine.set_code_indexing(!engine.code_indexing())?;
+        Ok(())
+    };
+    let (all, no_code) = (
+        ["Archive/a.txt", "b.txt", "c.rs"],
+        ["Archive/a.txt", "b.txt"],
+    );
+    // How many commits save the change, and what is indexed before and after it.
+    for (what, code_first, change, saves, away, before, after) in [
+        (
+            "exclusion",
+            true,
+            exclude,
+            2,
+            false,
+            &all[..],
+            &["b.txt", "c.rs"][..],
+        ),
+        (
+            "exclusion in a folder that is away",
+            true,
+            exclude,
+            2,
+            true,
+            &all[..],
+            &["b.txt", "c.rs"][..],
+        ),
+        ("code off", true, code, 1, false, &all[..], &no_code[..]),
+        ("code on", false, code, 1, false, &no_code[..], &all[..]),
+    ] {
+        let world = World::new("no-room", &all)?;
+        world.save("[]", &[])?;
+        world.set("index.code_indexing", if code_first { "1" } else { "0" })?;
+        let volume = Volume::new();
+        let stand_ins = StandIns {
+            volume: Some((Arc::new(volume.clone()), volume.hooks())),
+            ..StandIns::default()
+        };
+        let events = Arc::new(NoopEvents);
+        let engine = Engine::open_with_stand_ins_for_test(config(&world.dir), events, stand_ins)?;
+        let _ = engine.index_control().wait_for_reconcile(PATIENCE);
+        settle(&engine);
+        assert_eq!(indexed(&engine), before, "{what}");
+        // No commit of the start is still to come.
+        let _ = engine.store_commit_seq_for_test();
+
+        volume.fill_after(saves);
+        change(&world, &engine).map_err(|error| format!("{what}: {error}"))?;
+        let paused = || {
+            engine
+                .index_control()
+                .status()
+                .lanes
+                .map(|lane| lane.paused)
+        };
+        let full = Some(PauseReason::DiskFull);
+        assert!(wait_until(|| paused() == [full, full, None]), "{what}");
+        assert_eq!(indexed(&engine), before, "{what}: the disk took nothing");
+        if away {
+            std::fs::rename(world.dir.join("corpus"), world.dir.join("unplugged"))?;
+        }
+
+        volume.make_room();
+        // The end of a search wakes the lanes, which look at the disk.
+        engine.search(&SearchRequest {
+            query: "budget".into(),
+            limit: None,
+            utc_offset_minutes: None,
+            typing: false,
+        })?;
+        assert!(
+            wait_until(|| indexed(&engine) == after),
+            "{what}: {:?}",
+            indexed(&engine)
+        );
+        assert_eq!(paused(), [None; 3], "{what}");
+        engine.shutdown()?;
+    }
     Ok(())
 }
 
