@@ -21,7 +21,7 @@ use std::time::Instant;
 /// for.
 const DAMAGE_MARKER_FILE: &str = ".database-damaged";
 
-fn damage_marker_path(data_dir: &Path) -> PathBuf {
+pub(crate) fn damage_marker_path(data_dir: &Path) -> PathBuf {
     data_dir.join(DAMAGE_MARKER_FILE)
 }
 
@@ -419,7 +419,7 @@ impl Store {
 /// one place that decides it. A page that cannot be read is as bad as one with
 /// the wrong content; a lock or a lack of memory says nothing about the pages,
 /// and neither does a derived index that is wrong.
-fn is_damage(error: &StoreError) -> bool {
+pub(crate) fn is_damage(error: &StoreError) -> bool {
     use rusqlite::ffi;
     match error {
         StoreError::Corrupt {

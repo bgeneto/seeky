@@ -35,6 +35,7 @@ mod names;
 mod ocr;
 mod page_check;
 mod reader;
+mod rebuild;
 mod report;
 mod root_removal;
 mod saved_list;
@@ -106,6 +107,7 @@ pub use reader::{
     FileIntegrity, GenerationSnapshot, GenerationSpace, Hydrated, InstanceRef, ReadSnapshot,
     Retriever,
 };
+pub use rebuild::{KeptFolder, LossReason, Salvage, read_kept};
 pub use report::{ComponentStatus, GenerationStatus, InstanceStorage, StorageReport};
 pub use saved_list::SavedList;
 pub use seeky_core::{

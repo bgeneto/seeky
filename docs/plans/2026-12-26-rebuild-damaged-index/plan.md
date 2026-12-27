@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.4, then Wave 2. Both plans that this one waited for are in `main`, and `main` is
+- **Next:** S2.1 to S2.3, then S2.4 and S2.5. Both plans that this one waited for are in `main`, and `main` is
   merged into this branch.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test deferred_checks --test storage`
@@ -256,7 +256,7 @@ line to `CHANGELOG.md`.
       Seeky is reported as newer
 - [x] S1.3 Engine: the same for damage that only the engine meets, for example in `settings`
       or `roots`; a failed open closes the store and its workers before it returns
-- [~] S1.4 Store: read folders, exclusions, and settings from a damaged database
+- [x] S1.4 Store: read folders, exclusions, and settings from a damaged database
 
 **Acceptance:** every open that fails on damage ends in the same typed error and leaves the
 marker; a lock, a newer schema, and a denied access do not. What can be kept is read without
@@ -459,3 +459,5 @@ Answered on 2026-12-26: (a) for all three (D1).
   and 0014 are accepted by the same reader (llm:claude-sonnet-5-6) after a second reading.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.3 done (`OpeningStore`, `from_settings`): seeky-engine 1,118
   passed, 0 failed. No new thread or timer (D3).
+- 2026-12-27 — llm:claude-opus-5-6 — S1.4 done (`read_kept`): seeky-store 579 passed, 0 failed. Wave 1 is
+  complete; the full suite runs as CI of the branch.
