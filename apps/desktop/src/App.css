@@ -1742,12 +1742,59 @@ body.resizing {
   overflow-wrap: anywhere;
 }
 
-.exclusion-list li {
+/* One tag per subfolder. Its button is inside the frame of the name, and the
+   whole tag turns red under the pointer, so it is clear what is taken out. */
+.exclusion-list {
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.exclusion-list li {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  max-width: 100%;
+  padding-left: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--control-radius);
+  background: var(--color-panelRaised);
   color: var(--color-text);
+}
+
+.exclusion-list li > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--color-subtle);
+}
+
+.exclusion-list li > span {
+  min-width: 0;
+  padding: 4px 0;
+}
+
+.exclusion-list .icon-button {
+  flex: none;
+  align-self: stretch;
+  width: 28px;
+  min-height: 26px;
+  border: 0;
+  border-radius: calc(var(--control-radius) - 1px);
+}
+
+.exclusion-list .icon-button svg {
+  width: 12px;
+  height: 12px;
+}
+
+.exclusion-list li:has(.icon-button:is(:hover, :focus-visible)) {
+  border-color: var(--color-danger);
+}
+
+.exclusion-list .icon-button:is(:hover, :focus-visible) {
+  background: var(--color-dangerBg);
+  color: var(--color-danger);
 }
 
 .exclusion-examples {
@@ -1756,10 +1803,6 @@ body.resizing {
   color: var(--color-muted);
   font-size: 12px;
   line-height: 1.6;
-}
-
-.exclusion-list li + li {
-  margin-top: 6px;
 }
 
 .exclusion-patterns {

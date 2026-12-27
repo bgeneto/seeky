@@ -78,6 +78,7 @@ export function SubfolderExclusions({
               });
               return (
                 <li key={subfolder}>
+                  <Icon name="folder" />
                   <span>{shown}</span>
                   <button
                     type="button"
