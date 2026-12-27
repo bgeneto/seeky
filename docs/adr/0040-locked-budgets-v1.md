@@ -1,6 +1,6 @@
 # ADR-0040 — Locked budgets v1
 
-- **Status:** Accepted (D1 superseded by [ADR-0062](0062-installer-budget-200-mb.md); R3 superseded by [ADR-0064](0064-memory-pressure-relief.md); delegated: llm:deepseek-flash@2026-11-30, ADR-0029)
+- **Status:** Accepted (D1 superseded by [ADR-0062](0062-installer-budget-200-mb.md); R3 superseded by [ADR-0064](0064-memory-pressure-relief.md); the mode in which I3 is measured set by [ADR-0126](0126-the-first-index-is-timed-at-full-speed.md); delegated: llm:deepseek-flash@2026-11-30, ADR-0029)
 - **Date:** 2026-11-30
 - **Related:** [methodology](../benchmarks/methodology.md) §5;
   [B0 performance report](../benchmarks/results/2026-11-30-baseline-b0/report.md);

@@ -22,6 +22,8 @@ lines, the oldest released versions move to
 ### Added
 
 - For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.
+- For developers: `seeky-bench perf --indexing-mode full` measures searches while Seeky indexes at full speed.
+- For developers: ADR-0125 says which threads, cores, and graphics card each speed mode of indexing uses, and ADR-0126 measures I3 at full speed. The application does not follow them yet.
 
 ### Changed
 

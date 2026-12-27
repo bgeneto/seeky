@@ -482,6 +482,8 @@ fn perf_records_independent_interference_corpus() {
             "hybrid",
             "--interference-corpus",
             "sdc-m",
+            "--indexing-mode",
+            "full",
             "--repetitions",
             "2",
         ],
@@ -490,6 +492,7 @@ fn perf_records_independent_interference_corpus() {
     assert_eq!(report["dataset"]["id"], "tiny");
     assert_eq!(report["environment"]["interference_corpus"]["id"], "sdc-m");
     assert_eq!(report["environment"]["interference_corpus"]["hash"], hash);
+    assert_eq!(report["environment"]["indexing_mode"], "full_speed");
     assert_eq!(
         std::fs::read_to_string(background.join("files/note.txt")).unwrap(),
         "An independently generated background document."

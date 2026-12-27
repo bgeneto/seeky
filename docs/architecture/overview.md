@@ -144,8 +144,9 @@ Rules:
 
 1. **Search never waits for indexing.** The query path runs on a dedicated
    high-priority pool with its own inference session(s) configured for batch-1
-   latency. Indexing runs on a low-priority pool (OS background priority where
-   available) with throughput-configured sessions. Vision-encoder sessions
+   latency. Indexing runs with the threads, cores, and priority of its speed mode
+   ([ADR-0125](../adr/0125-the-default-is-economical-and-full-speed-is-fast.md)) and
+   throughput-configured sessions. Vision-encoder sessions
    exist only for visual indexing and image queries; the text query path never
    loads them ([ADR-0023](../adr/0023-multimodal-ready-engine.md)).
 2. **Single writer, many readers.** One store-writer actor owns all writes

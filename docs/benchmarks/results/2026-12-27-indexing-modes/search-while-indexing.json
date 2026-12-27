@@ -1,0 +1,242 @@
+[
+ {
+  "mode": "default",
+  "query_cache": "warm",
+  "round": 1,
+  "interference_ratio": {
+   "value": 2.6012435920215315,
+   "idle_p95_ms": 6.07836,
+   "indexing_p95_ms": 15.811294999999996,
+   "ci95": [
+    2.440497142274129,
+    2.7526110819729004
+   ]
+  },
+  "indexing_p50_ms": 8.974350000000001,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ },
+ {
+  "mode": "default",
+  "query_cache": "warm",
+  "round": 2,
+  "interference_ratio": {
+   "value": 2.70912631415755,
+   "idle_p95_ms": 5.869730000000001,
+   "indexing_p95_ms": 15.901839999999998,
+   "ci95": [
+    2.564839463784972,
+    2.8450415412400267
+   ]
+  },
+  "indexing_p50_ms": 8.64455,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ },
+ {
+  "mode": "default",
+  "query_cache": "warm",
+  "round": 3,
+  "interference_ratio": {
+   "value": 2.5765878644537175,
+   "idle_p95_ms": 6.073645,
+   "indexing_p95_ms": 15.649279999999997,
+   "ci95": [
+    2.4568069486588566,
+    2.688605672601552
+   ]
+  },
+  "indexing_p50_ms": 8.8561,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ },
+ {
+  "mode": "full",
+  "query_cache": "warm",
+  "round": 1,
+  "interference_ratio": {
+   "value": 2.8021891634909815,
+   "idle_p95_ms": 5.34268,
+   "indexing_p95_ms": 14.971199999999996,
+   "ci95": [
+    2.6191638250305704,
+    2.9318758379001335
+   ]
+  },
+  "indexing_p50_ms": 8.4407,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ },
+ {
+  "mode": "full",
+  "query_cache": "warm",
+  "round": 2,
+  "interference_ratio": {
+   "value": 2.4107950343160254,
+   "idle_p95_ms": 6.28715,
+   "indexing_p95_ms": 15.157029999999999,
+   "ci95": [
+    2.273385782502217,
+    2.5403256275755415
+   ]
+  },
+  "indexing_p50_ms": 8.50415,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ },
+ {
+  "mode": "full",
+  "query_cache": "warm",
+  "round": 3,
+  "interference_ratio": {
+   "value": 2.5239950042622366,
+   "idle_p95_ms": 6.305375,
+   "indexing_p95_ms": 15.914734999999999,
+   "ci95": [
+    2.468965052084797,
+    2.607513008933015
+   ]
+  },
+  "indexing_p50_ms": 8.549949999999999,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ },
+ {
+  "mode": "default",
+  "query_cache": "cold",
+  "round": 1,
+  "interference_ratio": {
+   "value": 2.6339255746968617,
+   "idle_p95_ms": 6.554759999999999,
+   "indexing_p95_ms": 17.26475,
+   "ci95": [
+    2.4941958648389604,
+    2.769824630632011
+   ]
+  },
+  "indexing_p50_ms": 10.35985,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ },
+ {
+  "mode": "default",
+  "query_cache": "cold",
+  "round": 2,
+  "interference_ratio": {
+   "value": 2.5402645249627662,
+   "idle_p95_ms": 6.576694999999999,
+   "indexing_p95_ms": 16.706545,
+   "ci95": [
+    2.3933262607509564,
+    2.6386490582086153
+   ]
+  },
+  "indexing_p50_ms": 10.1944,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ },
+ {
+  "mode": "default",
+  "query_cache": "cold",
+  "round": 3,
+  "interference_ratio": {
+   "value": 2.4116494976666067,
+   "idle_p95_ms": 6.555905,
+   "indexing_p95_ms": 15.810544999999996,
+   "ci95": [
+    2.3141741835511844,
+    2.558177382990131
+   ]
+  },
+  "indexing_p50_ms": 10.1562,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ },
+ {
+  "mode": "full",
+  "query_cache": "cold",
+  "round": 1,
+  "interference_ratio": {
+   "value": 2.825040213651862,
+   "idle_p95_ms": 6.49655,
+   "indexing_p95_ms": 18.353015000000003,
+   "ci95": [
+    2.721373725573571,
+    2.903841315916788
+   ]
+  },
+  "indexing_p50_ms": 10.5351,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ },
+ {
+  "mode": "full",
+  "query_cache": "cold",
+  "round": 2,
+  "interference_ratio": {
+   "value": 2.7349410264978515,
+   "idle_p95_ms": 6.46392,
+   "indexing_p95_ms": 17.67843999999999,
+   "ci95": [
+    2.637054485910766,
+    2.8517575499045313
+   ]
+  },
+  "indexing_p50_ms": 10.485050000000001,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ },
+ {
+  "mode": "full",
+  "query_cache": "cold",
+  "round": 3,
+  "interference_ratio": {
+   "value": 2.923213791312698,
+   "idle_p95_ms": 6.39301,
+   "indexing_p95_ms": 18.688134999999992,
+   "ci95": [
+    2.7690954045324228,
+    3.0340954217307647
+   ]
+  },
+  "indexing_p50_ms": 10.600999999999999,
+  "queries": 1200,
+  "warnings": [
+   "not budget-eligible: tier T2 never verifies a budget",
+   "not budget-eligible: quiet window not verified (exploratory run)"
+  ]
+ }
+]
