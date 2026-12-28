@@ -57,6 +57,23 @@
 
 "EcoQoS" is the request for the one thread that feeds the card.
 
+**Correction, 2026-12-27.** The energy of the card in this table is too small. After its work the card keeps a high clock for many seconds and
+still draws 36 to 174 W, and the tool took that as its power at rest. The tool now waits until the card has fallen, and the four cases of the model
+alone were measured again, with two cases on the processor beside them ([`card-again.json`](card-again.json), three accepted runs each):
+
+| Work | Units/s | Processor above rest | Card above rest | Energy per 1,000, processor + card | Published before |
+|---|---:|---:|---:|---:|---:|
+| Text, card | 685 (672 to 686) | 16 (7 to 21) W | 221 (217 to 221) W | 341 (332 to 360) J | 249 J |
+| Text, card, EcoQoS | 631 (630 to 634) | 20 (12 to 22) W | 221 (217 to 223) W | 377 (374 to 381) J | 266 J |
+| Text, 4 efficient cores | 90 (89 to 90) | 37 (36 to 38) W | not used | 411 (405 to 421) J | 376 J |
+| OCR, card | 5.58 (5.55 to 5.65) | 21 (19 to 23) W | 84 (83 to 94) W | 18,847 (18,487 to 20,675) J | 13,881 J |
+| OCR, card, EcoQoS | 5.72 (5.57 to 5.76) | 15 (13 to 18) W | 87 (86 to 90) W | 18,137 (17,584 to 18,509) J | 12,920 J |
+| OCR, 4 efficient cores | 2.71 (2.70 to 2.72) | 26 (26 to 30) W | not used | 9,721 (9,460 to 11,098) J | 10,264 J |
+
+The engine cases cannot be repeated, because the engine has changed since. With the power before each run as the only rest, the same runs give 1,295
+instead of 1,239 J for the default mode and 1,330 instead of 1,251 J for full speed. The numbers of the processor do not depend on the error. The
+table as it was published:
+
 | Work | Units/s | Processor above rest | Card above rest | Energy per 1,000, processor + card |
 |---|---:|---:|---:|---:|
 | Text, card | 688 (684 to 691) | 19 (16 to 20) W | 152 (150 to 156) W | 249 J |
@@ -102,11 +119,11 @@ All values: [`search-while-indexing.json`](search-while-indexing.json).
 - **The two readings of the cores agree for few threads and not for many.** With 4 threads the thread that asks was on an efficient core in every sample, and the
   system says 97 to 100 %. With 16 threads for text it was there in every sample too, and the system says 68 to 73 %. So the check in the running
   application (S3.4) is good for the default mode, and must not be read as the share of a plan with many threads.
-- **The card and energy, text.** When it always has work, the card needs **less** energy for each passage than 4 efficient cores (249 against 376 J for
-  1,000), at 152 W above rest. In the engine it waits most of the time, and then it needs more than the processor does today (1,239 against 824 J for 1,000 files). So
+- **The card and energy, text.** When it always has work, the card needs **less** energy for each passage than 4 efficient cores (341 against 411 J for
+  1,000, measured again; first published as 249 against 376), at 221 W above rest. In the engine it waits most of the time, and then it needs more than the processor does today (about 1,300 against 824 J for 1,000 files). So
   "the default leaves the card alone" is right for the engine as it is. It is not a law: if Wave 4 keeps the card at work, S5.1 has to compare again.
-- **The card and energy, OCR.** The card needs 12,900 to 13,900 J for 1,000 pages, less than today's default (16,500 J) and more than 4 efficient cores
-  (10,300 J). The exception that the plan allows for OCR has no ground.
+- **The card and energy, OCR.** The card needs 18,100 to 18,800 J for 1,000 pages (measured again; first published as 12,900 to 13,900), more than today's default
+  (16,500 J) and almost twice as much as 4 efficient cores (9,700 J). The exception that the plan allows for OCR has no ground.
 - **S5 is missed in both modes**, as in the last reports. In time, a search takes 15 to 19 ms at p95 while Seeky indexes, and S2 allows 120 ms. The value 5.8 of the
   [last report](../2026-12-27-search-plan-end/report.md) was read with 8 processors and a larger index, and cannot be compared.
 
@@ -116,8 +133,8 @@ All values: [`search-while-indexing.json`](search-while-indexing.json).
 - The model alone is not the engine. How much time the new default needs for a folder can be measured only when the engine uses the plan (S3.1).
 - "Above rest" fits a computer that is on anyway. With the power at rest counted, 4 threads and today's default need the same for text (612 and 603 J for 1,000
   passages), and 4 threads less for OCR (18,500 and 21,500 J for 1,000 pages).
-- The power of the card at rest falls slowly after it was used. This moves the card's column in some runs (one of "OCR, card" shows 22 W, and some runs on the
-  processor show less than zero); the processor's column does not depend on it.
+- The power of the card at rest falls slowly after it was used. This made the card's column wrong in all runs on the card, not only in some (see the correction),
+  and less than zero in some runs on the processor; the processor's column does not depend on it.
 - 5 s are too short to see a processor become slower because it is hot.
 - The field `commit` that the program wrote in the runs for S5 named the checkout with the corpora, not the program. The table above has the right one.
 

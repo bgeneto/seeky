@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.2, S2.4, and S2.6, time and energy on a quiet computer with the corrected tool (the texts from the card are read)
+- **Next:** S2.2 and S2.4, time and energy on a quiet computer with the corrected tool (the texts from the card are read)
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-bench ocr`; `python -m pytest tests/test_ocr_compare.py` in `tools/model-export`
 - **Notes for the next agent:** the downloaded models and test sets are not in the repository (ADR-0022)
@@ -185,7 +185,7 @@ paired interval contains zero for equal arms.
 - [x] S2.5 The energy tool waits until the card is at rest (D5)
 - [ ] S2.2 Time, energy, and memory; also of `sumo-fp32` on the processor, with its texts, read twice (D4)
 - [ ] S2.4 The graphics card, before S2.3: speed, energy, and text of `current` and `sumo` in each kind of file (condition 7)
-- [ ] S2.6 The energy of the card in the report of the [indexing modes](../../benchmarks/results/2026-12-27-indexing-modes/report.md) is
+- [x] S2.6 The energy of the card in the report of the [indexing modes](../../benchmarks/results/2026-12-27-indexing-modes/report.md) is
   measured again and corrected there, and in the evidence of ADR-0125 (D5)
 - [ ] S2.3 The report `docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md`, `candidates.md`, the changelog, and the
   question to the maintainer when an arm deserves one
@@ -278,3 +278,4 @@ None before the runs.
   Condition 1: `sumo` passes in all six languages, `current-1280`, `sumo-1280`, and `sumo-det` fail; next S2.2 and S2.4
 - 2026-12-27 — llm:claude-opus-5-6 — D4: condition 8, speed, energy, and quality together, and `sumo-fp32` on the processor
 - 2026-12-27 — llm:claude-opus-5-6 — S2.5: the tool waits for the card; both new tests failed before (D5)
+- 2026-12-27 — llm:claude-opus-5-6 — S2.6: the report of the indexing modes and the evidence of ADR-0125 are corrected; no decision changes

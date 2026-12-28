@@ -53,7 +53,9 @@ All values: [`search-while-indexing.json`](search-while-indexing.json).
   model alone 8.1. So the engine drew 69 W and the model alone 119 W. The new default keeps 3.7 of its 4 cores busy. Against the model alone the
   same 4 threads need 28 %.
 - **With WebGPU the default mode needs about half the energy** (663 against 1,239 J for 1,000 files, processor and card together), because the card is not woken for a
-  load that keeps it waiting.
+  load that keeps it waiting. The energy of the card was measured too small in both reports
+  ([correction](../2026-12-27-indexing-modes/report.md#the-graphics-card-and-the-whole-engine-as-it-is-today)); with the power before each run as the only rest it is
+  682 against 1,295 J.
 - **The default saves power, heat, and noise more than energy.** The table leaves out what the computer needs at rest. With it, 1,000 files on the CPU need 1,017
   instead of 1,102 J of the processor (8 % less), and with the idle card added 1,486 instead of 1,417 J, because the work takes longer. So the energy is
   saved in full only on a computer that is on anyway. With WebGPU it is 1,500 instead of 1,877 J, all counted.

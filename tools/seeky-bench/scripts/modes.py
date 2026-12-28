@@ -6,7 +6,7 @@ when it ends.  Between the two lines this script reads the meters: the
 processor package (PDH), the NVIDIA card (NVML), and the busy time of every
 logical processor.  It reads them again at rest before and after each run, and
 rejects a run when the machine was not quiet, because then it would measure
-another program too.  A card keeps a high clock, and up to 70 W more, for many
+another program too.  A card keeps a high clock, and up to 150 W more, for many
 seconds after its work, so the reading after a run waits until it has fallen.
 
 Stdlib only, Windows meters, no path in the files that it writes.  Offline
