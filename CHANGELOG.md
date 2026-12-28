@@ -19,6 +19,8 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-28
+
 ### Added
 
 - When an update of Seeky comes with a newer OCR pack and OCR is on, Seeky downloads it by itself, checks that it reads a page, and changes to it. The old pack keeps working until then, no file is read again, and **Settings › Optional packs** shows the state. If you had run the speed test, its OCR part runs once more by itself for the new model, because a measurement counts for one model only.
@@ -29,6 +31,9 @@ lines, the oldest released versions move to
 - For developers: `seeky-bench perf --indexing-mode full` measures searches while Seeky indexes at full speed.
 - For developers: `seeky-bench perf --search-gap` leaves a time between searches, and the report on searches while Seeky indexes says how much was indexed.
 - For developers: ADR-0125 says which threads, cores, and graphics card each speed mode of indexing uses, and ADR-0126 measures I3 at full speed. ADR-0127 gives a file 40 s instead of 20 s to be read in the default mode.
+- The tray menu has **Add folder…**: it opens the folder dialog, and the folder you choose is added and indexed.
+- When its search index is damaged, Seeky says so at the start and offers to rebuild it. Folders,
+  ignored subfolders, and settings stay; the search history goes, and the files are indexed again.
 
 ### Changed
 
@@ -42,27 +47,6 @@ lines, the oldest released versions move to
 - On a processor with two kinds of cores, Seeky checks that indexing really runs on the efficient ones, and names them to Windows when it does not. Diagnostics show the share.
 - The speed test measures the processor with the threads of full speed when it compares it with the graphics card for indexing. Earlier measurements stay valid.
 - Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.
-
-### Fixed
-
-- The text that OCR reads from a line no longer depends on the other lines of the page or on the use of the graphics card: on 420 test pages the processor and the card differ on 9 instead of 278 pages.
-- A search during indexing no longer waits until the vectors of the last files are on the disk, and indexing no longer waits for it either.
-- Indexing no longer waits some milliseconds after each file for a check that nobody had cancelled it. A cancelled file now stops at once.
-- A PDF page that takes very long to draw for text recognition (a large map or plan) no longer blocks the indexing: Seeky gives it up after 20 seconds (40 in the default speed), reads the other pages, and goes on with other PDF files meanwhile. One huge drawing object is still finished first.
-- A search no longer waits about a second after you turn full speed on or off, and indexing leaves full speed completely when it ends by itself.
-- Turning **Use the GPU for background indexing** off, or another choice of the processor, now counts for the file that is being read, and OCR leaves the dedicated graphics card when the computer is unplugged.
-- Full speed no longer ends when the text of a single large file was read but the model had not started on it.
-
-## 0.8.0 - 2026-12-27
-
-### Added
-
-- The tray menu has **Add folder…**: it opens the folder dialog, and the folder you choose is added and indexed.
-- When its search index is damaged, Seeky says so at the start and offers to rebuild it. Folders,
-  ignored subfolders, and settings stay; the search history goes, and the files are indexed again.
-
-### Changed
-
 - Indexing keeps far fewer processor cores busy at the same speed: threads that only wait no longer spin, and with a graphics card one thread waits instead of a whole pool ([measurements](docs/plans/2026-12-27-economical-and-full-speed-modes/measurements.md)).
 - Dates in a search follow your own clock: `hoje` and `today` begin at your midnight, not at midnight UTC. A date filters only with a word such as `after:`, `before:`, or `date:`; `ata 2024-03-15` now searches for this text. A range (`2024-01..2024-03`) includes its last day ([ADR-0106](docs/adr/0106-every-file-can-be-found.md)).
 - RTF documents are read completely: text after a picture, or after a group that Word marks as its own, was lost. Seeky reads the RTF files again once after the update.
@@ -141,6 +125,13 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- The text that OCR reads from a line no longer depends on the other lines of the page or on the use of the graphics card: on 420 test pages the processor and the card differ on 9 instead of 278 pages.
+- A search during indexing no longer waits until the vectors of the last files are on the disk, and indexing no longer waits for it either.
+- Indexing no longer waits some milliseconds after each file for a check that nobody had cancelled it. A cancelled file now stops at once.
+- A PDF page that takes very long to draw for text recognition (a large map or plan) no longer blocks the indexing: Seeky gives it up after 20 seconds (40 in the default speed), reads the other pages, and goes on with other PDF files meanwhile. One huge drawing object is still finished first.
+- A search no longer waits about a second after you turn full speed on or off, and indexing leaves full speed completely when it ends by itself.
+- Turning **Use the GPU for background indexing** off, or another choice of the processor, now counts for the file that is being read, and OCR leaves the dedicated graphics card when the computer is unplugged.
+- Full speed no longer ends when the text of a single large file was read but the model had not started on it.
 - Seeky opens its window where you left it, with the same size, also after Exit and after a new start with Windows. Until now it opened at the first size each time ([ADR-0124](docs/adr/0124-the-window-is-placed-before-it-is-shown.md)).
 - A window that waited in the tray since the start of Windows no longer opens over the whole screen: it gets its size and position before it is shown.
 - Seeky no longer starts as if it had no folders when it cannot read them from its index; it says
