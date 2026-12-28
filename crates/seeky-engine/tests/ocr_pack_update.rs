@@ -927,6 +927,8 @@ fn an_ocr_update_keeps_the_switches_of_the_user() {
     assert_eq!(replaced.computer.scan_is_read_by(&engine, 0), OLD);
     engine.set_image_ocr(false).expect("images off");
     settle_class_changes(&engine);
+    // They write marks of their own, which have nothing to do with the update.
+    assert!(engine.wait_for_backfills_for_test(LIMIT));
     rest(&engine);
     let data = config(&replaced.computer.dir).data_dir;
     let before = every_row(&data).unwrap().tables;
