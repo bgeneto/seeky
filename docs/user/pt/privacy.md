@@ -33,8 +33,7 @@ escolha de outro diretório de dados ainda não está exposta na interface.
 
 Apenas o **aprovisionamento de recursos**: obter o manifesto assinado e os
 ficheiros públicos de modelos, runtimes e pacotes opcionais de que o Seeky
-precisa. Na compilação atual não existe ecrã de aprovisionamento; quando existir
-(WP-6.3), funciona assim:
+precisa. Funciona assim:
 
 - A transferência é um pedido HTTPS só de leitura ao repositório público de
   recursos `seeky`. Não há credenciais de cliente, tokens nem contas.
@@ -51,6 +50,14 @@ precisa. Na compilação atual não existe ecrã de aprovisionamento; quando exi
   atualizações orientadas por manifesto e exclui uma auto-atualização silenciosa
   do binário, a menos que uma decisão posterior acrescente um atualizador
   assinado.
+
+**A atualização do pacote de OCR** é a única transferência que começa sem um
+clique. Quando uma atualização do Seeky traz um pacote de reconhecimento de texto
+mais novo e o OCR está ligado, o Seeky transfere esse pacote, alguns megabytes, da
+página de lançamentos do Seeky no GitHub: depois de arrancar, ou quando liga o
+OCR, e nunca com o OCR desligado. O pedido não leva nada sobre si nem sobre os
+seus ficheiros. O pacote antigo continua a funcionar até o novo provar que lê uma
+página.
 
 O Seeky não tem outras funcionalidades de rede: sem sincronização na nuvem, sem
 acesso à rede local, sem pesquisa remota, sem servidor de conectores ou API e sem

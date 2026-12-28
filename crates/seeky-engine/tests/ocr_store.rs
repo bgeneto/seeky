@@ -273,30 +273,49 @@ fn ocr_second_pass_over_an_unchanged_file_calls_no_engine() {
         vec![seeky_extract::OcrPageOutcome::Transcribed { chars: 14 }]
     );
 
-    // A changed engine revision is a re-OCR of that file (R20).
-    let upgraded = OcrPass::new(
-        OcrRunConfig::default(),
-        OcrAvailability::Ready,
-        Vec::new(),
-        steady(),
-        Arc::new(FakeClock::new(0)) as Arc<dyn Clock>,
-        Arc::new(NoPressure(AtomicBool::new(false))) as Arc<dyn OcrMemorySignal>,
-        Arc::new(OcrEngineSlot::fixed(Arc::new(FakeEngine {
-            identity: OcrCapabilityIdentity::Asset {
-                asset_id: "ocr/ppocrv6-tiny".into(),
-                revision: "next-revision".into(),
+    // SPEC-0009-R20: another engine revision reads and writes nothing. Another
+    // preprocessing version reads the page again, and its row names the new engine.
+    let next = Arc::new(FakeEngine {
+        identity: OcrCapabilityIdentity::Asset {
+            asset_id: "ocr/ppocrv6-tiny".into(),
+            revision: "next-revision".into(),
+        },
+        calls: Mutex::new(Vec::new()),
+    });
+    let upgraded = |preprocessing_version| {
+        OcrPass::new(
+            OcrRunConfig {
+                preprocessing_version,
+                ..OcrRunConfig::default()
             },
-            calls: Mutex::new(Vec::new()),
-        }) as Arc<dyn OcrEngine>)),
-    );
-    let third = upgraded.run(request());
+            OcrAvailability::Ready,
+            Vec::new(),
+            steady(),
+            Arc::new(FakeClock::new(0)) as Arc<dyn Clock>,
+            Arc::new(NoPressure(AtomicBool::new(false))) as Arc<dyn OcrMemorySignal>,
+            Arc::new(OcrEngineSlot::fixed(Arc::clone(&next) as Arc<dyn OcrEngine>)),
+        )
+    };
+    let revision = || {
+        let snapshot = store.read().unwrap();
+        let (file, _) = snapshot.ocr_provenance(FileId(file_id)).unwrap();
+        file.expect("a file row").engine_revision
+    };
+    let third = upgraded(OcrRunConfig::default().preprocessing_version).run(request());
     assert!(matches!(
         third,
+        seeky_engine::indexing::OcrOutcome::Finished(ref finished) if !finished.written
+    ));
+    assert!(next.calls.lock().unwrap().is_empty());
+    assert_eq!(revision(), "2ba1506");
+
+    let fourth = upgraded(OcrRunConfig::default().preprocessing_version + 1).run(request());
+    assert!(matches!(
+        fourth,
         seeky_engine::indexing::OcrOutcome::Finished(ref finished) if finished.written
     ));
-    let snapshot = store.read().unwrap();
-    let (file, _) = snapshot.ocr_provenance(FileId(file_id)).unwrap();
-    assert_eq!(file.expect("a file row").engine_revision, "next-revision");
+    assert_eq!(next.calls.lock().unwrap().len(), 1);
+    assert_eq!(revision(), "next-revision");
 }
 
 /// An engine whose text of a page carries a date of its own.

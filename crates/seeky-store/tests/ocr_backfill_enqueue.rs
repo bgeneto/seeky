@@ -10,7 +10,7 @@ use common::*;
 use seeky_core::{
     BAND_OCR_BACKFILL, FileSignature, GenerationId, JobTrigger, Lane, NewJob, RelPath,
 };
-use seeky_store::{OcrCommit, OcrPageRecord, Store, WriteCommand};
+use seeky_store::{OcrCommit, Store, WriteCommand};
 
 const ACTIVE: GenerationId = GenerationId(7);
 const OTHER: GenerationId = GenerationId(8);
@@ -263,7 +263,7 @@ fn partial_ocred_only_reenqueues_when_unattempted_pages_remain() {
     let found: Vec<String> = store
         .read()
         .unwrap()
-        .ocr_reocr_candidates(Some(("eng", "rev1", 1)), ACTIVE)
+        .ocr_reocr_candidates(Some(1), ACTIVE)
         .unwrap()
         .into_iter()
         .map(|(_, rel_path)| rel_path)
@@ -384,18 +384,22 @@ fn insert_scan(connection: &rusqlite::Connection, name: &str, page: Page) {
 }
 
 fn found(store: &Store) -> Vec<String> {
+    found_with(store, 1)
+}
+
+fn found_with(store: &Store, preprocessing: u32) -> Vec<String> {
     store
         .read()
         .unwrap()
-        .ocr_reocr_candidates(Some(("eng", "rev1", 1)), ACTIVE)
+        .ocr_reocr_candidates(Some(preprocessing), ACTIVE)
         .unwrap()
         .into_iter()
         .map(|(_, rel_path)| rel_path)
         .collect()
 }
 
-/// What a pass does with the only page of a scan: a page that is as it was
-/// keeps its text and takes the version of the file, any other is read again.
+/// What a pass does with the only page of a scan whose picture is as it was: the
+/// page keeps its text and takes the version of the file.
 fn compare(store: &Store, connection: &rusqlite::Connection, name: &str) {
     let (file_id, version) = connection
         .query_row(
@@ -410,14 +414,6 @@ fn compare(store: &Store, connection: &rusqlite::Connection, name: &str) {
             },
         )
         .unwrap();
-    let read_again = name == "other-engine.pdf";
-    let page = OcrPageRecord {
-        page: 1,
-        mean_confidence: None,
-        raster_sha256: [1; 32],
-        text_sha256: [2; 32],
-        characters: 0,
-    };
     let commit = OcrCommit {
         file_id,
         engine_id: "eng".to_string(),
@@ -427,8 +423,8 @@ fn compare(store: &Store, connection: &rusqlite::Connection, name: &str) {
         pages_total: 1,
         pages_ocred: 1,
         version,
-        pages: read_again.then_some(page).into_iter().collect(),
-        confirmed_pages: (!read_again).then_some(1).into_iter().collect(),
+        pages: Vec::new(),
+        confirmed_pages: vec![1],
         expected_row: Some(version),
         passages: Vec::new(),
         replaced_pages: Vec::new(),
@@ -443,9 +439,9 @@ fn compare(store: &Store, connection: &rusqlite::Connection, name: &str) {
 }
 
 // SPEC-0009-R41 (F65) with R40: a scan is searched for when a page of it was
-// read by another engine, from another version of the file, or from a version
-// that is not known and that may be another one. Once compared, it is not found
-// again.
+// read from another version of the file, or from a version that is not known and
+// that may be another one, not when another engine read it (R20). Once compared,
+// it is not found again.
 #[test]
 fn pages_of_an_unknown_version_are_compared_once() {
     let unknown = Page {
@@ -498,7 +494,7 @@ fn pages_of_an_unknown_version_are_compared_once() {
                 engine: "old",
                 ..GOOD
             },
-            true,
+            false,
         ),
         ("empty.pdf", other_size, true),
         ("renamed.pdf", other_size, true),
@@ -590,4 +586,97 @@ fn a_changed_scan_whose_reading_ended_done_is_searched_for() {
 
     // The name of the last one was away for a while.
     assert_eq!(found(&store), ["back.pdf", "renamed.pdf"]);
+}
+
+/// Scans that an engine that is no longer there has read, with the outcomes
+/// that a pass leaves. `unfinished` are the ones that wait for a page or for an
+/// engine whatever read them.
+fn read_by_the_old_model(test_dir: &TestDir) -> (Store, Vec<String>) {
+    // Name, outcome, pages of the file, stored pages, one of them failed.
+    let finished: [(&str, &str, i64, i64, bool); 4] = [
+        ("read.pdf", "ocred", 2, 2, false),
+        ("one-page-failed.pdf", "partial_ocred", 2, 2, true),
+        ("all-pages-failed.pdf", "failed", 1, 1, true),
+        ("not-opened.pdf", "failed", 0, 0, false),
+    ];
+    let unfinished: [(&str, &str, i64, i64, bool); 3] = [
+        ("pages-left.pdf", "partial_ocred", 2, 1, false),
+        ("waits-image-only.pdf", "image_only", 1, 0, false),
+        ("waits-unavailable.pdf", "unavailable", 1, 0, false),
+    ];
+    let all: Vec<_> = finished.iter().chain(&unfinished).copied().collect();
+    let names: Vec<&str> = all.iter().map(|(name, ..)| *name).collect();
+    let (store, _) = image_only_store(test_dir, &names);
+    let connection = raw(test_dir);
+    for (name, outcome, total, stored, failed) in all {
+        connection
+            .execute(
+                "INSERT INTO ocr_files (
+                    file_id, engine_id, engine_revision, preprocessing_version,
+                    outcome, pages_total, pages_ocred, updated_at
+                 ) SELECT id, 'old-engine', 'old-revision', 1, ?2, ?3, ?4, 0
+                     FROM files WHERE rel_path = ?1",
+                rusqlite::params![name, outcome, total, stored],
+            )
+            .unwrap();
+        for page in 1..=stored {
+            let text_sha256 = if failed && page == stored {
+                [0_u8; 32]
+            } else {
+                [2_u8; 32]
+            };
+            connection
+                .execute(
+                    "INSERT INTO ocr_pages (
+                        file_id, page, engine_id, engine_revision, preprocessing_version,
+                        mean_confidence, raster_sha256, text_sha256, characters, updated_at,
+                        source_size, source_modified_ns
+                     ) SELECT id, ?2, 'old-engine', 'old-revision', 1, NULL, X'01', ?3, 0, 0,
+                              size, modified_ns FROM files WHERE rel_path = ?1",
+                    rusqlite::params![name, page, text_sha256],
+                )
+                .unwrap();
+        }
+    }
+    let mut unfinished: Vec<String> = unfinished
+        .iter()
+        .map(|(name, ..)| (*name).to_string())
+        .collect();
+    unfinished.sort();
+    (store, unfinished)
+}
+
+// SPEC-0009-R20, R31: the engine that read a file decides nothing. Only a file
+// that would wait with any engine is searched for.
+#[test]
+fn another_ocr_model_queues_no_file() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, unfinished) = read_by_the_old_model(&test_dir);
+    assert_eq!(found(&store), unfinished);
+    // Without an engine there is no preprocessing version to compare with.
+    assert_eq!(candidates(&store), unfinished);
+    store.shutdown().unwrap();
+}
+
+// SPEC-0009-R20: another preprocessing version reads everything again, and it is
+// enough that one page is of another one.
+#[test]
+fn another_preprocessing_version_queues_the_file() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, _) = read_by_the_old_model(&test_dir);
+    assert_eq!(found_with(&store, 2).len(), 7, "every file of the index");
+
+    let before = found(&store);
+    raw(&test_dir)
+        .execute(
+            "UPDATE ocr_pages SET preprocessing_version = 2
+              WHERE page = 1 AND file_id = (SELECT id FROM files WHERE rel_path = 'read.pdf')",
+            [],
+        )
+        .unwrap();
+    let mut expected = before;
+    expected.push("read.pdf".to_string());
+    expected.sort();
+    assert_eq!(found(&store), expected);
+    store.shutdown().unwrap();
 }

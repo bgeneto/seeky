@@ -101,8 +101,8 @@ discover ─► change set ─► jobs (SQLite, durable) ─► extract ─► n
   evaluation slices).
 - OCR: optional asset pack; applied to image-only PDF pages and images; runs in
   the semantic lane's priority scheme so it never blocks lexical indexing of
-  text documents. OCR text records the OCR engine and revision as provenance,
-  so an engine change re-OCRs only affected files.
+  text documents. OCR text records the OCR model and revision as provenance;
+  another OCR model reads nothing again (ADR-0129).
 - **Visual units** (only when the visual pack is enabled,
   [ADR-0023](../adr/0023-multimodal-ready-engine.md)): image files, slides,
   embedded figures, and pages with little extractable text are recorded as

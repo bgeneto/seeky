@@ -33,6 +33,7 @@ walkdir.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 seeky-infer = { path = "../seeky-infer", features = ["made-up-sessions"] }
+seeky-store = { path = "../seeky-store", features = ["every-row"] }
 serde_json.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 

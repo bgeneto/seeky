@@ -404,6 +404,11 @@ export function createIndexingController(
     void api
       .onCapabilitiesChanged(() => {
         void refreshCapabilities();
+        // The update of the OCR pack can end while the card for the first
+        // installation is open, and then the card has less to fetch (R157).
+        if (!state.firstRun.busy && state.firstRun.plan?.complete === false) {
+          void refreshFirstRun();
+        }
         scheduleEventRefresh(true);
       })
       .then((off) => {

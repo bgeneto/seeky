@@ -20,15 +20,15 @@ use std::sync::{Arc, RwLock};
 use std::collections::HashSet;
 
 use seeky_core::{
-    ActiveModelDescriptor, AssetClass, AssetEntry, AssetId, CapabilityKind, CapabilityState,
-    DependencyLicense, FileRole, PlatformArch, PlatformOs, PlatformReq, ProvisionCapabilities,
-    SpaceRecipe, ThirdPartyNotices,
+    ActiveModelDescriptor, AssetClass, AssetEntry, AssetId, CancelToken, CapabilityKind,
+    CapabilityState, DependencyLicense, FileRole, PlatformArch, PlatformOs, PlatformReq,
+    ProvisionCapabilities, SpaceRecipe, ThirdPartyNotices,
 };
 use seeky_provision::{
-    InstalledAssets, LicenseGate, NoticesError, ProvisionError, ProvisionEvent, ProvisionEventSink,
-    ProvisionOperation, ProvisionOutcome, ProvisionPlan, ProvisionSnapshot, Provisioner,
-    RepairOutcome, SemanticParity, TargetProfile, build_notices, embedded_manifest_bytes,
-    parse_manifest,
+    InstalledAssets, LicenseGate, NoticesError, OcrPackProof, OcrUpdateDue, ProvisionError,
+    ProvisionEvent, ProvisionEventSink, ProvisionOperation, ProvisionOutcome, ProvisionPlan,
+    ProvisionSnapshot, Provisioner, RepairOutcome, SemanticParity, TargetProfile, build_notices,
+    embedded_manifest_bytes, parse_manifest,
 };
 use seeky_store::GenerationSnapshot;
 
@@ -355,6 +355,47 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
         })
     }
 
+    /// The default set as the interface shows it (SPEC-0014-R157); never
+    /// applied.
+    fn plan_default_set_to_show(
+        &self,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.plan_default_set(profile)
+    }
+
+    /// Attach what proves a new OCR pack (SPEC-0013-R49).
+    fn set_ocr_pack_proof(&self, _proof: Arc<dyn OcrPackProof>) {}
+
+    /// Remove what an earlier update of the OCR pack left (SPEC-0013-R49).
+    fn sweep_left_packs(&self) {}
+
+    /// The update of a replaced OCR pack that is due (SPEC-0013-R50).
+    fn ocr_update_due(&self, _profile: &TargetProfile) -> Option<OcrUpdateDue> {
+        None
+    }
+
+    /// Plan the update of a replaced OCR pack: that pack and nothing else.
+    fn plan_ocr_update(&self, _profile: &TargetProfile) -> Result<ProvisionPlan, ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
+
+    /// Apply that plan; `cancel` ends the download.
+    fn apply_ocr_update(
+        &self,
+        _plan: &ProvisionPlan,
+        _sink: &dyn ProvisionEventSink,
+        _cancel: &CancelToken,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
+
     /// Download, verify, and install a default-set plan (SPEC-0013-R8-R11).
     fn apply_default_set(
         &self,
@@ -425,6 +466,46 @@ impl ProvisionStatusSource for Provisioner {
         Provisioner::set_semantic_parity(self, parity);
     }
 
+    fn plan_default_set_to_show(
+        &self,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        let manifest = self.manifest().ok_or(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })?;
+        Provisioner::plan_to_show(self, &manifest, profile)
+    }
+
+    fn set_ocr_pack_proof(&self, proof: Arc<dyn OcrPackProof>) {
+        Provisioner::set_ocr_pack_proof(self, proof);
+    }
+
+    fn sweep_left_packs(&self) {
+        Provisioner::sweep_left_packs(self);
+    }
+
+    fn ocr_update_due(&self, profile: &TargetProfile) -> Option<OcrUpdateDue> {
+        Provisioner::ocr_update_due(self, profile)
+    }
+
+    fn plan_ocr_update(&self, profile: &TargetProfile) -> Result<ProvisionPlan, ProvisionError> {
+        let manifest = self.manifest().ok_or(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })?;
+        self.plan_optional_pack(&manifest, profile, AssetClass::OcrPack, "cpu")
+    }
+
+    fn apply_ocr_update(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+        cancel: &CancelToken,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        self.apply_cancellable(plan, sink, cancel)
+    }
+
     fn snapshot(&self) -> ProvisionSnapshot {
         Provisioner::snapshot(self)
     }
@@ -439,16 +520,14 @@ impl ProvisionStatusSource for Provisioner {
     }
 
     fn optional_packs(&self) -> Vec<OptionalPack> {
-        let Some(verified) = self.manifest() else {
-            return Vec::new();
-        };
         let installed = self
             .installed_set()
             .assets
             .iter()
             .map(|asset| asset.id.as_str().to_owned())
             .collect();
-        optional_packs_of(&verified.manifest().assets, &installed)
+        // SPEC-0013-R48: an installed replaced pack is a row like any other.
+        optional_packs_of(&self.listed_assets(), &installed)
     }
 
     fn plan_pack(
@@ -589,6 +668,52 @@ impl ProvisioningLink {
         }
     }
 
+    /// Attach what proves a new OCR pack to the attached source.
+    pub(crate) fn set_ocr_pack_proof(&self, proof: Arc<dyn OcrPackProof>) {
+        if let Some(source) = self.source.read().ok().and_then(|slot| slot.clone()) {
+            source.set_ocr_pack_proof(proof);
+        }
+    }
+
+    /// The attached source, for a call that takes long: no lock is held on it.
+    fn source(&self) -> Result<Arc<dyn ProvisionStatusSource>, ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.clone())
+            .ok_or(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            })
+    }
+
+    pub(crate) fn ocr_update_due(&self, profile: &TargetProfile) -> Option<OcrUpdateDue> {
+        self.source().ok()?.ocr_update_due(profile)
+    }
+
+    pub(crate) fn plan_ocr_update(
+        &self,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.source()?.plan_ocr_update(profile)
+    }
+
+    pub(crate) fn apply_ocr_update(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+        cancel: &CancelToken,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        self.source()?.apply_ocr_update(plan, sink, cancel)
+    }
+
+    /// Have the attached source remove what an earlier update left.
+    pub(crate) fn sweep_left_packs(&self) {
+        if let Some(source) = self.source.read().ok().and_then(|slot| slot.clone()) {
+            source.sweep_left_packs();
+        }
+    }
+
     /// The current capability value, or the lexical-first default when no
     /// provisioner is attached yet.
     #[must_use]
@@ -707,6 +832,26 @@ impl ProvisioningLink {
                 source
                     .as_ref()
                     .map(|source| source.plan_default_set(profile))
+            })
+            .unwrap_or(Err(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            }))
+    }
+
+    /// The default set as the interface shows it, through the attached
+    /// provisioner (SPEC-0014-R157).
+    pub fn plan_default_set_to_show(
+        &self,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| {
+                source
+                    .as_ref()
+                    .map(|source| source.plan_default_set_to_show(profile))
             })
             .unwrap_or(Err(ProvisionError::ManifestUnavailable {
                 asset: None,

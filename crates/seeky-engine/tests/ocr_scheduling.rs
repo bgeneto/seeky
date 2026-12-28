@@ -515,6 +515,34 @@ fn page_row(page: u32, raster: [u8; 32], characters: i64) -> RawOcrPageRow {
     }
 }
 
+/// The revision of the model that was there before the one of [`FakeEngine`].
+const OLD: &str = "old-revision";
+
+fn old_model_row(pages_total: i64) -> RawOcrFileRow {
+    RawOcrFileRow {
+        engine_id: "ocr/old".into(),
+        engine_revision: OLD.into(),
+        ..provenance_row(pages_total)
+    }
+}
+
+fn old_model_page(page: u32, raster: [u8; 32]) -> RawOcrPageRow {
+    RawOcrPageRow {
+        engine_id: "ocr/old".into(),
+        engine_revision: OLD.into(),
+        ..page_row(page, raster, 20)
+    }
+}
+
+/// The revision in each stored page row, in page order.
+fn revisions(store: &FakeStore) -> Vec<String> {
+    store
+        .pages()
+        .into_iter()
+        .map(|row| row.engine_revision)
+        .collect()
+}
+
 // SPEC-0009-R11: a page at or above the threshold is never transcribed, so a
 // page never carries both a text-layer passage and an OCR duplicate.
 #[test]
@@ -1377,38 +1405,20 @@ fn changed_page_is_reocred_alone_and_its_old_passages_replaced() {
     assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 2 });
 }
 
-// SPEC-0009-R20: a changed engine revision or preprocessing version re-OCRs the
-// file, and an unchanged one does not.
+// SPEC-0009-R20: another OCR model renders, reads, and writes nothing. Another
+// preprocessing version still reads the page again.
 #[test]
-fn engine_change_reocrs_only_affected_files() {
-    // The recorded engine differs: every candidate is transcribed again.
-    let first = Harness::plain();
-    let stale = FakeStore::with_provenance(
-        RawOcrFileRow {
-            engine_revision: "old-revision".into(),
-            ..active_identity_row()
-        },
-        vec![RawOcrPageRow {
-            engine_revision: "old-revision".into(),
-            ..page_row(1, raster_of(1), 20)
-        }],
-    );
-    let outcome = finished(first.run(1, &[1], &[0], &stale));
-    assert_eq!(first.engine.calls(), vec![1]);
-    assert!(outcome.written);
-    assert_eq!(stale.writes()[0].pages.len(), 1);
-
-    // The same identity and preprocessing version: nothing is transcribed and
-    // nothing is rewritten.
-    let settled = Harness::plain();
-    let current =
-        FakeStore::with_provenance(active_identity_row(), vec![page_row(1, raster_of(1), 20)]);
-    let outcome = finished(settled.run(1, &[1], &[0], &current));
-    assert!(settled.engine.calls().is_empty());
+fn a_new_ocr_model_leaves_read_pages_alone() {
+    let harness = Harness::plain();
+    let store = FakeStore::with_provenance(old_model_row(1), vec![old_model_page(1, raster_of(1))]);
+    let source = FakePages::new();
+    let outcome = finished(harness.run_with(1, &[1], &[0], Some("en"), &source, &store));
+    assert!(source.rendered().is_empty());
+    assert!(harness.engine.calls().is_empty());
     assert!(!outcome.written);
-    assert!(current.writes().is_empty());
+    assert!(store.writes().is_empty());
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 1 });
 
-    // A different preprocessing version is a re-OCR too.
     let upgraded = OcrPass::new(
         OcrRunConfig {
             preprocessing_version: 2,
@@ -1423,8 +1433,6 @@ fn engine_change_reocrs_only_affected_files() {
             Arc::new(FakeEngine::new()) as Arc<dyn OcrEngine>
         )),
     );
-    let store =
-        FakeStore::with_provenance(active_identity_row(), vec![page_row(1, raster_of(1), 20)]);
     let _ = finished(upgraded.run(OcrPassRequest {
         file_id: 1,
         pages: &[1],
@@ -1435,6 +1443,7 @@ fn engine_change_reocrs_only_affected_files() {
         cancel: &CancelToken::new(),
     }));
     assert_eq!(store.writes()[0].pages.len(), 1);
+    assert_eq!(revisions(&store), ["2ba1506"]);
 }
 
 // SPEC-0009-R22: a paused governor starts no page at all and commits nothing.
@@ -1655,22 +1664,22 @@ fn resumed_ocr_pass_never_rasterizes_committed_pages() {
     assert_eq!(harness.engine.calls(), vec![1, 2, 3, 4, 5]);
 }
 
-// SPEC-0009-R33, R20: a page of another engine is rendered and read again, and a
-// page of another version of the file is rendered and keeps its stored text only
-// while its pixels hash the same.
+// SPEC-0009-R33, R20: a page of another preprocessing version is rendered and read
+// again, and a page of another version of the file is rendered and keeps its stored
+// text only while its pixels hash the same.
 #[test]
 fn changed_identity_or_content_falls_back_to_raster_hash_reuse() {
-    // A changed identity re-OCRs the file: every page is rendered and
+    // A changed preprocessing version re-OCRs the file: every page is rendered and
     // transcribed again (R20).
     let harness = Harness::plain();
     let stale = FakeStore::with_provenance(
         RawOcrFileRow {
-            engine_revision: "old-revision".into(),
+            preprocessing_version: 0,
             ..provenance_row(2)
         },
         [1, 2]
             .map(|page| RawOcrPageRow {
-                engine_revision: "old-revision".into(),
+                preprocessing_version: 0,
                 ..page_row(page, raster_of(page), 20)
             })
             .into(),
@@ -2090,34 +2099,100 @@ fn changed_scan_longer_than_one_pass_is_compared_page_by_page() {
     assert_eq!(store.writes()[1].file.pages_ocred, 4);
 }
 
-// SPEC-0009-R33, R20: a new engine reads every page, also of a scan that is too long
-// for one pass.
+// SPEC-0009-R20: a scan that the model before read in part is read to its end by the
+// new one, and each page keeps the name of its model.
 #[test]
-fn a_new_engine_reads_every_page_of_a_long_scan() {
+fn a_new_ocr_model_reads_only_the_rest_of_a_long_scan() {
     let harness = two_pages_a_pass();
-    let old = four_stored_pages()
-        .into_iter()
-        .map(|row| RawOcrPageRow {
-            engine_revision: "old-revision".into(),
-            ..row
-        })
-        .collect();
     let row = RawOcrFileRow {
-        engine_revision: "old-revision".into(),
-        ..provenance_row(4)
+        outcome: "partial_ocred".into(),
+        pages_ocred: 2,
+        ..old_model_row(5)
     };
-    let store = FakeStore::with_provenance(row, old);
-    let first = finished(harness.run(1, &[1, 2, 3, 4], &[0; 4], &store));
-    assert_eq!(first.summary.pages_deferred, 2);
-    let second = finished(harness.run(1, &[1, 2, 3, 4], &[0; 4], &store));
-    assert_eq!(second.summary.pages_deferred, 0);
-    assert_eq!(harness.engine.calls(), [1, 2, 3, 4]);
-    assert!(
-        store
-            .pages()
-            .iter()
-            .all(|page| page.engine_revision == "2ba1506")
+    let read = [1, 2].map(|page| old_model_page(page, raster_of(page)));
+    let store = FakeStore::with_provenance(row, read.into());
+    let source = FakePages::new();
+    let pages = [1, 2, 3, 4, 5];
+    let pass = || finished(harness.run_with(1, &pages, &[0; 5], Some("en"), &source, &store));
+
+    assert_eq!(pass().summary.pages_deferred, 1);
+    let second = pass();
+    assert_eq!(second.file_outcome, OcrFileOutcome::Ocred { pages: 5 });
+    assert_eq!(source.rendered(), [3, 4, 5]);
+    assert_eq!(harness.engine.calls(), [3, 4, 5]);
+    assert_eq!(
+        revisions(&store),
+        [OLD, OLD, "2ba1506", "2ba1506", "2ba1506"]
     );
+}
+
+// SPEC-0009-R20: after a change of the file, a page with the same picture keeps the
+// text of the model before, and the new one reads only the other.
+#[test]
+fn an_unchanged_picture_keeps_its_text_with_another_model() {
+    let harness = Harness::plain();
+    let store = FakeStore::with_provenance(
+        old_model_row(2),
+        vec![old_model_page(1, raster_of(1)), old_model_page(2, [9; 32])],
+    );
+    store.change_file();
+    let outcome = finished(harness.run(1, &[1, 2], &[0, 0], &store));
+    assert_eq!(harness.engine.calls(), [2]);
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 2 });
+    assert_eq!(store.writes()[0].confirmed_pages, [1]);
+    assert_eq!(store.writes()[0].replaced_pages, [2]);
+    assert_eq!(revisions(&store), [OLD, "2ba1506"]);
+}
+
+// SPEC-0009-R20, R27: a page on which the model before failed is not tried again
+// because of the new one.
+#[test]
+fn a_failed_page_waits_for_a_change_of_the_file_not_of_the_model() {
+    let harness = Harness::plain();
+    let row = RawOcrFileRow {
+        outcome: "failed".into(),
+        pages_ocred: 1,
+        ..old_model_row(1)
+    };
+    let failed = RawOcrPageRow {
+        text_sha256: vec![0; 32],
+        characters: 0,
+        stored_text: None,
+        ..old_model_page(1, raster_of(1))
+    };
+    let store = FakeStore::with_provenance(row, vec![failed]);
+    let source = FakePages::new();
+    let pass = || finished(harness.run_with(1, &[1], &[0], Some("en"), &source, &store));
+
+    assert!(matches!(pass().file_outcome, OcrFileOutcome::Failed { .. }));
+    assert!(source.rendered().is_empty());
+    assert!(store.writes().is_empty());
+
+    store.change_file();
+    assert_eq!(pass().file_outcome, OcrFileOutcome::Ocred { pages: 1 });
+    assert_eq!(harness.engine.calls(), [1]);
+}
+
+// SPEC-0009-R19, R20: a file row that says less than its pages do is written again,
+// although no page is looked at. A reading that another model ended early left such
+// a row.
+#[test]
+fn a_file_row_that_no_longer_fits_its_pages_is_written_again() {
+    let harness = Harness::plain();
+    let row = RawOcrFileRow {
+        outcome: "partial_ocred".into(),
+        ..old_model_row(2)
+    };
+    let read = [1, 2].map(|page| old_model_page(page, raster_of(page)));
+    let store = FakeStore::with_provenance(row, read.into());
+    let outcome = finished(harness.run(1, &[1, 2], &[0, 0], &store));
+    assert!(harness.engine.calls().is_empty());
+    assert!(outcome.written);
+    assert_eq!(
+        store.writes()[0].file.outcome,
+        Some(OcrFileOutcome::Ocred { pages: 2 })
+    );
+    assert_eq!(revisions(&store), [OLD, OLD]);
 }
 
 // SPEC-0009-R27: a page that failed is read again when the file changes, also when

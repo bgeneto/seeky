@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use seeky_core::{
-    AssetClass, AssetEntry, AssetId, CapabilityFailure, CapabilityKind, CapabilityState,
-    DependencyLicense, FileRole, ProvisionCapabilities, ThirdPartyNotices, sha256_hex,
+    AssetClass, AssetEntry, AssetId, AssetManifest, CancelToken, CapabilityFailure, CapabilityKind,
+    CapabilityState, DependencyLicense, FileRole, ProvisionCapabilities, ThirdPartyNotices,
+    sha256_hex,
 };
 use sha2::{Digest, Sha256};
 
@@ -30,6 +31,7 @@ use crate::cache::{
     InstalledAsset, InstalledFile, PreviousSet, ProvisionedMetadata, asset_digest, file_matches,
     relative_file_path, remove_asset_version,
 };
+use crate::cancel::Cancellable;
 use crate::capability::{
     SemanticParity, capability_for_class, derive_capabilities, publish_transitions,
 };
@@ -38,12 +40,13 @@ use crate::events::{ProvisionEvent, ProvisionEventSink};
 use crate::licensing::LicenseGate;
 #[cfg(test)]
 use crate::manifest::check_app_compatibility;
+use crate::manifest::parse_replaced;
 use crate::notices::{self, NoticesError};
 use crate::selection::{SkippedAsset, TargetProfile, WEBGPU_PROVIDER, select_assets, select_pack};
 use crate::transport::{
     Clock, HttpTransport, Jitter, RetryPolicy, Sleeper, SystemJitter, ThreadSleeper,
 };
-use crate::trusted::{ManifestSource, VerifiedManifest};
+use crate::trusted::{ManifestSource, REPLACED_LIST, VerifiedManifest};
 
 /// A legacy timestamp-only lock older than this is treated as abandoned (§5.7).
 const LOCK_MAX_AGE_SECS: u64 = 24 * 60 * 60;
@@ -207,6 +210,47 @@ pub struct ProvisionOutcome {
     pub elapsed_ms: u64,
     /// The capability set afterwards.
     pub capabilities: ProvisionCapabilities,
+    /// The new OCR pack that does not work on this computer: its files are
+    /// deleted and the old pack stays (SPEC-0013-R49).
+    pub refused: Option<AssetId>,
+    /// The new OCR pack that could not be proved: the old pack stays, and the
+    /// new files wait for a later run (SPEC-0013-R49).
+    pub unproved: Option<AssetId>,
+}
+
+/// Whether a new OCR pack may take the place of the installed one
+/// (SPEC-0013-R49).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Proof {
+    /// It loaded and read the page.
+    Works,
+    /// It did not, on a computer that can tell.
+    Broken,
+    /// Nothing is known about it: no runtime, or too little memory.
+    CannotTell,
+}
+
+/// What the engine brings to prove a new OCR pack (SPEC-0013-R49).
+pub trait OcrPackProof: Send + Sync {
+    /// Load the pack in the folder `new` and read a page with it. `installed`
+    /// is the folder of the pack in use.
+    fn check(&self, new: &Path, installed: &Path) -> Proof;
+}
+
+/// The OCR pack that a plan installs.
+fn ocr_pack_of(plan: &ProvisionPlan) -> Option<&AssetEntry> {
+    plan.already_valid
+        .iter()
+        .chain(&plan.to_download)
+        .find(|asset| asset.class == AssetClass::OcrPack)
+}
+
+/// An update of a replaced OCR pack that may run by itself (SPEC-0013-R50).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OcrUpdateDue {
+    /// This version of the app has refused the new pack, so only a user action
+    /// downloads it again.
+    pub refused: bool,
 }
 
 /// The result for one asset of a repair run (SPEC-0013-R12).
@@ -386,6 +430,16 @@ pub struct RecordCapability {
     pub failure: Option<String>,
 }
 
+/// An installed asset the manifest no longer names, and the one of the manifest
+/// that takes its place (SPEC-0013-R48).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replacement {
+    /// The installed asset, as the list of replaced packs describes it.
+    pub installed: AssetEntry,
+    /// The asset of the manifest with the same class.
+    pub successor: AssetEntry,
+}
+
 /// The provisioner (SPEC-0013 §4.3).
 pub struct Provisioner {
     config: ProvisionConfig,
@@ -397,6 +451,8 @@ pub struct Provisioner {
     sink: Arc<dyn ProvisionEventSink>,
     free_space: Arc<dyn FreeSpaceProbe>,
     retention: Arc<dyn AssetRetention>,
+    /// The list of replaced packs (SPEC-0013-R48).
+    replaced: Vec<AssetEntry>,
     state: Mutex<State>,
 }
 
@@ -408,6 +464,8 @@ struct State {
     dev_override: bool,
     stages: Vec<StageTiming>,
     bundles: BundleIndex,
+    /// What proves a new OCR pack; attached after the open.
+    proof: Option<Arc<dyn OcrPackProof>>,
     #[cfg(test)]
     test_manifest: Option<VerifiedManifest>,
     #[cfg(test)]
@@ -437,7 +495,8 @@ impl Provisioner {
     ///
     /// # Errors
     ///
-    /// `Io` when the cache layout cannot be created.
+    /// `Io` when the cache layout cannot be created, and `ManifestInvalid` for
+    /// a list of replaced packs this build cannot read.
     pub fn open(
         config: ProvisionConfig,
         transport: Arc<dyn HttpTransport>,
@@ -454,7 +513,9 @@ impl Provisioner {
         let metadata = compact_model_layout(&paths, metadata, now);
         let capabilities = derive_capabilities(&metadata, &SemanticParity::NotRun);
         let bundles = cache::read_bundle_index(&paths);
+        let replaced = parse_replaced(REPLACED_LIST)?;
         Ok(Self {
+            replaced,
             paths,
             transport,
             clock,
@@ -471,6 +532,7 @@ impl Provisioner {
                 dev_override: false,
                 stages: Vec::new(),
                 bundles,
+                proof: None,
                 #[cfg(test)]
                 test_manifest: None,
                 #[cfg(test)]
@@ -499,6 +561,20 @@ impl Provisioner {
     pub fn with_retention(mut self, retention: Arc<dyn AssetRetention>) -> Self {
         self.retention = retention;
         self
+    }
+
+    /// Replace the list of replaced packs that is compiled into this build, so
+    /// that a test can put its own entries in (SPEC-0013-R48).
+    #[must_use]
+    pub fn with_replaced_packs(mut self, replaced: Vec<AssetEntry>) -> Self {
+        self.replaced = replaced;
+        self
+    }
+
+    /// Attach what proves a new OCR pack (SPEC-0013-R49). With nothing
+    /// attached, no pack takes the place of an installed one.
+    pub fn set_ocr_pack_proof(&self, proof: Arc<dyn OcrPackProof>) {
+        self.state().proof = Some(proof);
     }
 
     /// Replace the sleeper (tests never wait).
@@ -543,17 +619,18 @@ impl Provisioner {
     /// (SPEC-0013-R26).
     ///
     /// Covers every asset the installed set names (looked up in the verified
-    /// manifest) and every dependency in `dependencies`. The shell renders it;
-    /// the notices *view* is SPEC-0014 / WP-7.6's screen.
+    /// manifest, then in the list of replaced packs) and every dependency in
+    /// `dependencies`. The shell renders it; the notices *view* is SPEC-0014 /
+    /// WP-7.6's screen.
     ///
     /// # Errors
     ///
     /// [`NoticesError::NoVerifiedManifest`] when no manifest was loaded yet,
-    /// [`NoticesError::UncataloguedAsset`] when the cache holds an asset the
-    /// manifest does not describe, and [`NoticesError::Violation`] when an
-    /// entry fails the ADR-0022 gate (a forbidden licence, a missing licence,
-    /// or a `review_required` entry without
-    /// [`LicenseGate::allow_review_required`]).
+    /// [`NoticesError::UncataloguedAsset`] when the cache holds an asset
+    /// neither the manifest nor the list describes, and
+    /// [`NoticesError::Violation`] when an entry fails the ADR-0022 gate (a
+    /// forbidden licence, a missing licence, or a `review_required` entry
+    /// without [`LicenseGate::allow_review_required`]).
     pub fn notices(
         &self,
         dependencies: &[DependencyLicense],
@@ -561,27 +638,19 @@ impl Provisioner {
     ) -> Result<ThirdPartyNotices, NoticesError> {
         let manifest = self.manifest().ok_or(NoticesError::NoVerifiedManifest)?;
         let installed = self.installed_set();
-        // Every installed asset must be covered, so an asset the manifest does
-        // not describe is an inconsistency, not an omission.
-        for asset in &installed.assets {
-            if !manifest
-                .manifest()
-                .assets
-                .iter()
-                .any(|candidate| candidate.id == asset.id)
-            {
-                return Err(NoticesError::UncataloguedAsset {
-                    asset: asset.id.clone(),
-                });
-            }
-        }
-        let assets: Vec<AssetEntry> = manifest
-            .manifest()
+        // Every installed asset must be covered, so an asset that nothing
+        // describes is an inconsistency, not an omission.
+        let assets = installed
             .assets
             .iter()
-            .filter(|asset| installed.asset(&asset.id).is_some())
-            .cloned()
-            .collect();
+            .map(|asset| {
+                self.entry_of(manifest.manifest(), &asset.id)
+                    .cloned()
+                    .ok_or_else(|| NoticesError::UncataloguedAsset {
+                        asset: asset.id.clone(),
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         notices::build_notices(
             &manifest.manifest().manifest_id,
             &assets,
@@ -589,6 +658,71 @@ impl Provisioner {
             gate,
         )
         .map_err(NoticesError::from)
+    }
+
+    /// The installed asset of `class` that is replaced, and the asset of the
+    /// manifest that takes its place (SPEC-0013-R48).
+    #[must_use]
+    pub fn replaced_by(&self, class: AssetClass) -> Option<Replacement> {
+        let manifest = self.manifest()?;
+        self.replaced_installed()
+            .into_iter()
+            .filter(|old| old.class == class)
+            .find_map(|installed| {
+                let successor = successor_of(manifest.manifest(), &installed)?.clone();
+                Some(Replacement {
+                    installed,
+                    successor,
+                })
+            })
+    }
+
+    /// The entries the list of packs is made from (SPEC-0014-R46): those of the
+    /// manifest and the installed replaced ones (SPEC-0013-R48). The OCR pack
+    /// that replaces an installed one is left out, because its row would say
+    /// that OCR is not installed.
+    #[must_use]
+    pub fn listed_assets(&self) -> Vec<AssetEntry> {
+        let Some(manifest) = self.manifest() else {
+            return Vec::new();
+        };
+        let mut assets = manifest.manifest().assets.clone();
+        if let Some(replacement) = self.replaced_by(AssetClass::OcrPack) {
+            assets.retain(|asset| asset.id != replacement.successor.id);
+        }
+        assets.extend(self.replaced_installed());
+        assets
+    }
+
+    /// The installed assets that are replaced: the list of replaced packs names
+    /// them and the manifest does not.
+    fn replaced_installed(&self) -> Vec<AssetEntry> {
+        let Some(manifest) = self.manifest() else {
+            return Vec::new();
+        };
+        let installed = self.installed_set();
+        self.replaced
+            .iter()
+            .filter(|old| installed.asset(&old.id).is_some())
+            .filter(|old| {
+                manifest
+                    .manifest()
+                    .assets
+                    .iter()
+                    .all(|new| new.id != old.id)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// What describes an installed asset: the manifest, or the list of replaced
+    /// packs for one the manifest does not name.
+    fn entry_of<'a>(&'a self, manifest: &'a AssetManifest, id: &AssetId) -> Option<&'a AssetEntry> {
+        manifest
+            .assets
+            .iter()
+            .chain(&self.replaced)
+            .find(|asset| asset.id == *id)
     }
 
     /// The cache layout.
@@ -744,6 +878,31 @@ impl Provisioner {
         manifest: &VerifiedManifest,
         profile: &TargetProfile,
     ) -> Result<ProvisionPlan, ProvisionError> {
+        self.plan_set(manifest, profile, false)
+    }
+
+    /// The default set as the interface shows it (SPEC-0014-R157): an installed
+    /// replaced OCR pack counts as installed, unless something else of the set
+    /// is missing, because an apply then downloads the new OCR pack too. The
+    /// optional WebGPU companion does not count for this. Not a plan to apply.
+    ///
+    /// # Errors
+    ///
+    /// As [`Provisioner::plan`].
+    pub fn plan_to_show(
+        &self,
+        manifest: &VerifiedManifest,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.plan_set(manifest, profile, true)
+    }
+
+    fn plan_set(
+        &self,
+        manifest: &VerifiedManifest,
+        profile: &TargetProfile,
+        shown: bool,
+    ) -> Result<ProvisionPlan, ProvisionError> {
         let selection = select_assets(manifest, profile);
         // Reranker packs stay opt-in: only `plan_reranker_pack` selects them.
         // Execution-provider packs are opt-in too, with one exception: ADR-0073
@@ -765,9 +924,8 @@ impl Provisioner {
             })
             .collect();
         self.check_licences(selected.iter())?;
-        let mut to_download = Vec::new();
+        let mut incomplete = Vec::new();
         let mut already_valid = Vec::new();
-        let mut required_bytes = 0_u64;
 
         for asset in selected {
             let missing = self.missing_files(&asset)?;
@@ -775,16 +933,37 @@ impl Provisioner {
                 already_valid.push(asset);
                 continue;
             }
-            required_bytes = required_bytes.saturating_add(
-                asset
-                    .files
-                    .iter()
-                    .filter(|file| missing.contains(&file.role))
-                    .map(|file| file.bytes)
-                    .fold(0_u64, u64::saturating_add),
-            );
-            to_download.push(asset);
+            let bytes = asset
+                .files
+                .iter()
+                .filter(|file| missing.contains(&file.role))
+                .map(|file| file.bytes)
+                .fold(0_u64, u64::saturating_add);
+            incomplete.push((asset, bytes));
         }
+
+        // Before the free space is checked: a disk too full for an update that
+        // runs by itself is no error of the view.
+        if shown
+            && self.replaced_by(AssetClass::OcrPack).is_some()
+            && incomplete.iter().all(|(asset, _)| {
+                matches!(
+                    asset.class,
+                    AssetClass::OcrPack | AssetClass::ExecutionProvider
+                )
+            })
+        {
+            let (packs, rest): (Vec<_>, Vec<_>) = incomplete
+                .into_iter()
+                .partition(|(asset, _)| asset.class == AssetClass::OcrPack);
+            already_valid.extend(packs.into_iter().map(|(asset, _)| asset));
+            incomplete = rest;
+        }
+        let required_bytes = incomplete
+            .iter()
+            .map(|(_, bytes)| *bytes)
+            .fold(0_u64, u64::saturating_add);
+        let to_download: Vec<AssetEntry> = incomplete.into_iter().map(|(asset, _)| asset).collect();
 
         if required_bytes > 0 {
             let available = self.free_space.available_bytes(&self.config.data_dir)?;
@@ -845,6 +1024,23 @@ impl Provisioner {
         profile: &TargetProfile,
     ) -> Result<ProvisionPlan, ProvisionError> {
         self.plan_optional_pack(manifest, profile, AssetClass::RerankerModel, "cpu")
+    }
+
+    /// The update that is due (SPEC-0013-R50): the installed set names a
+    /// replaced OCR pack, and the ONNX Runtime of the manifest.
+    #[must_use]
+    pub fn ocr_update_due(&self, profile: &TargetProfile) -> Option<OcrUpdateDue> {
+        let new = self.replaced_by(AssetClass::OcrPack)?.successor;
+        let runtime = select_assets(&self.manifest()?, profile)
+            .selected
+            .into_iter()
+            .find(|asset| asset.class == AssetClass::Runtime)?;
+        self.installed_set()
+            .asset(&runtime.id)
+            .is_some_and(|installed| installed.version == runtime.version)
+            .then(|| OcrUpdateDue {
+                refused: self.is_refused(&new.id, &new.version),
+            })
     }
 
     /// Plan one opt-in pack of the given class and provider.
@@ -944,6 +1140,31 @@ impl Provisioner {
         plan: &ProvisionPlan,
         sink: &dyn ProvisionEventSink,
     ) -> Result<ProvisionOutcome, ProvisionError> {
+        self.apply_until(plan, sink, None)
+    }
+
+    /// [`Self::apply`] that `cancel` ends while it downloads: before a request,
+    /// in a request or a read, and in the waits between tries. Once every file is
+    /// verified, the change is made (SPEC-0013-R50).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::apply`], and `Cancelled`.
+    pub fn apply_cancellable(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+        cancel: &CancelToken,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        self.apply_until(plan, sink, Some(cancel))
+    }
+
+    fn apply_until(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+        cancel: Option<&CancelToken>,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
         // SPEC-0013-R25: refuse an asset the gate rejects before the lock, the
         // first request, or any write.
         self.check_licences(plan.to_download.iter().chain(plan.already_valid.iter()))?;
@@ -963,7 +1184,17 @@ impl Provisioner {
             bytes: plan.required_bytes,
         });
         let now = self.clock.now_unix_s();
-        let installed = self.install_all(&ordered, sink, now)?;
+        let cancel = cancel.map(|cancel| {
+            let inner = Arc::clone(&self.transport);
+            (cancel, Cancellable::new(inner, cancel.clone()))
+        });
+        let installed = self.install_all(&ordered, sink, now, cancel.as_ref())?;
+
+        // SPEC-0013-R49: before the record names it, a new OCR pack proves
+        // itself. One that does not stays out of the set, and the old one in it.
+        let held = self.unproved_ocr_pack(plan, &previous);
+        let taken = |id: &AssetId| held.is_none_or(|(held, _)| held.id != *id);
+        self.note_refusal(plan, held);
 
         let mut assets = previous.assets.clone();
         // The manifest is authoritative for the classes it selects: an asset of a
@@ -973,6 +1204,7 @@ impl Provisioner {
             .already_valid
             .iter()
             .chain(plan.to_download.iter())
+            .filter(|asset| taken(&asset.id))
             .map(|asset| (asset.class, asset.id.clone()))
             .collect();
         assets.retain(|existing| {
@@ -984,12 +1216,12 @@ impl Provisioner {
         let mut verified_sha256 = Vec::new();
         // Assets whose files were already on disk (an earlier run installed them
         // but never wrote the metadata) become part of the active set too.
-        for asset in &plan.already_valid {
+        for asset in plan.already_valid.iter().filter(|asset| taken(&asset.id)) {
             let record = installed_record(asset, now);
             assets.retain(|existing| existing.id != record.id);
             assets.push(record);
         }
-        for (asset, _) in &installed {
+        for (asset, _) in installed.iter().filter(|(asset, _)| taken(&asset.id)) {
             assets.retain(|existing| existing.id != asset.id);
             assets.push(asset.clone());
             verified_sha256.push((asset.id.clone(), installed_asset_digest(asset)));
@@ -1065,13 +1297,139 @@ impl Provisioner {
         }
         let capabilities = self.recompute_capabilities(sink);
 
+        let held_as = |proof: Proof| {
+            held.filter(|(_, why)| *why == proof)
+                .map(|(pack, _)| pack.id.clone())
+        };
         Ok(ProvisionOutcome {
-            installed: installed.into_iter().map(|(asset, _)| asset.id).collect(),
+            installed: installed
+                .into_iter()
+                .map(|(asset, _)| asset.id)
+                .filter(|id| taken(id))
+                .collect(),
             verified_sha256,
             bytes_downloaded,
             elapsed_ms,
             capabilities,
+            refused: held_as(Proof::Broken),
+            unproved: held_as(Proof::CannotTell),
         })
+    }
+
+    /// The OCR pack of `plan` that may not take the place of the installed one,
+    /// and why (SPEC-0013-R49). A first pack, and one the set names already,
+    /// need no proof.
+    fn unproved_ocr_pack<'a>(
+        &self,
+        plan: &'a ProvisionPlan,
+        previous: &ProvisionedMetadata,
+    ) -> Option<(&'a AssetEntry, Proof)> {
+        let new = ocr_pack_of(plan)?;
+        if previous.asset(&new.id).is_some() {
+            return None;
+        }
+        let old = previous
+            .assets
+            .iter()
+            .find(|asset| asset.class == AssetClass::OcrPack)?;
+        // Not under the state lock: the proof takes seconds, and may ask this
+        // provisioner.
+        let proof = self.state().proof.clone();
+        let verdict = proof.map_or(Proof::CannotTell, |proof| {
+            proof.check(
+                &self.paths.asset_dir(new.class, &new.id, &new.version),
+                &self.paths.asset_dir(old.class, &old.id, &old.version),
+            )
+        });
+        (verdict != Proof::Works).then_some((new, verdict))
+    }
+
+    /// Delete the files of a refused pack and note that it was refused; forget an
+    /// older note about a pack that was not refused this time (SPEC-0013-R49).
+    fn note_refusal(&self, plan: &ProvisionPlan, held: Option<(&AssetEntry, Proof)>) {
+        if let Some((pack, Proof::Broken)) = held {
+            let note = cache::RefusedPack {
+                id: pack.id.clone(),
+                version: pack.version.clone(),
+                app_version: self.config.app_version.clone(),
+            };
+            let removed = remove_asset_version(&self.paths, pack.class, &pack.id, &pack.version);
+            for result in [removed, cache::write_refused_pack(&self.paths, &note)] {
+                if let Err(error) = result {
+                    tracing::warn!(
+                        kind = error.kind().as_str(),
+                        "a refused OCR pack is not put away yet"
+                    );
+                }
+            }
+        } else if let Some(pack) = ocr_pack_of(plan)
+            && cache::read_refused_pack(&self.paths)
+                .is_some_and(|note| note.id == pack.id && note.version == pack.version)
+        {
+            cache::remove_file_quietly(&self.paths.refused_pack_path());
+        }
+    }
+
+    /// Whether this version of the app has refused the pack (SPEC-0013-R49).
+    #[must_use]
+    pub fn is_refused(&self, id: &AssetId, version: &str) -> bool {
+        cache::read_refused_pack(&self.paths).is_some_and(|note| {
+            note.id == *id && note.version == version && note.app_version == self.config.app_version
+        })
+    }
+
+    /// Remove the folders that an earlier update left: of replaced OCR packs and
+    /// of the refused one, when the installed set does not name them
+    /// (SPEC-0013-R49). Does nothing while another installation runs.
+    pub fn sweep_left_packs(&self) {
+        // Most starts have nothing to remove, and then the lock is not taken.
+        if self.left_packs().is_empty() {
+            return;
+        }
+        let Ok(_lock) = InstanceLock::acquire(&self.paths, self.clock.now_unix_s()) else {
+            return;
+        };
+        for (id, version) in self.left_packs() {
+            if let Err(error) =
+                cache::retire_asset_version(&self.paths, AssetClass::OcrPack, &id, &version)
+            {
+                tracing::warn!(
+                    kind = error.kind().as_str(),
+                    "a left OCR pack stays for now"
+                );
+            }
+        }
+    }
+
+    fn left_packs(&self) -> Vec<(AssetId, String)> {
+        let installed = cache::read_metadata(&self.paths)
+            .map(|metadata| metadata.assets)
+            .unwrap_or_default();
+        // An empty or torn record names no pack, and the only one that is left
+        // may be any of them.
+        if installed
+            .iter()
+            .all(|asset| asset.class != AssetClass::OcrPack)
+        {
+            return Vec::new();
+        }
+        let installed: Vec<PathBuf> = installed
+            .iter()
+            .map(|asset| self.paths.asset_dir(asset.class, &asset.id, &asset.version))
+            .collect();
+        let refused = cache::read_refused_pack(&self.paths).map(|note| (note.id, note.version));
+        self.replaced
+            .iter()
+            .filter(|asset| asset.class == AssetClass::OcrPack)
+            .map(|asset| (asset.id.clone(), asset.version.clone()))
+            .chain(refused)
+            .filter(|(id, version)| {
+                let folder = self.paths.asset_dir(AssetClass::OcrPack, id, version);
+                folder.is_dir()
+                    && !installed.iter().any(|named| named.starts_with(&folder))
+                    && !self.retention.is_live(id, version)
+            })
+            .collect()
     }
 
     /// Re-hash the active set and re-download only the missing or corrupt files
@@ -1122,16 +1480,26 @@ impl Provisioner {
 
         for (installed, pending) in repairs {
             let Some((entry, files, valid)) = pending else {
-                let reason = CapabilityFailure::RepairRequired(installed.id.clone());
+                // SPEC-0013-R48: a replaced pack is checked against its record
+                // and never fetched; a damaged one has its successor offered.
+                let replaced = self.replaced.iter().find(|old| old.id == installed.id);
+                if replaced.is_some() && self.corrupt_files(installed)?.is_empty() {
+                    outcomes.push((installed.id.clone(), AssetRepair::Valid));
+                    continue;
+                }
+                let offered = replaced
+                    .and_then(|old| successor_of(manifest.manifest(), old))
+                    .map_or(&installed.id, |new| &new.id)
+                    .clone();
                 outcomes.push((
                     installed.id.clone(),
                     AssetRepair::Failed {
-                        reason: reason.clone(),
+                        reason: CapabilityFailure::RepairRequired(installed.id.clone()),
                     },
                 ));
                 offer = Some(RepairOffer {
-                    asset: installed.id.clone(),
-                    failure: reason,
+                    failure: CapabilityFailure::RepairRequired(offered.clone()),
+                    asset: offered,
                 });
                 continue;
             };
@@ -1563,9 +1931,9 @@ impl Provisioner {
     /// Rebuild the active set from the cache after a torn metadata file
     /// (SPEC-0013-R10, §5.3).
     ///
-    /// Every asset the cached manifest names is hashed; only files that verify
-    /// are recorded, and the affected capabilities stay `Provisioning` until a
-    /// later verification succeeds.
+    /// Every asset the cached manifest and the list of replaced packs name is
+    /// hashed; only files that verify are recorded, and the affected
+    /// capabilities stay `Provisioning` until a later verification succeeds.
     ///
     /// # Errors
     ///
@@ -1574,38 +1942,22 @@ impl Provisioner {
     pub fn rebuild_from_cache(&self) -> Result<InstalledSet, ProvisionError> {
         let manifest = self.trusted_manifest()?;
         let now = self.clock.now_unix_s();
-        let mut assets = Vec::new();
-        for asset in &manifest.manifest().assets {
-            let directory = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
-            if !directory.is_dir() {
-                continue;
-            }
-            let mut files = Vec::new();
-            for file in &asset.files {
-                let relative = relative_file_path(asset, file);
-                let path = directory.join(&relative);
-                if !file_matches(&path, file.bytes, &file.sha256) {
-                    continue;
-                }
-                files.push(InstalledFile {
-                    role: file.role,
-                    rel_path: relative,
-                    bytes: file.bytes,
-                    sha256: file.sha256,
-                });
-            }
-            if files.len() != asset.files.len() {
-                continue;
-            }
-            files.sort_by_key(|file| file.role);
-            assets.push(InstalledAsset {
-                id: asset.id.clone(),
-                class: asset.class,
-                version: asset.version.clone(),
-                files,
-                installed_at_unix_s: now,
-            });
-        }
+        let named = &manifest.manifest().assets;
+        // SPEC-0013-R48: a replaced pack that is complete goes first. With the
+        // pack that replaces it also complete, a change was not proved, because
+        // a proved one deletes the old files (R49).
+        let replaced: Vec<(&AssetEntry, InstalledAsset)> = self
+            .replaced
+            .iter()
+            .filter(|old| named.iter().all(|new| new.id != old.id))
+            .filter_map(|old| Some((old, self.complete_record(old, now)?)))
+            .collect();
+        let mut assets: Vec<InstalledAsset> = named
+            .iter()
+            .filter(|new| !replaced.iter().any(|(old, _)| takes_the_place_of(new, old)))
+            .filter_map(|new| self.complete_record(new, now))
+            .collect();
+        assets.extend(replaced.into_iter().map(|(_, record)| record));
         assets.sort_by(|left, right| left.id.cmp(&right.id));
         let metadata = ProvisionedMetadata {
             format: ASSET_CACHE_FORMAT,
@@ -1652,7 +2004,23 @@ impl Provisioner {
             sources: &self.config.sources,
             paths: &self.paths,
             after_body,
+            replaced: &self.replaced,
+            cancel: None,
         }
+    }
+
+    /// The record of an asset whose every file is in the cache and hashes
+    /// correctly.
+    fn complete_record(&self, asset: &AssetEntry, now: u64) -> Option<InstalledAsset> {
+        let directory = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
+        asset
+            .files
+            .iter()
+            .all(|file| {
+                let path = directory.join(relative_file_path(asset, file));
+                file_matches(&path, file.bytes, &file.sha256)
+            })
+            .then(|| installed_record(asset, now))
     }
 
     /// The files of `asset` that are absent or do not hash correctly.
@@ -1706,6 +2074,7 @@ impl Provisioner {
         assets: &[AssetEntry],
         sink: &dyn ProvisionEventSink,
         now: u64,
+        cancel: Option<&(&CancelToken, Cancellable)>,
     ) -> Result<Vec<(InstalledAsset, u64)>, ProvisionError> {
         let results: Mutex<Vec<Result<(InstalledAsset, u64), ProvisionError>>> =
             Mutex::new(Vec::new());
@@ -1720,7 +2089,7 @@ impl Provisioner {
                 results
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(self.install_one(asset, sink, now));
+                    .push(self.install_one(asset, sink, now, cancel));
             }
         } else {
             let next = AtomicUsize::new(0);
@@ -1732,7 +2101,7 @@ impl Provisioner {
                             let Some(asset) = assets.get(index) else {
                                 break;
                             };
-                            let outcome = self.install_one(asset, sink, now);
+                            let outcome = self.install_one(asset, sink, now, cancel);
                             results
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1771,11 +2140,16 @@ impl Provisioner {
         asset: &AssetEntry,
         sink: &dyn ProvisionEventSink,
         now: u64,
+        cancel: Option<&(&CancelToken, Cancellable)>,
     ) -> Result<(InstalledAsset, u64), ProvisionError> {
         let after_body = || {
             self.hit(CrashPoint::AfterDownload);
         };
-        let context = self.download_context_with(Some(&after_body));
+        let mut context = self.download_context_with(Some(&after_body));
+        if let Some((token, transport)) = cancel {
+            context.cancel = Some(token);
+            context.transport = transport;
+        }
         let directory = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
         let mut files = Vec::with_capacity(asset.files.len());
         let mut downloaded = 0_u64;
@@ -2083,6 +2457,22 @@ fn roll_back_moves(moves: &[(PathBuf, PathBuf)]) {
     for (from, to) in moves.iter().rev() {
         let _ = fs::rename(to, from);
     }
+}
+
+/// The asset of the manifest that takes the place of a replaced one: the same
+/// class, for the same provider and platform.
+fn successor_of<'a>(manifest: &'a AssetManifest, old: &AssetEntry) -> Option<&'a AssetEntry> {
+    manifest
+        .assets
+        .iter()
+        .find(|new| takes_the_place_of(new, old))
+}
+
+fn takes_the_place_of(new: &AssetEntry, old: &AssetEntry) -> bool {
+    new.class == old.class
+        && new.provider == old.provider
+        && new.platform.os == old.platform.os
+        && new.platform.arch == old.platform.arch
 }
 
 /// The digest recorded for an installed asset: SHA-256 over its file digests.

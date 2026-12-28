@@ -72,6 +72,32 @@ pub fn validate_manifest(manifest: &AssetManifest) -> Result<(), ManifestError> 
     Ok(())
 }
 
+/// Parse the list of replaced packs (SPEC-0013-R48). Its entries are those of
+/// the manifest and pass the same checks, so `schema_version` is the schema of
+/// the manifest.
+pub(crate) fn parse_replaced(bytes: &[u8]) -> Result<Vec<AssetEntry>, ManifestError> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ReplacedList {
+        schema_version: u16,
+        assets: Vec<AssetEntry>,
+    }
+    let list: ReplacedList =
+        serde_json::from_slice(bytes).map_err(|error| ManifestError::Malformed {
+            line: error.line(),
+            column: error.column(),
+        })?;
+    if list.schema_version != ASSET_MANIFEST_SCHEMA_VERSION {
+        return Err(ManifestError::UnsupportedSchema {
+            found: list.schema_version,
+        });
+    }
+    for asset in &list.assets {
+        validate_asset(asset)?;
+    }
+    Ok(list.assets)
+}
+
 fn validate_asset(asset: &AssetEntry) -> Result<(), ManifestError> {
     let id = asset.id.to_string();
     if !is_contained_relative(asset.id.as_str()) {

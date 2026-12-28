@@ -1,0 +1,678 @@
+{
+  "schema_version": 1,
+  "run_id": "20261228033413-cmp",
+  "kind": "comparison",
+  "generated_at": "2026-12-28T03:34:13Z",
+  "report": {
+    "work_package": "WP-1.2",
+    "spec": "SPEC-0003",
+    "area": "comparison",
+    "title": "paired comparison",
+    "hypothesis": "",
+    "gate_ids": []
+  },
+  "tool": {
+    "name": "seeky-bench",
+    "version": "0.8.0",
+    "eval_version": "0.8.0"
+  },
+  "commit": {
+    "sha": "0c1a4db7fa0996e6381fd010e965560f2cda1052",
+    "dirty": false
+  },
+  "environment": {
+    "captured_at": "2026-12-28T03:34:13Z",
+    "cpu": {
+      "features": [
+        "avx2"
+      ],
+      "logical_cores": 24,
+      "model": null,
+      "physical_cores": null,
+      "vendor": null
+    },
+    "devices": {
+      "gpu": null,
+      "npu": null
+    },
+    "emulation": null,
+    "memory_bytes": null,
+    "os": {
+      "arch": "x86_64",
+      "build": null,
+      "family": "windows",
+      "version": null
+    },
+    "power": null,
+    "process": {
+      "sampling_interval_ms": 50,
+      "scope": "engine_headless"
+    },
+    "quiet_window": {
+      "heavy_processes": [],
+      "verified": false
+    },
+    "runtime": {
+      "ort_version": null,
+      "rustc": null,
+      "seeky_version": "0.8.0"
+    },
+    "schema_version": 1,
+    "tier": "T2"
+  },
+  "dataset": {
+    "id": "sdc-desk",
+    "split": "dev",
+    "configuration": "code_enabled",
+    "corpus_hash": "2a4d7b910b488a30e7d5572dd20f945e75242a1672b80d2d7214a476f1af994f",
+    "fingerprint": "fcd9329ab79e94e7e95643e78f723f11afe9beaaaf1a467fa5adb8c9269d4684",
+    "judgment_set_id": "sdc-desk-v1",
+    "judgment_set_hash": "be42a5d69112515c7ba0101181ad30f615abee7709ad53cf06ba7ba6b01d08a8",
+    "supersedes": [],
+    "query_count": 988,
+    "distinct_questions": 988,
+    "kinds": {
+      "name": 52,
+      "no_text": 52,
+      "name_and_detail": 52,
+      "title": 52,
+      "title_and_detail": 52,
+      "folder": 52,
+      "copies": 52,
+      "scan": 52,
+      "data": 52,
+      "quotes_and_minus": 52,
+      "other_languages": 52,
+      "content": 52,
+      "number_swapped": 52,
+      "function_words": 52,
+      "code_number": 52,
+      "typed_filter": 52,
+      "conceptual": 52,
+      "two_languages": 52,
+      "code": 52
+    },
+    "query_set_sha256": "4384ef98f20eedff66394a88aa2d840fe9c05249a360f4ea5e8588e0056a4b9e",
+    "visibility": "public"
+  },
+  "system": {
+    "system_id": "ef65fe7a",
+    "config_hash": "ef65fe7a5c104d7e6516950ae15e5723b1e0e195089e061eddcbdda1f12af58c",
+    "models": [
+      {
+        "id": "bekko-a8m/c721113d",
+        "task": "embedder",
+        "variant": "text-published_mixed",
+        "sha256": "5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8",
+        "provider": "cpu"
+      }
+    ],
+    "provider": "cpu",
+    "pipeline": {
+      "name": "app",
+      "version": 19,
+      "ranking": "shipped",
+      "changed": {},
+      "ranking_version": 5,
+      "ranking_sha256": "a370d479b05d2d0f6f4276a0471c3eded04c3acb0c4446f19d365889ee422e0d",
+      "ranking_config": {
+        "candidate": {
+          "dense": 200,
+          "filename": 40,
+          "lexical": 200,
+          "passages_per_document": 8,
+          "visual": 0
+        },
+        "dedupe": {
+          "boilerplate_df_threshold": 8,
+          "boilerplate_factor": 0.5,
+          "enabled": true,
+          "max_size_ratio": 1.5,
+          "passage_cosine_threshold": null,
+          "simhash_hamming_threshold": null
+        },
+        "document": {
+          "passages_per_document": 8
+        },
+        "filename_scoring": "scored",
+        "length": {
+          "bm25_b": 0.75,
+          "bm25_k1": 1.2
+        },
+        "query": {
+          "class_rules": {
+            "identifier_requires_no_phrase": true,
+            "navigational_max_phrase_terms": 3
+          },
+          "date_locales": [
+            "pt",
+            "en"
+          ],
+          "filters_enabled": true
+        },
+        "rerank": {
+          "cache_capacity": 1024,
+          "documents": 10,
+          "enabled": false,
+          "latency_budget_ms": null,
+          "max_pairs": 10,
+          "micro_batch": 4,
+          "passages_per_document": 1,
+          "skip_margin": null,
+          "token_budget": 512,
+          "weight": 0.35,
+          "with_name": false
+        },
+        "score": {
+          "cover_saturation": 1.2,
+          "document_weight": 0.05,
+          "folder_weight": 3.0,
+          "meaning_height": 0.7,
+          "name_weight": 40.0,
+          "saturation": 0.3,
+          "share_max": 0.6,
+          "share_min": 0.2,
+          "share_slope": 3.0,
+          "text_power": 2.0
+        },
+        "snippets": {
+          "cache_capacity": 1024,
+          "enabled": true,
+          "engine": "heuristic",
+          "highlight_folded": true,
+          "max_results": 50,
+          "max_results_cap": 1000,
+          "max_sentences_examined": 60,
+          "query_batch_limit": 8,
+          "scorer_time_budget_ms": 20,
+          "window_max_chars": 320,
+          "window_min_chars": 200
+        },
+        "version": 5
+      },
+      "base_config_hash": "d2e552404177bd461b4866f91ba50aac828da5b6ed0c3b0dc7aa950963324899",
+      "derived_sets": [
+        {
+          "name": "common_terms",
+          "version": "67521cba9669d77aa7ce53aeb7abcf4e14ce35d508910db8ade1efbd6c72c5f5"
+        },
+        {
+          "name": "file_identities",
+          "version": "79d49c1eb333ac2fdb971f5dec888206f58bf2899bf69895459014b0296d2c04"
+        }
+      ],
+      "readers": {
+        "pdf": true,
+        "ocr": true,
+        "images": true,
+        "recognizer": "ocr/current@trial/1"
+      }
+    }
+  },
+  "command": [
+    "seeky-bench",
+    "seeky-bench",
+    "--baseline",
+    "<path>",
+    "--candidate",
+    "<path>",
+    "--allow-config-change",
+    "ADR-0130",
+    "--output",
+    "<output>"
+  ],
+  "quality": null,
+  "performance": null,
+  "comparisons": [
+    {
+      "baseline_system_id": "ef65fe7a",
+      "candidate_system_ids": [
+        "c698fcd7"
+      ],
+      "paired_queries": 988,
+      "seed": "seeky-eval-v1",
+      "metrics": {
+        "collapsible_duplicate_rate_10": {
+          "delta": 0.0,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        },
+        "condensed_ndcg_10": {
+          "delta": 0.005060728744939271,
+          "delta_points": 0.5060728744939271,
+          "ci95_low": 0.0010121457489878543,
+          "ci95_high": 0.010121457489878541,
+          "p_value": 0.06239376062393761,
+          "holm_p": 0.06239376062393761,
+          "significance": "inconclusive"
+        },
+        "duplicate_rate_10": {
+          "delta": 0.0,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        },
+        "family_recall_10": {
+          "delta": 0.015182186234817808,
+          "delta_points": 1.5182186234817807,
+          "ci95_low": 0.006072874493927126,
+          "ci95_high": 0.02429149797570849,
+          "p_value": 0.0015998400159984002,
+          "holm_p": 0.0015998400159984002,
+          "significance": "significant"
+        },
+        "mrr_10": {
+          "delta": 0.025442211297474454,
+          "delta_points": 2.5442211297474455,
+          "ci95_low": 0.015992133779962725,
+          "ci95_high": 0.03537994625988048,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        },
+        "ndcg_10": {
+          "delta": 0.023183420719738605,
+          "delta_points": 2.3183420719738606,
+          "ci95_low": 0.014241459357577042,
+          "ci95_high": 0.03264372646079327,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        },
+        "recall_100": {
+          "delta": 0.005111336032388664,
+          "delta_points": 0.5111336032388664,
+          "ci95_low": 0.001062753036437247,
+          "ci95_high": 0.010121457489878541,
+          "p_value": 0.0316968303169683,
+          "holm_p": 0.0316968303169683,
+          "significance": "significant"
+        },
+        "success_1": {
+          "delta": 0.02732793522267205,
+          "delta_points": 2.732793522267205,
+          "ci95_low": 0.017206477732793515,
+          "ci95_high": 0.038461538461538464,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        },
+        "unjudged_rate_10": {
+          "delta": -0.001214574898785425,
+          "delta_points": -0.12145748987854249,
+          "ci95_low": -0.002125506072874493,
+          "ci95_high": -0.0003036437246963562,
+          "p_value": 0.017698230176982303,
+          "holm_p": 0.017698230176982303,
+          "significance": "significant"
+        },
+        "weighted_primary": {
+          "delta": 0.019877649166258893,
+          "delta_points": 1.9877649166258893,
+          "ci95_low": 0.012171727809131973,
+          "ci95_high": 0.028290965161320313,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        }
+      },
+      "groups": [
+        {
+          "group": "all",
+          "questions": 988,
+          "delta_points": 2.3183420719738606,
+          "ci95_low": 0.014241459357577042,
+          "ci95_high": 0.03264372646079327,
+          "p_value": 0.00009999000099990002,
+          "reading": "holds"
+        },
+        {
+          "group": "language pt",
+          "questions": 419,
+          "delta_points": 3.793382577917888,
+          "ci95_low": 0.019393150640910597,
+          "ci95_high": 0.057694088597438735,
+          "p_value": 0.00009999000099990002,
+          "reading": "holds"
+        },
+        {
+          "group": "language en",
+          "questions": 462,
+          "delta_points": 1.5175209241614318,
+          "ci95_low": 0.00597496922980344,
+          "ci95_high": 0.025781824208305194,
+          "p_value": 0.0017998200179982,
+          "reading": "holds"
+        },
+        {
+          "group": "language cross_lingual",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "language other",
+          "questions": 55,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "category known_item",
+          "questions": 468,
+          "delta_points": 2.5426057673754903,
+          "ci95_low": 0.012357605381097078,
+          "ci95_high": 0.04011416184034016,
+          "p_value": 0.00009999000099990002,
+          "reading": "holds"
+        },
+        {
+          "group": "category conceptual",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "category exact_identifier",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "category cross_language",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "category needle_in_haystack",
+          "questions": 156,
+          "delta_points": 7.660671466884887,
+          "ci95_low": 0.039245623312195464,
+          "ci95_high": 0.11863131205798817,
+          "p_value": 0.00009999000099990002,
+          "reading": "holds"
+        },
+        {
+          "group": "category mixed_semantic_metadata",
+          "questions": 52,
+          "delta_points": -1.8169669395306904,
+          "ci95_low": -0.057692307692307696,
+          "ci95_high": 0.00318329950638698,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "category code_search",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "category filename_partial",
+          "questions": 104,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind name",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind no_text",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind name_and_detail",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind title",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind title_and_detail",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind folder",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind copies",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind scan",
+          "questions": 52,
+          "delta_points": 19.865522210366706,
+          "ci95_low": 0.0947299779020192,
+          "ci95_high": 0.3078409740006152,
+          "p_value": 0.00029997000299970003,
+          "reading": "holds"
+        },
+        {
+          "group": "kind data",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind quotes_and_minus",
+          "questions": 52,
+          "delta_points": 3.0179296960127058,
+          "ci95_low": 0.0,
+          "ci95_high": 0.07958936315102334,
+          "p_value": 0.5033496650334967,
+          "reading": "holds"
+        },
+        {
+          "group": "kind other_languages",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind content",
+          "questions": 52,
+          "delta_points": 3.8461538461538463,
+          "ci95_low": 0.0,
+          "ci95_high": 0.09615384615384616,
+          "p_value": 0.5085491450854914,
+          "reading": "holds"
+        },
+        {
+          "group": "kind number_swapped",
+          "questions": 52,
+          "delta_points": 10.36252023995649,
+          "ci95_low": 0.035362235596190936,
+          "ci95_high": 0.18721071514024193,
+          "p_value": 0.0045995400459954,
+          "reading": "holds"
+        },
+        {
+          "group": "kind function_words",
+          "questions": 52,
+          "delta_points": 8.773340314544328,
+          "ci95_low": 0.022435897435897436,
+          "ci95_high": 0.16701029083104363,
+          "p_value": 0.0313968603139686,
+          "reading": "holds"
+        },
+        {
+          "group": "kind code_number",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind typed_filter",
+          "questions": 52,
+          "delta_points": -1.8169669395306904,
+          "ci95_low": -0.057692307692307696,
+          "ci95_high": 0.00318329950638698,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind conceptual",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind two_languages",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "kind code",
+          "questions": 52,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        }
+      ],
+      "commits": {
+        "baseline": {
+          "sha": "0c1a4db7fa0996e6381fd010e965560f2cda1052",
+          "dirty": false
+        },
+        "candidate": {
+          "sha": "0c1a4db7fa0996e6381fd010e965560f2cda1052",
+          "dirty": false
+        }
+      },
+      "ranking_knobs": {},
+      "without_answer": [
+        {
+          "judgment_set_id": "sdc-desk-v1",
+          "baseline": {
+            "questions": 52,
+            "empty_lists": 0,
+            "files_shown": 99.0576923076923,
+            "files_without_a_word": 43.03846153846154
+          },
+          "candidate": {
+            "questions": 52,
+            "empty_lists": 0,
+            "files_shown": 99.01923076923076,
+            "files_without_a_word": 42.98076923076923
+          }
+        }
+      ]
+    }
+  ],
+  "gates": [
+    {
+      "id": "Q2",
+      "status": "pass",
+      "threshold": "no group of at least 50 distinct questions loses more than 2.0 points of nDCG@10",
+      "observed": {
+        "candidate": "c698fcd7",
+        "fails": [],
+        "small_with_clear_loss": [],
+        "worst": {
+          "delta_points": -1.8169669395306904,
+          "group": "category mixed_semantic_metadata",
+          "questions": 52
+        }
+      },
+      "details": "32 groups decide; 0 smaller ones are read with a larger group"
+    }
+  ],
+  "decision": {
+    "status": "not_applicable",
+    "text": "Comparison evidence only"
+  },
+  "artifacts": {
+    "run": null,
+    "passage_run": null,
+    "config_snapshot": null,
+    "environment": "environment.json",
+    "checksums": "checksums.sha256",
+    "index": null,
+    "exposure": null,
+    "pareto": null
+  }
+}

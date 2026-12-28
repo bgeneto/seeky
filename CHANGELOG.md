@@ -21,6 +21,7 @@ lines, the oldest released versions move to
 
 ### Added
 
+- When an update of Seeky comes with a newer OCR pack and OCR is on, Seeky downloads it by itself, checks that it reads a page, and changes to it. The old pack keeps working until then, no file is read again, and **Settings › Optional packs** shows the state. If you had run the speed test, its OCR part runs once more by itself for the new model, because a measurement counts for one model only.
 - For developers: `seeky-bench ocr --text-dir` writes the recognized text of public test pages, and `ocr_compare` in `tools/model-export` scores OCR models on 420 pages in six languages. The [first report](docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md) recommends SumoOCR tiny in FP32; the model that ships has not changed.
 - For developers: the energy tool waits until the graphics card is at rest. The energy of the card in the [report on the speed modes](docs/benchmarks/results/2026-12-27-indexing-modes/report.md) was too small and is corrected; the decisions stay.
 - For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.
@@ -31,6 +32,7 @@ lines, the oldest released versions move to
 ### Changed
 
 - Indexing gives way to you while you search: it goes on 0.3 seconds after the last search, or after 3 seconds if the searches do not end.
+- Another text recognition model no longer makes Seeky read scanned pages and pictures again. What was read stays, and the new model reads only new and changed pages. A new version of Seeky's own preparation of the pages still reads all of them again.
 - At full speed, text recognition draws the next page of a scan while the current one is read, so a scanned PDF is done sooner.
 - **Full speed** now differs clearly from the default speed. On the measured computer small text files are indexed three times as fast as before with a graphics card and twice as fast without one; PDF files and scans gain 5 to 27 % ([report](docs/benchmarks/results/2026-12-28-two-speeds/report.md)).
 - The default speed of indexing needs about half the power: a few threads, on the efficient cores where the processor has them, and no dedicated graphics card. On the measured computer a file costs a fifth less energy on top of what the idle computer needs, and a first index takes 1.4 times as long for small files and 2.2 times for a folder with many PDF files ([report](docs/benchmarks/results/2026-12-28-two-speeds/report.md)); **Full speed** uses the whole computer ([ADR-0125](docs/adr/0125-the-default-is-economical-and-full-speed-is-fast.md)).
@@ -41,6 +43,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- The text that OCR reads from a line no longer depends on the other lines of the page or on the use of the graphics card: on 420 test pages the processor and the card differ on 9 instead of 278 pages.
 - A search during indexing no longer waits until the vectors of the last files are on the disk, and indexing no longer waits for it either.
 - Indexing no longer waits some milliseconds after each file for a check that nobody had cancelled it. A cancelled file now stops at once.
 - A PDF page that takes very long to draw for text recognition (a large map or plan) no longer blocks the indexing: Seeky gives it up after 20 seconds (40 in the default speed), reads the other pages, and goes on with other PDF files meanwhile. One huge drawing object is still finished first.

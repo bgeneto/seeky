@@ -184,6 +184,9 @@ function RepairPanel({
           progress={progress}
         />
       )}
+      {repairOutcome?.ocr_update_offered === true && (
+        <p className="health-hint">{t("provisioning.repair.ocrReplaced")}</p>
+      )}
       {repairOutcome && repairOutcome.assets.length > 0 && (
         <div className="provision-repair-outcomes">
           {repairOutcome.assets.map((asset) => (

@@ -1,0 +1,391 @@
+{
+  "schema_version": 1,
+  "run_id": "20261228041216-cmp",
+  "kind": "comparison",
+  "generated_at": "2026-12-28T04:12:16Z",
+  "report": {
+    "work_package": "WP-1.2",
+    "spec": "SPEC-0003",
+    "area": "comparison",
+    "title": "paired comparison",
+    "hypothesis": "",
+    "gate_ids": []
+  },
+  "tool": {
+    "name": "seeky-bench",
+    "version": "0.8.0",
+    "eval_version": "0.8.0"
+  },
+  "commit": {
+    "sha": "0c1a4db7fa0996e6381fd010e965560f2cda1052",
+    "dirty": false
+  },
+  "environment": {
+    "captured_at": "2026-12-28T04:12:16Z",
+    "cpu": {
+      "features": [
+        "avx2"
+      ],
+      "logical_cores": 24,
+      "model": null,
+      "physical_cores": null,
+      "vendor": null
+    },
+    "devices": {
+      "gpu": null,
+      "npu": null
+    },
+    "emulation": null,
+    "memory_bytes": null,
+    "os": {
+      "arch": "x86_64",
+      "build": null,
+      "family": "windows",
+      "version": null
+    },
+    "power": null,
+    "process": {
+      "sampling_interval_ms": 50,
+      "scope": "engine_headless"
+    },
+    "quiet_window": {
+      "heavy_processes": [],
+      "verified": false
+    },
+    "runtime": {
+      "ort_version": null,
+      "rustc": null,
+      "seeky_version": "0.8.0"
+    },
+    "schema_version": 1,
+    "tier": "T2"
+  },
+  "dataset": {
+    "id": "sdc-desk",
+    "split": "dev",
+    "configuration": "code_enabled",
+    "corpus_hash": "14972b58c903a6cd61fd61ef77ab150a44a732ed0bf829e33b833a00aa4a2df9",
+    "fingerprint": "12649ad69b5f19974178a6fe1efadaaf31af32e2631fe751a22dcc5487f10dbd",
+    "judgment_set_id": "ocr-print-v1",
+    "judgment_set_hash": "91ccba9792faea7c396459de5635e9a52226ca5270c3080d206285f801eba40a",
+    "supersedes": [],
+    "query_count": 240,
+    "distinct_questions": 240,
+    "kinds": {},
+    "query_set_sha256": "1e2a5dfd4c56ffcf76afd3cd49ce201283c95d2e5ee57f9992187d2213644fa5",
+    "visibility": "public"
+  },
+  "system": {
+    "system_id": "ef65fe7a",
+    "config_hash": "ef65fe7a5c104d7e6516950ae15e5723b1e0e195089e061eddcbdda1f12af58c",
+    "models": [
+      {
+        "id": "bekko-a8m/c721113d",
+        "task": "embedder",
+        "variant": "text-published_mixed",
+        "sha256": "5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8",
+        "provider": "cpu"
+      }
+    ],
+    "provider": "cpu",
+    "pipeline": {
+      "name": "app",
+      "version": 19,
+      "ranking": "shipped",
+      "changed": {},
+      "ranking_version": 5,
+      "ranking_sha256": "a370d479b05d2d0f6f4276a0471c3eded04c3acb0c4446f19d365889ee422e0d",
+      "ranking_config": {
+        "candidate": {
+          "dense": 200,
+          "filename": 40,
+          "lexical": 200,
+          "passages_per_document": 8,
+          "visual": 0
+        },
+        "dedupe": {
+          "boilerplate_df_threshold": 8,
+          "boilerplate_factor": 0.5,
+          "enabled": true,
+          "max_size_ratio": 1.5,
+          "passage_cosine_threshold": null,
+          "simhash_hamming_threshold": null
+        },
+        "document": {
+          "passages_per_document": 8
+        },
+        "filename_scoring": "scored",
+        "length": {
+          "bm25_b": 0.75,
+          "bm25_k1": 1.2
+        },
+        "query": {
+          "class_rules": {
+            "identifier_requires_no_phrase": true,
+            "navigational_max_phrase_terms": 3
+          },
+          "date_locales": [
+            "pt",
+            "en"
+          ],
+          "filters_enabled": true
+        },
+        "rerank": {
+          "cache_capacity": 1024,
+          "documents": 10,
+          "enabled": false,
+          "latency_budget_ms": null,
+          "max_pairs": 10,
+          "micro_batch": 4,
+          "passages_per_document": 1,
+          "skip_margin": null,
+          "token_budget": 512,
+          "weight": 0.35,
+          "with_name": false
+        },
+        "score": {
+          "cover_saturation": 1.2,
+          "document_weight": 0.05,
+          "folder_weight": 3.0,
+          "meaning_height": 0.7,
+          "name_weight": 40.0,
+          "saturation": 0.3,
+          "share_max": 0.6,
+          "share_min": 0.2,
+          "share_slope": 3.0,
+          "text_power": 2.0
+        },
+        "snippets": {
+          "cache_capacity": 1024,
+          "enabled": true,
+          "engine": "heuristic",
+          "highlight_folded": true,
+          "max_results": 50,
+          "max_results_cap": 1000,
+          "max_sentences_examined": 60,
+          "query_batch_limit": 8,
+          "scorer_time_budget_ms": 20,
+          "window_max_chars": 320,
+          "window_min_chars": 200
+        },
+        "version": 5
+      },
+      "base_config_hash": "d2e552404177bd461b4866f91ba50aac828da5b6ed0c3b0dc7aa950963324899",
+      "derived_sets": [
+        {
+          "name": "common_terms",
+          "version": "67521cba9669d77aa7ce53aeb7abcf4e14ce35d508910db8ade1efbd6c72c5f5"
+        },
+        {
+          "name": "file_identities",
+          "version": "79d49c1eb333ac2fdb971f5dec888206f58bf2899bf69895459014b0296d2c04"
+        }
+      ],
+      "readers": {
+        "pdf": true,
+        "ocr": true,
+        "images": true,
+        "recognizer": "ocr/current@trial/1"
+      }
+    }
+  },
+  "command": [
+    "seeky-bench",
+    "seeky-bench",
+    "--baseline",
+    "<path>",
+    "--candidate",
+    "<path>",
+    "--allow-config-change",
+    "ADR-0130",
+    "--output",
+    "<output>"
+  ],
+  "quality": null,
+  "performance": null,
+  "comparisons": [
+    {
+      "baseline_system_id": "ef65fe7a",
+      "candidate_system_ids": [
+        "c698fcd7"
+      ],
+      "paired_queries": 240,
+      "seed": "seeky-eval-v1",
+      "metrics": {
+        "collapsible_duplicate_rate_10": {
+          "delta": 0.0,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        },
+        "condensed_ndcg_10": {
+          "delta": 0.0,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        },
+        "duplicate_rate_10": {
+          "delta": 0.0,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        },
+        "family_recall_10": {
+          "delta": 0.0,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        },
+        "mrr_10": {
+          "delta": 0.0,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        },
+        "ndcg_10": {
+          "delta": 0.0,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        },
+        "recall_100": {
+          "delta": 0.0,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        },
+        "success_1": {
+          "delta": 0.0,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        },
+        "unjudged_rate_10": {
+          "delta": 0.0,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        }
+      },
+      "groups": [
+        {
+          "group": "all",
+          "questions": 240,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "language pt",
+          "questions": 48,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "small",
+          "joined_with": "all"
+        },
+        {
+          "group": "language en",
+          "questions": 48,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "small",
+          "joined_with": "all"
+        },
+        {
+          "group": "language other",
+          "questions": 144,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        },
+        {
+          "group": "category known_item",
+          "questions": 240,
+          "delta_points": 0.0,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0,
+          "p_value": 1.0,
+          "reading": "holds"
+        }
+      ],
+      "commits": {
+        "baseline": {
+          "sha": "0c1a4db7fa0996e6381fd010e965560f2cda1052",
+          "dirty": false
+        },
+        "candidate": {
+          "sha": "0c1a4db7fa0996e6381fd010e965560f2cda1052",
+          "dirty": false
+        }
+      },
+      "ranking_knobs": {}
+    }
+  ],
+  "gates": [
+    {
+      "id": "Q2",
+      "status": "pass",
+      "threshold": "no group of at least 50 distinct questions loses more than 2.0 points of nDCG@10",
+      "observed": {
+        "candidate": "c698fcd7",
+        "fails": [],
+        "small_with_clear_loss": [],
+        "worst": {
+          "delta_points": 0.0,
+          "group": "all",
+          "questions": 240
+        }
+      },
+      "details": "3 groups decide; 2 smaller ones are read with a larger group"
+    }
+  ],
+  "decision": {
+    "status": "not_applicable",
+    "text": "Comparison evidence only"
+  },
+  "artifacts": {
+    "run": null,
+    "passage_run": null,
+    "config_snapshot": null,
+    "environment": "environment.json",
+    "checksums": "checksums.sha256",
+    "index": null,
+    "exposure": null,
+    "pareto": null
+  }
+}

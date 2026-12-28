@@ -33,7 +33,7 @@ describing them as working features.
 | Install | Unsigned Windows x64 (MSI, NSIS) and Linux x86_64 (AppImage, `.deb`, `.rpm`) installers | Signed Windows and Linux installers; macOS is not in the current release |
 | Search | Filename, words (BM25), and meaning when a local model is configured | Progressive Instant → Hybrid → Refined results |
 | Models | Read from explicit local paths, never discovered from another installation | Verified background download on first run, repair, offline bundle |
-| OCR for scanned PDFs and images | Not available | Optional CPU asset pack |
+| OCR for scanned PDFs and images | CPU pack in the first-run download, with a switch in Settings | Optional CPU asset pack |
 | Image search | Not available | Optional visual pack |
 
 ## Choosing a GPU

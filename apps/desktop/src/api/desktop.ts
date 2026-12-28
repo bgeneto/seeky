@@ -53,7 +53,12 @@ import type {
   ThirdPartyNotices,
   Mark,
 } from "./types.ts";
-import { capabilitiesOf, packsOf, sessionFailureCause } from "./types.ts";
+import {
+  capabilitiesOf,
+  ocrUpdateOf,
+  packsOf,
+  sessionFailureCause,
+} from "./types.ts";
 import type {
   DocumentView,
   EngineInfo,
@@ -152,6 +157,7 @@ export const COMMANDS = {
   discardCalibration: "discard_calibration",
   installRerankerPack: "install_reranker_pack",
   removeRerankerPack: "remove_reranker_pack",
+  updateOcrPack: "update_ocr_pack",
   planFirstRun: "plan_first_run",
   applyFirstRun: "apply_first_run",
   repairAssets: "repair_assets",
@@ -391,6 +397,11 @@ export interface SettingsApi {
   installRerankerPack(): Promise<boolean>;
   /** WP-4.8 / D-0177: remove the installed opt-in CPU reranker pack. */
   removeRerankerPack(): Promise<boolean>;
+  /**
+   * R157: start the update of a replaced OCR pack now. Resolves when the update
+   * has ended.
+   */
+  updateOcrPack(): Promise<void>;
   /** R83: read `providers.use_gpu_for_background_indexing` (default off). */
   getUseGpuForBackgroundIndexing(): Promise<boolean>;
   /** R83: persist `providers.use_gpu_for_background_indexing`. */
@@ -808,7 +819,11 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       const value = await transport.invoke<
         ProvisionCapabilities | CapabilitiesProjection
       >(COMMANDS.getCapabilities);
-      return { capabilities: capabilitiesOf(value), packs: packsOf(value) };
+      return {
+        capabilities: capabilitiesOf(value),
+        packs: packsOf(value),
+        ocr_update: ocrUpdateOf(value),
+      };
     },
     async getNotices() {
       const document = await transport.invoke<ThirdPartyNotices>(
@@ -926,6 +941,9 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         COMMANDS.removeRerankerPack,
       );
       return value === true;
+    },
+    async updateOcrPack() {
+      await transport.invoke<void>(COMMANDS.updateOcrPack);
     },
     getGpuDevicePreferences() {
       return transport.invoke<GpuDevicePreferences>(

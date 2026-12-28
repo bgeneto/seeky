@@ -18,8 +18,10 @@ mod health;
 mod history;
 mod indexer;
 pub mod indexing;
+mod installations;
 mod meaning;
 mod measurement;
+mod ocr_proof;
 mod preview;
 mod provider;
 mod rebuild;
@@ -40,8 +42,8 @@ pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;
 pub use engine::{
     ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, Engine, EngineConfig, EngineError, EngineEvents,
-    GpuDevicePreferences, MakeRegistry, ResolvedEngineConfig, StandIns, TestWatchError,
-    TestWatchEvent, pdfium_library_name,
+    GpuDevicePreferences, MakeRegistry, MeasureProviders, OcrUpdate, ResolvedEngineConfig,
+    StandIns, TestWatchError, TestWatchEvent, pdfium_library_name,
 };
 pub use exclusions::{
     ExclusionChange, ExclusionPreview, ExclusionRefusal, Exclusions, ExclusionsSaved,
@@ -49,6 +51,7 @@ pub use exclusions::{
 };
 pub use history::{SearchHistoryEntry, SearchHistoryId};
 pub use measurement::IndexedFile;
+pub use ocr_proof::OpenOcrPack;
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
 pub use rebuild::RebuildFailure;
 pub use rerank::{

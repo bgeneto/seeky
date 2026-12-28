@@ -1472,6 +1472,38 @@ fn a_confirmed_page_keeps_its_text_and_gets_the_new_version() {
     );
 }
 
+// SPEC-0009-R20: a long scan that two models read, each a part of it, has the
+// pages of both.
+#[test]
+fn coverage_counts_the_pages_of_every_model() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("contrato.pdf", 900)]);
+    let file_id = ids[0];
+    for (engine, page, text) in [("old", 1, "capa"), ("new", 2, "verso")] {
+        let mut commit = pages_commit(file_id, &[(page, text)]);
+        commit.engine_id = format!("{engine}-engine");
+        commit.engine_revision = format!("{engine}-revision");
+        commit.version = version(900);
+        commit.outcome = "partial_ocred".to_string();
+        commit.pages_total = 3;
+        commit_ocr(&store, commit);
+    }
+
+    let engines: Vec<_> = page_rows(&store, file_id)
+        .into_iter()
+        .map(|row| row.engine_id)
+        .collect();
+    assert_eq!(engines, ["old-engine", "new-engine"]);
+    assert_eq!(
+        dump(
+            &raw(&test_dir),
+            "SELECT pages_indexed, chars_indexed, next_page FROM file_coverage"
+        ),
+        vec!["Integer(2)|Integer(9)|Integer(3)".to_string()],
+        "`capa` and `verso`"
+    );
+}
+
 // SPEC-0009-R40 (F116, F117): a result read from a file that the index has
 // since replaced, or dropped, is written nowhere.
 #[test]

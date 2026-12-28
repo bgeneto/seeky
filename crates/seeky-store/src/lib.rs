@@ -17,6 +17,8 @@ mod codec;
 mod db;
 mod derived_sets;
 mod error;
+#[cfg(any(test, feature = "every-row"))]
+mod every_row;
 mod evidence;
 mod exit;
 mod file_texts;
@@ -66,6 +68,8 @@ pub use db::{
     NoTextRecord, PassageRecord, PassageView, StaleSelector, UnitKind,
 };
 pub use derived_sets::{DATA_VECTOR_BATCH, DerivedSet};
+#[cfg(any(test, feature = "every-row"))]
+pub use every_row::{EveryRow, every_row};
 pub use exit::StoreShutdown;
 pub use file_texts::FileText;
 

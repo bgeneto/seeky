@@ -133,7 +133,7 @@ export type OptionalPack = {
 export type ProvisioningProgress = {
   asset_id: string;
   stage: "planned" | "downloading" | "verifying" | "installed" | "failed";
-  operation?: "first_run" | "webgpu" | "rerank" | "repair";
+  operation?: "first_run" | "webgpu" | "rerank" | "repair" | "ocr_update";
   error?: string;
   received?: number;
   total?: number;
@@ -146,7 +146,21 @@ export type ProvisioningProgress = {
 export type CapabilitiesProjection = {
   capabilities: ProvisionCapabilities;
   packs: OptionalPack[];
+  /** The update of a replaced OCR pack (R157). Absent reads as `"none"`. */
+  ocr_update?: OcrUpdate;
 };
+
+/** Where the update of a replaced OCR pack stands (SPEC-0014-R157). */
+export type OcrUpdate = "none" | "running" | "waiting";
+
+/** The state of the OCR update on a capabilities read; `"none"` by default. */
+export function ocrUpdateOf(
+  value: ProvisionCapabilities | CapabilitiesProjection | null | undefined,
+): OcrUpdate {
+  if (value == null || Array.isArray(value)) return "none";
+  const update = value.ocr_update;
+  return update === "running" || update === "waiting" ? update : "none";
+}
 
 /**
  * The capability list from either the historical array or the projection.
@@ -583,6 +597,8 @@ export type RepairAssetOutcome = {
 export type RepairOutcome = {
   assets: RepairAssetOutcome[];
   bytes_downloaded: number;
+  /** A damaged replaced OCR pack: a newer pack can replace it (R157). */
+  ocr_update_offered?: boolean;
 };
 
 // ------------------------------------------------------------------ WP-7.6

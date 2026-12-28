@@ -34,6 +34,11 @@ pub fn embedded_manifest_bytes(channel: &str) -> Option<&'static [u8]> {
     }
 }
 
+/// The exact bytes of the committed list of replaced packs: the full entries of
+/// the packs no manifest names any more, which an installation may still have
+/// (SPEC-0013-R48). Nothing is downloaded from it.
+pub(crate) const REPLACED_LIST: &[u8] = include_bytes!("../manifests/replaced.json");
+
 /// The prominent warning a development override must show and record
 /// (SPEC-0013-R3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

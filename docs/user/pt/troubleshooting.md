@@ -189,9 +189,10 @@ Sem ela, um PDF não pode ser lido pelo conteúdo.
 4. Os outros formatos não são afetados, e os PDF continuam a ser encontrados pelo
    nome e pelo caminho enquanto o texto não estiver disponível.
 5. Um PDF só com imagens digitalizadas continua sem camada de texto mesmo depois
-   de o PDFium funcionar. O OCR é um pacote opcional previsto
-   ([SPEC-0009](../../specs/SPEC-0009-ocr-asset-pack.md)); até existir, essas
-   páginas não são pesquisáveis pelo conteúdo.
+   de o PDFium funcionar. O OCR lê essas páginas
+   ([SPEC-0009](../../specs/SPEC-0009-ocr-asset-pack.md)): confirme que a primeira
+   transferência terminou e que **Reconhecer texto em PDFs digitalizados (OCR)**
+   está ligado em **Configurações › Indexação**.
 
 ## A primeira indexação é lenta
 

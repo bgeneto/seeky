@@ -325,7 +325,7 @@ impl ModelRegistry {
     /// persist the measured tuples into the provider cache (SPEC-0012-R4, R5).
     pub fn benchmark_providers(
         &self,
-        embedder_dir: &Path,
+        embedder_dir: Option<&Path>,
         reranker_dir: Option<&Path>,
         ocr_dir: Option<&Path>,
         min_improvement: f64,
@@ -2514,7 +2514,7 @@ mod tests {
         let placer = NotingPlacer::default();
         crate::benchmark::run_provider_benchmark(
             &registry,
-            &model,
+            Some(&model),
             None,
             Some(&ocr),
             0.15,

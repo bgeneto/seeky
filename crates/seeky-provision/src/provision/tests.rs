@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use seeky_core::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetManifest,
-    CapabilityKind, CapabilityState, CpuIsaLevel, FileRole, LicenseStatus, PlatformArch,
-    PlatformOs,
+    CancelToken, CapabilityKind, CapabilityState, CpuIsaLevel, FileRole, LicenseStatus,
+    PlatformArch, PlatformOs,
 };
 
 use super::*;
@@ -295,6 +295,54 @@ impl Harness {
     /// The version directory of one asset ID and version.
     fn version_dir_of(&self, class: AssetClass, id: &AssetId, version: &str) -> PathBuf {
         self.paths().asset_dir(class, id, version)
+    }
+
+    /// Name another OCR pack in the manifest, as an update of the app does, and
+    /// return the old entry for the list of replaced packs.
+    fn replace_ocr_pack(&mut self) -> AssetEntry {
+        let bytes = payload(3_100, 8);
+        let (mut new, contents) = content_asset(
+            "ocr/example-ocr-2/2027.01",
+            AssetClass::OcrPack,
+            "models/ocr/example-2/2027.01",
+            &[
+                (
+                    FileRole::ModelJson,
+                    "model.json",
+                    b"{\"name\":\"ocr-2\"}".as_slice(),
+                ),
+                (FileRole::Onnx, "text_int8.onnx", bytes.as_slice()),
+            ],
+        );
+        new.version = "2027.01".to_owned();
+        self.bodies.extend(contents);
+        let position = self
+            .manifest
+            .assets
+            .iter()
+            .position(|asset| asset.class == AssetClass::OcrPack)
+            .expect("an OCR pack");
+        let old = std::mem::replace(&mut self.manifest.assets[position], new);
+        self.serve_bodies();
+        old
+    }
+
+    /// A provisioner of a build that lists `old` as replaced.
+    fn provisioner_replacing(&self, old: &AssetEntry) -> Provisioner {
+        let provisioner = self.provisioner().with_replaced_packs(vec![old.clone()]);
+        provisioner
+            .load_manifest()
+            .expect("the new manifest is trusted");
+        provisioner
+    }
+
+    /// Leave `provisioned.json` half written, as a crash does.
+    fn tear_metadata(&self) {
+        fs::write(
+            self.directory.path().join("assets/provisioned.json"),
+            b"{\"format\": 1, \"assets\": [",
+        )
+        .expect("tear the metadata");
     }
 
     fn requests(&self) -> Vec<crate::fake::RecordedRequest> {
@@ -2526,6 +2574,782 @@ fn notices_refuse_an_installed_asset_missing_from_the_manifest() {
         error,
         crate::NoticesError::UncataloguedAsset { .. }
     ));
+}
+
+// SPEC-0013-R48: a replaced pack is in the notices like one of the manifest.
+#[test]
+fn notices_cover_a_replaced_pack() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let provisioner = harness.provisioner_replacing(&old);
+
+    let notices = provisioner
+        .notices(&[], LicenseGate::new())
+        .expect("the replaced pack is known");
+    assert_eq!(notices.assets.len(), 3);
+    let entry = notices
+        .assets
+        .iter()
+        .find(|entry| entry.name == old.id.to_string())
+        .expect("the replaced pack is named");
+    assert_eq!(entry.version, old.version);
+    assert_eq!(entry.spdx, old.license.spdx);
+    assert_eq!(entry.upstream_url, old.license.upstream_url);
+}
+
+// SPEC-0013-R48: the list of packs shows the installed one, and no second row
+// that says OCR is not installed.
+#[test]
+fn a_replaced_ocr_pack_stands_in_the_list_for_the_new_one() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let new = harness.asset("ocr/example-ocr-2/2027.01");
+    let provisioner = harness.provisioner_replacing(&old);
+
+    let replacement = provisioner
+        .replaced_by(AssetClass::OcrPack)
+        .expect("the installed OCR pack is replaced");
+    assert_eq!(replacement.installed, old);
+    assert_eq!(replacement.successor, new);
+    assert!(
+        provisioner
+            .replaced_by(AssetClass::EmbeddingModel)
+            .is_none()
+    );
+    let listed: Vec<AssetId> = provisioner
+        .listed_assets()
+        .into_iter()
+        .filter(|asset| asset.class == AssetClass::OcrPack)
+        .map(|asset| asset.id)
+        .collect();
+    assert_eq!(listed, vec![old.id.clone()]);
+}
+
+// SPEC-0014-R157: in the plan that is shown, a replaced OCR pack is installed,
+// also where the WebGPU companion is still to fetch.
+#[test]
+fn the_shown_plan_counts_a_replaced_ocr_pack_as_installed() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let companion = harness.add_webgpu_pack();
+    let provisioner = harness.provisioner_replacing(&old);
+    let manifest = harness.verified();
+    let gpu = TargetProfile {
+        hardware_vendors: vec![WEBGPU_HARDWARE_VENDOR.to_owned()],
+        ..harness.profile()
+    };
+
+    let applied = provisioner.plan(&manifest, &gpu).expect("the plan");
+    let shown = provisioner.plan_to_show(&manifest, &gpu).expect("the view");
+
+    assert_eq!(applied.to_download.len(), 2);
+    let ids: Vec<&AssetId> = shown.to_download.iter().map(|asset| &asset.id).collect();
+    assert_eq!(ids, vec![&companion.id]);
+    assert_eq!(Some(shown.required_bytes), companion.total_bytes());
+    assert_eq!(shown.already_valid.len(), applied.already_valid.len() + 1);
+}
+
+// SPEC-0013-R48, R26: an asset that neither list names stays an error.
+#[test]
+fn an_unknown_asset_without_a_replacement_is_still_refused() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    harness.replace_ocr_pack();
+    let provisioner = harness.provisioner();
+    provisioner
+        .load_manifest()
+        .expect("the new manifest is trusted");
+
+    assert!(provisioner.replaced_by(AssetClass::OcrPack).is_none());
+    assert!(matches!(
+        provisioner.notices(&[], LicenseGate::new()),
+        Err(crate::NoticesError::UncataloguedAsset { .. })
+    ));
+}
+
+// SPEC-0013-R48: the committed files never name one pack twice.
+#[test]
+fn no_pack_is_in_both_lists() {
+    let manifest = crate::parse_manifest(
+        crate::embedded_manifest_bytes(crate::DEFAULT_CHANNEL).expect("embedded"),
+    )
+    .expect("the committed manifest parses");
+    let replaced = crate::manifest::parse_replaced(crate::trusted::REPLACED_LIST)
+        .expect("the committed list of replaced packs parses");
+    for old in &replaced {
+        assert!(
+            manifest.assets.iter().all(|asset| asset.id != old.id),
+            "{} is in both lists",
+            old.id
+        );
+    }
+}
+
+// SPEC-0013-R48, R12: a replaced pack is checked against the installed record.
+#[test]
+fn repair_checks_a_replaced_pack_by_its_recorded_hashes() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let mut old = harness.replace_ocr_pack();
+    // The list has nothing to say about the bytes on disk.
+    for file in &mut old.files {
+        file.sha256 = [0xee; 32];
+    }
+    let provisioner = harness.provisioner_replacing(&old);
+    harness.transport.reset_requests();
+
+    let outcome = provisioner.repair(harness.sink.as_ref()).expect("repair");
+    assert_eq!(outcome.assets.len(), 3);
+    assert!(
+        outcome
+            .assets
+            .iter()
+            .all(|(_, repair)| matches!(repair, AssetRepair::Valid))
+    );
+    assert!(outcome.offer.is_none());
+    assert!(harness.requests().is_empty());
+}
+
+// SPEC-0013-R48: a damaged replaced pack is not fetched; the pack that replaces
+// it is offered, and installing that one removes the damaged one.
+#[test]
+fn a_damaged_replaced_pack_offers_the_new_one() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let new = harness.asset("ocr/example-ocr-2/2027.01");
+    corrupt(&harness.destination(&old, FileRole::Onnx));
+    let provisioner = harness.provisioner_replacing(&old);
+    harness.transport.reset_requests();
+
+    let outcome = provisioner.repair(harness.sink.as_ref()).expect("repair");
+    assert!(harness.requests().is_empty());
+    assert!(outcome.assets.contains(&(
+        old.id.clone(),
+        AssetRepair::Failed {
+            reason: CapabilityFailure::RepairRequired(old.id.clone()),
+        }
+    )));
+    assert_eq!(
+        outcome.offer,
+        Some(RepairOffer {
+            asset: new.id.clone(),
+            failure: CapabilityFailure::RepairRequired(new.id.clone()),
+        })
+    );
+
+    provisioner.set_ocr_pack_proof(ScriptedProof::answering(Proof::Works));
+    let manifest = provisioner.manifest().expect("loaded");
+    let plan = provisioner
+        .plan_optional_pack(&manifest, &harness.profile(), AssetClass::OcrPack, "cpu")
+        .expect("plan the offered pack");
+    provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("apply");
+    let installed = provisioner.installed_set();
+    assert!(installed.asset(&new.id).is_some());
+    assert!(installed.asset(&old.id).is_none());
+    assert!(!harness.version_dir(&old).exists());
+}
+
+// SPEC-0013-R48: an installed replaced pack stays when something else is
+// installed.
+#[test]
+fn another_install_keeps_an_installed_replaced_pack() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let provisioner = harness.provisioner_replacing(&old);
+
+    let manifest = provisioner.manifest().expect("loaded");
+    let plan = provisioner
+        .plan_reranker_pack(&manifest, &harness.profile())
+        .expect("plan");
+    provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("apply");
+    assert!(provisioner.installed_set().asset(&old.id).is_some());
+    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+}
+
+// SPEC-0013-R48, §5.3: a torn record is rebuilt with the replaced pack.
+#[test]
+fn a_rebuild_finds_a_replaced_pack() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    harness.tear_metadata();
+
+    let rebuilt = harness
+        .provisioner_replacing(&old)
+        .rebuild_from_cache()
+        .expect("rebuild");
+    assert_eq!(rebuilt.assets.len(), 3);
+    assert!(rebuilt.asset(&old.id).is_some());
+}
+
+// SPEC-0013-R48, R49: with both packs complete, the old one is taken, because a
+// proved change would have deleted it.
+#[test]
+fn a_rebuild_takes_the_old_pack_while_the_new_one_is_not_proved() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let new = harness.asset("ocr/example-ocr-2/2027.01");
+    for file in &new.files {
+        let path = harness.destination(&new, file.role);
+        fs::create_dir_all(path.parent().expect("parent")).expect("create");
+        fs::write(path, harness.body(&file.path).expect("served")).expect("write");
+    }
+    harness.tear_metadata();
+
+    let rebuilt = harness
+        .provisioner_replacing(&old)
+        .rebuild_from_cache()
+        .expect("rebuild");
+    assert!(rebuilt.asset(&old.id).is_some());
+    assert!(rebuilt.asset(&new.id).is_none());
+    assert!(harness.destination(&new, FileRole::Onnx).is_file());
+
+    // An old pack that is not complete gives way.
+    corrupt(&harness.destination(&old, FileRole::Onnx));
+    harness.tear_metadata();
+    let rebuilt = harness
+        .provisioner_replacing(&old)
+        .rebuild_from_cache()
+        .expect("rebuild");
+    assert!(rebuilt.asset(&new.id).is_some());
+    assert!(rebuilt.asset(&old.id).is_none());
+}
+
+// SPEC-0013-R48: no request is ever made for a pack of the list.
+#[test]
+fn a_replaced_pack_is_never_downloaded() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    fs::remove_file(harness.destination(&old, FileRole::Onnx)).expect("lose a file");
+    let provisioner = harness.provisioner_replacing(&old);
+    // The source still serves the old file, so only the refusal stops a fetch.
+    harness.transport.reset_requests();
+
+    provisioner.repair(harness.sink.as_ref()).expect("repair");
+    // Not even a plan that a caller put together by hand.
+    let manifest = provisioner.manifest().expect("loaded");
+    let mut plan = provisioner
+        .plan(&manifest, &harness.profile())
+        .expect("plan");
+    plan.to_download = vec![old.clone()];
+    plan.already_valid.clear();
+    let error = provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect_err("a replaced pack has no source");
+    assert_eq!(error.kind(), ProvisionErrorKind::ManifestUnavailable);
+    assert!(harness.requests().is_empty());
+}
+
+/// A proof that gives one answer and keeps what it was asked.
+struct ScriptedProof {
+    answer: Mutex<Proof>,
+    asked: Mutex<Vec<(PathBuf, PathBuf)>>,
+}
+
+impl ScriptedProof {
+    fn answering(answer: Proof) -> Arc<Self> {
+        Arc::new(Self {
+            answer: Mutex::new(answer),
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn now(&self, answer: Proof) {
+        *self.answer.lock().expect("answer") = answer;
+    }
+
+    fn asked(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.asked.lock().expect("asked").clone()
+    }
+}
+
+impl OcrPackProof for ScriptedProof {
+    fn check(&self, new: &Path, installed: &Path) -> Proof {
+        self.asked
+            .lock()
+            .expect("asked")
+            .push((new.to_path_buf(), installed.to_path_buf()));
+        *self.answer.lock().expect("answer")
+    }
+}
+
+/// An installation with an OCR pack, and a build that names another one: the old
+/// entry, the new one, and the provisioner of that build with `proof`.
+fn an_update_of_the_ocr_pack(
+    harness: &mut Harness,
+    proof: &Arc<ScriptedProof>,
+) -> (AssetEntry, AssetEntry, Provisioner) {
+    install_everything(harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let new = harness.asset("ocr/example-ocr-2/2027.01");
+    let provisioner = harness.provisioner_replacing(&old);
+    provisioner.set_ocr_pack_proof(proof.clone());
+    (old, new, provisioner)
+}
+
+fn apply_the_first_run_set(harness: &Harness, provisioner: &Provisioner) -> ProvisionOutcome {
+    let plan = harness.plan(provisioner).expect("plan");
+    provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("apply")
+}
+
+/// The OCR pack that `provisioned.json` names.
+fn recorded_ocr_pack(harness: &Harness) -> Vec<AssetId> {
+    crate::InstalledAssets::read(harness.directory.path())
+        .assets()
+        .iter()
+        .filter(|asset| asset.class == AssetClass::OcrPack)
+        .map(|asset| asset.id.clone())
+        .collect()
+}
+
+// SPEC-0013-R49
+#[test]
+fn the_old_ocr_pack_stays_until_the_new_one_has_read_a_page() {
+    /// What the record names while the proof runs.
+    struct Looking {
+        data: PathBuf,
+        seen: Mutex<Option<(Option<PathBuf>, bool)>>,
+    }
+    impl OcrPackProof for Looking {
+        fn check(&self, new: &Path, installed: &Path) -> Proof {
+            let named = crate::InstalledAssets::read(&self.data).ocr_pack_dir();
+            let both =
+                new.join("text_int8.onnx").is_file() && installed.join("text_int8.onnx").is_file();
+            *self.seen.lock().expect("seen") = Some((named, both));
+            Proof::Works
+        }
+    }
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Works);
+    let (old, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    let looking = Arc::new(Looking {
+        data: harness.directory.path().to_path_buf(),
+        seen: Mutex::new(None),
+    });
+    provisioner.set_ocr_pack_proof(looking.clone());
+
+    let outcome = apply_the_first_run_set(&harness, &provisioner);
+
+    assert_eq!(
+        *looking.seen.lock().expect("seen"),
+        Some((Some(harness.version_dir(&old)), true))
+    );
+    assert_eq!(recorded_ocr_pack(&harness), vec![new.id.clone()]);
+    assert!(!harness.version_dir(&old).exists());
+    assert!(outcome.installed.contains(&new.id));
+    assert_eq!((outcome.refused, outcome.unproved), (None, None));
+}
+
+// SPEC-0013-R49
+#[test]
+fn a_new_ocr_pack_that_does_not_load_is_refused_and_the_rest_is_installed() {
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Broken);
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let new = harness.asset("ocr/example-ocr-2/2027.01");
+    let embedder = harness.bump_embedder("2027.01");
+    let provisioner = harness.provisioner_replacing(&old);
+    provisioner.set_ocr_pack_proof(proof.clone());
+
+    let outcome = apply_the_first_run_set(&harness, &provisioner);
+
+    assert_eq!(
+        proof.asked(),
+        vec![(harness.version_dir(&new), harness.version_dir(&old))]
+    );
+    assert_eq!(recorded_ocr_pack(&harness), vec![old.id.clone()]);
+    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+    assert!(!harness.version_dir(&new).exists());
+    assert!(provisioner.installed_set().asset(&embedder.id).is_some());
+    assert_eq!(outcome.installed, vec![embedder.id.clone()]);
+    assert!(
+        outcome
+            .verified_sha256
+            .iter()
+            .all(|(id, _)| *id == embedder.id)
+    );
+    assert_eq!(outcome.refused, Some(new.id));
+    assert_eq!(outcome.unproved, None);
+}
+
+// SPEC-0013-R49
+#[test]
+fn a_proof_that_cannot_be_made_keeps_both_packs() {
+    for attached in [true, false] {
+        let mut harness = Harness::new();
+        install_everything(&harness, &harness.provisioner());
+        let old = harness.replace_ocr_pack();
+        let new = harness.asset("ocr/example-ocr-2/2027.01");
+        let provisioner = harness.provisioner_replacing(&old);
+        if attached {
+            provisioner.set_ocr_pack_proof(ScriptedProof::answering(Proof::CannotTell));
+        }
+
+        let outcome = apply_the_first_run_set(&harness, &provisioner);
+
+        assert_eq!(recorded_ocr_pack(&harness), vec![old.id.clone()]);
+        assert!(harness.destination(&old, FileRole::Onnx).is_file());
+        assert!(harness.destination(&new, FileRole::Onnx).is_file());
+        assert!(!outcome.installed.contains(&new.id));
+        assert_eq!(outcome.refused, None);
+        assert_eq!(outcome.unproved, Some(new.id));
+    }
+}
+
+// SPEC-0013-R49
+#[test]
+fn files_of_an_interrupted_apply_are_proved_too() {
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::CannotTell);
+    let (old, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    apply_the_first_run_set(&harness, &provisioner);
+    harness.transport.reset_requests();
+
+    proof.now(Proof::Works);
+    let plan = harness.plan(&provisioner).expect("plan");
+    assert!(plan.to_download.iter().all(|asset| asset.id != new.id));
+    provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("apply");
+
+    assert_eq!(proof.asked().len(), 2);
+    assert!(harness.requests().is_empty(), "the files are there");
+    assert_eq!(recorded_ocr_pack(&harness), vec![new.id]);
+    assert!(!harness.version_dir(&old).exists());
+}
+
+// SPEC-0013-R49
+#[test]
+fn a_first_ocr_pack_needs_no_proof() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    let proof = ScriptedProof::answering(Proof::Broken);
+    provisioner.set_ocr_pack_proof(proof.clone());
+
+    // A first installation, and the same pack again.
+    install_everything(&harness, &provisioner);
+    install_everything(&harness, &provisioner);
+
+    assert!(proof.asked().is_empty());
+    assert_eq!(recorded_ocr_pack(&harness).len(), 1);
+}
+
+/// The folder of `pack` again, as a removal that Windows refused leaves it.
+fn leave_a_folder(harness: &Harness, pack: &AssetEntry) -> PathBuf {
+    let folder = harness.version_dir(pack);
+    fs::create_dir_all(&folder).expect("the folder");
+    fs::write(folder.join("model.json"), b"{}").expect("a file of it");
+    folder
+}
+
+// SPEC-0013-R49: Windows keeps a file that a program has open.
+#[cfg(windows)]
+#[test]
+fn a_locked_folder_of_a_replaced_ocr_pack_does_not_fail_the_update() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Works);
+    let (old, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(harness.destination(&old, FileRole::Onnx))
+        .expect("hold a file of the old pack");
+
+    apply_the_first_run_set(&harness, &provisioner);
+
+    assert_eq!(recorded_ocr_pack(&harness), vec![new.id]);
+    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+    drop(held);
+}
+
+// SPEC-0013-R49
+#[test]
+fn a_left_folder_of_a_replaced_pack_goes_at_a_later_start() {
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Works);
+    let (old, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    apply_the_first_run_set(&harness, &provisioner);
+    let left = leave_a_folder(&harness, &old);
+    // A folder that no list names.
+    let unknown = left.with_file_name("2020.01");
+    fs::create_dir_all(&unknown).expect("another folder");
+    let later = harness.provisioner_replacing(&old);
+
+    let lock = InstanceLock::acquire(&harness.paths(), 0).expect("another installation");
+    later.sweep_left_packs();
+    assert!(left.is_dir(), "another installation is running");
+    drop(lock);
+    later.sweep_left_packs();
+
+    assert!(!left.exists());
+    assert!(unknown.is_dir());
+    assert!(harness.destination(&new, FileRole::Onnx).is_file());
+    assert_eq!(recorded_ocr_pack(&harness), vec![new.id]);
+}
+
+// SPEC-0013-R49
+#[test]
+fn of_the_packs_of_the_manifest_only_a_refused_one_is_swept() {
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Broken);
+    let (old, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    apply_the_first_run_set(&harness, &provisioner);
+    let left = leave_a_folder(&harness, &new);
+
+    provisioner.sweep_left_packs();
+    assert!(!left.exists());
+    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+
+    // Nothing is known about it now: its files wait for a later run.
+    proof.now(Proof::CannotTell);
+    apply_the_first_run_set(&harness, &provisioner);
+    provisioner.sweep_left_packs();
+    assert!(harness.destination(&new, FileRole::Onnx).is_file());
+}
+
+// SPEC-0013-R49
+#[test]
+fn an_empty_or_torn_record_never_sweeps_the_only_pack() {
+    for torn in [true, false] {
+        let mut harness = Harness::new();
+        install_everything(&harness, &harness.provisioner());
+        let old = harness.replace_ocr_pack();
+        if torn {
+            harness.tear_metadata();
+        } else {
+            fs::remove_file(harness.paths().metadata_path()).expect("no record");
+        }
+
+        harness.provisioner_replacing(&old).sweep_left_packs();
+
+        assert!(harness.destination(&old, FileRole::Onnx).is_file());
+    }
+}
+
+// SPEC-0013-R49 and R50
+#[test]
+fn another_version_of_the_app_tries_a_refused_pack_again() {
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Broken);
+    let (_, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    assert!(!provisioner.is_refused(&new.id, &new.version));
+
+    apply_the_first_run_set(&harness, &provisioner);
+
+    assert!(provisioner.is_refused(&new.id, &new.version));
+    let updated = Provisioner::open(
+        ProvisionConfig::new(harness.directory.path(), BASE, "99.0.0", "stable"),
+        harness.transport.clone(),
+        harness.clock.clone(),
+    )
+    .expect("the updated app opens");
+    assert!(!updated.is_refused(&new.id, &new.version));
+    // A note that cannot be read counts as none.
+    let note = harness.paths().refused_pack_path();
+    let written = fs::read(&note).expect("the note");
+    fs::write(&note, b"{").expect("tear the note");
+    assert!(!provisioner.is_refused(&new.id, &new.version));
+    fs::write(&note, written).expect("the note again");
+    // A later success of the same pack removes it.
+    proof.now(Proof::Works);
+    apply_the_first_run_set(&harness, &provisioner);
+    assert!(!note.exists());
+}
+
+/// A source that hangs, either before it answers or in the body, until the test
+/// drops the other end.
+struct Hanging {
+    in_body: bool,
+    reached: Mutex<std::sync::mpsc::Sender<()>>,
+    release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+}
+
+struct HangingBody(Arc<Mutex<std::sync::mpsc::Receiver<()>>>);
+
+impl std::io::Read for HangingBody {
+    fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+        let _ = self.0.lock().expect("release").recv();
+        Ok(0)
+    }
+}
+
+impl HttpTransport for Hanging {
+    fn get(&self, _url: &str, _request: GetRequest) -> Result<GetResponse, TransportError> {
+        self.reached
+            .lock()
+            .expect("reached")
+            .send(())
+            .expect("told");
+        if !self.in_body {
+            let _ = self.release.lock().expect("release").recv();
+        }
+        let mut response = GetResponse::from_bytes(200, Vec::new());
+        response.body = Box::new(HangingBody(Arc::clone(&self.release)));
+        Ok(response)
+    }
+}
+
+/// A provisioner of the harness that asks `transport` and waits with `sleeper`.
+fn provisioner_over(
+    harness: &Harness,
+    transport: Arc<dyn HttpTransport>,
+    sleeper: Arc<dyn Sleeper>,
+) -> Provisioner {
+    let config = ProvisionConfig::new(harness.directory.path(), BASE, APP_VERSION, "stable");
+    Provisioner::open(config, transport, harness.clock.clone())
+        .expect("the provisioner opens")
+        .with_test_manifest(harness.verified())
+        .with_free_space_probe(harness.free_space.clone())
+        .with_sleeper(sleeper)
+}
+
+// SPEC-0013-R50: an action of the user ends a download that runs by itself, also
+// while the source hangs.
+#[test]
+fn a_hanging_download_ends_with_the_token() {
+    for in_body in [false, true] {
+        let harness = Harness::new();
+        let (reached, at_source) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let provisioner = provisioner_over(
+            &harness,
+            Arc::new(Hanging {
+                in_body,
+                reached: Mutex::new(reached),
+                release: Arc::new(Mutex::new(held)),
+            }),
+            harness.sleeper.clone(),
+        );
+        let plan = harness.plan(&provisioner).expect("plan");
+        let cancel = CancelToken::new();
+        let (done, ended) = std::sync::mpsc::channel();
+        let apply = {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                let result = provisioner.apply_cancellable(&plan, &(), &cancel);
+                done.send(()).expect("told");
+                result
+            })
+        };
+        at_source
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the request");
+
+        cancel.cancel();
+
+        ended
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the apply ends while the source hangs");
+        drop(release);
+        let error = apply.join().expect("apply").expect_err("cancelled");
+        assert_eq!(
+            error.kind(),
+            ProvisionErrorKind::Cancelled,
+            "body {in_body}"
+        );
+    }
+}
+
+// SPEC-0013-R50
+#[test]
+fn a_set_token_allows_no_request() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    let plan = harness.plan(&provisioner).expect("plan");
+    let cancel = CancelToken::new();
+    cancel.cancel();
+
+    let error = provisioner
+        .apply_cancellable(&plan, &(), &cancel)
+        .expect_err("cancelled");
+
+    assert_eq!(error.kind(), ProvisionErrorKind::Cancelled);
+    assert!(harness.requests().is_empty());
+}
+
+// SPEC-0013-R50
+#[test]
+fn the_token_ends_the_wait_between_two_tries() {
+    struct Offline(std::sync::atomic::AtomicUsize);
+    impl HttpTransport for Offline {
+        fn get(&self, _url: &str, _request: GetRequest) -> Result<GetResponse, TransportError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(TransportError::Offline)
+        }
+    }
+    /// Sets the token in its first wait, and counts the waits.
+    struct Cancelling(CancelToken, std::sync::atomic::AtomicUsize);
+    impl Sleeper for Cancelling {
+        fn sleep(&self, _delay: std::time::Duration) {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.0.cancel();
+        }
+    }
+    let harness = Harness::new();
+    let cancel = CancelToken::new();
+    let source = Arc::new(Offline(std::sync::atomic::AtomicUsize::new(0)));
+    let sleeper = Arc::new(Cancelling(
+        cancel.clone(),
+        std::sync::atomic::AtomicUsize::new(0),
+    ));
+    // One download at a time: with more, each of them asks once or not at all.
+    let mut config = ProvisionConfig::new(harness.directory.path(), BASE, APP_VERSION, "stable");
+    config.tuning.max_concurrency = 1;
+    let provisioner = Provisioner::open(config, source.clone(), harness.clock.clone())
+        .expect("the provisioner opens")
+        .with_test_manifest(harness.verified())
+        .with_free_space_probe(harness.free_space.clone())
+        .with_sleeper(sleeper.clone());
+    let plan = harness.plan(&provisioner).expect("plan");
+
+    let error = provisioner
+        .apply_cancellable(&plan, &(), &cancel)
+        .expect_err("cancelled");
+
+    assert_eq!(error.kind(), ProvisionErrorKind::Cancelled);
+    assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(sleeper.1.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// SPEC-0013-R50: once every file is verified, the change is made.
+#[test]
+fn a_token_that_is_set_during_the_proof_ends_nothing() {
+    struct Cancelling(CancelToken);
+    impl OcrPackProof for Cancelling {
+        fn check(&self, _new: &Path, _installed: &Path) -> Proof {
+            self.0.cancel();
+            Proof::Works
+        }
+    }
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Works);
+    let (_, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    let cancel = CancelToken::new();
+    provisioner.set_ocr_pack_proof(Arc::new(Cancelling(cancel.clone())));
+    let plan = harness.plan(&provisioner).expect("plan");
+
+    provisioner
+        .apply_cancellable(&plan, &(), &cancel)
+        .expect("apply");
+
+    assert!(cancel.is_cancelled());
+    assert_eq!(recorded_ocr_pack(&harness), vec![new.id]);
 }
 
 #[test]

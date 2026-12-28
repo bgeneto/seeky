@@ -111,7 +111,7 @@ texto.
 
 | Formato | Extensões | O que o Seeky indexa |
 |---|---|---|
-| PDF | `pdf` | Camada de texto e números de página. Páginas digitalizadas precisam de OCR (previsto). |
+| PDF | `pdf` | Camada de texto e números de página. As páginas digitalizadas são lidas com OCR. |
 | Word | `docx` | Parágrafos |
 | Excel / OpenDocument Calc | `xlsx`, `xls`, `ods` | Células das folhas |
 | PowerPoint / OpenDocument Impress | `pptx`, `odp` | Texto e notas dos diapositivos |
@@ -128,9 +128,19 @@ Notas:
 - **A extração de PDF precisa do PDFium**, uma biblioteca nativa. Sem ela, os PDF
   não são indexados pelo conteúdo; ver
   [Resolução de problemas](troubleshooting.md).
-- **PDF digitalizados e imagens** ainda não são lidos. O OCR é um pacote de
-  recursos opcional para CPU no desenho do produto
-  ([SPEC-0009](../../specs/SPEC-0009-ocr-asset-pack.md)) e está previsto.
+- **PDF digitalizados e imagens** são lidos com OCR no seu computador
+  ([SPEC-0009](../../specs/SPEC-0009-ocr-asset-pack.md)). O pacote de OCR faz
+  parte da primeira transferência. Em **Configurações › Indexação**,
+  **Reconhecer texto em PDFs digitalizados (OCR)** vem ligado e **Indexar texto
+  em imagens (OCR)** vem desligado.
+- **O Seeky atualiza sozinho o pacote de OCR que usa.** Quando uma atualização do
+  Seeky traz um pacote mais novo e o OCR está ligado, o Seeky transfere-o depois
+  de arrancar, ou quando liga o OCR. Com o OCR desligado, não o faz. Transfere
+  apenas este pacote, alguns megabytes, da página de lançamentos do Seeky no
+  GitHub, e não envia nada sobre si nem sobre os seus ficheiros. O pacote antigo
+  continua a funcionar até o novo provar que lê uma página, e mantém-se se algo
+  falhar. **Configurações › Pacotes opcionais** mostra o estado da atualização e
+  tem um botão **Atualizar agora**.
 - **Código-fonte** é opcional no desenho do produto, desligado por predefinição
   ([ADR-0024](../../adr/0024-source-code-indexing-opt-in.md)); o controlo nas
   definições está previsto e, até existir, a compilação atual indexa os ficheiros
@@ -254,7 +264,6 @@ de PDF não estão disponíveis.
 | Filtros por pasta, tipo, data e tamanho ligados à recuperação | WP-7.5 |
 | Controlo de indexação de código, diagnóstico avançado, avisos de terceiros | WP-7.6 |
 | Reranking | Fase 4 |
-| OCR para PDF digitalizados e imagens | WP-3.8 |
 | Pesquisa de imagens (pacote visual opcional) | Fase 10 |
 | Instalador para Windows ARM64 | Não incluído na 1.0 |
 

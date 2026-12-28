@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.29 joins the two versions 0.26. v0.26 of `main` amends `R3`, `R4`, and `R36` (a file that cannot be read is not a damaged one; spreadsheets and images are read once more), plan `2026-12-25-spec-promised-tests`, to be reviewed with its pull request. v0.26 adds `R37` (what a reader can read reaches the index) and `R38` (a second recipe version for files without text), both `Open` ([ADR-0106](../adr/0106-every-file-can-be-found.md), plan `2026-12-25-search-ranking`, step S2.1), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation). v0.25 opens `R8` again: the name of a file without text does not find it yet, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation). v0.24 amends `R6` and `R33` (a class switch answers once it is durable; a background worker applies it), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation). v0.23 adds `R36` (per-format extraction recipe versions and the recipe pin, Implemented, ADR-0091). v0.22 adds `R35` (a document with alphanumeric text yields at least one passage; one-time `Empty` backfill) and clarifies R8's "no extractable text" and the `extract.chunk.*` row (ADR-0090, Accepted, maintainer, 2026-12-09, plan `2026-12-08-short-document-passages`). v0.21 adds OpenDocument Spreadsheet (`ods` -> `Ods`) and Presentation (`odp` -> `Odp`) to Appendix A/B, §2, §4.1, §5.1–§5.2, R2, R4, and Q5 (Accepted, maintainer, 2026-12-08, plan `2026-12-08-ods-and-odp-extraction`). v0.20 amends `R7` and adds `R34` (layered text encoding detection with format-aware header hints and `chardetng` + `encoding_rs`, ADR-0087, Implemented in Wave 2 of plan `2026-12-08-text-encoding-detection-and-backfill`). v0.19 adds `mhtml` and `mhtm` to Appendix A (`Document` -> `Html`) and documents RFC 2557 MHTML MIME unwrapping in Appendix B (Accepted, delegated: llm:gemini@revision-unavailable, 2026-12-08, ADR-0029). v0.18 removes `vhd` from Appendix A `Code` extensions (keeping `vhdl`) to eliminate Windows Virtual Hard Disk collisions (ADR-0079). v0.17 marks `R31` Implemented with its six named tests (Wave 3). v0.16 adds structured 5-family code extraction, expanded opt-in `Code` extensions (Appendix A/B), and `R31` code semantic distillation (ADR-0075, Open until Wave 3). v0.15 keeps the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch (ADR-0069); `structure-384-48` remains implemented and selectable, and `passages.heading_path` persists it when that profile is used. v0.14 selected `structure-384-48` as the target and recorded the heading path (ADR-0068); R25-R30 are Implemented. v0.13 moves R29's per-reason health breakdown into Settings › Advanced diagnostics (SPEC-0014-R36 v0.17, D-0220). v0.12 completes R29's health half for not-indexed files and makes OCR completion clear a stale partial row (D-0217) |
-| Version | 0.30 (plan `2026-12-27-economical-and-full-speed-modes`, step S3.2: R10, §4.5, §5.8), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation); 0.29 (`main` and the plan `2026-12-25-search-ranking` joined, 2026-12-27); 0.28 (R39, data files get no vector; plan `2026-12-25-search-ranking`, step S8.4), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation) |
+| Version | 0.31 ([ADR-0129](../adr/0129-a-new-ocr-model-does-not-read-pages-again.md), plan `2026-12-27-sumoocr-default`, step S1.5: R23), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation); 0.30 (plan `2026-12-27-economical-and-full-speed-modes`, step S3.2: R10, §4.5, §5.8), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation); 0.29 (`main` and the plan `2026-12-25-search-ranking` joined, 2026-12-27); 0.28 (R39, data files get no vector; plan `2026-12-25-search-ranking`, step S8.4), accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9, WP-3.10 |
 | Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-store` (the `file_coverage` projection), `seeky-engine` (file classes, the code-indexing setting, pipeline integration), `seeky-desktop` (the partial label). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
@@ -27,8 +27,7 @@ class; one normalization pipeline whose offsets stay honest; a language
 identifier that drives analyzers and evaluation slices; a token- and
 structure-aware chunker whose boundaries are stable under edits and whose
 embedding input carries the in-document heading path — never the file name; the
-OCR provenance that lets a better OCR engine re-transcribe only the files it
-affects; and the isolation, limits, fuzz budget and typed errors that make an
+OCR provenance that names the engine of each recognized page; and the isolation, limits, fuzz budget and typed errors that make an
 untrusted-input parser safe to ship.
 
 **Done means:** for every supported format, a fixture yields the same block
@@ -46,15 +45,15 @@ versioned chunking key.
   PDF/DOCX/XLSX/XLS/PPTX/ODT/ODS/ODP/RTF/EPUB/EML/MBOX plus the data and markup
   formats classified as documents (Appendix A); normalization and offset mapping;
   boilerplate marking; scanned-page detection, the OCR *provenance value*, the
-  candidate threshold, and the re-OCR comparison rule; language identification
+  candidate threshold; language identification
   and the language metadata that evaluation and query analysis use; the chunker
   and the embedding-input recipe; the versioned chunking key; file classes and
   the ADR-0024 source-code opt-in; deadlines, memory caps, panic isolation, the
   extraction seam, fuzz targets; typed errors and privacy.
 - **Out and owned elsewhere:** OCR engines, the OCR asset pack, OCR budgets
   O1–O4, **writing OCR text into passages, and OCR scheduling** (SPEC-0009 /
-  WP-3.8 — this spec defines only the provenance value and the comparison that
-  decides a re-OCR, and R23/R24 say so); per-passage/per-language analyzer
+  WP-3.8 — this spec defines only the provenance value, and SPEC-0009-R20 says
+  when a page is read again); per-passage/per-language analyzer
   *routing*, which would need more than one lexical component per text generation
   and is therefore deferred (ADR-0030 item 3(b), §7 Q15); storage rows, the
   `passages` table and `file_contents` (SPEC-0006, whose §4.2 comment delegates
@@ -98,7 +97,7 @@ their acceptance is a config change, never a spec edit.
 | SPEC-0008-R21 | The chunker shall budget with a documented, versioned token estimator and shall report only model-independent statistics — `ChunkStats` (chunk count, merged, capped, dropped characters) plus each chunk's own `token_estimate`; it shall not report an aggregate token estimate, and neither the chunker nor the chunking stats carry a truncation count, because the chunker is model-independent (R20); the active model's tokenizer validates at generation build time, and a passage above the model maximum is truncated by the manifest rule inside `seeky-infer` (SPEC-0005), which records the truncated count in its own telemetry; the truncated-passage fraction on the corpus shall stay under the threshold set by the WP-3.4 report. | unit `estimator_is_conservative_for_portuguese_and_english`; unit `chunker_reports_only_model_independent_stats` (counts and per-chunk estimates, no aggregate estimate, no truncation count); report gate (truncation fraction, measured from `seeky-infer` telemetry) | Implemented (WP-3.4) |
 | SPEC-0008-R22 | The chunker shall merge blocks below the minimum size into a neighbouring chunk of the same section instead of emitting a fragment, shall cap a document at the configured maximum number of chunks with a deterministic truncation counted in `ChunkStats::capped` / `ChunkStats::dropped_chars`, and shall be deterministic for a fixed document and recipe. | unit `tiny_blocks_merge_into_neighbouring_chunks`; unit `oversized_document_is_capped_with_a_counted_reason`; property `chunking_is_deterministic` | Implemented (WP-3.4) |
 | | **OCR provenance and the scanned path (WP-3.4; engines, packs, writing, and scheduling are SPEC-0009's / WP-3.8)** | | |
-| SPEC-0008-R23 | The engine shall mark a page or document whose extractable text is below the configured threshold as an OCR candidate, and shall define the provenance value that WP-3.8 persists per file: engine identifier, engine revision, preprocessing version, and a per-page record with the page number and mean confidence when provided; a file whose recorded provenance differs from the active engine's in any of engine, revision, or preprocessing version shall be reported as requiring re-OCR. Writing the transcribed text into passages, running OCR, and scheduling it are WP-3.8/SPEC-0009's and are not required here. | unit `scanned_page_is_marked_when_text_is_below_the_threshold`; unit `provenance_change_requires_reocr_and_equal_provenance_does_not`; unit `ocr_provenance_records_page_granularity` | Implemented (WP-3.4) |
+| SPEC-0008-R23 | The engine shall mark a page or document whose extractable text is below the configured threshold as an OCR candidate, and shall define the provenance value that WP-3.8 persists per file: engine identifier, engine revision, preprocessing version, and a per-page record with the page number and mean confidence when provided. (v0.31) Which record makes a page be read again is decided by SPEC-0009-R20 alone. Writing the transcribed text into passages, running OCR, and scheduling it are WP-3.8/SPEC-0009's and are not required here. | unit `scanned_page_is_marked_when_text_is_below_the_threshold`; unit `ocr_provenance_records_page_granularity` | Implemented (WP-3.4) |
 | SPEC-0008-R24 | Where the OCR pack is absent, a scanned page shall produce no passages and the typed `ImageOnly` reason, which the pipeline records as a permanent skip — never a failure, never a retry, and never generated text; the ADR-0021 rule that only a verbatim transcription may ever enter the index is a **cross-spec constraint on SPEC-0009/WP-3.8** (whose inspection enforces it), not a mechanism this spec builds. | integration `scanned_page_without_the_pack_is_not_an_error_and_produces_no_text`; cross-spec constraint recorded for SPEC-0009's inspection | Implemented (WP-3.4) |
 | | **Large-document work budgets (ADR-0058)** | | |
 | SPEC-0008-R25 | When an extraction reaches a soft per-pass budget (`max_chars`, `max_pages_per_pass`, or the pass deadline), it shall stop at a block or page boundary and return a partial `ExtractedDocument` carrying a `Coverage` record (`complete`, indexed counts, optional totals, and a typed reason), rather than returning `TooManyChars` or `TooLarge`; a later pass shall continue at the next uncommitted range, and a file shall be complete only when every range and every vector is committed. | unit `over_budget_text_is_partial_with_a_counted_reason`; unit `over_budget_pdf_stops_on_a_page_boundary`; unit `soft_deadline_marks_partial_with_reason`; unit `memory_spike_with_small_document_is_partial_not_skipped`; unit `memory_overrun_returns_partial_prefix`; integration `partial_extraction_resumes_without_gaps_or_duplicates`; property `coverage_is_monotonic` | Implemented (ADR-0058; a native peak that cannot keep one block still returns the typed `MemoryLimit`) |
@@ -182,7 +181,7 @@ pub struct OcrProvenance {
     pub preprocessing_version: u32,
     pub pages: Vec<OcrPageRecord>,
 } // WP-3.8 persists it per file (SPEC-0009's schema addition); this spec owns
-  // its content and the comparison rule that decides a re-OCR
+  // its content, and SPEC-0009-R20 decides when a page is read again
 pub struct PartialInfo {
     pub failed_pages: Vec<u32>, pub failed_messages: u32,
     pub coverage: Coverage,            // ADR-0058
@@ -484,11 +483,10 @@ make.
   entry kept (R8, R24).
 - **This spec stops at the provenance value.** WP-3.8/SPEC-0009 runs the
   transcriber, writes the text as passages with `source = 'ocr'`, and schedules
-  OCR work below text work; this spec defines the `OcrProvenance` content, its
-  per-page granularity, and the comparison rule: a file is reported as needing
-  re-OCR when its recorded engine id, engine revision, or preprocessing version
-  differs from the active engine's, and a page's record lets WP-3.8 re-run only
-  the pages whose content changed. Nothing in `seeky-extract` embeds, stores, or
+  OCR work below text work; this spec defines the `OcrProvenance` content and
+  its per-page granularity, which lets WP-3.8 re-run only the pages whose
+  content changed. When a page is read again is the rule of SPEC-0009-R20.
+  Nothing in `seeky-extract` embeds, stores, or
   schedules.
 - OCR text is verbatim transcription; no caption, summary, or description is
   ever produced (ADR-0021, R24). Engines, packs, writing, and budgets are
@@ -726,7 +724,7 @@ hardware-free.
 | `model_swap_does_not_change_the_chunking_key`, `chunking_key_changes_with_every_recipe_element`, `new_chunking_never_mutates_old_passages` | unit | R20 |
 | `estimator_is_conservative_for_portuguese_and_english`, `chunker_reports_only_model_independent_stats`; truncation fraction report (from `seeky-infer` telemetry) | unit / report | R21 |
 | `tiny_blocks_merge_into_neighbouring_chunks`, `oversized_document_is_capped_with_a_counted_reason` (asserts `ChunkStats::capped`/`dropped_chars`), `chunking_is_deterministic` | unit / property | R22 |
-| `scanned_page_is_marked_when_text_is_below_the_threshold`, `provenance_change_requires_reocr_and_equal_provenance_does_not`, `ocr_provenance_records_page_granularity` | unit | R23 |
+| `scanned_page_is_marked_when_text_is_below_the_threshold`, `ocr_provenance_records_page_granularity` | unit | R23 |
 | `scanned_page_without_the_pack_is_not_an_error_and_produces_no_text`; cross-spec constraint: SPEC-0009's inspection enforces ADR-0021's verbatim-only rule | integration / cross-spec | R24 |
 | `a_pdf_with_bytes_before_its_signature_is_read`, `a_pdf_page_without_a_letter_is_a_candidate`, `a_marked_rtf_group_hides_only_itself`, `an_rtf_picture_hides_only_itself`, `rtf_characters_above_32767_are_right` | unit | R37 |
 | `the_version_for_files_without_text_is_never_below_the_other`, `tiff_has_a_version_of_its_own`, `a_file_with_text_is_not_read_again_for_the_files_without`, `a_file_without_text_is_read_again_once`, `a_change_for_every_file_is_above_every_stamp_given_before` | unit / integration | R38 |
@@ -902,6 +900,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.31 | 2026-12-27 | R23: the comparison of the provenance goes, because SPEC-0009-R20 alone decides when a page is read again, and the engine does not count there ([ADR-0129](../adr/0129-a-new-ocr-model-does-not-read-pages-again.md)). No code used the function |
 | 0.30 | 2026-12-27 | R10: a file gets twice the time while indexing runs on efficient cores, so that nobody loses a file to save energy ([ADR-0127](../adr/0127-a-slower-core-gets-more-time-for-a-file.md), plan `2026-12-27-economical-and-full-speed-modes`, step S3.2, D8). Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation) |
 | 0.29 | 2026-12-27 | `main` and the plan `2026-12-25-search-ranking` are joined. Both had a version 0.26. R36: the images have the change of `main` first, then the one of ADR-0107 |
 | 0.28 | 2026-12-26 | R39: data files and their list (plan `2026-12-25-search-ranking`, step S8.4, [ADR-0116](../adr/0116-data-files-are-found-by-their-words.md)). |

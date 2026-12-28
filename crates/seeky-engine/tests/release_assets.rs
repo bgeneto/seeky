@@ -453,6 +453,8 @@ impl ProvisionStatusSource for PlannedSource {
             bytes_downloaded: plan.required_bytes,
             elapsed_ms: 0,
             capabilities: seeky_engine::lexical_first_capabilities(),
+            refused: None,
+            unproved: None,
         })
     }
 }
@@ -638,6 +640,8 @@ fn first_run_apply_activates_installed_embedder_without_blocking_lexical() {
                 bytes_downloaded: plan.required_bytes,
                 elapsed_ms: 0,
                 capabilities: seeky_engine::lexical_first_capabilities(),
+                refused: None,
+                unproved: None,
             })
         }
 
@@ -762,6 +766,8 @@ impl ProvisionStatusSource for WebgpuPackSource {
             bytes_downloaded: plan.required_bytes,
             elapsed_ms: 0,
             capabilities: seeky_engine::lexical_first_capabilities(),
+            refused: None,
+            unproved: None,
         })
     }
 }

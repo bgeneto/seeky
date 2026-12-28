@@ -310,6 +310,9 @@ pub enum ProvisionError {
     /// Another provisioner already holds the data directory.
     #[error("another provisioning run is using this data directory; wait for it to finish")]
     Busy,
+    /// A download that was told to end (SPEC-0013-R50).
+    #[error("the download was ended")]
+    Cancelled,
     /// A disk operation failed.
     #[error("disk I/O error while {operation} ({kind}); retry, or check the disk")]
     Io {
@@ -405,6 +408,7 @@ impl ProvisionError {
             | Self::LicenseRefused { .. }
             | Self::InsufficientSpace { .. }
             | Self::Busy
+            | Self::Cancelled
             | Self::BundleRejected { .. } => false,
         }
     }
@@ -426,6 +430,7 @@ impl ProvisionError {
             Self::LicenseRefused { .. } => ProvisionErrorKind::LicenseRefused,
             Self::InsufficientSpace { .. } => ProvisionErrorKind::InsufficientSpace,
             Self::Busy => ProvisionErrorKind::Busy,
+            Self::Cancelled => ProvisionErrorKind::Cancelled,
             Self::Io { .. } => ProvisionErrorKind::Io,
             Self::BundleRejected { .. } => ProvisionErrorKind::BundleRejected,
         }
@@ -463,6 +468,8 @@ pub enum ProvisionErrorKind {
     Io,
     /// An offline bundle was refused.
     BundleRejected,
+    /// A download was told to end.
+    Cancelled,
 }
 
 impl ProvisionErrorKind {
@@ -484,6 +491,7 @@ impl ProvisionErrorKind {
             Self::Busy => "busy",
             Self::Io => "io",
             Self::BundleRejected => "bundle_rejected",
+            Self::Cancelled => "cancelled",
         }
     }
 }

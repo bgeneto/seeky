@@ -1356,22 +1356,22 @@ impl ReadSnapshot {
         self.with(|connection| crate::ocr::has_record(connection, file.0))
     }
 
-    /// Files whose OCR text can differ from what the active engine would
-    /// produce, as `(root_id, rel_path)` pairs sorted (SPEC-0009-R14, R20).
+    /// Files that have something left to recognize or to compare, as
+    /// `(root_id, rel_path)` pairs sorted (SPEC-0009-R14, R20).
     ///
-    /// `active` is the installed engine's identity: id, revision, preprocessing
-    /// version. An absent engine passes `None`, and then only the files whose
-    /// extraction recorded no text layer at all qualify.
+    /// `preprocessing` is `ocr.preprocessing_version` of the engine that would
+    /// read. With `None`, no file is found for its preprocessing version. The
+    /// engine that read a file decides nothing (ADR-0129).
     ///
     /// # Errors
     ///
     /// Typed store errors only.
     pub fn ocr_reocr_candidates(
         &self,
-        active: Option<(&str, &str, u32)>,
+        preprocessing: Option<u32>,
         generation: GenerationId,
     ) -> Result<Vec<(String, String)>> {
-        self.with(|connection| crate::ocr::reocr_candidates(connection, active, generation))
+        self.with(|connection| crate::ocr::reocr_candidates(connection, preprocessing, generation))
     }
 
     /// The `(root_id, rel_path, generation)` of every failed semantic job

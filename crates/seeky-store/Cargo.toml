@@ -11,6 +11,8 @@ publish = false
 
 [features]
 hw-tests = []
+# Reads whole tables for the tests of other crates; no program asks for it.
+every-row = []
 # WP-2.7 lexical bake-off challenger: an external Tantivy backend behind
 # `LexicalIndex`. Off by default; no default path depends on it.
 lexical-challenger = ["dep:tantivy"]

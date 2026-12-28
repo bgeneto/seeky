@@ -238,8 +238,10 @@ def test_every_stable_manifest_file_has_a_pinned_recipe_source():
                 assert wheel["member"]
                 assert ".." not in wheel["member"].split("/")
             else:
-                assert source["wrap_published"]["url"].startswith("https://")
-                assert len(source["wrap_published"]["sha256"]) == 64
+                # A rebuilt graph: the source is pinned here, the result by the manifest.
+                built = source.get("wrap_published") or source["dequantize_published"]
+                assert built["url"].startswith("https://")
+                assert len(built["sha256"]) == 64
 
 
 def test_webgpu_recipes_carry_the_platform_files_and_notices():
@@ -341,3 +343,90 @@ def test_linux_adapter_asset_pins_the_adapter_notice():
     ).read_bytes()
     assert file["bytes"] == len(adapter)
     assert file["sha256"] == _sha(adapter)
+
+
+INT8_URL = "https://example.invalid/rev/model.onnx"
+INT8_PACK_PATH = "ocr/demo/model.onnx"
+
+
+def _int8_graph(read_by: str = "DequantizeLinear") -> bytes:
+    """A made-up graph with an INT8 weight and a quantized activation."""
+    onnx = pytest.importorskip("onnx")
+    np = pytest.importorskip("numpy")
+    from onnx import TensorProto, helper, numpy_helper
+
+    def weight(name, value, dtype):
+        return numpy_helper.from_array(np.asarray(value, dtype=dtype), name)
+
+    def value(name):
+        return helper.make_tensor_value_info(name, TensorProto.FLOAT, [2, 2])
+
+    second = ["xq", "s", "z"] if read_by == "DequantizeLinear" else ["xq"]
+    nodes = [
+        helper.make_node("QuantizeLinear", ["x", "s", "z"], ["xq"]),
+        helper.make_node(read_by, second, ["xd"]),
+        helper.make_node("DequantizeLinear", ["w_q", "w_s"], ["w"], axis=1),
+        helper.make_node("MatMul", ["xd", "w"], ["y"]),
+    ]
+    weights = [
+        weight("s", 0.5, np.float32),
+        weight("z", 0, np.int8),
+        weight("w_q", [[1, -2], [3, 4]], np.int8),
+        weight("w_s", [0.25, 0.5], np.float32),
+    ]
+    graph = helper.make_graph(nodes, "demo", [value("x")], [value("y")], initializer=weights)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
+    return model.SerializeToString()
+
+
+def _setup_int8(tmp_path: Path, upstream: bytes, pinned: bytes, result: bytes):
+    recipes = tmp_path / "recipes" / "demo"
+    recipes.mkdir(parents=True)
+    source = {"dequantize_published": {"url": INT8_URL, "sha256": _sha(pinned)}}
+    (recipes / "pack.json").write_text(
+        json.dumps({"asset": "ocr/demo/1", "files": [{"path": INT8_PACK_PATH, "from": source}]}),
+        encoding="utf-8",
+    )
+    file = {"path": INT8_PACK_PATH, "bytes": len(result), "sha256": _sha(result)}
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps({"assets": [{"id": "ocr/demo/1", "files": [file]}]}), encoding="utf-8"
+    )
+    return manifest, recipes.parent, _fake_fetch({INT8_URL: upstream})
+
+
+def _fp32_form(tmp_path: Path, int8: bytes) -> bytes:
+    from seeky_model_export.dequantize_published import convert
+
+    (tmp_path / "int8.onnx").write_bytes(int8)
+    convert(tmp_path / "int8.onnx", tmp_path / "fp32.onnx")
+    return (tmp_path / "fp32.onnx").read_bytes()
+
+
+def test_a_published_int8_graph_is_staged_in_fp32_with_the_same_bytes_each_time(tmp_path):
+    int8 = _int8_graph()
+    onnx = pytest.importorskip("onnx")
+    manifest, recipes, fetch = _setup_int8(tmp_path, int8, int8, _fp32_form(tmp_path, int8))
+    for out in ("first", "second"):
+        assert stage(manifest, recipes, tmp_path / out, fetch) == [INT8_PACK_PATH]
+    first = (tmp_path / "first" / INT8_PACK_PATH).read_bytes()
+    assert first == (tmp_path / "second" / INT8_PACK_PATH).read_bytes()
+    graph = onnx.load_from_string(first).graph
+    assert [node.op_type for node in graph.node] == ["MatMul"]
+    assert {weight.data_type for weight in graph.initializer} == {onnx.TensorProto.FLOAT}
+
+
+def test_an_int8_source_with_another_hash_is_refused(tmp_path):
+    manifest, recipes, fetch = _setup_int8(tmp_path, b"moved upstream", b"pinned", b"unused")
+    with pytest.raises(StageError, match="recipe pins"):
+        stage(manifest, recipes, tmp_path / "out", fetch)
+    assert not (tmp_path / "out" / INT8_PACK_PATH).exists()
+
+
+def test_a_graph_that_the_conversion_does_not_support_is_refused(tmp_path):
+    # Another node than its dequantization reads the quantized value.
+    int8 = _int8_graph(read_by="Identity")
+    manifest, recipes, fetch = _setup_int8(tmp_path, int8, int8, b"unused")
+    with pytest.raises(StageError, match=f"{INT8_PACK_PATH}: a quantized value is read by"):
+        stage(manifest, recipes, tmp_path / "out", fetch)
+    assert not (tmp_path / "out" / INT8_PACK_PATH).exists()

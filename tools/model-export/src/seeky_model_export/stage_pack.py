@@ -12,6 +12,9 @@ from the ``pack.json`` of the recipe whose ``asset`` matches, so that
 * ``{"wrap_published": {"url": ..., "sha256": ..., "pooling": "mean"|"cls"}}``
   downloads a pinned vendor ONNX graph, checks its digest, and appends the
   manifest's pooling and L2 normalisation (``wrap_published.py``);
+* ``{"dequantize_published": {"url": ..., "sha256": ...}}`` downloads a pinned
+  vendor INT8 ONNX graph, checks its digest, and rewrites it in FP32
+  (``dequantize_published.py``);
 * ``{"wheel_member": {"url": ..., "sha256": ..., "member": "<path>"}}``
   downloads a pinned Python wheel, checks its digest, and extracts one member
   (the WebGPU plugin and its DXC/Agility files).
@@ -138,18 +141,23 @@ def _wrap(source: Path, destination: Path, pooling: str) -> None:
     wrap(source, destination, pooling)
 
 
+def _dequantize(source: Path, destination: Path, label: str) -> None:
+    # needs onnx; imported on use
+    from seeky_model_export.dequantize_published import DequantizeError, convert
+
+    try:
+        convert(source, destination)
+    except DequantizeError as error:
+        raise StageError(f"{label}: {error}") from error
+
+
 def _build(
     recipe_dir: Path, source: dict, destination: Path, scratch: Path, fetch: Fetch, label: str
 ) -> None:
-    kinds = [
-        kind
-        for kind in ("recipe", "url", "wrap_published", "wheel_member")
-        if kind in source
-    ]
+    known = ("recipe", "url", "wrap_published", "dequantize_published", "wheel_member")
+    kinds = [kind for kind in known if kind in source]
     if len(kinds) != 1:
-        raise StageError(
-            f"{label}: exactly one of recipe, url, wrap_published, wheel_member is required"
-        )
+        raise StageError(f"{label}: exactly one of {', '.join(known)} is required")
     kind = kinds[0]
     if kind == "recipe":
         relative = _relative(source["recipe"])
@@ -168,6 +176,9 @@ def _build(
                     shutil.copyfileobj(source_file, out, CHUNK)
         except (KeyError, zipfile.BadZipFile) as error:
             raise StageError(f"{label}: cannot read {member!r} from the wheel: {error}") from error
+    elif kind == "dequantize_published":
+        pinned = _download_pinned(source["dequantize_published"], scratch, fetch, label)
+        _dequantize(pinned, destination, label)
     else:
         wrapped = source["wrap_published"]
         pooling = wrapped.get("pooling")

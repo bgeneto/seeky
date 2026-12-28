@@ -1,0 +1,4234 @@
+{
+ "quality": {
+  "before current": {
+   "print-clean": {
+    "pages": 40,
+    "cer": 0.525432668033013,
+    "cer_no_diacritics": 0.5162150673304401,
+    "wer": 2.1117351406504543,
+    "wer_no_diacritics": 2.063325547950275,
+    "f1": 98.96874648965586,
+    "f1_no_case": 98.97362453843635,
+    "inserted_word_rate": 0.008791981712678037,
+    "pages_without_text": 0
+   },
+   "print-clean/de": {
+    "pages": 8,
+    "cer": 0.037503655644781926,
+    "cer_no_diacritics": 0.037503655644781926,
+    "wer": 0.19790430702407258,
+    "wer_no_diacritics": 0.19790430702407258,
+    "f1": 99.84922189547854,
+    "f1_no_case": 99.84922189547854,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print": {
+    "pages": 120,
+    "cer": 0.3935204932048889,
+    "cer_no_diacritics": 0.37149492408992074,
+    "wer": 1.8930188758319881,
+    "wer_no_diacritics": 1.7759389506665366,
+    "f1": 98.89655830187033,
+    "f1_no_case": 98.91058868001397,
+    "pages_without_text": 0
+   },
+   "print/de": {
+    "pages": 24,
+    "cer": 0.14057149740016703,
+    "cer_no_diacritics": 0.12189935317300682,
+    "wer": 0.6099498399280022,
+    "wer_no_diacritics": 0.49981692210836587,
+    "f1": 99.63744995487984,
+    "f1_no_case": 99.6442030613088,
+    "pages_without_text": 0
+   },
+   "print-clean/en": {
+    "pages": 8,
+    "cer": 1.528182946887711,
+    "cer_no_diacritics": 1.528182946887711,
+    "wer": 6.742249790176853,
+    "wer_no_diacritics": 6.742249790176853,
+    "f1": 97.66957597156846,
+    "f1_no_case": 97.66957597156846,
+    "inserted_word_rate": 0.04479283314669653,
+    "pages_without_text": 0
+   },
+   "print/en": {
+    "pages": 24,
+    "cer": 0.8283956798613804,
+    "cer_no_diacritics": 0.8175568839925133,
+    "wer": 4.001161332019532,
+    "wer_no_diacritics": 3.9590023584225533,
+    "f1": 98.24043359931824,
+    "f1_no_case": 98.24043359931824,
+    "pages_without_text": 0
+   },
+   "print-clean/es": {
+    "pages": 8,
+    "cer": 0.47693421831926386,
+    "cer_no_diacritics": 0.47693421831926386,
+    "wer": 0.8788511435514325,
+    "wer_no_diacritics": 0.8788511435514325,
+    "f1": 99.41612444456183,
+    "f1_no_case": 99.41612444456183,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/es": {
+    "pages": 24,
+    "cer": 0.3182169427809683,
+    "cer_no_diacritics": 0.30995909827589296,
+    "wer": 1.1524406136080534,
+    "wer_no_diacritics": 1.1085071417725645,
+    "f1": 99.49394201121424,
+    "f1_no_case": 99.50789434096787,
+    "pages_without_text": 0
+   },
+   "print-clean/fr": {
+    "pages": 8,
+    "cer": 0.3854819296034453,
+    "cer_no_diacritics": 0.3854819296034453,
+    "wer": 1.3954715237029793,
+    "wer_no_diacritics": 1.3954715237029793,
+    "f1": 99.00871748851684,
+    "f1_no_case": 99.03310773241928,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/fr": {
+    "pages": 24,
+    "cer": 0.4092777809916173,
+    "cer_no_diacritics": 0.3644174028490584,
+    "wer": 2.0779508455853346,
+    "wer_no_diacritics": 1.830350667200431,
+    "f1": 98.3116749327191,
+    "f1_no_case": 98.3379209560489,
+    "pages_without_text": 0
+   },
+   "print-clean/pt": {
+    "pages": 8,
+    "cer": 0.19906058970986323,
+    "cer_no_diacritics": 0.1529725861969985,
+    "wer": 1.3441989387969349,
+    "wer_no_diacritics": 1.1021509752960368,
+    "f1": 98.90009264815365,
+    "f1_no_case": 98.90009264815365,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/pt": {
+    "pages": 24,
+    "cer": 0.27114056499031153,
+    "cer_no_diacritics": 0.24364188215913218,
+    "wer": 1.6235917480190203,
+    "wer_no_diacritics": 1.4820176638287708,
+    "f1": 98.79929101122025,
+    "f1_no_case": 98.82249144242603,
+    "pages_without_text": 0
+   },
+   "print-scan": {
+    "pages": 40,
+    "cer": 0.129346009113335,
+    "cer_no_diacritics": 0.1238010774228635,
+    "wer": 0.7374421017807309,
+    "wer_no_diacritics": 0.7163488635011177,
+    "f1": 99.51910346057544,
+    "f1_no_case": 99.51910346057544,
+    "pages_without_text": 0
+   },
+   "print-scan/de": {
+    "pages": 8,
+    "cer": 0.016788910721021004,
+    "cer_no_diacritics": 0.016788910721021004,
+    "wer": 0.10541381980320132,
+    "wer_no_diacritics": 0.10541381980320132,
+    "f1": 99.89409568431114,
+    "f1_no_case": 99.89409568431114,
+    "pages_without_text": 0
+   },
+   "print-scan/en": {
+    "pages": 8,
+    "cer": 0.2772907429009631,
+    "cer_no_diacritics": 0.2649697907435446,
+    "wer": 1.4294682238389376,
+    "wer_no_diacritics": 1.4131283545578919,
+    "f1": 99.58248279310509,
+    "f1_no_case": 99.58248279310509,
+    "pages_without_text": 0
+   },
+   "print-scan/es": {
+    "pages": 8,
+    "cer": 0.04641958358242897,
+    "cer_no_diacritics": 0.04641958358242897,
+    "wer": 0.25001937043048417,
+    "wer_no_diacritics": 0.25001937043048417,
+    "f1": 99.77066451628053,
+    "f1_no_case": 99.77066451628053,
+    "pages_without_text": 0
+   },
+   "print-scan/fr": {
+    "pages": 8,
+    "cer": 0.11235279676075449,
+    "cer_no_diacritics": 0.10449651370763272,
+    "wer": 0.8219334264988225,
+    "wer_no_diacritics": 0.7763801552848422,
+    "f1": 99.25683131284207,
+    "f1_no_case": 99.25683131284207,
+    "pages_without_text": 0
+   },
+   "print-scan/pt": {
+    "pages": 8,
+    "cer": 0.19387801160150736,
+    "cer_no_diacritics": 0.18633058835969019,
+    "wer": 1.0803756683322092,
+    "wer_no_diacritics": 1.036802617429169,
+    "f1": 99.09144299633837,
+    "f1_no_case": 99.09144299633837,
+    "pages_without_text": 0
+   },
+   "print-poor": {
+    "pages": 40,
+    "cer": 0.5257828024683185,
+    "cer_no_diacritics": 0.4744686275164586,
+    "wer": 2.82987938506478,
+    "wer_no_diacritics": 2.548142440548218,
+    "f1": 98.20182495537969,
+    "f1_no_case": 98.2390380410301,
+    "pages_without_text": 0
+   },
+   "print-poor/de": {
+    "pages": 8,
+    "cer": 0.3674219258346981,
+    "cer_no_diacritics": 0.3114054931532175,
+    "wer": 1.5265313929567328,
+    "wer_no_diacritics": 1.1961326394978236,
+    "f1": 99.16903228484983,
+    "f1_no_case": 99.18929160413671,
+    "pages_without_text": 0
+   },
+   "print-poor/en": {
+    "pages": 8,
+    "cer": 0.6797133497954666,
+    "cer_no_diacritics": 0.6595179143462842,
+    "wer": 3.831765982042803,
+    "wer_no_diacritics": 3.7216289305329138,
+    "f1": 97.46924203328115,
+    "f1_no_case": 97.46924203328115,
+    "pages_without_text": 0
+   },
+   "print-poor/es": {
+    "pages": 8,
+    "cer": 0.43129702644121193,
+    "cer_no_diacritics": 0.4065234929259861,
+    "wer": 2.3284513268422438,
+    "wer_no_diacritics": 2.1966509113357766,
+    "f1": 99.2950370728004,
+    "f1_no_case": 99.33689406206125,
+    "pages_without_text": 0
+   },
+   "print-poor/fr": {
+    "pages": 8,
+    "cer": 0.7299986166106521,
+    "cer_no_diacritics": 0.6032737652360974,
+    "wer": 4.016447586554202,
+    "wer_no_diacritics": 3.319200322613472,
+    "f1": 96.6694759967984,
+    "f1_no_case": 96.72382382288535,
+    "pages_without_text": 0
+   },
+   "print-poor/pt": {
+    "pages": 8,
+    "cer": 0.4204830936595639,
+    "cer_no_diacritics": 0.3916224719207078,
+    "wer": 2.4462006369279177,
+    "wer_no_diacritics": 2.307099398761106,
+    "f1": 98.4063373891687,
+    "f1_no_case": 98.47593868278602,
+    "pages_without_text": 0
+   },
+   "forms-pt": {
+    "pages": 50,
+    "f1": 91.13169340081005,
+    "f1_no_case": 91.39641141889634,
+    "pages_without_text": 0
+   },
+   "forms-es": {
+    "pages": 50,
+    "f1": 93.50902462184818,
+    "f1_no_case": 93.77511567467376,
+    "pages_without_text": 0
+   },
+   "forms-fr": {
+    "pages": 50,
+    "f1": 86.08835347865792,
+    "f1_no_case": 86.48307863110801,
+    "pages_without_text": 0
+   },
+   "forms-de": {
+    "pages": 50,
+    "f1": 93.55996001228736,
+    "f1_no_case": 93.66025315246092,
+    "pages_without_text": 0
+   },
+   "forms-it": {
+    "pages": 50,
+    "f1": 90.50902153928187,
+    "f1_no_case": 90.68912648530439,
+    "pages_without_text": 0
+   },
+   "forms-en": {
+    "pages": 50,
+    "f1": 73.43929073312384,
+    "f1_no_case": 74.21612402126257,
+    "pages_without_text": 0
+   }
+  },
+  "before sumo-fp32": {
+   "print-clean": {
+    "pages": 40,
+    "cer": 0.1719937822932272,
+    "cer_no_diacritics": 0.1719937822932272,
+    "wer": 0.7025353550884289,
+    "wer_no_diacritics": 0.7025353550884289,
+    "f1": 99.64743272019315,
+    "f1_no_case": 99.64743272019315,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print-clean/de": {
+    "pages": 8,
+    "cer": 0.03854779927109615,
+    "cer_no_diacritics": 0.03854779927109615,
+    "wer": 0.044169611307420496,
+    "wer_no_diacritics": 0.044169611307420496,
+    "f1": 99.97755834829444,
+    "f1_no_case": 99.97755834829444,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print": {
+    "pages": 120,
+    "cer": 0.14452621558745443,
+    "cer_no_diacritics": 0.14104805549278882,
+    "wer": 0.5927525121346241,
+    "wer_no_diacritics": 0.5772435319750385,
+    "f1": 99.67929959127467,
+    "f1_no_case": 99.68531851073485,
+    "pages_without_text": 0
+   },
+   "print/de": {
+    "pages": 24,
+    "cer": 0.0614089869373372,
+    "cer_no_diacritics": 0.058057970160182,
+    "wer": 0.12008001580768189,
+    "wer_no_diacritics": 0.09892049686055232,
+    "f1": 99.9210385239615,
+    "f1_no_case": 99.9210385239615,
+    "pages_without_text": 0
+   },
+   "print-clean/en": {
+    "pages": 8,
+    "cer": 0.2303563350526503,
+    "cer_no_diacritics": 0.2303563350526503,
+    "wer": 1.214209050600743,
+    "wer_no_diacritics": 1.214209050600743,
+    "f1": 99.10050599348514,
+    "f1_no_case": 99.10050599348514,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/en": {
+    "pages": 24,
+    "cer": 0.13351329283256785,
+    "cer_no_diacritics": 0.12737533311379537,
+    "wer": 0.6863607363761909,
+    "wer_no_diacritics": 0.675467490188827,
+    "f1": 99.61373628310457,
+    "f1_no_case": 99.61373628310457,
+    "pages_without_text": 0
+   },
+   "print-clean/es": {
+    "pages": 8,
+    "cer": 0.2780505560756269,
+    "cer_no_diacritics": 0.2780505560756269,
+    "wer": 0.4995182240222362,
+    "wer_no_diacritics": 0.4995182240222362,
+    "f1": 99.71832441397814,
+    "f1_no_case": 99.71832441397814,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/es": {
+    "pages": 24,
+    "cer": 0.16967477774943762,
+    "cer_no_diacritics": 0.1683982254618559,
+    "wer": 0.4767054200897873,
+    "wer_no_diacritics": 0.46991931802681225,
+    "f1": 99.70870232762223,
+    "f1_no_case": 99.7160251161401,
+    "pages_without_text": 0
+   },
+   "print-clean/fr": {
+    "pages": 8,
+    "cer": 0.17671594271661478,
+    "cer_no_diacritics": 0.17671594271661478,
+    "wer": 1.1157459668417455,
+    "wer_no_diacritics": 1.1157459668417455,
+    "f1": 99.85844411409569,
+    "f1_no_case": 99.85844411409569,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/fr": {
+    "pages": 24,
+    "cer": 0.14201417998224572,
+    "cer_no_diacritics": 0.13800531774396493,
+    "wer": 0.8018674228377769,
+    "wer_no_diacritics": 0.7782420154143415,
+    "f1": 99.75278356469478,
+    "f1_no_case": 99.76832157718155,
+    "pages_without_text": 0
+   },
+   "print-clean/pt": {
+    "pages": 8,
+    "cer": 0.136298278350148,
+    "cer_no_diacritics": 0.136298278350148,
+    "wer": 0.639033922669999,
+    "wer_no_diacritics": 0.639033922669999,
+    "f1": 99.58233073111236,
+    "f1_no_case": 99.58233073111236,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/pt": {
+    "pages": 24,
+    "cer": 0.21601984043568365,
+    "cer_no_diacritics": 0.21340343098414602,
+    "wer": 0.8787489655616838,
+    "wer_no_diacritics": 0.8636683393846593,
+    "f1": 99.40023725699018,
+    "f1_no_case": 99.40747105328647,
+    "pages_without_text": 0
+   },
+   "print-scan": {
+    "pages": 40,
+    "cer": 0.0919571024003845,
+    "cer_no_diacritics": 0.08827432656912101,
+    "wer": 0.3704906097013003,
+    "wer_no_diacritics": 0.36395466198888204,
+    "f1": 99.72102210461996,
+    "f1_no_case": 99.72102210461996,
+    "pages_without_text": 0
+   },
+   "print-scan/de": {
+    "pages": 8,
+    "cer": 0.017080703229349587,
+    "cer_no_diacritics": 0.017080703229349587,
+    "wer": 0.06272578610974541,
+    "wer_no_diacritics": 0.06272578610974541,
+    "f1": 99.94813423655201,
+    "f1_no_case": 99.94813423655201,
+    "pages_without_text": 0
+   },
+   "print-scan/en": {
+    "pages": 8,
+    "cer": 0.05318423888026715,
+    "cer_no_diacritics": 0.034770359723949755,
+    "wer": 0.20039971911629667,
+    "wer_no_diacritics": 0.16771998055420517,
+    "f1": 99.83189454415476,
+    "f1_no_case": 99.83189454415476,
+    "pages_without_text": 0
+   },
+   "print-scan/es": {
+    "pages": 8,
+    "cer": 0.057685342668680695,
+    "cer_no_diacritics": 0.057685342668680695,
+    "wer": 0.3100782021049442,
+    "wer_no_diacritics": 0.3100782021049442,
+    "f1": 99.74595659788733,
+    "f1_no_case": 99.74595659788733,
+    "pages_without_text": 0
+   },
+   "print-scan/fr": {
+    "pages": 8,
+    "cer": 0.06343933372908284,
+    "cer_no_diacritics": 0.06343933372908284,
+    "wer": 0.3727677663436568,
+    "wer_no_diacritics": 0.3727677663436568,
+    "f1": 99.79829052997154,
+    "f1_no_case": 99.79829052997154,
+    "pages_without_text": 0
+   },
+   "print-scan/pt": {
+    "pages": 8,
+    "cer": 0.26839589349454224,
+    "cer_no_diacritics": 0.26839589349454224,
+    "wer": 0.9064815748318585,
+    "wer_no_diacritics": 0.9064815748318585,
+    "f1": 99.28083461453423,
+    "f1_no_case": 99.28083461453423,
+    "pages_without_text": 0
+   },
+   "print-poor": {
+    "pages": 40,
+    "cer": 0.16962776206875146,
+    "cer_no_diacritics": 0.16287605761601828,
+    "wer": 0.7052315716141433,
+    "wer_no_diacritics": 0.6652405788478047,
+    "f1": 99.66944394901086,
+    "f1_no_case": 99.68750070739142,
+    "pages_without_text": 0
+   },
+   "print-poor/de": {
+    "pages": 8,
+    "cer": 0.12859845831156583,
+    "cer_no_diacritics": 0.11854540798010023,
+    "wer": 0.25334465000587975,
+    "wer_no_diacritics": 0.18986609316449102,
+    "f1": 99.83742298703807,
+    "f1_no_case": 99.83742298703807,
+    "pages_without_text": 0
+   },
+   "print-poor/en": {
+    "pages": 8,
+    "cer": 0.11699930456478612,
+    "cer_no_diacritics": 0.11699930456478612,
+    "wer": 0.6444734394115332,
+    "wer_no_diacritics": 0.6444734394115332,
+    "f1": 99.90880831167387,
+    "f1_no_case": 99.90880831167387,
+    "pages_without_text": 0
+   },
+   "print-poor/es": {
+    "pages": 8,
+    "cer": 0.17328843450400525,
+    "cer_no_diacritics": 0.16945877764126016,
+    "wer": 0.6205198341421814,
+    "wer_no_diacritics": 0.6001615279532564,
+    "f1": 99.66182597100124,
+    "f1_no_case": 99.68379433655484,
+    "pages_without_text": 0
+   },
+   "print-poor/fr": {
+    "pages": 8,
+    "cer": 0.1858872635010395,
+    "cer_no_diacritics": 0.1738606767861971,
+    "wer": 0.9170885353279283,
+    "wer_no_diacritics": 0.8462123130576222,
+    "f1": 99.60161605001716,
+    "f1_no_case": 99.64823008747743,
+    "pages_without_text": 0
+   },
+   "print-poor/pt": {
+    "pages": 8,
+    "cer": 0.24336534946236074,
+    "cer_no_diacritics": 0.23551612110774778,
+    "wer": 1.090731399183194,
+    "wer_no_diacritics": 1.0454895206521206,
+    "f1": 99.33754642532395,
+    "f1_no_case": 99.35924781421284,
+    "pages_without_text": 0
+   },
+   "forms-pt": {
+    "pages": 50,
+    "f1": 91.76207467219793,
+    "f1_no_case": 91.92899540513481,
+    "pages_without_text": 0
+   },
+   "forms-es": {
+    "pages": 50,
+    "f1": 93.91748826829456,
+    "f1_no_case": 94.02848198683456,
+    "pages_without_text": 0
+   },
+   "forms-fr": {
+    "pages": 50,
+    "f1": 87.21932297648301,
+    "f1_no_case": 87.4322893547265,
+    "pages_without_text": 0
+   },
+   "forms-de": {
+    "pages": 50,
+    "f1": 93.93308213690705,
+    "f1_no_case": 94.09848389039853,
+    "pages_without_text": 0
+   },
+   "forms-it": {
+    "pages": 50,
+    "f1": 91.7319796055346,
+    "f1_no_case": 91.8388702335734,
+    "pages_without_text": 0
+   },
+   "forms-en": {
+    "pages": 50,
+    "f1": 77.20304784192312,
+    "f1_no_case": 77.77744270169732,
+    "pages_without_text": 0
+   }
+  },
+  "before card-current": {
+   "print-clean": {
+    "pages": 40,
+    "cer": 0.5278681330838539,
+    "cer_no_diacritics": 0.518650532381281,
+    "wer": 2.1398224781098505,
+    "wer_no_diacritics": 2.091412885409671,
+    "f1": 98.9391526042539,
+    "f1_no_case": 98.9440354167539,
+    "inserted_word_rate": 0.008791981712678037,
+    "pages_without_text": 0
+   },
+   "print-clean/de": {
+    "pages": 8,
+    "cer": 0.037813654247440966,
+    "cer_no_diacritics": 0.037813654247440966,
+    "wer": 0.22132219335915126,
+    "wer_no_diacritics": 0.22132219335915126,
+    "f1": 99.81723443195004,
+    "f1_no_case": 99.81723443195004,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print": {
+    "pages": 120,
+    "cer": 0.396840711386764,
+    "cer_no_diacritics": 0.37510968372398706,
+    "wer": 1.9267009092295528,
+    "wer_no_diacritics": 1.811156625960284,
+    "f1": 98.87870991537575,
+    "f1_no_case": 98.89274335778144,
+    "pages_without_text": 0
+   },
+   "print/de": {
+    "pages": 24,
+    "cer": 0.13977745292288665,
+    "cer_no_diacritics": 0.11998372951223608,
+    "wer": 0.6122531323324446,
+    "wer_no_diacritics": 0.49504607755751673,
+    "f1": 99.63232970974718,
+    "f1_no_case": 99.63908281617614,
+    "pages_without_text": 0
+   },
+   "print-clean/en": {
+    "pages": 8,
+    "cer": 1.539853432227957,
+    "cer_no_diacritics": 1.539853432227957,
+    "wer": 6.833058170191493,
+    "wer_no_diacritics": 6.833058170191493,
+    "f1": 97.56771490775974,
+    "f1_no_case": 97.56771490775974,
+    "inserted_word_rate": 0.04479283314669653,
+    "pages_without_text": 0
+   },
+   "print/en": {
+    "pages": 24,
+    "cer": 0.834501291905872,
+    "cer_no_diacritics": 0.8236624960370049,
+    "wer": 4.037689870656105,
+    "wer_no_diacritics": 3.9955308970591257,
+    "f1": 98.19745870666156,
+    "f1_no_case": 98.19745870666156,
+    "pages_without_text": 0
+   },
+   "print-clean/es": {
+    "pages": 8,
+    "cer": 0.47693421831926386,
+    "cer_no_diacritics": 0.47693421831926386,
+    "wer": 0.8788511435514325,
+    "wer_no_diacritics": 0.8788511435514325,
+    "f1": 99.41612444456183,
+    "f1_no_case": 99.41612444456183,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/es": {
+    "pages": 24,
+    "cer": 0.3252440715879536,
+    "cer_no_diacritics": 0.3169862270828783,
+    "wer": 1.2116602640218068,
+    "wer_no_diacritics": 1.1677267921863177,
+    "f1": 99.48540210390156,
+    "f1_no_case": 99.49935443365517,
+    "pages_without_text": 0
+   },
+   "print-clean/fr": {
+    "pages": 8,
+    "cer": 0.38954037116188683,
+    "cer_no_diacritics": 0.38954037116188683,
+    "wer": 1.444204467172765,
+    "wer_no_diacritics": 1.444204467172765,
+    "f1": 98.97201302967538,
+    "f1_no_case": 98.99642709217538,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/fr": {
+    "pages": 24,
+    "cer": 0.40679053408469584,
+    "cer_no_diacritics": 0.364524442386583,
+    "wer": 2.0652372626953466,
+    "wer_no_diacritics": 1.8323894307466475,
+    "f1": 98.33971949307379,
+    "f1_no_case": 98.36597345593611,
+    "pages_without_text": 0
+   },
+   "print-clean/pt": {
+    "pages": 8,
+    "cer": 0.19519898946272082,
+    "cer_no_diacritics": 0.1491109859498561,
+    "wer": 1.3216764162744123,
+    "wer_no_diacritics": 1.0796284527735145,
+    "f1": 98.92267620732258,
+    "f1_no_case": 98.92267620732258,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/pt": {
+    "pages": 24,
+    "cer": 0.2778902064324119,
+    "cer_no_diacritics": 0.25039152360123257,
+    "wer": 1.706664016442063,
+    "wer_no_diacritics": 1.565089932251813,
+    "f1": 98.73863956349459,
+    "f1_no_case": 98.76184737647823,
+    "pages_without_text": 0
+   },
+   "print-scan": {
+    "pages": 40,
+    "cer": 0.12780182307420457,
+    "cer_no_diacritics": 0.12225689138373308,
+    "wer": 0.7329577272909723,
+    "wer_no_diacritics": 0.7118644890113591,
+    "f1": 99.52128938075882,
+    "f1_no_case": 99.52128938075882,
+    "pages_without_text": 0
+   },
+   "print-scan/de": {
+    "pages": 8,
+    "cer": 0.01360824914341286,
+    "cer_no_diacritics": 0.01360824914341286,
+    "wer": 0.0858520044667381,
+    "wer_no_diacritics": 0.0858520044667381,
+    "f1": 99.91374977236146,
+    "f1_no_case": 99.91374977236146,
+    "pages_without_text": 0
+   },
+   "print-scan/en": {
+    "pages": 8,
+    "cer": 0.28069580964027124,
+    "cer_no_diacritics": 0.2683748574828527,
+    "wer": 1.4479593480992925,
+    "wer_no_diacritics": 1.4316194788182468,
+    "f1": 99.56399166884472,
+    "f1_no_case": 99.56399166884472,
+    "pages_without_text": 0
+   },
+   "print-scan/es": {
+    "pages": 8,
+    "cer": 0.038360680250010284,
+    "cer_no_diacritics": 0.038360680250010284,
+    "wer": 0.20674738018798164,
+    "wer_no_diacritics": 0.20674738018798164,
+    "f1": 99.79135988051895,
+    "f1_no_case": 99.79135988051895,
+    "pages_without_text": 0
+   },
+   "print-scan/fr": {
+    "pages": 8,
+    "cer": 0.10864139533557635,
+    "cer_no_diacritics": 0.10078511228245457,
+    "wer": 0.7993702496035155,
+    "wer_no_diacritics": 0.7538169783895353,
+    "f1": 99.27939448973737,
+    "f1_no_case": 99.27939448973737,
+    "pages_without_text": 0
+   },
+   "print-scan/pt": {
+    "pages": 8,
+    "cer": 0.19770298100175215,
+    "cer_no_diacritics": 0.190155557759935,
+    "wer": 1.1248596540973337,
+    "wer_no_diacritics": 1.0812866031942936,
+    "f1": 99.05795109233156,
+    "f1_no_case": 99.05795109233156,
+    "pages_without_text": 0
+   },
+   "print-poor": {
+    "pages": 40,
+    "cer": 0.5348521780022335,
+    "cer_no_diacritics": 0.4844216274069469,
+    "wer": 2.907322522287836,
+    "wer_no_diacritics": 2.630192503459822,
+    "f1": 98.1756877611145,
+    "f1_no_case": 98.21290527583162,
+    "pages_without_text": 0
+   },
+   "print-poor/de": {
+    "pages": 8,
+    "cer": 0.3679104553778061,
+    "cer_no_diacritics": 0.3085292851458544,
+    "wer": 1.5295851991714444,
+    "wer_no_diacritics": 1.177964034846661,
+    "f1": 99.1660049249301,
+    "f1_no_case": 99.18626424421697,
+    "pages_without_text": 0
+   },
+   "print-poor/en": {
+    "pages": 8,
+    "cer": 0.6829546338493876,
+    "cer_no_diacritics": 0.662759198400205,
+    "wer": 3.832052093677526,
+    "wer_no_diacritics": 3.7219150421676366,
+    "f1": 97.46066954338028,
+    "f1_no_case": 97.46066954338028,
+    "pages_without_text": 0
+   },
+   "print-poor/es": {
+    "pages": 8,
+    "cer": 0.4604373161945867,
+    "cer_no_diacritics": 0.43566378267936084,
+    "wer": 2.5493822683260063,
+    "wer_no_diacritics": 2.4175818528195396,
+    "f1": 99.24872198662388,
+    "f1_no_case": 99.29057897588473,
+    "pages_without_text": 0
+   },
+   "print-poor/fr": {
+    "pages": 8,
+    "cer": 0.7221898357566243,
+    "cer_no_diacritics": 0.6032478437154076,
+    "wer": 3.952137071309759,
+    "wer_no_diacritics": 3.299146846677643,
+    "f1": 96.76775095980864,
+    "f1_no_case": 96.82209878589559,
+    "pages_without_text": 0
+   },
+   "print-poor/pt": {
+    "pages": 8,
+    "cer": 0.4407686488327627,
+    "cer_no_diacritics": 0.4119080270939066,
+    "wer": 2.6734559789544425,
+    "wer_no_diacritics": 2.534354740787631,
+    "f1": 98.23529139082962,
+    "f1_no_case": 98.30491482978057,
+    "pages_without_text": 0
+   },
+   "forms-pt": {
+    "pages": 50,
+    "f1": 91.0175961444869,
+    "f1_no_case": 91.31934523803477,
+    "pages_without_text": 0
+   },
+   "forms-es": {
+    "pages": 50,
+    "f1": 93.30083525237467,
+    "f1_no_case": 93.54506663854616,
+    "pages_without_text": 0
+   },
+   "forms-fr": {
+    "pages": 50,
+    "f1": 85.91793970689629,
+    "f1_no_case": 86.27041943731162,
+    "pages_without_text": 0
+   },
+   "forms-de": {
+    "pages": 50,
+    "f1": 93.25257841145563,
+    "f1_no_case": 93.35764012447811,
+    "pages_without_text": 0
+   },
+   "forms-it": {
+    "pages": 50,
+    "f1": 90.21402220242584,
+    "f1_no_case": 90.41360079718734,
+    "pages_without_text": 0
+   },
+   "forms-en": {
+    "pages": 50,
+    "f1": 73.00449073076736,
+    "f1_no_case": 73.76914465194389,
+    "pages_without_text": 0
+   }
+  },
+  "before card-sumo-fp32": {
+   "print-clean": {
+    "pages": 40,
+    "cer": 0.17067026000260918,
+    "cer_no_diacritics": 0.17067026000260918,
+    "wer": 0.6904263564780047,
+    "wer_no_diacritics": 0.6904263564780047,
+    "f1": 99.6582413456297,
+    "f1_no_case": 99.6582413456297,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print-clean/de": {
+    "pages": 8,
+    "cer": 0.03854779927109615,
+    "cer_no_diacritics": 0.03854779927109615,
+    "wer": 0.044169611307420496,
+    "wer_no_diacritics": 0.044169611307420496,
+    "f1": 99.97755834829444,
+    "f1_no_case": 99.97755834829444,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print": {
+    "pages": 120,
+    "cer": 0.14888474943465818,
+    "cer_no_diacritics": 0.1451164314941245,
+    "wer": 0.5947596167742184,
+    "wer_no_diacritics": 0.577698805453863,
+    "f1": 99.67604397637864,
+    "f1_no_case": 99.68206486710564,
+    "pages_without_text": 0
+   },
+   "print/de": {
+    "pages": 24,
+    "cer": 0.0614089869373372,
+    "cer_no_diacritics": 0.058057970160182,
+    "wer": 0.12008001580768189,
+    "wer_no_diacritics": 0.09892049686055232,
+    "f1": 99.9210385239615,
+    "f1_no_case": 99.9210385239615,
+    "pages_without_text": 0
+   },
+   "print-clean/en": {
+    "pages": 8,
+    "cer": 0.23093640123107767,
+    "cer_no_diacritics": 0.23093640123107767,
+    "wer": 1.2178289839281529,
+    "wer_no_diacritics": 1.2178289839281529,
+    "f1": 99.07594803670715,
+    "f1_no_case": 99.07594803670715,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/en": {
+    "pages": 24,
+    "cer": 0.13598975324820803,
+    "cer_no_diacritics": 0.12985179352943554,
+    "wer": 0.694007360210727,
+    "wer_no_diacritics": 0.683114114023363,
+    "f1": 99.59911031811986,
+    "f1_no_case": 99.59911031811986,
+    "pages_without_text": 0
+   },
+   "print-clean/es": {
+    "pages": 8,
+    "cer": 0.2745783338534047,
+    "cer_no_diacritics": 0.2745783338534047,
+    "wer": 0.47955017290402535,
+    "wer_no_diacritics": 0.47955017290402535,
+    "f1": 99.73846945829723,
+    "f1_no_case": 99.73846945829723,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/es": {
+    "pages": 24,
+    "cer": 0.18255975884624906,
+    "cer_no_diacritics": 0.17983241732932656,
+    "wer": 0.4835493651373077,
+    "wer_no_diacritics": 0.4690041072704841,
+    "f1": 99.69378046156457,
+    "f1_no_case": 99.70110325008243,
+    "pages_without_text": 0
+   },
+   "print-clean/fr": {
+    "pages": 8,
+    "cer": 0.17688821103666152,
+    "cer_no_diacritics": 0.17688821103666152,
+    "wer": 1.115796879191045,
+    "wer_no_diacritics": 1.115796879191045,
+    "f1": 99.8836457269989,
+    "f1_no_case": 99.8836457269989,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/fr": {
+    "pages": 24,
+    "cer": 0.14836206432048485,
+    "cer_no_diacritics": 0.14435320208220406,
+    "wer": 0.8043599528396875,
+    "wer_no_diacritics": 0.7807345454162521,
+    "f1": 99.76320303144837,
+    "f1_no_case": 99.77875090026923,
+    "pages_without_text": 0
+   },
+   "print-clean/pt": {
+    "pages": 8,
+    "cer": 0.13240055462080594,
+    "cer_no_diacritics": 0.13240055462080594,
+    "wer": 0.5947861350593795,
+    "wer_no_diacritics": 0.5947861350593795,
+    "f1": 99.61558515785072,
+    "f1_no_case": 99.61558515785072,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/pt": {
+    "pages": 24,
+    "cer": 0.2161031838210119,
+    "cer_no_diacritics": 0.21348677436947425,
+    "wer": 0.8718013898756874,
+    "wer_no_diacritics": 0.8567207636986631,
+    "f1": 99.40308754679887,
+    "f1_no_case": 99.41032134309518,
+    "pages_without_text": 0
+   },
+   "print-scan": {
+    "pages": 40,
+    "cer": 0.09351146542416791,
+    "cer_no_diacritics": 0.08982868959290442,
+    "wer": 0.37196393049987025,
+    "wer_no_diacritics": 0.3654279827874519,
+    "f1": 99.71221740552228,
+    "f1_no_case": 99.71221740552228,
+    "pages_without_text": 0
+   },
+   "print-scan/de": {
+    "pages": 8,
+    "cer": 0.017080703229349587,
+    "cer_no_diacritics": 0.017080703229349587,
+    "wer": 0.06272578610974541,
+    "wer_no_diacritics": 0.06272578610974541,
+    "f1": 99.94813423655201,
+    "f1_no_case": 99.94813423655201,
+    "pages_without_text": 0
+   },
+   "print-scan/en": {
+    "pages": 8,
+    "cer": 0.060033553948760296,
+    "cer_no_diacritics": 0.0416196747924429,
+    "wer": 0.21971965729249449,
+    "wer_no_diacritics": 0.187039918730403,
+    "f1": 99.81257460597857,
+    "f1_no_case": 99.81257460597857,
+    "pages_without_text": 0
+   },
+   "print-scan/es": {
+    "pages": 8,
+    "cer": 0.0543078771188293,
+    "cer_no_diacritics": 0.0543078771188293,
+    "wer": 0.273421310609343,
+    "wer_no_diacritics": 0.273421310609343,
+    "f1": 99.74595659788733,
+    "f1_no_case": 99.74595659788733,
+    "pages_without_text": 0
+   },
+   "print-scan/fr": {
+    "pages": 8,
+    "cer": 0.06343933372908284,
+    "cer_no_diacritics": 0.06343933372908284,
+    "wer": 0.3727677663436568,
+    "wer_no_diacritics": 0.3727677663436568,
+    "f1": 99.79829052997154,
+    "f1_no_case": 99.79829052997154,
+    "pages_without_text": 0
+   },
+   "print-scan/pt": {
+    "pages": 8,
+    "cer": 0.2726958590948174,
+    "cer_no_diacritics": 0.2726958590948174,
+    "wer": 0.9311851321441115,
+    "wer_no_diacritics": 0.9311851321441115,
+    "f1": 99.25613105722198,
+    "f1_no_case": 99.25613105722198,
+    "pages_without_text": 0
+   },
+   "print-poor": {
+    "pages": 40,
+    "cer": 0.1824725228771975,
+    "cer_no_diacritics": 0.17485034488685985,
+    "wer": 0.72188856334478,
+    "wer_no_diacritics": 0.6772420770961323,
+    "f1": 99.65767317798392,
+    "f1_no_case": 99.67573585016493,
+    "pages_without_text": 0
+   },
+   "print-poor/de": {
+    "pages": 8,
+    "cer": 0.12859845831156583,
+    "cer_no_diacritics": 0.11854540798010023,
+    "wer": 0.25334465000587975,
+    "wer_no_diacritics": 0.18986609316449102,
+    "f1": 99.83742298703807,
+    "f1_no_case": 99.83742298703807,
+    "pages_without_text": 0
+   },
+   "print-poor/en": {
+    "pages": 8,
+    "cer": 0.11699930456478612,
+    "cer_no_diacritics": 0.11699930456478612,
+    "wer": 0.6444734394115332,
+    "wer_no_diacritics": 0.6444734394115332,
+    "f1": 99.90880831167387,
+    "f1_no_case": 99.90880831167387,
+    "pages_without_text": 0
+   },
+   "print-poor/es": {
+    "pages": 8,
+    "cer": 0.21879306556651312,
+    "cer_no_diacritics": 0.21061104101574574,
+    "wer": 0.6976766118985547,
+    "wer_no_diacritics": 0.654040838298084,
+    "f1": 99.59691532850908,
+    "f1_no_case": 99.61888369406269,
+    "pages_without_text": 0
+   },
+   "print-poor/fr": {
+    "pages": 8,
+    "cer": 0.2047586481957101,
+    "cer_no_diacritics": 0.19273206148086774,
+    "wer": 0.9245152129843608,
+    "wer_no_diacritics": 0.8536389907140547,
+    "f1": 99.60767283737468,
+    "f1_no_case": 99.65431644383717,
+    "pages_without_text": 0
+   },
+   "print-poor/pt": {
+    "pages": 8,
+    "cer": 0.24321313774741235,
+    "cer_no_diacritics": 0.2353639093927994,
+    "wer": 1.0894329024235718,
+    "wer_no_diacritics": 1.0441910238924983,
+    "f1": 99.33754642532395,
+    "f1_no_case": 99.35924781421284,
+    "pages_without_text": 0
+   },
+   "forms-pt": {
+    "pages": 50,
+    "f1": 91.61931813996846,
+    "f1_no_case": 91.7491466953948,
+    "pages_without_text": 0
+   },
+   "forms-es": {
+    "pages": 50,
+    "f1": 93.74308084666815,
+    "f1_no_case": 93.8799852303974,
+    "pages_without_text": 0
+   },
+   "forms-fr": {
+    "pages": 50,
+    "f1": 87.0633709774156,
+    "f1_no_case": 87.27453009212162,
+    "pages_without_text": 0
+   },
+   "forms-de": {
+    "pages": 50,
+    "f1": 93.85568403564251,
+    "f1_no_case": 94.02116668870082,
+    "pages_without_text": 0
+   },
+   "forms-it": {
+    "pages": 50,
+    "f1": 91.64239461358169,
+    "f1_no_case": 91.74312169091618,
+    "pages_without_text": 0
+   },
+   "forms-en": {
+    "pages": 50,
+    "f1": 76.93728536568338,
+    "f1_no_case": 77.57201438203172,
+    "pages_without_text": 0
+   }
+  },
+  "after current": {
+   "print-clean": {
+    "pages": 40,
+    "cer": 0.5204302550946867,
+    "cer_no_diacritics": 0.5112126543921137,
+    "wer": 2.087985574331807,
+    "wer_no_diacritics": 2.0395759816316277,
+    "f1": 99.00240361847543,
+    "f1_no_case": 99.00728166725591,
+    "inserted_word_rate": 0.008791981712678037,
+    "pages_without_text": 0
+   },
+   "print-clean/de": {
+    "pages": 8,
+    "cer": 0.037503655644781926,
+    "cer_no_diacritics": 0.037503655644781926,
+    "wer": 0.19790430702407258,
+    "wer_no_diacritics": 0.19790430702407258,
+    "f1": 99.84922189547854,
+    "f1_no_case": 99.84922189547854,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print": {
+    "pages": 120,
+    "cer": 0.39068955249042564,
+    "cer_no_diacritics": 0.36866398337545747,
+    "wer": 1.8686083689246449,
+    "wer_no_diacritics": 1.7515284437591936,
+    "f1": 98.91780258667292,
+    "f1_no_case": 98.93183002042291,
+    "pages_without_text": 0
+   },
+   "print/de": {
+    "pages": 24,
+    "cer": 0.14064289463698296,
+    "cer_no_diacritics": 0.12197075040982276,
+    "wer": 0.6106148630375553,
+    "wer_no_diacritics": 0.5004819452179189,
+    "f1": 99.63744995487984,
+    "f1_no_case": 99.6442030613088,
+    "pages_without_text": 0
+   },
+   "print-clean/en": {
+    "pages": 8,
+    "cer": 1.5071953509662015,
+    "cer_no_diacritics": 1.5071953509662015,
+    "wer": 6.646395731477391,
+    "wer_no_diacritics": 6.646395731477391,
+    "f1": 97.81494685856269,
+    "f1_no_case": 97.81494685856269,
+    "inserted_word_rate": 0.04479283314669653,
+    "pages_without_text": 0
+   },
+   "print/en": {
+    "pages": 24,
+    "cer": 0.8181431819288925,
+    "cer_no_diacritics": 0.8073043860600255,
+    "wer": 3.9455680100167982,
+    "wer_no_diacritics": 3.90340903641982,
+    "f1": 98.30686868873296,
+    "f1_no_case": 98.30686868873296,
+    "pages_without_text": 0
+   },
+   "print-clean/es": {
+    "pages": 8,
+    "cer": 0.47693421831926386,
+    "cer_no_diacritics": 0.47693421831926386,
+    "wer": 0.8788511435514325,
+    "wer_no_diacritics": 0.8788511435514325,
+    "f1": 99.41612444456183,
+    "f1_no_case": 99.41612444456183,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/es": {
+    "pages": 24,
+    "cer": 0.31695525045644984,
+    "cer_no_diacritics": 0.3086974059513745,
+    "wer": 1.145603433157676,
+    "wer_no_diacritics": 1.101669961322187,
+    "f1": 99.47717519477403,
+    "f1_no_case": 99.49112752452766,
+    "pages_without_text": 0
+   },
+   "print-clean/fr": {
+    "pages": 8,
+    "cer": 0.38145746083332294,
+    "cer_no_diacritics": 0.38145746083332294,
+    "wer": 1.3725777508092063,
+    "wer_no_diacritics": 1.3725777508092063,
+    "f1": 99.03163224562041,
+    "f1_no_case": 99.05602248952286,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/fr": {
+    "pages": 24,
+    "cer": 0.4127945301299308,
+    "cer_no_diacritics": 0.36793415198737184,
+    "wer": 2.091543184361012,
+    "wer_no_diacritics": 1.8439430059761082,
+    "f1": 98.31619162627345,
+    "f1_no_case": 98.34243764960326,
+    "pages_without_text": 0
+   },
+   "print-clean/pt": {
+    "pages": 8,
+    "cer": 0.19906058970986323,
+    "cer_no_diacritics": 0.1529725861969985,
+    "wer": 1.3441989387969349,
+    "wer_no_diacritics": 1.1021509752960368,
+    "f1": 98.90009264815365,
+    "f1_no_case": 98.90009264815365,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/pt": {
+    "pages": 24,
+    "cer": 0.26491190529987213,
+    "cer_no_diacritics": 0.2374132224686928,
+    "wer": 1.5497123540501827,
+    "wer_no_diacritics": 1.4081382698599334,
+    "f1": 98.85132746870431,
+    "f1_no_case": 98.87451317794182,
+    "pages_without_text": 0
+   },
+   "print-scan": {
+    "pages": 40,
+    "cer": 0.12857722401778218,
+    "cer_no_diacritics": 0.1230322923273107,
+    "wer": 0.7196078777758123,
+    "wer_no_diacritics": 0.6985146394961991,
+    "f1": 99.53030110915111,
+    "f1_no_case": 99.53030110915111,
+    "pages_without_text": 0
+   },
+   "print-scan/de": {
+    "pages": 8,
+    "cer": 0.016788910721021004,
+    "cer_no_diacritics": 0.016788910721021004,
+    "wer": 0.10541381980320132,
+    "wer_no_diacritics": 0.10541381980320132,
+    "f1": 99.89409568431114,
+    "f1_no_case": 99.89409568431114,
+    "pages_without_text": 0
+   },
+   "print-scan/en": {
+    "pages": 8,
+    "cer": 0.2772907429009631,
+    "cer_no_diacritics": 0.2649697907435446,
+    "wer": 1.4294682238389376,
+    "wer_no_diacritics": 1.4131283545578919,
+    "f1": 99.58248279310509,
+    "f1_no_case": 99.58248279310509,
+    "pages_without_text": 0
+   },
+   "print-scan/es": {
+    "pages": 8,
+    "cer": 0.04641958358242897,
+    "cer_no_diacritics": 0.04641958358242897,
+    "wer": 0.25001937043048417,
+    "wer_no_diacritics": 0.25001937043048417,
+    "f1": 99.77066451628053,
+    "f1_no_case": 99.77066451628053,
+    "pages_without_text": 0
+   },
+   "print-scan/fr": {
+    "pages": 8,
+    "cer": 0.11201889074256696,
+    "cer_no_diacritics": 0.10416260768944516,
+    "wer": 0.7973267920733745,
+    "wer_no_diacritics": 0.7517735208593943,
+    "f1": 99.26976815290466,
+    "f1_no_case": 99.26976815290466,
+    "pages_without_text": 0
+   },
+   "print-scan/pt": {
+    "pages": 8,
+    "cer": 0.19036799214193093,
+    "cer_no_diacritics": 0.18282056890011378,
+    "wer": 1.0158111827330636,
+    "wer_no_diacritics": 0.9722381318300236,
+    "f1": 99.13449439915406,
+    "f1_no_case": 99.13449439915406,
+    "pages_without_text": 0
+   },
+   "print-poor": {
+    "pages": 40,
+    "cer": 0.523061178358808,
+    "cer_no_diacritics": 0.47174700340694803,
+    "wer": 2.798231654666315,
+    "wer_no_diacritics": 2.5164947101497535,
+    "f1": 98.22070303239225,
+    "f1_no_case": 98.25790728486169,
+    "pages_without_text": 0
+   },
+   "print-poor/de": {
+    "pages": 8,
+    "cer": 0.36763611754514597,
+    "cer_no_diacritics": 0.3116196848636654,
+    "wer": 1.528526462285392,
+    "wer_no_diacritics": 1.1981277088264828,
+    "f1": 99.16903228484983,
+    "f1_no_case": 99.18929160413671,
+    "pages_without_text": 0
+   },
+   "print-poor/en": {
+    "pages": 8,
+    "cer": 0.6699434519195127,
+    "cer_no_diacritics": 0.6497480164703302,
+    "wer": 3.760840074734067,
+    "wer_no_diacritics": 3.6507030232241777,
+    "f1": 97.52317641453111,
+    "f1_no_case": 97.52317641453111,
+    "pages_without_text": 0
+   },
+   "print-poor/es": {
+    "pages": 8,
+    "cer": 0.42751194946765664,
+    "cer_no_diacritics": 0.40273841595243076,
+    "wer": 2.3079397854911115,
+    "wer_no_diacritics": 2.1761393699846443,
+    "f1": 99.24473662347978,
+    "f1_no_case": 99.28659361274063,
+    "pages_without_text": 0
+   },
+   "print-poor/fr": {
+    "pages": 8,
+    "cer": 0.7449072388139024,
+    "cer_no_diacritics": 0.6181823874393475,
+    "wer": 4.104725010200455,
+    "wer_no_diacritics": 3.407477746259724,
+    "f1": 96.64717448029528,
+    "f1_no_case": 96.70152230638223,
+    "pages_without_text": 0
+   },
+   "print-poor/pt": {
+    "pages": 8,
+    "cer": 0.4053071340478223,
+    "cer_no_diacritics": 0.37644651230896625,
+    "wer": 2.28912694062055,
+    "wer_no_diacritics": 2.1500257024537386,
+    "f1": 98.51939535880524,
+    "f1_no_case": 98.58895248651774,
+    "pages_without_text": 0
+   },
+   "forms-pt": {
+    "pages": 50,
+    "f1": 91.35430258281245,
+    "f1_no_case": 91.61473723145623,
+    "pages_without_text": 0
+   },
+   "forms-es": {
+    "pages": 50,
+    "f1": 93.61604572786153,
+    "f1_no_case": 93.88267946889545,
+    "pages_without_text": 0
+   },
+   "forms-fr": {
+    "pages": 50,
+    "f1": 86.09355336531817,
+    "f1_no_case": 86.48811340949018,
+    "pages_without_text": 0
+   },
+   "forms-de": {
+    "pages": 50,
+    "f1": 93.72747787565262,
+    "f1_no_case": 93.82775690926523,
+    "pages_without_text": 0
+   },
+   "forms-it": {
+    "pages": 50,
+    "f1": 90.5651905620044,
+    "f1_no_case": 90.75421845297252,
+    "pages_without_text": 0
+   },
+   "forms-en": {
+    "pages": 50,
+    "f1": 73.51386407722447,
+    "f1_no_case": 74.28796667019435,
+    "pages_without_text": 0
+   }
+  },
+  "after sumo-fp32": {
+   "print-clean": {
+    "pages": 40,
+    "cer": 0.17285141522633185,
+    "cer_no_diacritics": 0.17285141522633185,
+    "wer": 0.7074469464440281,
+    "wer_no_diacritics": 0.7074469464440281,
+    "f1": 99.64252112883756,
+    "f1_no_case": 99.64252112883756,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print-clean/de": {
+    "pages": 8,
+    "cer": 0.03854779927109615,
+    "cer_no_diacritics": 0.03854779927109615,
+    "wer": 0.044169611307420496,
+    "wer_no_diacritics": 0.044169611307420496,
+    "f1": 99.97755834829444,
+    "f1_no_case": 99.97755834829444,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print": {
+    "pages": 120,
+    "cer": 0.1425023620320466,
+    "cer_no_diacritics": 0.13902420193738105,
+    "wer": 0.589626223338971,
+    "wer_no_diacritics": 0.5741172431793853,
+    "f1": 99.67851671404819,
+    "f1_no_case": 99.68453563350837,
+    "pages_without_text": 0
+   },
+   "print/de": {
+    "pages": 24,
+    "cer": 0.0614089869373372,
+    "cer_no_diacritics": 0.058057970160182,
+    "wer": 0.12008001580768189,
+    "wer_no_diacritics": 0.09892049686055232,
+    "f1": 99.9210385239615,
+    "f1_no_case": 99.9210385239615,
+    "pages_without_text": 0
+   },
+   "print-clean/en": {
+    "pages": 8,
+    "cer": 0.23464449971817347,
+    "cer_no_diacritics": 0.23464449971817347,
+    "wer": 1.2387670073787391,
+    "wer_no_diacritics": 1.2387670073787391,
+    "f1": 99.07594803670715,
+    "f1_no_case": 99.07594803670715,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/en": {
+    "pages": 24,
+    "cer": 0.1349426810544089,
+    "cer_no_diacritics": 0.12880472133563645,
+    "wer": 0.6945467219688563,
+    "wer_no_diacritics": 0.6836534757814924,
+    "f1": 99.60555029751193,
+    "f1_no_case": 99.60555029751193,
+    "pages_without_text": 0
+   },
+   "print-clean/es": {
+    "pages": 8,
+    "cer": 0.2780505560756269,
+    "cer_no_diacritics": 0.2780505560756269,
+    "wer": 0.4995182240222362,
+    "wer_no_diacritics": 0.4995182240222362,
+    "f1": 99.71832441397814,
+    "f1_no_case": 99.71832441397814,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/es": {
+    "pages": 24,
+    "cer": 0.15955136117943097,
+    "cer_no_diacritics": 0.15827480889184928,
+    "wer": 0.4613979551071947,
+    "wer_no_diacritics": 0.45461185304421975,
+    "f1": 99.72030960783373,
+    "f1_no_case": 99.72763239635158,
+    "pages_without_text": 0
+   },
+   "print-clean/fr": {
+    "pages": 8,
+    "cer": 0.17671594271661478,
+    "cer_no_diacritics": 0.17671594271661478,
+    "wer": 1.1157459668417455,
+    "wer_no_diacritics": 1.1157459668417455,
+    "f1": 99.85844411409569,
+    "f1_no_case": 99.85844411409569,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/fr": {
+    "pages": 24,
+    "cer": 0.140643565947158,
+    "cer_no_diacritics": 0.1366347037088772,
+    "wer": 0.7938391633644306,
+    "wer_no_diacritics": 0.7702137559409953,
+    "f1": 99.75278356469478,
+    "f1_no_case": 99.76832157718155,
+    "pages_without_text": 0
+   },
+   "print-clean/pt": {
+    "pages": 8,
+    "cer": 0.136298278350148,
+    "cer_no_diacritics": 0.136298278350148,
+    "wer": 0.639033922669999,
+    "wer_no_diacritics": 0.639033922669999,
+    "f1": 99.58233073111236,
+    "f1_no_case": 99.58233073111236,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/pt": {
+    "pages": 24,
+    "cer": 0.21596521504189806,
+    "cer_no_diacritics": 0.21334880559036043,
+    "wer": 0.8782672604466913,
+    "wer_no_diacritics": 0.8631866342696667,
+    "f1": 99.392901576239,
+    "f1_no_case": 99.4001353725353,
+    "pages_without_text": 0
+   },
+   "print-scan": {
+    "pages": 40,
+    "cer": 0.09188665570774242,
+    "cer_no_diacritics": 0.08820387987647893,
+    "wer": 0.37036303264475817,
+    "wer_no_diacritics": 0.3638270849323399,
+    "f1": 99.72123324229473,
+    "f1_no_case": 99.72123324229473,
+    "pages_without_text": 0
+   },
+   "print-scan/de": {
+    "pages": 8,
+    "cer": 0.017080703229349587,
+    "cer_no_diacritics": 0.017080703229349587,
+    "wer": 0.06272578610974541,
+    "wer_no_diacritics": 0.06272578610974541,
+    "f1": 99.94813423655201,
+    "f1_no_case": 99.94813423655201,
+    "pages_without_text": 0
+   },
+   "print-scan/en": {
+    "pages": 8,
+    "cer": 0.05318423888026715,
+    "cer_no_diacritics": 0.034770359723949755,
+    "wer": 0.20039971911629667,
+    "wer_no_diacritics": 0.16771998055420517,
+    "f1": 99.83189454415476,
+    "f1_no_case": 99.83189454415476,
+    "pages_without_text": 0
+   },
+   "print-scan/es": {
+    "pages": 8,
+    "cer": 0.05342929908679442,
+    "cer_no_diacritics": 0.05342929908679442,
+    "wer": 0.2874332745687123,
+    "wer_no_diacritics": 0.2874332745687123,
+    "f1": 99.76901932851464,
+    "f1_no_case": 99.76901932851464,
+    "pages_without_text": 0
+   },
+   "print-scan/fr": {
+    "pages": 8,
+    "cer": 0.06343933372908284,
+    "cer_no_diacritics": 0.06343933372908284,
+    "wer": 0.3727677663436568,
+    "wer_no_diacritics": 0.3727677663436568,
+    "f1": 99.79829052997154,
+    "f1_no_case": 99.79829052997154,
+    "pages_without_text": 0
+   },
+   "print-scan/pt": {
+    "pages": 8,
+    "cer": 0.2722997036132181,
+    "cer_no_diacritics": 0.2722997036132181,
+    "wer": 0.9284886170853797,
+    "wer_no_diacritics": 0.9284886170853797,
+    "f1": 99.25882757228071,
+    "f1_no_case": 99.25882757228071,
+    "pages_without_text": 0
+   },
+   "print-poor": {
+    "pages": 40,
+    "cer": 0.1627690151620656,
+    "cer_no_diacritics": 0.1560173107093324,
+    "wer": 0.6910686909281267,
+    "wer_no_diacritics": 0.6510776981617881,
+    "f1": 99.67179577101228,
+    "f1_no_case": 99.68985252939284,
+    "pages_without_text": 0
+   },
+   "print-poor/de": {
+    "pages": 8,
+    "cer": 0.12859845831156583,
+    "cer_no_diacritics": 0.11854540798010023,
+    "wer": 0.25334465000587975,
+    "wer_no_diacritics": 0.18986609316449102,
+    "f1": 99.83742298703807,
+    "f1_no_case": 99.83742298703807,
+    "pages_without_text": 0
+   },
+   "print-poor/en": {
+    "pages": 8,
+    "cer": 0.11699930456478612,
+    "cer_no_diacritics": 0.11699930456478612,
+    "wer": 0.6444734394115332,
+    "wer_no_diacritics": 0.6444734394115332,
+    "f1": 99.90880831167387,
+    "f1_no_case": 99.90880831167387,
+    "pages_without_text": 0
+   },
+   "print-poor/es": {
+    "pages": 8,
+    "cer": 0.14717422837587155,
+    "cer_no_diacritics": 0.14334457151312643,
+    "wer": 0.5972423667306358,
+    "wer_no_diacritics": 0.5768840605417107,
+    "f1": 99.67358508100837,
+    "f1_no_case": 99.69555344656197,
+    "pages_without_text": 0
+   },
+   "print-poor/fr": {
+    "pages": 8,
+    "cer": 0.18177542139577635,
+    "cer_no_diacritics": 0.16974883468093396,
+    "wer": 0.8930037569078897,
+    "wer_no_diacritics": 0.8221275346375838,
+    "f1": 99.60161605001716,
+    "f1_no_case": 99.64823008747743,
+    "pages_without_text": 0
+   },
+   "print-poor/pt": {
+    "pages": 8,
+    "cer": 0.2392976631623282,
+    "cer_no_diacritics": 0.2314484348077152,
+    "wer": 1.067279241584695,
+    "wer_no_diacritics": 1.0220373630536215,
+    "f1": 99.33754642532395,
+    "f1_no_case": 99.35924781421284,
+    "pages_without_text": 0
+   },
+   "forms-pt": {
+    "pages": 50,
+    "f1": 91.73086684698626,
+    "f1_no_case": 91.89771247393868,
+    "pages_without_text": 0
+   },
+   "forms-es": {
+    "pages": 50,
+    "f1": 93.89500629083004,
+    "f1_no_case": 94.00602106615615,
+    "pages_without_text": 0
+   },
+   "forms-fr": {
+    "pages": 50,
+    "f1": 87.28216071923278,
+    "f1_no_case": 87.49448471738737,
+    "pages_without_text": 0
+   },
+   "forms-de": {
+    "pages": 50,
+    "f1": 93.99615816949827,
+    "f1_no_case": 94.1615787855758,
+    "pages_without_text": 0
+   },
+   "forms-it": {
+    "pages": 50,
+    "f1": 91.84710979755181,
+    "f1_no_case": 91.95422293573111,
+    "pages_without_text": 0
+   },
+   "forms-en": {
+    "pages": 50,
+    "f1": 77.20728558027345,
+    "f1_no_case": 77.80030588831282,
+    "pages_without_text": 0
+   }
+  },
+  "after card-current": {
+   "print-clean": {
+    "pages": 40,
+    "cer": 0.5204302550946867,
+    "cer_no_diacritics": 0.5112126543921137,
+    "wer": 2.087985574331807,
+    "wer_no_diacritics": 2.0395759816316277,
+    "f1": 99.00240361847543,
+    "f1_no_case": 99.00728166725591,
+    "inserted_word_rate": 0.008791981712678037,
+    "pages_without_text": 0
+   },
+   "print-clean/de": {
+    "pages": 8,
+    "cer": 0.037503655644781926,
+    "cer_no_diacritics": 0.037503655644781926,
+    "wer": 0.19790430702407258,
+    "wer_no_diacritics": 0.19790430702407258,
+    "f1": 99.84922189547854,
+    "f1_no_case": 99.84922189547854,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print": {
+    "pages": 120,
+    "cer": 0.39068955249042564,
+    "cer_no_diacritics": 0.36866398337545747,
+    "wer": 1.8686083689246449,
+    "wer_no_diacritics": 1.7515284437591936,
+    "f1": 98.91780258667292,
+    "f1_no_case": 98.93183002042291,
+    "pages_without_text": 0
+   },
+   "print/de": {
+    "pages": 24,
+    "cer": 0.14064289463698296,
+    "cer_no_diacritics": 0.12197075040982276,
+    "wer": 0.6106148630375553,
+    "wer_no_diacritics": 0.5004819452179189,
+    "f1": 99.63744995487984,
+    "f1_no_case": 99.6442030613088,
+    "pages_without_text": 0
+   },
+   "print-clean/en": {
+    "pages": 8,
+    "cer": 1.5071953509662015,
+    "cer_no_diacritics": 1.5071953509662015,
+    "wer": 6.646395731477391,
+    "wer_no_diacritics": 6.646395731477391,
+    "f1": 97.81494685856269,
+    "f1_no_case": 97.81494685856269,
+    "inserted_word_rate": 0.04479283314669653,
+    "pages_without_text": 0
+   },
+   "print/en": {
+    "pages": 24,
+    "cer": 0.8181431819288925,
+    "cer_no_diacritics": 0.8073043860600255,
+    "wer": 3.9455680100167982,
+    "wer_no_diacritics": 3.90340903641982,
+    "f1": 98.30686868873296,
+    "f1_no_case": 98.30686868873296,
+    "pages_without_text": 0
+   },
+   "print-clean/es": {
+    "pages": 8,
+    "cer": 0.47693421831926386,
+    "cer_no_diacritics": 0.47693421831926386,
+    "wer": 0.8788511435514325,
+    "wer_no_diacritics": 0.8788511435514325,
+    "f1": 99.41612444456183,
+    "f1_no_case": 99.41612444456183,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/es": {
+    "pages": 24,
+    "cer": 0.31695525045644984,
+    "cer_no_diacritics": 0.3086974059513745,
+    "wer": 1.145603433157676,
+    "wer_no_diacritics": 1.101669961322187,
+    "f1": 99.47717519477403,
+    "f1_no_case": 99.49112752452766,
+    "pages_without_text": 0
+   },
+   "print-clean/fr": {
+    "pages": 8,
+    "cer": 0.38145746083332294,
+    "cer_no_diacritics": 0.38145746083332294,
+    "wer": 1.3725777508092063,
+    "wer_no_diacritics": 1.3725777508092063,
+    "f1": 99.03163224562041,
+    "f1_no_case": 99.05602248952286,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/fr": {
+    "pages": 24,
+    "cer": 0.4127945301299308,
+    "cer_no_diacritics": 0.36793415198737184,
+    "wer": 2.091543184361012,
+    "wer_no_diacritics": 1.8439430059761082,
+    "f1": 98.31619162627345,
+    "f1_no_case": 98.34243764960326,
+    "pages_without_text": 0
+   },
+   "print-clean/pt": {
+    "pages": 8,
+    "cer": 0.19906058970986323,
+    "cer_no_diacritics": 0.1529725861969985,
+    "wer": 1.3441989387969349,
+    "wer_no_diacritics": 1.1021509752960368,
+    "f1": 98.90009264815365,
+    "f1_no_case": 98.90009264815365,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/pt": {
+    "pages": 24,
+    "cer": 0.26491190529987213,
+    "cer_no_diacritics": 0.2374132224686928,
+    "wer": 1.5497123540501827,
+    "wer_no_diacritics": 1.4081382698599334,
+    "f1": 98.85132746870431,
+    "f1_no_case": 98.87451317794182,
+    "pages_without_text": 0
+   },
+   "print-scan": {
+    "pages": 40,
+    "cer": 0.12857722401778218,
+    "cer_no_diacritics": 0.1230322923273107,
+    "wer": 0.7196078777758123,
+    "wer_no_diacritics": 0.6985146394961991,
+    "f1": 99.53030110915111,
+    "f1_no_case": 99.53030110915111,
+    "pages_without_text": 0
+   },
+   "print-scan/de": {
+    "pages": 8,
+    "cer": 0.016788910721021004,
+    "cer_no_diacritics": 0.016788910721021004,
+    "wer": 0.10541381980320132,
+    "wer_no_diacritics": 0.10541381980320132,
+    "f1": 99.89409568431114,
+    "f1_no_case": 99.89409568431114,
+    "pages_without_text": 0
+   },
+   "print-scan/en": {
+    "pages": 8,
+    "cer": 0.2772907429009631,
+    "cer_no_diacritics": 0.2649697907435446,
+    "wer": 1.4294682238389376,
+    "wer_no_diacritics": 1.4131283545578919,
+    "f1": 99.58248279310509,
+    "f1_no_case": 99.58248279310509,
+    "pages_without_text": 0
+   },
+   "print-scan/es": {
+    "pages": 8,
+    "cer": 0.04641958358242897,
+    "cer_no_diacritics": 0.04641958358242897,
+    "wer": 0.25001937043048417,
+    "wer_no_diacritics": 0.25001937043048417,
+    "f1": 99.77066451628053,
+    "f1_no_case": 99.77066451628053,
+    "pages_without_text": 0
+   },
+   "print-scan/fr": {
+    "pages": 8,
+    "cer": 0.11201889074256696,
+    "cer_no_diacritics": 0.10416260768944516,
+    "wer": 0.7973267920733745,
+    "wer_no_diacritics": 0.7517735208593943,
+    "f1": 99.26976815290466,
+    "f1_no_case": 99.26976815290466,
+    "pages_without_text": 0
+   },
+   "print-scan/pt": {
+    "pages": 8,
+    "cer": 0.19036799214193093,
+    "cer_no_diacritics": 0.18282056890011378,
+    "wer": 1.0158111827330636,
+    "wer_no_diacritics": 0.9722381318300236,
+    "f1": 99.13449439915406,
+    "f1_no_case": 99.13449439915406,
+    "pages_without_text": 0
+   },
+   "print-poor": {
+    "pages": 40,
+    "cer": 0.523061178358808,
+    "cer_no_diacritics": 0.47174700340694803,
+    "wer": 2.798231654666315,
+    "wer_no_diacritics": 2.5164947101497535,
+    "f1": 98.22070303239225,
+    "f1_no_case": 98.25790728486169,
+    "pages_without_text": 0
+   },
+   "print-poor/de": {
+    "pages": 8,
+    "cer": 0.36763611754514597,
+    "cer_no_diacritics": 0.3116196848636654,
+    "wer": 1.528526462285392,
+    "wer_no_diacritics": 1.1981277088264828,
+    "f1": 99.16903228484983,
+    "f1_no_case": 99.18929160413671,
+    "pages_without_text": 0
+   },
+   "print-poor/en": {
+    "pages": 8,
+    "cer": 0.6699434519195127,
+    "cer_no_diacritics": 0.6497480164703302,
+    "wer": 3.760840074734067,
+    "wer_no_diacritics": 3.6507030232241777,
+    "f1": 97.52317641453111,
+    "f1_no_case": 97.52317641453111,
+    "pages_without_text": 0
+   },
+   "print-poor/es": {
+    "pages": 8,
+    "cer": 0.42751194946765664,
+    "cer_no_diacritics": 0.40273841595243076,
+    "wer": 2.3079397854911115,
+    "wer_no_diacritics": 2.1761393699846443,
+    "f1": 99.24473662347978,
+    "f1_no_case": 99.28659361274063,
+    "pages_without_text": 0
+   },
+   "print-poor/fr": {
+    "pages": 8,
+    "cer": 0.7449072388139024,
+    "cer_no_diacritics": 0.6181823874393475,
+    "wer": 4.104725010200455,
+    "wer_no_diacritics": 3.407477746259724,
+    "f1": 96.64717448029528,
+    "f1_no_case": 96.70152230638223,
+    "pages_without_text": 0
+   },
+   "print-poor/pt": {
+    "pages": 8,
+    "cer": 0.4053071340478223,
+    "cer_no_diacritics": 0.37644651230896625,
+    "wer": 2.28912694062055,
+    "wer_no_diacritics": 2.1500257024537386,
+    "f1": 98.51939535880524,
+    "f1_no_case": 98.58895248651774,
+    "pages_without_text": 0
+   },
+   "forms-pt": {
+    "pages": 50,
+    "f1": 91.33967485023227,
+    "f1_no_case": 91.60010949887608,
+    "pages_without_text": 0
+   },
+   "forms-es": {
+    "pages": 50,
+    "f1": 93.61983360664941,
+    "f1_no_case": 93.88646734768332,
+    "pages_without_text": 0
+   },
+   "forms-fr": {
+    "pages": 50,
+    "f1": 86.09355336531817,
+    "f1_no_case": 86.48811340949018,
+    "pages_without_text": 0
+   },
+   "forms-de": {
+    "pages": 50,
+    "f1": 93.7181781744382,
+    "f1_no_case": 93.81850861202176,
+    "pages_without_text": 0
+   },
+   "forms-it": {
+    "pages": 50,
+    "f1": 90.57065504287874,
+    "f1_no_case": 90.75968293384683,
+    "pages_without_text": 0
+   },
+   "forms-en": {
+    "pages": 50,
+    "f1": 73.51386407722447,
+    "f1_no_case": 74.28796667019435,
+    "pages_without_text": 0
+   }
+  },
+  "after card-sumo-fp32": {
+   "print-clean": {
+    "pages": 40,
+    "cer": 0.17285141522633185,
+    "cer_no_diacritics": 0.17285141522633185,
+    "wer": 0.7074469464440281,
+    "wer_no_diacritics": 0.7074469464440281,
+    "f1": 99.64252112883756,
+    "f1_no_case": 99.64252112883756,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print-clean/de": {
+    "pages": 8,
+    "cer": 0.03854779927109615,
+    "cer_no_diacritics": 0.03854779927109615,
+    "wer": 0.044169611307420496,
+    "wer_no_diacritics": 0.044169611307420496,
+    "f1": 99.97755834829444,
+    "f1_no_case": 99.97755834829444,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print": {
+    "pages": 120,
+    "cer": 0.1425023620320466,
+    "cer_no_diacritics": 0.13902420193738105,
+    "wer": 0.589626223338971,
+    "wer_no_diacritics": 0.5741172431793853,
+    "f1": 99.67851671404819,
+    "f1_no_case": 99.68453563350837,
+    "pages_without_text": 0
+   },
+   "print/de": {
+    "pages": 24,
+    "cer": 0.0614089869373372,
+    "cer_no_diacritics": 0.058057970160182,
+    "wer": 0.12008001580768189,
+    "wer_no_diacritics": 0.09892049686055232,
+    "f1": 99.9210385239615,
+    "f1_no_case": 99.9210385239615,
+    "pages_without_text": 0
+   },
+   "print-clean/en": {
+    "pages": 8,
+    "cer": 0.23464449971817347,
+    "cer_no_diacritics": 0.23464449971817347,
+    "wer": 1.2387670073787391,
+    "wer_no_diacritics": 1.2387670073787391,
+    "f1": 99.07594803670715,
+    "f1_no_case": 99.07594803670715,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/en": {
+    "pages": 24,
+    "cer": 0.1349426810544089,
+    "cer_no_diacritics": 0.12880472133563645,
+    "wer": 0.6945467219688563,
+    "wer_no_diacritics": 0.6836534757814924,
+    "f1": 99.60555029751193,
+    "f1_no_case": 99.60555029751193,
+    "pages_without_text": 0
+   },
+   "print-clean/es": {
+    "pages": 8,
+    "cer": 0.2780505560756269,
+    "cer_no_diacritics": 0.2780505560756269,
+    "wer": 0.4995182240222362,
+    "wer_no_diacritics": 0.4995182240222362,
+    "f1": 99.71832441397814,
+    "f1_no_case": 99.71832441397814,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/es": {
+    "pages": 24,
+    "cer": 0.15955136117943097,
+    "cer_no_diacritics": 0.15827480889184928,
+    "wer": 0.4613979551071947,
+    "wer_no_diacritics": 0.45461185304421975,
+    "f1": 99.72030960783373,
+    "f1_no_case": 99.72763239635158,
+    "pages_without_text": 0
+   },
+   "print-clean/fr": {
+    "pages": 8,
+    "cer": 0.17671594271661478,
+    "cer_no_diacritics": 0.17671594271661478,
+    "wer": 1.1157459668417455,
+    "wer_no_diacritics": 1.1157459668417455,
+    "f1": 99.85844411409569,
+    "f1_no_case": 99.85844411409569,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/fr": {
+    "pages": 24,
+    "cer": 0.140643565947158,
+    "cer_no_diacritics": 0.1366347037088772,
+    "wer": 0.7938391633644306,
+    "wer_no_diacritics": 0.7702137559409953,
+    "f1": 99.75278356469478,
+    "f1_no_case": 99.76832157718155,
+    "pages_without_text": 0
+   },
+   "print-clean/pt": {
+    "pages": 8,
+    "cer": 0.136298278350148,
+    "cer_no_diacritics": 0.136298278350148,
+    "wer": 0.639033922669999,
+    "wer_no_diacritics": 0.639033922669999,
+    "f1": 99.58233073111236,
+    "f1_no_case": 99.58233073111236,
+    "inserted_word_rate": 0.0,
+    "pages_without_text": 0
+   },
+   "print/pt": {
+    "pages": 24,
+    "cer": 0.21596521504189806,
+    "cer_no_diacritics": 0.21334880559036043,
+    "wer": 0.8782672604466913,
+    "wer_no_diacritics": 0.8631866342696667,
+    "f1": 99.392901576239,
+    "f1_no_case": 99.4001353725353,
+    "pages_without_text": 0
+   },
+   "print-scan": {
+    "pages": 40,
+    "cer": 0.09188665570774242,
+    "cer_no_diacritics": 0.08820387987647893,
+    "wer": 0.37036303264475817,
+    "wer_no_diacritics": 0.3638270849323399,
+    "f1": 99.72123324229473,
+    "f1_no_case": 99.72123324229473,
+    "pages_without_text": 0
+   },
+   "print-scan/de": {
+    "pages": 8,
+    "cer": 0.017080703229349587,
+    "cer_no_diacritics": 0.017080703229349587,
+    "wer": 0.06272578610974541,
+    "wer_no_diacritics": 0.06272578610974541,
+    "f1": 99.94813423655201,
+    "f1_no_case": 99.94813423655201,
+    "pages_without_text": 0
+   },
+   "print-scan/en": {
+    "pages": 8,
+    "cer": 0.05318423888026715,
+    "cer_no_diacritics": 0.034770359723949755,
+    "wer": 0.20039971911629667,
+    "wer_no_diacritics": 0.16771998055420517,
+    "f1": 99.83189454415476,
+    "f1_no_case": 99.83189454415476,
+    "pages_without_text": 0
+   },
+   "print-scan/es": {
+    "pages": 8,
+    "cer": 0.05342929908679442,
+    "cer_no_diacritics": 0.05342929908679442,
+    "wer": 0.2874332745687123,
+    "wer_no_diacritics": 0.2874332745687123,
+    "f1": 99.76901932851464,
+    "f1_no_case": 99.76901932851464,
+    "pages_without_text": 0
+   },
+   "print-scan/fr": {
+    "pages": 8,
+    "cer": 0.06343933372908284,
+    "cer_no_diacritics": 0.06343933372908284,
+    "wer": 0.3727677663436568,
+    "wer_no_diacritics": 0.3727677663436568,
+    "f1": 99.79829052997154,
+    "f1_no_case": 99.79829052997154,
+    "pages_without_text": 0
+   },
+   "print-scan/pt": {
+    "pages": 8,
+    "cer": 0.2722997036132181,
+    "cer_no_diacritics": 0.2722997036132181,
+    "wer": 0.9284886170853797,
+    "wer_no_diacritics": 0.9284886170853797,
+    "f1": 99.25882757228071,
+    "f1_no_case": 99.25882757228071,
+    "pages_without_text": 0
+   },
+   "print-poor": {
+    "pages": 40,
+    "cer": 0.1627690151620656,
+    "cer_no_diacritics": 0.1560173107093324,
+    "wer": 0.6910686909281267,
+    "wer_no_diacritics": 0.6510776981617881,
+    "f1": 99.67179577101228,
+    "f1_no_case": 99.68985252939284,
+    "pages_without_text": 0
+   },
+   "print-poor/de": {
+    "pages": 8,
+    "cer": 0.12859845831156583,
+    "cer_no_diacritics": 0.11854540798010023,
+    "wer": 0.25334465000587975,
+    "wer_no_diacritics": 0.18986609316449102,
+    "f1": 99.83742298703807,
+    "f1_no_case": 99.83742298703807,
+    "pages_without_text": 0
+   },
+   "print-poor/en": {
+    "pages": 8,
+    "cer": 0.11699930456478612,
+    "cer_no_diacritics": 0.11699930456478612,
+    "wer": 0.6444734394115332,
+    "wer_no_diacritics": 0.6444734394115332,
+    "f1": 99.90880831167387,
+    "f1_no_case": 99.90880831167387,
+    "pages_without_text": 0
+   },
+   "print-poor/es": {
+    "pages": 8,
+    "cer": 0.14717422837587155,
+    "cer_no_diacritics": 0.14334457151312643,
+    "wer": 0.5972423667306358,
+    "wer_no_diacritics": 0.5768840605417107,
+    "f1": 99.67358508100837,
+    "f1_no_case": 99.69555344656197,
+    "pages_without_text": 0
+   },
+   "print-poor/fr": {
+    "pages": 8,
+    "cer": 0.18177542139577635,
+    "cer_no_diacritics": 0.16974883468093396,
+    "wer": 0.8930037569078897,
+    "wer_no_diacritics": 0.8221275346375838,
+    "f1": 99.60161605001716,
+    "f1_no_case": 99.64823008747743,
+    "pages_without_text": 0
+   },
+   "print-poor/pt": {
+    "pages": 8,
+    "cer": 0.2392976631623282,
+    "cer_no_diacritics": 0.2314484348077152,
+    "wer": 1.067279241584695,
+    "wer_no_diacritics": 1.0220373630536215,
+    "f1": 99.33754642532395,
+    "f1_no_case": 99.35924781421284,
+    "pages_without_text": 0
+   },
+   "forms-pt": {
+    "pages": 50,
+    "f1": 91.73086684698626,
+    "f1_no_case": 91.89771247393868,
+    "pages_without_text": 0
+   },
+   "forms-es": {
+    "pages": 50,
+    "f1": 93.89500629083004,
+    "f1_no_case": 94.00602106615615,
+    "pages_without_text": 0
+   },
+   "forms-fr": {
+    "pages": 50,
+    "f1": 87.2689069730514,
+    "f1_no_case": 87.48119117920231,
+    "pages_without_text": 0
+   },
+   "forms-de": {
+    "pages": 50,
+    "f1": 93.99615816949827,
+    "f1_no_case": 94.1615787855758,
+    "pages_without_text": 0
+   },
+   "forms-it": {
+    "pages": 50,
+    "f1": 91.83765353277639,
+    "f1_no_case": 91.95422293573111,
+    "pages_without_text": 0
+   },
+   "forms-en": {
+    "pages": 50,
+    "f1": 77.20728558027345,
+    "f1_no_case": 77.80030588831282,
+    "pages_without_text": 0
+   }
+  }
+ },
+ "differences": {
+  "after current": {
+   "print-clean": {
+    "cer": [
+     -0.005002412938326381,
+     -0.010754900892518274,
+     -0.0007727975270479138
+    ],
+    "wer": [
+     -0.02374956631864708,
+     -0.05207788721604874,
+     -0.00430292598967299
+    ],
+    "f1": [
+     0.033657128819563197,
+     0.00458295142071492,
+     0.07487121398411745
+    ]
+   },
+   "print-clean/de": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print": {
+    "cer": [
+     -0.002830940714463244,
+     -0.006154389067899166,
+     0.00026975435237059687
+    ],
+    "wer": [
+     -0.02441050690734353,
+     -0.04939614841369248,
+     -0.0019595572077597692
+    ],
+    "f1": [
+     0.021244284802591315,
+     0.0015773919930599394,
+     0.04289763635851658
+    ]
+   },
+   "print/de": {
+    "cer": [
+     7.139723681594383e-05,
+     -0.0033138918345705197,
+     0.003528083545018351
+    ],
+    "wer": [
+     0.0006650231095530525,
+     -0.020128824476650556,
+     0.022123893805309713
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-clean/en": {
+    "cer": [
+     -0.02098759592150956,
+     -0.042796302215716356,
+     -0.0038639876352395686
+    ],
+    "wer": [
+     -0.09585405869946251,
+     -0.1993887966502681,
+     -0.02151462994836495
+    ],
+    "f1": [
+     0.1453708869942414,
+     0.03261666241231964,
+     0.3024006386560032
+    ]
+   },
+   "print/en": {
+    "cer": [
+     -0.010252497932487814,
+     -0.018509779234465285,
+     -0.002989000478240078
+    ],
+    "wer": [
+     -0.055593322002732926,
+     -0.10089420097501145,
+     -0.015752993068683052
+    ],
+    "f1": [
+     0.06643508941473304,
+     0.019626434392560437,
+     0.12246765793177102
+    ]
+   },
+   "print-clean/es": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print/es": {
+    "cer": [
+     -0.0012616923245184475,
+     -0.00557140416159357,
+     0.003005363661609514
+    ],
+    "wer": [
+     -0.006837180450377382,
+     -0.029849496854237528,
+     0.01590998494579728
+    ],
+    "f1": [
+     -0.016766816440202465,
+     -0.03947344677626082,
+     0.0
+    ]
+   },
+   "print-clean/fr": {
+    "cer": [
+     -0.004024468770122348,
+     -0.012073406310367043,
+     0.0
+    ],
+    "wer": [
+     -0.022893772893772896,
+     -0.06868131868131869,
+     0.0
+    ],
+    "f1": [
+     0.0229147571035746,
+     0.0,
+     0.0687442713107238
+    ]
+   },
+   "print/fr": {
+    "cer": [
+     0.003516749138313433,
+     -0.001958536595001297,
+     0.00882418038274804
+    ],
+    "wer": [
+     0.013592338775677212,
+     -0.03226314117737916,
+     0.052020994778362493
+    ],
+    "f1": [
+     0.004516693554347029,
+     -0.0297926021961968,
+     0.039264789643886765
+    ]
+   },
+   "print-clean/pt": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print/pt": {
+    "cer": [
+     -0.006228659690439336,
+     -0.016590943258093818,
+     0.0028038530278800275
+    ],
+    "wer": [
+     -0.0738793939688376,
+     -0.16792316619211037,
+     0.007846829880728176
+    ],
+    "f1": [
+     0.05203645748407896,
+     -0.011906491762216476,
+     0.12515662907148162
+    ]
+   },
+   "print-scan": {
+    "cer": [
+     -0.0007687850955527979,
+     -0.0040083249328167585,
+     0.002328312581940096
+    ],
+    "wer": [
+     -0.017834224004918676,
+     -0.05349653566936856,
+     0.012795533846084487
+    ],
+    "f1": [
+     0.011197648575657837,
+     -0.01332320806628573,
+     0.03945882957925039
+    ]
+   },
+   "print-scan/de": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-scan/en": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-scan/es": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-scan/fr": {
+    "cer": [
+     -0.00033390601818755056,
+     -0.012135922330097089,
+     0.011134204275534437
+    ],
+    "wer": [
+     -0.024606634425447874,
+     -0.14150943396226418,
+     0.06768953068592054
+    ],
+    "f1": [
+     0.012936840062588217,
+     -0.06768953068592154,
+     0.10650005087368619
+    ]
+   },
+   "print-scan/pt": {
+    "cer": [
+     -0.0035100194595764386,
+     -0.015063768378741866,
+     0.008122570178020014
+    ],
+    "wer": [
+     -0.06456448559914552,
+     -0.17793594306049831,
+     0.044014084507042306
+    ],
+    "f1": [
+     0.04305140281570097,
+     -0.04405286343612147,
+     0.13372923948625015
+    ]
+   },
+   "print-poor": {
+    "cer": [
+     -0.0027216241095105514,
+     -0.010650309645259275,
+     0.004513314626742287
+    ],
+    "wer": [
+     -0.03164773039846482,
+     -0.09577897538739881,
+     0.022068930926850996
+    ],
+    "f1": [
+     0.018878077012552907,
+     -0.02172069755637125,
+     0.06642815682234371
+    ]
+   },
+   "print-poor/de": {
+    "cer": [
+     0.0002141917104478315,
+     -0.009941675503711559,
+     0.010584250635055054
+    ],
+    "wer": [
+     0.0019950693286591575,
+     -0.06038647342995167,
+     0.06637168141592914
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-poor/en": {
+    "cer": [
+     -0.009769897875953878,
+     -0.0229027228436484,
+     0.0
+    ],
+    "wer": [
+     -0.07092590730873627,
+     -0.1743741831708051,
+     0.0
+    ],
+    "f1": [
+     0.05393438124995775,
+     0.0,
+     0.13272230354604275
+    ]
+   },
+   "print-poor/es": {
+    "cer": [
+     -0.0037850769735553423,
+     -0.01671421248478071,
+     0.009016090984828543
+    ],
+    "wer": [
+     -0.020511541351132145,
+     -0.08954849056271258,
+     0.04772995483739184
+    ],
+    "f1": [
+     -0.0503004493206074,
+     -0.11842034032878246,
+     0.0
+    ]
+   },
+   "print-poor/fr": {
+    "cer": [
+     0.014908622203250198,
+     0.003742514970059868,
+     0.025654609402590754
+    ],
+    "wer": [
+     0.0882774236462524,
+     0.022281639928698804,
+     0.15204504337093616
+    ],
+    "f1": [
+     -0.022301516503121732,
+     -0.0669045495093652,
+     0.0
+    ]
+   },
+   "print-poor/pt": {
+    "cer": [
+     -0.01517595961174157,
+     -0.04370885192497743,
+     0.00825354902608122
+    ],
+    "wer": [
+     -0.15707369630736728,
+     -0.417490362974034,
+     0.04708097928436905
+    ],
+    "f1": [
+     0.11305796963653592,
+     -0.04712535344015123,
+     0.3097310862135618
+    ]
+   },
+   "forms-pt": {
+    "f1": [
+     0.22260918200240026,
+     0.07897147783781402,
+     0.39212371345586794
+    ]
+   },
+   "forms-es": {
+    "f1": [
+     0.10702110601333714,
+     0.010800916641280788,
+     0.2107225092559444
+    ]
+   },
+   "forms-fr": {
+    "f1": [
+     0.005199886660219022,
+     -0.11050768184940922,
+     0.12895018443498954
+    ]
+   },
+   "forms-de": {
+    "f1": [
+     0.16751786336524957,
+     -0.011568426068270236,
+     0.448876760847311
+    ]
+   },
+   "forms-it": {
+    "f1": [
+     0.05616902272252133,
+     -0.029725029496093076,
+     0.14922192818170263
+    ]
+   },
+   "forms-en": {
+    "f1": [
+     0.0745733441006135,
+     -0.09015727126919525,
+     0.25173355215455423
+    ]
+   }
+  },
+  "after sumo-fp32": {
+   "print-clean": {
+    "cer": [
+     0.0008576329331046316,
+     0.0,
+     0.0025728987993138947
+    ],
+    "wer": [
+     0.004911591355599215,
+     0.0,
+     0.014734774066797646
+    ],
+    "f1": [
+     -0.004911591355599043,
+     -0.01473477406679713,
+     0.0
+    ]
+   },
+   "print-clean/de": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print": {
+    "cer": [
+     -0.0020238535554077796,
+     -0.00605619439794335,
+     0.0005499051312221925
+    ],
+    "wer": [
+     -0.0031262887956531983,
+     -0.010835894091241258,
+     0.004316713440169251
+    ],
+    "f1": [
+     -0.0007828772264717305,
+     -0.0063787275058337185,
+     0.004612546125461137
+    ]
+   },
+   "print/de": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-clean/en": {
+    "cer": [
+     0.004288164665523158,
+     0.0,
+     0.012864493996569474
+    ],
+    "wer": [
+     0.024557956777996076,
+     0.0,
+     0.07367387033398823
+    ],
+    "f1": [
+     -0.024557956777995216,
+     -0.07367387033398565,
+     0.0
+    ]
+   },
+   "print/en": {
+    "cer": [
+     0.0014293882218410527,
+     0.0,
+     0.004288164665523158
+    ],
+    "wer": [
+     0.00818598559266536,
+     0.0,
+     0.024557956777996076
+    ],
+    "f1": [
+     -0.008185985592665071,
+     -0.024557956777995216,
+     0.0
+    ]
+   },
+   "print-clean/es": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print/es": {
+    "cer": [
+     -0.010123416570006661,
+     -0.028951568516057888,
+     0.0
+    ],
+    "wer": [
+     -0.015307464982592505,
+     -0.038374085769033554,
+     0.0
+    ],
+    "f1": [
+     0.011607280211479795,
+     0.0,
+     0.030750307503074243
+    ]
+   },
+   "print-clean/fr": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print/fr": {
+    "cer": [
+     -0.001370614035087719,
+     -0.004111842105263157,
+     0.0
+    ],
+    "wer": [
+     -0.008028259473346183,
+     -0.024084778420038547,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-clean/pt": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print/pt": {
+    "cer": [
+     -5.4625393785571554e-05,
+     -0.004067686300032541,
+     0.0038491847248902553
+    ],
+    "wer": [
+     -0.0004817051149926625,
+     -0.023452157598499085,
+     0.021525337138528434
+    ],
+    "f1": [
+     -0.007335680751173375,
+     -0.022007042253520126,
+     0.0
+    ]
+   },
+   "print-scan": {
+    "cer": [
+     -7.044669264209026e-05,
+     -0.0025536261491317666,
+     0.002342286071205496
+    ],
+    "wer": [
+     -0.00012757705654215732,
+     -0.01358695652173913,
+     0.013204225352112658
+    ],
+    "f1": [
+     0.00021113767475711143,
+     -0.013204225352112076,
+     0.01383763837638341
+    ]
+   },
+   "print-scan/de": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-scan/en": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-scan/es": {
+    "cer": [
+     -0.004256043581886278,
+     -0.012768130745658834,
+     0.0
+    ],
+    "wer": [
+     -0.022644927536231884,
+     -0.06793478260869565,
+     0.0
+    ],
+    "f1": [
+     0.023062730627305683,
+     0.0,
+     0.06918819188191705
+    ]
+   },
+   "print-scan/fr": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-scan/pt": {
+    "cer": [
+     0.0039038101186758267,
+     0.0,
+     0.01171143035602748
+    ],
+    "wer": [
+     0.022007042253521097,
+     0.0,
+     0.06602112676056329
+    ],
+    "f1": [
+     -0.022007042253520126,
+     -0.06602112676056038,
+     0.0
+    ]
+   },
+   "print-poor": {
+    "cer": [
+     -0.006858746906685881,
+     -0.018931503877952376,
+     0.0
+    ],
+    "wer": [
+     -0.014162880686016652,
+     -0.03285560414096931,
+     0.0
+    ],
+    "f1": [
+     0.0023518220014267397,
+     0.0,
+     0.00705546600428022
+    ]
+   },
+   "print-poor/de": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-poor/en": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-poor/es": {
+    "cer": [
+     -0.026114206128133702,
+     -0.07834261838440111,
+     0.0
+    ],
+    "wer": [
+     -0.023277467411545627,
+     -0.06983240223463688,
+     0.0
+    ],
+    "f1": [
+     0.0117591100071337,
+     0.0,
+     0.0352773300214011
+    ]
+   },
+   "print-poor/fr": {
+    "cer": [
+     -0.004111842105263157,
+     -0.01233552631578947,
+     0.0
+    ],
+    "wer": [
+     -0.024084778420038547,
+     -0.07225433526011564,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-poor/pt": {
+    "cer": [
+     -0.004067686300032541,
+     -0.012203058900097624,
+     0.0
+    ],
+    "wer": [
+     -0.023452157598499085,
+     -0.07035647279549725,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "forms-pt": {
+    "f1": [
+     -0.03120782521167669,
+     -0.10647756627588643,
+     0.031995999580149294
+    ]
+   },
+   "forms-es": {
+    "f1": [
+     -0.022481977464517796,
+     -0.07525132285600136,
+     0.02504071638966876
+    ]
+   },
+   "forms-fr": {
+    "f1": [
+     0.06283774274974263,
+     -0.0552429366210517,
+     0.18227306485056152
+    ]
+   },
+   "forms-de": {
+    "f1": [
+     0.06307603259121862,
+     0.0223666597708157,
+     0.11306185749446897
+    ]
+   },
+   "forms-it": {
+    "f1": [
+     0.11513019201720909,
+     0.051768580314117796,
+     0.20213722215738825
+    ]
+   },
+   "forms-en": {
+    "f1": [
+     0.004237738350327476,
+     -0.1317580058309293,
+     0.15429677993234678
+    ]
+   }
+  },
+  "after card-current": {
+   "print-clean": {
+    "cer": [
+     -0.007437877989167209,
+     -0.014942085536307902,
+     -0.0012022551145376755
+    ],
+    "wer": [
+     -0.05183690377804349,
+     -0.09833203420995944,
+     -0.010699067389988817
+    ],
+    "f1": [
+     0.06325101422151107,
+     0.019265582310522243,
+     0.11552609254017462
+    ]
+   },
+   "print-clean/de": {
+    "cer": [
+     -0.0003099986026590417,
+     -0.010018701576275716,
+     0.00908870576829859
+    ],
+    "wer": [
+     -0.023417886335078665,
+     -0.12647554806070826,
+     0.05622188905547228
+    ],
+    "f1": [
+     0.03198746352848225,
+     0.0,
+     0.09596239058544676
+    ]
+   },
+   "print": {
+    "cer": [
+     -0.006151158896338366,
+     -0.01067981494643443,
+     -0.0016774054456432613
+    ],
+    "wer": [
+     -0.05809254030490806,
+     -0.09732385914303687,
+     -0.022003360508638093
+    ],
+    "f1": [
+     0.039092671297180935,
+     0.008080374939765302,
+     0.07170262655927406
+    ]
+   },
+   "print/de": {
+    "cer": [
+     0.0008654417140963197,
+     -0.004606872651603993,
+     0.006339604423934628
+    ],
+    "wer": [
+     -0.001638269294889266,
+     -0.043634854482321,
+     0.03858448794302327
+    ],
+    "f1": [
+     0.005120245132632799,
+     -0.024223639357728644,
+     0.03599602386809112
+    ]
+   },
+   "print-clean/en": {
+    "cer": [
+     -0.03265808126175551,
+     -0.057859773965048045,
+     -0.011456169549710626
+    ],
+    "wer": [
+     -0.18666243871410282,
+     -0.3314519412909156,
+     -0.0650640307569561
+    ],
+    "f1": [
+     0.247231950802961,
+     0.09784998723695892,
+     0.40929701270220775
+    ]
+   },
+   "print/en": {
+    "cer": [
+     -0.016358109976979496,
+     -0.025236374129418555,
+     -0.008440097067649107
+    ],
+    "wer": [
+     -0.09212186063930565,
+     -0.14516468089735718,
+     -0.04389383394162749
+    ],
+    "f1": [
+     0.10940998207138719,
+     0.05424740232668334,
+     0.1659941463221066
+    ]
+   },
+   "print-clean/es": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print/es": {
+    "cer": [
+     -0.008288821131503804,
+     -0.014283341554666715,
+     -0.0019398674812272684
+    ],
+    "wer": [
+     -0.06605683086413079,
+     -0.10728797084880654,
+     -0.023833146460934953
+    ],
+    "f1": [
+     -0.008226909127500903,
+     -0.048959605255509686,
+     0.03595989210432803
+    ]
+   },
+   "print-clean/fr": {
+    "cer": [
+     -0.008082910328563907,
+     -0.020190289427250162,
+     0.0
+    ],
+    "wer": [
+     -0.07162671636355847,
+     -0.1690926033031296,
+     0.0
+    ],
+    "f1": [
+     0.059619215945037496,
+     0.0,
+     0.1421531889936496
+    ]
+   },
+   "print/fr": {
+    "cer": [
+     0.0060039960452348854,
+     -0.00280012676164196,
+     0.016032267251506745
+    ],
+    "wer": [
+     0.02630592166566538,
+     -0.037033646430106044,
+     0.0907065496813211
+    ],
+    "f1": [
+     -0.023527866800344317,
+     -0.08652197919071251,
+     0.032638202530070735
+    ]
+   },
+   "print-clean/pt": {
+    "cer": [
+     0.0038616002471424174,
+     0.0,
+     0.011584800741427252
+    ],
+    "wer": [
+     0.022522522522522515,
+     0.0,
+     0.06756756756756754
+    ],
+    "f1": [
+     -0.022583559168925404,
+     -0.06775067750677621,
+     0.0
+    ]
+   },
+   "print/pt": {
+    "cer": [
+     -0.012978301132539736,
+     -0.024651521702825765,
+     -0.002466699199968032
+    ],
+    "wer": [
+     -0.15695166239188,
+     -0.2796326617404048,
+     -0.044222375203317364
+    ],
+    "f1": [
+     0.11268790520972989,
+     0.02228081381260205,
+     0.21171807419016989
+    ]
+   },
+   "print-scan": {
+    "cer": [
+     0.0007754009435776175,
+     -0.005096990654185604,
+     0.00656083273434998
+    ],
+    "wer": [
+     -0.013349849515160061,
+     -0.06767087266133695,
+     0.03171488992348012
+    ],
+    "f1": [
+     0.009011728392283657,
+     -0.029174727855616794,
+     0.051209477910150736
+    ]
+   },
+   "print-scan/de": {
+    "cer": [
+     0.0031806615776081423,
+     0.0,
+     0.009541984732824426
+    ],
+    "wer": [
+     0.019561815336463225,
+     0.0,
+     0.05868544600938967
+    ],
+    "f1": [
+     -0.019654088050314655,
+     -0.058962264150943966,
+     0.0
+    ]
+   },
+   "print-scan/en": {
+    "cer": [
+     -0.003405066739308092,
+     -0.010215200217924277,
+     0.0
+    ],
+    "wer": [
+     -0.018491124260355013,
+     -0.05547337278106504,
+     0.0
+    ],
+    "f1": [
+     0.018491124260355818,
+     0.0,
+     0.055473372781067454
+    ]
+   },
+   "print-scan/es": {
+    "cer": [
+     0.00805890333241868,
+     0.0,
+     0.01992066641536976
+    ],
+    "wer": [
+     0.04327199024250251,
+     0.0,
+     0.10717104319127563
+    ],
+    "f1": [
+     -0.020695364238411784,
+     -0.06208609271523535,
+     0.0
+    ]
+   },
+   "print-scan/fr": {
+    "cer": [
+     0.003377495406990597,
+     -0.012135922330097089,
+     0.02226840855106888
+    ],
+    "wer": [
+     -0.002043457530140999,
+     -0.14150943396226418,
+     0.13537906137184116
+    ],
+    "f1": [
+     -0.009626336832718962,
+     -0.13537906137184308,
+     0.10650005087368619
+    ]
+   },
+   "print-scan/pt": {
+    "cer": [
+     -0.007334988859821239,
+     -0.026538676579476266,
+     0.008122570178020014
+    ],
+    "wer": [
+     -0.10904847136427004,
+     -0.3089914566782894,
+     0.044014084507042306
+    ],
+    "f1": [
+     0.07654330682250787,
+     -0.04405286343612147,
+     0.2324181662973075
+    ]
+   },
+   "print-poor": {
+    "cer": [
+     -0.011790999643425509,
+     -0.022607920827481084,
+     -0.0012047647848434304
+    ],
+    "wer": [
+     -0.10909086762152065,
+     -0.20676690145599896,
+     -0.021071634600049793
+    ],
+    "f1": [
+     0.04501527127774807,
+     -0.02611890912121969,
+     0.12455977732597859
+    ]
+   },
+   "print-poor/de": {
+    "cer": [
+     -0.0002743378326601417,
+     -0.01335725877008316,
+     0.012808583104762877
+    ],
+    "wer": [
+     -0.001058736886052361,
+     -0.0827024706850498,
+     0.08058499691294507
+    ],
+    "f1": [
+     0.0030273599197307988,
+     -0.05458515283843113,
+     0.06366723259762352
+    ]
+   },
+   "print-poor/en": {
+    "cer": [
+     -0.013011181929874882,
+     -0.022711022850568363,
+     -0.003330668798294703
+    ],
+    "wer": [
+     -0.07121201894345908,
+     -0.1456666553664655,
+     -0.016600265604249653
+    ],
+    "f1": [
+     0.06250687115084474,
+     0.016600265604250097,
+     0.12664834175943795
+    ]
+   },
+   "print-poor/es": {
+    "cer": [
+     -0.03292536672693009,
+     -0.04931434313500875,
+     -0.016292613692746177
+    ],
+    "wer": [
+     -0.2414424828348949,
+     -0.3558458130127548,
+     -0.118030857519697
+    ],
+    "f1": [
+     -0.003985363144090925,
+     -0.12048952234845522,
+     0.12113261315734825
+    ]
+   },
+   "print-poor/fr": {
+    "cer": [
+     0.022717403057277964,
+     0.004172229639519354,
+     0.04507612375769546
+    ],
+    "wer": [
+     0.1525879388906956,
+     0.0583203732503888,
+     0.2789094789659728
+    ],
+    "f1": [
+     -0.12057647951335149,
+     -0.2543855785320819,
+     -0.0197628458498027
+    ]
+   },
+   "print-poor/pt": {
+    "cer": [
+     -0.03546151478494039,
+     -0.06399440709817625,
+     -0.00825354902608122
+    ],
+    "wer": [
+     -0.3843290383338925,
+     -0.6949878843076843,
+     -0.09416195856873832
+    ],
+    "f1": [
+     0.2841039679756072,
+     0.0766452138270921,
+     0.5440891782615509
+    ]
+   },
+   "forms-pt": {
+    "f1": [
+     0.32207870574536995,
+     0.1066812509737011,
+     0.5380486939843042
+    ]
+   },
+   "forms-es": {
+    "f1": [
+     0.3189983542747242,
+     0.16304215726473822,
+     0.49098791987064005
+    ]
+   },
+   "forms-fr": {
+    "f1": [
+     0.17561365842188054,
+     -0.09792821102940291,
+     0.4774282776793923
+    ]
+   },
+   "forms-de": {
+    "f1": [
+     0.46559976298256117,
+     0.15692042164339676,
+     0.8448755723356264
+    ]
+   },
+   "forms-it": {
+    "f1": [
+     0.3566328404528826,
+     0.16465517352564848,
+     0.5775221022608943
+    ]
+   },
+   "forms-en": {
+    "f1": [
+     0.5093733464571073,
+     0.1541993604056662,
+     0.9186816537032092
+    ]
+   }
+  },
+  "after card-sumo-fp32": {
+   "print-clean": {
+    "cer": [
+     0.0021811552237226647,
+     -0.0009556207973184912,
+     0.005398811312043214
+    ],
+    "wer": [
+     0.017020589966023448,
+     -0.005070869990224802,
+     0.043569276614533844
+    ],
+    "f1": [
+     -0.015720216792137264,
+     -0.035469442448094315,
+     0.0
+    ]
+   },
+   "print-clean/de": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print": {
+    "cer": [
+     -0.006382387402611572,
+     -0.014391529754899825,
+     -8.695219744504846e-05
+    ],
+    "wer": [
+     -0.005133393435247321,
+     -0.020714500029585088,
+     0.011037331441881276
+    ],
+    "f1": [
+     0.002472737669554448,
+     -0.008773023571055163,
+     0.013586919932819231
+    ]
+   },
+   "print/de": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-clean/en": {
+    "cer": [
+     0.003708098487095815,
+     0.0,
+     0.011124295461287445
+    ],
+    "wer": [
+     0.020938023450586263,
+     0.0,
+     0.06281407035175879
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print/en": {
+    "cer": [
+     -0.0010470721937991118,
+     -0.00684931506849315,
+     0.003708098487095815
+    ],
+    "wer": [
+     0.0005393617581294757,
+     -0.01878057641806836,
+     0.020938023450586263
+    ],
+    "f1": [
+     0.006439979392065827,
+     0.0,
+     0.019319938176197482
+    ]
+   },
+   "print-clean/es": {
+    "cer": [
+     0.00347222222222221,
+     0.0,
+     0.01041666666666663
+    ],
+    "wer": [
+     0.019968051118210872,
+     0.0,
+     0.05990415335463262
+    ],
+    "f1": [
+     -0.020145044319098915,
+     -0.060435132957296744,
+     0.0
+    ]
+   },
+   "print/es": {
+    "cer": [
+     -0.023008397666818087,
+     -0.05475634945441991,
+     0.002283229257357867
+    ],
+    "wer": [
+     -0.022151410030112884,
+     -0.07583790477156897,
+     0.026446208667002463
+    ],
+    "f1": [
+     0.02652914626916451,
+     -0.006715014773032972,
+     0.06539315896129476
+    ]
+   },
+   "print-clean/fr": {
+    "cer": [
+     -0.0001722683200467666,
+     -0.012470901230462256,
+     0.011954096270321957
+    ],
+    "wer": [
+     -5.0912349299381265e-05,
+     -0.07575757575757575,
+     0.0756048387096776
+    ],
+    "f1": [
+     -0.02520161290322598,
+     -0.07560483870967794,
+     0.0
+    ]
+   },
+   "print/fr": {
+    "cer": [
+     -0.007718498373326843,
+     -0.024092163657926564,
+     0.0036929382653073397
+    ],
+    "wer": [
+     -0.010520789475256786,
+     -0.044425066015012754,
+     0.02338348706449918
+    ],
+    "f1": [
+     -0.010419466753582185,
+     -0.034021917791492065,
+     0.009126965353015493
+    ]
+   },
+   "print-clean/pt": {
+    "cer": [
+     0.0038977237293420647,
+     0.0,
+     0.011693171188026194
+    ],
+    "wer": [
+     0.04424778761061948,
+     0.0,
+     0.13274336283185845
+    ],
+    "f1": [
+     -0.03325442673836143,
+     -0.0997632802150843,
+     0.0
+    ]
+   },
+   "print/pt": {
+    "cer": [
+     -0.0001379687791138185,
+     -0.006794821265508239,
+     0.006553080563131114
+    ],
+    "wer": [
+     0.0064658705710036,
+     -0.032599260054766405,
+     0.052046160471383725
+    ],
+    "f1": [
+     -0.010185970559875912,
+     -0.04059010748953481,
+     0.016469038208169213
+    ]
+   },
+   "print-scan": {
+    "cer": [
+     -0.0016248097164254815,
+     -0.005920327043965887,
+     0.002157786061120735
+    ],
+    "wer": [
+     -0.001600897855112087,
+     -0.023215107529837735,
+     0.02186655784081855
+    ],
+    "f1": [
+     0.009015836772447373,
+     -0.008385772938855696,
+     0.027254883599534808
+    ]
+   },
+   "print-scan/de": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-scan/en": {
+    "cer": [
+     -0.00684931506849315,
+     -0.02054794520547945,
+     0.0
+    ],
+    "wer": [
+     -0.019319938176197836,
+     -0.05795981452859351,
+     0.0
+    ],
+    "f1": [
+     0.019319938176197482,
+     0.0,
+     0.057959814528592446
+    ]
+   },
+   "print-scan/es": {
+    "cer": [
+     -0.0008785780320348865,
+     -0.012768130745658834,
+     0.010132396649554174
+    ],
+    "wer": [
+     0.014011963959369291,
+     -0.06793478260869565,
+     0.10997067448680353
+    ],
+    "f1": [
+     0.023062730627305683,
+     0.0,
+     0.06918819188191705
+    ]
+   },
+   "print-scan/fr": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-scan/pt": {
+    "cer": [
+     -0.0003961554815993702,
+     -0.01289989680082559,
+     0.01171143035602748
+    ],
+    "wer": [
+     -0.002696515058731891,
+     -0.07411067193675897,
+     0.06602112676056329
+    ],
+    "f1": [
+     0.002696515058733695,
+     -0.06602112676056038,
+     0.07411067193676146
+    ]
+   },
+   "print-poor": {
+    "cer": [
+     -0.0197035077151319,
+     -0.04338103926328442,
+     -0.0009019620996938056
+    ],
+    "wer": [
+     -0.03081987241665332,
+     -0.0681524471874803,
+     0.0013531743036138883
+    ],
+    "f1": [
+     0.014122593028353236,
+     -0.005160804548912878,
+     0.03921201315229581
+    ]
+   },
+   "print-poor/de": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-poor/en": {
+    "cer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "wer": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "print-poor/es": {
+    "cer": [
+     -0.07161883719064159,
+     -0.1646090534979424,
+     0.0
+    ],
+    "wer": [
+     -0.10043424516791882,
+     -0.24009904963719253,
+     0.0
+    ],
+    "f1": [
+     0.07666975249928676,
+     0.0,
+     0.1823696177319558
+    ]
+   },
+   "print-poor/fr": {
+    "cer": [
+     -0.022983226799933764,
+     -0.07155788527073079,
+     0.007221259387637203
+    ],
+    "wer": [
+     -0.031511456076470976,
+     -0.10685492596002631,
+     0.03949447077409163
+    ],
+    "f1": [
+     -0.006056787357520577,
+     -0.05924170616113145,
+     0.04107134408856972
+    ]
+   },
+   "print-poor/pt": {
+    "cer": [
+     -0.00391547458508415,
+     -0.016177621698189842,
+     0.008405760741029611
+    ],
+    "wer": [
+     -0.022153660838876793,
+     -0.09259846567805952,
+     0.0483794760439914
+    ],
+    "f1": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "forms-pt": {
+    "f1": [
+     0.11154870701779672,
+     -0.10012863623577087,
+     0.32532899925303693
+    ]
+   },
+   "forms-es": {
+    "f1": [
+     0.15192544416189407,
+     0.025523433401574126,
+     0.28419607854818196
+    ]
+   },
+   "forms-fr": {
+    "f1": [
+     0.20553599563581856,
+     -0.005456604950292145,
+     0.44213731709408394
+    ]
+   },
+   "forms-de": {
+    "f1": [
+     0.14047413385575624,
+     -0.09300640402007866,
+     0.3707163450441145
+    ]
+   },
+   "forms-it": {
+    "f1": [
+     0.19525891919469587,
+     0.07378907516578516,
+     0.323071884410661
+    ]
+   },
+   "forms-en": {
+    "f1": [
+     0.2700002145900656,
+     0.060876122699232635,
+     0.4810083210024177
+    ]
+   }
+  }
+ },
+ "same": {
+  "after vs before, current": 228,
+  "after vs before, sumo-fp32": 133,
+  "after vs before, card-current": 302,
+  "after vs before, card-sumo-fp32": 266,
+  "before current: processor vs card": 278,
+  "before sumo-fp32: processor vs card": 239,
+  "after current: processor vs card": 9,
+  "after sumo-fp32: processor vs card": 5
+ },
+ "time": {
+  "before current": {
+   "rec_ms": [
+    223.64445,
+    433.37340999999964,
+    236.66192238095238
+   ],
+   "det_ms": [
+    133.2027,
+    162.45323499999995,
+    124.78010666666668
+   ],
+   "page_ms": [
+    385.67065,
+    632.6688999999999,
+    386.58311714285713
+   ]
+  },
+  "before sumo-fp32": {
+   "rec_ms": [
+    132.52225,
+    238.18546499999997,
+    137.33801476190476
+   ],
+   "det_ms": [
+    132.78355,
+    162.23794,
+    124.28221142857143
+   ],
+   "page_ms": [
+    292.35965,
+    419.8469649999999,
+    286.48861666666676
+   ]
+  },
+  "before card-current": {
+   "rec_ms": [
+    219.01055,
+    331.90423499999997,
+    207.93083000000001
+   ],
+   "det_ms": [
+    84.22655,
+    99.78507,
+    77.44268714285714
+   ],
+   "page_ms": [
+    322.119,
+    464.9390449999999,
+    310.91772142857144
+   ]
+  },
+  "before card-sumo-fp32": {
+   "rec_ms": [
+    115.51435,
+    198.17700999999997,
+    114.90473880952382
+   ],
+   "det_ms": [
+    80.84094999999999,
+    130.70680999999993,
+    80.92385261904762
+   ],
+   "page_ms": [
+    228.97625,
+    366.03228,
+    223.3433769047619
+   ]
+  },
+  "after current": {
+   "rec_ms": [
+    237.8403,
+    461.99230499999993,
+    248.64910238095237
+   ],
+   "det_ms": [
+    137.91375,
+    165.87831999999997,
+    126.96097071428574
+   ],
+   "page_ms": [
+    391.21614999999997,
+    667.4365099999999,
+    400.8456102380952
+   ]
+  },
+  "after sumo-fp32": {
+   "rec_ms": [
+    143.30329999999998,
+    253.056145,
+    145.90040738095237
+   ],
+   "det_ms": [
+    132.10635000000002,
+    159.159005,
+    124.79991095238096
+   ],
+   "page_ms": [
+    306.6024,
+    431.33078,
+    295.25437047619045
+   ]
+  },
+  "after card-current": {
+   "rec_ms": [
+    216.65474999999998,
+    345.033465,
+    209.3931480952381
+   ],
+   "det_ms": [
+    80.76185,
+    93.462985,
+    74.69390976190476
+   ],
+   "page_ms": [
+    322.4624,
+    461.9501499999999,
+    309.63560428571424
+   ]
+  },
+  "after card-sumo-fp32": {
+   "rec_ms": [
+    116.86745,
+    203.83241999999998,
+    115.69309785714286
+   ],
+   "det_ms": [
+    75.4208,
+    112.88993999999998,
+    73.50155047619047
+   ],
+   "page_ms": [
+    218.66604999999998,
+    340.515455,
+    215.92832523809525
+   ]
+  }
+ }
+}
