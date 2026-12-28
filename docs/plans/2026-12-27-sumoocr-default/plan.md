@@ -386,6 +386,8 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-28 — llm:claude-opus-5-6 — The update was tried in the real app before the release, with the files on a server on the same computer: it works, without a click, without
+  a network too, and no page was read again. The table is in [`update-check.md`](update-check.md). S4.2 stays open for the files on GitHub.
 - 2026-12-28 — llm:claude-opus-5-6 — S4.1 done, on a branch of its own that waits for the asset release. Of the nine packs only the one of OCR changes; its seven files have the hashes and sizes of the
   pack that the recipe builds. PP-OCRv6 tiny is the first entry of the list of replaced packs. `stage_pack --reuse` takes the files that are published already, because three packs have no recipe.
   The check of the release payload lists each address that the program contains, so `huggingface.co/docsumo/` is there now. 3,834 Rust tests and 767 of the frontend pass.
