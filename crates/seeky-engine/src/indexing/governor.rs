@@ -1372,9 +1372,9 @@ mod tests {
             .expect("full speed");
         assert!(status.allow_discrete_gpu);
         assert!(governor.hint().allow_discrete_gpu);
-        assert!(
-            governor.hint().indexing_max_batch_size
-                > GovernorHint::default().indexing_max_batch_size
+        assert_eq!(
+            governor.hint().indexing_max_batch_size,
+            GovernorHint::default().indexing_max_batch_size
         );
     }
 

@@ -2937,10 +2937,13 @@ mod tests {
         executor.sync_embedder_hint(embedder.as_ref(), default_hint);
         assert_eq!(embedder.hints.lock().unwrap().as_slice(), &[default_hint]);
 
-        // Switching to FullSpeed pushes the enlarged batch/thread hint.
+        // Switching to FullSpeed pushes its hint: more threads, the same batch.
         governor.set_mode(GovernorMode::FullSpeed).unwrap();
         let full_hint = governor.hint();
-        assert!(full_hint.indexing_max_batch_size > default_hint.indexing_max_batch_size);
+        assert_eq!(
+            full_hint.indexing_max_batch_size,
+            default_hint.indexing_max_batch_size
+        );
         executor.sync_embedder_hint(embedder.as_ref(), full_hint);
         assert_eq!(
             embedder.hints.lock().unwrap().as_slice(),
