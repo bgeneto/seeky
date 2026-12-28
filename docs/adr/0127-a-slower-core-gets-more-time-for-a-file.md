@@ -1,6 +1,6 @@
 # ADR-0127 — A file that is read on a slower core gets twice the time
 
-- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation)
+- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation); decision 3 superseded in part, for the drawing of a page for OCR, by [ADR-0128](0128-a-scanned-page-has-its-own-time-limit.md)
 - **Date:** 2026-12-27
 - **Supersedes in part:** [ADR-0058](0058-large-document-work-budgets.md) (decision 2, the deadline of a pass in the default mode)
 - **Related:** [ADR-0125](0125-the-default-is-economical-and-full-speed-is-fast.md), SPEC-0008-R10, SPEC-0007-R77, plan `2026-12-27-economical-and-full-speed-modes` (decision D8)

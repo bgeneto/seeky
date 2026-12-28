@@ -48,8 +48,8 @@ pub use energy::{
 };
 pub use governor::{Governor, HostCpu, MemoryGauge, MemorySnapshot, PowerStatus, UnknownMemory};
 pub use ingress::{FileClass, class_of_ext, class_of_rel_path};
-pub(crate) use lanes::LANE_POLL;
 pub use lanes::{EmbedderSource, FileLaneExecutor, embedding_input};
+pub(crate) use lanes::{LANE_POLL, page_time};
 pub use lock::{InstanceLock, InstanceLockError};
 pub use ocr::OcrAvailabilitySignal;
 pub use ocr::{

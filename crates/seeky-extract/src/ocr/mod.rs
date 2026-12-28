@@ -3,31 +3,31 @@
 //!
 //! Candidate marking stays derived. Decoding and rasterization live here so
 //! the engine can hand one page image to an `OcrEngine` without this crate
-//! depending on `seeky-infer`. Outcome enums match SPEC-0009 §4.2; they live
-//! in this crate because this slice cannot edit `seeky-core`.
+//! depending on `seeky-infer`. The outcome enums of SPEC-0009 §4.2 live in
+//! `seeky-core` and are re-exported here.
 
-mod guard;
 pub(crate) mod image;
+mod outcome;
 mod pdfium;
+mod pdfium_draw;
 mod raster;
 mod relevance;
 pub(crate) mod tiff;
 
 use seeky_core::ExtractError;
 
-pub use guard::{
-    BoundedDecodeError, LanguageDecision, OcrClock, OcrFailure, OcrFileOutcome, OcrGuard,
-    OcrMemoryGauge, OcrPageOutcome, OcrStop, OcrUnavailableReason, decide_language,
-    decode_image_bounded, fold_page_outcomes, run_bounded_raster,
-};
 pub use image::{
     ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file,
     decode_image_for_recognition, image_page_count, image_page_count_of, probe_image_dimensions,
 };
+pub use outcome::{
+    LanguageDecision, OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrUnavailableReason,
+    decide_language, fold_page_outcomes,
+};
 pub use pdfium::PdfiumRasterizer;
 pub use raster::{
     OcrRasterConfig, PageImage, PageRasterizer, RasterAttempt, RasterError, RasterRequest,
-    pixels_for_points, rasterize_candidates,
+    USUAL_PAGE_TIME, pixels_for_points, rasterize_candidates,
 };
 pub use relevance::is_relevant_image_ocr_text;
 
