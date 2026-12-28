@@ -21,7 +21,7 @@ lines, the oldest released versions move to
 
 ### Added
 
-- When an update of Seeky comes with a newer OCR pack and OCR is on, Seeky downloads it by itself, checks that it reads a page, and changes to it. The old pack keeps working until then, no file is read again, and **Settings › Optional packs** shows the state.
+- When an update of Seeky comes with a newer OCR pack and OCR is on, Seeky downloads it by itself, checks that it reads a page, and changes to it. The old pack keeps working until then, no file is read again, and **Settings › Optional packs** shows the state. If you had run the speed test, its OCR part runs once more by itself for the new model, so OCR stays on the faster processor.
 - For developers: `seeky-bench ocr --text-dir` writes the recognized text of public test pages, and `ocr_compare` in `tools/model-export` scores OCR models on 420 pages in six languages. The [first report](docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md) recommends SumoOCR tiny in FP32; the model that ships has not changed.
 - For developers: the energy tool waits until the graphics card is at rest. The energy of the card in the [report on the speed modes](docs/benchmarks/results/2026-12-27-indexing-modes/report.md) was too small and is corrected; the decisions stay.
 - For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.

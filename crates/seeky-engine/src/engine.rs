@@ -304,6 +304,19 @@ enum Background {
 pub type MakeRegistry =
     Box<dyn Fn(Arc<dyn seeky_core::InferEventSink>) -> ModelRegistry + Send + Sync>;
 
+/// Measures the parts of the speed test that it is given the folders of: the
+/// text model, the reranker, and the OCR pack.
+#[doc(hidden)]
+pub type MeasureProviders = Box<
+    dyn Fn(
+            Option<&Path>,
+            Option<&Path>,
+            Option<&Path>,
+        ) -> seeky_infer::Result<seeky_core::ProviderBenchmarkReport>
+        + Send
+        + Sync,
+>;
+
 /// What a hardware-free test puts in the place of the real thing.
 #[doc(hidden)]
 #[derive(Default)]
@@ -315,6 +328,8 @@ pub struct StandIns {
     /// Loads the OCR pack of a folder, for the lane and for the proof of a new
     /// pack (SPEC-0013-R49).
     pub ocr_packs: Option<crate::OpenOcrPack>,
+    /// Stands in for the measurements of the speed test (SPEC-0012-R72).
+    pub speed_test: Option<MeasureProviders>,
     pub extraction: Option<Arc<dyn ExtractionService>>,
     /// The volume of the index, and the hooks of its store.
     pub volume: Option<(Arc<dyn seeky_store::DiskSpace>, seeky_store::TestHooks)>,
@@ -677,6 +692,7 @@ struct Inner {
     ocr_dir: RwLock<Option<PathBuf>>,
     /// The made-up OCR packs of a test.
     ocr_packs: Option<crate::OpenOcrPack>,
+    speed_test: Option<MeasureProviders>,
     /// Who installs, repairs, or removes now (SPEC-0013-R50).
     installations: Arc<Installations>,
     /// Updates of the OCR pack that are under way.
@@ -3301,7 +3317,6 @@ fn has_webgpu(state: &Inner) -> bool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SpeedTest {
     Whole,
-    #[allow(dead_code)] // S2.4 runs it
     Ocr,
 }
 
@@ -3753,6 +3768,7 @@ impl Engine {
             models,
             ocr: injected_ocr,
             ocr_packs,
+            speed_test,
             extraction: injected_extraction,
             volume,
             stop_limit,
@@ -4196,6 +4212,7 @@ impl Engine {
             ocr_enabled: AtomicBool::new(ocr_enabled),
             ocr_dir: RwLock::new(None),
             ocr_packs,
+            speed_test,
             installations: Arc::new(Installations::default()),
             ocr_updates: AtomicUsize::new(0),
             preview: crate::preview::PreviewWorker::new(),
@@ -4621,6 +4638,8 @@ impl Engine {
         self.notify_model_assets_changed();
         // SPEC-0013-R50: once after each start.
         ocr_update::start(&self.inner);
+        // SPEC-0012-R72: a test that an earlier run of the app left due.
+        ocr_measurement::start(&self.inner);
     }
 
     /// Where the update of a replaced OCR pack stands (SPEC-0014-R157).
@@ -5312,12 +5331,19 @@ impl Engine {
             release_lost_accelerator(&self.inner);
             registry.retry_refused_providers();
         }
-        let measured = registry.benchmark_providers(
-            embedder_dir.as_deref(),
-            reranker_dir.as_deref(),
-            ocr_dir.as_deref(),
-            min_improvement,
-        );
+        let measured = match &self.inner.speed_test {
+            Some(measure) => measure(
+                embedder_dir.as_deref(),
+                reranker_dir.as_deref(),
+                ocr_dir.as_deref(),
+            ),
+            None => registry.benchmark_providers(
+                embedder_dir.as_deref(),
+                reranker_dir.as_deref(),
+                ocr_dir.as_deref(),
+                min_improvement,
+            ),
+        };
         crate::diagnostics::benchmark_contended(contended);
         if self.inner.calibration_epoch.load(Ordering::SeqCst) != epoch {
             // The user discarded calibration while the probes were running
@@ -5722,6 +5748,7 @@ impl Engine {
             }
             if !was_enabled {
                 ocr_update::start(&self.inner);
+                ocr_measurement::start(&self.inner);
             }
         }
         Ok(enabled)
@@ -6008,13 +6035,10 @@ impl Engine {
         // never fail the runtime, the embedder, or OCR.
         let (cpu_set, companion) = split_webgpu_companion(&plan);
         let sink = link.operation_sink(ProvisionOperation::FirstRun);
-        let ocr_before = named_ocr_dir(&self.inner);
+        let ocr_before = ocr_measurement::PackInUse::now(&self.inner);
         let outcome = link.apply_default_set(&cpu_set, &sink);
-        // SPEC-0013-R49: a running pass ends with the old OCR model, and the next
-        // one loads the new one. Also after an apply that failed late.
-        if named_ocr_dir(&self.inner) != ocr_before {
-            release_ocr_engine(&self.inner);
-        }
+        // SPEC-0013-R49, SPEC-0012-R72. Also after an apply that failed late.
+        ocr_before.replaced(&self.inner);
         let outcome =
             outcome.map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
         if let Some(companion) = companion {
@@ -9900,6 +9924,7 @@ fn attach_benchmark_context(
     report.routing = routing;
 }
 
+mod ocr_measurement;
 mod ocr_update;
 pub use ocr_update::OcrUpdate;
 

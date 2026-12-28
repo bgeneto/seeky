@@ -1,9 +1,10 @@
 //! A replaced OCR pack that is in use is updated by itself (SPEC-0013-R50,
 //! ADR-0131): after a start and when OCR is turned on, once, with no timer.
 
+use super::ocr_measurement::PackInUse;
 use super::{
     Arc, Background, CancelToken, Engine, EngineError, Inner, Ordering, ProvisioningLink, Result,
-    load_installed_ocr, named_ocr_dir, provider_profile, provisioning, release_ocr_engine,
+    load_installed_ocr, provider_profile, provisioning,
 };
 use seeky_provision::{
     OcrUpdateDue, ProvisionEvent, ProvisionEventSink, ProvisionOperation, TargetProfile,
@@ -138,7 +139,7 @@ fn run(state: &Weak<Inner>, link: &ProvisioningLink, cancel: &CancelToken) -> Re
     let Some(engine) = state.upgrade() else {
         return Ok(());
     };
-    let before = named_ocr_dir(&engine);
+    let before = PackInUse::now(&engine);
     let profile = profile(&engine);
     drop(engine);
     let sink = NoFailure(link.operation_sink(ProvisionOperation::OcrUpdate));
@@ -146,13 +147,10 @@ fn run(state: &Weak<Inner>, link: &ProvisioningLink, cancel: &CancelToken) -> Re
         .plan_ocr_update(&profile)
         .and_then(|plan| link.apply_ocr_update(&plan, &sink, cancel));
     if let Some(engine) = state.upgrade()
-        && named_ocr_dir(&engine) != before
+        && before.replaced(&engine)
+        && let Err(error) = load_installed_ocr(&engine, false)
     {
-        // As after the first run: a running pass ends with the old model.
-        release_ocr_engine(&engine);
-        if let Err(error) = load_installed_ocr(&engine, false) {
-            tracing::warn!(error = %error, "the installed OCR pack could not be loaded");
-        }
+        tracing::warn!(error = %error, "the installed OCR pack could not be loaded");
     }
     match outcome {
         Ok(outcome) => {

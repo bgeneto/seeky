@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S2.4, and beside it the measurement of S3.3, which runs again with S3.5 in both programs. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** the measurement of S3.3, which runs again with S3.5 in both programs. Wave 2 is done. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change --test ocr_pack_update`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -163,7 +163,7 @@ compares all rows). The two replaced tests state the rule that ADR-0129 ends; th
   waits only for the short change of the pack; the update waits for what the user started
 - [x] S2.3 The update by itself: after the start and when OCR is turned on, under the conditions of ADR-0131, once for each start
 - [x] S2.10 The OCR part of the speed test can run alone, with the same guard, lock, and limits; no change for the whole test
-- [ ] S2.4 It runs once after a replacement, when the old model had a measurement
+- [x] S2.4 It runs once after a replacement, when the old model had a measurement
 - [x] S2.5 The interface: the card for the first installation does not appear for a replaced pack; Settings shows the OCR pack as
   installed, being updated, or with an update that waits, with a button that also tries a refused pack again. en and pt. The user guide says what is downloaded and when,
   and the sentence "Optional components download only when you choose to install them" (`settings.packs.note`) gets the exception
@@ -376,6 +376,9 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-28 — llm:claude-opus-5-6 — S2.4 done; SPEC-0012-R72 is Implemented and Wave 2 complete. A small file beside the measurements says that the test is due. It goes
+  before the test begins, so a crash or a failure never repeats it, and an end of the app before it leaves it for the next start. Not covered by a test: the end of the app
+  during the test, which behaves as in the manual one.
 - 2026-12-28 — llm:claude-opus-5-6 — S2.10 done: the speed test takes the parts that it measures; without the text model it makes no session of it and leaves its records.
   Only the whole test tries refused providers again, because that is the retry of the user (SPEC-0012 §5.6).
 - 2026-12-27 — llm:claude-opus-5-6 — S3.5 done (D7), with SPEC-0009 v0.21 accepted at the second review: R9 had promised the same text on every platform, which was

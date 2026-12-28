@@ -14,14 +14,18 @@ use common::ocr::{CountingEmbedder, NoPressure};
 use common::{NoopEvents, TestDir, config, settle_class_changes, tiff_of, wait_until};
 use seeky_core::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetLicense,
-    AssetManifest, CancelToken, CpuIsaLevel, FileRole, GovernorMode, ImageInput, InferError,
-    LicenseStatus, OcrCapabilityIdentity, OcrEngine, OcrLine, OcrPageText, PlatformArch,
-    PlatformOs, PlatformReq, SearchRequest,
+    AssetManifest, CancelToken, CpuIsaLevel, EnergySample, FileRole, GovernorMode, ImageInput,
+    InferError, LicenseStatus, MEASUREMENT_SCHEMA_VERSION, OcrCapabilityIdentity, OcrEngine,
+    OcrLine, OcrPageText, PlatformArch, PlatformOs, PlatformReq, ProviderId, SearchRequest,
+    Workload, WorkloadMeasurement, WorkloadMetric,
 };
 use seeky_engine::indexing::{
     DocumentRasterizers, FakeClock, OcrLane, OcrPassHooks, OcrRunConfig, ReconcileScope,
 };
-use seeky_engine::{Engine, OcrUpdate, OpenOcrPack, ProvisioningLink, StandIns};
+use seeky_engine::{
+    Engine, MakeRegistry, MeasureProviders, OcrUpdate, OpenOcrPack, ProvisioningLink, StandIns,
+};
+use seeky_infer::ModelRegistry;
 use seeky_provision::{
     FreeSpaceProbe, GetRequest, GetResponse, HttpTransport, InstalledAssets, OcrPackProof, Proof,
     ProvisionConfig, ProvisionError, ProvisionEvent, ProvisionEventSink, ProvisionOperation,
@@ -38,6 +42,8 @@ use std::time::Duration;
 
 const BASE: &str = "https://assets.example.invalid/stable";
 const LIMIT: Duration = Duration::from_secs(120);
+/// How long a test watches for something that must not happen.
+const QUIET: Duration = Duration::from_millis(500);
 const OLD: &str = "old";
 const NEW: &str = "new";
 
@@ -83,6 +89,7 @@ impl Packs {
             }
             let name = std::fs::read_to_string(folder.join("model.json"))
                 .map_err(|error| InferError::Io(error.kind()))?;
+            let name = revision_of(&name).unwrap_or(name);
             packs.opened.lock().unwrap().push(name.clone());
             let behaves = packs
                 .behaves
@@ -308,12 +315,129 @@ impl OcrPackProof for AlwaysWorks {
     }
 }
 
+/// The revision of a `model.json` that is a manifest.
+fn revision_of(model_json: &str) -> Option<String> {
+    let manifest: serde_json::Value = serde_json::from_str(model_json).ok()?;
+    manifest["revision"].as_str().map(str::to_owned)
+}
+
+/// What stands in for the measurements of the speed test.
+struct Measure {
+    /// Per call: whether it was for OCR alone, and the model in the pack.
+    asked: Mutex<Vec<(bool, String)>>,
+    fails: AtomicBool,
+    done: Sender<()>,
+    ran: Mutex<Receiver<()>>,
+}
+
+impl Default for Measure {
+    fn default() -> Self {
+        let (done, ran) = channel();
+        Self {
+            asked: Mutex::new(Vec::new()),
+            fails: AtomicBool::new(false),
+            done,
+            ran: Mutex::new(ran),
+        }
+    }
+}
+
+impl Measure {
+    fn ran(&self) {
+        self.ran
+            .lock()
+            .unwrap()
+            .recv_timeout(LIMIT)
+            .expect("a measurement");
+    }
+
+    fn runs_within(&self, limit: Duration) -> bool {
+        self.ran.lock().unwrap().recv_timeout(limit).is_ok()
+    }
+
+    /// The calls since the last look.
+    fn asked(&self) -> Vec<(bool, String)> {
+        std::mem::take(&mut self.asked.lock().unwrap())
+    }
+
+    fn stand_in(self: &Arc<Self>, data: PathBuf) -> MeasureProviders {
+        let measure = Arc::clone(self);
+        Box::new(move |embedder, reranker, ocr| {
+            let pack = ocr.expect("an OCR pack to measure");
+            let model_json = std::fs::read_to_string(pack.join("model.json")).unwrap();
+            let revision = revision_of(&model_json).expect("a manifest");
+            let alone = embedder.is_none() && reranker.is_none();
+            measure
+                .asked
+                .lock()
+                .unwrap()
+                .push((alone, revision.clone()));
+            let fails = measure.fails.load(Ordering::SeqCst);
+            if !fails {
+                record(&data, &revision, ORT_OF_A_TEST);
+            }
+            measure.done.send(()).expect("the test waits");
+            if fails {
+                Err(InferError::NonFiniteOutput)
+            } else {
+                Ok(seeky_core::summarize_provider_benchmark(&[], 0.2, 0))
+            }
+        })
+    }
+}
+
+const ORT_OF_A_TEST: &str = "test";
+
+/// A registry as the one of the engine, on a computer with a graphics card.
+fn registry(data: &Path, events: Arc<dyn seeky_core::InferEventSink>) -> ModelRegistry {
+    let plugin = data.join("made-up-plugin");
+    std::fs::create_dir_all(data).unwrap();
+    std::fs::write(&plugin, b"made up").unwrap();
+    ModelRegistry::with_made_up_sessions(
+        data.join("cache").join("ort"),
+        events,
+        Arc::new(|_, _| Err(InferError::NonFiniteOutput)),
+    )
+    .with_made_up_card(&plugin)
+}
+
+/// Leave a measurement of `revision`, taken with the runtime `ort`.
+fn record(data: &Path, revision: &str, ort: &str) {
+    let registry = registry(data, Arc::new(seeky_core::NoopEventSink));
+    registry
+        .record_measurement(WorkloadMeasurement {
+            schema_version: MEASUREMENT_SCHEMA_VERSION,
+            provider: ProviderId::cpu(),
+            workload: Workload::Indexing,
+            model_revision: revision.to_owned(),
+            variant_id: "fp32-cpu".to_owned(),
+            ort_version: ort.to_owned(),
+            device_fingerprint: registry.device_fingerprint().to_owned(),
+            driver_version: None,
+            metric: WorkloadMetric::IndexingThroughput {
+                items_per_second: 1.0,
+            },
+            peak_rss_bytes: None,
+            energy: EnergySample {
+                microjoules_per_item: None,
+            },
+            measured_at_unix_s: 1,
+            spread: None,
+            samples: 3,
+            capped: false,
+        })
+        .expect("record");
+}
+
 /// A computer with its data folder, the source, and the OCR packs.
 struct Computer {
     dir: TestDir,
     source: Arc<Source>,
     packs: Arc<Packs>,
     events: Arc<Events>,
+    measure: Arc<Measure>,
+    /// Whether the engine can be asked for measurements.
+    measurable: bool,
 }
 
 impl Computer {
@@ -323,7 +447,49 @@ impl Computer {
             source: Arc::new(Source::default()),
             packs: Arc::new(Packs::default()),
             events: Arc::new(Events::default()),
+            measure: Arc::default(),
+            measurable: false,
         }
+    }
+
+    fn data(&self) -> PathBuf {
+        config(&self.dir).data_dir
+    }
+
+    /// The file that says that a measurement is due.
+    fn marker(&self) -> PathBuf {
+        self.data()
+            .join("cache")
+            .join("providers")
+            .join("ocr-measurement-due.json")
+    }
+
+    /// A pack whose `model.json` is a manifest, so that its model can be told
+    /// from another one.
+    fn measurable_pack(&self, name: &str) -> AssetEntry {
+        let fixture = common::write_reranker_fixture(&self.dir).expect("fixture");
+        let manifest = std::fs::read(fixture.join("model.json")).unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        manifest["revision"] = name.into();
+        let manifest = serde_json::to_vec(&manifest).unwrap();
+        self.asset(
+            &format!("ocr/example-{name}/1"),
+            AssetClass::OcrPack,
+            &[
+                (FileRole::ModelJson, "model.json", &manifest),
+                (FileRole::Onnx, "rec.onnx", format!("{name} rec").as_bytes()),
+            ],
+        )
+    }
+
+    fn graphics_pack(&self) -> AssetEntry {
+        let mut pack = self.asset(
+            "ep/webgpu/example/1",
+            AssetClass::ExecutionProvider,
+            &[(FileRole::RuntimeLib, "plugin.dll", b"made up plugin")],
+        );
+        pack.provider = "webgpu".to_owned();
+        pack
     }
 
     /// An asset whose files the source serves.
@@ -482,15 +648,22 @@ impl Computer {
             Arc::new(|| GovernorMode::Default),
             OcrPassHooks::default(),
         ));
+        let mut stand_ins = StandIns {
+            embedder: Some(Arc::new(CountingEmbedder::new())),
+            ocr: Some(lane),
+            ocr_packs: Some(self.packs.opener()),
+            ..StandIns::default()
+        };
+        if self.measurable {
+            let data = self.data();
+            let make: MakeRegistry = Box::new(move |events| registry(&data, events));
+            stand_ins.models = Some((self.dir.join("no-text-model"), make));
+            stand_ins.speed_test = Some(self.measure.stand_in(self.data()));
+        }
         let engine = Engine::open_with_stand_ins_for_test(
             config(&self.dir),
             Arc::new(NoopEvents),
-            StandIns {
-                embedder: Some(Arc::new(CountingEmbedder::new())),
-                ocr: Some(lane),
-                ocr_packs: Some(self.packs.opener()),
-                ..StandIns::default()
-            },
+            stand_ins,
         )
         .expect("open the engine");
         engine.set_ocr_enabled(true).expect("OCR on");
@@ -708,6 +881,7 @@ struct Replaced {
     old: AssetEntry,
     new: AssetEntry,
     runtime: AssetEntry,
+    graphics: Option<AssetEntry>,
 }
 
 /// The files of the new pack, as the source names them.
@@ -733,11 +907,45 @@ impl Replaced {
             old,
             new,
             runtime,
+            graphics: None,
+        }
+    }
+
+    /// As [`Replaced::new`], on an engine that can be asked for measurements,
+    /// with the graphics pack or without it.
+    fn measurable(name: &str, graphics: bool) -> Self {
+        let mut computer = Computer::new(name);
+        computer.measurable = true;
+        let old = computer.measurable_pack(OLD);
+        let runtime = computer.runtime("1");
+        computer.install(vec![runtime.clone(), old.clone()]);
+        let graphics = graphics.then(|| computer.graphics_pack());
+        if let Some(pack) = &graphics {
+            let provisioner =
+                computer.provisioner(vec![runtime.clone(), old.clone(), pack.clone()], Vec::new());
+            let manifest = provisioner.manifest().expect("loaded");
+            let profile =
+                TargetProfile::cpu(PlatformOs::Windows, PlatformArch::X86_64, CpuIsaLevel::Avx2);
+            let plan = provisioner
+                .plan_pack(&manifest, &profile, "webgpu")
+                .expect("plan");
+            provisioner.apply(&plan, &()).expect("apply");
+        }
+        let new = computer.measurable_pack(NEW);
+        computer.source.asked();
+        Self {
+            computer,
+            old,
+            new,
+            runtime,
+            graphics,
         }
     }
 
     fn manifest(&self) -> Vec<AssetEntry> {
-        vec![self.runtime.clone(), self.new.clone()]
+        let mut assets = vec![self.runtime.clone(), self.new.clone()];
+        assets.extend(self.graphics.clone());
+        assets
     }
 
     fn start(&self) -> Engine {
@@ -1140,6 +1348,155 @@ fn a_replaced_ocr_pack_shows_no_first_installation_card() {
     let complete = engine.plan_first_run().expect("the plan");
     assert_eq!(complete.download_count, 0);
     engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0012-R72
+#[test]
+fn a_new_ocr_model_is_measured_once_when_the_old_one_was() {
+    let replaced = Replaced::measurable("ocr-measure-once", true);
+    let data = replaced.computer.data();
+    record(&data, OLD, ORT_OF_A_TEST);
+    let engine = replaced.start();
+    replaced.updated();
+    replaced.computer.measure.ran();
+
+    let asked = replaced.computer.measure.asked();
+    assert_eq!(asked, [(true, NEW.to_owned())]);
+    assert!(!replaced.computer.marker().exists());
+    assert_eq!(replaced.computer.scan_is_read_by(&engine, 0), NEW);
+    // Nothing is left to do, at this start and at the next.
+    engine.set_ocr_enabled(false).expect("OCR off");
+    engine.set_ocr_enabled(true).expect("OCR on");
+    assert!(!replaced.computer.marker().exists());
+    engine.shutdown().expect("shutdown");
+    let engine = replaced.start();
+    assert!(replaced.computer.measure.asked().is_empty());
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0012-R72
+#[test]
+fn a_new_ocr_model_is_not_measured_when_the_old_one_was_not() {
+    // No record, and records that another runtime took (SPEC-0012-R63) or that
+    // are of another model. With OCR off a test that is due stays written down.
+    for (name, records) in [
+        ("ocr-measure-never", &[][..]),
+        (
+            "ocr-measure-other",
+            &[(OLD, "another runtime"), ("third", ORT_OF_A_TEST)][..],
+        ),
+    ] {
+        let replaced = Replaced::measurable(name, true);
+        for (revision, ort) in records {
+            record(&replaced.computer.data(), revision, ort);
+        }
+        let engine = replaced.computer.open();
+        engine.set_ocr_enabled(false).expect("OCR off");
+        replaced.attach(&engine);
+        engine.apply_first_run().expect("the download");
+
+        assert_eq!(replaced.installed(), NEW);
+        assert!(!replaced.computer.marker().exists(), "{name}");
+        engine.shutdown().expect("shutdown");
+    }
+    // No graphics pack, and a record of the new model that is there already:
+    // the test is not due any more.
+    for (name, graphics, measured) in [
+        ("ocr-measure-no-card", false, &[OLD][..]),
+        ("ocr-measure-done", true, &[OLD, NEW][..]),
+    ] {
+        let replaced = Replaced::measurable(name, graphics);
+        for revision in measured {
+            record(&replaced.computer.data(), revision, ORT_OF_A_TEST);
+        }
+        let engine = replaced.start();
+        replaced.updated();
+
+        assert!(
+            wait_until(|| !replaced.computer.marker().exists()),
+            "{name}"
+        );
+        // It would follow the removal within a moment.
+        assert!(!replaced.computer.measure.runs_within(QUIET), "{name}");
+        engine.shutdown().expect("shutdown");
+    }
+}
+
+// SPEC-0012-R72
+#[test]
+fn a_waiting_ocr_measurement_runs_when_ocr_is_turned_on_or_at_the_next_start() {
+    let replaced = Replaced::measurable("ocr-measure-waits", true);
+    let data = replaced.computer.data();
+    record(&data, OLD, ORT_OF_A_TEST);
+    let engine = replaced.computer.open();
+    engine.set_ocr_enabled(false).expect("OCR off");
+    replaced.attach(&engine);
+    engine.apply_first_run().expect("the download");
+    assert_eq!(replaced.installed(), NEW);
+    let due = std::fs::read(replaced.computer.marker()).expect("the test is due");
+    assert!(replaced.computer.measure.asked().is_empty());
+
+    engine.set_ocr_enabled(true).expect("OCR on");
+    replaced.computer.measure.ran();
+    assert_eq!(replaced.computer.measure.asked(), [(true, NEW.to_owned())]);
+    assert!(!replaced.computer.marker().exists());
+    engine.shutdown().expect("shutdown");
+
+    // As after an app that ended before the test began.
+    std::fs::write(replaced.computer.marker(), due).unwrap();
+    std::fs::remove_file(
+        replaced
+            .computer
+            .marker()
+            .with_file_name("measurements.json"),
+    )
+    .expect("the table");
+    record(&data, OLD, ORT_OF_A_TEST);
+    let engine = replaced.start();
+    replaced.computer.measure.ran();
+    assert_eq!(replaced.computer.measure.asked(), [(true, NEW.to_owned())]);
+    assert!(!replaced.computer.marker().exists());
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0012-R72
+#[test]
+fn a_failed_ocr_measurement_is_not_repeated() {
+    let replaced = Replaced::measurable("ocr-measure-fails", true);
+    record(&replaced.computer.data(), OLD, ORT_OF_A_TEST);
+    replaced
+        .computer
+        .measure
+        .fails
+        .store(true, Ordering::SeqCst);
+    let engine = replaced.start();
+    replaced.updated();
+    replaced.computer.measure.ran();
+
+    assert_eq!(replaced.computer.measure.asked().len(), 1);
+    assert!(!replaced.computer.marker().exists());
+    assert_eq!(replaced.computer.scan_is_read_by(&engine, 0), NEW);
+    engine.shutdown().expect("shutdown");
+    let engine = replaced.start();
+    assert!(!replaced.computer.marker().exists());
+    assert!(replaced.computer.measure.asked().is_empty());
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0012-R72
+#[test]
+fn a_broken_ocr_measurement_marker_counts_as_none() {
+    let replaced = Replaced::measurable("ocr-measure-broken", true);
+    replaced.computer.install(replaced.manifest());
+    let marker = replaced.computer.marker();
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    for broken in ["", "{", "{\"schema_version\":2}"] {
+        std::fs::write(&marker, broken).unwrap();
+        let engine = replaced.start();
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), broken);
+        assert!(replaced.computer.measure.asked().is_empty());
+        engine.shutdown().expect("shutdown");
+    }
 }
 
 /// Wait for idle lanes.
