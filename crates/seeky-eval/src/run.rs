@@ -543,6 +543,8 @@ mod tests {
     #[test]
     fn trec_reader_never_panics_on_arbitrary_bytes() {
         let dataset = fixture();
+        // One file for all rounds: Windows once refused to create one of 64.
+        let file = NamedTempFile::new().unwrap();
         let mut state = 0x1357_9bdf_u64;
         for index in 0..64 {
             let mut bytes = vec![b'x'];
@@ -552,8 +554,7 @@ mod tests {
                     .wrapping_add(1);
                 bytes.push((state >> 32) as u8);
             }
-            let mut file = NamedTempFile::new().unwrap();
-            file.write_all(&bytes).unwrap();
+            std::fs::write(file.path(), &bytes).unwrap();
             assert!(read_trec_run(file.path(), &dataset).is_err());
         }
     }
