@@ -49,7 +49,8 @@ about 1.2 GB on the disk. Run everything in the root of a checkout of the branch
    cargo run --release --locked -p seeky-publish --bin seeky-publish -- --repo bgeneto/seeky --manifest crates/seeky-provision/manifests/stable.json --source-dir "$env:TEMP\seeky-assets\staged" --store gh --manifest-out "$env:TEMP\seeky-assets\stable.json"
    ```
 
-   Expected: `published 9 assets (46 files) to draft release assets-stable-2026.12.28.1`.
+   Expected: `published 9 assets (36 files) to draft release assets-stable-2026.12.28.1`.
+   (The manifest lists 46 files; those with the same content are uploaded once.)
 
 5. The manifest that the tool wrote is the committed one. This prints nothing:
 
