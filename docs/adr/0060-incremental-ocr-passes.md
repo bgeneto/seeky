@@ -1,6 +1,6 @@
 # ADR-0060 — An OCR pass ends at a wall-clock budget
 
-- **Status:** Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029)
+- **Status:** Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029); the engine id and revision in the "OCR identity" of decision 4 superseded by [ADR-0129](0129-a-new-ocr-model-does-not-read-pages-again.md)
 - **Date:** 2026-12-04
 - **Supersedes in part:** [ADR-0058](0058-large-document-work-budgets.md)
   decision 2, the `max_ocr_pages_per_pass = 500` default **as the bound of an

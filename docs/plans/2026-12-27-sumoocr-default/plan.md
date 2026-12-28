@@ -1,6 +1,6 @@
 # SumoOCR tiny becomes the OCR model, and nothing is read again
 
-- **Status:** approved
+- **Status:** in progress
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** llm:claude-sonnet-5-6@revision-unavailable (delegated, ADR-0029; same-model-family limitation), 2026-12-27, with
   ADR-0129 and ADR-0131, after two rounds of changes; ADR-0130 as a proposal
@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.1, when the maintainer says so
+- **Next:** S1.2 and S1.3, then S1.4 and S1.5. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -127,7 +127,7 @@ recipe tool.
 
 ### Wave 1 — A page that was read stays
 
-- [ ] S1.1 The text of SPEC-0009 (R19, R20, R31, R33, §5.2, §5.3) and `docs/architecture/indexing.md`; the status
+- [x] S1.1 The text of SPEC-0009 (R19, R20, R31, R33, §5.2, §5.3) and `docs/architecture/indexing.md`; the status
   lines of ADR-0060 and ADR-0128, and the index. The names of the tests stay until the step that changes a test (CI checks them)
 - [ ] S1.2 The store: `reocr_candidates` and the coverage of a partly read file do not look at the engine
 - [ ] S1.3 The pass: a stored page counts, and an unchanged picture keeps its text, whichever model read it; no row is written
@@ -325,6 +325,9 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — the maintainer asked in chat for this wave, at the same time as Wave 4 of
+  `2026-12-27-economical-and-full-speed-modes`. S1.1 done: SPEC-0009 v0.20. The reviewer refused the first text (it contradicted R40
+  when no engine is installed, and three places still had the old rule) and accepted the corrected one. Next: S1.2.
 - 2026-12-27 — llm:claude-opus-5-6 — plan, ADR-0129, and ADR-0130 written; next: the review.
 - 2026-12-27 — llm:claude-opus-5-6 — third look: plan, ADR-0129, and ADR-0131 accepted, ADR-0130 accepted as a proposal. The six
   notes of the reviewer are in S2.2, S2.5, S2.8, and S2.9. Next: S1.1.

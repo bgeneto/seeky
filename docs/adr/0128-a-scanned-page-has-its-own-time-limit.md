@@ -1,6 +1,6 @@
 # ADR-0128 — A scanned page has its own time limit, and it follows the mode
 
-- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation); decision 2 amended before it reached `main`, accepted by the same reviewer on the same day
+- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation); decision 2 amended before it reached `main`, accepted by the same reviewer on the same day; the words "and this engine" of decision 1 superseded by [ADR-0129](0129-a-new-ocr-model-does-not-read-pages-again.md)
 - **Date:** 2026-12-27
 - **Supersedes in part:** [ADR-0127](0127-a-slower-core-gets-more-time-for-a-file.md) (decision 3, only for the drawing of a page for OCR)
 - **Related:** [ADR-0058](0058-large-document-work-budgets.md), [ADR-0060](0060-incremental-ocr-passes.md), SPEC-0009-R18, plan `2026-12-27-ocr-page-time-limit`
