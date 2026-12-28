@@ -369,10 +369,11 @@ impl FileLaneExecutor {
         self.control.is_stopping() || self.control.is_cancelled(&JobKey::of(job))
     }
 
-    /// Park while an interactive query is being served (SPEC-0007-R6). Called
-    /// between batch windows, never while holding a store lock or a snapshot.
-    fn yield_to_queries(&self) {
-        self.control.yield_to_queries(LANE_POLL);
+    /// Give way to interactive queries (SPEC-0007-R6). Called before a file or a
+    /// window, never while holding a store lock or a snapshot.
+    fn yield_to_queries(&self, job: &IndexJob) {
+        self.control
+            .yield_to_queries(LANE_POLL, &|| self.interrupted(job));
     }
 
     /// Commit the filename-bearing file row of a permanent skip (ADR-0058,
@@ -414,8 +415,9 @@ impl FileLaneExecutor {
         if self.interrupted(job) {
             return JobExecution::interrupted();
         }
-        self.yield_to_queries();
-        if self.interrupted(job) {
+        self.yield_to_queries(job);
+        // A speed test that began meanwhile starts no file (SPEC-0012-R60).
+        if self.interrupted(job) || self.control.benchmark_quiesced() {
             return JobExecution::interrupted();
         }
         maybe_abort("fast-commit");
@@ -1007,7 +1009,7 @@ impl FileLaneExecutor {
             if self.interrupted(job) {
                 return super::BatchExecution::single(JobExecution::interrupted());
             }
-            self.yield_to_queries();
+            self.yield_to_queries(job);
             if self.interrupted(job) {
                 return super::BatchExecution::single(JobExecution::interrupted());
             }
@@ -1120,6 +1122,9 @@ impl FileLaneExecutor {
                     },
                 ));
             }
+            self.metrics
+                .embedded
+                .fetch_add(texts.len() as u64, Ordering::Relaxed);
             // The window ran with the indexing session loaded; only now may the
             // latched cap scale clear (ADR-0064 / ADR-0071). A cancelled or
             // failed window returns above and leaves the latch set.
@@ -1987,6 +1992,49 @@ mod tests {
             control,
             None,
         )
+    }
+
+    // SPEC-0007-R6, SPEC-0012-R60: a file that gives way to a search does not
+    // start when a speed test takes the lanes meanwhile.
+    #[test]
+    fn a_speed_test_keeps_a_waiting_file_from_starting() {
+        with_fast_lane_file(|store, control, job, _| {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&reads);
+            let executor = fast_lane_for_test(
+                store.clone(),
+                control.clone(),
+                Arc::new(ShortExtractionPasses(move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                })),
+            );
+            // A search parks the lane for as long as the test needs.
+            let search = control.query_guard();
+            let (interrupted, quiesce) = std::thread::scope(|scope| {
+                let waiting = scope.spawn(|| executor.fast(&job).interrupted);
+                while control.waits.load(Ordering::SeqCst) == 0 {
+                    assert!(!waiting.is_finished(), "started during a search");
+                    std::thread::yield_now();
+                }
+                let quiesce = control.begin_benchmark_quiesce();
+                (waiting.join().unwrap(), quiesce)
+            });
+            assert!(interrupted);
+            assert_eq!(reads.load(Ordering::SeqCst), 0, "the file was read");
+            let waiting = store.read().unwrap().ready_jobs(Lane::Fast, None, 1);
+            let waiting = waiting.unwrap().remove(0);
+            assert_eq!((waiting.id, waiting.attempts), (job.id, 0));
+
+            drop(search);
+            drop(quiesce);
+            let after = executor.fast(&job);
+            assert!(!after.interrupted);
+            assert!(matches!(
+                after.outcome,
+                JobOutcome::Done { passages: 1, .. }
+            ));
+            assert_eq!(reads.load(Ordering::SeqCst), 1);
+        });
     }
 
     // SPEC-0008-R25: the lane must append intermediate and final ranges, with
