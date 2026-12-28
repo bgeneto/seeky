@@ -1,6 +1,6 @@
 # ADR-0131 — An OCR pack that is in use is replaced by itself
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation)
 - **Date:** 2026-12-27
 - **Supersedes in part:** [ADR-0049](0049-cpu-ocr-default-ppocrv6-tiny.md) (decision 2, only the words "provisioned
   automatically … without a user action" for a first installation, which the app never did)
@@ -26,7 +26,10 @@ address, and its hash is in the app.
 2. **OCR never stops for it.** The old pack stays installed and reads until the new one has proved itself on this computer: every file
    has the right hash, and the model has loaded on the processor and has read the page of the speed test. Only then does the record
    name the new pack, and only then does the old one go. A pass that runs ends with the old model; the next one loads the new one.
-   A new pack that has the right hashes and fails this proof is deleted, and the same pack is not downloaded again by itself.
+   This proof guards each change from one OCR pack to another, also one that the user starts together with other packs; when it fails,
+   the other packs are installed all the same. A pack whose hashes are right and which does not load or read, while the runtime works,
+   is deleted, and this version of the app does not download it again by itself. Too little memory is no such failure. The button in
+   Settings tries it again.
 3. **When the download fails, the old pack stays in use** and nothing is retried before the next start: no timer, no polling. Settings says that
    an update waits, and has a button for it. A failure is no error message and no card.
 4. **It does not happen** when OCR is off, when no OCR pack was ever installed, or when the ONNX Runtime that the manifest names is not

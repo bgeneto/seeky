@@ -1,8 +1,9 @@
 # SumoOCR tiny becomes the OCR model, and nothing is read again
 
-- **Status:** draft
+- **Status:** approved
 - **Owner:** llm:claude-opus-5-6
-- **Approved:**
+- **Approved:** llm:claude-sonnet-5-6@revision-unavailable (delegated, ADR-0029; same-model-family limitation), 2026-12-27, with
+  ADR-0129 and ADR-0131, after two rounds of changes; ADR-0130 as a proposal
 - **Updated:** 2026-12-27
 - **Branch:** `plan/2026-12-27-sumoocr-default`
 - **Records:** ADR-0129 (supersedes in part ADR-0060 and ADR-0128), ADR-0130 and ADR-0131 (each supersedes in part ADR-0049); SPEC-0009 (R19,
@@ -10,7 +11,7 @@
 
 ## Current state
 
-- **Next:** the last look of the reviewer at this plan and at ADR-0131; then S1.1
+- **Next:** S1.1, when the maintainer says so
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -126,7 +127,7 @@ recipe tool.
 
 ### Wave 1 — A page that was read stays
 
-- [ ] S1.1 ADR-0129 accepted; the text of SPEC-0009 (R19, R20, R31, R33, §5.2, §5.3) and `docs/architecture/indexing.md`; the status
+- [ ] S1.1 The text of SPEC-0009 (R19, R20, R31, R33, §5.2, §5.3) and `docs/architecture/indexing.md`; the status
   lines of ADR-0060 and ADR-0128, and the index. The names of the tests stay until the step that changes a test (CI checks them)
 - [ ] S1.2 The store: `reocr_candidates` and the coverage of a partly read file do not look at the engine
 - [ ] S1.3 The pass: a stored page counts, and an unchanged picture keeps its text, whichever model read it; no row is written
@@ -147,20 +148,24 @@ compares all rows). The two replaced tests state the rule that ADR-0129 ends; th
 
 ### Wave 2 — A replaced pack is not an error
 
-- [ ] S2.1 ADR-0131 accepted; SPEC-0012, SPEC-0013, and SPEC-0014 get one requirement each (delegated review), `Open` until the step
+- [ ] S2.1 SPEC-0012, SPEC-0013, and SPEC-0014 get one requirement each (delegated review), `Open` until the step
   that brings its tests
 - [ ] S2.6 The list of replaced packs; the notices and the list of packs in Settings use it
 - [ ] S2.7 Repair and the rebuild of the record use it; a damaged replaced pack offers the new one
 - [ ] S2.2 The change of the pack without a restart and without a gap: the proof before the activation, then the loaded model is
-  released and the next pass loads the new one. A pass that runs ends with the old one
+  released and the next pass loads the new one. A pass that runs ends with the old one. The proof has its place in `apply` between
+  `install_all` and `write_metadata`, through a hook of the engine. It guards each change of the OCR pack, also in
+  `apply_first_run` and with OCR off; there a failed proof does not fail the rest of the set. It also runs for files that an
+  interrupted start has left. Only a model that does not load or read while the runtime works is refused, not one that lacks memory
 - [ ] S2.8 The old folder: when Windows holds a file of it, the change succeeds all the same, and a sweep at a later start removes it.
-  The sweep takes only folders of packs in the list of replaced packs that the record does not name
-- [ ] S2.9 One installation at a time: an action of the user waits for a running update, and the update waits for the user's
+  The sweep takes only folders that the record does not name, of packs in the list of replaced packs and of a refused pack
+- [ ] S2.9 One installation at a time: an action of the user ends a download that runs by itself (the next start tries again) and
+  waits only for the short change of the pack; the update waits for what the user started
 - [ ] S2.3 The update by itself: after the start and when OCR is turned on, under the conditions of ADR-0131, once for each start
 - [ ] S2.10 The OCR part of the speed test can run alone, with the same guard, lock, and limits; no change for the whole test
 - [ ] S2.4 It runs once after a replacement, when the old model had a measurement
 - [ ] S2.5 The interface: the card for the first installation does not appear for a replaced pack; Settings shows the OCR pack as
-  installed, being updated, or with an update that waits, with a button. en and pt. The user guide says what is downloaded and when
+  installed, being updated, or with an update that waits, with a button that also tries a refused pack again. en and pt. The user guide says what is downloaded and when
 
 **Acceptance:** with an old OCR pack, OCR on, and a manifest that names a new pack: OCR reads scans before, during, and after the
 download; the next pass after it uses the new model; the old folder is gone or goes at a later start; the switches of the user are
@@ -175,7 +180,9 @@ notices are complete and Repair finds no fault while the old pack is installed. 
 engine, with a transport that counts requests: `a_replaced_ocr_pack_in_use_is_updated_after_the_start`,
 `ocr_reads_with_the_old_pack_until_the_new_one_has_read_a_page`,
 `a_new_ocr_model_that_does_not_load_leaves_the_old_pack_and_is_not_downloaded_again`,
-`an_action_of_the_user_waits_for_the_ocr_update`, `the_ocr_update_waits_for_another_installation`, `a_failed_ocr_update_keeps_the_old_pack_and_waits_for_the_next_start`,
+`the_first_run_set_keeps_the_old_ocr_pack_when_the_new_one_does_not_load`,
+`too_little_memory_does_not_refuse_an_ocr_pack`, `another_version_of_the_app_tries_a_refused_pack_again`,
+`an_action_of_the_user_ends_the_download_of_the_ocr_update`, `the_ocr_update_waits_for_another_installation`, `a_failed_ocr_update_keeps_the_old_pack_and_waits_for_the_next_start`,
 `no_ocr_update_when_ocr_is_off_or_was_never_installed`, `turning_ocr_on_starts_the_waiting_update`,
 `an_ocr_update_waits_for_the_runtime_of_the_manifest`, `an_ocr_update_downloads_nothing_else`,
 `an_ocr_update_keeps_the_switches_of_the_user`, `a_new_ocr_model_is_measured_once_when_the_old_one_was`,
@@ -244,7 +251,7 @@ Public contracts (AGENTS.md §4.2):
 | `DefaultSetPlan` payload (`plan_first_run`, the card) | a replaced pack counts as installed, so the card does not appear for it | no card after the update |
 | Network | one download of the OCR pack after an update of the app, without a click, only with OCR on (ADR-0131) | described in the user guide |
 | `ocr_files`, `ocr_pages` | no change of the schema; a file can have pages of two models | the old rows count as they are |
-| Settings | one internal key for the id of a pack that failed its proof; `ocr.preprocessing_version` stays 1 | an old file loads as it is |
+| Settings | one internal key for the id of a pack that failed its proof and the version of the app that tried it; `ocr.preprocessing_version` stays 1 | an old file loads as it is |
 
 An older app that opens an index of the new one still has the old rule. With the new pack installed it reads all pages of the old
 model again and can lose text in other scripts; with the old pack, it reads those of the new model again. Going back to an older
@@ -319,6 +326,8 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 ## Log
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan, ADR-0129, and ADR-0130 written; next: the review.
+- 2026-12-27 — llm:claude-opus-5-6 — third look: plan, ADR-0129, and ADR-0131 accepted, ADR-0130 accepted as a proposal. The six
+  notes of the reviewer are in S2.2, S2.5, S2.8, and S2.9. Next: S1.1.
 - 2026-12-27 — llm:claude-opus-5-6 — second review: ADR-0129 accepted, the plan and ADR-0131 rejected. Worked in: the new model has to
   read a page before the old one goes, one installation at a time, the missing contracts, the folder that Windows holds, the empty
   list until S4.1, smaller steps.

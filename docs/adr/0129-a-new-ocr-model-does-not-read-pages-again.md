@@ -1,6 +1,6 @@
 # ADR-0129 — A new OCR model does not read pages again
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation)
 - **Date:** 2026-12-27
 - **Supersedes in part:** [ADR-0060](0060-incremental-ocr-passes.md) (decision 4, only the engine id and revision in the
   "OCR identity"), [ADR-0128](0128-a-scanned-page-has-its-own-time-limit.md) (decision 1, only the words "and this engine")
