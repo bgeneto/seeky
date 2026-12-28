@@ -1,0 +1,4900 @@
+{
+ "settings": {
+  "main": {
+   "rounds": 3,
+   "max_minutes": 300.0,
+   "quiet_watts": 32.0,
+   "drift_watts": 8,
+   "seed": 20261227
+  },
+  "repeat": {
+   "rounds": 3,
+   "max_minutes": 6.0,
+   "quiet_watts": 32.0,
+   "drift_watts": 8,
+   "seed": 20261227
+  }
+ },
+ "stopped": "the main session was stopped by hand in its third round",
+ "cases": [
+  {
+   "name": "text cpu default before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "default",
+    "--folder",
+    "text"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "text cpu default now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "default",
+    "--folder",
+    "text"
+   ]
+  },
+  {
+   "name": "text cpu full before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "full",
+    "--folder",
+    "text"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "text cpu full now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "full",
+    "--folder",
+    "text"
+   ]
+  },
+  {
+   "name": "text cpu full wave 3",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "full",
+    "--folder",
+    "text"
+   ],
+   "bench": [
+    "wave-3"
+   ]
+  },
+  {
+   "name": "text webgpu default before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "default",
+    "--folder",
+    "text"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "text webgpu default now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "default",
+    "--folder",
+    "text"
+   ]
+  },
+  {
+   "name": "text webgpu full before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "full",
+    "--folder",
+    "text"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "text webgpu full now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "full",
+    "--folder",
+    "text"
+   ]
+  },
+  {
+   "name": "text webgpu full wave 3",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "full",
+    "--folder",
+    "text"
+   ],
+   "bench": [
+    "wave-3"
+   ]
+  },
+  {
+   "name": "mixed cpu default before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "default",
+    "--folder",
+    "mixed"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "mixed cpu default now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "default",
+    "--folder",
+    "mixed"
+   ]
+  },
+  {
+   "name": "mixed cpu full before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "full",
+    "--folder",
+    "mixed"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "mixed cpu full now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "full",
+    "--folder",
+    "mixed"
+   ]
+  },
+  {
+   "name": "mixed cpu full wave 3",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "full",
+    "--folder",
+    "mixed"
+   ],
+   "bench": [
+    "wave-3"
+   ]
+  },
+  {
+   "name": "mixed webgpu default before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "default",
+    "--folder",
+    "mixed"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "mixed webgpu default now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "default",
+    "--folder",
+    "mixed"
+   ]
+  },
+  {
+   "name": "mixed webgpu full before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "full",
+    "--folder",
+    "mixed"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "mixed webgpu full now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "full",
+    "--folder",
+    "mixed"
+   ]
+  },
+  {
+   "name": "mixed webgpu full wave 3",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "full",
+    "--folder",
+    "mixed"
+   ],
+   "bench": [
+    "wave-3"
+   ]
+  },
+  {
+   "name": "scans cpu default before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "default",
+    "--folder",
+    "scans",
+    "--ocr"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "scans cpu default now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "default",
+    "--folder",
+    "scans",
+    "--ocr"
+   ]
+  },
+  {
+   "name": "scans cpu full before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "full",
+    "--folder",
+    "scans",
+    "--ocr"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "scans cpu full now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "cpu",
+    "--mode",
+    "full",
+    "--folder",
+    "scans",
+    "--ocr"
+   ]
+  },
+  {
+   "name": "scans webgpu default before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "default",
+    "--folder",
+    "scans",
+    "--ocr"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "scans webgpu default now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "default",
+    "--folder",
+    "scans",
+    "--ocr"
+   ]
+  },
+  {
+   "name": "scans webgpu full before",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "full",
+    "--folder",
+    "scans",
+    "--ocr"
+   ],
+   "bench": [
+    "before"
+   ]
+  },
+  {
+   "name": "scans webgpu full now",
+   "args": [
+    "--work",
+    "engine",
+    "--backend",
+    "webgpu",
+    "--mode",
+    "full",
+    "--folder",
+    "scans",
+    "--ocr"
+   ]
+  }
+ ],
+ "runs": [
+  {
+   "case": "text webgpu default before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0001771000097506,
+    "package_watts": 25.155782904926347,
+    "card_watts": 25.35550953841747,
+    "busy_performance": 0.14060009972096849,
+    "busy_efficient": 0.07811116651164918
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0005641000170726,
+    "package_watts": 19.50732643875524,
+    "card_watts": 30.85259605108393,
+    "busy_performance": 0.015616190906443067,
+    "busy_efficient": 0.0
+   },
+   "run": {
+    "seconds": 10.996797100000549,
+    "package_watts": 45.30566453322964,
+    "card_watts": 118.63226975434988,
+    "busy_performance": 0.9363521856740892,
+    "busy_efficient": 1.1679537126314132
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "webgpu",
+    "seconds": 10.9986168,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 81.91939190026149,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 11.094,
+    "busy_cores": 1.008672290501111,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.1405464626366786,
+      "efficient": 0.031232547252595246
+     },
+     "during": {
+      "performance": 0.936197268005555,
+      "efficient": 1.1677604769356082
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 81.91939190026149,
+    "busy_cores": 1.008672290501111,
+    "package_above_watts": 22.974109861388847,
+    "package_joules": 280.4013592661653,
+    "card_above_watts": 90.52821695959918,
+    "card_joules": 1104.906141764196,
+    "busy_performance": 0.8582440403603834,
+    "busy_efficient": 1.1288981293755886
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans cpu default now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002124000166077,
+    "package_watts": 21.849373535373868,
+    "card_watts": 26.45338130024001,
+    "busy_performance": 0.14059513759044082,
+    "busy_efficient": 0.06248672781797371
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004058000049554,
+    "package_watts": 27.661089715771926,
+    "card_watts": 24.333125617846424,
+    "busy_performance": 0.0937119716814273,
+    "busy_efficient": 0.17180528141595003
+   },
+   "run": {
+    "seconds": 97.75916539999889,
+    "package_watts": 53.43983785186232,
+    "card_watts": 26.864877469573894,
+    "busy_performance": 0.3562645492879831,
+    "busy_efficient": 3.052622981987972
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 97.7656436,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.1227425050163532,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 260.719,
+    "busy_cores": 2.6667752637798827,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.48426996184527576,
+      "efficient": 1.9683230707259591
+     },
+     "during": {
+      "performance": 0.3564007632636298,
+      "efficient": 3.052900170341639
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.1227425050163532,
+    "busy_cores": 2.6667752637798827,
+    "package_above_watts": 28.684606226289425,
+    "package_joules": 233681.93037580547,
+    "card_above_watts": 1.4716240105306788,
+    "card_joules": 11988.727921006528,
+    "busy_performance": 0.23911099465204907,
+    "busy_efficient": 2.9354769773710103
+   },
+   "session": "main"
+  },
+  {
+   "case": "text webgpu full wave 3",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002128999913111,
+    "package_watts": 25.549255878135813,
+    "card_watts": 24.204846789222955,
+    "busy_performance": 0.15621674145710113,
+    "busy_efficient": 0.15621674145710113
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0005275000003166,
+    "package_watts": 25.881402616581987,
+    "card_watts": 28.858776994962106,
+    "busy_performance": 0.1874011458954808,
+    "busy_efficient": 0.10931733510569713
+   },
+   "run": {
+    "seconds": 10.490044999984093,
+    "package_watts": 46.70716498273173,
+    "card_watts": 119.65058300536359,
+    "busy_performance": 1.2824658998145766,
+    "busy_efficient": 0.5600547948086885
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu+webgpu",
+    "seconds": 10.4913591,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 85.88019830528916,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 9.109,
+    "busy_cores": 0.8682383200475904,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.5621841087492938,
+      "efficient": 0.14054602718732345
+     },
+     "during": {
+      "performance": 1.2882625474138998,
+      "efficient": 0.5599846448874292
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 85.88019830528916,
+    "busy_cores": 0.8682383200475904,
+    "package_above_watts": 20.99183573537283,
+    "package_joules": 244.40100055087146,
+    "card_above_watts": 93.11877111327105,
+    "card_joules": 1084.1510536308901,
+    "busy_performance": 1.1106569561382855,
+    "busy_efficient": 0.42728775652728934
+   },
+   "session": "main"
+  },
+  {
+   "case": "text cpu default now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0004106000124011,
+    "package_watts": 27.68725655460313,
+    "card_watts": 26.130270911199776,
+    "busy_performance": 0.18742304409577004,
+    "busy_efficient": 0.15618587007980833
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0001489999995101,
+    "package_watts": 29.8028981980849,
+    "card_watts": 26.126107210857946,
+    "busy_performance": 0.21871741110585238,
+    "busy_efficient": 0.046868016665539775
+   },
+   "run": {
+    "seconds": 15.037534699979005,
+    "package_watts": 63.78509871706427,
+    "card_watts": 47.54974896266436,
+    "busy_performance": 0.423939171359578,
+    "busy_efficient": 3.922476401672566
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 15.0392182,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 59.91002909978392,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 54.781,
+    "busy_cores": 3.6425430678304807,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 2.311053973528763,
+      "efficient": 0.17176752505957021
+     },
+     "during": {
+      "performance": 0.42285276504599156,
+      "efficient": 3.9220373170727716
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 59.91002909978392,
+    "busy_cores": 3.6425430678304807,
+    "package_above_watts": 35.04002134072026,
+    "package_joules": 584.8119165361662,
+    "card_above_watts": 21.421559901635497,
+    "card_joules": 357.5221424511905,
+    "busy_performance": 0.22086894375876676,
+    "busy_efficient": 3.820949458299892
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans cpu full now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0001273000088986,
+    "package_watts": 25.054772449386675,
+    "card_watts": 25.667732497514066,
+    "busy_performance": 0.07811505595268212,
+    "busy_efficient": 0.062492044762145676
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0001288000203203,
+    "package_watts": 31.680350793918855,
+    "card_watts": 25.99565175936124,
+    "busy_performance": 0.20309884086516952,
+    "busy_efficient": 0.2812137796594655
+   },
+   "run": {
+    "seconds": 56.39170330000343,
+    "package_watts": 100.42979657304976,
+    "card_watts": 26.231092757219926,
+    "busy_performance": 3.140144997180627,
+    "busy_efficient": 3.7012315249570995
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 56.3932426,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.21279145242838013,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 350.172,
+    "busy_cores": 6.209467373312561,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 2.5140491939652225,
+      "efficient": 0.3747650972370518
+     },
+     "during": {
+      "performance": 3.1400592843370205,
+      "efficient": 3.701130496794664
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.21279145242838013,
+    "busy_cores": 6.209467373312561,
+    "package_above_watts": 72.06223495139699,
+    "package_joules": 338642.6810428597,
+    "card_above_watts": 0.3994006287822742,
+    "card_joules": 1876.9068130104015,
+    "busy_performance": 2.999538048771701,
+    "busy_efficient": 3.529378612746294
+   },
+   "session": "main"
+  },
+  {
+   "case": "text cpu default before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0001446999958716,
+    "package_watts": 24.244062769263934,
+    "card_watts": 25.6482886934323,
+    "busy_performance": 0.12498191511739848,
+    "busy_efficient": 0.09373643633804887
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0001746999914758,
+    "package_watts": 26.724796871856046,
+    "card_watts": 26.30740409757777,
+    "busy_performance": 0.06248908315770502,
+    "busy_efficient": 0.15622270789426254
+   },
+   "run": {
+    "seconds": 10.329998499975773,
+    "package_watts": 98.80355945289311,
+    "card_watts": 26.194679505582652,
+    "busy_performance": 3.2233184738679386,
+    "busy_efficient": 1.346200582704113
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 10.3322192,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 87.20295055296542,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 41.984,
+    "busy_cores": 4.063405855733297,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 2.3583477037402507,
+      "efficient": 0.14056377042160434
+     },
+     "during": {
+      "performance": 3.222625687228935,
+      "efficient": 1.3459112443142902
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 87.20295055296542,
+    "busy_cores": 4.063405855733297,
+    "package_above_watts": 73.31912963233313,
+    "package_joules": 840.6065473046953,
+    "card_above_watts": 0.2168331100776193,
+    "card_joules": 2.4859996690864468,
+    "busy_performance": 3.1295829747303867,
+    "busy_efficient": 1.2212210105879573
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed webgpu full wave 3",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0004154999915045,
+    "package_watts": 24.61852833883009,
+    "card_watts": 25.709317779351647,
+    "busy_performance": 0.07809255254508095,
+    "busy_efficient": 0.062474042036064756
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004270000208635,
+    "package_watts": 28.57299788662536,
+    "card_watts": 33.47970416463972,
+    "busy_performance": 0.2030383026405364,
+    "busy_efficient": 0.015618330972348965
+   },
+   "run": {
+    "seconds": 174.46231229999103,
+    "package_watts": 48.479043409082706,
+    "card_watts": 224.05660273942274,
+    "busy_performance": 0.8821747686993594,
+    "busy_efficient": 0.9222980475193913
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu+webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 174.4637323,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 9.03339610601693,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 88.328,
+    "busy_cores": 0.5062828751600655,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.07807173945934084,
+      "efficient": 0.21860087048615434
+     },
+     "during": {
+      "performance": 0.8821675884782155,
+      "efficient": 0.9222905407257528
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 9.03339610601693,
+    "busy_cores": 0.5062828751600655,
+    "package_above_watts": 21.883280296354982,
+    "package_joules": 2422.4668027988087,
+    "card_above_watts": 194.46209176742707,
+    "card_joules": 21526.84402565887,
+    "busy_performance": 0.7416093411065507,
+    "busy_efficient": 0.8832518610151844
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed cpu full before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002884999848902,
+    "package_watts": 29.750385424935438,
+    "card_watts": 32.566604536364835,
+    "busy_performance": 0.18744592185437728,
+    "busy_efficient": 0.48423529812380806
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.000146100006532,
+    "package_watts": 27.283597755126237,
+    "card_watts": 25.15732451503695,
+    "busy_performance": 0.2655861978547586,
+    "busy_efficient": 0.15622717520868157
+   },
+   "run": {
+    "seconds": 345.5303702999954,
+    "package_watts": 155.95919076292688,
+    "card_watts": 26.334819692115985,
+    "busy_performance": 4.783995176935745,
+    "busy_efficient": 7.860832168361311
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 345.5319641,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 4.561083094309306,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 4164.656,
+    "busy_cores": 12.052882027419935,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 2.4674765353601007,
+      "efficient": 0.39042350243039564
+     },
+     "during": {
+      "performance": 4.7840183304187684,
+      "efficient": 7.860795909503527
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 4.561083094309306,
+    "busy_cores": 12.052882027419935,
+    "package_above_watts": 127.44219917289604,
+    "package_joules": 27941.085198005418,
+    "card_above_watts": -2.527144833584906,
+    "card_joules": -554.0642703999447,
+    "busy_performance": 4.5574791170811775,
+    "busy_efficient": 7.540600931695066
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed webgpu default now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000093700014986,
+    "package_watts": 27.12437164713787,
+    "card_watts": 24.955661654695213,
+    "busy_performance": 0.18748243289322827,
+    "busy_efficient": 0.12498828859548552
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004073999880347,
+    "package_watts": 19.597311174731576,
+    "card_watts": 28.375439846250465,
+    "busy_performance": 0.20304228057732224,
+    "busy_efficient": 0.07809318483743163
+   },
+   "run": {
+    "seconds": 900.3142077999946,
+    "package_watts": 56.810558185141865,
+    "card_watts": 26.58094228955837,
+    "busy_performance": 0.16985389509033683,
+    "busy_efficient": 3.73888565329383
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 900.315429,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 1.7504976025463628,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 3174.797,
+    "busy_cores": 3.5263163306290513,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.04685006171215063,
+      "efficient": 0.031233374474767085
+     },
+     "during": {
+      "performance": 0.16985366469821989,
+      "efficient": 3.738880581818842
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 1.7504976025463628,
+    "busy_cores": 3.5263163306290513,
+    "package_above_watts": 33.44971677420714,
+    "package_joules": 19108.664504254117,
+    "card_above_watts": -0.08460846091447038,
+    "card_joules": -48.333882906972214,
+    "busy_performance": -0.02540846164493843,
+    "busy_efficient": 3.6373449165773715
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed webgpu full before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002548999909777,
+    "package_watts": 25.488393436967723,
+    "card_watts": 24.474761384154945,
+    "busy_performance": 0.14058916382340986,
+    "busy_efficient": 0.2343152730390164
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0001195000077132,
+    "package_watts": 22.11524884636948,
+    "card_watts": 31.37425077728186,
+    "busy_performance": 0.04686939910644527,
+    "busy_efficient": 0.04686939910644527
+   },
+   "run": {
+    "seconds": 173.79396979999729,
+    "package_watts": 40.57492021013759,
+    "card_watts": 223.6123499838527,
+    "busy_performance": 0.7141178439207385,
+    "busy_efficient": 0.2857190618129305
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 173.7955601,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 9.068125785797909,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 89.796,
+    "busy_cores": 0.5166760298613636,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.06247457284885052,
+      "efficient": 0.03123728642442526
+     },
+     "during": {
+      "performance": 0.7140214049691366,
+      "efficient": 0.28571644736740326
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 9.068125785797909,
+    "busy_cores": 0.5166760298613636,
+    "package_above_watts": 16.77309906846899,
+    "package_joules": 1849.6595640595572,
+    "card_above_watts": 195.6878439031343,
+    "card_joules": 21579.547737010093,
+    "busy_performance": 0.620388562455811,
+    "busy_efficient": 0.14512672574019966
+   },
+   "session": "main"
+  },
+  {
+   "case": "text webgpu default now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000391400011722,
+    "package_watts": 25.832624685600127,
+    "card_watts": 30.587028236253346,
+    "busy_performance": 0.1405699809078249,
+    "busy_efficient": 0.42170994272347473
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0006591000128537,
+    "package_watts": 20.77538612642048,
+    "card_watts": 31.447273102236828,
+    "busy_performance": 0.0,
+    "busy_efficient": 0.1717617918008163
+   },
+   "run": {
+    "seconds": 14.913014799996745,
+    "package_watts": 58.96139808737471,
+    "card_watts": 32.170892769370695,
+    "busy_performance": 0.1770684891964686,
+    "busy_efficient": 3.833689952484489
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 14.914372,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 60.41152788732908,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 54.844,
+    "busy_cores": 3.677258418926389,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.04685083902231619,
+      "efficient": 0.015616946340772063
+     },
+     "during": {
+      "performance": 0.17705237605713464,
+      "efficient": 3.833341088716307
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 60.41152788732908,
+    "busy_cores": 3.677258418926389,
+    "package_above_watts": 35.657392681364406,
+    "package_joules": 590.1878188529224,
+    "card_above_watts": 1.1537421001256085,
+    "card_joules": 19.096307452333548,
+    "busy_performance": 0.10678349874255613,
+    "busy_efficient": 3.5369540852223436
+   },
+   "session": "main"
+  },
+  {
+   "case": "text cpu full wave 3",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0004205000004731,
+    "package_watts": 21.04569486550283,
+    "card_watts": 26.40089842267761,
+    "busy_performance": 0.09371059469488646,
+    "busy_efficient": 0.015618432449147734
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0001663999864832,
+    "package_watts": 21.01241364273142,
+    "card_watts": 29.760047927160585,
+    "busy_performance": 0.14060160389501236,
+    "busy_efficient": 0.04686720129833746
+   },
+   "run": {
+    "seconds": 10.876074800005881,
+    "package_watts": 96.74509284788836,
+    "card_watts": 27.934894305673488,
+    "busy_performance": 2.222481496724069,
+    "busy_efficient": 2.8359266157293552
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 10.8780857,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 82.82707314946047,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 50.14,
+    "busy_cores": 4.6092668676070465,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.4685693665092107,
+      "efficient": 2.0773241915241676
+     },
+     "during": {
+      "performance": 2.224943401576621,
+      "efficient": 2.835402372312621
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 82.82707314946047,
+    "busy_cores": 4.6092668676070465,
+    "package_above_watts": 75.71603859377123,
+    "package_joules": 913.9770247569235,
+    "card_above_watts": -0.14557886924561103,
+    "card_joules": -1.757299302126017,
+    "busy_performance": 2.1053253974291195,
+    "busy_efficient": 2.8046837988556126
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed cpu full wave 3",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0004616000223905,
+    "package_watts": 23.978153966092684,
+    "card_watts": 27.456326159736545,
+    "busy_performance": 0.14056011744663943,
+    "busy_efficient": 0.15617790827404376
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004122000245843,
+    "package_watts": 20.76858101782834,
+    "card_watts": 24.895737975687737,
+    "busy_performance": 0.04685568608504383,
+    "busy_efficient": 0.03123712405669589
+   },
+   "run": {
+    "seconds": 344.4219663999975,
+    "package_watts": 152.62162673071842,
+    "card_watts": 27.182215170114965,
+    "busy_performance": 4.747356177918889,
+    "busy_efficient": 7.8520144294722884
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 344.4237624,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 4.57575862077047,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 4165.39,
+    "busy_cores": 12.093793909499436,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.8273965600685157,
+      "efficient": 1.8109056786405255
+     },
+     "during": {
+      "performance": 4.747331422798488,
+      "efficient": 7.85197348509076
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 4.57575862077047,
+    "busy_cores": 12.093793909499436,
+    "package_above_watts": 130.2482592387579,
+    "package_joules": 28464.696425881746,
+    "card_above_watts": 1.0061831024028223,
+    "card_joules": 219.89312353301398,
+    "busy_performance": 4.6536482761530475,
+    "busy_efficient": 7.758306913306918
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed webgpu default before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000380999990739,
+    "package_watts": 24.69810398959673,
+    "card_watts": 25.004473296337796,
+    "busy_performance": 0.1093333439969497,
+    "busy_efficient": 0.3123809828484277
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004179000097793,
+    "package_watts": 21.265242764990205,
+    "card_watts": 32.77130487152272,
+    "busy_performance": 0.031236946079927726,
+    "busy_efficient": 0.015618473039963866
+   },
+   "run": {
+    "seconds": 174.43366379998042,
+    "package_watts": 42.202473701412856,
+    "card_watts": 224.10838107961862,
+    "busy_performance": 0.7159777664431195,
+    "busy_efficient": 0.2669352863756407
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 174.4354028,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 9.034863191200772,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 86.265,
+    "busy_cores": 0.4945383713127758,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.10933084127320974,
+      "efficient": 0.09371214966275121
+     },
+     "during": {
+      "performance": 0.7159706286412175,
+      "efficient": 0.2669326252159174
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 9.034863191200772,
+    "busy_cores": 0.4945383713127758,
+    "package_above_watts": 19.220800324119388,
+    "package_joules": 2127.3823741776623,
+    "card_above_watts": 195.22049199568835,
+    "card_joules": 21607.24978911337,
+    "busy_performance": 0.6456926214046808,
+    "busy_efficient": 0.10293555843144489
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed cpu default before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0004052000003867,
+    "package_watts": 20.484646606707173,
+    "card_watts": 31.562210991349044,
+    "busy_performance": 0.15618671314377375,
+    "busy_efficient": 0.031237342628754772
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0003114999854006,
+    "package_watts": 22.302975184374922,
+    "card_watts": 24.35941204219319,
+    "busy_performance": 0.0,
+    "busy_efficient": 0.031240268656769505
+   },
+   "run": {
+    "seconds": 415.54052989999764,
+    "package_watts": 125.30206289190843,
+    "card_watts": 26.507173686885565,
+    "busy_performance": 4.74457329222367,
+    "busy_efficient": 2.7219817770175254
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 415.5424271,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 3.7926331879000568,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 2946.484,
+    "busy_cores": 7.090693531736365,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.23425190062622095,
+      "efficient": 2.1082671056359885
+     },
+     "during": {
+      "performance": 4.744551630405588,
+      "efficient": 2.721969349540818
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 3.7926331879000568,
+    "busy_cores": 7.090693531736365,
+    "package_above_watts": 103.90825199636738,
+    "package_joules": 27397.265289056464,
+    "card_above_watts": -1.453637829885551,
+    "card_joules": -383.27755971657643,
+    "busy_performance": 4.666479935651783,
+    "busy_efficient": 2.6907429713747635
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans cpu default before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000673899980029,
+    "package_watts": 21.17597578058496,
+    "card_watts": 23.696031246238288,
+    "busy_performance": 0.062457909615957145,
+    "busy_efficient": 0.03122895480797857
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.00020979999681,
+    "package_watts": 22.34990039049169,
+    "card_watts": 24.0079631296802,
+    "busy_performance": 0.10935205793859332,
+    "busy_efficient": 0.07810861281328094
+   },
+   "run": {
+    "seconds": 67.02472370001487,
+    "package_watts": 84.42573660883951,
+    "card_watts": 25.877063033661067,
+    "busy_performance": 2.8063338364788852,
+    "busy_efficient": 1.5278876860178277
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 67.0265024,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.17903365937829394,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 259.875,
+    "busy_cores": 3.877197685911178,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.5152731714785144,
+      "efficient": 2.4358368106257045
+     },
+     "during": {
+      "performance": 2.8062593640571647,
+      "efficient": 1.527847140059034
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.17903365937829394,
+    "busy_cores": 3.877197685911178,
+    "package_above_watts": 62.66279852330119,
+    "package_joules": 349996.39644116355,
+    "card_above_watts": 2.0250658457018247,
+    "card_joules": 11310.789898541812,
+    "busy_performance": 2.72042885270161,
+    "busy_efficient": 1.473218902207198
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans webgpu full now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000582000007853,
+    "package_watts": 29.230985067442568,
+    "card_watts": 24.455766744233358,
+    "busy_performance": 0.09369546923616877,
+    "busy_efficient": 0.6246364615744584
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0007403999916278,
+    "package_watts": 21.789201656247755,
+    "card_watts": 32.20915234295107,
+    "busy_performance": 0.062453759237183666,
+    "busy_efficient": 0.12490751847436735
+   },
+   "run": {
+    "seconds": 53.44279440000537,
+    "package_watts": 43.66736442744254,
+    "card_watts": 103.47767294143183,
+    "busy_performance": 1.0232904288401974,
+    "busy_efficient": 0.27307236015335556
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu+webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 53.4441952,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.22453327166951145,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 45.422,
+    "busy_cores": 0.8498958554810456,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.06246873439843358,
+      "efficient": 0.06246873439843358
+     },
+     "during": {
+      "performance": 1.0232636078688673,
+      "efficient": 0.2730652027855777
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.22453327166951145,
+    "busy_cores": 0.8498958554810456,
+    "package_above_watts": 18.15727106559738,
+    "package_joules": 80864.60870199061,
+    "card_above_watts": 75.14521339783963,
+    "card_joules": 334664.18248043937,
+    "busy_performance": 0.9452158146035212,
+    "busy_efficient": -0.1016996298710573
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed cpu full now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000174499989953,
+    "package_watts": 21.147613642570686,
+    "card_watts": 29.379873212196138,
+    "busy_performance": 0.0,
+    "busy_efficient": 0.0
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004599000094458,
+    "package_watts": 24.589360182338066,
+    "card_watts": 26.51480584124351,
+    "busy_performance": 0.07808908682823007,
+    "busy_efficient": 0.15617817365646017
+   },
+   "run": {
+    "seconds": 328.53135750000365,
+    "package_watts": 158.39617591472583,
+    "card_watts": 26.39983916908342,
+    "busy_performance": 4.925186251056665,
+    "busy_efficient": 8.289448443288917
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 328.5331845,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 4.797080095268123,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 4176.953,
+    "busy_cores": 12.71394549185944,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.34352935109778987,
+      "efficient": 1.8113365785156192
+     },
+     "during": {
+      "performance": 4.925158861691794,
+      "efficient": 8.289402344985945
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 4.797080095268123,
+    "busy_cores": 12.71394549185944,
+    "package_above_watts": 135.52768900227144,
+    "package_joules": 28251.964242864567,
+    "card_above_watts": -1.5475003576364017,
+    "card_joules": -322.59035103174375,
+    "busy_performance": 4.88614170764255,
+    "busy_efficient": 8.211359356460687
+   },
+   "session": "main"
+  },
+  {
+   "case": "text webgpu full now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0003323999990243,
+    "package_watts": 22.23809187192826,
+    "card_watts": 26.379231541866798,
+    "busy_performance": 0.015619807975844068,
+    "busy_efficient": 0.0
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0002393999893684,
+    "package_watts": 25.0291449801434,
+    "card_watts": 31.414479374225117,
+    "busy_performance": 0.12497008216365865,
+    "busy_efficient": 0.24994016432731733
+   },
+   "run": {
+    "seconds": 3.5129410000226926,
+    "package_watts": 48.666484231809655,
+    "card_watts": 159.12450564852418,
+    "busy_performance": 1.4811307676292853,
+    "busy_efficient": 0.4536796945891506
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu+webgpu",
+    "seconds": 3.5147152,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 256.3507848374173,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 5.438,
+    "busy_cores": 1.5472092873983074,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.21863766396825315,
+      "efficient": 0.07808487998866183
+     },
+     "during": {
+      "performance": 1.4803831047249576,
+      "efficient": 0.4534506807265636
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 256.3507848374173,
+    "busy_cores": 1.5472092873983074,
+    "package_above_watts": 25.032865805773824,
+    "package_joules": 97.6015323387003,
+    "card_above_watts": 130.22765019047822,
+    "card_joules": 507.74922496197996,
+    "busy_performance": 1.4108358225595339,
+    "busy_efficient": 0.3287096124254919
+   },
+   "session": "main"
+  },
+  {
+   "case": "text webgpu full before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0006164999795146,
+    "package_watts": 22.265949373727068,
+    "card_watts": 26.98636290831159,
+    "busy_performance": 0.04684611936836906,
+    "busy_efficient": 0.24984596996463498
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0002667999942787,
+    "package_watts": 23.412254863673564,
+    "card_watts": 30.305914381530943,
+    "busy_performance": 0.07810416181007593,
+    "busy_efficient": 0.15620832362015186
+   },
+   "run": {
+    "seconds": 10.722963200008962,
+    "package_watts": 42.447807834388634,
+    "card_watts": 116.19651926062687,
+    "busy_performance": 0.8888634440144338,
+    "busy_efficient": 0.3817741349701338
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "webgpu",
+    "seconds": 10.724453,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 84.01360889921378,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 9.828,
+    "busy_cores": 0.9164103754289379,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.14051576304580818,
+      "efficient": 0.42154728913742456
+     },
+     "during": {
+      "performance": 0.8887399665045854,
+      "efficient": 0.3817211003675432
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 84.01360889921378,
+    "busy_cores": 0.9164103754289379,
+    "package_above_watts": 19.608705715688316,
+    "package_joules": 233.3667367248959,
+    "card_above_watts": 87.5503806157056,
+    "card_joules": 1041.9528407202988,
+    "busy_performance": 0.8263883034252113,
+    "busy_efficient": 0.17874698817774037
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans webgpu default before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0004763999895658,
+    "package_watts": 19.703991905932057,
+    "card_watts": 26.36443998139578,
+    "busy_performance": 0.1093229185627374,
+    "busy_efficient": 0.046852679384030316
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.00016220001271,
+    "package_watts": 22.461509372394563,
+    "card_watts": 30.68102353827759,
+    "busy_performance": 0.07811233017905216,
+    "busy_efficient": 0.031244932071620865
+   },
+   "run": {
+    "seconds": 60.342525700019905,
+    "package_watts": 42.8174679261708,
+    "card_watts": 100.92598759084834,
+    "busy_performance": 0.9231155698870859,
+    "busy_efficient": 0.2755105094978567
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 60.3442265,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.19885912366446523,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 47.61,
+    "busy_cores": 0.7889735731387658,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.046857761029717164,
+      "efficient": 0.06247701470628955
+     },
+     "during": {
+      "performance": 0.9230895519060138,
+      "efficient": 0.27550274424347787
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.19885912366446523,
+    "busy_cores": 0.7889735731387658,
+    "package_above_watts": 21.73471728700749,
+    "package_joules": 109293.97803949304,
+    "card_above_watts": 72.40325583101165,
+    "card_joules": 364082.94381232804,
+    "busy_performance": 0.8293979455161911,
+    "busy_efficient": 0.23646170377003112
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed cpu default now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000362299993867,
+    "package_watts": 20.4084357937928,
+    "card_watts": 25.92760642733711,
+    "busy_performance": 0.031238682225621244,
+    "busy_efficient": 0.0
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0002252999984194,
+    "package_watts": 18.590521414841827,
+    "card_watts": 24.39450391867821,
+    "busy_performance": 0.17183628528519684,
+    "busy_efficient": 0.1874577657656693
+   },
+   "run": {
+    "seconds": 900.1487429999979,
+    "package_watts": 55.58793476743462,
+    "card_watts": 26.434478951441005,
+    "busy_performance": 0.14389982878640792,
+    "busy_efficient": 3.7078420660528635
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 900.1504164,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 1.7508184979827555,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 3178.046,
+    "busy_cores": 3.5305721600508275,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.2810716038530345,
+      "efficient": 1.9675012269712413
+     },
+     "during": {
+      "performance": 0.1438822030633235,
+      "efficient": 3.7078004566704332
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 1.7508184979827555,
+    "busy_cores": 3.5305721600508275,
+    "package_above_watts": 36.0884561631173,
+    "package_joules": 20612.29597210696,
+    "card_above_watts": 1.2734237784333438,
+    "card_joules": 727.3291963598238,
+    "busy_performance": 0.04236234503099888,
+    "busy_efficient": 3.614113183170029
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed webgpu full now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0003310999891255,
+    "package_watts": 20.54893422059653,
+    "card_watts": 23.930076750998605,
+    "busy_performance": 0.03123965655005599,
+    "busy_efficient": 0.015619828275027996
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.000155600020662,
+    "package_watts": 19.97962366835001,
+    "card_watts": 31.503098118593133,
+    "busy_performance": 0.04686770738376271,
+    "busy_efficient": 0.09373541476752541
+   },
+   "run": {
+    "seconds": 166.2299580000108,
+    "package_watts": 40.76295001602476,
+    "card_watts": 225.5204925215566,
+    "busy_performance": 0.7349570226083559,
+    "busy_efficient": 0.23649467564683757
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu+webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 166.2313226,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 9.48076436708806,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 85.313,
+    "busy_cores": 0.5132185599298119,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.17176879535383272,
+      "efficient": 0.5933831112223312
+     },
+     "during": {
+      "performance": 0.7349509893149344,
+      "efficient": 0.2364927342519983
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 9.48076436708806,
+    "busy_cores": 0.5132185599298119,
+    "package_above_watts": 20.49867107155149,
+    "package_joules": 2162.1149944670315,
+    "card_above_watts": 197.80390508676072,
+    "card_joules": 20863.537331732463,
+    "busy_performance": 0.6959033406414465,
+    "busy_efficient": 0.18181705412556087
+   },
+   "session": "main"
+  },
+  {
+   "case": "text cpu full before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0003359999973327,
+    "package_watts": 20.486366575657424,
+    "card_watts": 28.62938052678885,
+    "busy_performance": 0.04685925529034743,
+    "busy_efficient": 0.015619751763449145
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0001100999943446,
+    "package_watts": 22.73584419873223,
+    "card_watts": 28.057910824862315,
+    "busy_performance": 0.1874793585236868,
+    "busy_efficient": 0.0624931195078956
+   },
+   "run": {
+    "seconds": 10.847713499999372,
+    "package_watts": 94.765823528885,
+    "card_watts": 28.338875284685074,
+    "busy_performance": 2.2686232448894805,
+    "busy_efficient": 3.2423307455531565
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 10.8540802,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 83.01025820686307,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 55.172,
+    "busy_cores": 5.0830654448269135,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.3904757991971268,
+      "efficient": 1.8274267402425535
+     },
+     "during": {
+      "performance": 2.2701716355477086,
+      "efficient": 3.24042888498281
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 83.01025820686307,
+    "busy_cores": 5.0830654448269135,
+    "package_above_watts": 73.15471814169017,
+    "package_joules": 880.756296974763,
+    "card_above_watts": -0.00477039114051081,
+    "card_joules": -0.05743378066059547,
+    "busy_performance": 2.1514539379824633,
+    "busy_efficient": 3.203274309917484
+   },
+   "session": "main"
+  },
+  {
+   "case": "text cpu full now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002783999952953,
+    "package_watts": 26.97725346464926,
+    "card_watts": 28.659021328030864,
+    "busy_performance": 0.18744781452931691,
+    "busy_efficient": 0.37489562905863383
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0005261999904178,
+    "package_watts": 20.20849195853925,
+    "card_watts": 26.617993611301536,
+    "busy_performance": 0.031233564898449723,
+    "busy_efficient": 0.031233564898449723
+   },
+   "run": {
+    "seconds": 5.037956299987854,
+    "package_watts": 169.9424438011877,
+    "card_watts": 27.74398817242255,
+    "busy_performance": 5.32520002209322,
+    "busy_efficient": 9.118280760019841
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 5.0398793,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 178.77412262630972,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 70.61,
+    "busy_cores": 14.010256158317125,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.5153100940015556,
+      "efficient": 2.795166873523589
+     },
+     "during": {
+      "performance": 5.323168156031039,
+      "efficient": 9.114801618364154
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 178.77412262630972,
+    "busy_cores": 14.010256158317125,
+    "package_above_watts": 146.34957108959344,
+    "package_joules": 818.3160307118064,
+    "card_above_watts": 0.10548070275634913,
+    "card_joules": 0.589797082107098,
+    "busy_performance": 5.215859332379337,
+    "busy_efficient": 8.915216163041299
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans cpu full before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000858799990965,
+    "package_watts": 25.41788377304822,
+    "card_watts": 26.56019010954014,
+    "busy_performance": 0.07805796382137545,
+    "busy_efficient": 0.2810086697569516
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0001380000030622,
+    "package_watts": 19.80447816543934,
+    "card_watts": 25.34050301101352,
+    "busy_performance": 0.07811422023736804,
+    "busy_efficient": 0.0
+   },
+   "run": {
+    "seconds": 63.487314900005,
+    "package_watts": 92.18133924326538,
+    "card_watts": 27.252514974439062,
+    "busy_performance": 2.573348711586275,
+    "busy_efficient": 3.280921162409778
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 63.4892804,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.18900828493245925,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 345.281,
+    "busy_cores": 5.438414135813705,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.4373546670441413,
+      "efficient": 1.9212365730867635
+     },
+     "during": {
+      "performance": 2.573022941365705,
+      "efficient": 3.280819591711737
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.18900828493245925,
+    "busy_cores": 5.438414135813705,
+    "package_above_watts": 69.57015827402161,
+    "package_joules": 368068.5454988332,
+    "card_above_watts": 1.3021684141622316,
+    "card_joules": 6889.264680229811,
+    "busy_performance": 2.4952626195569034,
+    "busy_efficient": 3.1404168275313022
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans webgpu full before",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0004040000203531,
+    "package_watts": 22.119165857759224,
+    "card_watts": 25.493700545116546,
+    "busy_performance": 0.10933083034231647,
+    "busy_efficient": 0.07809345024451178
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.000160900002811,
+    "package_watts": 22.227895392422166,
+    "card_watts": 32.626750356923246,
+    "busy_performance": 0.031244972683807343,
+    "busy_efficient": 0.0
+   },
+   "run": {
+    "seconds": 59.822982000012416,
+    "package_watts": 42.78692349580446,
+    "card_watts": 103.42247733487856,
+    "busy_performance": 0.9180731746202254,
+    "busy_efficient": 0.2674557413402875
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 59.8242791,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.20058745680731488,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 47.593,
+    "busy_cores": 0.7955465693192115,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.1405203685335899,
+      "efficient": 0.5464680998528496
+     },
+     "during": {
+      "performance": 0.9180532691116039,
+      "efficient": 0.2674499424097532
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.20058745680731488,
+    "busy_cores": 0.7955465693192115,
+    "package_above_watts": 20.613392870713763,
+    "package_joules": 102762.88588865782,
+    "card_above_watts": 74.36225188385868,
+    "card_joules": 370714.3046607056,
+    "busy_performance": 0.8477852731071636,
+    "busy_efficient": 0.2284090162180316
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans webgpu default now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0004963999963365,
+    "package_watts": 21.165275702009026,
+    "card_watts": 29.928143669562267,
+    "busy_performance": 0.031234495196698783,
+    "busy_efficient": 0.23425871397524084
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004827000084333,
+    "package_watts": 22.795266127323718,
+    "card_watts": 29.850591119638327,
+    "busy_performance": 0.2654968446708384,
+    "busy_efficient": 0.14055715306103206
+   },
+   "run": {
+    "seconds": 95.35580339998705,
+    "package_watts": 48.2474279357419,
+    "card_watts": 27.68386302537476,
+    "busy_performance": 0.14223046229404263,
+    "busy_efficient": 2.9042542784557734
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 95.3572517,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.12584255298960131,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 258.015,
+    "busy_cores": 2.705772192467665,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.07810210046414391,
+      "efficient": 0.0
+     },
+     "during": {
+      "performance": 0.14222830207678902,
+      "efficient": 2.9042101682131425
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.12584255298960131,
+    "busy_cores": 2.705772192467665,
+    "package_above_watts": 26.267157021075526,
+    "package_joules": 208727.15506485561,
+    "card_above_watts": -2.2055043692255403,
+    "card_joules": -17525.63675247359,
+    "busy_performance": -0.00613520763972597,
+    "busy_efficient": 2.716846344937637
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed webgpu full now",
+   "round": 2,
+   "accepted": false,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0000552000128664,
+    "package_watts": 20.75208966402047,
+    "card_watts": 26.441540426598444,
+    "busy_performance": 0.12499310037925085,
+    "busy_efficient": 0.015624137547406353
+   },
+   "reason": "the power at rest moved from 20.8 W to 29.8 W",
+   "rest_after": {
+    "seconds": 1.0006030999938957,
+    "package_watts": 29.843799923174405,
+    "card_watts": 29.01550075149508,
+    "busy_performance": 0.15615582242444903,
+    "busy_efficient": 0.8900881878193594
+   },
+   "run": {
+    "seconds": 166.38165169997956,
+    "package_watts": 41.3567567079319,
+    "card_watts": 225.337605540817,
+    "busy_performance": 0.7331600194711554,
+    "busy_efficient": 0.20660331021346756
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu+webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 166.3831747,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 9.472111605284809,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 84.219,
+    "busy_cores": 0.5061749792420567,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.06249360690401372,
+      "efficient": 0.03124680345200686
+     },
+     "during": {
+      "performance": 0.7333411279115352,
+      "efficient": 0.2066014190556252
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 9.472111605284809,
+    "busy_cores": 0.5061749792420567,
+    "package_above_watts": 16.058811914334463,
+    "package_joules": 1695.3627224912932,
+    "card_above_watts": 197.60908495177026,
+    "card_joules": 20862.00884847532,
+    "busy_performance": 0.5925855580693055,
+    "busy_efficient": -0.2462528524699153
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed webgpu full before",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0000803000002634,
+    "package_watts": 24.90713989147621,
+    "card_watts": 28.630700956016994,
+    "busy_performance": 0.12498996330591361,
+    "busy_efficient": 0.4530886169839369
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0003887999919243,
+    "package_watts": 21.289365825786977,
+    "card_watts": 33.24107586876367,
+    "busy_performance": 0.1718082009728492,
+    "busy_efficient": 0.09371356416700866
+   },
+   "run": {
+    "seconds": 174.69430990002002,
+    "package_watts": 43.111631407460365,
+    "card_watts": 224.71712457302388,
+    "busy_performance": 0.7226909684251,
+    "busy_efficient": 0.38370597209698987
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 174.6957086,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 9.021400769543575,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 88.562,
+    "busy_cores": 0.5069500602489327,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.21870055180523687,
+      "efficient": 0.031242935972176693
+     },
+     "during": {
+      "performance": 0.7226851822048708,
+      "efficient": 0.38370289995778406
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 9.021400769543575,
+    "busy_cores": 0.5069500602489327,
+    "package_above_watts": 20.013378548828772,
+    "package_joules": 2218.41583398192,
+    "card_above_watts": 193.78123616063354,
+    "card_joules": 21479.999570212363,
+    "busy_performance": 0.5742918862857187,
+    "busy_efficient": 0.11030488152151707
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed webgpu full wave 3",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000256500003161,
+    "package_watts": 21.41069111870595,
+    "card_watts": 28.163775991458575,
+    "busy_performance": 0.07810496607595463,
+    "busy_efficient": 0.015620993215190934
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0002892999909818,
+    "package_watts": 24.484842494923537,
+    "card_watts": 35.50872732489418,
+    "busy_performance": 0.12496384795991214,
+    "busy_efficient": 0.39051202487472547
+   },
+   "run": {
+    "seconds": 171.74372470000526,
+    "package_watts": 43.27021612488227,
+    "card_watts": 226.565232982853,
+    "busy_performance": 0.7577605832604608,
+    "busy_efficient": 0.3186069831406091
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu+webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 171.7450275,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 9.176393767790454,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 87.953,
+    "busy_cores": 0.5121138077782195,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.0156207292926114,
+      "efficient": 0.0156207292926114
+     },
+     "during": {
+      "performance": 0.7574819014774677,
+      "efficient": 0.31860456629523093
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 9.176393767790454,
+    "busy_cores": 0.5121138077782195,
+    "package_above_watts": 20.322449318067523,
+    "package_joules": 2214.6276274822326,
+    "card_above_watts": 194.72898132467662,
+    "card_joules": 21220.48258866607,
+    "busy_performance": 0.6562261762425274,
+    "busy_efficient": 0.11554047409565088
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed cpu default before",
+   "round": 2,
+   "accepted": false,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000751899991883,
+    "package_watts": 21.638573135561263,
+    "card_watts": 33.80558158372002,
+    "busy_performance": 0.031226520779279527,
+    "busy_efficient": 0.07806630194819882
+   },
+   "reason": "the card at rest moved from 33.8 W to 24.7 W",
+   "rest_after": {
+    "seconds": 1.000580300024012,
+    "package_watts": 21.766787386190174,
+    "card_watts": 24.6656865030946,
+    "busy_performance": 0.03123187614152513,
+    "busy_efficient": 0.04684781421228769
+   },
+   "run": {
+    "seconds": 417.34860409999965,
+    "package_watts": 125.35635971941369,
+    "card_watts": 26.250525082322156,
+    "busy_performance": 4.751348705900708,
+    "busy_efficient": 2.831678034597746
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 417.3504007,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 3.7762033949330287,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 2991.375,
+    "busy_cores": 7.167538344237176,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 1.4055778526708527,
+      "efficient": 1.0932272187439964
+     },
+     "during": {
+      "performance": 4.751328252408696,
+      "efficient": 2.831665844858023
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 3.7762033949330287,
+    "busy_cores": 7.167538344237176,
+    "package_above_watts": 103.65367945853797,
+    "package_joules": 27449.059918686315,
+    "card_above_watts": -2.985108961085153,
+    "card_joules": -790.5019403523405,
+    "busy_performance": 4.720119507440305,
+    "busy_efficient": 2.769220976517503
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans webgpu default now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.00013949998538,
+    "package_watts": 21.664571642622306,
+    "card_watts": 24.74654785693575,
+    "busy_performance": 0.06249128246700947,
+    "busy_efficient": 0.015622820616752367
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0000847000046633,
+    "package_watts": 19.895747525072558,
+    "card_watts": 28.687570162151946,
+    "busy_performance": 0.06249470669805124,
+    "busy_efficient": 0.03124735334902562
+   },
+   "run": {
+    "seconds": 96.92468419999932,
+    "package_watts": 48.72190651770118,
+    "card_watts": 26.683233701992812,
+    "busy_performance": 0.120260902536942,
+    "busy_efficient": 2.954130079074346
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 96.9260342,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.12380574629968714,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 258.516,
+    "busy_cores": 2.6671471925341605,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.031236309125710203,
+      "efficient": 0.1717997001914061
+     },
+     "during": {
+      "performance": 0.12025922752547735,
+      "efficient": 2.954088933517926
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.12380574629968714,
+    "busy_cores": 2.6671471925341605,
+    "package_above_watts": 27.941746933853747,
+    "package_joules": 225687.08313000613,
+    "card_above_watts": -0.033825307551033745,
+    "card_joules": -273.20893769598314,
+    "busy_performance": 0.05776790795441164,
+    "busy_efficient": 2.930694992091457
+   },
+   "session": "main"
+  },
+  {
+   "case": "text cpu default now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000313999975333,
+    "package_watts": 20.100461685782456,
+    "card_watts": 24.737232510644933,
+    "busy_performance": 0.09372057174278457,
+    "busy_efficient": 0.06248038116185638
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.000114800001029,
+    "package_watts": 18.84008069042084,
+    "card_watts": 25.67505250332035,
+    "busy_performance": 0.07811603227941395,
+    "busy_efficient": 0.01562320645588279
+   },
+   "run": {
+    "seconds": 14.957352600002196,
+    "package_watts": 59.50005238176945,
+    "card_watts": 26.316020657211414,
+    "busy_performance": 0.14938305325500398,
+    "busy_efficient": 3.9884230582350013
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 14.9591556,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 60.23067237832595,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 54.64,
+    "busy_cores": 3.652612584630111,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.48418161786182595,
+      "efficient": 2.2334829469110034
+     },
+     "during": {
+      "performance": 0.14936504838548506,
+      "efficient": 3.9879423408096644
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 60.23067237832595,
+    "busy_cores": 3.652612584630111,
+    "package_above_watts": 40.0297811936678,
+    "package_joules": 664.5278044557449,
+    "card_above_watts": 1.10987815022877,
+    "card_joules": 18.424904368490477,
+    "busy_performance": 0.06346475124390472,
+    "busy_efficient": 3.949371264426132
+   },
+   "session": "main"
+  },
+  {
+   "case": "text webgpu full wave 3",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002809000143316,
+    "package_watts": 20.23749111246052,
+    "card_watts": 25.452850294881458,
+    "busy_performance": 0.046861836509452894,
+    "busy_efficient": 0.046861836509452894
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0002003999834415,
+    "package_watts": 21.042335806310223,
+    "card_watts": 26.50968745966809,
+    "busy_performance": 0.09373121626581238,
+    "busy_efficient": 0.15621869377635397
+   },
+   "run": {
+    "seconds": 10.77778939998825,
+    "package_watts": 41.73966008054699,
+    "card_watts": 112.2600335835496,
+    "busy_performance": 0.8973894962180783,
+    "busy_efficient": 0.6204890216176696
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu+webgpu",
+    "seconds": 10.7793968,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 83.5853820688742,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 10.032,
+    "busy_cores": 0.9306643206603175,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.046854955450058466,
+      "efficient": 0.07809159241676411
+     },
+     "during": {
+      "performance": 0.8972556794643647,
+      "efficient": 0.6203964956554895
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 83.5853820688742,
+    "busy_cores": 0.9306643206603175,
+    "package_above_watts": 21.099746621161618,
+    "package_joules": 252.39581073917162,
+    "card_above_watts": 86.27876470627483,
+    "card_joules": 1032.069207209067,
+    "busy_performance": 0.8270929698304457,
+    "busy_efficient": 0.5189487564747661
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans webgpu full now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000519399996847,
+    "package_watts": 20.00460032619395,
+    "card_watts": 26.601183345677647,
+    "busy_performance": 0.04685066576434972,
+    "busy_efficient": 0.12493510870493259
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0001315000117756,
+    "package_watts": 24.210507716359977,
+    "card_watts": 32.08378098380863,
+    "busy_performance": 0.17185240140719127,
+    "busy_efficient": 0.09373767349483164
+   },
+   "run": {
+    "seconds": 53.296375600009924,
+    "package_watts": 43.842203493059785,
+    "card_watts": 103.10412177446938,
+    "busy_performance": 1.0211177474512894,
+    "busy_efficient": 0.2949309371047939
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu+webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 53.2976867,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.2251504848145689,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 45.891,
+    "busy_cores": 0.861031741552115,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.04686661556247587,
+      "efficient": 0.015622205187491956
+     },
+     "during": {
+      "performance": 1.0210926283973223,
+      "efficient": 0.29492368193158375
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.2251504848145689,
+    "busy_cores": 0.861031741552115,
+    "package_above_watts": 21.734649471782824,
+    "package_joules": 96531.50348189122,
+    "card_above_watts": 73.76163960972625,
+    "card_joules": 327602.33745937824,
+    "busy_performance": 0.9117662138655189,
+    "busy_efficient": 0.1855945460049118
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans cpu default before",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002417999785393,
+    "package_watts": 27.276948412826734,
+    "card_watts": 28.988990462072742,
+    "busy_performance": 0.1093485595206546,
+    "busy_efficient": 0.6404701343352627
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.000371100002667,
+    "package_watts": 30.045960199290917,
+    "card_watts": 25.49853749211733,
+    "busy_performance": 0.1561920371346028,
+    "busy_efficient": 0.6872449633922523
+   },
+   "run": {
+    "seconds": 67.20944470001268,
+    "package_watts": 82.27598051465642,
+    "card_watts": 26.283300031479573,
+    "busy_performance": 2.811174840728365,
+    "busy_efficient": 1.3542088527326102
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 67.211161,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.1785417752268853,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 254.953,
+    "busy_cores": 3.793313434951674,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.3590807333390287,
+      "efficient": 1.9359135188712855
+     },
+     "during": {
+      "performance": 2.811103054744137,
+      "efficient": 1.3541742717403737
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.1785417752268853,
+    "busy_cores": 3.793313434951674,
+    "package_above_watts": 53.614526208597596,
+    "package_joules": 300283.54452784336,
+    "card_above_watts": -0.9604639456154622,
+    "card_joules": -5379.354036599866,
+    "busy_performance": 2.6784045424007363,
+    "busy_efficient": 0.6903513038688527
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans cpu full now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0004123999970034,
+    "package_watts": 22.66815717755089,
+    "card_watts": 25.479492257692797,
+    "busy_performance": 0.1405670301571844,
+    "busy_efficient": 0.42170109047155313
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004832000122406,
+    "package_watts": 30.01826408764368,
+    "card_watts": 24.74104512718344,
+    "busy_performance": 0.15617453646206986,
+    "busy_efficient": 0.7184028677255214
+   },
+   "run": {
+    "seconds": 55.67726130000665,
+    "package_watts": 99.23145294842519,
+    "card_watts": 26.09941592079019,
+    "busy_performance": 3.0791295404463352,
+    "busy_efficient": 3.492224571756671
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 55.6789034,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.21552148600685264,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 340.343,
+    "busy_cores": 6.112602426002521,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.5152939236540522,
+      "efficient": 1.8269511838643668
+     },
+     "during": {
+      "performance": 3.079038729774983,
+      "efficient": 3.492121577954784
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.21552148600685264,
+    "busy_cores": 6.112602426002521,
+    "package_above_watts": 72.88824231582791,
+    "package_joules": 338184.80942637933,
+    "card_above_watts": 0.9891472283520706,
+    "card_joules": 4589.4173914279645,
+    "busy_performance": 2.930758757136708,
+    "busy_efficient": 2.922172592658134
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed cpu full before",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000220400019316,
+    "package_watts": 21.305050804704262,
+    "card_watts": 24.571584421901555,
+    "busy_performance": 0.04686467102560072,
+    "busy_efficient": 0.04686467102560072
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0002401000238024,
+    "package_watts": 22.86420061506625,
+    "card_watts": 25.674835471258117,
+    "busy_performance": 0.07810624668831102,
+    "busy_efficient": 0.12496999470129762
+   },
+   "run": {
+    "seconds": 363.6225689999992,
+    "package_watts": 142.04124447319958,
+    "card_watts": 26.210939068527544,
+    "busy_performance": 4.315644183791033,
+    "busy_efficient": 7.842309218710806
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 363.6245285,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 4.334141061663831,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 4242.687,
+    "busy_cores": 11.667768996502115,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.9682922882353512,
+      "efficient": 1.4368208148008434
+     },
+     "during": {
+      "performance": 4.315620927645974,
+      "efficient": 7.842266958071834
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 4.334141061663831,
+    "busy_cores": 11.667768996502115,
+    "package_above_watts": 119.95661876331432,
+    "package_joules": 27676.98850461286,
+    "card_above_watts": 1.08772912194771,
+    "card_joules": 250.96628026569783,
+    "busy_performance": 4.253158724934077,
+    "busy_efficient": 7.756391885847357
+   },
+   "session": "main"
+  },
+  {
+   "case": "text webgpu default now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002180000010412,
+    "package_watts": 28.724504176861803,
+    "card_watts": 25.494442211571332,
+    "busy_performance": 0.09372956695430637,
+    "busy_efficient": 0.6092421852029913
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0000359000114258,
+    "package_watts": 22.72628029810308,
+    "card_watts": 29.50994059273594,
+    "busy_performance": 0.0937466344947505,
+    "busy_efficient": 0.10937107357720892
+   },
+   "run": {
+    "seconds": 15.142021000006935,
+    "package_watts": 60.359491255704846,
+    "card_watts": 28.504385246847956,
+    "busy_performance": 0.19709225076352974,
+    "busy_efficient": 3.953195877880013
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 15.1433428,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 59.498091795161635,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 55.891,
+    "busy_cores": 3.6907967242212862,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.015614797291449767,
+      "efficient": 0.015614797291449767
+     },
+     "during": {
+      "performance": 0.19707504739310266,
+      "efficient": 3.9528508197014474
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 59.498091795161635,
+    "busy_cores": 3.6907967242212862,
+    "package_above_watts": 34.6340990182224,
+    "package_joules": 582.053556770525,
+    "card_above_watts": 1.0021938446943217,
+    "card_joules": 16.842663976070043,
+    "busy_performance": 0.10335415003900131,
+    "busy_efficient": 3.593889248489913
+   },
+   "session": "main"
+  },
+  {
+   "case": "text webgpu full now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0007867999956943,
+    "package_watts": 20.421457589253645,
+    "card_watts": 26.08347752028247,
+    "busy_performance": 0.015612715915185156,
+    "busy_efficient": 0.06245086366074062
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0002808000135701,
+    "package_watts": 21.03893719560193,
+    "card_watts": 30.912319820264393,
+    "busy_performance": 0.062482454925808936,
+    "busy_efficient": 0.0
+   },
+   "run": {
+    "seconds": 3.385955699981423,
+    "package_watts": 48.70261508045303,
+    "card_watts": 151.27663956230293,
+    "busy_performance": 1.4997612047989466,
+    "busy_efficient": 0.3876305883172664
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu+webgpu",
+    "seconds": 3.3876592,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 265.96536038808154,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 5.36,
+    "busy_cores": 1.5822134646838149,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.06244548509151512,
+      "efficient": 0.01561137127287878
+     },
+     "during": {
+      "performance": 1.4990070429752798,
+      "efficient": 0.38282333712907135
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 265.96536038808154,
+    "busy_cores": 1.5822134646838149,
+    "package_above_watts": 27.97241768802524,
+    "package_joules": 105.12027426529438,
+    "card_above_watts": 122.7787408920295,
+    "card_joules": 461.40219485006605,
+    "busy_performance": 1.4607136193784496,
+    "busy_efficient": 0.3564051564868961
+   },
+   "session": "main"
+  },
+  {
+   "case": "text cpu full wave 3",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0000602999934927,
+    "package_watts": 21.24551990569191,
+    "card_watts": 30.500160840827597,
+    "busy_performance": 0.06249623147764858,
+    "busy_efficient": 0.06249623147764858
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0002075000084005,
+    "package_watts": 22.470465753965975,
+    "card_watts": 25.259758598611995,
+    "busy_performance": 0.015621758484983135,
+    "busy_efficient": 0.015621758484983135
+   },
+   "run": {
+    "seconds": 10.701582100009546,
+    "package_watts": 93.88817687421695,
+    "card_watts": 26.481037789746935,
+    "busy_performance": 2.095192541669143,
+    "busy_efficient": 2.6865186597012003
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 10.7034261,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 84.17865378637967,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 45.813,
+    "busy_cores": 4.28021827515584,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 1.03016400111003,
+      "efficient": 1.233075092237763
+     },
+     "during": {
+      "performance": 2.0948315792080816,
+      "efficient": 2.6860558228173312
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 84.17865378637967,
+    "busy_cores": 4.28021827515584,
+    "package_above_watts": 72.03018404438801,
+    "package_joules": 855.5348814981309,
+    "card_above_watts": -1.398921929972861,
+    "card_joules": -16.615624733749584,
+    "busy_performance": 2.056133546687827,
+    "busy_efficient": 2.6474596647198845
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed cpu full now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0001163000124507,
+    "package_watts": 20.54840036295032,
+    "card_watts": 24.52414784200099,
+    "busy_performance": 0.0468695490708595,
+    "busy_efficient": 0.0
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.000734899978852,
+    "package_watts": 26.775824578036342,
+    "card_watts": 26.10181777401423,
+    "busy_performance": 0.12490820496281439,
+    "busy_efficient": 0.46840576861055405
+   },
+   "run": {
+    "seconds": 328.4456576999801,
+    "package_watts": 158.23850982131003,
+    "card_watts": 26.033107150436575,
+    "busy_performance": 4.916528692472642,
+    "busy_efficient": 8.233144697166638
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 328.4489246,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 4.7983107325418235,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 4153.609,
+    "busy_cores": 12.646133657031923,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.3436067503457808,
+      "efficient": 1.7961261949893086
+     },
+     "during": {
+      "performance": 4.916479790477597,
+      "efficient": 8.233062806624272
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 4.7983107325418235,
+    "busy_cores": 12.646133657031923,
+    "package_above_watts": 134.5763973508167,
+    "package_joules": 28046.340951004346,
+    "card_above_watts": 0.7201243424289636,
+    "card_joules": 150.07722923530878,
+    "busy_performance": 4.830639815455806,
+    "busy_efficient": 7.998941812861362
+   },
+   "session": "main"
+  },
+  {
+   "case": "text webgpu full before",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002089999907184,
+    "package_watts": 23.126928713881714,
+    "card_watts": 25.45767934477639,
+    "busy_performance": 0.09373041034510783,
+    "busy_efficient": 0.12497388046014378
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0002664000203367,
+    "package_watts": 21.41608106758446,
+    "card_watts": 26.999807250084235,
+    "busy_performance": 0.09372503164966246,
+    "busy_efficient": 0.18745006329932495
+   },
+   "run": {
+    "seconds": 10.670784700021613,
+    "package_watts": 42.51138007925015,
+    "card_watts": 111.5390323636011,
+    "busy_performance": 0.7467820056367419,
+    "busy_efficient": 0.5081046195214695
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "webgpu",
+    "seconds": 10.6724133,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 84.4232672286033,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 9.5,
+    "busy_cores": 0.8901454369275598,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.07808368592177878,
+      "efficient": 0.1405506346592018
+     },
+     "during": {
+      "performance": 0.7466680474227886,
+      "efficient": 0.5080270832464855
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 84.4232672286033,
+    "busy_cores": 0.8901454369275598,
+    "package_above_watts": 20.239875188517065,
+    "package_joules": 239.706271356243,
+    "card_above_watts": 85.31028906617078,
+    "card_joules": 1010.3526385368662,
+    "busy_performance": 0.6530542846393568,
+    "busy_efficient": 0.3518926476417351
+   },
+   "session": "main"
+  },
+  {
+   "case": "text cpu default before",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002048000169452,
+    "package_watts": 21.768431179144436,
+    "card_watts": 27.233422594650744,
+    "busy_performance": 0.10935260458472804,
+    "busy_efficient": 0.01562180065496116
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004069000133313,
+    "package_watts": 21.085927431492212,
+    "card_watts": 25.58858800452603,
+    "busy_performance": 0.03123728954646711,
+    "busy_efficient": 0.06247457909293422
+   },
+   "run": {
+    "seconds": 10.973304300016025,
+    "package_watts": 91.27229953957409,
+    "card_watts": 26.316594537597062,
+    "busy_performance": 2.6897663814861033,
+    "busy_efficient": 1.8453876285897244
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 10.9753578,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 82.09299563791897,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 43.985,
+    "busy_cores": 4.00761422101428,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.8429511352091622,
+      "efficient": 1.545410414550131
+     },
+     "during": {
+      "performance": 2.6892631236131552,
+      "efficient": 1.8450423547922965
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 82.09299563791897,
+    "busy_cores": 4.00761422101428,
+    "package_above_watts": 69.84512023425577,
+    "package_joules": 850.645680579018,
+    "card_above_watts": -0.09441076199132681,
+    "card_joules": -1.1498313213398623,
+    "busy_performance": 2.6194714344205057,
+    "busy_efficient": 1.8063394387157767
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans cpu default now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000307000009343,
+    "package_watts": 19.594420711660145,
+    "card_watts": 24.835375539819964,
+    "busy_performance": 0.031240409194085536,
+    "busy_efficient": 0.015620204597042768
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004538999928627,
+    "package_watts": 19.231296612756665,
+    "card_watts": 25.197562825280958,
+    "busy_performance": 0.09370746618176891,
+    "busy_efficient": 0.01561791103029482
+   },
+   "run": {
+    "seconds": 96.57990750001045,
+    "package_watts": 48.62661222864262,
+    "card_watts": 26.361207687005162,
+    "busy_performance": 0.1307207712949884,
+    "busy_efficient": 2.905139715524884
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 96.5817707,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.12424704903448203,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 259.641,
+    "busy_cores": 2.688302338196829,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 1.2807744484472914,
+      "efficient": 0.9215328348584169
+     },
+     "during": {
+      "performance": 0.13071824950502797,
+      "efficient": 2.9050836712398356
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.12424704903448203,
+    "busy_cores": 2.688302338196829,
+    "package_above_watts": 29.213753566434214,
+    "package_joules": 235121.80143119307,
+    "card_above_watts": 1.3447385044547033,
+    "card_joules": 10822.893364328136,
+    "busy_performance": 0.06824683360706119,
+    "busy_efficient": 2.889520657711215
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed cpu default now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0003989999822807,
+    "package_watts": 21.427570080663994,
+    "card_watts": 24.6441669788403,
+    "busy_performance": 0.09371260867080088,
+    "busy_efficient": 0.09371260867080088
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0003034000110347,
+    "package_watts": 18.939723985184173,
+    "card_watts": 25.895143414066695,
+    "busy_performance": 0.04686078243809119,
+    "busy_efficient": 0.06248104325078825
+   },
+   "run": {
+    "seconds": 901.050917000015,
+    "package_watts": 55.892597883115464,
+    "card_watts": 26.75780085799564,
+    "busy_performance": 0.14703317259927698,
+    "busy_efficient": 3.7644931446198653
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 901.0528256,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 1.7490650439396391,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 3174.094,
+    "busy_cores": 3.5226502928797876,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 1.1399601752258084,
+      "efficient": 1.202423746471058
+     },
+     "during": {
+      "performance": 0.14703286115526057,
+      "efficient": 3.7644851707127263
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 1.7490650439396391,
+    "busy_cores": 3.5226502928797876,
+    "package_above_watts": 35.70895085019138,
+    "package_joules": 20415.979002965363,
+    "card_above_watts": 1.4881456615421413,
+    "card_joules": 850.8217087323227,
+    "busy_performance": 0.07674647704483095,
+    "busy_efficient": 3.686396318659071
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans cpu full before",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0000454999972135,
+    "package_watts": 18.98363849874932,
+    "card_watts": 26.087813004268074,
+    "busy_performance": 0.0781214454744486,
+    "busy_efficient": 0.03124857818977944
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0003891000233125,
+    "package_watts": 20.407569235079247,
+    "card_watts": 25.379124982309865,
+    "busy_performance": 0.0,
+    "busy_efficient": 0.046856768030467
+   },
+   "run": {
+    "seconds": 64.01358069997514,
+    "package_watts": 88.6818851018949,
+    "card_watts": 26.0717332439575,
+    "busy_performance": 2.613947277598002,
+    "busy_efficient": 3.3884411343370493
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 64.0199628,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.1874415334711816,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 348.953,
+    "busy_cores": 5.450690452447435,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.8276644874791667,
+      "efficient": 1.4367006197751573
+     },
+     "during": {
+      "performance": 2.614174824231544,
+      "efficient": 3.3881033432902905
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.1874415334711816,
+    "busy_cores": 5.450690452447435,
+    "package_above_watts": 68.98628123498062,
+    "package_joules": 368004.90675221774,
+    "card_above_watts": 0.33826425066853005,
+    "card_joules": 1804.4588256738807,
+    "busy_performance": 2.5748865548607776,
+    "busy_efficient": 3.3493884612269262
+   },
+   "session": "main"
+  },
+  {
+   "case": "text cpu full now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000665100000333,
+    "package_watts": 21.569429527766903,
+    "card_watts": 24.85746729832769,
+    "busy_performance": 0.031229229439489394,
+    "busy_efficient": 0.04684384415923409
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.000441599986516,
+    "package_watts": 21.645142444136386,
+    "card_watts": 23.914439384635266,
+    "busy_performance": 0.21865344264267733,
+    "busy_efficient": 0.18741723655086628
+   },
+   "run": {
+    "seconds": 5.029174299997976,
+    "package_watts": 162.72220520874774,
+    "card_watts": 25.686920415625607,
+    "busy_performance": 5.291002739756049,
+    "busy_efficient": 8.612248734353356
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 5.0310767,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 179.08691394031024,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 67.671,
+    "busy_cores": 13.450599948118462,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.10934882189203907,
+      "efficient": 2.5931292048683545
+     },
+     "during": {
+      "performance": 5.282790659899898,
+      "efficient": 8.608992186503537
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 179.08691394031024,
+    "busy_cores": 13.450599948118462,
+    "package_above_watts": 141.1149192227961,
+    "package_joules": 787.6709490583535,
+    "card_above_watts": 1.300967074144129,
+    "card_joules": 7.261698306802681,
+    "busy_performance": 5.1660614037149655,
+    "busy_efficient": 8.495118193998305
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed webgpu default now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0003565000079107,
+    "package_watts": 24.13962927763485,
+    "card_watts": 24.15139002941247,
+    "busy_performance": 0.1874331800698224,
+    "busy_efficient": 0.24991090675976319
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004755000118166,
+    "package_watts": 23.121124583852584,
+    "card_watts": 27.45494517358826,
+    "busy_performance": 0.26549875533869916,
+    "busy_efficient": 0.07808786921726446
+   },
+   "run": {
+    "seconds": 899.965096800006,
+    "package_watts": 55.50862682048985,
+    "card_watts": 26.33014667374972,
+    "busy_performance": 0.1394151289268079,
+    "busy_efficient": 3.7296064446662633
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "ocr_provider": "cpu",
+    "seconds": 899.9666312,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 1.7511760384922146,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 3175.313,
+    "busy_cores": 3.5282563707568717,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.031233130985954486,
+      "efficient": 0.0
+     },
+     "during": {
+      "performance": 0.13941489123069165,
+      "efficient": 3.7296000858659397
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 1.7511760384922146,
+    "busy_cores": 3.5282563707568717,
+    "package_above_watts": 31.878249889746137,
+    "package_joules": 18203.87832984782,
+    "card_above_watts": 0.5269790722493539,
+    "card_joules": 300.92815467542334,
+    "busy_performance": -0.08705083877745287,
+    "busy_efficient": 3.5656070566777496
+   },
+   "session": "main"
+  },
+  {
+   "case": "mixed webgpu default before",
+   "round": 2,
+   "accepted": false,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0006208999839146,
+    "package_watts": 31.220074682298513,
+    "card_watts": 23.469427833738234,
+    "busy_performance": 0.26546017578112757,
+    "busy_efficient": 1.0462253986667966
+   },
+   "reason": "the power at rest moved from 31.2 W to 20.0 W",
+   "rest_after": {
+    "seconds": 1.0002496000088286,
+    "package_watts": 19.999713532664742,
+    "card_watts": 27.08124052164987,
+    "busy_performance": 0.031242201946118424,
+    "busy_efficient": 0.0
+   },
+   "run": {
+    "seconds": 174.0850317000004,
+    "package_watts": 40.640370751627636,
+    "card_watts": 223.65532303257564,
+    "busy_performance": 0.7223481466040351,
+    "busy_efficient": 0.27052153502293264
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 174.0868304,
+    "units": 1576,
+    "unit": "files",
+    "units_per_second": 9.052953611590368,
+    "files_embedded": 1576,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 87.64,
+    "busy_cores": 0.5034269381470685,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.10935134730357825,
+      "efficient": 0.12497296834694656
+     },
+     "during": {
+      "performance": 0.7223406831583052,
+      "efficient": 0.27051873994024994
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 9.052953611590368,
+    "busy_cores": 0.5034269381470685,
+    "package_above_watts": 15.030476644146006,
+    "package_joules": 1660.267133922762,
+    "card_above_watts": 198.3799888548816,
+    "card_joules": 21913.062594192757,
+    "busy_performance": 0.5739969577404122,
+    "busy_efficient": -0.2525911643104657
+   },
+   "session": "main"
+  },
+  {
+   "case": "text cpu full before",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0006396000098903,
+    "package_watts": 20.65460775615906,
+    "card_watts": 27.77023815604149,
+    "busy_performance": 0.14053511373986205,
+    "busy_efficient": 0.10930508846433715
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004450999840628,
+    "package_watts": 23.20047550104159,
+    "card_watts": 25.810511742260715,
+    "busy_performance": 0.06247219362761198,
+    "busy_efficient": 0.12494438725522397
+   },
+   "run": {
+    "seconds": 10.8905434999906,
+    "package_watts": 97.02640591734124,
+    "card_watts": 28.109708207040708,
+    "busy_performance": 2.453389952487042,
+    "busy_efficient": 4.14493776183337
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 10.8925458,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 82.71711834344548,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 65.719,
+    "busy_cores": 6.033392120325075,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.07806346257245414,
+      "efficient": 2.3262911846591328
+     },
+     "during": {
+      "performance": 2.4601112992336462,
+      "efficient": 4.144175827105542
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 82.71711834344548,
+    "busy_cores": 6.033392120325075,
+    "package_above_watts": 75.09886428874091,
+    "package_joules": 907.7330170215578,
+    "card_above_watts": 1.3193332578896069,
+    "card_joules": 15.947010250866905,
+    "busy_performance": 2.351886298803305,
+    "busy_efficient": 4.027813023973589
+   },
+   "session": "main"
+  },
+  {
+   "case": "text webgpu default before",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002604000037536,
+    "package_watts": 21.242368039610934,
+    "card_watts": 25.981234486337925,
+    "busy_performance": 0.17183025540084865,
+    "busy_efficient": 0.14058839078251253
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0002887999871746,
+    "package_watts": 24.74488290328262,
+    "card_watts": 29.712419052730464,
+    "busy_performance": 0.04686146640910207,
+    "busy_efficient": 0.03124097760606804
+   },
+   "run": {
+    "seconds": 10.857771699986188,
+    "package_watts": 61.220542423518125,
+    "card_watts": 133.03392628907645,
+    "busy_performance": 1.708165866116304,
+    "busy_efficient": 1.2850818184008925
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "webgpu",
+    "seconds": 10.8594575,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 82.9691538458528,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 10.453,
+    "busy_cores": 0.9625711044957816,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.21864684241974636,
+      "efficient": 0.1405586844126941
+     },
+     "during": {
+      "performance": 1.707900693934297,
+      "efficient": 1.2848823249227692
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 82.9691538458528,
+    "busy_cores": 0.9625711044957816,
+    "package_above_watts": 38.22691695207135,
+    "package_joules": 460.6649689899251,
+    "card_above_watts": 105.18709951954224,
+    "card_joules": 1267.588803958842,
+    "busy_performance": 1.5988200052113286,
+    "busy_efficient": 1.1991671342066021
+   },
+   "session": "main"
+  },
+  {
+   "case": "scans webgpu full before",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.00020469998708,
+    "package_watts": 24.262794561553555,
+    "card_watts": 25.99667848057873,
+    "busy_performance": 0.1718398243901675,
+    "busy_efficient": 0.03124360443457591
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.000582000007853,
+    "package_watts": 26.84482901751577,
+    "card_watts": 33.342594609407264,
+    "busy_performance": 0.10931138077553024,
+    "busy_efficient": 0.14054320385425315
+   },
+   "run": {
+    "seconds": 60.4323872999812,
+    "package_watts": 46.51402204727289,
+    "card_watts": 104.13522088349724,
+    "busy_performance": 1.099886219454724,
+    "busy_efficient": 0.25519221875924125
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "webgpu",
+    "mode": "full",
+    "mode_kept": true,
+    "provider": "webgpu",
+    "ocr_provider": "webgpu",
+    "seconds": 60.4344061,
+    "units": 12,
+    "unit": "files",
+    "units_per_second": 0.1985623881228147,
+    "files_embedded": 12,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 48.907,
+    "busy_cores": 0.8092575596602082,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.37457036778814695,
+      "efficient": 0.015607098657839458
+     },
+     "during": {
+      "performance": 1.0998494779615282,
+      "efficient": 0.25518369411096103
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    },
+    "ocr_pages": 120
+   },
+   "figures": {
+    "units_per_second": 0.1985623881228147,
+    "busy_cores": 0.8092575596602082,
+    "package_above_watts": 20.960210257738225,
+    "package_joules": 105556.29534872294,
+    "card_above_watts": 74.46558433850424,
+    "card_joules": 375011.0861053252,
+    "busy_performance": 0.9593106168718752,
+    "busy_efficient": 0.1692988146148267
+   },
+   "session": "main"
+  },
+  {
+   "case": "text cpu default now",
+   "round": 1,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.000327899993863,
+    "package_watts": 27.10731231901241,
+    "card_watts": 26.232398397114007,
+    "busy_performance": 0.0468596347260609,
+    "busy_efficient": 0.4061168342925278
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0005226000212133,
+    "package_watts": 29.200345649831164,
+    "card_watts": 27.32172166873432,
+    "busy_performance": 0.09370103183877335,
+    "busy_efficient": 0.32795361143570667
+   },
+   "run": {
+    "seconds": 14.971495100005995,
+    "package_watts": 60.35921491982678,
+    "card_watts": 27.34863801284306,
+    "busy_performance": 0.1669839907972183,
+    "busy_efficient": 3.9011634850000125
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 14.9732047,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 60.174158976134215,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 55.672,
+    "busy_cores": 3.7181085222190275,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.15618482407291437,
+      "efficient": 2.202206019428092
+     },
+     "during": {
+      "performance": 0.16696492501702054,
+      "efficient": 3.906979245398281
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 60.174158976134215,
+    "busy_cores": 3.7181085222190275,
+    "package_above_watts": 32.205385935405,
+    "package_joules": 535.1418176756026,
+    "card_above_watts": 0.5715779799188994,
+    "card_joules": 9.49764364664498,
+    "busy_performance": 0.09670365751480117,
+    "busy_efficient": 3.534128262135895
+   },
+   "session": "repeat"
+  },
+  {
+   "case": "text cpu default now",
+   "round": 2,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0002938999969047,
+    "package_watts": 23.41436836336849,
+    "card_watts": 27.27998241203165,
+    "busy_performance": 0.015620409161795698,
+    "busy_efficient": 0.10934286413256988
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0003486000059638,
+    "package_watts": 24.149286284455908,
+    "card_watts": 26.2988322271225,
+    "busy_performance": 0.04685866506907746,
+    "busy_efficient": 0.2186737703223615
+   },
+   "run": {
+    "seconds": 15.040576700004749,
+    "package_watts": 62.742526223349884,
+    "card_watts": 27.127949156326174,
+    "busy_performance": 0.3667163241153019,
+    "busy_efficient": 3.896750514890928
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 15.0427257,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 59.8960599274904,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 55.625,
+    "busy_cores": 3.6978005920828565,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.14055174443080265,
+      "efficient": 2.2332110504005307
+     },
+     "during": {
+      "performance": 0.3666639351138339,
+      "efficient": 3.8961938260962903
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 59.8960599274904,
+    "busy_cores": 3.6978005920828565,
+    "package_above_watts": 38.96069889943769,
+    "package_joules": 650.3788902139657,
+    "card_above_watts": 0.3385418367491013,
+    "card_joules": 5.651347904312259,
+    "busy_performance": 0.33547678699986533,
+    "busy_efficient": 3.7327421976634625
+   },
+   "session": "repeat"
+  },
+  {
+   "case": "text cpu default now",
+   "round": 3,
+   "accepted": false,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0003381999849807,
+    "package_watts": 22.48783226916844,
+    "card_watts": 26.624995426559195,
+    "busy_performance": 0.0624788696472237,
+    "busy_efficient": 0.015619717411805928
+   },
+   "reason": "the power at rest moved from 22.5 W to 35.5 W",
+   "rest_after": {
+    "seconds": 1.0002539999841247,
+    "package_watts": 35.50806283587666,
+    "card_watts": 24.111875584699526,
+    "busy_performance": 0.6560833548382866,
+    "busy_efficient": 0.12496825806443557
+   },
+   "run": {
+    "seconds": 15.01887609998812,
+    "package_watts": 61.195293647696964,
+    "card_watts": 27.065740292090993,
+    "busy_performance": 0.3412372514348163,
+    "busy_efficient": 3.727600828935814
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 15.0208155,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 59.9834276640972,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 55.375,
+    "busy_cores": 3.6865508400659075,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 2.201534171407741,
+      "efficient": 0.10929602269400131
+     },
+     "during": {
+      "performance": 0.34119319287291694,
+      "efficient": 3.7271195428770154
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 59.9834276640972,
+    "busy_cores": 3.6865508400659075,
+    "package_above_watts": 32.19734609517442,
+    "package_joules": 536.7013892917435,
+    "card_above_watts": 1.6973047864616326,
+    "card_joules": 28.29257524060383,
+    "busy_performance": -0.01804386080793885,
+    "busy_efficient": 3.6573068411976934
+   },
+   "session": "repeat"
+  },
+  {
+   "case": "text cpu default now",
+   "round": 4,
+   "accepted": true,
+   "checked": true,
+   "rest_before": {
+    "seconds": 1.0000553000136279,
+    "package_watts": 29.704008596863872,
+    "card_watts": 26.613528269884863,
+    "busy_performance": 0.40622753561174463,
+    "busy_efficient": 0.18748963182080525
+   },
+   "reason": null,
+   "rest_after": {
+    "seconds": 1.0004200999974273,
+    "package_watts": 35.15374035211242,
+    "card_watts": 26.80673848919985,
+    "busy_performance": 0.4060794060425662,
+    "busy_efficient": 0.3748425286546766
+   },
+   "run": {
+    "seconds": 15.034239800006617,
+    "package_watts": 67.3846806222616,
+    "card_watts": 26.979481862351715,
+    "busy_performance": 0.4541716169777334,
+    "busy_efficient": 3.862017685787774
+   },
+   "result": {
+    "schema_version": 1,
+    "work": "engine",
+    "backend": "cpu",
+    "mode": "default",
+    "mode_kept": true,
+    "provider": "cpu",
+    "seconds": 15.036091,
+    "units": 901,
+    "unit": "files",
+    "units_per_second": 59.92248916290809,
+    "files_embedded": 901,
+    "failed_jobs": 0,
+    "process_cpu_seconds": 56.375,
+    "busy_cores": 3.749312238134233,
+    "topology": {
+     "logical": 24,
+     "performance_cores": 8,
+     "efficient_cores": 16,
+     "known": true
+    },
+    "system_busy": {
+     "before": {
+      "performance": 0.7651804301700712,
+      "efficient": 1.889527184705686
+     },
+     "during": {
+      "performance": 0.45515486704622893,
+      "efficient": 3.8636205380773494
+     }
+    },
+    "caller_core_samples": {
+     "performance": 0,
+     "efficient": 0,
+     "unknown": 0
+    }
+   },
+   "figures": {
+    "units_per_second": 59.92248916290809,
+    "busy_cores": 3.749312238134233,
+    "package_above_watts": 34.95580614777345,
+    "package_joules": 583.2785483109561,
+    "card_above_watts": 0.2693484828093595,
+    "card_joules": 4.494394761735706,
+    "busy_performance": 0.04801814615057798,
+    "busy_efficient": 3.5808516055500332
+   },
+   "session": "repeat"
+  }
+ ]
+}

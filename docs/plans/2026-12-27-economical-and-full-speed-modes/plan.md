@@ -1,6 +1,6 @@
 # An economical default and a full speed that is fast
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer, in chat, 2026-12-27 (with the recommended answers to Q1 and Q2; see D1 and D2)
 - **Updated:** 2026-12-28
@@ -9,11 +9,10 @@
 
 ## Current state
 
-- **Next:** the measurement of S4.2 and S5.1 in a quiet window (D9, D10). Waves 1 to 3 are in `main`. The default is measured
-  ([report](../../benchmarks/results/2026-12-27-economical-default/report.md)): it misses its target for the power (54 % instead of 40 %) and meets the
-  others. Wave 2 chose the threads in its [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md), and
-  [ADR-0125](../../adr/0125-the-default-is-economical-and-full-speed-is-fast.md), [ADR-0126](../../adr/0126-the-first-index-is-timed-at-full-speed.md), and
-  [ADR-0127](../../adr/0127-a-slower-core-gets-more-time-for-a-file.md) are Accepted.
+- **Next:** nothing in this plan. The [final report](../../benchmarks/results/2026-12-28-two-speeds/report.md) has every target: S5 is met for the first time,
+  and three targets are missed (the power of the default for text and scans, full speed with the card for mixed files and scans, full speed on the
+  processor for scans; D12). Three checks on other computers wait in the [maintainer queue](../maintainer-queue.md) ([script](other-computers.md)).
+  Waves 1 to 3 are in `main`; Waves 4 and 5 are on the branch and wait for the merge.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-store -p seeky-engine -p seeky-bench`
 - **Notes for the next agent:**
@@ -248,13 +247,15 @@ SPEC-0012-R9 names since v0.6 and nobody wrote: `webgpu_pack_allows_gpu_for_inde
 
 - [x] S4.1 The plan of full speed: performance cores first, high quality of service, normal priority, the thread count of S2.5; the speed test
   measures the CPU with it (SPEC-0012-R71)
-- [~] S4.2 Take the time apart: reading, extraction, drawing, OCR, embedding, writing, waiting; on the CPU and with the GPU. Write the result here, and split S4.3
-  to S4.5 into steps of one commit
+- [x] S4.2 Take the time apart: reading, extraction, drawing, OCR, embedding, writing, waiting; on the CPU and with the GPU. Write the result here, and split S4.3
+  to S4.5 into steps of one commit. **Result** ([table](../../benchmarks/results/2026-12-28-two-speeds/report.md#where-the-time-goes-s42)): after S4.7, S4.8, and S4.4 the
+  models work in 89 % to 97 % of the time, or load (a third of the 3 s that 901 small files take on the card). Preparing a window takes 3 % to 6 %, waiting for the store 0 % to
+  3 %, and the lane that reads files rests in 49 % to 93 % of the time
 - [x] S4.7 A job ends when its work ends: a cancellation reaches the running job at once, without a thread for each job (D9)
 - [x] S4.8 No read waits for the vector files: the writer publishes a commit before it applies it to them (D9, SPEC-0006-R83)
-- [ ] S4.3 The semantic lane prepares the next window while the model runs
+- [-] S4.3 The semantic lane prepares the next window while the model runs — dropped: preparing takes 3 % to 6 % of the time, and that is all it could save (D11)
 - [x] S4.4 OCR draws the next page while the current one is read (makes R22 true, F5)
-- [ ] S4.5 The fast lane extracts several files at a time
+- [-] S4.5 The fast lane extracts several files at a time — dropped: the lane is ahead of the model already and rests for half of the time or more (D11)
 - [x] S4.6 Remove the larger batch of full speed (F4)
 - [x] S4.9 Indexing gives way to somebody who is searching: a lane waits a moment after a search before it starts its next unit (D10, ADR-0132, SPEC-0007-R6).
   `seeky-bench` can leave a gap between the searches of S5 and says what was indexed meanwhile
@@ -276,7 +277,7 @@ away waits in both modes; the energy for 1,000 files does not rise in the defaul
 
 ### Wave 5 — Close
 
-- [ ] S5.1 Final report on both modes against 0.7.9: time, power, energy, cores, S5, R3; I3 at full speed with the time of the default beside it (ADR-0126);
+- [x] S5.1 Final report on both modes against 0.7.9 (against the engine after Wave 1, D12): time, power, energy, cores, S5, R3; I3 at full speed with the time of the default beside it (ADR-0126);
   the energy of the card against 4 efficient cores for text, once the engine keeps the card at work (ADR-0125, consequences)
 - [x] S5.2 The checks that need other machines go to the maintainer queue: a processor with one class (AMD), a hybrid notebook on battery, Windows 10
   ([script](other-computers.md))
@@ -320,6 +321,33 @@ Rollback: Waves 1, 3, and 4 are reverts without data. The switch of the card bri
 None. Q1 and Q2 were answered with the approval (D1, D2).
 
 ## Decisions
+
+### D12 — What does the final report compare, and what follows from the missed targets? (2026-12-28)
+
+- By: llm:claude-opus-5-6
+- "Before" is `65f9e71e`, the engine after Wave 1, and not 0.7.9: `seeky-bench modes` exists since that commit. 0.7.9 also spins while it waits, so it needs more
+  power, and the savings in the report are a lower bound
+- The measurement was planned with 3 rounds of 28 cases and was stopped in the third, after 2.5 hours: the speeds of two rounds agree within 6 %, and the maintainer did not
+  want to wait for a third that changes nothing. A slow case should have been cut to a smaller folder first
+- Missed, and not repaired here: the power of the default is 49 % (text) and 50 % (scans) of before instead of 40 %, and 35 % for mixed files. Fewer threads would
+  reach 40 % and make the first index longer still; it already takes 2.2 times as long for mixed files. Full speed misses 1.3 times with the card for mixed files and scans, and
+  2 times the default on the processor for scans, because there the models themselves are the limit (D11)
+- S5 is met in its own measure, searches without a break. With 500 ms between two searches it would be missed (3.1 and 6.0), at 21 and 41 ms. Making that one faster too would need a
+  longer pause, which stops the indexing for as long as somebody searches now and then
+- ADR-0125 stays. At full speed the card now needs half the energy of the default for text when the power at rest counts, but it draws 127 W, and the maintainer wants
+  a quiet default
+- `sdc-s` has 9,397 passages today, not the 100,000 that the methodology names for I3. The report projects I3 from 35,215 passages of the mixed folder instead
+- Revert: not needed
+
+### D11 — Are S4.3 and S4.5 still worth their work? (2026-12-28)
+
+- By: llm:claude-opus-5-6
+- Options: build both; build neither
+- Chosen: neither, by the rule of the plan ("only where S4.2 shows a wait"). S4.2 shows none that they could take away. A window that is prepared ahead needs a rule for a file that
+  changes meanwhile, and several files at a time need one for order, replay, and memory. That is much to keep right for at most 6 %
+- Their tests (`the_next_window_is_prepared_while_the_model_runs`, `a_prepared_window_is_dropped_when_its_file_changes`, `parallel_extraction_keeps_the_order_of_priority`,
+  `parallel_extraction_respects_memory_pressure`) are not written. No spec names them
+- Revert: a new plan can take them up again; `seeky-bench modes --stages` shows when that is worth it
 
 ### D10 — What to do about the slower search of Wave 4? (2026-12-28)
 
@@ -458,3 +486,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — S4.4 done; SPEC-0009-R22 is Implemented. A second thread of the pass reads a page while the lane draws the next one, because the opened document belongs to the thread that draws. The default mode, memory pressure, and the limits of a pass keep one page at a time. A property test compares everything that is stored with and without it, over made-up files whose pages fail, panic, or are cancelled. First look, on a computer that was not quiet: 12 scans with 120 pages take 6 % to 11 % less time in most pairs of runs. A new picture is also hashed once instead of twice.
 - 2026-12-27 — llm:claude-opus-5-6 — S5.2 done: the three checks are in the maintainer queue, with one [script](other-computers.md) for all of them.
 - 2026-12-28 — llm:claude-opus-5-6 — S4.9 done; SPEC-0007-R6 is amended ([ADR-0132](../../adr/0132-indexing-waits-a-moment-after-a-search.md)). After a search a lane waits for 300 ms without one, at most 3 s, before a file, a window, and each OCR page. The first page of an OCR pass did not give way at all before. A stop, a cancel, and a speed test end the wait. `seeky-bench perf --search-gap` spaces the searches, and the report counts the passages whose vector the model has returned. Tests that search every millisecond while they index take up to 6 s longer, because each unit now waits its 3 s. S5.1 measures the effect.
+- 2026-12-28 — llm:claude-opus-5-6 — S4.2 and S5.1 done, S4.3 and S4.5 dropped (D11, D12); the plan is done. [Report](../../benchmarks/results/2026-12-28-two-speeds/report.md): S5 is 1.0 to 1.2 in both modes (before 2.5 to 2.8, budget 1.5); full speed does 3.0 (text), 2.7 (mixed), and 1.7 times (scans) the work of the default on the processor, and small files on the card go 3.2 times as fast as before; I3 at full speed is 15.5 minutes by projection, 43 in the default mode. Missed: see D12. Also tried in the real application with an identifier and data of its own, built from everything in this plan and in the plan of the OCR model: the default kept 4.4 cores busy, all but a little on the efficient ones, full speed 10.5, a pause none; 20 searches during the indexing took 13 ms (median), the work went on afterwards; the application was killed in the middle of reading scans and finished them after its restart, each page once; full speed ended by itself.
