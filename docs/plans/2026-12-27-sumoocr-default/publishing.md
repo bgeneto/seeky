@@ -77,4 +77,4 @@ about 1.2 GB on the disk. Run everything in the root of a checkout of the branch
    ```
 
 **Do not delete** the release `assets-stable-2026.12.11.1`: the versions of
-Seeky up to 0.8.0 download from it.
+Seeky up to 0.7.9 download from it.
