@@ -297,6 +297,45 @@ impl Harness {
         self.paths().asset_dir(class, id, version)
     }
 
+    /// Name another OCR pack in the manifest, as an update of the app does, and
+    /// return the old entry for the list of replaced packs.
+    fn replace_ocr_pack(&mut self) -> AssetEntry {
+        let bytes = payload(3_100, 8);
+        let (mut new, contents) = content_asset(
+            "ocr/example-ocr-2/2027.01",
+            AssetClass::OcrPack,
+            "models/ocr/example-2/2027.01",
+            &[
+                (
+                    FileRole::ModelJson,
+                    "model.json",
+                    b"{\"name\":\"ocr-2\"}".as_slice(),
+                ),
+                (FileRole::Onnx, "text_int8.onnx", bytes.as_slice()),
+            ],
+        );
+        new.version = "2027.01".to_owned();
+        self.bodies.extend(contents);
+        let position = self
+            .manifest
+            .assets
+            .iter()
+            .position(|asset| asset.class == AssetClass::OcrPack)
+            .expect("an OCR pack");
+        let old = std::mem::replace(&mut self.manifest.assets[position], new);
+        self.serve_bodies();
+        old
+    }
+
+    /// A provisioner of a build that lists `old` as replaced.
+    fn provisioner_replacing(&self, old: &AssetEntry) -> Provisioner {
+        let provisioner = self.provisioner().with_replaced_packs(vec![old.clone()]);
+        provisioner
+            .load_manifest()
+            .expect("the new manifest is trusted");
+        provisioner
+    }
+
     fn requests(&self) -> Vec<crate::fake::RecordedRequest> {
         self.transport.requests()
     }
@@ -2526,6 +2565,93 @@ fn notices_refuse_an_installed_asset_missing_from_the_manifest() {
         error,
         crate::NoticesError::UncataloguedAsset { .. }
     ));
+}
+
+// SPEC-0013-R48: a replaced pack is in the notices like one of the manifest.
+#[test]
+fn notices_cover_a_replaced_pack() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let provisioner = harness.provisioner_replacing(&old);
+
+    let notices = provisioner
+        .notices(&[], LicenseGate::new())
+        .expect("the replaced pack is known");
+    assert_eq!(notices.assets.len(), 3);
+    let entry = notices
+        .assets
+        .iter()
+        .find(|entry| entry.name == old.id.to_string())
+        .expect("the replaced pack is named");
+    assert_eq!(entry.version, old.version);
+    assert_eq!(entry.spdx, old.license.spdx);
+    assert_eq!(entry.upstream_url, old.license.upstream_url);
+}
+
+// SPEC-0013-R48: the list of packs shows the installed one, and no second row
+// that says OCR is not installed.
+#[test]
+fn a_replaced_ocr_pack_stands_in_the_list_for_the_new_one() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let new = harness.asset("ocr/example-ocr-2/2027.01");
+    let provisioner = harness.provisioner_replacing(&old);
+
+    let replacement = provisioner
+        .replaced_by(AssetClass::OcrPack)
+        .expect("the installed OCR pack is replaced");
+    assert_eq!(replacement.installed, old);
+    assert_eq!(replacement.successor, new);
+    assert!(
+        provisioner
+            .replaced_by(AssetClass::EmbeddingModel)
+            .is_none()
+    );
+    let listed: Vec<AssetId> = provisioner
+        .listed_assets()
+        .into_iter()
+        .filter(|asset| asset.class == AssetClass::OcrPack)
+        .map(|asset| asset.id)
+        .collect();
+    assert_eq!(listed, vec![old.id.clone()]);
+}
+
+// SPEC-0013-R48, R26: an asset that neither list names stays an error.
+#[test]
+fn an_unknown_asset_without_a_replacement_is_still_refused() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    harness.replace_ocr_pack();
+    let provisioner = harness.provisioner();
+    provisioner
+        .load_manifest()
+        .expect("the new manifest is trusted");
+
+    assert!(provisioner.replaced_by(AssetClass::OcrPack).is_none());
+    assert!(matches!(
+        provisioner.notices(&[], LicenseGate::new()),
+        Err(crate::NoticesError::UncataloguedAsset { .. })
+    ));
+}
+
+// SPEC-0013-R48: the committed files never name one pack twice.
+#[test]
+fn no_pack_is_in_both_lists() {
+    let manifest = crate::parse_manifest(
+        crate::embedded_manifest_bytes(crate::DEFAULT_CHANNEL).expect("embedded"),
+    )
+    .expect("the committed manifest parses");
+    let replaced = crate::manifest::parse_replaced(crate::trusted::REPLACED_LIST)
+        .expect("the committed list of replaced packs parses");
+    for old in &replaced {
+        assert!(
+            manifest.assets.iter().all(|asset| asset.id != old.id),
+            "{} is in both lists",
+            old.id
+        );
+    }
 }
 
 #[test]

@@ -439,16 +439,14 @@ impl ProvisionStatusSource for Provisioner {
     }
 
     fn optional_packs(&self) -> Vec<OptionalPack> {
-        let Some(verified) = self.manifest() else {
-            return Vec::new();
-        };
         let installed = self
             .installed_set()
             .assets
             .iter()
             .map(|asset| asset.id.as_str().to_owned())
             .collect();
-        optional_packs_of(&verified.manifest().assets, &installed)
+        // SPEC-0013-R48: an installed replaced pack is a row like any other.
+        optional_packs_of(&self.listed_assets(), &installed)
     }
 
     fn plan_pack(

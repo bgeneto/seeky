@@ -75,7 +75,7 @@ pub use provision::{
     AssetRepair, AssetRetention, BundleId, BundleOutcome, FreeSpaceProbe, Fs4FreeSpaceProbe,
     InstalledSet, NoRetention, ProvisionConfig, ProvisionOutcome, ProvisionPlan, ProvisionTuning,
     Provisioner, ProvisioningRecord, RecordAsset, RecordCapability, RepairOffer, RepairOutcome,
-    StageTiming,
+    Replacement, StageTiming,
 };
 pub use resolver::{InstalledAssets, onnxruntime_library_name};
 pub use selection::{

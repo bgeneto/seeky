@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use seeky_core::{
-    AssetClass, AssetEntry, AssetId, CapabilityFailure, CapabilityKind, CapabilityState,
-    DependencyLicense, FileRole, ProvisionCapabilities, ThirdPartyNotices, sha256_hex,
+    AssetClass, AssetEntry, AssetId, AssetManifest, CapabilityFailure, CapabilityKind,
+    CapabilityState, DependencyLicense, FileRole, ProvisionCapabilities, ThirdPartyNotices,
+    sha256_hex,
 };
 use sha2::{Digest, Sha256};
 
@@ -38,12 +39,13 @@ use crate::events::{ProvisionEvent, ProvisionEventSink};
 use crate::licensing::LicenseGate;
 #[cfg(test)]
 use crate::manifest::check_app_compatibility;
+use crate::manifest::parse_replaced;
 use crate::notices::{self, NoticesError};
 use crate::selection::{SkippedAsset, TargetProfile, WEBGPU_PROVIDER, select_assets, select_pack};
 use crate::transport::{
     Clock, HttpTransport, Jitter, RetryPolicy, Sleeper, SystemJitter, ThreadSleeper,
 };
-use crate::trusted::{ManifestSource, VerifiedManifest};
+use crate::trusted::{ManifestSource, REPLACED_LIST, VerifiedManifest};
 
 /// A legacy timestamp-only lock older than this is treated as abandoned (§5.7).
 const LOCK_MAX_AGE_SECS: u64 = 24 * 60 * 60;
@@ -386,6 +388,16 @@ pub struct RecordCapability {
     pub failure: Option<String>,
 }
 
+/// An installed asset the manifest no longer names, and the one of the manifest
+/// that takes its place (SPEC-0013-R48).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replacement {
+    /// The installed asset, as the list of replaced packs describes it.
+    pub installed: AssetEntry,
+    /// The asset of the manifest with the same class.
+    pub successor: AssetEntry,
+}
+
 /// The provisioner (SPEC-0013 §4.3).
 pub struct Provisioner {
     config: ProvisionConfig,
@@ -397,6 +409,8 @@ pub struct Provisioner {
     sink: Arc<dyn ProvisionEventSink>,
     free_space: Arc<dyn FreeSpaceProbe>,
     retention: Arc<dyn AssetRetention>,
+    /// The list of replaced packs (SPEC-0013-R48).
+    replaced: Vec<AssetEntry>,
     state: Mutex<State>,
 }
 
@@ -437,7 +451,8 @@ impl Provisioner {
     ///
     /// # Errors
     ///
-    /// `Io` when the cache layout cannot be created.
+    /// `Io` when the cache layout cannot be created, and `ManifestInvalid` for
+    /// a list of replaced packs this build cannot read.
     pub fn open(
         config: ProvisionConfig,
         transport: Arc<dyn HttpTransport>,
@@ -454,7 +469,9 @@ impl Provisioner {
         let metadata = compact_model_layout(&paths, metadata, now);
         let capabilities = derive_capabilities(&metadata, &SemanticParity::NotRun);
         let bundles = cache::read_bundle_index(&paths);
+        let replaced = parse_replaced(REPLACED_LIST)?;
         Ok(Self {
+            replaced,
             paths,
             transport,
             clock,
@@ -501,6 +518,14 @@ impl Provisioner {
         self
     }
 
+    /// Replace the list of replaced packs that is compiled into this build, so
+    /// that a test can put its own entries in (SPEC-0013-R48).
+    #[must_use]
+    pub fn with_replaced_packs(mut self, replaced: Vec<AssetEntry>) -> Self {
+        self.replaced = replaced;
+        self
+    }
+
     /// Replace the sleeper (tests never wait).
     #[must_use]
     pub fn with_sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
@@ -543,14 +568,15 @@ impl Provisioner {
     /// (SPEC-0013-R26).
     ///
     /// Covers every asset the installed set names (looked up in the verified
-    /// manifest) and every dependency in `dependencies`. The shell renders it;
+    /// manifest, then in the list of replaced packs) and every dependency in
+    /// `dependencies`. The shell renders it;
     /// the notices *view* is SPEC-0014 / WP-7.6's screen.
     ///
     /// # Errors
     ///
     /// [`NoticesError::NoVerifiedManifest`] when no manifest was loaded yet,
-    /// [`NoticesError::UncataloguedAsset`] when the cache holds an asset the
-    /// manifest does not describe, and [`NoticesError::Violation`] when an
+    /// [`NoticesError::UncataloguedAsset`] when the cache holds an asset
+    /// neither the manifest nor the list describes, and [`NoticesError::Violation`] when an
     /// entry fails the ADR-0022 gate (a forbidden licence, a missing licence,
     /// or a `review_required` entry without
     /// [`LicenseGate::allow_review_required`]).
@@ -561,27 +587,19 @@ impl Provisioner {
     ) -> Result<ThirdPartyNotices, NoticesError> {
         let manifest = self.manifest().ok_or(NoticesError::NoVerifiedManifest)?;
         let installed = self.installed_set();
-        // Every installed asset must be covered, so an asset the manifest does
-        // not describe is an inconsistency, not an omission.
-        for asset in &installed.assets {
-            if !manifest
-                .manifest()
-                .assets
-                .iter()
-                .any(|candidate| candidate.id == asset.id)
-            {
-                return Err(NoticesError::UncataloguedAsset {
-                    asset: asset.id.clone(),
-                });
-            }
-        }
-        let assets: Vec<AssetEntry> = manifest
-            .manifest()
+        // Every installed asset must be covered, so an asset that nothing
+        // describes is an inconsistency, not an omission.
+        let assets = installed
             .assets
             .iter()
-            .filter(|asset| installed.asset(&asset.id).is_some())
-            .cloned()
-            .collect();
+            .map(|asset| {
+                self.entry_of(manifest.manifest(), &asset.id)
+                    .cloned()
+                    .ok_or_else(|| NoticesError::UncataloguedAsset {
+                        asset: asset.id.clone(),
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         notices::build_notices(
             &manifest.manifest().manifest_id,
             &assets,
@@ -589,6 +607,71 @@ impl Provisioner {
             gate,
         )
         .map_err(NoticesError::from)
+    }
+
+    /// The installed asset of `class` that is replaced, and the asset of the
+    /// manifest that takes its place (SPEC-0013-R48).
+    #[must_use]
+    pub fn replaced_by(&self, class: AssetClass) -> Option<Replacement> {
+        let manifest = self.manifest()?;
+        self.replaced_installed()
+            .into_iter()
+            .filter(|old| old.class == class)
+            .find_map(|installed| {
+                let successor = successor_of(manifest.manifest(), &installed)?.clone();
+                Some(Replacement {
+                    installed,
+                    successor,
+                })
+            })
+    }
+
+    /// The entries the list of packs is made from (SPEC-0014-R46): those of the
+    /// manifest and the installed replaced ones (SPEC-0013-R48). The OCR pack
+    /// that replaces an installed one is left out, because its row would say
+    /// that OCR is not installed.
+    #[must_use]
+    pub fn listed_assets(&self) -> Vec<AssetEntry> {
+        let Some(manifest) = self.manifest() else {
+            return Vec::new();
+        };
+        let mut assets = manifest.manifest().assets.clone();
+        if let Some(replacement) = self.replaced_by(AssetClass::OcrPack) {
+            assets.retain(|asset| asset.id != replacement.successor.id);
+        }
+        assets.extend(self.replaced_installed());
+        assets
+    }
+
+    /// The installed assets that are replaced: the list of replaced packs names
+    /// them and the manifest does not.
+    fn replaced_installed(&self) -> Vec<AssetEntry> {
+        let Some(manifest) = self.manifest() else {
+            return Vec::new();
+        };
+        let installed = self.installed_set();
+        self.replaced
+            .iter()
+            .filter(|old| installed.asset(&old.id).is_some())
+            .filter(|old| {
+                manifest
+                    .manifest()
+                    .assets
+                    .iter()
+                    .all(|new| new.id != old.id)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// What describes an installed asset: the manifest, or the list of replaced
+    /// packs for one the manifest does not name.
+    fn entry_of<'a>(&'a self, manifest: &'a AssetManifest, id: &AssetId) -> Option<&'a AssetEntry> {
+        manifest
+            .assets
+            .iter()
+            .chain(&self.replaced)
+            .find(|asset| asset.id == *id)
     }
 
     /// The cache layout.
@@ -2083,6 +2166,22 @@ fn roll_back_moves(moves: &[(PathBuf, PathBuf)]) {
     for (from, to) in moves.iter().rev() {
         let _ = fs::rename(to, from);
     }
+}
+
+/// The asset of the manifest that takes the place of a replaced one: the same
+/// class, for the same provider and platform.
+fn successor_of<'a>(manifest: &'a AssetManifest, old: &AssetEntry) -> Option<&'a AssetEntry> {
+    manifest
+        .assets
+        .iter()
+        .find(|new| takes_the_place_of(new, old))
+}
+
+fn takes_the_place_of(new: &AssetEntry, old: &AssetEntry) -> bool {
+    new.class == old.class
+        && new.provider == old.provider
+        && new.platform.os == old.platform.os
+        && new.platform.arch == old.platform.arch
 }
 
 /// The digest recorded for an installed asset: SHA-256 over its file digests.
