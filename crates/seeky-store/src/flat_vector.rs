@@ -1014,14 +1014,25 @@ impl FlatInt8MmapIndex {
         &self,
         candidates: &[Candidate],
         query: &QueryVector<'_>,
+        files: Option<&FileSet>,
         limit: usize,
     ) -> std::result::Result<Vec<Scored<UnitRef>>, IndexError> {
         if candidates.is_empty() {
             return Ok(Vec::new());
         }
-        let unit_kind = match self.space.modality {
-            Modality::Text => "passage",
-            Modality::Image => "visual",
+        let (unit_kind, unit_table) = match self.space.modality {
+            Modality::Text => ("passage", "passages"),
+            Modality::Image => ("visual", "visual_units"),
+        };
+        // A row of the mapped files can name the file that had the number of
+        // its unit before, so SQLite says whose it is now (SPEC-0006-R83).
+        // Only a search that is limited to some files reads the unit's table.
+        let (owner, join) = match files {
+            Some(_) => (
+                "u.file_id",
+                format!("JOIN {unit_table} u ON u.id = ve.unit_id"),
+            ),
+            None => ("NULL", String::new()),
         };
         let mut exact: HashMap<i64, f32> = HashMap::with_capacity(candidates.len());
         let query_norm = match self.space.metric {
@@ -1035,10 +1046,11 @@ impl FlatInt8MmapIndex {
                 .collect::<Vec<_>>();
             let placeholders = units.iter().map(|_| "?").collect::<Vec<_>>().join(",");
             let sql = format!(
-                "SELECT ve.unit_id, c.encoding, c.vector
+                "SELECT ve.unit_id, c.encoding, c.vector, {owner}
                  FROM vector_entries ve
                  JOIN embedding_cache c
                    ON c.space_key = ?1 AND c.embed_key = ve.embed_key
+                 {join}
                  WHERE ve.instance_id = ?2 AND ve.unit_kind = ?3
                    AND ve.unit_id IN ({placeholders})"
             );
@@ -1065,6 +1077,7 @@ impl FlatInt8MmapIndex {
                                 row.get::<_, i64>(0)?,
                                 row.get::<_, String>(1)?,
                                 row.get::<_, Vec<u8>>(2)?,
+                                row.get::<_, Option<i64>>(3)?,
                             ))
                         })
                         .map_err(|_| StoreError::Corrupt {
@@ -1082,7 +1095,12 @@ impl FlatInt8MmapIndex {
                         kind: IndexKind::Vector,
                     },
                 })?;
-            for (unit_id, encoding, bytes) in rows {
+            for (unit_id, encoding, bytes, file) in rows {
+                if let (Some(files), Some(file)) = (files, file)
+                    && !files.contains(FileId(file))
+                {
+                    continue;
+                }
                 let decoded = codec::decode_cached_vector(&encoding, &bytes, self.space.dimension)
                     .map_err(|_| IndexError::Corrupt {
                         kind: IndexKind::Vector,
@@ -1252,7 +1270,7 @@ impl VectorIndex for FlatInt8MmapIndex {
             return Err(IndexError::Cancelled);
         }
         candidates.truncate(probe);
-        self.rescore(&candidates, query, limit)
+        self.rescore(&candidates, query, files, limit)
     }
 }
 
@@ -2517,6 +2535,13 @@ impl crate::ExternalIndexApplier for FlatInt8MmapApplier {
         self.compaction.store(true, Ordering::SeqCst);
     }
 
+    /// An apply builds an index anew only when it has no writer for it yet.
+    fn holds_open(&self, instance_id: i64) -> bool {
+        self.writers
+            .lock()
+            .is_ok_and(|writers| writers.contains_key(&instance_id))
+    }
+
     fn cancel_rebuild(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
     }
@@ -2700,6 +2725,110 @@ mod tests {
             build_key: "probe-test".into(),
             supports_pushdown: true,
         }
+    }
+
+    /// The tables that an apply and a search read, with one unit, of file 2,
+    /// that has a vector.
+    fn database_with_one_unit(kind: &str, table: &str) -> Connection {
+        let database = Connection::open_in_memory().unwrap();
+        database
+            .execute_batch(&format!(
+                "CREATE TABLE index_instances (
+                     id INTEGER, backend TEXT, dimension INTEGER, encoding TEXT, metric TEXT,
+                     modality TEXT, space_key TEXT, parity_group TEXT, location TEXT);
+                 CREATE TABLE vector_entries (
+                     instance_id INTEGER, unit_kind TEXT, unit_id INTEGER, embed_key TEXT);
+                 CREATE TABLE embedding_cache (
+                     embed_key TEXT, space_key TEXT, encoding TEXT, vector BLOB);
+                 CREATE TABLE {table} (id INTEGER PRIMARY KEY, file_id INTEGER);
+                 INSERT INTO index_instances VALUES (
+                     1, '{FLAT_INT8_MMAP}', 8, 'int8', 'dot', 'text', 'space', 'pg', 'component');
+                 INSERT INTO vector_entries VALUES (1, '{kind}', 1, 'key');
+                 INSERT INTO {table} VALUES (1, 2);"
+            ))
+            .unwrap();
+        let vector: Vec<u8> = [0.5_f32; 8]
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        database
+            .execute(
+                "INSERT INTO embedding_cache VALUES ('key', 'space', 'f32le', ?1)",
+                [vector],
+            )
+            .unwrap();
+        database
+    }
+
+    // SPEC-0006-R83: a row of the files can name the file that had the number
+    // of its unit before. SQLite says whose the unit is now.
+    #[test]
+    fn a_number_used_again_does_not_pass_the_filter_of_another_file() -> Result<()> {
+        for (modality, kind, table) in [
+            (Modality::Text, "passage", "passages"),
+            (Modality::Image, "visual", "visual_units"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let space = VectorSpace {
+                modality,
+                ..space(8)
+            };
+            let unit = match modality {
+                Modality::Text => UnitRef::Passage(PassageId(1)),
+                Modality::Image => UnitRef::Visual(VisualUnitId(1)),
+            };
+            // The row is still the one of file 1.
+            build_component(directory.path(), &space, &[(unit, FileId(1), vec![0.5; 8])])?;
+            invalidate_snapshot_cache(directory.path());
+            let index = FlatInt8MmapIndex::open(
+                directory.path(),
+                space,
+                1,
+                descriptor(),
+                SharedConnection::new(database_with_one_unit(kind, table)),
+            )
+            .unwrap();
+            let query = QueryVector {
+                space_key: "space",
+                values: &[0.5; 8],
+            };
+            let hits = |filter: UnitFilter<'_>| index.search(&query, filter, 10).unwrap().len();
+
+            assert_eq!(hits(UnitFilter::All), 1);
+            let of_the_old_file = FileSet::new(vec![FileId(1)]);
+            assert_eq!(hits(UnitFilter::Files(&of_the_old_file)), 0, "{kind}");
+            let of_both = FileSet::new(vec![FileId(1), FileId(2)]);
+            assert_eq!(hits(UnitFilter::Files(&of_both)), 1, "{kind}");
+            invalidate_snapshot_cache(directory.path());
+        }
+        Ok(())
+    }
+
+    // SPEC-0006-R83: an index that is held open is not built again by an apply.
+    #[test]
+    fn the_applier_holds_an_index_open_after_it_applied_to_it() -> Result<()> {
+        let root = tempfile::tempdir().unwrap();
+        let applier = FlatInt8MmapApplier::new(root.path().into(), PathBuf::new(), true);
+        assert!(!crate::ExternalIndexApplier::holds_open(&applier, 1));
+
+        let database = database_with_one_unit("passage", "passages");
+        database
+            .execute_batch("CREATE TABLE store_meta (key TEXT, value TEXT);")
+            .unwrap();
+        let added = OutboxEntry {
+            seq: ChangeSeq(1),
+            unit_kind: UnitKind::Passage,
+            unit_id: 1,
+            upsert: true,
+        };
+        apply_entries(&applier, &database, 1, &[added])?;
+        assert!(crate::ExternalIndexApplier::holds_open(&applier, 1));
+        assert!(!crate::ExternalIndexApplier::holds_open(&applier, 2));
+
+        crate::ExternalIndexApplier::retain_live(&applier, &[]);
+        assert!(!crate::ExternalIndexApplier::holds_open(&applier, 1));
+        invalidate_snapshot_cache(&root.path().join("component"));
+        Ok(())
     }
 
     #[test]

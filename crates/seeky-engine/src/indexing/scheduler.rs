@@ -5834,6 +5834,140 @@ mod tests {
         Ok(())
     }
 
+    // SPEC-0006-R83: what a commit wrote can be read before its submission
+    // resolves. The job is still the lane's then, and counts as such.
+    #[test]
+    fn a_job_is_in_flight_until_its_commit_resolves() -> seeky_store::Result<()> {
+        let dir = TestDir::new("visible-commit").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("corpus");
+        std::fs::create_dir_all(&root_path).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id: root_id.clone(),
+                rel_path: RelPath("note.txt".into()),
+                lane: Lane::Fast,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(0),
+                enqueued_at_ms: 1_000,
+            }]))?
+            .wait()?;
+        let job = store
+            .read()?
+            .job_row(&root_id, "note.txt", Lane::Fast, GenerationId(0))?
+            .expect("job enqueued");
+        let events = Arc::new(EventBus::default());
+        let control = Control::new();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None)),
+            events,
+            control,
+            clock,
+            SchedulerConfig::default(),
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+        scheduler
+            .inner
+            .in_flight
+            .lock()
+            .unwrap()
+            .insert(job.id, (Lane::Fast, JobKey::of(&job)));
+        let held = || {
+            scheduler
+                .inner
+                .in_flight
+                .lock()
+                .unwrap()
+                .contains_key(&job.id)
+        };
+
+        // The writer stays where the commit can be read and is not resolved.
+        let (visible, reached) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        store.on_commit(move |step| {
+            if step == seeky_store::CommitStep::Visible {
+                let _ = visible.send(());
+                let _ = released
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30));
+            }
+        });
+        let outcome = JobOutcome::Done {
+            passages: 1,
+            embedded: 0,
+            cached: 0,
+        };
+        let pending = store.writer().submit(WriteCommand::FinishJob {
+            id: job.id,
+            outcome,
+        })?;
+        let mut slot = Some(InFlightCommit {
+            pending,
+            job: job.clone(),
+            outcome,
+            ocr: None,
+            companions: Vec::new(),
+            partial: false,
+        });
+        std::thread::scope(|scope| {
+            scope.spawn(|| flush_commit(&scheduler.inner, Lane::Fast, &mut slot));
+            reached.recv_timeout(Duration::from_secs(30)).unwrap();
+            let row =
+                store
+                    .read()
+                    .unwrap()
+                    .job_row(&root_id, "note.txt", Lane::Fast, GenerationId(0));
+            assert!(
+                row.unwrap()
+                    .is_none_or(|row| row.state != seeky_core::JobState::Pending),
+                "the commit can be read"
+            );
+            assert!(held(), "not resolved, so the job is still in flight");
+            drop(release);
+        });
+        assert!(!held());
+
+        store.shutdown()?;
+        Ok(())
+    }
+
     #[test]
     fn superseded_embedding_commit_does_not_finalize_settled_jobs() -> seeky_store::Result<()> {
         let dir = TestDir::new("superseded-commit").unwrap();

@@ -37,6 +37,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- A search during indexing no longer waits until the vectors of the last files are on the disk, and indexing no longer waits for it either.
 - Indexing no longer waits some milliseconds after each file for a check that nobody had cancelled it. A cancelled file now stops at once.
 - A PDF page that takes very long to draw for text recognition (a large map or plan) no longer blocks the indexing: Seeky gives it up after 20 seconds (40 in the default speed), reads the other pages, and goes on with other PDF files meanwhile. One huge drawing object is still finished first.
 - A search no longer waits about a second after you turn full speed on or off, and indexing leaves full speed completely when it ends by itself.

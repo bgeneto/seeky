@@ -431,6 +431,13 @@ pub trait ExternalIndexApplier: Send + Sync {
     /// End a running [`Self::rebuild`] with an error; its instance stays
     /// invalid. A backend whose rebuild is short keeps the default no-op.
     fn cancel_rebuild(&self) {}
+
+    /// Whether this instance is held open, so that the next apply only adds
+    /// to and removes from what a search has open and builds nothing anew
+    /// (SPEC-0006-R83). A backend that cannot say keeps the default.
+    fn holds_open(&self, _instance_id: i64) -> bool {
+        false
+    }
 }
 
 /// Injected seams for tests and child processes.
