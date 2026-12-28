@@ -12,7 +12,7 @@
 - **Next:** nothing in this plan. The [final report](../../benchmarks/results/2026-12-28-two-speeds/report.md) has every target: S5 is met for the first time,
   and three targets are missed (the power of the default for text and scans, full speed with the card for mixed files and scans, full speed on the
   processor for scans; D12). Three checks on other computers wait in the [maintainer queue](../maintainer-queue.md) ([script](other-computers.md)).
-  Waves 1 to 3 are in `main`; Waves 4 and 5 are on the branch and wait for the merge.
+  All five waves are in `main`.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-store -p seeky-engine -p seeky-bench`
 - **Notes for the next agent:**

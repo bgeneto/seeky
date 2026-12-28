@@ -1,5 +1,8 @@
 # Publishing the files of the new OCR model
 
+**Done on 2026-12-28**, with the maintainer's authorization. The commands stay
+here as the example for the next asset release.
+
 For the maintainer. The pull request with step S4.1 changes the manifest that
 the program contains, so every file that it names has to be on the release
 `assets-stable-2026.12.28.1` **before** that pull request is merged. Until then
@@ -74,4 +77,4 @@ about 1.2 GB on the disk. Run everything in the root of a checkout of the branch
    ```
 
 **Do not delete** the release `assets-stable-2026.12.11.1`: the versions of
-Seeky up to 0.8.0 download from it.
+Seeky up to 0.7.9 download from it.
