@@ -48,9 +48,9 @@ and by meaning as background embedding catches up. See
 
 **Working toward 1.0; [0.8.0](https://github.com/bgeneto/seeky/releases/tag/v0.8.0)
 is the latest published Windows and Linux release.** The engine crates implement the store and its generations, the
-extraction pipeline with OCR for scanned PDFs, model-agnostic inference over
-ONNX Runtime, the progressive ranking stages, and the two-speed indexer. The
-Tauri shell provides search with history and preview, folder management,
+extraction pipeline with OCR for scanned PDFs (Latin script only), model-agnostic
+inference over ONNX Runtime, the progressive ranking stages, and the two-speed
+indexer. The Tauri shell provides search with history and preview, folder management,
 settings and diagnostics, and first-run provisioning of the runtime and
 model assets.
 

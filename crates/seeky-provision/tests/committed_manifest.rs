@@ -606,7 +606,57 @@ fn no_second_ort_runtime_asset() {
     }
 }
 
-// ADR-0049 / SPEC-0009-R6: the stable channel pins the PP-OCRv6 tiny CPU OCR
+/// The CPU OCR pack of ADR-0130.
+const OCR_PACK: &str = "ocr/sumoocr-tiny/09471fb1-fp32";
+
+/// The seven files of the pack: the two graphs that `dequantize_published`
+/// makes of the published INT8 files, and the files of the recipe.
+const OCR_FILES: [(FileRole, &str, u64, &str); 7] = [
+    (
+        FileRole::ModelJson,
+        "ocr/sumoocr-tiny/model.json",
+        5_701,
+        "03b1b4a5928010b918ec7e6f650c1ce2bed00c93dc55a17dac2102ce2fe3345e",
+    ),
+    (
+        FileRole::Onnx,
+        "ocr/sumoocr-tiny/det.onnx",
+        1_787_145,
+        "ae50405091b864e77c702fe1586e5d3f8fb128edd1f042a7d661dd9a9a794863",
+    ),
+    (
+        FileRole::Other,
+        "ocr/sumoocr-tiny/rec.onnx",
+        2_461_710,
+        "a85f22a4c79ba05ebd8bdc8aca797812765f64d6eafeac547ac7db10faeefada",
+    ),
+    (
+        FileRole::Tokenizer,
+        "ocr/sumoocr-tiny/rec_dict.txt",
+        2_407,
+        "8a66ae6053f3dbe469f3fee3c4d4df445332da0a16902a3690181f590c2a8d12",
+    ),
+    (
+        FileRole::Parity,
+        "ocr/sumoocr-tiny/parity.jsonl",
+        188,
+        "fa47faa14b9a91b525fd4e4267c06f76a66cf8fccf7f2c531c2d8d91daf9a038",
+    ),
+    (
+        FileRole::License,
+        "ocr/sumoocr-tiny/LICENSE",
+        11_338,
+        "a0364a138c8080394709350b6f229282cfd39c96c51a50b642dfe62983a0cf25",
+    ),
+    (
+        FileRole::Notice,
+        "ocr/sumoocr-tiny/NOTICE",
+        1_194,
+        "bee267dfa017eee73cc131673a5a95912fcd7f6bafac1bb4cec2d07115b611da",
+    ),
+];
+
+// ADR-0130 / SPEC-0009-R6: the stable channel pins the SumoOCR tiny CPU OCR
 // pack, Apache-2.0, provider-neutral, inside O3, with every file under one
 // directory so the installed pack keeps `model.json`'s bare file names.
 #[test]
@@ -620,18 +670,126 @@ fn committed_manifest_pins_the_cpu_ocr_pack() {
         .collect();
     assert_eq!(ocr.len(), 1, "exactly one CPU OCR pack");
     let pack = ocr[0];
-    assert_eq!(pack.id.as_str(), "ocr/ppocrv6-tiny/2ba1506c-2612ab37");
+    assert_eq!(pack.id.as_str(), OCR_PACK);
+    assert_eq!(pack.version, "09471fb1-fp32");
     assert_eq!(pack.provider, "cpu");
     assert_eq!(pack.platform.os, PlatformOs::Any);
+    assert_eq!(pack.platform.arch, PlatformArch::Any);
     assert_eq!(pack.license.spdx, "Apache-2.0");
+    assert_eq!(
+        LicenseGate::new().check_asset(pack),
+        Ok(LicenseStatus::Allowed)
+    );
+    assert_eq!(
+        pack.license.upstream_url.as_deref(),
+        Some(
+            "https://huggingface.co/docsumo/sumoOCR-tiny/tree/\
+             09471fb1612668491f9904a14e0407e76d7aaae8"
+        )
+    );
+    assert_eq!(pack.license.license_file, "ocr/sumoocr-tiny/LICENSE");
+    assert_eq!(pack.license.notice_file, "ocr/sumoocr-tiny/NOTICE");
     assert!(pack.has_model_json());
     let total = pack.total_bytes().expect("sized");
     assert!(total <= 150_000_000, "O3: {total} bytes");
+    let files: Vec<_> = pack
+        .files
+        .iter()
+        .map(|file| (file.role, file.path.as_str(), file.bytes, hex(&file.sha256)))
+        .collect();
+    let pinned: Vec<_> = OCR_FILES
+        .iter()
+        .map(|(role, path, bytes, sha256)| (*role, *path, *bytes, (*sha256).to_owned()))
+        .collect();
+    assert_eq!(files, pinned);
     assert!(
         pack.files
             .iter()
-            .all(|file| file.path.starts_with("ocr/ppocrv6-tiny/")
+            .all(|file| file.path.starts_with("ocr/sumoocr-tiny/")
                 && file.path.matches('/').count() == 2),
-        "every OCR file sits directly in ocr/ppocrv6-tiny/"
+        "every OCR file sits directly in ocr/sumoocr-tiny/"
+    );
+}
+
+// SPEC-0013-R48: the pack that SumoOCR replaced is in the list of replaced
+// packs with the hashes that installations have, and no id is in both lists.
+#[test]
+fn the_replaced_list_names_the_old_ocr_pack_with_its_hashes() {
+    const REPLACED: &[u8] = include_bytes!("../manifests/replaced.json");
+    let list: serde_json::Value = serde_json::from_slice(REPLACED).expect("the list is JSON");
+    // A hash is read from borrowed text, so the entries are read from text.
+    let entries = list["assets"].to_string();
+    let replaced: Vec<seeky_core::AssetEntry> =
+        serde_json::from_str(&entries).expect("entries of a manifest");
+    assert_eq!(replaced.len(), 1);
+    let old = &replaced[0];
+    assert_eq!(old.id.as_str(), "ocr/ppocrv6-tiny/2ba1506c-2612ab37");
+    assert_eq!(old.class, AssetClass::OcrPack);
+    assert_eq!(old.version, "2ba1506c-2612ab37");
+    assert_eq!(old.provider, "cpu");
+    let files: Vec<_> = old
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.bytes, hex(&file.sha256)))
+        .collect();
+    let pinned: Vec<_> = [
+        (
+            "model.json",
+            5_691,
+            "5709c9437d7c87b996b1e5ed6490f3900feb3671e20f89d500fe3ccb6836dc58",
+        ),
+        (
+            "det.onnx",
+            1_780_590,
+            "193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8",
+        ),
+        (
+            "rec.onnx",
+            4_462_639,
+            "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6",
+        ),
+        (
+            "rec_dict.txt",
+            27_156,
+            "c5cbe34ef40c29c4df07ed012bf96569cb69a2d2a01a07027e9f13cb832bd9cd",
+        ),
+        (
+            "parity.jsonl",
+            188,
+            "fa47faa14b9a91b525fd4e4267c06f76a66cf8fccf7f2c531c2d8d91daf9a038",
+        ),
+        (
+            "LICENSE",
+            11_358,
+            "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        ),
+        (
+            "NOTICE",
+            498,
+            "dc7dadba6dbeac011b240f2cda47f89662f079b58ac9103c9b2fea18f6a43b4b",
+        ),
+    ]
+    .iter()
+    .map(|(name, bytes, sha256)| {
+        (
+            format!("ocr/ppocrv6-tiny/{name}"),
+            *bytes,
+            (*sha256).to_owned(),
+        )
+    })
+    .collect();
+    let pinned: Vec<_> = pinned
+        .iter()
+        .map(|(path, bytes, sha256)| (path.as_str(), *bytes, sha256.clone()))
+        .collect();
+    assert_eq!(files, pinned);
+    assert!(
+        trusted()
+            .manifest()
+            .assets
+            .iter()
+            .all(|asset| asset.id != old.id),
+        "{} is in both lists",
+        old.id
     );
 }

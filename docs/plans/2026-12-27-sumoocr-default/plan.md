@@ -11,12 +11,12 @@
 
 ## Current state
 
-- **Next:** S4.1 in a pull request of its own, from the branch `plan/2026-12-27-sumoocr-default-manifest`. Waves 1 to 3 are done, and ADR-0130 is accepted. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** the maintainer publishes the files ([`publishing.md`](publishing.md)) and merges the pull request of S4.1 (branch `plan/2026-12-27-sumoocr-default-manifest`); then S4.2
+  ([`update-check.md`](update-check.md)). Everything else is done. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change --test ocr_pack_update`
 - **Notes for the next agent:** S4.1 is not merged before the maintainer
-  has published the asset release (see "Order of landing"). The commands are in [`publishing.md`](publishing.md), and the script of
-  S4.2 is in [`update-check.md`](update-check.md).
+  has published the asset release (see "Order of landing").
 
 ## Context and goal
 
@@ -219,7 +219,7 @@ of documents, tables, several columns, and the damage of real old scans beyond t
 
 ### Wave 4 — The switch
 
-- [ ] S4.1 The manifest: the new pack instead of the old one, a new `manifest_id`, `committed_manifest.rs`, the golden notices, the
+- [x] S4.1 The manifest: the new pack instead of the old one, a new `manifest_id`, `committed_manifest.rs`, the golden notices, the
   size of the download in the user guide and on the site, README (scripts that OCR reads), and the changelog. A pull request of
   its own; it waits for the asset release
 - [ ] S4.2 The proof in the real app, apart from the user's own (own identifier): an installation with the old pack and an index with
@@ -386,6 +386,9 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-28 — llm:claude-opus-5-6 — S4.1 done, on a branch of its own that waits for the asset release. Of the nine packs only the one of OCR changes; its seven files have the hashes and sizes of the
+  pack that the recipe builds. PP-OCRv6 tiny is the first entry of the list of replaced packs. `stage_pack --reuse` takes the files that are published already, because three packs have no recipe.
+  The check of the release payload lists each address that the program contains, so `huggingface.co/docsumo/` is there now. 3,834 Rust tests and 767 of the frontend pass.
 - 2026-12-28 — llm:claude-opus-5-6 — S3.4 done: ADR-0130 and SPEC-0009 v0.22 accepted by another session (llm:claude-sonnet-5-6). It recomputed the numbers from the data files
   and first asked for changes: the ADR still said that the old model misses O2 on the card, which S3.5 has ended, and it had the speed and energy from before S3.5. `candidates.md`, both indexes, ADR-0049,
   and the queue follow; `publishing.md` and `update-check.md` are the scripts for what waits for the maintainer.

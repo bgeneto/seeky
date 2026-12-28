@@ -197,9 +197,9 @@ semantic stage needs the provisioned ONNX Runtime and embedding model. The
 **Folders** screen shows the first-run plan, its download size, and its licence,
 and starts the verified download when the published asset set is available.
 
-The asset set `assets-stable-2026.12.01` is published on GitHub Releases: the
+The asset set `assets-stable-2026.12.28.1` is published on GitHub Releases: the
 first-run download fetches the ONNX Runtime 1.32 runtime, the embedding model,
-and the CPU OCR pack (about 194 MB, each file checked against its pinned
+and the CPU OCR pack (about 192 MB, each file checked against its pinned
 SHA-256). Until that download finishes, results say `BM25 only`; nothing about
 lexical or PDF search depends on it.
 

@@ -2688,6 +2688,69 @@ fn no_pack_is_in_both_lists() {
     }
 }
 
+// SPEC-0013-R48 and R49: with the committed lists, the update of the app fetches
+// the new OCR pack and nothing else.
+#[test]
+fn an_installation_with_the_old_pack_plans_only_the_new_one() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let manifest = crate::parse_manifest(
+        crate::embedded_manifest_bytes(crate::DEFAULT_CHANNEL).expect("embedded"),
+    )
+    .expect("the committed manifest parses");
+    let replaced = crate::manifest::parse_replaced(crate::trusted::REPLACED_LIST)
+        .expect("the committed list of replaced packs parses");
+    // The installation of the build before: every asset of the manifest but its
+    // OCR pack, and the pack that it replaces. The record stands for the files.
+    let mut assets: Vec<_> = manifest
+        .assets
+        .iter()
+        .filter(|asset| asset.class != AssetClass::OcrPack)
+        .chain(&replaced)
+        .map(|asset| installed_record(asset, 0))
+        .collect();
+    assets.sort_by(|left, right| left.id.cmp(&right.id));
+    let paths = AssetPaths::new(directory.path());
+    paths.ensure_layout().expect("layout");
+    cache::write_metadata(
+        &paths,
+        &ProvisionedMetadata {
+            format: ASSET_CACHE_FORMAT,
+            channel: "stable".to_owned(),
+            manifest_id: "stable-before".to_owned(),
+            manifest_sha256: [0; 32],
+            assets,
+            previous: None,
+        },
+    )
+    .expect("the record of the installation");
+    let mut config =
+        ProvisionConfig::new(directory.path(), BASE, env!("CARGO_PKG_VERSION"), "stable");
+    config.tuning.verify_on_load = false;
+    let provisioner = Provisioner::open(
+        config,
+        Arc::new(ScriptedTransport::new()),
+        Arc::new(FakeClock::new(1_000)),
+    )
+    .expect("the provisioner opens");
+    let verified = provisioner.load_manifest().expect("the manifest loads");
+
+    for (os, arch) in [
+        (PlatformOs::Windows, PlatformArch::X86_64),
+        (PlatformOs::Linux, PlatformArch::X86_64),
+        (PlatformOs::MacOs, PlatformArch::Aarch64),
+    ] {
+        let profile = TargetProfile::cpu(os, arch, CpuIsaLevel::Avx2);
+        let plan = provisioner.plan(&verified, &profile).expect("plan");
+        let fetched: Vec<_> = plan.to_download.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(fetched, ["ocr/sumoocr-tiny/09471fb1-fp32"], "{os:?}");
+        assert!(!plan.already_valid.is_empty());
+        assert_eq!(
+            provisioner.ocr_update_due(&profile),
+            Some(OcrUpdateDue { refused: false })
+        );
+    }
+}
+
 // SPEC-0013-R48, R12: a replaced pack is checked against the installed record.
 #[test]
 fn repair_checks_a_replaced_pack_by_its_recorded_hashes() {
