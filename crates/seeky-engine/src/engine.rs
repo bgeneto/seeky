@@ -1215,23 +1215,17 @@ fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>
     Ok(count)
 }
 
-/// Queue the files whose OCR text the active OCR engine can improve
-/// (SPEC-0009-R14).
+/// Queue the files that have something left for the active OCR engine
+/// (SPEC-0009-R14, R20).
 fn reenqueue_ocr_candidates(state: &Arc<Inner>) -> Result<usize> {
-    let identity = state
+    let preprocessing = state
         .ocr
         .active_identity()
-        .or_else(|| state.ocr.reading_identity());
-    let active = identity.as_ref().map(|identity| {
-        (
-            identity.engine_id.as_str(),
-            identity.engine_revision.as_str(),
-            identity.preprocessing_version,
-        )
-    });
+        .or_else(|| state.ocr.reading_identity())
+        .map(|identity| identity.preprocessing_version);
     state
         .scheduler
-        .reenqueue_ocr_candidates(active, |rel_path| {
+        .reenqueue_ocr_candidates(preprocessing, |rel_path| {
             state.ocr.supports_path(Path::new(rel_path))
         })
         .map_err(|error| EngineError::Internal(indexer_error_label(&error)))

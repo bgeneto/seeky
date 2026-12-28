@@ -217,8 +217,9 @@ pub(crate) fn has_record(conn: &Connection, file_id: i64) -> Result<bool> {
     .map_err(sqlite_to_store_error)
 }
 
-/// Files whose OCR text can differ from what the active engine would produce
-/// from the file as it is now (SPEC-0009-R14, R20, R40, R41).
+/// Files that have something left to recognize or to compare
+/// (SPEC-0009-R14, R20, R40, R41). The engine that read a file decides nothing
+/// (ADR-0129).
 ///
 /// Only a file that gets the pass is one of them: its reading found pictures
 /// only, or it has recognized pages and its reading found no content, there is
@@ -227,24 +228,25 @@ pub(crate) fn has_record(conn: &Connection, file_id: i64) -> Result<bool> {
 ///
 /// - one without an OCR result;
 /// - one whose outcome is `image_only` or `unavailable`, or has pages left;
-/// - one read by another engine, as a whole or in one page;
+/// - one read with another `preprocessing` version, as a whole or in one page;
 /// - one with a page of another version of the file, compared by size and
 ///   whole second; and
 /// - one with a page of a version that is not known, which failed or was read
 ///   before the last reading of the file was over.
+///
+/// Without a `preprocessing` version to compare with, none is found for it.
 ///
 /// A file that already has a pending semantic job in `generation` is left out,
 /// so a repeated transition or a restart rewrites no pending row (R31). Before
 /// schema 16 no page has a version, and no file is found (SPEC-0006-R80).
 pub(crate) fn reocr_candidates(
     conn: &Connection,
-    active: Option<(&str, &str, u32)>,
+    preprocessing: Option<u32>,
     generation: GenerationId,
 ) -> Result<Vec<(String, String)>> {
     if crate::schema::read_user_version(conn)? < crate::schema::PAGE_VERSIONS_SCHEMA {
         return Ok(Vec::new());
     }
-    let (engine_id, revision, preprocessing) = active.unwrap_or(("", "", 0));
     let mut statement = conn
         .prepare(
             "SELECT f.root_id, f.rel_path
@@ -265,15 +267,11 @@ pub(crate) fn reocr_candidates(
                     OR o.outcome IN ('image_only', 'unavailable')
                     OR (o.outcome = 'partial_ocred'
                         AND (SELECT COUNT(*) FROM ocr_pages p WHERE p.file_id = f.id) < o.pages_total)
-                    OR o.engine_id <> ?1
-                    OR o.engine_revision <> ?2
-                    OR o.preprocessing_version <> ?3
+                    OR o.preprocessing_version <> ?1
                     OR EXISTS (
                         SELECT 1 FROM ocr_pages p
                         WHERE p.file_id = f.id
-                          AND (p.engine_id <> ?1
-                            OR p.engine_revision <> ?2
-                            OR p.preprocessing_version <> ?3
+                          AND (p.preprocessing_version <> ?1
                             OR p.source_size <> f.size
                             OR (f.modified_ns > 0
                                 AND p.source_modified_ns / 1000000000
@@ -284,16 +282,15 @@ pub(crate) fn reocr_candidates(
                AND NOT EXISTS (
                    SELECT 1 FROM jobs s
                    WHERE s.root_id = f.root_id AND s.rel_path = f.rel_path
-                     AND s.lane = 'semantic' AND s.generation_id IN (?4, 0)
+                     AND s.lane = 'semantic' AND s.generation_id IN (?2, 0)
                      AND s.state = 'pending')
              ORDER BY f.root_id, f.rel_path",
         )
         .map_err(sqlite_to_store_error)?;
     let rows = statement
-        .query_map(
-            params![engine_id, revision, preprocessing, generation.0],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
+        .query_map(params![preprocessing, generation.0], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
         .map_err(sqlite_to_store_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;
@@ -640,19 +637,16 @@ fn all_characters(conn: &Connection, file_id: i64) -> Result<u64> {
     Ok(u64::try_from(characters).unwrap_or(0))
 }
 
-/// The pages of this commit's engine and version of the file, and their
-/// characters.
+/// The pages of this commit's version of the file and preprocessing version,
+/// whichever engine read them (SPEC-0009-R20), and their characters.
 fn pages_of_this_reading(conn: &Connection, commit: &OcrCommit) -> Result<(u32, u64)> {
     let (pages, characters): (i64, i64) = conn
         .query_row(
             "SELECT COUNT(*), COALESCE(SUM(characters), 0) FROM ocr_pages
-             WHERE file_id = ?1 AND engine_id = ?2 AND engine_revision = ?3
-               AND preprocessing_version = ?4 AND source_size = ?5
-               AND source_modified_ns = ?6",
+             WHERE file_id = ?1 AND preprocessing_version = ?2
+               AND source_size = ?3 AND source_modified_ns = ?4",
             params![
                 commit.file_id,
-                commit.engine_id,
-                commit.engine_revision,
                 i64::from(commit.preprocessing_version),
                 commit.version.size,
                 commit.version.modified_ns

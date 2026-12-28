@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.2 and S1.3, then S1.4 and S1.5. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S1.3, then S1.4 and S1.5. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -129,7 +129,7 @@ recipe tool.
 
 - [x] S1.1 The text of SPEC-0009 (R19, R20, R31, R33, §5.2, §5.3) and `docs/architecture/indexing.md`; the status
   lines of ADR-0060 and ADR-0128, and the index. The names of the tests stay until the step that changes a test (CI checks them)
-- [ ] S1.2 The store: `reocr_candidates` and the coverage of a partly read file do not look at the engine
+- [x] S1.2 The store: `reocr_candidates` and the coverage of a partly read file do not look at the engine
 - [ ] S1.3 The pass: a stored page counts, and an unchanged picture keeps its text, whichever model read it; no row is written
   only for a new model
 - [ ] S1.4 The whole way in one test of the engine: an index with scans gets another OCR model, restarts, and does nothing;
@@ -335,6 +335,8 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — S1.2 done: the store looks for files by the preprocessing version, never by the model. Without an
+  engine it finds only what waits with any engine. Next: S1.3.
 - 2026-12-27 — llm:claude-opus-5-6 — the maintainer asked in chat for all waves of this plan, without a merge into `main`. S2.1 done:
   SPEC-0012 v0.22, SPEC-0013 v0.13, SPEC-0014 v0.57. The reviewer refused the first texts (six findings of one sentence each) and
   accepted the corrected ones.

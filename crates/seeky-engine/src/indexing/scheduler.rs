@@ -697,7 +697,7 @@ impl Scheduler {
         std::array::from_fn(|index| self.inner.wakes[index].read())
     }
 
-    /// Re-enqueue the files whose OCR text can differ from the active engine's
+    /// Re-enqueue the files that have something left to recognize or to compare
     /// (SPEC-0009-R14, R20).
     ///
     /// This uses SPEC-0007's existing enqueue path with the `OcrBackfill`
@@ -708,7 +708,7 @@ impl Scheduler {
     /// repeated transition rewrites no row (SPEC-0009-R31).
     pub(crate) fn reenqueue_ocr_candidates(
         &self,
-        active: Option<(&str, &str, u32)>,
+        preprocessing: Option<u32>,
         supports_path: impl Fn(&str) -> bool,
     ) -> Result<usize, IndexerError> {
         if !self.pages_sound() {
@@ -726,7 +726,7 @@ impl Scheduler {
             return Ok(0);
         };
         let candidates: Vec<(String, String)> = snapshot
-            .ocr_reocr_candidates(active, generation)?
+            .ocr_reocr_candidates(preprocessing, generation)?
             .into_iter()
             .filter(|(_, rel_path)| supports_path(rel_path))
             .collect();
