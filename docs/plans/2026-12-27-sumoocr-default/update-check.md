@@ -60,7 +60,7 @@ nine scans with 27 pages of text.
 |---|---|
 | 1 | 21 of 21 rare words found their page with the old model |
 | 2, 3 | Seven files, 4.3 MB, only the pack of OCR, without a click. OCR was `ready` all the time |
-| 4 | The rows of the read pages, passages, and vectors were the same byte for byte, and so were the answers and snippets of the 21 words. No job was added |
+| 4 | The rows of the read pages, passages, and vectors were the same byte for byte, and so were the answers and snippets of the 21 words |
 | 5 | Three new scans were read with SumoOCR tiny: 9 of 9 words. The old pages kept the text of the old model |
 | 6 | After the change to WebGPU four more scans were read on the graphics card: 11 of 12 words; one was read without its last letters |
 | 7 | Restarted twice: nothing was downloaded again. The old pack is deleted by itself; an empty folder stays |
