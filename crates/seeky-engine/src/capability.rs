@@ -14,7 +14,7 @@
 //! start ([ADR-0018](../../../docs/adr/0018-lexical-first-availability.md)),
 //! so the engine reports them ready even when no provisioner is attached.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use std::collections::HashSet;
@@ -367,8 +367,27 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
     /// Attach what proves a new OCR pack (SPEC-0013-R49).
     fn set_ocr_pack_proof(&self, _proof: Arc<dyn OcrPackProof>) {}
 
-    /// Remove what an earlier update of the OCR pack left (SPEC-0013-R49).
-    fn sweep_left_packs(&self) {}
+    /// Remove what an earlier update left (SPEC-0013-R49, R52). `opened` is the
+    /// folder of the text model that this run of the engine has opened.
+    fn sweep_left_packs(&self, _opened: Option<&Path>) {}
+
+    /// Whether the installed text pack is to be renewed (SPEC-0013-R52).
+    fn text_renewal_due(&self) -> bool {
+        false
+    }
+
+    /// Install the new text pack of the same model, and nothing else
+    /// (SPEC-0013-R52).
+    fn renew_text_pack(
+        &self,
+        _profile: &TargetProfile,
+        _cancel: &CancelToken,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
 
     /// The update of a replaced OCR pack that is due (SPEC-0013-R50).
     fn ocr_update_due(&self, _profile: &TargetProfile) -> Option<OcrUpdateDue> {
@@ -481,8 +500,20 @@ impl ProvisionStatusSource for Provisioner {
         Provisioner::set_ocr_pack_proof(self, proof);
     }
 
-    fn sweep_left_packs(&self) {
-        Provisioner::sweep_left_packs(self);
+    fn sweep_left_packs(&self, opened: Option<&Path>) {
+        Provisioner::sweep_left_packs(self, opened);
+    }
+
+    fn text_renewal_due(&self) -> bool {
+        Provisioner::text_renewal_due(self)
+    }
+
+    fn renew_text_pack(
+        &self,
+        profile: &TargetProfile,
+        cancel: &CancelToken,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        Provisioner::renew_text_pack(self, profile, cancel)
     }
 
     fn ocr_update_due(&self, profile: &TargetProfile) -> Option<OcrUpdateDue> {
@@ -708,9 +739,9 @@ impl ProvisioningLink {
     }
 
     /// Have the attached source remove what an earlier update left.
-    pub(crate) fn sweep_left_packs(&self) {
+    pub(crate) fn sweep_left_packs(&self, opened: Option<&Path>) {
         if let Some(source) = self.source.read().ok().and_then(|slot| slot.clone()) {
-            source.sweep_left_packs();
+            source.sweep_left_packs(opened);
         }
     }
 

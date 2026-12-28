@@ -234,7 +234,8 @@ impl Harness {
     /// Replace the embedder with a new version *and* the matching asset ID, the
     /// way the publisher emits it (`<kind>/<name>/<version>`).
     fn bump_embedder(&mut self, version: &str) -> AssetEntry {
-        let bytes = payload(6_100, 9);
+        // Each version has its own bytes, so none is taken from another (R51).
+        let bytes = payload(6_100, version.bytes().fold(9, u8::wrapping_add));
         let (asset, contents) = content_asset(
             &format!("embed/example-multilingual/{version}"),
             AssetClass::EmbeddingModel,
@@ -266,6 +267,36 @@ impl Harness {
                 .insert(crate::download::asset_url(BASE, &file.sha256), &body);
         }
         asset
+    }
+
+    /// Name another version of the embedder with the same ONNX bytes and another
+    /// `model.json`, and return the old entry.
+    fn renew_embedder(&mut self, version: &str) -> AssetEntry {
+        let onnx = payload(6_000, 2);
+        let (mut new, contents) = content_asset(
+            &format!("embed/example-multilingual/{version}"),
+            AssetClass::EmbeddingModel,
+            &format!("models/embedding/example/{version}"),
+            &[
+                (
+                    FileRole::ModelJson,
+                    "model.json",
+                    b"{\"name\":\"example\",\"range\":1}".as_slice(),
+                ),
+                (FileRole::Onnx, "text_int8.onnx", onnx.as_slice()),
+            ],
+        );
+        new.version = version.to_owned();
+        self.bodies.extend(contents);
+        let position = self
+            .manifest
+            .assets
+            .iter()
+            .position(|asset| asset.class == AssetClass::EmbeddingModel)
+            .expect("embedder position");
+        let old = std::mem::replace(&mut self.manifest.assets[position], new);
+        self.serve_bodies();
+        old
     }
 
     fn plan(&self, provisioner: &Provisioner) -> Result<ProvisionPlan, ProvisionError> {
@@ -3155,10 +3186,10 @@ fn a_left_folder_of_a_replaced_pack_goes_at_a_later_start() {
     let later = harness.provisioner_replacing(&old);
 
     let lock = InstanceLock::acquire(&harness.paths(), 0).expect("another installation");
-    later.sweep_left_packs();
+    later.sweep_left_packs(None);
     assert!(left.is_dir(), "another installation is running");
     drop(lock);
-    later.sweep_left_packs();
+    later.sweep_left_packs(None);
 
     assert!(!left.exists());
     assert!(unknown.is_dir());
@@ -3175,14 +3206,14 @@ fn of_the_packs_of_the_manifest_only_a_refused_one_is_swept() {
     apply_the_first_run_set(&harness, &provisioner);
     let left = leave_a_folder(&harness, &new);
 
-    provisioner.sweep_left_packs();
+    provisioner.sweep_left_packs(None);
     assert!(!left.exists());
     assert!(harness.destination(&old, FileRole::Onnx).is_file());
 
     // Nothing is known about it now: its files wait for a later run.
     proof.now(Proof::CannotTell);
     apply_the_first_run_set(&harness, &provisioner);
-    provisioner.sweep_left_packs();
+    provisioner.sweep_left_packs(None);
     assert!(harness.destination(&new, FileRole::Onnx).is_file());
 }
 
@@ -3199,7 +3230,7 @@ fn an_empty_or_torn_record_never_sweeps_the_only_pack() {
             fs::remove_file(harness.paths().metadata_path()).expect("no record");
         }
 
-        harness.provisioner_replacing(&old).sweep_left_packs();
+        harness.provisioner_replacing(&old).sweep_left_packs(None);
 
         assert!(harness.destination(&old, FileRole::Onnx).is_file());
     }
@@ -3459,4 +3490,466 @@ fn repair_error_restores_capabilities_instead_of_leaving_provisioning() {
         &CapabilityState::Provisioning,
         "failed repair must not leave capability stuck in Provisioning"
     );
+}
+
+/// A provisioner that keeps the folder of `old`, so a test can read it after an
+/// apply.
+fn keeping(harness: &Harness, old: &AssetEntry) -> Provisioner {
+    harness
+        .provisioner()
+        .with_retention(Arc::new(LiveRetention {
+            asset: old.id.clone(),
+            version: old.version.clone(),
+        }))
+}
+
+fn requested_since(harness: &Harness, before: usize) -> Vec<String> {
+    let mut urls: Vec<String> = harness.requests()[before..]
+        .iter()
+        .map(|request| request.url.clone())
+        .collect();
+    urls.sort();
+    urls
+}
+
+fn url_of(asset: &AssetEntry, role: FileRole) -> String {
+    let file = asset.files.iter().find(|file| file.role == role);
+    crate::download::asset_url(BASE, &file.expect("role present").sha256)
+}
+
+fn size_of(asset: &AssetEntry, role: FileRole) -> u64 {
+    let file = asset.files.iter().find(|file| file.role == role);
+    file.expect("role present").bytes
+}
+
+// SPEC-0013-R51
+#[test]
+fn an_unchanged_file_is_taken_from_the_installed_pack() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.renew_embedder("2027.01");
+    let new = harness.asset("embed/example-multilingual/2027.01");
+    let provisioner = keeping(&harness, &old);
+    let plan = harness.plan(&provisioner).expect("plan");
+    let before = harness.requests().len();
+    harness.sink.clear();
+
+    let outcome = provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("apply");
+
+    assert_eq!(
+        requested_since(&harness, before),
+        vec![url_of(&new, FileRole::ModelJson)]
+    );
+    let downloaded = size_of(&new, FileRole::ModelJson);
+    assert_eq!(outcome.bytes_downloaded, downloaded);
+    assert_eq!(
+        harness.sink.named("asset_download_started"),
+        vec![ProvisionEvent::AssetDownloadStarted {
+            id: new.id.clone(),
+            bytes: downloaded,
+        }]
+    );
+    assert_eq!(
+        harness.sink.named("asset_download_progress").last(),
+        Some(&ProvisionEvent::AssetDownloadProgress {
+            id: new.id.clone(),
+            received: downloaded,
+            total: downloaded,
+        })
+    );
+    for file in &new.files {
+        let path = harness.destination(&new, file.role);
+        assert!(crate::cache::file_matches(&path, file.bytes, &file.sha256));
+    }
+    assert_eq!(
+        fs::read(harness.destination(&old, FileRole::Onnx)).expect("the old file stays"),
+        payload(6_000, 2)
+    );
+    let scratch = harness.paths().tmp_file(&new, FileRole::Onnx);
+    assert!(!scratch.with_extension("taken").exists());
+}
+
+// SPEC-0013-R51
+#[test]
+fn a_damaged_unchanged_file_is_downloaded() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.renew_embedder("2027.01");
+    let new = harness.asset("embed/example-multilingual/2027.01");
+    let installed = harness.destination(&old, FileRole::Onnx);
+    corrupt(&installed);
+    let damaged = fs::read(&installed).expect("the damaged file");
+    let provisioner = keeping(&harness, &old);
+    let plan = harness.plan(&provisioner).expect("plan");
+    let before = harness.requests().len();
+
+    let outcome = provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("apply");
+
+    let mut expected = vec![
+        url_of(&new, FileRole::ModelJson),
+        url_of(&new, FileRole::Onnx),
+    ];
+    expected.sort();
+    assert_eq!(requested_since(&harness, before), expected);
+    assert_eq!(
+        outcome.bytes_downloaded,
+        size_of(&new, FileRole::ModelJson) + size_of(&new, FileRole::Onnx)
+    );
+    for file in &new.files {
+        let path = harness.destination(&new, file.role);
+        assert!(crate::cache::file_matches(&path, file.bytes, &file.sha256));
+    }
+    assert_eq!(
+        fs::read(&installed).expect("the old file stays"),
+        damaged,
+        "the installed file was not written to"
+    );
+    let scratch = harness.paths().tmp_file(&new, FileRole::Onnx);
+    assert!(!scratch.with_extension("taken").exists());
+}
+
+// SPEC-0013-R51
+#[test]
+fn the_plan_counts_only_what_has_to_be_downloaded() {
+    let mut harness = Harness::new();
+    let provisioner = harness.provisioner();
+    install_everything(&harness, &provisioner);
+    // The damaged file of a pack is no source for itself.
+    let current = harness.asset("embed/example-multilingual/2026.12");
+    let onnx = harness.destination(&current, FileRole::Onnx);
+    corrupt(&onnx);
+    assert_eq!(
+        harness.plan(&provisioner).expect("plan").required_bytes,
+        size_of(&current, FileRole::Onnx)
+    );
+    // Whole again: this turns the same bytes.
+    corrupt(&onnx);
+
+    harness.renew_embedder("2027.01");
+    let new = harness.asset("embed/example-multilingual/2027.01");
+    let rest = size_of(&new, FileRole::ModelJson);
+    harness
+        .free_space
+        .set(ProvisionTuning::default().free_space_margin_bytes + rest);
+    let provisioner = harness.provisioner();
+
+    let plan = harness.plan(&provisioner).expect("room for the rest");
+    assert_eq!(plan.required_bytes, rest);
+    assert_eq!(plan.to_download, vec![new]);
+    let optional = provisioner
+        .plan_optional_pack(
+            &harness.verified(),
+            &harness.profile(),
+            AssetClass::EmbeddingModel,
+            "cpu",
+        )
+        .expect("room for the rest");
+    assert_eq!(optional.required_bytes, rest);
+}
+
+/// An installation of the harness's set whose text pack the next build replaces
+/// by one with the same model: the old entry, the new one, and that build.
+fn an_old_text_pack(harness: &mut Harness) -> (AssetEntry, AssetEntry, Provisioner) {
+    install_everything(harness, &harness.provisioner());
+    let old = harness.renew_embedder("2027.01");
+    let new = harness.asset("embed/example-multilingual/2027.01");
+    let provisioner = harness.provisioner_replacing(&old);
+    (old, new, provisioner)
+}
+
+fn renew(harness: &Harness, provisioner: &Provisioner) -> Result<ProvisionOutcome, ProvisionError> {
+    provisioner.renew_text_pack(&harness.profile(), &CancelToken::new())
+}
+
+fn shown_plan(harness: &Harness, provisioner: &Provisioner) -> ProvisionPlan {
+    provisioner
+        .plan_to_show(&harness.verified(), &harness.profile())
+        .expect("the plan to show")
+}
+
+fn planned_ids(assets: &[AssetEntry]) -> Vec<AssetId> {
+    let mut ids: Vec<AssetId> = assets.iter().map(|asset| asset.id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+// SPEC-0013-R52
+#[test]
+fn the_shown_plan_counts_a_replaced_text_pack_as_installed() {
+    let mut harness = Harness::new();
+    let (_, new, provisioner) = an_old_text_pack(&mut harness);
+    harness.free_space.set(0);
+
+    let shown = shown_plan(&harness, &provisioner);
+
+    assert!(shown.to_download.is_empty());
+    assert!(planned_ids(&shown.already_valid).contains(&new.id));
+    assert_eq!(shown.required_bytes, 0);
+    // The plan to apply still has it.
+    harness.free_space.set(PLENTY);
+    let plan = harness.plan(&provisioner).expect("plan");
+    assert_eq!(planned_ids(&plan.to_download), vec![new.id]);
+}
+
+// SPEC-0013-R52
+#[test]
+fn two_replaced_packs_show_no_card() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old_text = harness.renew_embedder("2027.01");
+    let old_ocr = harness.replace_ocr_pack();
+    let provisioner = harness
+        .provisioner()
+        .with_replaced_packs(vec![old_text, old_ocr]);
+    provisioner.load_manifest().expect("trusted");
+
+    let shown = shown_plan(&harness, &provisioner);
+
+    assert!(shown.to_download.is_empty(), "{:?}", shown.to_download);
+    assert_eq!(shown.already_valid.len(), 3);
+}
+
+// SPEC-0013-R52
+#[test]
+fn a_replaced_text_pack_with_a_missing_file_is_offered_again() {
+    for gone in [true, false] {
+        let mut harness = Harness::new();
+        let (old, new, provisioner) = an_old_text_pack(&mut harness);
+        let onnx = harness.destination(&old, FileRole::Onnx);
+        if gone {
+            fs::remove_file(&onnx).expect("lose the file");
+        } else {
+            fs::write(&onnx, b"short").expect("another size");
+        }
+
+        let shown = shown_plan(&harness, &provisioner);
+
+        assert_eq!(planned_ids(&shown.to_download), vec![new.id]);
+    }
+}
+
+// SPEC-0013-R52
+#[test]
+fn the_folder_of_a_replaced_text_pack_stays_until_the_next_start() {
+    let mut harness = Harness::new();
+    let (old, new, provisioner) = an_old_text_pack(&mut harness);
+    let before = harness.requests().len();
+    harness.sink.clear();
+
+    let outcome = renew(&harness, &provisioner).expect("renewed");
+
+    assert_eq!(outcome.installed, vec![new.id.clone()]);
+    assert_eq!(
+        requested_since(&harness, before),
+        vec![url_of(&new, FileRole::ModelJson)]
+    );
+    assert!(harness.sink.events().is_empty(), "nothing is shown");
+    let installed = provisioner.installed_set();
+    assert!(installed.asset(&new.id).is_some());
+    assert!(installed.asset(&old.id).is_none());
+    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+    assert!(harness.destination(&old, FileRole::ModelJson).is_file());
+
+    let opened = harness.version_dir(&new);
+    harness
+        .provisioner_replacing(&old)
+        .sweep_left_packs(Some(&opened));
+
+    assert!(!harness.version_dir(&old).exists());
+    for file in &new.files {
+        let path = harness.destination(&new, file.role);
+        assert!(crate::cache::file_matches(&path, file.bytes, &file.sha256));
+    }
+}
+
+// SPEC-0013-R52
+#[test]
+fn a_late_sweep_keeps_the_text_folder_in_use() {
+    let mut harness = Harness::new();
+    let (old, new, provisioner) = an_old_text_pack(&mut harness);
+    renew(&harness, &provisioner).expect("renewed");
+    let opened = harness.version_dir(&old);
+
+    harness
+        .provisioner_replacing(&old)
+        .sweep_left_packs(Some(&opened));
+    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+
+    // A record that names no text pack removes none.
+    harness.tear_metadata();
+    harness.provisioner_replacing(&old).sweep_left_packs(None);
+    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+    assert!(harness.destination(&new, FileRole::Onnx).is_file());
+}
+
+// SPEC-0013-R52
+#[test]
+fn repair_fetches_the_files_that_the_manifest_still_names() {
+    let mut harness = Harness::new();
+    let (old, new, provisioner) = an_old_text_pack(&mut harness);
+    let onnx = harness.destination(&old, FileRole::Onnx);
+    let model_json = harness.destination(&old, FileRole::ModelJson);
+    corrupt(&onnx);
+    corrupt(&model_json);
+    let onnx_bytes = size_of(&old, FileRole::Onnx);
+    let before = harness.requests().len();
+    harness.sink.clear();
+
+    let outcome = provisioner.repair(harness.sink.as_ref()).expect("repair");
+
+    assert_eq!(
+        requested_since(&harness, before),
+        vec![url_of(&new, FileRole::Onnx)]
+    );
+    assert_eq!(
+        harness.sink.named("download_planned"),
+        vec![ProvisionEvent::DownloadPlanned { bytes: onnx_bytes }]
+    );
+    assert_eq!(outcome.bytes_downloaded, onnx_bytes);
+    assert_eq!(fs::read(&onnx).expect("mended"), payload(6_000, 2));
+    assert!(outcome.assets.contains(&(
+        old.id.clone(),
+        AssetRepair::Failed {
+            reason: CapabilityFailure::RepairRequired(old.id.clone()),
+        }
+    )));
+    assert_eq!(
+        outcome.offer,
+        Some(RepairOffer {
+            asset: new.id.clone(),
+            failure: CapabilityFailure::RepairRequired(new.id.clone()),
+        })
+    );
+
+    // Only a file that the manifest names is damaged now.
+    let entry = old
+        .files
+        .iter()
+        .find(|file| file.role == FileRole::ModelJson);
+    let body = harness
+        .body(&entry.expect("model.json").path)
+        .expect("old bytes");
+    fs::write(&model_json, body).expect("put it back");
+    corrupt(&onnx);
+
+    let outcome = provisioner.repair(harness.sink.as_ref()).expect("repair");
+
+    assert!(outcome.assets.contains(&(
+        old.id.clone(),
+        AssetRepair::Repaired {
+            files: 1,
+            bytes: onnx_bytes,
+        }
+    )));
+    assert!(outcome.offer.is_none());
+    assert_eq!(fs::read(&onnx).expect("mended"), payload(6_000, 2));
+    assert!(provisioner.installed_set().asset(&old.id).is_some());
+    assert!(!harness.version_dir(&new).exists());
+}
+
+// SPEC-0013-R52
+#[test]
+fn a_renewal_is_due_only_for_the_same_model() {
+    let mut harness = Harness::new();
+    let (_, _, provisioner) = an_old_text_pack(&mut harness);
+    assert!(provisioner.text_renewal_due());
+
+    // The build does not list the installed pack as replaced.
+    let unlisted = harness.provisioner();
+    unlisted.load_manifest().expect("trusted");
+    assert!(!unlisted.text_renewal_due());
+
+    // Another ONNX file is another model.
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.asset("embed/example-multilingual/2026.12");
+    let new = harness.bump_embedder("2027.01");
+    let other = harness.provisioner_replacing(&old);
+    assert!(!other.text_renewal_due());
+    let requests = harness.requests().len();
+    let outcome = renew(&harness, &other).expect("nothing to do");
+    assert!(outcome.installed.is_empty());
+    assert_eq!(harness.requests().len(), requests);
+    assert!(other.installed_set().asset(&old.id).is_some());
+    assert_eq!(
+        planned_ids(&shown_plan(&harness, &other).to_download),
+        vec![new.id]
+    );
+
+    // No text pack is installed.
+    let mut harness = Harness::new();
+    let old = harness.renew_embedder("2027.01");
+    let empty = harness.provisioner_replacing(&old);
+    assert!(!empty.text_renewal_due());
+    assert!(
+        renew(&harness, &empty)
+            .expect("nothing")
+            .installed
+            .is_empty()
+    );
+    assert!(harness.requests().is_empty());
+}
+
+// SPEC-0013-R52
+#[test]
+fn a_damaged_text_pack_is_not_renewed() {
+    for gone in [false, true] {
+        let mut harness = Harness::new();
+        let (old, new, provisioner) = an_old_text_pack(&mut harness);
+        let onnx = harness.destination(&old, FileRole::Onnx);
+        if gone {
+            fs::remove_file(&onnx).expect("lose the file");
+        } else {
+            corrupt(&onnx);
+        }
+        let damaged = fs::read(&onnx).ok();
+        let record = provisioner.installed_set();
+        let requests = harness.requests().len();
+
+        let error = renew(&harness, &provisioner).expect_err("not renewed");
+
+        assert!(
+            matches!(
+                &error,
+                ProvisionError::ChecksumMismatch { asset, role }
+                    if *asset == new.id && *role == FileRole::Onnx
+            ),
+            "{error:?}"
+        );
+        assert_eq!(harness.requests().len(), requests, "no request");
+        assert_eq!(provisioner.installed_set(), record);
+        assert_eq!(fs::read(&onnx).ok(), damaged);
+        assert!(harness.destination(&old, FileRole::ModelJson).is_file());
+    }
+}
+
+// SPEC-0013-R52, R48: a torn record is rebuilt with a text pack, with both
+// folders on disk and with the old one only, and nothing is downloaded.
+#[test]
+fn a_rebuild_finds_a_text_pack() {
+    for both in [true, false] {
+        let mut harness = Harness::new();
+        let (old, new, provisioner) = an_old_text_pack(&mut harness);
+        if both {
+            renew(&harness, &provisioner).expect("renewed");
+        }
+        harness.tear_metadata();
+        let requests = harness.requests().len();
+        let restarted = harness.provisioner_replacing(&old);
+
+        let rebuilt = restarted.rebuild_from_cache().expect("rebuild");
+
+        assert!(rebuilt.asset(&old.id).is_some());
+        assert!(rebuilt.asset(&new.id).is_none());
+        assert!(restarted.text_renewal_due());
+        if both {
+            renew(&harness, &restarted).expect("recorded again");
+            assert!(restarted.installed_set().asset(&new.id).is_some());
+        }
+        assert_eq!(harness.requests().len(), requests, "no request");
+    }
 }

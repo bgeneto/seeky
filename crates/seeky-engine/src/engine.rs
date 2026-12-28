@@ -4628,15 +4628,16 @@ impl Engine {
         // SPEC-0013-R49: what an earlier update could not remove goes now.
         let sweeping = Arc::clone(&link);
         let installations = Arc::clone(&self.inner.installations);
+        let opened = self.inner.model_dir.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("seeky-pack-sweep".into())
             .spawn(move || {
                 if let Some(_turn) = installations.background(&CancelToken::new()) {
-                    sweeping.sweep_left_packs();
+                    sweeping.sweep_left_packs(opened.as_deref());
                 }
             })
         {
-            tracing::warn!(kind = ?error.kind(), "left OCR packs stay for now");
+            tracing::warn!(kind = ?error.kind(), "left packs stay for now");
         }
         match self.inner.provisioning.write() {
             Ok(mut slot) => *slot = Some(link),

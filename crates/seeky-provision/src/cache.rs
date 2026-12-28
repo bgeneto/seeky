@@ -354,6 +354,13 @@ impl AssetPaths {
         directory.join(format!("{}.part", role.as_str()))
     }
 
+    /// Where a file of an installed pack is put before its check (R51). Not
+    /// [`AssetPaths::tmp_file`]: a download writes on to what it finds there,
+    /// and through a hard link that is the installed file.
+    pub(crate) fn taken_file(&self, asset: &AssetEntry, role: FileRole) -> PathBuf {
+        self.tmp_file(asset, role).with_extension("taken")
+    }
+
     /// The absolute path of one installed file.
     #[must_use]
     pub fn installed_file(&self, asset: &InstalledAsset, file: &InstalledFile) -> PathBuf {
@@ -504,13 +511,13 @@ pub(crate) fn hash_file(path: &Path) -> Result<[u8; 32], ProvisionError> {
 /// Whether `path` has exactly `bytes` bytes and hashes to `expected`.
 #[must_use]
 pub(crate) fn file_matches(path: &Path, bytes: u64, expected: &[u8; 32]) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    if !metadata.is_file() || metadata.len() != bytes {
-        return false;
-    }
-    matches!(hash_file(path), Ok(digest) if &digest == expected)
+    has_size(path, bytes) && matches!(hash_file(path), Ok(digest) if &digest == expected)
+}
+
+/// Whether a file of `bytes` bytes is at `path`. Nothing is read.
+#[must_use]
+pub(crate) fn has_size(path: &Path, bytes: u64) -> bool {
+    fs::metadata(path).is_ok_and(|found| found.is_file() && found.len() == bytes)
 }
 
 /// Write `bytes` to `path` through a temporary file and a rename (R10).
@@ -693,7 +700,12 @@ fn remove_version_directory(
         Err(error)
             if cfg!(windows)
                 && superseded
-                && matches!(class, AssetClass::ExecutionProvider | AssetClass::OcrPack)
+                && matches!(
+                    class,
+                    AssetClass::ExecutionProvider
+                        | AssetClass::OcrPack
+                        | AssetClass::EmbeddingModel
+                )
                 && matches!(error.raw_os_error(), Some(5 | 32)) =>
         {
             // Windows can hold a loaded DLL for the lifetime of the process,

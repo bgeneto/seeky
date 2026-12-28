@@ -9,6 +9,7 @@
 //! carries a manifest, a key, or a signature, and every write is either a
 //! rename from `tmp/` or a rename of a complete metadata file.
 
+use std::collections::BTreeSet;
 #[cfg(test)]
 use std::collections::VecDeque;
 use std::fs;
@@ -18,9 +19,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use seeky_core::{
-    AssetClass, AssetEntry, AssetId, AssetManifest, CancelToken, CapabilityFailure, CapabilityKind,
-    CapabilityState, DependencyLicense, FileRole, ProvisionCapabilities, ThirdPartyNotices,
-    sha256_hex,
+    AssetClass, AssetEntry, AssetFile, AssetId, AssetManifest, CancelToken, CapabilityFailure,
+    CapabilityKind, CapabilityState, DependencyLicense, FileRole, ProvisionCapabilities,
+    ThirdPartyNotices, sha256_hex,
 };
 use sha2::{Digest, Sha256};
 
@@ -29,7 +30,7 @@ use crate::bundle;
 use crate::cache::{
     self, ASSET_CACHE_FORMAT, AssetPaths, BundleAssetRef, BundleIndex, BundleRecord,
     InstalledAsset, InstalledFile, PreviousSet, ProvisionedMetadata, asset_digest, file_matches,
-    relative_file_path, remove_asset_version,
+    has_size, relative_file_path, remove_asset_version,
 };
 use crate::cancel::Cancellable;
 use crate::capability::{
@@ -933,17 +934,24 @@ impl Provisioner {
                 already_valid.push(asset);
                 continue;
             }
-            let bytes = asset
-                .files
-                .iter()
-                .filter(|file| missing.contains(&file.role))
-                .map(|file| file.bytes)
-                .fold(0_u64, u64::saturating_add);
+            let bytes = self.bytes_to_download(&asset, &missing);
             incomplete.push((asset, bytes));
         }
 
         // Before the free space is checked: a disk too full for an update that
         // runs by itself is no error of the view.
+        // SPEC-0013-R52: a whole text pack that will be renewed counts as
+        // installed. Before the OCR rule, which looks at what is left.
+        if shown
+            && let Some(renewal) = self.renewable_text_pack()
+            && self.is_on_disk(&renewal.installed.id)
+        {
+            let (renewed, rest): (Vec<_>, Vec<_>) = incomplete
+                .into_iter()
+                .partition(|(asset, _)| asset.id == renewal.successor.id);
+            already_valid.extend(renewed.into_iter().map(|(asset, _)| asset));
+            incomplete = rest;
+        }
         if shown
             && self.replaced_by(AssetClass::OcrPack).is_some()
             && incomplete.iter().all(|(asset, _)| {
@@ -1043,6 +1051,59 @@ impl Provisioner {
             })
     }
 
+    /// Whether the installed text pack is a replaced one and the pack of the
+    /// manifest runs the same model (SPEC-0013-R52).
+    #[must_use]
+    pub fn text_renewal_due(&self) -> bool {
+        self.renewable_text_pack().is_some()
+    }
+
+    fn renewable_text_pack(&self) -> Option<Replacement> {
+        self.replaced_by(AssetClass::EmbeddingModel)
+            .filter(|pack| same_model(&pack.successor, &pack.installed))
+    }
+
+    /// Whether every file that the record names for `id` is there with its size.
+    fn is_on_disk(&self, id: &AssetId) -> bool {
+        self.installed_set().asset(id).is_some_and(|pack| {
+            pack.files
+                .iter()
+                .all(|file| has_size(&self.paths.installed_file(pack, file), file.bytes))
+        })
+    }
+
+    /// Install the text pack of the manifest in place of a replaced one with the
+    /// same model, and nothing else (SPEC-0013-R52). No event is sent. A file
+    /// that the installed pack has and that cannot be taken ends the renewal
+    /// before its first request, and the installed pack stays. When no renewal
+    /// is due, nothing is done and the outcome names nothing.
+    ///
+    /// # Errors
+    ///
+    /// `ChecksumMismatch` for such a file, and otherwise as
+    /// [`Provisioner::plan_optional_pack`] and [`Provisioner::apply_cancellable`].
+    pub fn renew_text_pack(
+        &self,
+        profile: &TargetProfile,
+        cancel: &CancelToken,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        let (Some(manifest), Some(renewal)) = (self.manifest(), self.renewable_text_pack()) else {
+            return Ok(ProvisionOutcome {
+                installed: Vec::new(),
+                verified_sha256: Vec::new(),
+                bytes_downloaded: 0,
+                elapsed_ms: 0,
+                capabilities: self.capabilities(),
+                refused: None,
+                unproved: None,
+            });
+        };
+        let provider = &renewal.successor.provider;
+        let plan =
+            self.plan_optional_pack(&manifest, profile, AssetClass::EmbeddingModel, provider)?;
+        self.apply_until(&plan, &(), Some(cancel), Unchanged::MustBeTaken)
+    }
+
     /// Plan one opt-in pack of the given class and provider.
     pub fn plan_optional_pack(
         &self,
@@ -1058,16 +1119,7 @@ impl Provisioner {
         })?;
         self.check_licences(std::iter::once(&asset))?;
         let missing = self.missing_files(&asset)?;
-        let required_bytes = if missing.is_empty() {
-            0
-        } else {
-            asset
-                .files
-                .iter()
-                .filter(|file| missing.contains(&file.role))
-                .map(|file| file.bytes)
-                .fold(0_u64, u64::saturating_add)
-        };
+        let required_bytes = self.bytes_to_download(&asset, &missing);
         if required_bytes > 0 {
             let available = self.free_space.available_bytes(&self.config.data_dir)?;
             let required_with_margin =
@@ -1140,7 +1192,7 @@ impl Provisioner {
         plan: &ProvisionPlan,
         sink: &dyn ProvisionEventSink,
     ) -> Result<ProvisionOutcome, ProvisionError> {
-        self.apply_until(plan, sink, None)
+        self.apply_until(plan, sink, None, Unchanged::OrDownloaded)
     }
 
     /// [`Self::apply`] that `cancel` ends while it downloads: before a request,
@@ -1156,7 +1208,7 @@ impl Provisioner {
         sink: &dyn ProvisionEventSink,
         cancel: &CancelToken,
     ) -> Result<ProvisionOutcome, ProvisionError> {
-        self.apply_until(plan, sink, Some(cancel))
+        self.apply_until(plan, sink, Some(cancel), Unchanged::OrDownloaded)
     }
 
     fn apply_until(
@@ -1164,6 +1216,7 @@ impl Provisioner {
         plan: &ProvisionPlan,
         sink: &dyn ProvisionEventSink,
         cancel: Option<&CancelToken>,
+        unchanged: Unchanged,
     ) -> Result<ProvisionOutcome, ProvisionError> {
         // SPEC-0013-R25: refuse an asset the gate rejects before the lock, the
         // first request, or any write.
@@ -1188,7 +1241,7 @@ impl Provisioner {
             let inner = Arc::clone(&self.transport);
             (cancel, Cancellable::new(inner, cancel.clone()))
         });
-        let installed = self.install_all(&ordered, sink, now, cancel.as_ref())?;
+        let installed = self.install_all(&ordered, sink, now, cancel.as_ref(), unchanged)?;
 
         // SPEC-0013-R49: before the record names it, a new OCR pack proves
         // itself. One that does not stays out of the set, and the old one in it.
@@ -1378,56 +1431,76 @@ impl Provisioner {
         })
     }
 
-    /// Remove the folders that an earlier update left: of replaced OCR packs and
-    /// of the refused one, when the installed set does not name them
-    /// (SPEC-0013-R49). Does nothing while another installation runs.
-    pub fn sweep_left_packs(&self) {
+    /// Remove the folders that an earlier update left: of replaced OCR and text
+    /// packs and of the refused OCR pack, when the installed set does not name
+    /// them (SPEC-0013-R49, R52). `opened` is the folder of the text model that
+    /// this run of the engine has opened; it stays. Does nothing while another
+    /// installation runs.
+    pub fn sweep_left_packs(&self, opened: Option<&Path>) {
         // Most starts have nothing to remove, and then the lock is not taken.
-        if self.left_packs().is_empty() {
+        if self.left_packs(opened).is_empty() {
             return;
         }
         let Ok(_lock) = InstanceLock::acquire(&self.paths, self.clock.now_unix_s()) else {
             return;
         };
-        for (id, version) in self.left_packs() {
-            if let Err(error) =
-                cache::retire_asset_version(&self.paths, AssetClass::OcrPack, &id, &version)
-            {
-                tracing::warn!(
-                    kind = error.kind().as_str(),
-                    "a left OCR pack stays for now"
-                );
+        for (class, id, version) in self.left_packs(opened) {
+            if let Err(error) = cache::retire_asset_version(&self.paths, class, &id, &version) {
+                tracing::warn!(kind = error.kind().as_str(), "a left pack stays for now");
             }
         }
     }
 
-    fn left_packs(&self) -> Vec<(AssetId, String)> {
+    fn left_packs(&self, opened: Option<&Path>) -> Vec<(AssetClass, AssetId, String)> {
         let installed = cache::read_metadata(&self.paths)
             .map(|metadata| metadata.assets)
             .unwrap_or_default();
-        // An empty or torn record names no pack, and the only one that is left
-        // may be any of them.
-        if installed
-            .iter()
-            .all(|asset| asset.class != AssetClass::OcrPack)
-        {
-            return Vec::new();
-        }
-        let installed: Vec<PathBuf> = installed
+        let named: Vec<PathBuf> = installed
             .iter()
             .map(|asset| self.paths.asset_dir(asset.class, &asset.id, &asset.version))
             .collect();
-        let refused = cache::read_refused_pack(&self.paths).map(|note| (note.id, note.version));
+        let refused = cache::read_refused_pack(&self.paths)
+            .map(|note| (AssetClass::OcrPack, note.id, note.version));
         self.replaced
             .iter()
-            .filter(|asset| asset.class == AssetClass::OcrPack)
-            .map(|asset| (asset.id.clone(), asset.version.clone()))
+            .filter(|asset| {
+                matches!(
+                    asset.class,
+                    AssetClass::OcrPack | AssetClass::EmbeddingModel
+                )
+            })
+            .map(|asset| (asset.class, asset.id.clone(), asset.version.clone()))
             .chain(refused)
-            .filter(|(id, version)| {
-                let folder = self.paths.asset_dir(AssetClass::OcrPack, id, version);
-                folder.is_dir()
-                    && !installed.iter().any(|named| named.starts_with(&folder))
+            .filter(|(class, id, version)| {
+                let folder = self.paths.asset_dir(*class, id, version);
+                // An empty or torn record names no pack of the class, and the
+                // only one that is left may be any of them.
+                installed.iter().any(|asset| asset.class == *class)
+                    && folder.is_dir()
+                    && !named.iter().any(|named| named.starts_with(&folder))
+                    && !opened.is_some_and(|opened| opened.starts_with(&folder))
                     && !self.retention.is_live(id, version)
+            })
+            .collect()
+    }
+
+    /// The files of `installed` with a `corrupt` role that `new` names with the
+    /// same role, size, and hash, each with its installed path (R52).
+    fn still_named<'a>(
+        &self,
+        new: &'a AssetEntry,
+        installed: &InstalledAsset,
+        corrupt: &[FileRole],
+    ) -> Vec<(&'a AssetFile, PathBuf)> {
+        installed
+            .files
+            .iter()
+            .filter(|have| corrupt.contains(&have.role))
+            .filter_map(|have| {
+                let file = new.files.iter().find(|file| {
+                    file.role == have.role && file.bytes == have.bytes && file.sha256 == have.sha256
+                })?;
+                Some((file, self.paths.installed_file(installed, have)))
             })
             .collect()
     }
@@ -1460,30 +1533,43 @@ impl Provisioner {
                 .assets
                 .iter()
                 .find(|asset| asset.id == installed.id);
-            let pending = entry
-                .map(|entry| {
-                    let corrupt = self.corrupt_files(installed)?;
-                    let files: Vec<_> = entry
-                        .files
-                        .iter()
-                        .filter(|file| corrupt.contains(&file.role))
-                        .collect();
-                    Ok::<_, ProvisionError>((entry, files, corrupt.is_empty()))
-                })
-                .transpose()?;
-            if let Some((_, files, _)) = &pending {
-                total += files.iter().map(|file| file.bytes).sum::<u64>();
+            let replaced = self.replaced.iter().find(|old| old.id == installed.id);
+            let corrupt = if entry.is_some() || replaced.is_some() {
+                self.corrupt_files(installed)?
+            } else {
+                Vec::new()
+            };
+            // What to fetch, from which entry, and where it goes.
+            let pending = if let Some(entry) = entry {
+                let directory = self.paths.asset_dir(entry.class, &entry.id, &entry.version);
+                let files: Vec<_> = entry
+                    .files
+                    .iter()
+                    .filter(|file| corrupt.contains(&file.role))
+                    .map(|file| (file, directory.join(relative_file_path(entry, file))))
+                    .collect();
+                Some((entry, files))
+            } else {
+                // SPEC-0013-R52: the damaged files of a replaced pack that the
+                // manifest still names.
+                replaced
+                    .and_then(|old| successor_of(manifest.manifest(), old))
+                    .map(|new| (new, self.still_named(new, installed, &corrupt)))
+                    .filter(|(_, files)| !files.is_empty())
+            };
+            if let Some((_, files)) = &pending {
+                total += files.iter().map(|(file, _)| file.bytes).sum::<u64>();
             }
-            repairs.push((installed, pending));
+            repairs.push((installed, corrupt.is_empty(), pending));
         }
         sink.send(ProvisionEvent::DownloadPlanned { bytes: total });
 
-        for (installed, pending) in repairs {
-            let Some((entry, files, valid)) = pending else {
+        for (installed, valid, pending) in repairs {
+            let Some((entry, files)) = pending else {
                 // SPEC-0013-R48: a replaced pack is checked against its record
                 // and never fetched; a damaged one has its successor offered.
                 let replaced = self.replaced.iter().find(|old| old.id == installed.id);
-                if replaced.is_some() && self.corrupt_files(installed)?.is_empty() {
+                if replaced.is_some() && valid {
                     outcomes.push((installed.id.clone(), AssetRepair::Valid));
                     continue;
                 }
@@ -1515,15 +1601,10 @@ impl Provisioner {
             let context = self.download_context();
             let mut repaired_files = 0_usize;
             let mut repaired_bytes = 0_u64;
-            let bytes = files.iter().map(|file| file.bytes).sum();
+            let bytes = files.iter().map(|(file, _)| file.bytes).sum();
             let mut transfer = AssetDownload::new(entry, bytes, sink);
             let fetch_result: Result<(), ProvisionError> = (|| {
-                for file in files {
-                    let relative = relative_file_path(entry, file);
-                    let destination = self
-                        .paths
-                        .asset_dir(entry.class, &entry.id, &entry.version)
-                        .join(&relative);
+                for (file, destination) in files {
                     if let Some(parent) = destination.parent() {
                         fs::create_dir_all(parent).map_err(|error| {
                             ProvisionError::io("creating an asset directory", &error)
@@ -1544,20 +1625,27 @@ impl Provisioner {
                 return Err(error);
             }
 
+            bytes_downloaded = bytes_downloaded.saturating_add(repaired_bytes);
+            // A replaced pack was mended from the entry that replaces it.
+            let own_entry = entry.id == installed.id;
             let remaining = self.corrupt_files(installed)?;
             if remaining.is_empty() {
+                let (sha256, version) = if own_entry {
+                    (asset_digest(entry), entry.version.clone())
+                } else {
+                    (installed_asset_digest(installed), installed.version.clone())
+                };
                 sink.send(ProvisionEvent::AssetVerified {
-                    id: entry.id.clone(),
-                    sha256: asset_digest(entry),
+                    id: installed.id.clone(),
+                    sha256,
                 });
                 sink.send(ProvisionEvent::AssetInstalled {
-                    id: entry.id.clone(),
-                    version: entry.version.clone(),
+                    id: installed.id.clone(),
+                    version,
                 });
                 if let Some(record) = refreshed.iter_mut().find(|asset| asset.id == installed.id) {
                     record.installed_at_unix_s = self.clock.now_unix_s();
                 }
-                bytes_downloaded = bytes_downloaded.saturating_add(repaired_bytes);
                 outcomes.push((
                     installed.id.clone(),
                     AssetRepair::Repaired {
@@ -1566,16 +1654,20 @@ impl Provisioner {
                     },
                 ));
             } else {
-                let reason = CapabilityFailure::AssetCorrupt(installed.id.clone());
+                let failed: fn(AssetId) -> CapabilityFailure = if own_entry {
+                    CapabilityFailure::AssetCorrupt
+                } else {
+                    CapabilityFailure::RepairRequired
+                };
                 outcomes.push((
                     installed.id.clone(),
                     AssetRepair::Failed {
-                        reason: reason.clone(),
+                        reason: failed(installed.id.clone()),
                     },
                 ));
                 offer = Some(RepairOffer {
-                    asset: installed.id.clone(),
-                    failure: reason,
+                    asset: entry.id.clone(),
+                    failure: failed(entry.id.clone()),
                 });
             }
         }
@@ -2075,6 +2167,7 @@ impl Provisioner {
         sink: &dyn ProvisionEventSink,
         now: u64,
         cancel: Option<&(&CancelToken, Cancellable)>,
+        unchanged: Unchanged,
     ) -> Result<Vec<(InstalledAsset, u64)>, ProvisionError> {
         let results: Mutex<Vec<Result<(InstalledAsset, u64), ProvisionError>>> =
             Mutex::new(Vec::new());
@@ -2089,7 +2182,7 @@ impl Provisioner {
                 results
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(self.install_one(asset, sink, now, cancel));
+                    .push(self.install_one(asset, sink, now, cancel, unchanged));
             }
         } else {
             let next = AtomicUsize::new(0);
@@ -2101,7 +2194,7 @@ impl Provisioner {
                             let Some(asset) = assets.get(index) else {
                                 break;
                             };
-                            let outcome = self.install_one(asset, sink, now, cancel);
+                            let outcome = self.install_one(asset, sink, now, cancel, unchanged);
                             results
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2134,6 +2227,75 @@ impl Provisioner {
         Ok(installed)
     }
 
+    /// The bytes of the `missing` files of `asset` that no installed pack has
+    /// with the right size (R51). The apply checks the hash.
+    fn bytes_to_download(&self, asset: &AssetEntry, missing: &[FileRole]) -> u64 {
+        let directory = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
+        asset
+            .files
+            .iter()
+            .filter(|file| missing.contains(&file.role))
+            .filter(|file| {
+                let destination = directory.join(relative_file_path(asset, file));
+                !self
+                    .installed_copies(asset.class, file, &destination)
+                    .iter()
+                    .any(|path| has_size(path, file.bytes))
+            })
+            .map(|file| file.bytes)
+            .fold(0_u64, u64::saturating_add)
+    }
+
+    /// Where the installed set records the bytes of `file` in a pack of `class`,
+    /// other than at `destination` itself.
+    fn installed_copies(
+        &self,
+        class: AssetClass,
+        file: &AssetFile,
+        destination: &Path,
+    ) -> Vec<PathBuf> {
+        let state = self.state();
+        let packs = state.metadata.assets.iter();
+        packs
+            .filter(|pack| pack.class == class)
+            .flat_map(|pack| {
+                pack.files
+                    .iter()
+                    .filter(|have| have.bytes == file.bytes && have.sha256 == file.sha256)
+                    .map(|have| self.paths.installed_file(pack, have))
+            })
+            .filter(|path| path != destination)
+            .collect()
+    }
+
+    /// Install `file` from an installed pack that has it (R51). `false` when
+    /// it has to be downloaded.
+    fn take_installed(
+        &self,
+        asset: &AssetEntry,
+        file: &AssetFile,
+        destination: &Path,
+        unchanged: Unchanged,
+    ) -> Result<bool, ProvisionError> {
+        let scratch = self.paths.taken_file(asset, file.role);
+        let sources = self.installed_copies(asset.class, file, destination);
+        let installed_has_it = !sources.is_empty();
+        for source in sources {
+            if link_or_copy(&source, &scratch) && file_matches(&scratch, file.bytes, &file.sha256) {
+                cache::install_file(&scratch, destination)?;
+                return Ok(true);
+            }
+            cache::remove_file_quietly(&scratch);
+        }
+        if installed_has_it && unchanged == Unchanged::MustBeTaken {
+            return Err(ProvisionError::ChecksumMismatch {
+                asset: asset.id.clone(),
+                role: file.role,
+            });
+        }
+        Ok(false)
+    }
+
     /// Fetch and install the missing files of one asset.
     fn install_one(
         &self,
@@ -2141,6 +2303,7 @@ impl Provisioner {
         sink: &dyn ProvisionEventSink,
         now: u64,
         cancel: Option<&(&CancelToken, Cancellable)>,
+        unchanged: Unchanged,
     ) -> Result<(InstalledAsset, u64), ProvisionError> {
         let after_body = || {
             self.hit(CrashPoint::AfterDownload);
@@ -2153,7 +2316,7 @@ impl Provisioner {
         let directory = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
         let mut files = Vec::with_capacity(asset.files.len());
         let mut downloaded = 0_u64;
-        let planned: Vec<_> = asset
+        let mut planned: Vec<_> = asset
             .files
             .iter()
             .map(|file| {
@@ -2163,6 +2326,13 @@ impl Provisioner {
                 (file, relative, destination, missing)
             })
             .collect();
+        // R51: taken before the first request of the pack. What is left in
+        // `missing` is downloaded.
+        for (file, _, destination, missing) in &mut planned {
+            if *missing {
+                *missing = !self.take_installed(asset, file, destination, unchanged)?;
+            }
+        }
         let bytes = planned
             .iter()
             .filter(|(_, _, _, missing)| *missing)
@@ -2232,7 +2402,11 @@ impl Provisioner {
                 .assets
                 .iter()
                 .any(|candidate| candidate.id == asset.id && candidate.version == asset.version);
-            if still_active || self.retention.is_live(&asset.id, &asset.version) {
+            // SPEC-0013-R52: the running engine may still open a replaced text
+            // pack. A later start removes it.
+            let kept_text = asset.class == AssetClass::EmbeddingModel
+                && self.replaced.iter().any(|old| old.id == asset.id);
+            if still_active || kept_text || self.retention.is_live(&asset.id, &asset.version) {
                 continue;
             }
             let directory = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
@@ -2459,6 +2633,31 @@ fn roll_back_moves(moves: &[(PathBuf, PathBuf)]) {
     }
 }
 
+/// What an apply does with a file that an installed pack has and that cannot
+/// be taken from it (SPEC-0013-R51, R52).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Unchanged {
+    OrDownloaded,
+    /// The apply ends before the first request of the pack.
+    MustBeTaken,
+}
+
+/// Put the content of `from` at `scratch`: a hard link, or a copy where the
+/// drive has none.
+fn link_or_copy(from: &Path, scratch: &Path) -> bool {
+    cache::remove_file_quietly(scratch);
+    // A copy onto a link that stayed would write into the installed file.
+    if scratch.exists() {
+        return false;
+    }
+    if let Some(parent) = scratch.parent()
+        && fs::create_dir_all(parent).is_err()
+    {
+        return false;
+    }
+    fs::hard_link(from, scratch).is_ok() || fs::copy(from, scratch).is_ok()
+}
+
 /// The asset of the manifest that takes the place of a replaced one: the same
 /// class, for the same provider and platform.
 fn successor_of<'a>(manifest: &'a AssetManifest, old: &AssetEntry) -> Option<&'a AssetEntry> {
@@ -2473,6 +2672,30 @@ fn takes_the_place_of(new: &AssetEntry, old: &AssetEntry) -> bool {
         && new.provider == old.provider
         && new.platform.os == old.platform.os
         && new.platform.arch == old.platform.arch
+}
+
+/// Whether `new` runs the model of `old` (SPEC-0013-R52): only what describes
+/// the model may differ.
+fn same_model(new: &AssetEntry, old: &AssetEntry) -> bool {
+    let model = |asset: &AssetEntry| -> BTreeSet<(FileRole, u64, [u8; 32])> {
+        let described = |role| {
+            matches!(
+                role,
+                FileRole::ModelJson
+                    | FileRole::Parity
+                    | FileRole::License
+                    | FileRole::Notice
+                    | FileRole::ThirdPartyNotice
+            )
+        };
+        asset
+            .files
+            .iter()
+            .filter(|file| !described(file.role))
+            .map(|file| (file.role, file.bytes, file.sha256))
+            .collect()
+    };
+    takes_the_place_of(new, old) && model(new) == model(old)
 }
 
 /// The digest recorded for an installed asset: SHA-256 over its file digests.
