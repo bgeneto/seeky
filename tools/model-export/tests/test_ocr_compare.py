@@ -463,10 +463,11 @@ def test_a_missing_text_is_an_error(tmp_path):
 def test_the_texts_from_the_card_are_compared_with_the_processor(tmp_path):
     pages = _pages(tmp_path / "pages", count=3)
     runs = tmp_path / "runs"
-    for arm in ("card-sumo-fp16", "current", "card-current"):
+    for arm in ("card-sumo-fp16", "current", "card-current", "sumo-fp32"):
         _run(runs, arm, pages)
     report = ocr_compare.score(pages, runs, processes=1, draws=10)
     assert [(row["arm"], row["base"]) for row in report["comparisons"]] == [
+        ("sumo-fp32", "current"),
         ("card-current", "current"),
         ("card-sumo-fp16", "current"),
     ]

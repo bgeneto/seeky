@@ -1,6 +1,6 @@
 # SumoOCR tiny against the current OCR model
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** llm:claude-sonnet-5-6@revision-unavailable (delegated, ADR-0029; same-model-family limitation), 2026-12-27, after two rounds of changes
 - **Updated:** 2026-12-27
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.2 and S2.4, time and energy on a quiet computer with the corrected tool (the texts from the card are read)
+- **Next:** nothing here. The maintainer decides on the replacement ([queue](../maintainer-queue.md)); it needs a plan and an ADR of its own
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-bench ocr`; `python -m pytest tests/test_ocr_compare.py` in `tools/model-export`
 - **Notes for the next agent:** the downloaded models and test sets are not in the repository (ADR-0022)
@@ -183,11 +183,11 @@ paired interval contains zero for equal arms.
 
 - [x] S2.1 Quality of the eight rows on all sets, twice
 - [x] S2.5 The energy tool waits until the card is at rest (D5)
-- [ ] S2.2 Time, energy, and memory; also of `sumo-fp32` on the processor, with its texts, read twice (D4)
-- [ ] S2.4 The graphics card, before S2.3: speed, energy, and text of `current` and `sumo` in each kind of file (condition 7)
+- [x] S2.2 Time, energy, and memory; also of `sumo-fp32` on the processor, with its texts, read twice (D4)
+- [x] S2.4 The graphics card, before S2.3: speed, energy, and text of `current` and `sumo` in each kind of file (condition 7)
 - [x] S2.6 The energy of the card in the report of the [indexing modes](../../benchmarks/results/2026-12-27-indexing-modes/report.md) is
   measured again and corrected there, and in the evidence of ADR-0125 (D5)
-- [ ] S2.3 The report `docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md`, `candidates.md`, the changelog, and the
+- [x] S2.3 The report `docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md`, `candidates.md`, the changelog, and the
   question to the maintainer when an arm deserves one
 
 **Acceptance:** every number in the report comes from a file next to it; every condition above has an answer.
@@ -261,6 +261,16 @@ None before the runs.
 - The report of the indexing modes has the same error in its rows for the card. Those cases are measured again (S2.6)
 - Revert: revert the commit
 
+### D6 — What condition 6 binds (2026-12-27)
+
+- By: llm:claude-opus-5-6, after the result was known, and after the review of the report by llm:claude-sonnet-5-6 asked for this entry
+- Found: `sumo-1280` fails condition 1 against `current-1280` by a hair (English print, end of the interval at 0.53 where 0.5 was allowed). By its words,
+  condition 6 then stops every arm
+- Options: no recommendation; read it as binding only the arms with a smaller page
+- Chosen: the second. Its reason, that the smaller page could be the finding, cannot hold for an arm whose page has today's size. The report says that the
+  condition is not met as written, and leaves the decision to the maintainer
+- Revert: the maintainer
+
 ## Log
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written after the paper screen; changed after the review (D1)
@@ -278,4 +288,8 @@ None before the runs.
   Condition 1: `sumo` passes in all six languages, `current-1280`, `sumo-1280`, and `sumo-det` fail; next S2.2 and S2.4
 - 2026-12-27 — llm:claude-opus-5-6 — D4: condition 8, speed, energy, and quality together, and `sumo-fp32` on the processor
 - 2026-12-27 — llm:claude-opus-5-6 — S2.5: the tool waits for the card; both new tests failed before (D5)
+- 2026-12-27 — llm:claude-opus-5-6 — S2.2, S2.4: `sumo-fp32` passes condition 8 in all three ways to run; `sumo` (INT8) fails condition 8 at
+  full speed on the processor. One session on the processor is not used, because the computer was in use; it gives the same verdicts
 - 2026-12-27 — llm:claude-opus-5-6 — S2.6: the report of the indexing modes and the evidence of ADR-0125 are corrected; no decision changes
+- 2026-12-27 — llm:claude-opus-5-6 — S2.3: the [report](../../benchmarks/results/2026-12-27-ocr-sumoocr/report.md) recommends SumoOCR tiny in FP32
+  as a decision for the maintainer. A review (llm:claude-sonnet-5-6) found eight mistakes in its wording and numbers; all are corrected (D6), and it then accepted the report and the correction of ADR-0125. Done

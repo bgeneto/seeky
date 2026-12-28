@@ -1,0 +1,38 @@
+[
+ {
+  "files": "PP-OCRv6 tiny (today)",
+  "pages": 420,
+  "pages_that_differ": 278,
+  "characters": 943581,
+  "edits": 1231,
+  "words": 149080,
+  "other_words": 1117.0
+ },
+ {
+  "files": "SumoOCR INT8",
+  "pages": 420,
+  "pages_that_differ": 386,
+  "characters": 931852,
+  "edits": 18994,
+  "words": 147614,
+  "other_words": 3077.5
+ },
+ {
+  "files": "SumoOCR FP32",
+  "pages": 420,
+  "pages_that_differ": 239,
+  "characters": 931824,
+  "edits": 1441,
+  "words": 147677,
+  "other_words": 555.5
+ },
+ {
+  "files": "SumoOCR FP32 on the processor, FP16 on the card",
+  "pages": 420,
+  "pages_that_differ": 401,
+  "characters": 931824,
+  "edits": 43741,
+  "words": 147677,
+  "other_words": 5205.0
+ }
+]

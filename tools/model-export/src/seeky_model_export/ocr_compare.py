@@ -882,7 +882,7 @@ def rule_1(differences: Mapping[str, Mapping[str, Mapping[str, float]]]) -> dict
 def score(pages: Path, runs: Path, processes: int, draws: int = DRAWS) -> dict[str, Any]:
     """Every arm under ``runs`` on every set, and its differences to ``current``."""
     loaded = load_pages(pages)
-    known = (*ARMS, "authors", *CARD_ARMS)
+    known = (*ARMS, *FLOAT_ARMS, "authors", *CARD_ARMS)
     arms = sorted(path.name for path in runs.iterdir() if path.is_dir())
     if "current" not in arms or not set(arms) <= set(known):
         raise CompareError(f"the runs need the arm current and only these arms: {', '.join(known)}")
