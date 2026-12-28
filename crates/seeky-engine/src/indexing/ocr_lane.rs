@@ -499,7 +499,8 @@ impl OcrLane {
         Some(engine.active_provider())
     }
 
-    /// The installed engine's identity, for the re-OCR rule (R19, R20).
+    /// The installed engine's identity, for provenance (R19) and the
+    /// preprocessing version (R20).
     #[must_use]
     pub fn active_identity(&self) -> Option<OcrActiveIdentity> {
         let engine = self
@@ -551,7 +552,10 @@ impl OcrLane {
         if !self.rasterizers.supports_path(path) {
             return OcrStep::NotRun;
         }
-        match settled(store, file_id, self.reading_identity().as_ref()) {
+        let preprocessing = self
+            .reading_identity()
+            .map(|active| active.preprocessing_version);
+        match settled(store, file_id, preprocessing) {
             // An older version read only the first page of a TIFF (R39).
             Ok(Some(summary)) if summary.pages_total != 1 || !has_more_pages(path) => {
                 return OcrStep::Ran(summary);

@@ -608,7 +608,7 @@ Tests that belong to an amendment in §7.1 are named there and not repeated here
 | `ocr_command_parses_backend_flag_and_stage_timings` | R37 (v0.8) | unit (`seeky-bench`) |
 | `every_page_of_a_tiff_is_recognized`, `a_damaged_tiff_page_fails_alone`, `the_preview_shows_the_page_of_a_tiff`, `the_other_pages_of_an_older_tiff_are_recognized_once` | R39 (v0.10) | integration |
 | `a_thumbnail_in_a_tiff_is_not_a_page`, `a_group_3_tiff_is_decoded`, `a_palette_tiff_is_decoded`, `an_unknown_tiff_compression_is_unsupported_not_damaged` | R39 (v0.10) | unit |
-| `changed_scan_longer_than_one_pass_is_compared_page_by_page`, `a_new_engine_reads_every_page_of_a_long_scan` | R33, R20 (v0.14) | integration (counting fake raster source) |
+| `changed_scan_longer_than_one_pass_is_compared_page_by_page` | R33, R20 (v0.14) | integration (counting fake raster source) |
 | `a_failed_page_of_a_changed_scan_is_read_again` | R27, R20 (v0.14) | integration |
 | `a_page_of_a_changed_scan_is_rendered_once` | R32, R34 (v0.14) | integration (fake clock, fake governor) |
 | `without_an_engine_only_stored_pages_are_compared_and_the_job_ends` | R14, R40 (v0.14) | integration |

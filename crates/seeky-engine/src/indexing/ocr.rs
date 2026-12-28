@@ -254,7 +254,8 @@ impl std::fmt::Debug for OcrAvailabilitySignal {
     }
 }
 
-/// The identity the active engine reports, for provenance (SPEC-0009-R19).
+/// The identity the active engine reports, for provenance (SPEC-0009-R19), with
+/// the preprocessing version that decides about reading again (R20).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OcrActiveIdentity {
     /// Engine id: the model id, or the OS API name.
@@ -286,12 +287,14 @@ impl OcrActiveIdentity {
             preprocessing_version: u32::try_from(row.preprocessing_version).unwrap_or(0),
         }
     }
+}
 
-    fn wrote(&self, row: &RawOcrFileRow) -> bool {
-        self.engine_id == row.engine_id
-            && self.engine_revision == row.engine_revision
-            && i64::from(self.preprocessing_version) == row.preprocessing_version
-    }
+/// Whether the file row says what its pages come to, for this preprocessing
+/// version when there is one to compare with. The engine that wrote the row
+/// decides nothing (SPEC-0009-R20).
+fn row_fits(row: &RawOcrFileRow, preprocessing: Option<u32>, outcome: OcrFileOutcome) -> bool {
+    preprocessing.is_none_or(|version| i64::from(version) == row.preprocessing_version)
+        && row.outcome == outcome_label(outcome)
 }
 
 /// One file's stored provenance, decoded from the store's rows.
@@ -1005,8 +1008,7 @@ impl OcrPass {
     ) -> Result<Progress, OcrInterrupt> {
         let version = request.store.file_version();
         // The same for the whole pass, whichever engine reads a page.
-        let identity = reader.identity().cloned();
-        let identity = identity.as_ref();
+        let preprocessing = reader.identity().map(|active| active.preprocessing_version);
         let total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
         let started = self.clock.now_ms();
         let mut progress = Progress {
@@ -1026,7 +1028,7 @@ impl OcrPass {
             }
             let record = stored.pages.get(page);
             let known = record.and_then(Option::as_ref);
-            if let Some(known) = known.filter(|known| known.counts(version, identity)) {
+            if let Some(known) = known.filter(|known| known.counts(version, preprocessing)) {
                 progress
                     .outcomes
                     .push(page_outcome_of_record(&known.record));
@@ -1043,7 +1045,7 @@ impl OcrPass {
                 continue;
             }
             // A stored page whose text stays when its picture is the same.
-            let comparable = known.filter(|known| known.may_keep_text(identity));
+            let comparable = known.filter(|known| known.may_keep_text(preprocessing));
             if let Reader::Nothing { page: outcome, .. } = reader
                 && comparable.is_none()
             {
@@ -1312,10 +1314,14 @@ impl OcrPass {
         let changed = !progress.pages.is_empty()
             || !progress.confirmed.is_empty()
             || !progress.replaced.is_empty();
-        // A first record, and one of another engine, is written without any page.
+        // A first record, and one that no longer fits, is written without any page.
         let new_record = reader.identity().is_some_and(|identity| {
+            let preprocessing = Some(identity.preprocessing_version);
             !matches!(file_outcome, OcrFileOutcome::TextOnly)
-                && !stored.file.as_ref().is_some_and(|row| identity.wrote(row))
+                && !stored
+                    .file
+                    .as_ref()
+                    .is_some_and(|row| row_fits(row, preprocessing, file_outcome))
         });
         let identity = reader
             .identity()
@@ -1394,8 +1400,8 @@ impl OcrPass {
 
 /// Sentinel `text_sha256` marking a page that failed OCR in this file version
 /// (SPEC-0009-R27). No real SHA-256 digest (including `sha256("")`) is all
-/// zeroes, so this requires no SQLite schema change and automatically resets
-/// when the file's raster hash or OCR engine identity changes.
+/// zeroes, so this requires no SQLite schema change. The page is tried again when
+/// the file or `ocr.preprocessing_version` changes, not the engine.
 const FAILED_PAGE_TEXT_SENTINEL: [u8; 32] = [0_u8; 32];
 
 fn page_outcome_of_record(stored: &OcrPageProvenance) -> OcrPageOutcome {
@@ -1436,10 +1442,10 @@ fn sha256_of(bytes: &[u8]) -> [u8; 32] {
     out
 }
 
-/// One stored page, with the engine that read it and the version it was read from.
+/// One stored page, with the version of the file it was read from.
 struct StoredPage {
     record: OcrPageProvenance,
-    engine: OcrActiveIdentity,
+    preprocessing_version: u32,
     source: Option<FileSignature>,
     /// The page has a text that cannot be read.
     unreadable: bool,
@@ -1447,19 +1453,21 @@ struct StoredPage {
 
 impl StoredPage {
     /// Whether the page counts without a look at it: it is read from this version of
-    /// the file, by this engine when there is one (SPEC-0009-R20).
-    fn counts(&self, version: FileSignature, engine: Option<&OcrActiveIdentity>) -> bool {
-        !self.unreadable
-            && self.source == Some(version)
-            && engine.is_none_or(|engine| *engine == self.engine)
+    /// the file, with this preprocessing version when there is one to compare with.
+    /// Whichever engine read it (SPEC-0009-R20).
+    fn counts(&self, version: FileSignature, preprocessing: Option<u32>) -> bool {
+        self.source == Some(version) && self.may_be_used(preprocessing)
     }
 
     /// Whether the same picture lets the page keep its text. A page that failed is
     /// recognized again (R27).
-    fn may_keep_text(&self, engine: Option<&OcrActiveIdentity>) -> bool {
+    fn may_keep_text(&self, preprocessing: Option<u32>) -> bool {
+        self.record.text_sha256 != FAILED_PAGE_TEXT_SENTINEL && self.may_be_used(preprocessing)
+    }
+
+    fn may_be_used(&self, preprocessing: Option<u32>) -> bool {
         !self.unreadable
-            && self.record.text_sha256 != FAILED_PAGE_TEXT_SENTINEL
-            && engine.is_none_or(|engine| *engine == self.engine)
+            && preprocessing.is_none_or(|version| version == self.preprocessing_version)
     }
 }
 
@@ -1473,11 +1481,7 @@ fn decode_page(row: &RawOcrPageRow) -> Option<StoredPage> {
             text_sha256: <[u8; 32]>::try_from(row.text_sha256.as_slice()).ok()?,
             characters: u32::try_from(row.characters).ok()?,
         },
-        engine: OcrActiveIdentity {
-            engine_id: row.engine_id.clone(),
-            engine_revision: row.engine_revision.clone(),
-            preprocessing_version: u32::try_from(row.preprocessing_version).ok()?,
-        },
+        preprocessing_version: u32::try_from(row.preprocessing_version).ok()?,
         source: row.source,
         unreadable: row.characters > 0 && row.stored_text.is_none(),
     })
@@ -1619,27 +1623,30 @@ fn summary(total: u32, transcribed: u32, deferred: u32, outcome: OcrFileOutcome)
     }
 }
 
-/// The summary of a file whose stored pages all count, so that nobody has to open it.
+/// The summary of a file whose stored pages all count and whose row says so, so
+/// that nobody has to open it.
 pub(super) fn settled(
     store: &dyn OcrProvenanceStore,
     file_id: i64,
-    engine: Option<&OcrActiveIdentity>,
+    preprocessing: Option<u32>,
 ) -> Result<Option<OcrJobSummary>, OcrReadError> {
     let Some(file) = store.read_file_row(file_id)? else {
         return Ok(None);
     };
-    if engine.is_some_and(|engine| !engine.wrote(&file)) {
-        return Ok(None);
-    }
     let rows = store.read_page_rows(file_id)?;
-    Ok(all_counted(&file, &rows, store.file_version(), engine))
+    Ok(all_counted(
+        &file,
+        &rows,
+        store.file_version(),
+        preprocessing,
+    ))
 }
 
 fn all_counted(
     file: &RawOcrFileRow,
     rows: &[RawOcrPageRow],
     version: FileSignature,
-    engine: Option<&OcrActiveIdentity>,
+    preprocessing: Option<u32>,
 ) -> Option<OcrJobSummary> {
     if rows.is_empty() || i64::try_from(rows.len()).ok() != Some(file.pages_total) {
         return None;
@@ -1648,13 +1655,14 @@ fn all_counted(
         .zip(rows)
         .map(|(number, row)| {
             decode_page(row)
-                .filter(|page| page.record.page == number && page.counts(version, engine))
+                .filter(|page| page.record.page == number && page.counts(version, preprocessing))
                 .map(|page| page_outcome_of_record(&page.record))
         })
         .collect::<Option<Vec<_>>>()?;
     let total = u32::try_from(outcomes.len()).unwrap_or(u32::MAX);
     let outcome = fold_page_outcomes(&outcomes);
-    Some(summary(total, transcribed(&outcomes), 0, outcome))
+    row_fits(file, preprocessing, outcome)
+        .then(|| summary(total, transcribed(&outcomes), 0, outcome))
 }
 
 /// Decode the store's rows into provenance, treating anything this build cannot
@@ -1796,6 +1804,42 @@ mod doc_context_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // SPEC-0009-R20: a file is left unopened only when its row says what its pages
+    // do, whichever model read them.
+    #[test]
+    fn a_file_is_settled_when_its_row_fits_its_pages() {
+        let version = FileSignature {
+            size: 1,
+            modified_ns: 1,
+        };
+        let row = |outcome: &str| RawOcrFileRow {
+            engine_id: "ocr/old".into(),
+            engine_revision: "1".into(),
+            preprocessing_version: 1,
+            outcome: outcome.into(),
+            pages_total: 1,
+            pages_ocred: 1,
+        };
+        let pages = [RawOcrPageRow {
+            page: 1,
+            mean_confidence: None,
+            raster_sha256: vec![1; 32],
+            text_sha256: vec![2; 32],
+            characters: 4,
+            stored_text: Some("text".into()),
+            engine_id: "ocr/old".into(),
+            engine_revision: "1".into(),
+            preprocessing_version: 1,
+            source: Some(version),
+        }];
+        let settled = |outcome, preprocessing| {
+            all_counted(&row(outcome), &pages, version, preprocessing).is_some()
+        };
+        assert!(settled("ocred", Some(1)));
+        assert!(!settled("ocred", Some(2)));
+        assert!(!settled("partial_ocred", Some(1)));
+    }
 
     fn read_max_pass_ms(value: Option<&str>) -> u32 {
         OcrRunConfig::from_lookup(|key| {
