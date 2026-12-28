@@ -1,0 +1,18 @@
+SumoOCR tiny text detection and recognition models
+Copyright 2026 Docsumo. Licensed under the Apache License, Version 2.0.
+Source: https://huggingface.co/docsumo/sumoOCR-tiny at 09471fb1612668491f9904a14e0407e76d7aaae8
+
+This product includes models from PaddleOCR (https://github.com/PaddlePaddle/PaddleOCR),
+Copyright PaddlePaddle Authors, licensed under the Apache License, Version 2.0:
+  - det.onnx: derived from the PP-OCRv6 tiny text detection model (converted to ONNX opset 20
+    with fused Gelu(tanh) and post-training INT8 QDQ quantization).
+  - rec.onnx: SumoOCR tiny, fine-tuned by Docsumo from the PP-OCRv6 tiny text recognition model
+    (its output layer reduced to 758 Latin-script characters, converted to ONNX opset 20 with
+    fused Gelu(tanh) and post-training INT8 QDQ quantization).
+
+Credits of the source for its training data: EUR-Lex documents, source EUR-Lex, (c) European Union,
+https://eur-lex.europa.eu; sentences of Tatoeba (https://tatoeba.org), CC BY 2.0 FR.
+
+Changed by Seeky: the quantization steps of det.onnx and rec.onnx are removed, and their weights
+are stored as FP32. rec_dict.txt is rec.classes.json without its blank and its space, one entry
+per line.

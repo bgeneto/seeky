@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 
 from seeky_model_export import artifacts, ocr_compare
 from seeky_model_export.artifacts import ArtifactError
+from seeky_model_export.dequantize_published import DequantizeError
 from seeky_model_export.ocr_compare import CompareError
 
 
@@ -254,7 +255,7 @@ def test_an_unexpected_use_of_a_quantized_value_is_an_error(change):
     else:
         nodes["w"].input[0] = "x"
 
-    with pytest.raises(CompareError):
+    with pytest.raises(DequantizeError):
         ocr_compare.remove_quantization(model)
 
 

@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.4. S2.6, S2.7, S3.1, and the data of S3.3 are being worked on in parallel (they touch other files). S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S1.4. S2.6, S2.7, and the data of S3.3 are being worked on in parallel (they touch other files). S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -192,7 +192,7 @@ engine, with a transport that counts requests: `a_replaced_ocr_pack_in_use_is_up
 
 ### Wave 3 — The pack and its evidence
 
-- [ ] S3.1 The recipe `tools/model-export/recipes/sumoocr-tiny`: source, conversion with fixed versions, hashes of source and
+- [x] S3.1 The recipe `tools/model-export/recipes/sumoocr-tiny`: source, conversion with fixed versions, hashes of source and
   result, `model.json`, characters, LICENSE, and a NOTICE that names both origins and our change. `stage_pack` can build it
 - [ ] S3.2 The parity of the pack: FP32 against the published INT8 files, and the processor against the card, on the redistributable
   pages of the fixture; the test with the real model and its reference move from the old pack to the new one; the page of the
@@ -335,6 +335,9 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — S3.1 done: `stage_pack` builds the pack from the published INT8 files at the full revision
+  `09471fb1612668491f9904a14e0407e76d7aaae8`. In a new environment with the pinned versions (onnx 1.19.1) it gave twice the same bytes as
+  the files that were measured (made with onnx 1.24.0). The NOTICE also has the credits that the source asks for its training data.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.5 done: SPEC-0008 v0.31 (delegated review: accepted), and the unused comparison is gone.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.3 done: a pass keeps every page that was read, whichever model read it. A row of a file that says
   less than its pages do is written again without a look at the pages: a reading that ended early with another model left such rows.
