@@ -149,6 +149,11 @@ source, `dequantize_published` (`url`, `sha256`), takes a published INT8 (QDQ)
 ONNX graph and stores it in FP32. `recipes/sumoocr-tiny` uses it for the OCR
 pack of ADR-0130.
 
+A new asset release needs all the files of its manifest. `--reuse <folder>`
+takes each file that the folder has under its SHA-256, as in the release before,
+and builds only the others. An asset without a recipe is staged that way too,
+when the folder has all its files.
+
 `ocr_reference` writes what RapidOCR reads on the OCR fixture pages of
 `seeky-infer` with the settings of a pack (their README has the command).
 

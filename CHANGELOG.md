@@ -22,8 +22,9 @@ lines, the oldest released versions move to
 ### Added
 
 - When an update of Seeky comes with a newer OCR pack and OCR is on, Seeky downloads it by itself, checks that it reads a page, and changes to it. The old pack keeps working until then, no file is read again, and **Settings › Optional packs** shows the state. If you had run the speed test, its OCR part runs once more by itself for the new model, because a measurement counts for one model only.
-- For developers: `seeky-bench ocr --text-dir` writes the recognized text of public test pages, and `ocr_compare` in `tools/model-export` scores OCR models on 420 pages in six languages. The [first report](docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md) recommends SumoOCR tiny in FP32; the model that ships has not changed.
+- For developers: `seeky-bench ocr --text-dir` writes the recognized text of public test pages, and `ocr_compare` in `tools/model-export` scores OCR models on 420 pages in six languages. The [first report](docs/benchmarks/results/2026-12-27-ocr-sumoocr/report.md) recommends SumoOCR tiny in FP32.
 - For developers: the energy tool waits until the graphics card is at rest. The energy of the card in the [report on the speed modes](docs/benchmarks/results/2026-12-27-indexing-modes/report.md) was too small and is corrected; the decisions stay.
+- For developers: `stage_pack --reuse <folder>` in `tools/model-export` takes files that are already published, so that an asset release can be prepared when some packs have no recipe.
 - For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.
 - For developers: `seeky-bench perf --indexing-mode full` measures searches while Seeky indexes at full speed.
 - For developers: `seeky-bench perf --search-gap` leaves a time between searches, and the report on searches while Seeky indexes says how much was indexed.
@@ -31,6 +32,7 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- Text recognition uses a new model, SumoOCR tiny. On the measured computer a page takes two thirds to three quarters of the time and about a quarter less energy, and scans are found more often ([report](docs/benchmarks/results/2026-12-28-ocr-search-effect/report.md)). It reads Latin script only: a scan in Chinese, Japanese, or Greek that is read from now on is found by its name only. What was read before stays.
 - Indexing gives way to you while you search: it goes on 0.3 seconds after the last search, or after 3 seconds if the searches do not end.
 - Another text recognition model no longer makes Seeky read scanned pages and pictures again. What was read stays, and the new model reads only new and changed pages. A new version of Seeky's own preparation of the pages still reads all of them again.
 - At full speed, text recognition draws the next page of a scan while the current one is read, so a scanned PDF is done sooner.

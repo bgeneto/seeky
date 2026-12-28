@@ -119,6 +119,9 @@ Notes:
   ([SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md)). The OCR pack is part of
   the first-run download. In **Settings › Indexing**, **Scan text in scanned
   PDFs (OCR)** is on by default and **Index text in images (OCR)** is off.
+  OCR reads Latin script, such as Portuguese, English, German, or French. It does
+  not read Chinese, Japanese, or Greek: such a scan is found by its name only.
+  The text layer of a PDF is not affected.
 - **Seeky updates the OCR pack that you use by itself.** When an update of Seeky
   comes with a newer pack and OCR is on, Seeky downloads it after it starts, or
   when you turn OCR on. With OCR off it does not. It downloads only this pack, a

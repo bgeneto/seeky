@@ -988,7 +988,7 @@ pub enum BenchmarkComponentKind {
     Embedder,
     /// Cross-encoder reranker (`hs-rerank-1`), when installed.
     Reranker,
-    /// Optical character recognition (`ppocrv6-tiny`), when installed.
+    /// Optical character recognition (`sumoocr-tiny`), when installed.
     Ocr,
 }
 

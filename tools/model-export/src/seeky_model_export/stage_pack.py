@@ -25,8 +25,14 @@ byte is refused, so the runner never publishes bytes the manifest does not pin.
 A manifest asset without a recipe is refused too; such an asset is published
 from the maintainer's machine instead (D-0156).
 
+A release gets all the files of its manifest, also those that did not change.
+With ``--reuse <folder>``, a file that is in the folder under its SHA-256 (as
+in an asset release) is checked and copied from there and not built. This also
+stages an asset without a recipe, when the folder has every one of its files.
+
     python -m seeky_model_export.stage_pack --manifest <stable.json> \
-        --recipes tools/model-export/recipes --out <staging dir>
+        --recipes tools/model-export/recipes --out <staging dir> \
+        [--reuse <folder>]
 """
 
 from __future__ import annotations
@@ -188,9 +194,18 @@ def _build(
 
 
 def stage(
-    manifest_path: Path, recipes_root: Path, out_dir: Path, fetch: Fetch = https_fetch
+    manifest_path: Path,
+    recipes_root: Path,
+    out_dir: Path,
+    fetch: Fetch = https_fetch,
+    reuse: Path | None = None,
 ) -> list[str]:
-    """Stage every manifest file under ``out_dir``; returns the staged paths."""
+    """Stage every manifest file under ``out_dir``; returns the staged paths.
+
+    ``reuse`` is a folder with files that are named by their SHA-256.
+    """
+    if reuse is not None and not reuse.is_dir():
+        raise StageError(f"--reuse is not a folder: {reuse}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     recipes = _load_recipes(recipes_root)
     staged: list[str] = []
@@ -199,35 +214,52 @@ def stage(
         scratch = Path(scratch_dir)
         for asset in manifest.get("assets", []):
             asset_id = asset.get("id")
-            if asset_id in MANUAL_ASSETS:
-                raise StageError(
-                    f"{asset_id} has no automated recipe; stage it on the maintainer's "
-                    f"machine (D-0156): {MANUAL_ASSETS[asset_id]}"
-                )
-            if asset_id not in recipes:
-                raise StageError(
-                    f"no pack recipe for asset {asset_id}; publish it from the "
-                    "maintainer's machine (seeky-publish --store gh, D-0156)"
-                )
-            recipe_dir, pack = recipes[asset_id]
-            sources = {entry.get("path"): entry.get("from") for entry in pack["files"]}
-            for file in asset.get("files", []):
+            files = asset.get("files", [])
+            published = {
+                file["path"]: reuse / file["sha256"]
+                for file in files
+                if reuse is not None and (reuse / file["sha256"]).is_file()
+            }
+            # Only an asset with a file to build needs a recipe.
+            sources: dict = {}
+            if not files or len(published) < len(files):
+                if asset_id in MANUAL_ASSETS:
+                    raise StageError(
+                        f"{asset_id} has no automated recipe; stage it on the maintainer's "
+                        f"machine (D-0156): {MANUAL_ASSETS[asset_id]}"
+                    )
+                if asset_id not in recipes:
+                    raise StageError(
+                        f"no pack recipe for asset {asset_id}; publish it from the "
+                        "maintainer's machine (seeky-publish --store gh, D-0156)"
+                    )
+                recipe_dir, pack = recipes[asset_id]
+                sources = {entry.get("path"): entry.get("from") for entry in pack["files"]}
+            for file in files:
                 path = file["path"]
                 label = f"{asset_id}: {path}"
+                stored = published.get(path)
                 source = sources.get(path)
-                if not isinstance(source, dict):
+                if stored is None and not isinstance(source, dict):
                     raise StageError(f"{label}: the pack recipe has no source for this file")
                 destination = out_dir.joinpath(*_relative(path).parts)
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                _build(recipe_dir, source, destination, scratch, fetch, label)
+                if stored is None:
+                    _build(recipe_dir, source, destination, scratch, fetch, label)
+                else:
+                    shutil.copyfile(stored, destination)
                 size, digest = destination.stat().st_size, _sha256(destination)
                 if size != file["bytes"] or digest != file["sha256"]:
                     destination.unlink()
+                    origin = "rebuilt" if stored is None else "reused"
                     raise StageError(
-                        f"{label}: rebuilt {size} B sha256 {digest}, manifest pins "
+                        f"{label}: {origin} {size} B sha256 {digest}, manifest pins "
                         f"{file['bytes']} B sha256 {file['sha256']}"
                     )
                 staged.append(path)
+            if reuse is not None:
+                built = len(files) - len(published)
+                print(f"{asset_id}: {len(published)} reused, {built} built")
     return staged
 
 
@@ -236,9 +268,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--recipes", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument(
+        "--reuse",
+        type=Path,
+        help="folder with files named by their SHA-256, as in an asset release: "
+        "a file that is there is copied, not built, also for an asset without a recipe",
+    )
     args = parser.parse_args(argv)
     try:
-        staged = stage(args.manifest, args.recipes, args.out)
+        staged = stage(args.manifest, args.recipes, args.out, reuse=args.reuse)
     except (StageError, OSError, ValueError, KeyError) as error:
         print(f"stage-pack: {error}", file=sys.stderr)
         return 1

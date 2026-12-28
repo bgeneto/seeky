@@ -430,3 +430,88 @@ def test_a_graph_that_the_conversion_does_not_support_is_refused(tmp_path):
     with pytest.raises(StageError, match=f"{INT8_PACK_PATH}: a quantized value is read by"):
         stage(manifest, recipes, tmp_path / "out", fetch)
     assert not (tmp_path / "out" / INT8_PACK_PATH).exists()
+
+
+# A release gets all the files of its manifest. The files of the release before,
+# named by their SHA-256, serve those that did not change.
+MANUAL_ID = "rerank/hs-rerank-1/6bc7caf4"
+MANUAL_FILES = {"models/demo/model.onnx": b"graph", "models/demo/LICENSE": b"licence"}
+
+
+def _manual_manifest(tmp_path: Path) -> Path:
+    files = [
+        {"path": path, "bytes": len(data), "sha256": _sha(data)}
+        for path, data in MANUAL_FILES.items()
+    ]
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps({"assets": [{"id": MANUAL_ID, "files": files}]}), encoding="utf-8"
+    )
+    return manifest
+
+
+def _published(tmp_path: Path, *files: bytes) -> Path:
+    folder = tmp_path / "published"
+    folder.mkdir()
+    for data in files:
+        (folder / _sha(data)).write_bytes(data)
+    return folder
+
+
+def test_a_manual_asset_is_staged_when_all_its_files_are_published(tmp_path, capsys):
+    folder = _published(tmp_path, *MANUAL_FILES.values())
+    out = tmp_path / "out"
+    code = stage_pack.main(
+        [
+            "--manifest",
+            str(_manual_manifest(tmp_path)),
+            "--recipes",
+            str(tmp_path / "recipes"),
+            "--out",
+            str(out),
+            "--reuse",
+            str(folder),
+        ]
+    )
+    assert code == 0
+    for path, data in MANUAL_FILES.items():
+        assert (out / path).read_bytes() == data
+    assert f"{MANUAL_ID}: 2 reused, 0 built" in capsys.readouterr().out
+
+
+def test_a_manual_asset_with_one_file_that_is_not_published_is_refused(tmp_path):
+    folder = _published(tmp_path, b"graph")
+    with pytest.raises(StageError, match="no automated recipe"):
+        stage(
+            _manual_manifest(tmp_path),
+            tmp_path / "recipes",
+            tmp_path / "out",
+            _fake_fetch({}),
+            reuse=folder,
+        )
+    assert not list((tmp_path / "out").rglob("*"))
+
+
+@pytest.mark.parametrize("wrong", [b"GRAPH", b"a longer graph"])
+def test_a_published_file_with_other_content_is_refused(tmp_path, wrong):
+    folder = _published(tmp_path, *MANUAL_FILES.values())
+    (folder / _sha(b"graph")).write_bytes(wrong)
+    with pytest.raises(StageError, match="reused"):
+        stage(
+            _manual_manifest(tmp_path),
+            tmp_path / "recipes",
+            tmp_path / "out",
+            _fake_fetch({}),
+            reuse=folder,
+        )
+    assert not (tmp_path / "out" / "models" / "demo" / "model.onnx").exists()
+
+
+def test_published_and_built_files_can_be_mixed(tmp_path, capsys):
+    manifest, recipes, _ = _setup(tmp_path)
+    folder = _published(tmp_path, UPSTREAM)
+    # Nothing can be fetched: the upstream file has to come from the folder.
+    staged = stage(manifest, recipes, tmp_path / "out", _fake_fetch({}), reuse=folder)
+    assert staged == ["licenses/demo/LICENSE.txt", "models/demo/1/tokenizer.json"]
+    assert (tmp_path / "out" / "models/demo/1/tokenizer.json").read_bytes() == UPSTREAM
+    assert "embed/demo/1: 1 reused, 1 built" in capsys.readouterr().out

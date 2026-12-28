@@ -139,6 +139,7 @@ ADDRESSES = (
     # Where the models and libraries come from that Seeky downloads when the user asks for them.
     b"https://github.com/microsoft/onnxruntime/",
     b"https://huggingface.co/PaddlePaddle/",
+    b"https://huggingface.co/docsumo/",
     b"https://huggingface.co/hindsight-ai/",
     b"https://huggingface.co/hotchpotch/",
     b"https://pypi.org/project/onnxruntime",
