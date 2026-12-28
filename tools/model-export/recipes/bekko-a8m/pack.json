@@ -1,19 +1,19 @@
 {
-  "asset": "embed/bekko-a8m/c721113d",
+  "asset": "embed/bekko-a8m/c721113d-r2",
   "files": [
     {
-      "path": "models/embedding/bekko-a8m/c721113d/model.json",
+      "path": "models/embedding/bekko-a8m/c721113d-r2/model.json",
       "from": { "recipe": "model.json" }
     },
     {
-      "path": "models/embedding/bekko-a8m/c721113d/tokenizer.json",
+      "path": "models/embedding/bekko-a8m/c721113d-r2/tokenizer.json",
       "from": {
         "url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/resolve/c721113d59a1d91b447450324f51c4b3332c924a/tokenizer.json",
         "sha256": "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392"
       }
     },
     {
-      "path": "models/embedding/bekko-a8m/c721113d/text_published_mixed.onnx",
+      "path": "models/embedding/bekko-a8m/c721113d-r2/text_published_mixed.onnx",
       "from": {
         "wrap_published": {
           "url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/resolve/c721113d59a1d91b447450324f51c4b3332c924a/onnx/model.onnx",
@@ -23,7 +23,7 @@
       }
     },
     {
-      "path": "models/embedding/bekko-a8m/c721113d/parity_text.jsonl",
+      "path": "models/embedding/bekko-a8m/c721113d-r2/parity_text.jsonl",
       "from": { "recipe": "parity_text.jsonl" }
     },
     {

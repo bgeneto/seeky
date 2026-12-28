@@ -5,6 +5,7 @@
 # and the licence bundle. Weights stay outside every worktree (AGENTS 7), so
 # these tests check the committed artifacts against the pins the ADR and
 # SPEC-0013 catalog name, without reading a model file.
+import hashlib
 import json
 from pathlib import Path
 
@@ -15,8 +16,8 @@ RECIPE = Path(__file__).resolve().parents[1] / "recipes" / "bekko-a8m"
 
 PINNED = {
     "model.json": (
-        3100,
-        "371cd292b487bfe047cec9084f485123fac23b887276e4f16f875206b3c20c76",
+        3132,
+        "096d1af9b0244ed2c9ecba1a1ae93f5ae3163eba91c5121d69a2969afa04ae0d",
     ),
     "parity_text.jsonl": (
         200464,
@@ -82,6 +83,16 @@ def test_manifest_names_the_adr_0043_model_and_space():
     assert manifest["modalities"] == ["text"]
     assert manifest["languages"] == ["pt", "en"]
     assert manifest["default_channel"] == "text"
+
+
+def test_the_usual_difference_is_all_that_the_second_version_adds():
+    # ADR-0133: installations are renewed without a new vector, so everything
+    # else is what the first version (c721113d) had, to the last byte.
+    manifest = _manifest()
+    assert manifest.pop("usual_cosine_range") == 0.1357
+    first = json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    digest = hashlib.sha256(first.encode()).hexdigest()
+    assert digest == "371cd292b487bfe047cec9084f485123fac23b887276e4f16f875206b3c20c76"
 
 
 def test_manifest_licence_is_the_adr_0022_allowed_upstream_declaration():

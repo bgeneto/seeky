@@ -44,12 +44,19 @@ runtime, and optional pack files that Seeky needs. It works as follows:
   manifest-driven and excludes a silent binary self-update unless a later
   decision adds a signed updater.
 
-**The update of the OCR pack** is the one download that starts without a click.
-When an update of Seeky comes with a newer text recognition pack and OCR is on,
-Seeky downloads that pack, a few megabytes, from Seeky's release page on GitHub:
-after it starts, or when you turn OCR on, and never with OCR off. The request
-carries nothing about you or your files. The old pack keeps working until the new
-one has proved that it reads a page.
+Two downloads start without a click, both after an update of Seeky and both from
+Seeky's release page on GitHub. Their requests carry nothing about you or your
+files.
+
+**The update of the OCR pack.** When an update of Seeky comes with a newer text
+recognition pack and OCR is on, Seeky downloads that pack, a few megabytes: after
+it starts, or when you turn OCR on, and never with OCR off. The old pack keeps
+working until the new one has proved that it reads a page.
+
+**New values for the text model.** When an update of Seeky comes with the same
+text model and only other values beside it, Seeky downloads these values, a few
+kilobytes, after it starts. The model itself is not downloaded again, and nothing
+is indexed again.
 
 Seeky has no other network features: no cloud sync, no LAN access, no remote
 search, no connector or API server, and no content upload of any kind.

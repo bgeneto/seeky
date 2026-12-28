@@ -17,7 +17,7 @@ file, and the licence bundle.
 |---|---|
 | `candidate.json` | the `tools/model-export` candidate spec (manifest v1 fields, pooling, tokenizer, parity thresholds) |
 | `candidate_models.py` | the stage bundle factory (`build_bekko_a8m`) the export reads |
-| `model.json` | the emitted Model Manifest v1, byte-identical to `emit-manifest --load-check-records 16` over a model directory that holds only the deployed graph |
+| `model.json` | the emitted Model Manifest v1, byte-identical to `emit-manifest --load-check-records 16` over a model directory that holds only the deployed graph, plus the last field, `usual_cosine_range` |
 | `parity_text.jsonl` | the 16-record parity-on-load check (8 query + 8 passage), a deterministic prefix of the full 1,100-record Stage B evidence |
 | `license.json`, `LICENSE.txt`, `NOTICE.txt` | the ADR-0022 licence bundle the manifest declares |
 | `pack.json` | where the publish runner gets each file of the provisioned pack: a committed file, or a pinned upstream download with its SHA-256 (D-0156) |
@@ -26,7 +26,7 @@ file, and the licence bundle.
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| `model.json` | 3,100 | `371cd292b487bfe047cec9084f485123fac23b887276e4f16f875206b3c20c76` |
+| `model.json` | 3,132 | `096d1af9b0244ed2c9ecba1a1ae93f5ae3163eba91c5121d69a2969afa04ae0d` |
 | `parity_text.jsonl` | 200,464 | `4677bfcd5a37792c3a1d6cda78d3f4e723253b2e5581a701279bd5e67e4bc537` |
 | `tokenizer.json` (`c721113d`) | 34,363,442 | `8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392` |
 | `text_published_mixed.onnx` (deployed) | 130,099,924 | `5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8` |
@@ -53,6 +53,14 @@ so a declared-but-absent fp32 variant would make the pack unloadable. Emitting
 the manifest from a directory that holds only the deployed graph is what keeps
 the declaration truthful — the engine loaded and served from this exact pack on
 `sdc-smoke` dev (B1 report §2.3).
+
+`usual_cosine_range` is measured on the search of the app and not exported: the
+median of the highest minus the lowest cosine of a full list, over 946 questions
+([ADR-0110](../../../../docs/adr/0110-one-relevance-score.md), decision 11). It
+is the only difference between the packs `c721113d` and `c721113d-r2`. Another
+value is another version of the pack and nothing else: `revision` and `space_id`
+stay, because with others every vector would be made again
+([ADR-0133](../../../../docs/adr/0133-a-text-pack-with-the-same-model-is-renewed-by-itself.md)).
 
 ## Reproducing the pack
 
@@ -109,7 +117,7 @@ semantic query (B0 §3 item 2, D-0102).
 
 ## What ships in the pack
 
-The provisioned asset (`embed/bekko-a8m/c721113d`, SPEC-0013) carries
+The provisioned asset (`embed/bekko-a8m/c721113d-r2`, SPEC-0013) carries
 `model.json`, `tokenizer.json`, `text_published_mixed.onnx`,
 `parity_text.jsonl`, `LICENSE.txt` and `NOTICE.txt` — 164.67 MB decimal. The
 fp32 reference graph is bake-off evidence and is not part of the pack. The ONNX

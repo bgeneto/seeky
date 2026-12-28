@@ -116,5 +116,6 @@
   "revision": "c721113d",
   "role": "embedding",
   "schema_version": 1,
-  "space_id": "bekko-a8m/2026.11.r1"
+  "space_id": "bekko-a8m/2026.11.r1",
+  "usual_cosine_range": 0.1357
 }
