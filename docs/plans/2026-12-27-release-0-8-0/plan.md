@@ -1,6 +1,6 @@
 # Release 0.8.0
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-27
 - **Updated:** 2026-12-28
@@ -11,11 +11,10 @@
 
 ## Current state
 
-- **Next:** S1.2, the test of the maintainer, with a build of `3a5d89ff` or later; the tag waits for it.
+- **Next:** nothing. 0.8.0 is public
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-engine --test golden`
-- **Notes for the next agent:** 0.8.0 has everything that `main` has (D1). The build of `b48087af`, which waited for the
-  test before, is out of date. Tag what was tested; code that reaches `main` later needs the word of the maintainer
+- **Verify before continuing:** `gh release view v0.8.0`
+- **Notes for the next agent:** the manual checks of the maintainer queue were not done before the release
 
 ## Context and goal
 
@@ -51,9 +50,9 @@ tag first and repairs later, because a published version is never replaced (SPEC
 - [x] S1.5 (before S1.2) Everything that `main` got since then goes into 0.8.0 (D1): the changelog, and this plan
 - [x] S1.6 (before S1.2) The Release workflow is tried again on this branch without publishing, and a real index of 0.7.9 is
   updated to this version in the app, apart from the installed one: the schema, what is read again, and the new OCR pack
-- [ ] S1.2 The maintainer tries a build of this version
-- [ ] S1.3 Merge, push `v0.8.0` at a green commit of `main`, and follow the workflow to the end
-- [ ] S1.4 Check the five installers, `SHA256SUMS.txt`, `release.json`, and the live site
+- [x] S1.2 The maintainer decides when the tag is set (D2; before: tries a build of this version)
+- [x] S1.3 Merge, push `v0.8.0` at a green commit of `main`, and follow the workflow to the end
+- [x] S1.4 Check the five installers, `SHA256SUMS.txt`, `release.json`, and the live site
 
 **Acceptance:** the release `v0.8.0` has the five installers, `SHA256SUMS.txt`, and `release.json`;
 the digests that GitHub gives match; every download link of the live site answers and names 0.8.0.
@@ -85,6 +84,12 @@ None.
   under test was older. The maintainer: this version has to have everything new that was made. So the changelog of
   Unreleased moves to 0.8.0, and the test of the maintainer starts again with a new build.
 
+### D2 — The tag is set without waiting for a test (2026-12-28)
+
+- By: maintainer (bgeneto)
+- The maintainer: everything goes into 0.8.0 except the value `usual_cosine_range`, and the tag is to be made so that the CI makes the
+  installers. Whether they tried a build before is not known, so S1.2 is now this decision.
+
 ## Log
 
 - 2026-12-27 — llm:claude-opus-5-6 — plan written on the word of the maintainer.
@@ -101,3 +106,11 @@ None.
   14 RTF files only, which this version reads again on purpose. The data files (`json`, `jsonl`) lost their vectors as
   ADR-0116 says, and every other passage has one. All 30 test words found their file before and after, and 33 of 33 after
   three new scans, which the new model read. The log has no warning and no error. Not tried: a large index, and Linux.
+- 2026-12-28 — llm:claude-opus-5-6 — `main` got the search in the history (`2026-12-28-history-search`), so S1.2 needs a new build. The
+  value `usual_cosine_range` of the text model is left out ([report](../../benchmarks/results/2026-12-28-usual-meaning-range/report.md)).
+- 2026-12-28 — llm:claude-opus-5-6 — S1.2 to S1.4 done. No branch, worktree, stash, or closed pull request had work that `main` did not have, apart
+  from the plan `2026-12-28-usual-meaning-range`. A build of `e03f4b00` was tried in the real app with its own data: 179 synthetic files
+  indexed, a search, and the search in the history. The tag `v0.8.0` is at `e03f4b00`, with CI and the smoke gate green there. Run 52339001233: the first
+  Linux build hung for 20 minutes while it installed system packages, so the run was cancelled and only that job was repeated. The two builds
+  of each system are equal. All seven files were downloaded without a login: every digest is right, `release.json` names the commit, and
+  each download link of the live site answers and names 0.8.0. Not tried: the published installers on a clean machine, and Linux.
