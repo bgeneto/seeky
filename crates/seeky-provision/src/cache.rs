@@ -37,6 +37,8 @@ pub(crate) const METADATA_FILE: &str = "provisioned.json";
 pub(crate) const RECORD_FILE: &str = "provisioning-record.json";
 /// The imported-bundle index file name (R13).
 pub(crate) const BUNDLE_INDEX_FILE: &str = "bundles.json";
+/// The note about a refused OCR pack (R49).
+const REFUSED_PACK_FILE: &str = "refused-ocr-pack.json";
 /// The advisory single-instance lock file name (§5.7).
 pub(crate) const LOCK_FILE: &str = ".provisioning.lock";
 
@@ -290,6 +292,11 @@ impl AssetPaths {
     #[must_use]
     pub fn metadata_path(&self) -> PathBuf {
         self.root.join(METADATA_FILE)
+    }
+
+    /// The note about a refused OCR pack.
+    pub(crate) fn refused_pack_path(&self) -> PathBuf {
+        self.root.join(REFUSED_PACK_FILE)
     }
 
     /// The provisioning record file.
@@ -626,6 +633,32 @@ pub(crate) fn prune_empty_dirs(root: &Path) {
     }
 }
 
+/// The new OCR pack that failed its proof, and the version of the app that
+/// refused it (SPEC-0013-R49). A file of its own: the readers of
+/// `provisioned.json` refuse a field that they do not know.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct RefusedPack {
+    pub(crate) id: AssetId,
+    pub(crate) version: String,
+    pub(crate) app_version: String,
+}
+
+/// The note about a refused pack; one that cannot be read counts as none.
+pub(crate) fn read_refused_pack(paths: &AssetPaths) -> Option<RefusedPack> {
+    serde_json::from_slice(&fs::read(paths.refused_pack_path()).ok()?).ok()
+}
+
+/// Write the note about a refused pack.
+pub(crate) fn write_refused_pack(
+    paths: &AssetPaths,
+    refused: &RefusedPack,
+) -> Result<(), ProvisionError> {
+    let bytes = serde_json::to_vec(refused).map_err(|_| {
+        ProvisionError::io_kind("encoding a refused pack", std::io::ErrorKind::InvalidData)
+    })?;
+    write_atomic(&paths.refused_pack_path(), &bytes, "writing a refused pack")
+}
+
 /// Delete one asset version directory (superseded, or repaired from scratch).
 pub(crate) fn remove_asset_version(
     paths: &AssetPaths,
@@ -660,12 +693,16 @@ fn remove_version_directory(
         Err(error)
             if cfg!(windows)
                 && superseded
-                && class == AssetClass::ExecutionProvider
+                && matches!(class, AssetClass::ExecutionProvider | AssetClass::OcrPack)
                 && matches!(error.raw_os_error(), Some(5 | 32)) =>
         {
-            // Windows can hold a loaded DLL for the lifetime of the process.
-            // The replacement was already verified and committed at this point.
-            tracing::debug!("a superseded execution provider could not be deleted");
+            // Windows can hold a loaded DLL for the lifetime of the process,
+            // and a file of a model while a program reads it (R49). The
+            // replacement was already verified and committed at this point.
+            tracing::debug!(
+                class = class.as_str(),
+                "a superseded asset could not be deleted"
+            );
             Ok(())
         }
         Err(error) => Err(ProvisionError::io("removing a superseded asset", &error)),

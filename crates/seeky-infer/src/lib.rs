@@ -38,7 +38,7 @@ pub use manifest::{
 };
 pub use ocr_detrec::dev_ocr_dir_override;
 #[doc(hidden)]
-pub use probe_page::speed_test_page;
+pub use probe_page::{reads_speed_test_page, speed_test_page};
 pub use reranker::RerankPackLoad;
 pub use runtime::{ModelRegistry, ORT_LABEL, OrtRuntimeConfig};
 pub use runtime::{describe_model, describe_rerank_pack};

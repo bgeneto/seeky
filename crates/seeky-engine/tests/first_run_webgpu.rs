@@ -108,6 +108,8 @@ impl ProvisionStatusSource for RefusingWebGpuSource {
             bytes_downloaded: plan.required_bytes,
             elapsed_ms: 0,
             capabilities: seeky_engine::lexical_first_capabilities(),
+            refused: None,
+            unproved: None,
         })
     }
 

@@ -11,9 +11,9 @@
 
 ## Current state
 
-- **Next:** S2.2 and S2.8, and beside them S3.5 (D7). The measurement of S3.3 starts again after S3.5. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S2.9 and S2.3, S2.10 and S2.4, S2.5, and beside them S3.5 (D7). The measurement of S3.3 starts again after S3.5. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change`
+- **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change --test ocr_pack_update`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
   has published the asset release (see "Order of landing").
 
@@ -152,12 +152,12 @@ compares all rows). The two replaced tests state the rule that ADR-0129 ends; th
   and R50 (the update by itself), SPEC-0012-R72 (the measurement), SPEC-0014-R157 (the interface; R46 gets the exception)
 - [x] S2.6 The list of replaced packs; the notices and the list of packs in Settings use it
 - [x] S2.7 Repair and the rebuild of the record use it; a damaged replaced pack offers the new one
-- [ ] S2.2 The change of the pack without a restart and without a gap: the proof before the activation, then the loaded model is
+- [x] S2.2 The change of the pack without a restart and without a gap: the proof before the activation, then the loaded model is
   released and the next pass loads the new one. A pass that runs ends with the old one. The proof has its place in `apply` between
   `install_all` and `write_metadata`, through a hook of the engine. It guards each change of the OCR pack, also in
   `apply_first_run` and with OCR off; there a failed proof does not fail the rest of the set. It also runs for files that an
   interrupted start has left. Only a model that does not load or read while the runtime works is refused, not one that lacks memory
-- [ ] S2.8 The old folder: when Windows holds a file of it, the change succeeds all the same, and a sweep at a later start removes it.
+- [x] S2.8 The old folder: when Windows holds a file of it, the change succeeds all the same, and a sweep at a later start removes it.
   The sweep takes only folders that the record does not name, of packs in the list of replaced packs and of a refused pack
 - [ ] S2.9 One installation at a time: an action of the user ends a download that runs by itself (the next start tries again) and
   waits only for the short change of the pack; the update waits for what the user started
@@ -290,6 +290,19 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Decisions
 
+### D8 — What the proof and the sweep do in the corners (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- **A second try.** ONNX Runtime does not say that memory ran out; it gives an error like any other. So a new pack that fails is refused
+  only when the installed one reads the page right after it and the new one then fails again. A lasting fault repeats, a shortage passes
+- **The sweep needs a record that names an OCR pack.** With an empty or torn record nothing is removed, because the only pack that is
+  left may be any of them
+- **An installed pack that is damaged** still fails the whole apply when the new one cannot be proved, because each activation checks all
+  packs (ADR-0131 says so). Repair offers the new pack then
+- **The import of a bundle** takes the OCR pack of the bundle without the proof. No part of the app calls it today; whoever connects it has
+  to add the proof
+- Revert: `ocr_proof.rs`; `left_packs` in `provision.rs`
+
 ### D7 — The fault of the batches is repaired before the search is measured (2026-12-27)
 
 - By: llm:claude-opus-5-6
@@ -351,6 +364,9 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — S2.2 and S2.8 done in one commit, because they were tested together; SPEC-0013-R49 is Implemented. A new OCR
+  pack loads on the processor and reads the page of the speed test before the record names it, and the next pass uses it without a
+  restart. A refused pack is noted in a file of its own with the version of the app. D8 has the corners.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.2 done. The converted FP32 pack reads the pages of the fixture as the published INT8 files do in another
   runtime, and as they were written; the processor and the card give the same text there. The page of the speed test is read by both packs. It also
   showed a fault that is older than the new model: D7 and the new step S3.5. O1 to O4 are measured with S3.5 and S3.3.

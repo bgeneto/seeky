@@ -14,6 +14,9 @@
 //! `ã`, or `é` has no cell of its own, so [`fold`] maps both to the base letter
 //! the font carries.
 
+use crate::benchmark::OCR_PROBE_MIN_LINES;
+use seeky_core::{CancelToken, ImageInput, InferError, OcrEngine};
+
 /// Rendered page width in pixels (SPEC-0012-R59).
 pub(crate) const PAGE_WIDTH: u32 = 1_200;
 /// Rendered page height in pixels (SPEC-0012-R59).
@@ -140,6 +143,25 @@ pub(crate) fn render_page() -> Vec<u8> {
 #[must_use]
 pub fn speed_test_page() -> (u32, u32, Vec<u8>) {
     (PAGE_WIDTH, PAGE_HEIGHT, render_page())
+}
+
+/// Whether `engine` reads the probe page: it finds as many lines as the speed
+/// test asks for (SPEC-0012-R59). A new OCR pack must, before it replaces the
+/// installed one (SPEC-0013-R49).
+///
+/// # Errors
+///
+/// What the recognition of the page returns.
+#[doc(hidden)]
+pub fn reads_speed_test_page(engine: &dyn OcrEngine) -> Result<bool, InferError> {
+    let (width, height, bytes) = speed_test_page();
+    let image = ImageInput::Rgb8 {
+        width,
+        height,
+        bytes: &bytes,
+    };
+    let page = engine.recognize_page_detailed(image, &CancelToken::new())?;
+    Ok(page.lines.len() >= OCR_PROBE_MIN_LINES)
 }
 
 /// Draw one line of text with its top-left corner at `(left, top)`, clipping to

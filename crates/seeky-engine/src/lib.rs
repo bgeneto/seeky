@@ -20,6 +20,7 @@ mod indexer;
 pub mod indexing;
 mod meaning;
 mod measurement;
+mod ocr_proof;
 mod preview;
 mod provider;
 mod rebuild;
@@ -49,6 +50,7 @@ pub use exclusions::{
 };
 pub use history::{SearchHistoryEntry, SearchHistoryId};
 pub use measurement::IndexedFile;
+pub use ocr_proof::OpenOcrPack;
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
 pub use rebuild::RebuildFailure;
 pub use rerank::{

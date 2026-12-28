@@ -311,6 +311,9 @@ pub struct StandIns {
     /// The folder of the text model, and what makes the registry that loads it.
     pub models: Option<(PathBuf, MakeRegistry)>,
     pub ocr: Option<Arc<crate::indexing::OcrLane>>,
+    /// Loads the OCR pack of a folder, for the lane and for the proof of a new
+    /// pack (SPEC-0013-R49).
+    pub ocr_packs: Option<crate::OpenOcrPack>,
     pub extraction: Option<Arc<dyn ExtractionService>>,
     /// The volume of the index, and the hooks of its store.
     pub volume: Option<(Arc<dyn seeky_store::DiskSpace>, seeky_store::TestHooks)>,
@@ -671,6 +674,8 @@ struct Inner {
     /// Harness-supplied OCR pack override (`Engine::set_ocr_pack_for_test`),
     /// checked before `SEEKY_OCR_DIR` (debug only) and `InstalledAssets`.
     ocr_dir: RwLock<Option<PathBuf>>,
+    /// The made-up OCR packs of a test.
+    ocr_packs: Option<crate::OpenOcrPack>,
     /// Dedicated single-thread preview worker (SPEC-0002-R64, R65, ADR-0084).
     preview: crate::preview::PreviewWorker,
 }
@@ -1282,33 +1287,60 @@ fn ocr_engine_factory(state: &Arc<Inner>) -> crate::indexing::OcrEngineFactory {
 fn build_installed_ocr_engine(
     state: &Arc<Inner>,
 ) -> Result<Option<Arc<dyn seeky_core::OcrEngine>>> {
-    let override_dir = state.ocr_dir.read().ok().and_then(|slot| slot.clone());
-    let installed_dir = state
-        .db_path
-        .parent()
-        .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
-    let Some(dir) = override_dir
-        .or_else(seeky_infer::dev_ocr_dir_override)
-        .or(installed_dir)
-    else {
+    let Some(dir) = named_ocr_dir(state) else {
         return Ok(None);
     };
+    match open_ocr_pack(state, &dir, None) {
+        Ok(engine) => Ok(Some(engine)),
+        // An update can replace the pack between the read of the record and the
+        // open of its files (SPEC-0013-R49): read the record again, once.
+        Err(error) => match named_ocr_dir(state) {
+            Some(now) if now != dir => open_ocr_pack(state, &now, None).map(Some),
+            _ => Err(error),
+        },
+    }
+}
+
+/// Load the OCR pack of `dir` on the provider of `policy`, or on the one that the
+/// settings and the governor choose when there is none.
+fn open_ocr_pack(
+    state: &Arc<Inner>,
+    dir: &Path,
+    policy: Option<ProviderPolicy>,
+) -> Result<Arc<dyn seeky_core::OcrEngine>> {
+    if let Some(open) = &state.ocr_packs {
+        return Ok(open(dir)?);
+    }
     let registry = provider_registry(state)?;
-    let manifest = registry.inspect_manifest(&dir, false)?;
+    let manifest = registry.inspect_manifest(dir, false)?;
+    let policy =
+        policy.unwrap_or_else(|| selected_ocr_policy(state, &registry, manifest.manifest()));
+    Ok(registry.load_ocr_engine(
+        &manifest,
+        &session_config_with_hint(policy, state.control.hint()),
+    )?)
+}
+
+/// The provider policy the OCR step uses now (SPEC-0012-R55).
+fn selected_ocr_policy(
+    state: &Inner,
+    registry: &Arc<ModelRegistry>,
+    manifest: &seeky_core::ModelManifest,
+) -> ProviderPolicy {
     let settings = state
         .provider_settings
         .read()
         .map(|settings| settings.clone())
         .unwrap_or_default();
     let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
-    let key = selection_key(manifest.manifest(), SelectionComponent::FirstComponent);
+    let key = selection_key(manifest, SelectionComponent::FirstComponent);
     // OCR serves the indexing workload only, so it is measured and selected for
     // `Indexing` and never evaluated as a query component (SPEC-0012-R55): it
     // can no longer refuse an accelerator with `NotMeasured` for a workload it
     // does not serve.
     let decision = session_decision_for(
         state,
-        &registry,
+        registry,
         &settings,
         backend,
         &key.revision,
@@ -1316,11 +1348,26 @@ fn build_installed_ocr_engine(
         ComponentWorkloads::IndexingOnly,
     );
     report_provider_refusals(state, &decision.refusals, &key);
-    let engine = registry.load_ocr_engine(
-        &manifest,
-        &session_config_with_hint(decision.policy, state.control.hint()),
-    )?;
-    Ok(Some(engine))
+    decision.policy
+}
+
+/// What the provisioner asks before a new OCR pack takes the place of the
+/// installed one (SPEC-0013-R49). Weak, because the engine holds the
+/// provisioner.
+struct EngineOcrProof(std::sync::Weak<Inner>);
+
+impl seeky_provision::OcrPackProof for EngineOcrProof {
+    fn check(&self, new: &Path, installed: &Path) -> seeky_provision::Proof {
+        let Some(state) = self.0.upgrade() else {
+            return seeky_provision::Proof::CannotTell;
+        };
+        let processor = ProviderPolicy::Explicit(ProviderKind::Cpu);
+        crate::ocr_proof::prove(
+            |dir| open_ocr_pack(&state, dir, Some(processor)),
+            new,
+            installed,
+        )
+    }
 }
 
 /// Let the sessions of the indexing follow a change of mode (SPEC-0012-R55,
@@ -3196,9 +3243,14 @@ fn installed_rerank_dir(state: &Inner) -> Option<PathBuf> {
 }
 
 /// The installed OCR pack, when its manifest is on disk (SPEC-0009-R14).
+fn installed_ocr_dir(state: &Inner) -> Option<PathBuf> {
+    named_ocr_dir(state).filter(|dir| dir.join("model.json").is_file())
+}
+
+/// The folder that a load of the OCR pack reads.
 ///
 /// A debug build may name the pack with `SEEKY_OCR_DIR` instead of the asset set.
-fn installed_ocr_dir(state: &Inner) -> Option<PathBuf> {
+fn named_ocr_dir(state: &Inner) -> Option<PathBuf> {
     let override_dir = state.ocr_dir.read().ok().and_then(|slot| slot.clone());
     let installed = state
         .db_path
@@ -3207,7 +3259,6 @@ fn installed_ocr_dir(state: &Inner) -> Option<PathBuf> {
     override_dir
         .or_else(seeky_infer::dev_ocr_dir_override)
         .or(installed)
-        .filter(|dir| dir.join("model.json").is_file())
 }
 
 /// Whether a table holds a current-tuple record for a component role this
@@ -3673,6 +3724,7 @@ impl Engine {
             embedder: injected_embedder,
             models,
             ocr: injected_ocr,
+            ocr_packs,
             extraction: injected_extraction,
             volume,
             stop_limit,
@@ -4115,6 +4167,7 @@ impl Engine {
             ocr,
             ocr_enabled: AtomicBool::new(ocr_enabled),
             ocr_dir: RwLock::new(None),
+            ocr_packs,
             preview: crate::preview::PreviewWorker::new(),
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
@@ -4517,6 +4570,15 @@ impl Engine {
     /// the open provisioner and then the link here.
     #[doc(hidden)]
     pub fn attach_provisioning(&self, link: Arc<ProvisioningLink>) {
+        link.set_ocr_pack_proof(Arc::new(EngineOcrProof(Arc::downgrade(&self.inner))));
+        // SPEC-0013-R49: what an earlier update could not remove goes now.
+        let sweeping = Arc::clone(&link);
+        if let Err(error) = std::thread::Builder::new()
+            .name("seeky-pack-sweep".into())
+            .spawn(move || sweeping.sweep_left_packs())
+        {
+            tracing::warn!(kind = ?error.kind(), "left OCR packs stay for now");
+        }
         match self.inner.provisioning.write() {
             Ok(mut slot) => *slot = Some(link),
             Err(_) => tracing::warn!("provisioning link lock poisoned"),
@@ -5882,9 +5944,15 @@ impl Engine {
         // never fail the runtime, the embedder, or OCR.
         let (cpu_set, companion) = split_webgpu_companion(&plan);
         let sink = link.operation_sink(ProvisionOperation::FirstRun);
-        let outcome = link
-            .apply_default_set(&cpu_set, &sink)
-            .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        let ocr_before = named_ocr_dir(&self.inner);
+        let outcome = link.apply_default_set(&cpu_set, &sink);
+        // SPEC-0013-R49: a running pass ends with the old OCR model, and the next
+        // one loads the new one. Also after an apply that failed late.
+        if named_ocr_dir(&self.inner) != ocr_before {
+            release_ocr_engine(&self.inner);
+        }
+        let outcome =
+            outcome.map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
         if let Some(companion) = companion {
             self.apply_webgpu_companion(&link, &companion);
         }

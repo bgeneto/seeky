@@ -2716,6 +2716,7 @@ fn a_damaged_replaced_pack_offers_the_new_one() {
         })
     );
 
+    provisioner.set_ocr_pack_proof(ScriptedProof::answering(Proof::Works));
     let manifest = provisioner.manifest().expect("loaded");
     let plan = provisioner
         .plan_optional_pack(&manifest, &harness.profile(), AssetClass::OcrPack, "cpu")
@@ -2823,6 +2824,327 @@ fn a_replaced_pack_is_never_downloaded() {
         .expect_err("a replaced pack has no source");
     assert_eq!(error.kind(), ProvisionErrorKind::ManifestUnavailable);
     assert!(harness.requests().is_empty());
+}
+
+/// A proof that gives one answer and keeps what it was asked.
+struct ScriptedProof {
+    answer: Mutex<Proof>,
+    asked: Mutex<Vec<(PathBuf, PathBuf)>>,
+}
+
+impl ScriptedProof {
+    fn answering(answer: Proof) -> Arc<Self> {
+        Arc::new(Self {
+            answer: Mutex::new(answer),
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn now(&self, answer: Proof) {
+        *self.answer.lock().expect("answer") = answer;
+    }
+
+    fn asked(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.asked.lock().expect("asked").clone()
+    }
+}
+
+impl OcrPackProof for ScriptedProof {
+    fn check(&self, new: &Path, installed: &Path) -> Proof {
+        self.asked
+            .lock()
+            .expect("asked")
+            .push((new.to_path_buf(), installed.to_path_buf()));
+        *self.answer.lock().expect("answer")
+    }
+}
+
+/// An installation with an OCR pack, and a build that names another one: the old
+/// entry, the new one, and the provisioner of that build with `proof`.
+fn an_update_of_the_ocr_pack(
+    harness: &mut Harness,
+    proof: &Arc<ScriptedProof>,
+) -> (AssetEntry, AssetEntry, Provisioner) {
+    install_everything(harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let new = harness.asset("ocr/example-ocr-2/2027.01");
+    let provisioner = harness.provisioner_replacing(&old);
+    provisioner.set_ocr_pack_proof(proof.clone());
+    (old, new, provisioner)
+}
+
+fn apply_the_first_run_set(harness: &Harness, provisioner: &Provisioner) -> ProvisionOutcome {
+    let plan = harness.plan(provisioner).expect("plan");
+    provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("apply")
+}
+
+/// The OCR pack that `provisioned.json` names.
+fn recorded_ocr_pack(harness: &Harness) -> Vec<AssetId> {
+    crate::InstalledAssets::read(harness.directory.path())
+        .assets()
+        .iter()
+        .filter(|asset| asset.class == AssetClass::OcrPack)
+        .map(|asset| asset.id.clone())
+        .collect()
+}
+
+// SPEC-0013-R49
+#[test]
+fn the_old_ocr_pack_stays_until_the_new_one_has_read_a_page() {
+    /// What the record names while the proof runs.
+    struct Looking {
+        data: PathBuf,
+        seen: Mutex<Option<(Option<PathBuf>, bool)>>,
+    }
+    impl OcrPackProof for Looking {
+        fn check(&self, new: &Path, installed: &Path) -> Proof {
+            let named = crate::InstalledAssets::read(&self.data).ocr_pack_dir();
+            let both =
+                new.join("text_int8.onnx").is_file() && installed.join("text_int8.onnx").is_file();
+            *self.seen.lock().expect("seen") = Some((named, both));
+            Proof::Works
+        }
+    }
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Works);
+    let (old, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    let looking = Arc::new(Looking {
+        data: harness.directory.path().to_path_buf(),
+        seen: Mutex::new(None),
+    });
+    provisioner.set_ocr_pack_proof(looking.clone());
+
+    let outcome = apply_the_first_run_set(&harness, &provisioner);
+
+    assert_eq!(
+        *looking.seen.lock().expect("seen"),
+        Some((Some(harness.version_dir(&old)), true))
+    );
+    assert_eq!(recorded_ocr_pack(&harness), vec![new.id.clone()]);
+    assert!(!harness.version_dir(&old).exists());
+    assert!(outcome.installed.contains(&new.id));
+    assert_eq!((outcome.refused, outcome.unproved), (None, None));
+}
+
+// SPEC-0013-R49
+#[test]
+fn a_new_ocr_pack_that_does_not_load_is_refused_and_the_rest_is_installed() {
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Broken);
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let new = harness.asset("ocr/example-ocr-2/2027.01");
+    let embedder = harness.bump_embedder("2027.01");
+    let provisioner = harness.provisioner_replacing(&old);
+    provisioner.set_ocr_pack_proof(proof.clone());
+
+    let outcome = apply_the_first_run_set(&harness, &provisioner);
+
+    assert_eq!(
+        proof.asked(),
+        vec![(harness.version_dir(&new), harness.version_dir(&old))]
+    );
+    assert_eq!(recorded_ocr_pack(&harness), vec![old.id.clone()]);
+    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+    assert!(!harness.version_dir(&new).exists());
+    assert!(provisioner.installed_set().asset(&embedder.id).is_some());
+    assert_eq!(outcome.installed, vec![embedder.id.clone()]);
+    assert!(
+        outcome
+            .verified_sha256
+            .iter()
+            .all(|(id, _)| *id == embedder.id)
+    );
+    assert_eq!(outcome.refused, Some(new.id));
+    assert_eq!(outcome.unproved, None);
+}
+
+// SPEC-0013-R49
+#[test]
+fn a_proof_that_cannot_be_made_keeps_both_packs() {
+    for attached in [true, false] {
+        let mut harness = Harness::new();
+        install_everything(&harness, &harness.provisioner());
+        let old = harness.replace_ocr_pack();
+        let new = harness.asset("ocr/example-ocr-2/2027.01");
+        let provisioner = harness.provisioner_replacing(&old);
+        if attached {
+            provisioner.set_ocr_pack_proof(ScriptedProof::answering(Proof::CannotTell));
+        }
+
+        let outcome = apply_the_first_run_set(&harness, &provisioner);
+
+        assert_eq!(recorded_ocr_pack(&harness), vec![old.id.clone()]);
+        assert!(harness.destination(&old, FileRole::Onnx).is_file());
+        assert!(harness.destination(&new, FileRole::Onnx).is_file());
+        assert!(!outcome.installed.contains(&new.id));
+        assert_eq!(outcome.refused, None);
+        assert_eq!(outcome.unproved, Some(new.id));
+    }
+}
+
+// SPEC-0013-R49
+#[test]
+fn files_of_an_interrupted_apply_are_proved_too() {
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::CannotTell);
+    let (old, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    apply_the_first_run_set(&harness, &provisioner);
+    harness.transport.reset_requests();
+
+    proof.now(Proof::Works);
+    let plan = harness.plan(&provisioner).expect("plan");
+    assert!(plan.to_download.iter().all(|asset| asset.id != new.id));
+    provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("apply");
+
+    assert_eq!(proof.asked().len(), 2);
+    assert!(harness.requests().is_empty(), "the files are there");
+    assert_eq!(recorded_ocr_pack(&harness), vec![new.id]);
+    assert!(!harness.version_dir(&old).exists());
+}
+
+// SPEC-0013-R49
+#[test]
+fn a_first_ocr_pack_needs_no_proof() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    let proof = ScriptedProof::answering(Proof::Broken);
+    provisioner.set_ocr_pack_proof(proof.clone());
+
+    // A first installation, and the same pack again.
+    install_everything(&harness, &provisioner);
+    install_everything(&harness, &provisioner);
+
+    assert!(proof.asked().is_empty());
+    assert_eq!(recorded_ocr_pack(&harness).len(), 1);
+}
+
+/// The folder of `pack` again, as a removal that Windows refused leaves it.
+fn leave_a_folder(harness: &Harness, pack: &AssetEntry) -> PathBuf {
+    let folder = harness.version_dir(pack);
+    fs::create_dir_all(&folder).expect("the folder");
+    fs::write(folder.join("model.json"), b"{}").expect("a file of it");
+    folder
+}
+
+// SPEC-0013-R49: Windows keeps a file that a program has open.
+#[cfg(windows)]
+#[test]
+fn a_locked_folder_of_a_replaced_ocr_pack_does_not_fail_the_update() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Works);
+    let (old, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(harness.destination(&old, FileRole::Onnx))
+        .expect("hold a file of the old pack");
+
+    apply_the_first_run_set(&harness, &provisioner);
+
+    assert_eq!(recorded_ocr_pack(&harness), vec![new.id]);
+    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+    drop(held);
+}
+
+// SPEC-0013-R49
+#[test]
+fn a_left_folder_of_a_replaced_pack_goes_at_a_later_start() {
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Works);
+    let (old, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    apply_the_first_run_set(&harness, &provisioner);
+    let left = leave_a_folder(&harness, &old);
+    // A folder that no list names.
+    let unknown = left.with_file_name("2020.01");
+    fs::create_dir_all(&unknown).expect("another folder");
+    let later = harness.provisioner_replacing(&old);
+
+    let lock = InstanceLock::acquire(&harness.paths(), 0).expect("another installation");
+    later.sweep_left_packs();
+    assert!(left.is_dir(), "another installation is running");
+    drop(lock);
+    later.sweep_left_packs();
+
+    assert!(!left.exists());
+    assert!(unknown.is_dir());
+    assert!(harness.destination(&new, FileRole::Onnx).is_file());
+    assert_eq!(recorded_ocr_pack(&harness), vec![new.id]);
+}
+
+// SPEC-0013-R49
+#[test]
+fn of_the_packs_of_the_manifest_only_a_refused_one_is_swept() {
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Broken);
+    let (old, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    apply_the_first_run_set(&harness, &provisioner);
+    let left = leave_a_folder(&harness, &new);
+
+    provisioner.sweep_left_packs();
+    assert!(!left.exists());
+    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+
+    // Nothing is known about it now: its files wait for a later run.
+    proof.now(Proof::CannotTell);
+    apply_the_first_run_set(&harness, &provisioner);
+    provisioner.sweep_left_packs();
+    assert!(harness.destination(&new, FileRole::Onnx).is_file());
+}
+
+// SPEC-0013-R49
+#[test]
+fn an_empty_or_torn_record_never_sweeps_the_only_pack() {
+    for torn in [true, false] {
+        let mut harness = Harness::new();
+        install_everything(&harness, &harness.provisioner());
+        let old = harness.replace_ocr_pack();
+        if torn {
+            harness.tear_metadata();
+        } else {
+            fs::remove_file(harness.paths().metadata_path()).expect("no record");
+        }
+
+        harness.provisioner_replacing(&old).sweep_left_packs();
+
+        assert!(harness.destination(&old, FileRole::Onnx).is_file());
+    }
+}
+
+// SPEC-0013-R49 and R50
+#[test]
+fn another_version_of_the_app_tries_a_refused_pack_again() {
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Broken);
+    let (_, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    assert!(!provisioner.is_refused(&new.id, &new.version));
+
+    apply_the_first_run_set(&harness, &provisioner);
+
+    assert!(provisioner.is_refused(&new.id, &new.version));
+    let updated = Provisioner::open(
+        ProvisionConfig::new(harness.directory.path(), BASE, "99.0.0", "stable"),
+        harness.transport.clone(),
+        harness.clock.clone(),
+    )
+    .expect("the updated app opens");
+    assert!(!updated.is_refused(&new.id, &new.version));
+    // A note that cannot be read counts as none.
+    let note = harness.paths().refused_pack_path();
+    let written = fs::read(&note).expect("the note");
+    fs::write(&note, b"{").expect("tear the note");
+    assert!(!provisioner.is_refused(&new.id, &new.version));
+    fs::write(&note, written).expect("the note again");
+    // A later success of the same pack removes it.
+    proof.now(Proof::Works);
+    apply_the_first_run_set(&harness, &provisioner);
+    assert!(!note.exists());
 }
 
 #[test]

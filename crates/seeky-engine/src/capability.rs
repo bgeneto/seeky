@@ -25,10 +25,10 @@ use seeky_core::{
     SpaceRecipe, ThirdPartyNotices,
 };
 use seeky_provision::{
-    InstalledAssets, LicenseGate, NoticesError, ProvisionError, ProvisionEvent, ProvisionEventSink,
-    ProvisionOperation, ProvisionOutcome, ProvisionPlan, ProvisionSnapshot, Provisioner,
-    RepairOutcome, SemanticParity, TargetProfile, build_notices, embedded_manifest_bytes,
-    parse_manifest,
+    InstalledAssets, LicenseGate, NoticesError, OcrPackProof, ProvisionError, ProvisionEvent,
+    ProvisionEventSink, ProvisionOperation, ProvisionOutcome, ProvisionPlan, ProvisionSnapshot,
+    Provisioner, RepairOutcome, SemanticParity, TargetProfile, build_notices,
+    embedded_manifest_bytes, parse_manifest,
 };
 use seeky_store::GenerationSnapshot;
 
@@ -355,6 +355,12 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
         })
     }
 
+    /// Attach what proves a new OCR pack (SPEC-0013-R49).
+    fn set_ocr_pack_proof(&self, _proof: Arc<dyn OcrPackProof>) {}
+
+    /// Remove what an earlier update of the OCR pack left (SPEC-0013-R49).
+    fn sweep_left_packs(&self) {}
+
     /// Download, verify, and install a default-set plan (SPEC-0013-R8-R11).
     fn apply_default_set(
         &self,
@@ -423,6 +429,14 @@ impl ProvisionStatusSource for Provisioner {
 
     fn set_semantic_parity(&self, parity: SemanticParity) {
         Provisioner::set_semantic_parity(self, parity);
+    }
+
+    fn set_ocr_pack_proof(&self, proof: Arc<dyn OcrPackProof>) {
+        Provisioner::set_ocr_pack_proof(self, proof);
+    }
+
+    fn sweep_left_packs(&self) {
+        Provisioner::sweep_left_packs(self);
     }
 
     fn snapshot(&self) -> ProvisionSnapshot {
@@ -584,6 +598,20 @@ impl ProvisioningLink {
     pub fn attach(&self, source: Arc<dyn ProvisionStatusSource>) {
         if let Ok(mut slot) = self.source.write() {
             *slot = Some(source);
+        }
+    }
+
+    /// Attach what proves a new OCR pack to the attached source.
+    pub(crate) fn set_ocr_pack_proof(&self, proof: Arc<dyn OcrPackProof>) {
+        if let Some(source) = self.source.read().ok().and_then(|slot| slot.clone()) {
+            source.set_ocr_pack_proof(proof);
+        }
+    }
+
+    /// Have the attached source remove what an earlier update left.
+    pub(crate) fn sweep_left_packs(&self) {
+        if let Some(source) = self.source.read().ok().and_then(|slot| slot.clone()) {
+            source.sweep_left_packs();
         }
     }
 

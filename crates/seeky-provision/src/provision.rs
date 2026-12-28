@@ -209,6 +209,39 @@ pub struct ProvisionOutcome {
     pub elapsed_ms: u64,
     /// The capability set afterwards.
     pub capabilities: ProvisionCapabilities,
+    /// The new OCR pack that does not work on this computer: its files are
+    /// deleted and the old pack stays (SPEC-0013-R49).
+    pub refused: Option<AssetId>,
+    /// The new OCR pack that could not be proved: the old pack stays, and the
+    /// new files wait for a later run (SPEC-0013-R49).
+    pub unproved: Option<AssetId>,
+}
+
+/// Whether a new OCR pack may take the place of the installed one
+/// (SPEC-0013-R49).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Proof {
+    /// It loaded and read the page.
+    Works,
+    /// It did not, on a computer that can tell.
+    Broken,
+    /// Nothing is known about it: no runtime, or too little memory.
+    CannotTell,
+}
+
+/// What the engine brings to prove a new OCR pack (SPEC-0013-R49).
+pub trait OcrPackProof: Send + Sync {
+    /// Load the pack in the folder `new` and read a page with it. `installed`
+    /// is the folder of the pack in use.
+    fn check(&self, new: &Path, installed: &Path) -> Proof;
+}
+
+/// The OCR pack that a plan installs.
+fn ocr_pack_of(plan: &ProvisionPlan) -> Option<&AssetEntry> {
+    plan.already_valid
+        .iter()
+        .chain(&plan.to_download)
+        .find(|asset| asset.class == AssetClass::OcrPack)
 }
 
 /// The result for one asset of a repair run (SPEC-0013-R12).
@@ -422,6 +455,8 @@ struct State {
     dev_override: bool,
     stages: Vec<StageTiming>,
     bundles: BundleIndex,
+    /// What proves a new OCR pack; attached after the open.
+    proof: Option<Arc<dyn OcrPackProof>>,
     #[cfg(test)]
     test_manifest: Option<VerifiedManifest>,
     #[cfg(test)]
@@ -488,6 +523,7 @@ impl Provisioner {
                 dev_override: false,
                 stages: Vec::new(),
                 bundles,
+                proof: None,
                 #[cfg(test)]
                 test_manifest: None,
                 #[cfg(test)]
@@ -524,6 +560,12 @@ impl Provisioner {
     pub fn with_replaced_packs(mut self, replaced: Vec<AssetEntry>) -> Self {
         self.replaced = replaced;
         self
+    }
+
+    /// Attach what proves a new OCR pack (SPEC-0013-R49). With nothing
+    /// attached, no pack takes the place of an installed one.
+    pub fn set_ocr_pack_proof(&self, proof: Arc<dyn OcrPackProof>) {
+        self.state().proof = Some(proof);
     }
 
     /// Replace the sleeper (tests never wait).
@@ -1048,6 +1090,12 @@ impl Provisioner {
         let now = self.clock.now_unix_s();
         let installed = self.install_all(&ordered, sink, now)?;
 
+        // SPEC-0013-R49: before the record names it, a new OCR pack proves
+        // itself. One that does not stays out of the set, and the old one in it.
+        let held = self.unproved_ocr_pack(plan, &previous);
+        let taken = |id: &AssetId| held.is_none_or(|(held, _)| held.id != *id);
+        self.note_refusal(plan, held);
+
         let mut assets = previous.assets.clone();
         // The manifest is authoritative for the classes it selects: an asset of a
         // planned class whose ID is no longer selected is superseded, even when
@@ -1056,6 +1104,7 @@ impl Provisioner {
             .already_valid
             .iter()
             .chain(plan.to_download.iter())
+            .filter(|asset| taken(&asset.id))
             .map(|asset| (asset.class, asset.id.clone()))
             .collect();
         assets.retain(|existing| {
@@ -1067,12 +1116,12 @@ impl Provisioner {
         let mut verified_sha256 = Vec::new();
         // Assets whose files were already on disk (an earlier run installed them
         // but never wrote the metadata) become part of the active set too.
-        for asset in &plan.already_valid {
+        for asset in plan.already_valid.iter().filter(|asset| taken(&asset.id)) {
             let record = installed_record(asset, now);
             assets.retain(|existing| existing.id != record.id);
             assets.push(record);
         }
-        for (asset, _) in &installed {
+        for (asset, _) in installed.iter().filter(|(asset, _)| taken(&asset.id)) {
             assets.retain(|existing| existing.id != asset.id);
             assets.push(asset.clone());
             verified_sha256.push((asset.id.clone(), installed_asset_digest(asset)));
@@ -1148,13 +1197,139 @@ impl Provisioner {
         }
         let capabilities = self.recompute_capabilities(sink);
 
+        let held_as = |proof: Proof| {
+            held.filter(|(_, why)| *why == proof)
+                .map(|(pack, _)| pack.id.clone())
+        };
         Ok(ProvisionOutcome {
-            installed: installed.into_iter().map(|(asset, _)| asset.id).collect(),
+            installed: installed
+                .into_iter()
+                .map(|(asset, _)| asset.id)
+                .filter(|id| taken(id))
+                .collect(),
             verified_sha256,
             bytes_downloaded,
             elapsed_ms,
             capabilities,
+            refused: held_as(Proof::Broken),
+            unproved: held_as(Proof::CannotTell),
         })
+    }
+
+    /// The OCR pack of `plan` that may not take the place of the installed one,
+    /// and why (SPEC-0013-R49). A first pack, and one the set names already,
+    /// need no proof.
+    fn unproved_ocr_pack<'a>(
+        &self,
+        plan: &'a ProvisionPlan,
+        previous: &ProvisionedMetadata,
+    ) -> Option<(&'a AssetEntry, Proof)> {
+        let new = ocr_pack_of(plan)?;
+        if previous.asset(&new.id).is_some() {
+            return None;
+        }
+        let old = previous
+            .assets
+            .iter()
+            .find(|asset| asset.class == AssetClass::OcrPack)?;
+        // Not under the state lock: the proof takes seconds, and may ask this
+        // provisioner.
+        let proof = self.state().proof.clone();
+        let verdict = proof.map_or(Proof::CannotTell, |proof| {
+            proof.check(
+                &self.paths.asset_dir(new.class, &new.id, &new.version),
+                &self.paths.asset_dir(old.class, &old.id, &old.version),
+            )
+        });
+        (verdict != Proof::Works).then_some((new, verdict))
+    }
+
+    /// Delete the files of a refused pack and note that it was refused; forget an
+    /// older note about a pack that was not refused this time (SPEC-0013-R49).
+    fn note_refusal(&self, plan: &ProvisionPlan, held: Option<(&AssetEntry, Proof)>) {
+        if let Some((pack, Proof::Broken)) = held {
+            let note = cache::RefusedPack {
+                id: pack.id.clone(),
+                version: pack.version.clone(),
+                app_version: self.config.app_version.clone(),
+            };
+            let removed = remove_asset_version(&self.paths, pack.class, &pack.id, &pack.version);
+            for result in [removed, cache::write_refused_pack(&self.paths, &note)] {
+                if let Err(error) = result {
+                    tracing::warn!(
+                        kind = error.kind().as_str(),
+                        "a refused OCR pack is not put away yet"
+                    );
+                }
+            }
+        } else if let Some(pack) = ocr_pack_of(plan)
+            && cache::read_refused_pack(&self.paths)
+                .is_some_and(|note| note.id == pack.id && note.version == pack.version)
+        {
+            cache::remove_file_quietly(&self.paths.refused_pack_path());
+        }
+    }
+
+    /// Whether this version of the app has refused the pack (SPEC-0013-R49).
+    #[must_use]
+    pub fn is_refused(&self, id: &AssetId, version: &str) -> bool {
+        cache::read_refused_pack(&self.paths).is_some_and(|note| {
+            note.id == *id && note.version == version && note.app_version == self.config.app_version
+        })
+    }
+
+    /// Remove the folders that an earlier update left: of replaced OCR packs and
+    /// of the refused one, when the installed set does not name them
+    /// (SPEC-0013-R49). Does nothing while another installation runs.
+    pub fn sweep_left_packs(&self) {
+        // Most starts have nothing to remove, and then the lock is not taken.
+        if self.left_packs().is_empty() {
+            return;
+        }
+        let Ok(_lock) = InstanceLock::acquire(&self.paths, self.clock.now_unix_s()) else {
+            return;
+        };
+        for (id, version) in self.left_packs() {
+            if let Err(error) =
+                cache::retire_asset_version(&self.paths, AssetClass::OcrPack, &id, &version)
+            {
+                tracing::warn!(
+                    kind = error.kind().as_str(),
+                    "a left OCR pack stays for now"
+                );
+            }
+        }
+    }
+
+    fn left_packs(&self) -> Vec<(AssetId, String)> {
+        let installed = cache::read_metadata(&self.paths)
+            .map(|metadata| metadata.assets)
+            .unwrap_or_default();
+        // An empty or torn record names no pack, and the only one that is left
+        // may be any of them.
+        if installed
+            .iter()
+            .all(|asset| asset.class != AssetClass::OcrPack)
+        {
+            return Vec::new();
+        }
+        let installed: Vec<PathBuf> = installed
+            .iter()
+            .map(|asset| self.paths.asset_dir(asset.class, &asset.id, &asset.version))
+            .collect();
+        let refused = cache::read_refused_pack(&self.paths).map(|note| (note.id, note.version));
+        self.replaced
+            .iter()
+            .filter(|asset| asset.class == AssetClass::OcrPack)
+            .map(|asset| (asset.id.clone(), asset.version.clone()))
+            .chain(refused)
+            .filter(|(id, version)| {
+                let folder = self.paths.asset_dir(AssetClass::OcrPack, id, version);
+                folder.is_dir()
+                    && !installed.iter().any(|named| named.starts_with(&folder))
+                    && !self.retention.is_live(id, version)
+            })
+            .collect()
     }
 
     /// Re-hash the active set and re-download only the missing or corrupt files

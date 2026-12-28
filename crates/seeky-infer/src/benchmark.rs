@@ -61,7 +61,7 @@ const RERANK_PROBE_CPU_MICRO_BATCH: usize = 4;
 const RERANK_PROBE_GPU_MICRO_BATCH: usize = 16;
 /// Lines the synthetic OCR page must yield before a provider is timed: fewer
 /// means the probe degraded to a no-op, which records nothing (SPEC-0012-R59).
-const OCR_PROBE_MIN_LINES: usize = 10;
+pub(crate) const OCR_PROBE_MIN_LINES: usize = 10;
 
 const PROBE_QUERY: &str = "quarterly financial summary and operating margin";
 
