@@ -245,7 +245,13 @@ fn sumoocr_reads_the_reference_page() {
     }
 }
 
-// SPEC-0009-R9; ADR-0130: the processor and the card give the same text.
+/// How far the confidence of a line may be apart between the processor and the
+/// card. The largest gap measured on these pages is 0.000002 (RTX 3090); batches
+/// that pad a line to another width gave 0.017.
+const CARD_CONFIDENCE_TOLERANCE: f32 = 0.001;
+
+// SPEC-0009-R9, R35; ADR-0130: the processor and the card give the same text,
+// though they share the lines of a page out in batches of other sizes.
 #[test]
 fn sumoocr_reads_the_same_on_processor_and_card() {
     let tag = "sumoocr-card";
@@ -272,10 +278,47 @@ fn sumoocr_reads_the_same_on_processor_and_card() {
     };
     let (processor, card) = (on(ProviderKind::Cpu), on(ProviderKind::WebGpu));
     assert_eq!(card.active_provider(), ProviderKind::WebGpu);
-    for name in PAGES {
-        let expected = read_page(&processor, name);
-        let text = read_page(&card, name);
-        eprintln!("{name}: CER card vs processor {:.4}", cer(&expected, &text));
-        assert_eq!(text, expected, "{name}");
+    // The page of the speed test has many lines of many widths.
+    let (width, height, pixels) = seeky_infer::speed_test_page();
+    let fixtures: Vec<(&str, Vec<u8>)> = PAGES.iter().map(|name| (*name, page(name))).collect();
+    let mut inputs: Vec<(&str, ImageInput<'_>)> = fixtures
+        .iter()
+        .map(|(name, bytes)| {
+            let format = EncodedImageFormat::Png;
+            (*name, ImageInput::Encoded { format, bytes })
+        })
+        .collect();
+    inputs.push((
+        "speed test",
+        ImageInput::Rgb8 {
+            width,
+            height,
+            bytes: &pixels,
+        },
+    ));
+    let cancel = CancelToken::new();
+    for (name, input) in inputs {
+        let read = |engine: &Arc<dyn OcrEngine>| {
+            engine
+                .recognize_page_detailed(input, &cancel)
+                .expect("transcribe the page")
+        };
+        let (expected, result) = (read(&processor), read(&card));
+        assert_eq!(result.text, expected.text, "{name}");
+        assert_eq!(result.lines.len(), expected.lines.len(), "{name}");
+        let gap = result
+            .lines
+            .iter()
+            .zip(&expected.lines)
+            .map(|(a, b)| (a.confidence.unwrap_or(0.0) - b.confidence.unwrap_or(0.0)).abs())
+            .fold(0.0f32, f32::max);
+        eprintln!(
+            "{name}: {} lines, largest confidence gap {gap:.6}",
+            result.lines.len()
+        );
+        assert!(
+            gap <= CARD_CONFIDENCE_TOLERANCE,
+            "{name}: confidence gap {gap}"
+        );
     }
 }

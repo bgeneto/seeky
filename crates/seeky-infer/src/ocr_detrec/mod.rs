@@ -55,13 +55,8 @@ fn poisoned(provider: ProviderKind) -> InferError {
 
 /// Variable of a measurement for the recognizer micro-batch ceiling; `1` disables line batching.
 pub(crate) const OCR_REC_MAX_BATCH_ENV: &str = "SEEKY_OCR_REC_MAX_BATCH";
-/// Padding bucket of a batched recognizer input, in pixels (plan S4.3).
+/// Padding bucket of a recognizer input, in pixels (plan S4.3).
 const REC_WIDTH_BUCKET: usize = 32;
-/// Widest-to-narrowest padded width one batch may span.
-///
-/// Without it a page holding one very wide line would pad every narrow line up
-/// to that width, which costs frames and can hurt recognition (plan S4.3).
-const REC_BATCH_WIDTH_RATIO: usize = 2;
 
 /// One line crop prepared for the recognizer, before batching.
 struct PreparedLine {
@@ -87,52 +82,27 @@ fn rec_batch_limit(provider: ProviderKind, knob: Option<&str>) -> usize {
     }
 }
 
-/// Width-bucketed micro-batches of `lines`, in width order (plan S4.3).
-///
-/// Sorting by width means a batch pads to a bucket near its own widest line
-/// instead of the page's; the ratio bound keeps one extreme line from padding
-/// the narrow ones it was sorted next to.
-fn line_batches(lines: &[PreparedLine], limit: usize) -> Vec<Vec<usize>> {
-    let limit = limit.max(1);
-    let mut order: Vec<usize> = (0..lines.len()).collect();
-    order.sort_by_key(|index| (lines[*index].padded, *index));
-    let mut batches: Vec<Vec<usize>> = Vec::new();
-    let mut current: Vec<usize> = Vec::new();
-    for index in order {
-        let width = lines[index].padded.max(1);
-        let widest = current
-            .iter()
-            .map(|candidate| lines[*candidate].padded.max(1))
-            .chain(std::iter::once(width))
-            .max()
-            .unwrap_or(width);
-        let narrowest = current
-            .iter()
-            .map(|candidate| lines[*candidate].padded.max(1))
-            .chain(std::iter::once(width))
-            .min()
-            .unwrap_or(width);
-        if !current.is_empty()
-            && (current.len() >= limit || widest > narrowest.saturating_mul(REC_BATCH_WIDTH_RATIO))
-        {
-            batches.push(std::mem::take(&mut current));
-        }
-        current.push(index);
-    }
-    if !current.is_empty() {
-        batches.push(current);
-    }
-    batches
+/// The width one line is recognized at: its padded width, rounded up to the
+/// bucket.
+fn bucket_width(line: &PreparedLine) -> usize {
+    line.padded.max(1).div_ceil(REC_WIDTH_BUCKET) * REC_WIDTH_BUCKET
 }
 
-/// The padded width of one batch: its widest line, rounded up to the bucket.
-fn batch_width(lines: &[PreparedLine], batch: &[usize]) -> usize {
-    let widest = batch
-        .iter()
-        .map(|index| lines[*index].padded.max(1))
-        .max()
-        .unwrap_or(1);
-    widest.div_ceil(REC_WIDTH_BUCKET) * REC_WIDTH_BUCKET
+/// Micro-batches of `lines`, in width order (plan S4.3).
+///
+/// Only lines of one bucket width share a batch, so each line is padded as if it
+/// were alone. The recognizer reads other text at another padding, and the text
+/// of a line must not depend on the rest of its page or on the batch size of the
+/// provider (SPEC-0009-R35).
+fn line_batches(lines: &[PreparedLine], limit: usize) -> Vec<Vec<usize>> {
+    let width = |index: &usize| bucket_width(&lines[*index]);
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    order.sort_by_key(width);
+    order
+        .chunk_by(|a, b| width(a) == width(b))
+        .flat_map(|same| same.chunks(limit.max(1)))
+        .map(<[usize]>::to_vec)
+        .collect()
 }
 
 /// One page's recognizer: its session, component I/O, recipe, class table, and
@@ -149,7 +119,7 @@ struct Recognizer<'a> {
 /// Recognize prepared lines in width-bucketed batches (plan S4.3).
 ///
 /// Returns one `(text, score)` per line, in input order. A batch is one
-/// recognizer call: the crops are padded to the batch's bucket width and
+/// recognizer call: the crops are padded to their common bucket width and
 /// stacked along the batch dimension, and each row is decoded on its own.
 fn recognize_prepared(
     recognizer: &Recognizer<'_>,
@@ -174,7 +144,7 @@ fn recognize_prepared(
         if cancel.is_cancelled() {
             return Err(InferError::Cancelled);
         }
-        let width = batch_width(lines, &batch);
+        let width = bucket_width(&lines[batch[0]]);
         let mut shape: Vec<usize> = Vec::new();
         let mut values: Vec<f32> = Vec::new();
         for index in &batch {

@@ -989,9 +989,9 @@ impl SessionRunner for CountedRunner {
     }
 }
 
-// Plan S4.3: width-bucketed line batching changes how many lines share one
-// `rec` call, never the decoded text. Batch-1 is the baseline on the same
-// synthetic inputs, and the bucket width is 32-aligned inside a ≤2x spread.
+// SPEC-0009-R35, plan S4.3: width-bucketed line batching changes how many lines
+// share one `rec` call, never the decoded text. Batch-1 is the baseline on the
+// same synthetic inputs.
 #[test]
 fn ocr_rec_batches_lines_by_width_bucket_with_parity() {
     let lines = vec![
@@ -1053,49 +1053,9 @@ fn ocr_rec_batches_lines_by_width_bucket_with_parity() {
             .all(|(text, score)| !text.is_empty() && *score > 0.5)
     );
 
-    // The planner: batches stay within the size ceiling and the width spread,
-    // and each batch pads to a 32 px bucket at or above its widest line.
-    let batches = line_batches(&lines, 4);
-    assert_eq!(batches.len(), 1, "four narrow lines fit one batch");
-    let width = batch_width(&lines, &batches[0]);
-    assert_eq!(width % REC_WIDTH_BUCKET, 0, "the bucket is 32-aligned");
-    assert!(width >= lines.iter().map(|line| line.padded).max().unwrap_or(0));
-    for batch in &batches {
-        let widest = batch
-            .iter()
-            .map(|index| lines[*index].padded)
-            .max()
-            .unwrap_or(0);
-        let narrowest = batch
-            .iter()
-            .map(|index| lines[*index].padded)
-            .min()
-            .unwrap_or(0);
-        assert!(
-            widest <= narrowest * REC_BATCH_WIDTH_RATIO,
-            "a batch never spans more than {REC_BATCH_WIDTH_RATIO}x: {widest} vs {narrowest}"
-        );
-    }
-    // One very wide line is not batched with the narrow ones.
-    let wide = vec![
-        prepared_line(40),
-        prepared_line(120),
-        prepared_line(60),
-        prepared_line(300),
-        prepared_line(1_800),
-    ];
-    let split = line_batches(&wide, 16);
-    assert!(
-        split.len() >= 2,
-        "an extreme line is batched with lines of its own size: {split:?}"
-    );
-    let sizes: Vec<usize> = split.iter().map(Vec::len).collect();
-    assert!(sizes.iter().all(|size| *size <= 16));
-    assert!(
-        split.iter().flatten().count() == wide.len(),
-        "every line lands in exactly one batch"
-    );
-    assert_eq!(wide.len(), 5);
+    // A line of another width is a call of its own, whatever the ceiling.
+    let wide = vec![prepared_line(40), prepared_line(1_800), prepared_line(60)];
+    assert_eq!(line_batches(&wide, 16), [vec![0, 2], vec![1]]);
 
     // The ceiling: 16 lines on WebGPU, 4 on CPU, and the rollback knob.
     assert_eq!(rec_batch_limit(ProviderKind::WebGpu, None), 16);
@@ -1113,6 +1073,132 @@ fn ocr_rec_batches_lines_by_width_bucket_with_parity() {
             std::env::var(OCR_REC_MAX_BATCH_ENV).ok().as_deref()
         )
     );
+}
+
+/// The width one line is padded to when it is recognized on its own, worked out
+/// apart from the planner.
+fn width_alone(line: &PreparedLine) -> usize {
+    line.padded.div_ceil(REC_WIDTH_BUCKET) * REC_WIDTH_BUCKET
+}
+
+proptest::proptest! {
+    // SPEC-0009-R35: a batch pads to one width, and that is the width each of
+    // its lines would be padded to alone.
+    #[test]
+    fn lines_of_another_padded_width_never_share_a_batch(
+        widths in proptest::collection::vec(1usize..2_000, 0..64),
+        limit in 0usize..20,
+    ) {
+        let lines: Vec<PreparedLine> = widths
+            .iter()
+            .map(|&padded| PreparedLine {
+                image: Raster::new(1, 1, vec![0; 3]).expect("a raster"),
+                padded,
+            })
+            .collect();
+        let batches = line_batches(&lines, limit);
+        let limit = limit.max(1);
+        let mut per_width = std::collections::BTreeMap::<usize, usize>::new();
+        for line in &lines {
+            *per_width.entry(width_alone(line)).or_default() += 1;
+        }
+        for batch in &batches {
+            proptest::prop_assert!(!batch.is_empty() && batch.len() <= limit);
+            let width = width_alone(&lines[batch[0]]);
+            proptest::prop_assert!(batch.iter().all(|&index| width_alone(&lines[index]) == width));
+        }
+        let mut seen: Vec<usize> = batches.iter().flatten().copied().collect();
+        seen.sort_unstable();
+        proptest::prop_assert_eq!(seen, (0..lines.len()).collect::<Vec<_>>());
+        // No more calls than one width needs.
+        let calls: usize = per_width.values().map(|count| count.div_ceil(limit)).sum();
+        proptest::prop_assert_eq!(batches.len(), calls);
+    }
+}
+
+// SPEC-0009-R35: the recognizer is given the same numbers for a line, whatever
+// else is on the page, so it reads the same text.
+#[test]
+fn a_line_gets_the_same_input_tensor_alone_and_in_any_batch() {
+    // Each line has its own gray, which names it in a recorded row.
+    let line = |ink: usize, gray: u8| {
+        let image = Raster::new(ink, 48, vec![gray; ink * 48 * 3]).expect("a raster");
+        let (_, padded) = line_widths(image.width, image.height, 48, 320);
+        PreparedLine { image, padded }
+    };
+    let table = CharacterTable::from_dictionary(
+        DICTIONARY.as_bytes(),
+        &seeky_core::CtcRecognizerSpec {
+            dictionary: crate::test_support::artifact("rec_dict.txt", DICTIONARY.as_bytes()),
+            blank_index: 0,
+            append_space: true,
+            min_line_score: 0.5,
+        },
+    )
+    .expect("table");
+    let io = parity_io();
+    let preprocessing = parity_preprocessing();
+    // The tensor row of every line, by the first value of the row.
+    let rows = |lines: &[PreparedLine], limit: usize| {
+        type Rows = std::collections::BTreeMap<u32, (Vec<usize>, Vec<f32>)>;
+        let seen = Arc::new(Mutex::new(Rows::new()));
+        let record = Arc::clone(&seen);
+        let class_count = classes();
+        let session: Mutex<Box<dyn SessionRunner>> = Mutex::new(Box::new(FakeRunner::new(
+            ProviderKind::Cpu,
+            Workload::Indexing,
+            Box::new(move |inputs: &[NamedTensor], outputs: &[TensorSpec]| {
+                let shape = inputs[0].shape.clone();
+                let batch = shape[0];
+                let values = inputs[0].f32_values()?;
+                for row in values.chunks_exact(values.len() / batch) {
+                    record
+                        .lock()
+                        .expect("rows")
+                        .insert(row[0].to_bits(), (shape[1..].to_vec(), row.to_vec()));
+                }
+                Ok(vec![NamedTensor::f32(
+                    &outputs[0].name,
+                    vec![batch, FAKE_FRAMES, class_count],
+                    encode_frames("A", 0.9, class_count).repeat(batch),
+                )])
+            }),
+        )));
+        recognize_prepared(
+            &Recognizer {
+                session: &session,
+                io: &io,
+                preprocessing: &preprocessing,
+                table: &table,
+                limit,
+                provider: ProviderKind::Cpu,
+            },
+            lines,
+            &CancelToken::new(),
+        )
+        .expect("recognized");
+        seen.lock().expect("rows").clone()
+    };
+    // Widths on both sides of a bucket edge, and close enough to share a batch
+    // under a looser rule.
+    let page: Vec<PreparedLine> = [40, 300, 330, 340, 500, 700]
+        .into_iter()
+        .zip(1u8..)
+        .map(|(ink, gray)| line(ink, gray * 30))
+        .collect();
+    let alone: std::collections::BTreeMap<_, _> = page
+        .iter()
+        .flat_map(|line| rows(std::slice::from_ref(line), 1))
+        .collect();
+    assert_eq!(alone.len(), page.len());
+    for limit in [2, 4, 16] {
+        let together = rows(&page, limit);
+        assert_eq!(together.len(), page.len(), "limit {limit}");
+        for (gray, (shape, values)) in &together {
+            assert_eq!(&alone[gray].0, shape, "limit {limit}");
+            assert!(alone[gray].1 == *values, "limit {limit}: other values");
+        }
+    }
 }
 
 // SPEC-0012-R7: an OCR WebGPU session that creates cleanly but fails on its

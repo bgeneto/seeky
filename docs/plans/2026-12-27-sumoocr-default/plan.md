@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S2.10 and S2.4, and beside them S3.5 (D7). The measurement of S3.3 starts again after S3.5. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S2.10 and S2.4, and beside them the measurement of S3.3, which starts again with S3.5 in both programs. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change --test ocr_pack_update`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -202,7 +202,7 @@ engine, with a transport that counts requests: `a_replaced_ocr_pack_in_use_is_up
   `scan`, which were made by a rule from text that the old model had read, so they favor the old model); (b) two questions for each
   of the 120 printed pages of the comparison, made by a rule from the **true** text, which favors neither. The rule is written down
   before the first run
-- [~] S3.5 (before S3.3) The text of a line does not depend on the other lines of its batch (D7): only lines of one padded width share a
+- [x] S3.5 (before S3.3) The text of a line does not depend on the other lines of its batch (D7): only lines of one padded width share a
   batch, so the processor (4 lines) and the card (16) see the same picture. An amendment of SPEC-0009-R35. Its cost and its effect on the
   accuracy are measured on the 420 pages of the comparison, with both models, on the processor and the card
 - [ ] S3.4 ADR-0130 accepted with that result; the places of SPEC-0009 that name the old model; `candidates.md`; the queue
@@ -376,6 +376,11 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — S3.5 done (D7), with SPEC-0009 v0.21 accepted at the second review: R9 had promised the same text on every platform, which was
+  never true. On the 420 test pages the processor and the card differ on 5 pages instead of 239 with SumoOCR, and on 9 instead of 278 with the
+  current model. No language and no kind of page is worse beyond its interval; the card now reads as well as the processor. The cost, measured on a computer
+  that was not quiet: recognition on the processor takes 6 % to 8 % longer (median 238 instead of 224 ms, SumoOCR 143 instead of 133 ms), a whole page 3 % to 4 %; on the card
+  there is no difference. The report of S3.3 gets the final numbers.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.5 done; SPEC-0014-R157 is Implemented. The card for the first installation leaves a replaced pack out, unless
   something else is missing too: then the click downloads both, and the card counts both. **Optional packs** shows the state and has the
   button, and a repair of a damaged replaced pack says where the update is. The user guide no longer calls OCR planned. The manual check is in the queue.
