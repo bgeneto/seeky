@@ -71,9 +71,21 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
   useEffect(() => {
     if (!state.historyOpen) {
       setClearDialogOpen(false);
-      setSearchText("");
     }
   }, [state.historyOpen]);
+
+  // R158: the text goes with its field, so a later entry brings back an empty one.
+  useEffect(() => {
+    if (!state.historyOpen || !searchable) setSearchText("");
+  }, [state.historyOpen, searchable]);
+
+  // The row that Enter runs is in view, also after the list was filtered.
+  useEffect(() => {
+    if (!state.historyOpen || activeIndex < 0) return;
+    document
+      .getElementById(`history-row-${activeIndex}`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [state.historyOpen, activeIndex, searchText]);
 
   useEffect(() => {
     if (clearDialogOpen) {
@@ -127,6 +139,7 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
   }
 
   function onPanelKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape" && !clearDialogOpen) {
       event.preventDefault();
       event.stopPropagation();
@@ -266,9 +279,17 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
             <p className="history-empty">{t("search.history.empty")}</p>
           ) : (
             <>
-              {entries.length === 0 && (
-                <p className="history-empty history-no-match" role="status">
-                  {t("search.history.search.noMatch")}
+              {/* Mounted before it has a text, so that the text is announced. */}
+              {searchable && (
+                <p
+                  className={
+                    entries.length === 0
+                      ? "history-empty history-no-match"
+                      : "sr-only"
+                  }
+                  role="status"
+                >
+                  {entries.length === 0 && t("search.history.search.noMatch")}
                 </p>
               )}
               <div
@@ -343,6 +364,11 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
               </span>
               <div className="history-actions">
                 {searchable && (
+                  <span id="search-history-search-hint" className="sr-only">
+                    {t("search.history.search.hint")}
+                  </span>
+                )}
+                {searchable && (
                   <label className="history-search">
                     <Icon name="search" />
                     <input
@@ -352,6 +378,7 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
                       placeholder={t("search.history.search.label")}
                       aria-label={t("search.history.search.label")}
                       aria-controls="search-history-list"
+                      aria-describedby="search-history-search-hint"
                       autoComplete="off"
                       spellCheck={false}
                       onChange={(event) => {

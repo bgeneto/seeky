@@ -8,7 +8,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, test } from "node:test";
 import { createElement } from "react";
-import { act, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { SearchHistoryEntry } from "../../src/api/desktop.ts";
@@ -742,6 +742,33 @@ describe("search in the history (SPEC-0014-R158)", () => {
       document.activeElement === screen.getByRole("listbox"),
       "the list has the focus",
     );
+  });
+
+  // SPEC-0014-R158
+  test("a_new_entry_brings_back_an_empty_history_search", async () => {
+    setKnownHistoryEnabled(true);
+    const { controller } = await mountSearchWithHistory(many(11));
+    const { user } = await openHistory();
+    await user.type(field()!, "needle 10{ArrowDown}{Delete}");
+    assert.equal(field(), null);
+
+    controller.setDraft("budget");
+    await act(async () => {
+      await controller.submit();
+    });
+    assert.equal(field()?.value, "");
+    assert.equal(shown().length, 11);
+    assert.equal(shown()[0], "budget");
+  });
+
+  // SPEC-0014-R158
+  test("escape_of_a_composition_keeps_the_history_open", async () => {
+    await mountSearchWithHistory(many(11));
+    await openHistory();
+    fireEvent.keyDown(field()!, { key: "Escape", isComposing: true });
+    assert.ok(field());
+    fireEvent.keyDown(field()!, { key: "Escape" });
+    assert.equal(field(), null);
   });
 });
 

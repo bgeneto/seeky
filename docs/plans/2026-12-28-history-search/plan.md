@@ -12,7 +12,7 @@
 - **Next:** nothing in the code. The pull request waits for its review and merge; the check in the application is in the maintainer queue.
 - **Work in progress:** none.
 - **Verify before continuing:** `npm run test:unit` in `apps/desktop`
-- **Notes for the next agent:** 0.8.0 waits for its test on `main`; whether this goes into 0.8.0 is the word of the maintainer.
+- **Notes for the next agent:** this goes into 0.8.0 (D1), so the test of the maintainer needs a build of `main` that has it.
 
 ## Context and goal
 
@@ -41,9 +41,10 @@ that the field below it does not move while the user types.
 ### Wave 1 — The field
 
 - [x] S1.1 The filter, the field, SPEC-0014-R158, the changelog, and the manual check in the queue
+- [x] S1.2 The findings of the review, and the changelog of 0.8.0 (D1)
 
 **Acceptance:** no field with 10 entries, a field with 11; parts of words in any order find the entry; the keyboard alone is enough.
-**Tests:** `history_search_matches_parts_of_words_in_any_order`, `history_search_shows_only_above_ten_entries`, `history_search_filters_the_list_without_the_engine`, `history_search_works_from_the_keyboard`, `deleting_a_match_keeps_the_history_search_usable`.
+**Tests:** `history_search_matches_parts_of_words_in_any_order`, `history_search_shows_only_above_ten_entries`, `history_search_filters_the_list_without_the_engine`, `history_search_works_from_the_keyboard`, `deleting_a_match_keeps_the_history_search_usable`, `a_new_entry_brings_back_an_empty_history_search`, `escape_of_a_composition_keeps_the_history_open`.
 
 ## Affected files and modules
 
@@ -63,7 +64,13 @@ None.
 
 ## Decisions
 
+### D1 — This goes into 0.8.0 (2026-12-28)
+
+- By: maintainer (bgeneto), in chat. The entry of the changelog is under 0.8.0.
+
 ## Log
 
 - 2026-12-28 — llm:claude-opus-5-6 — plan written, from a request of the maintainer.
 - 2026-12-28 — llm:claude-opus-5-6 — S1.1 landed with its tests. The component was looked at in a browser with invented entries, not in the application.
+- 2026-12-28 — llm:claude-opus-5-6 — S1.2 done. A review by a separate agent of the same model family found nothing blocking. Fixed: the old text came back
+  with the 11th entry, Escape of a composition closed the list, the selected row could be out of view, and two texts for screen readers.

@@ -193,6 +193,7 @@
   "search.history.error": "Não foi possível atualizar o histórico de busca.",
   "search.history.search.label": "Buscar no histórico",
   "search.history.search.noMatch": "Nenhuma busca encontrada.",
+  "search.history.search.hint": "Enter busca novamente com o primeiro resultado, e as setas vão para a lista.",
   "preview.kicker": "Pré-visualização",
   "preview.action.close": "Fechar pré-visualização",
   "preview.action.resize": "Redimensionar pré-visualização",

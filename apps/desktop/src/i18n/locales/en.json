@@ -193,6 +193,7 @@
   "search.history.error": "Could not update search history.",
   "search.history.search.label": "Search history",
   "search.history.search.noMatch": "No matching searches.",
+  "search.history.search.hint": "Enter searches again with the first match, and the arrow keys go to the list.",
   "preview.kicker": "Preview",
   "preview.action.close": "Close preview",
   "preview.action.resize": "Resize preview",
