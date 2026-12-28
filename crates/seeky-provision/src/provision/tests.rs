@@ -3283,7 +3283,14 @@ fn the_token_ends_the_wait_between_two_tries() {
         cancel.clone(),
         std::sync::atomic::AtomicUsize::new(0),
     ));
-    let provisioner = provisioner_over(&harness, source.clone(), sleeper.clone());
+    // One download at a time: with more, each of them asks once or not at all.
+    let mut config = ProvisionConfig::new(harness.directory.path(), BASE, APP_VERSION, "stable");
+    config.tuning.max_concurrency = 1;
+    let provisioner = Provisioner::open(config, source.clone(), harness.clock.clone())
+        .expect("the provisioner opens")
+        .with_test_manifest(harness.verified())
+        .with_free_space_probe(harness.free_space.clone())
+        .with_sleeper(sleeper.clone());
     let plan = harness.plan(&provisioner).expect("plan");
 
     let error = provisioner
