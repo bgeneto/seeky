@@ -274,7 +274,8 @@ away waits in both modes; the energy for 1,000 files does not rise in the defaul
 
 - [ ] S5.1 Final report on both modes against 0.7.9: time, power, energy, cores, S5, R3; I3 at full speed with the time of the default beside it (ADR-0126);
   the energy of the card against 4 efficient cores for text, once the engine keeps the card at work (ADR-0125, consequences)
-- [ ] S5.2 The checks that need other machines go to the maintainer queue: a processor with one class (AMD), a hybrid notebook on battery, Windows 10
+- [x] S5.2 The checks that need other machines go to the maintainer queue: a processor with one class (AMD), a hybrid notebook on battery, Windows 10
+  ([script](other-computers.md))
 
 **Acceptance:** each target is met, or reported as missed.
 **Tests:** none new.
@@ -434,3 +435,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — S4.8 done, SPEC-0006-R83 is Implemented: a commit can be read before the vector files are written, when the writer holds them open. A search in a folder goes by the file that SQLite names. The writer never uses the number of a passage again, so for passages this only guards the rule; `visual_units` could, but nothing writes them yet. 974 tests of `seeky-store` and `seeky-search` and 1,178 of `seeky-engine` pass. Not built: a condition variable instead of the sleep of 1 ms in `Store::read`, which would save at most 1 ms for each wait that is left.
 - 2026-12-27 — llm:claude-opus-5-6 — `modes.py` can run another build for one case, so that before and now take turns in one session. First look after S4.7 and S4.8, one run each on a computer that was not quiet: the model works in 87 % to 93 % of the time with text and PDF files, on the processor and on the card; with scans the lane draws for 7 % of the time. So S4.4 is worth its work. S4.3 and S4.5 wait for the measurement of S4.2.
 - 2026-12-27 — llm:claude-opus-5-6 — S4.4 done; SPEC-0009-R22 is Implemented. A second thread of the pass reads a page while the lane draws the next one, because the opened document belongs to the thread that draws. The default mode, memory pressure, and the limits of a pass keep one page at a time. A property test compares everything that is stored with and without it, over made-up files whose pages fail, panic, or are cancelled. First look, on a computer that was not quiet: 12 scans with 120 pages take 6 % to 11 % less time in most pairs of runs. A new picture is also hashed once instead of twice.
+- 2026-12-27 — llm:claude-opus-5-6 — S5.2 done: the three checks are in the maintainer queue, with one [script](other-computers.md) for all of them.
