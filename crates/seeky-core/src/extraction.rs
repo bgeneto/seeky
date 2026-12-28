@@ -1315,7 +1315,7 @@ pub struct OcrPageRecord {
 /// Which OCR engine produced a file's text (SPEC-0008-R23).
 ///
 /// WP-3.8 persists it per file (SPEC-0009's schema addition); this spec owns
-/// its content and the comparison rule that decides a re-OCR.
+/// its content. When a page is read again is the rule of SPEC-0009-R20.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OcrProvenance {
     /// Engine identifier, for example a manifest model id.
@@ -1326,19 +1326,6 @@ pub struct OcrProvenance {
     pub preprocessing_version: u32,
     /// Per-page records, so a changed page is identifiable.
     pub pages: Vec<OcrPageRecord>,
-}
-
-impl OcrProvenance {
-    /// Whether a file with this record must be re-transcribed by `active`.
-    ///
-    /// A difference in engine id, engine revision, or preprocessing version
-    /// requires a re-OCR (SPEC-0008-R23).
-    #[must_use]
-    pub fn requires_reocr(&self, active: &Self) -> bool {
-        self.engine_id != active.engine_id
-            || self.engine_revision != active.engine_revision
-            || self.preprocessing_version != active.preprocessing_version
-    }
 }
 
 /// Why an extraction stopped before the end of its source (ADR-0058).
@@ -2356,30 +2343,6 @@ mod tests {
             assert_eq!(entry.extension, entry.extension.to_ascii_lowercase());
             seen.push(entry.extension);
         }
-    }
-
-    // SPEC-0008-R23: a provenance change requires a re-OCR.
-    #[test]
-    fn provenance_change_requires_reocr_and_equal_provenance_does_not() {
-        let record = OcrProvenance {
-            engine_id: "pp-ocr".to_string(),
-            engine_revision: "r1".to_string(),
-            preprocessing_version: 1,
-            pages: vec![OcrPageRecord {
-                page: 2,
-                mean_confidence: Some(0.94),
-            }],
-        };
-        assert!(!record.clone().requires_reocr(&record));
-        let mut other = record.clone();
-        other.engine_revision = "r2".to_string();
-        assert!(record.requires_reocr(&other));
-        let mut other = record.clone();
-        other.preprocessing_version = 2;
-        assert!(record.requires_reocr(&other));
-        let mut other = record.clone();
-        other.engine_id = "other".to_string();
-        assert!(record.requires_reocr(&other));
     }
 
     // SPEC-0008-R23: the record keeps page granularity.

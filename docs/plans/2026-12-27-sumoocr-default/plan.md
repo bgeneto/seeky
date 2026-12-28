@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.5, then S1.4. S2.6, S2.7, S3.1, and the data of S3.3 are being worked on in parallel (they touch other files). S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S1.4. S2.6, S2.7, S3.1, and the data of S3.3 are being worked on in parallel (they touch other files). S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -134,7 +134,7 @@ recipe tool.
   only for a new model
 - [ ] S1.4 The whole way in one test of the engine: an index with scans gets another OCR model, restarts, and does nothing;
   then a new scan and a changed page are read by the new model
-- [ ] S1.5 SPEC-0008-R23 without the comparison; `requires_reocr` and its test go in the same commit
+- [x] S1.5 SPEC-0008-R23 without the comparison; `requires_reocr` and its test go in the same commit
 
 **Acceptance:** with another OCR model, no job is queued, no page is rendered or recognized, no row, passage, or vector changes.
 A changed preprocessing version still reads everything again. Each page names its own model.
@@ -335,6 +335,7 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — S1.5 done: SPEC-0008 v0.31 (delegated review: accepted), and the unused comparison is gone.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.3 done: a pass keeps every page that was read, whichever model read it. A row of a file that says
   less than its pages do is written again without a look at the pages: a reading that ended early with another model left such rows.
   `ocr_second_pass_over_an_unchanged_file_calls_no_engine` stated the old rule too and states the new one now.
