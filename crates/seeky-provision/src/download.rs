@@ -23,7 +23,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use seeky_core::{AssetEntry, AssetFile, AssetId};
+use seeky_core::{AssetEntry, AssetFile, AssetId, CancelToken};
 
 use crate::ProvisionError;
 use crate::cache::{AssetPaths, hash_file, remove_file_quietly};
@@ -143,6 +143,9 @@ pub(crate) struct DownloadContext<'a> {
     pub after_body: Option<&'a dyn Fn()>,
     /// The list of replaced packs, which is no source of a download.
     pub replaced: &'a [AssetEntry],
+    /// Ends the download before a request and in the waits between tries
+    /// (R50). The transport of such a download ends the reads.
+    pub cancel: Option<&'a CancelToken>,
 }
 
 impl DownloadContext<'_> {
@@ -179,11 +182,9 @@ impl DownloadContext<'_> {
 
         for attempt in 1..=attempts {
             if attempt > 1 {
-                let delay = self.retry.delay_ms(attempt - 1, self.jitter);
-                if delay > 0 {
-                    self.sleeper.sleep(Duration::from_millis(delay));
-                }
+                self.pause(self.retry.delay_ms(attempt - 1, self.jitter));
             }
+            self.still_wanted()?;
             let url = source_url(self.sources, attempt, file);
             match self.attempt(&url, asset, file, &temporary, sink) {
                 Ok(resumed) => {
@@ -204,6 +205,8 @@ impl DownloadContext<'_> {
                     }
                 }
                 Err(error) => {
+                    // What the token cut off is no fault of the source.
+                    self.still_wanted()?;
                     if !error.is_retryable() {
                         return Err(error);
                     }
@@ -213,6 +216,26 @@ impl DownloadContext<'_> {
         }
 
         Err(last_error.unwrap_or_else(|| ProvisionError::offline(Some(asset.id.clone()))))
+    }
+
+    fn still_wanted(&self) -> Result<(), ProvisionError> {
+        match self.cancel {
+            Some(cancel) if cancel.is_cancelled() => Err(ProvisionError::Cancelled),
+            _ => Ok(()),
+        }
+    }
+
+    /// Wait between two tries, in short pieces when a token can end the wait.
+    fn pause(&self, milliseconds: u64) {
+        let mut left = Duration::from_millis(milliseconds);
+        while !left.is_zero() && self.still_wanted().is_ok() {
+            let piece = match self.cancel {
+                Some(_) => left.min(Duration::from_millis(100)),
+                None => left,
+            };
+            self.sleeper.sleep(piece);
+            left -= piece;
+        }
     }
 
     /// One attempt: resume from the partial file and fill it to the declared
@@ -248,6 +271,7 @@ impl DownloadContext<'_> {
             if rounds > MAX_RANGE_ROUNDS {
                 return Err(ProvisionError::offline(Some(asset.id.clone())));
             }
+            self.still_wanted()?;
             let request = if offset == 0 {
                 GetRequest::whole()
             } else {
@@ -484,6 +508,7 @@ mod tests {
             paths,
             after_body: None,
             replaced: &[],
+            cancel: None,
         }
     }
 

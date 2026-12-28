@@ -1,6 +1,7 @@
-//! A new OCR pack reads a page before the old one goes (SPEC-0013-R49, ADR-0131):
-//! the whole engine over a real provisioner, with a made-up source of the
-//! downloads and made-up OCR packs.
+//! A new OCR pack reads a page before the old one goes, and a replaced pack in
+//! use is updated by itself (SPEC-0013-R49 and R50, ADR-0131): the whole engine
+//! over a real provisioner, with a made-up source of the downloads and made-up
+//! OCR packs.
 
 // The manifest of a test is named to the provisioner, which only a debug build
 // allows.
@@ -20,20 +21,23 @@ use seeky_core::{
 use seeky_engine::indexing::{
     DocumentRasterizers, FakeClock, OcrLane, OcrPassHooks, OcrRunConfig, ReconcileScope,
 };
-use seeky_engine::{Engine, OpenOcrPack, ProvisioningLink, StandIns};
+use seeky_engine::{Engine, OcrUpdate, OpenOcrPack, ProvisioningLink, StandIns};
 use seeky_provision::{
     GetRequest, GetResponse, HttpTransport, InstalledAssets, OcrPackProof, Proof, ProvisionConfig,
-    ProvisionOutcome, Provisioner, SystemClock, TargetProfile, TransportError,
+    ProvisionEvent, ProvisionEventSink, ProvisionOperation, ProvisionOutcome, Provisioner,
+    RetryPolicy, SystemClock, TargetProfile, TransportError,
 };
+use seeky_store::every_row;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const BASE: &str = "https://assets.example.invalid/stable";
+const LIMIT: Duration = Duration::from_secs(120);
 const OLD: &str = "old";
 const NEW: &str = "new";
 
@@ -162,15 +166,137 @@ impl OcrEngine for Pack {
 
 /// The source of the downloads: every file by its hash.
 #[derive(Default)]
-struct Source(Mutex<HashMap<String, Vec<u8>>>);
+struct Source {
+    files: Mutex<HashMap<String, Vec<u8>>>,
+    requests: Mutex<Vec<String>>,
+    offline: AtomicBool,
+    /// The body of one file waits here, once.
+    held: Mutex<Option<Held>>,
+}
+
+struct Held {
+    url: String,
+    reached: Sender<()>,
+    release: Receiver<()>,
+}
+
+/// A body that says that it is read, and gives nothing before the test lets it
+/// go or drops the other end.
+struct HeldBody {
+    reached: Sender<()>,
+    release: Option<Receiver<()>>,
+    body: Box<dyn std::io::Read + Send>,
+}
+
+impl std::io::Read for HeldBody {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(release) = self.release.take() {
+            let _ = self.reached.send(());
+            let _ = release.recv();
+        }
+        self.body.read(buffer)
+    }
+}
+
+impl Source {
+    fn url(bytes: &[u8]) -> String {
+        let sha256: [u8; 32] = Sha256::digest(bytes).into();
+        format!("{BASE}/{}", seeky_core::sha256_hex(&sha256))
+    }
+
+    /// Hold the download of the file with `bytes`. The first end says when it
+    /// is read; the second lets it go.
+    fn hold(&self, bytes: &[u8]) -> (Receiver<()>, Sender<()>) {
+        let (reached, at_source) = channel();
+        let (let_go, release) = channel();
+        *self.held.lock().unwrap() = Some(Held {
+            url: Self::url(bytes),
+            reached,
+            release,
+        });
+        (at_source, let_go)
+    }
+
+    /// What was asked for since the last call.
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut self.requests.lock().unwrap())
+    }
+}
 
 impl HttpTransport for Source {
     fn get(&self, url: &str, _request: GetRequest) -> Result<GetResponse, TransportError> {
-        let body = self.0.lock().unwrap().get(url).cloned();
-        Ok(match body {
-            Some(body) => GetResponse::from_bytes(200, body),
-            None => GetResponse::from_bytes(404, Vec::new()),
-        })
+        self.requests.lock().unwrap().push(url.to_owned());
+        if self.offline.load(Ordering::SeqCst) {
+            return Err(TransportError::Offline);
+        }
+        let Some(body) = self.files.lock().unwrap().get(url).cloned() else {
+            return Ok(GetResponse::from_bytes(404, Vec::new()));
+        };
+        let mut response = GetResponse::from_bytes(200, body);
+        let mut held = self.held.lock().unwrap();
+        if held.as_ref().is_some_and(|held| held.url == url)
+            && let Some(held) = held.take()
+        {
+            response.body = Box::new(HeldBody {
+                reached: held.reached,
+                release: Some(held.release),
+                body: response.body,
+            });
+        }
+        Ok(response)
+    }
+}
+
+/// What the interface hears of the installations.
+struct Events {
+    sent: Mutex<Vec<(&'static str, &'static str)>>,
+    ended: Sender<()>,
+    end: Mutex<Receiver<()>>,
+}
+
+impl Default for Events {
+    fn default() -> Self {
+        let (ended, end) = channel();
+        Self {
+            sent: Mutex::new(Vec::new()),
+            ended,
+            end: Mutex::new(end),
+        }
+    }
+}
+
+impl Events {
+    /// The events of the update so far.
+    fn of_the_update(&self) -> Vec<&'static str> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(operation, _)| *operation == "ocr_update")
+            .map(|(_, event)| *event)
+            .collect()
+    }
+
+    fn update_ended(&self) {
+        self.end
+            .lock()
+            .unwrap()
+            .recv_timeout(LIMIT)
+            .expect("the update ends");
+    }
+}
+
+impl ProvisionEventSink for Events {
+    fn send(&self, _event: ProvisionEvent) {}
+
+    fn send_for(&self, operation: ProvisionOperation, event: ProvisionEvent) {
+        self.sent
+            .lock()
+            .unwrap()
+            .push((operation.as_str(), event.as_str()));
+        if operation == ProvisionOperation::OcrUpdate && event == ProvisionEvent::OperationEnded {
+            let _ = self.ended.send(());
+        }
     }
 }
 
@@ -187,6 +313,7 @@ struct Computer {
     dir: TestDir,
     source: Arc<Source>,
     packs: Arc<Packs>,
+    events: Arc<Events>,
 }
 
 impl Computer {
@@ -195,6 +322,7 @@ impl Computer {
             dir: TestDir::new(name).expect("test folder"),
             source: Arc::new(Source::default()),
             packs: Arc::new(Packs::default()),
+            events: Arc::new(Events::default()),
         }
     }
 
@@ -204,8 +332,12 @@ impl Computer {
             .iter()
             .map(|(role, name, bytes)| {
                 let sha256: [u8; 32] = Sha256::digest(bytes).into();
-                let url = format!("{BASE}/{}", seeky_core::sha256_hex(&sha256));
-                self.source.0.lock().unwrap().insert(url, bytes.to_vec());
+                let url = Source::url(bytes);
+                self.source
+                    .files
+                    .lock()
+                    .unwrap()
+                    .insert(url, bytes.to_vec());
                 AssetFile {
                     role: *role,
                     path: format!("{id}/{name}"),
@@ -256,6 +388,22 @@ impl Computer {
         )
     }
 
+    fn runtime(&self, version: &str) -> AssetEntry {
+        let library = format!("made-up runtime {version}");
+        let mut runtime = self.asset(
+            &format!("runtime/example/{version}"),
+            AssetClass::Runtime,
+            &[(FileRole::RuntimeLib, "onnxruntime.dll", library.as_bytes())],
+        );
+        version.clone_into(&mut runtime.version);
+        runtime
+    }
+
+    /// Install what a build whose manifest names `assets` installs.
+    fn install(&self, assets: Vec<AssetEntry>) {
+        Self::apply(&self.provisioner(assets, Vec::new()));
+    }
+
     /// The provisioner of a build whose manifest names `assets`.
     fn provisioner(&self, assets: Vec<AssetEntry>, replaced: Vec<AssetEntry>) -> Provisioner {
         let manifest = AssetManifest {
@@ -276,6 +424,7 @@ impl Computer {
             "stable",
         );
         config.dev_manifest = Some(path);
+        config.tuning.retry = RetryPolicy::new(1, 0, 0);
         let provisioner = Provisioner::open(config, self.source.clone(), Arc::new(SystemClock))
             .expect("open the provisioner")
             .with_replaced_packs(replaced);
@@ -318,6 +467,13 @@ impl Computer {
 
     /// The application started after an update that names `assets`.
     fn start(&self, assets: Vec<AssetEntry>, old: &AssetEntry) -> Engine {
+        let engine = self.open();
+        self.attach(&engine, assets, old);
+        engine
+    }
+
+    /// The engine, before the provisioner is attached.
+    fn open(&self) -> Engine {
         let lane = Arc::new(OcrLane::production(
             OcrRunConfig::default(),
             Arc::new(DocumentRasterizers::new(None)),
@@ -341,14 +497,19 @@ impl Computer {
         engine.set_image_ocr(true).expect("images on");
         settle_class_changes(&engine);
         std::fs::create_dir_all(self.corpus()).unwrap();
-        let root = engine.add_root(&self.corpus()).expect("add the folder");
+        // A second start has the folder already.
+        if let Ok(root) = engine.add_root(&self.corpus()) {
+            engine
+                .set_root_watching(&root.id, false)
+                .expect("no watcher");
+        }
         engine
-            .set_root_watching(&root.id, false)
-            .expect("no watcher");
-        let link = Arc::new(ProvisioningLink::new(Arc::new(())));
+    }
+
+    fn attach(&self, engine: &Engine, assets: Vec<AssetEntry>, old: &AssetEntry) {
+        let link = Arc::new(ProvisioningLink::new(self.events.clone()));
         link.attach(Arc::new(self.provisioner(assets, vec![old.clone()])));
         engine.attach_provisioning(link);
-        engine
     }
 
     /// Add a scan of one page and say which model read it.
@@ -538,4 +699,402 @@ fn a_left_folder_of_a_replaced_pack_goes_when_the_provisioner_is_attached() {
     assert!(wait_until(|| !left.exists()));
     assert_eq!(computer.installed_pack(), computer.pack_dir(&new));
     engine.shutdown().expect("shutdown");
+}
+
+/// A computer that has the old pack and the runtime, and an update of the app
+/// that names another OCR pack.
+struct Replaced {
+    computer: Computer,
+    old: AssetEntry,
+    new: AssetEntry,
+    runtime: AssetEntry,
+}
+
+/// The files of the new pack, as the source names them.
+fn new_files() -> Vec<String> {
+    let mut files = vec![
+        Source::url(NEW.as_bytes()),
+        Source::url(format!("{NEW} rec").as_bytes()),
+    ];
+    files.sort();
+    files
+}
+
+impl Replaced {
+    fn new(name: &str) -> Self {
+        let computer = Computer::new(name);
+        let old = computer.pack(OLD);
+        let runtime = computer.runtime("1");
+        computer.install(vec![runtime.clone(), old.clone()]);
+        let new = computer.pack(NEW);
+        computer.source.asked();
+        Self {
+            computer,
+            old,
+            new,
+            runtime,
+        }
+    }
+
+    fn manifest(&self) -> Vec<AssetEntry> {
+        vec![self.runtime.clone(), self.new.clone()]
+    }
+
+    fn start(&self) -> Engine {
+        self.computer.start(self.manifest(), &self.old)
+    }
+
+    fn attach(&self, engine: &Engine) {
+        self.computer.attach(engine, self.manifest(), &self.old);
+    }
+
+    fn installed(&self) -> &'static str {
+        let folder = self.computer.installed_pack();
+        if folder == self.computer.pack_dir(&self.new) {
+            NEW
+        } else {
+            assert_eq!(folder, self.computer.pack_dir(&self.old));
+            OLD
+        }
+    }
+
+    fn updated(&self) {
+        self.computer.events.update_ended();
+    }
+
+    fn events(&self) -> Vec<&'static str> {
+        self.computer.events.of_the_update()
+    }
+}
+
+// SPEC-0013-R50
+#[test]
+fn a_replaced_ocr_pack_in_use_is_updated_after_the_start() {
+    let replaced = Replaced::new("ocr-update-start");
+    let engine = replaced.start();
+
+    replaced.updated();
+
+    assert_eq!(replaced.installed(), NEW);
+    assert!(!replaced.computer.pack_dir(&replaced.old).exists());
+    assert_eq!(engine.ocr_update(), OcrUpdate::None);
+    let events = replaced.events();
+    assert_eq!(events.first(), Some(&"operation_started"));
+    assert_eq!(events.last(), Some(&"operation_ended"));
+    assert!(events.contains(&"asset_installed"), "{events:?}");
+    assert_eq!(replaced.computer.scan_is_read_by(&engine, 0), NEW);
+    // The button after the update has been made.
+    replaced.computer.source.asked();
+    engine.update_ocr_pack().expect("nothing is left to do");
+    assert!(replaced.computer.source.asked().is_empty());
+    assert_eq!(replaced.events(), events);
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn turning_ocr_on_starts_the_waiting_update() {
+    let replaced = Replaced::new("ocr-update-on");
+    let engine = replaced.computer.open();
+    engine.set_ocr_enabled(false).expect("OCR off");
+    replaced.attach(&engine);
+    assert_eq!(engine.ocr_update(), OcrUpdate::None);
+    assert!(replaced.events().is_empty());
+
+    engine.set_ocr_enabled(true).expect("OCR on");
+    replaced.updated();
+
+    assert_eq!(replaced.installed(), NEW);
+    assert_eq!(replaced.computer.scan_is_read_by(&engine, 0), NEW);
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn a_failed_ocr_update_keeps_the_old_pack_and_waits_for_the_next_start() {
+    let replaced = Replaced::new("ocr-update-offline");
+    replaced
+        .computer
+        .source
+        .offline
+        .store(true, Ordering::SeqCst);
+    let engine = replaced.start();
+
+    replaced.updated();
+
+    assert_eq!(replaced.installed(), OLD);
+    assert_eq!(engine.ocr_update(), OcrUpdate::Waiting);
+    let events = replaced.events();
+    assert!(!events.contains(&"provision_failed"), "{events:?}");
+    assert_eq!(replaced.computer.scan_is_read_by(&engine, 0), OLD);
+    // OCR that is on already is not turned on.
+    engine.set_ocr_enabled(true).expect("OCR on");
+    assert_eq!(replaced.events(), events);
+    engine.shutdown().expect("shutdown");
+
+    replaced
+        .computer
+        .source
+        .offline
+        .store(false, Ordering::SeqCst);
+    let engine = replaced.start();
+    replaced.updated();
+
+    assert_eq!(replaced.installed(), NEW);
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn no_ocr_update_when_ocr_is_off_or_was_never_installed() {
+    let replaced = Replaced::new("ocr-update-off");
+    let engine = replaced.computer.open();
+    engine.set_ocr_enabled(false).expect("OCR off");
+    replaced.attach(&engine);
+    assert_eq!(engine.ocr_update(), OcrUpdate::None);
+    engine.update_ocr_pack().expect("nothing to do");
+    assert!(replaced.events().is_empty());
+    assert!(replaced.computer.source.asked().is_empty());
+    engine.shutdown().expect("shutdown");
+
+    let computer = Computer::new("ocr-update-never");
+    let old = computer.pack(OLD);
+    let runtime = computer.runtime("1");
+    computer.install(vec![runtime.clone()]);
+    let new = computer.pack(NEW);
+    computer.source.asked();
+    let engine = computer.start(vec![runtime, new], &old);
+    assert_eq!(engine.ocr_update(), OcrUpdate::None);
+    engine.update_ocr_pack().expect("nothing to do");
+    assert!(computer.events.of_the_update().is_empty());
+    assert!(computer.source.asked().is_empty());
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn an_ocr_update_waits_for_the_runtime_of_the_manifest() {
+    let mut replaced = Replaced::new("ocr-update-runtime");
+    // The update of the app names another runtime too.
+    replaced.runtime = replaced.computer.runtime("2");
+    let engine = replaced.start();
+    assert_eq!(engine.ocr_update(), OcrUpdate::None);
+    assert!(replaced.events().is_empty());
+    assert!(replaced.computer.source.asked().is_empty());
+    engine.shutdown().expect("shutdown");
+
+    replaced.computer.install(vec![replaced.runtime.clone()]);
+    let engine = replaced.start();
+    replaced.updated();
+
+    assert_eq!(replaced.installed(), NEW);
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn an_ocr_update_downloads_nothing_else() {
+    let replaced = Replaced::new("ocr-update-only");
+    let mut manifest = replaced.manifest();
+    manifest.push(replaced.computer.other_asset());
+    manifest.push(replaced.computer.asset(
+        "models/example/2",
+        AssetClass::EmbeddingModel,
+        &[(
+            FileRole::ModelJson,
+            "model.json",
+            b"another embedding model",
+        )],
+    ));
+    let engine = replaced.computer.start(manifest, &replaced.old);
+
+    replaced.updated();
+
+    let mut asked = replaced.computer.source.asked();
+    asked.sort();
+    assert_eq!(asked, new_files());
+    assert_eq!(replaced.installed(), NEW);
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn an_ocr_update_keeps_the_switches_of_the_user() {
+    let replaced = Replaced::new("ocr-update-switches");
+    let (at_source, let_go) = replaced.computer.source.hold(NEW.as_bytes());
+    let engine = replaced.start();
+    at_source.recv_timeout(LIMIT).expect("the download");
+    assert_eq!(replaced.computer.scan_is_read_by(&engine, 0), OLD);
+    engine.set_image_ocr(false).expect("images off");
+    settle_class_changes(&engine);
+    rest(&engine);
+    let data = config(&replaced.computer.dir).data_dir;
+    let before = every_row(&data).unwrap().tables;
+
+    let_go.send(()).expect("the download waits");
+    replaced.updated();
+    rest(&engine);
+
+    assert_eq!(replaced.installed(), NEW);
+    assert!(engine.ocr_enabled());
+    assert!(!engine.image_ocr());
+    // No job is queued, and nothing else changes.
+    assert_eq!(every_row(&data).unwrap().tables, before);
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn a_new_ocr_model_that_does_not_load_leaves_the_old_pack_and_is_not_downloaded_again() {
+    let replaced = Replaced::new("ocr-update-refused");
+    replaced.computer.packs.set(NEW, Behaves::DoesNotLoad);
+    let engine = replaced.start();
+    replaced.updated();
+    assert_eq!(replaced.installed(), OLD);
+    assert!(!replaced.computer.pack_dir(&replaced.new).exists());
+    assert_eq!(engine.ocr_update(), OcrUpdate::Waiting);
+    engine.shutdown().expect("shutdown");
+
+    replaced.computer.source.asked();
+    let events = replaced.events();
+    let engine = replaced.start();
+    assert_eq!(engine.ocr_update(), OcrUpdate::Waiting);
+    engine.set_ocr_enabled(false).expect("OCR off");
+    engine.set_ocr_enabled(true).expect("OCR on");
+    assert_eq!(replaced.events(), events);
+    assert!(replaced.computer.source.asked().is_empty());
+
+    // The button asks for it.
+    replaced.computer.packs.set(NEW, Behaves::Reads);
+    engine.update_ocr_pack().expect("the update");
+    assert_eq!(replaced.installed(), NEW);
+    assert_eq!(engine.ocr_update(), OcrUpdate::None);
+    assert_eq!(replaced.computer.scan_is_read_by(&engine, 0), NEW);
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn an_action_of_the_user_ends_the_download_of_the_ocr_update() {
+    let replaced = Replaced::new("ocr-update-ended");
+    let (at_source, _hangs) = replaced.computer.source.hold(NEW.as_bytes());
+    let engine = replaced.start();
+    at_source.recv_timeout(LIMIT).expect("the download");
+    assert_eq!(engine.ocr_update(), OcrUpdate::Running);
+
+    // The source still hangs.
+    engine.repair_assets().expect("the repair is not refused");
+    replaced.updated();
+
+    assert_eq!(replaced.installed(), OLD);
+    assert_eq!(engine.ocr_update(), OcrUpdate::Waiting);
+    let events = replaced.events();
+    assert!(!events.contains(&"provision_failed"), "{events:?}");
+    engine.shutdown().expect("shutdown");
+
+    let engine = replaced.start();
+    replaced.updated();
+    assert_eq!(replaced.installed(), NEW);
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn the_first_run_during_the_download_of_the_ocr_update_is_not_busy() {
+    let replaced = Replaced::new("ocr-update-first-run");
+    let (at_source, _hangs) = replaced.computer.source.hold(NEW.as_bytes());
+    let engine = replaced.start();
+    at_source.recv_timeout(LIMIT).expect("the download");
+
+    let outcome = engine.apply_first_run().expect("not refused as busy");
+
+    assert!(outcome.installed.contains(&replaced.new.id));
+    assert_eq!(replaced.installed(), NEW);
+    replaced.updated();
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn an_action_during_the_change_of_the_pack_waits_and_then_runs() {
+    let replaced = Replaced::new("ocr-update-change");
+    let (reached, proof_reached) = channel();
+    let (go, held) = channel();
+    *replaced.computer.packs.hold.lock().unwrap() = Some((reached, held));
+    let engine = replaced.start();
+    proof_reached.recv_timeout(LIMIT).expect("the proof");
+
+    std::thread::scope(|scope| {
+        let repair = scope.spawn(|| engine.repair_assets());
+        assert!(wait_until(|| engine.installations_waiting_for_test() == 1));
+        assert!(!repair.is_finished());
+        go.send(()).expect("the proof waits");
+        repair.join().expect("the repair ran").expect("not refused");
+    });
+
+    assert_eq!(replaced.installed(), NEW);
+    replaced.updated();
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn the_ocr_update_waits_for_another_installation() {
+    let replaced = Replaced::new("ocr-update-waits");
+    let other = replaced.computer.other_asset();
+    replaced.computer.install(vec![other.clone()]);
+    let mut manifest = replaced.manifest();
+    manifest.push(other.clone());
+    let engine = replaced.computer.open();
+    engine.set_ocr_enabled(false).expect("OCR off");
+    replaced.computer.attach(&engine, manifest, &replaced.old);
+    let notice = replaced.computer.pack_dir(&other).join("NOTICE");
+    std::fs::write(notice, b"damaged").expect("damage a file");
+    let (at_source, let_go) = replaced.computer.source.hold(b"made up");
+    replaced.computer.source.asked();
+
+    std::thread::scope(|scope| {
+        let repair = scope.spawn(|| engine.repair_assets());
+        at_source.recv_timeout(LIMIT).expect("the repair downloads");
+        engine.set_ocr_enabled(true).expect("OCR on");
+        assert_eq!(engine.ocr_update(), OcrUpdate::Running);
+        let_go.send(()).expect("the repair waits");
+        repair.join().expect("the repair ran").expect("repair");
+    });
+    replaced.updated();
+
+    // Beside a running installation it would have been refused.
+    assert_eq!(replaced.installed(), NEW);
+    assert_eq!(replaced.computer.source.asked()[0], Source::url(b"made up"));
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0013-R50
+#[test]
+fn the_end_of_the_app_ends_the_download_of_the_ocr_update() {
+    let replaced = Replaced::new("ocr-update-exit");
+    let (at_source, _hangs) = replaced.computer.source.hold(NEW.as_bytes());
+    let engine = replaced.start();
+    at_source.recv_timeout(LIMIT).expect("the download");
+
+    engine.shutdown().expect("shutdown while the source hangs");
+
+    replaced.updated();
+    assert_eq!(replaced.installed(), OLD);
+}
+
+/// Wait for idle lanes.
+fn rest(engine: &Engine) {
+    let control = engine.index_control();
+    assert!(
+        wait_until(|| {
+            control
+                .status()
+                .lanes
+                .iter()
+                .all(|lane| lane.pending == 0 && lane.in_flight == 0)
+        }),
+        "lanes did not settle: {:?}",
+        control.status()
+    );
 }

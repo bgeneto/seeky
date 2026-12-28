@@ -29,6 +29,7 @@
 
 mod bundle;
 mod cache;
+mod cancel;
 mod capability;
 mod download;
 mod error;
@@ -73,9 +74,9 @@ pub use notices::{
 };
 pub use provision::{
     AssetRepair, AssetRetention, BundleId, BundleOutcome, FreeSpaceProbe, Fs4FreeSpaceProbe,
-    InstalledSet, NoRetention, OcrPackProof, Proof, ProvisionConfig, ProvisionOutcome,
-    ProvisionPlan, ProvisionTuning, Provisioner, ProvisioningRecord, RecordAsset, RecordCapability,
-    RepairOffer, RepairOutcome, Replacement, StageTiming,
+    InstalledSet, NoRetention, OcrPackProof, OcrUpdateDue, Proof, ProvisionConfig,
+    ProvisionOutcome, ProvisionPlan, ProvisionTuning, Provisioner, ProvisioningRecord, RecordAsset,
+    RecordCapability, RepairOffer, RepairOutcome, Replacement, StageTiming,
 };
 pub use resolver::{InstalledAssets, onnxruntime_library_name};
 pub use selection::{

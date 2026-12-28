@@ -71,6 +71,10 @@ pub enum ProvisionEvent {
         /// Its new state.
         state: CapabilityState,
     },
+    /// An operation that no command of the app started has begun.
+    OperationStarted,
+    /// It has ended, whether it succeeded or not.
+    OperationEnded,
     /// A provisioning step failed.
     ProvisionFailed {
         /// The asset involved, when one was.
@@ -93,12 +97,14 @@ impl ProvisionEvent {
             Self::AssetInstalled { .. } => "asset_installed",
             Self::AssetSkipped { .. } => "asset_skipped",
             Self::CapabilityChanged { .. } => "capability_changed",
+            Self::OperationStarted => "operation_started",
+            Self::OperationEnded => "operation_ended",
             Self::ProvisionFailed { .. } => "provision_failed",
         }
     }
 }
 
-/// The user action that owns a stream of provisioning progress.
+/// The user action, or the update, that owns a stream of provisioning progress.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProvisionOperation {
     /// The default set shown in onboarding and Folders.
@@ -109,6 +115,8 @@ pub enum ProvisionOperation {
     Rerank,
     /// A repair of the installed assets.
     Repair,
+    /// The update of a replaced OCR pack (SPEC-0013-R50).
+    OcrUpdate,
 }
 
 impl ProvisionOperation {
@@ -119,6 +127,7 @@ impl ProvisionOperation {
             Self::Webgpu => "webgpu",
             Self::Rerank => "rerank",
             Self::Repair => "repair",
+            Self::OcrUpdate => "ocr_update",
         }
     }
 }

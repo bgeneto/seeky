@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S2.9 and S2.3, S2.10 and S2.4, S2.5, and beside them S3.5 (D7). The measurement of S3.3 starts again after S3.5. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S2.10 and S2.4, S2.5, and beside them S3.5 (D7). The measurement of S3.3 starts again after S3.5. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change --test ocr_pack_update`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -159,9 +159,9 @@ compares all rows). The two replaced tests state the rule that ADR-0129 ends; th
   interrupted start has left. Only a model that does not load or read while the runtime works is refused, not one that lacks memory
 - [x] S2.8 The old folder: when Windows holds a file of it, the change succeeds all the same, and a sweep at a later start removes it.
   The sweep takes only folders that the record does not name, of packs in the list of replaced packs and of a refused pack
-- [ ] S2.9 One installation at a time: an action of the user ends a download that runs by itself (the next start tries again) and
+- [x] S2.9 One installation at a time: an action of the user ends a download that runs by itself (the next start tries again) and
   waits only for the short change of the pack; the update waits for what the user started
-- [ ] S2.3 The update by itself: after the start and when OCR is turned on, under the conditions of ADR-0131, once for each start
+- [x] S2.3 The update by itself: after the start and when OCR is turned on, under the conditions of ADR-0131, once for each start
 - [ ] S2.10 The OCR part of the speed test can run alone, with the same guard, lock, and limits; no change for the whole test
 - [ ] S2.4 It runs once after a replacement, when the old model had a measurement
 - [ ] S2.5 The interface: the card for the first installation does not appear for a replaced pack; Settings shows the OCR pack as
@@ -290,6 +290,18 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Decisions
 
+### D9 — How an installation takes its turn (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- **The turn is in the engine** (`installations.rs`), in front of the lock of the provisioner, which still only refuses. An action of
+  the user waits and is never refused; the update starts only when nothing runs and nobody waits
+- **A source that hangs keeps nobody waiting.** The timeout of the transport is 60 s and covers a whole file, so a shorter one would
+  fail on slow lines. The requests and reads of the update run on a thread that is left behind when an action arrives; it ends with
+  the timeout. The download goes on from its part file at the next try
+- **The button is an action of the user.** Another action waits for its download, as for each other download today
+- **A failed update has a line in the log** and no event of a failure, because the interface shows nothing then (SPEC-0014-R157)
+- Revert: `installations.rs`, `engine/ocr_update.rs`, `cancel.rs` in `seeky-provision`
+
 ### D8 — What the proof and the sweep do in the corners (2026-12-27)
 
 - By: llm:claude-opus-5-6
@@ -364,6 +376,10 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — S2.9 and S2.3 done in one commit, because the tests of the one need the other; SPEC-0013-R50 is Implemented. An
+  engine with OCR on and a replaced pack downloads the new one after the start, proves it, and uses it, and an action of the user ends
+  that download within a moment, also when the source hangs (D9). The commit of S2.2 had left the check `inspection` red, because only
+  the tests near the change had run; the commit after it repaired that.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.2 and S2.8 done in one commit, because they were tested together; SPEC-0013-R49 is Implemented. A new OCR
   pack loads on the processor and reads the page of the speed test before the record names it, and the next pass uses it without a
   restart. A refused pack is noted in a file of its own with the version of the app. D8 has the corners.

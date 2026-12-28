@@ -11,6 +11,7 @@ use crate::indexing::{
     FileLaneExecutor, Governor, HostCpu, IndexControl, IndexerError, InstanceLock,
     InstanceLockError, PowerStatus, Scheduler, SchedulerConfig,
 };
+use crate::installations::Installations;
 use crate::meaning::{Meaning, QueryVector};
 use crate::provider::{
     ComponentWorkloads, ProviderEvents, ProviderRuntime, ProviderSettings, SessionDecision,
@@ -676,6 +677,10 @@ struct Inner {
     ocr_dir: RwLock<Option<PathBuf>>,
     /// The made-up OCR packs of a test.
     ocr_packs: Option<crate::OpenOcrPack>,
+    /// Who installs, repairs, or removes now (SPEC-0013-R50).
+    installations: Arc<Installations>,
+    /// Updates of the OCR pack that are under way.
+    ocr_updates: AtomicUsize,
     /// Dedicated single-thread preview worker (SPEC-0002-R64, R65, ADR-0084).
     preview: crate::preview::PreviewWorker,
 }
@@ -3593,6 +3598,13 @@ impl Engine {
         self.inner.ocr.config().clone()
     }
 
+    /// How many actions of the user wait for their turn to install.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn installations_waiting_for_test(&self) -> usize {
+        self.inner.installations.users_waiting()
+    }
+
     /// Override the manifest directory for tests that need a controlled model.
     #[doc(hidden)]
     #[allow(clippy::needless_pass_by_value)] // mirrors `open`
@@ -4168,6 +4180,8 @@ impl Engine {
             ocr_enabled: AtomicBool::new(ocr_enabled),
             ocr_dir: RwLock::new(None),
             ocr_packs,
+            installations: Arc::new(Installations::default()),
+            ocr_updates: AtomicUsize::new(0),
             preview: crate::preview::PreviewWorker::new(),
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
@@ -4573,9 +4587,14 @@ impl Engine {
         link.set_ocr_pack_proof(Arc::new(EngineOcrProof(Arc::downgrade(&self.inner))));
         // SPEC-0013-R49: what an earlier update could not remove goes now.
         let sweeping = Arc::clone(&link);
+        let installations = Arc::clone(&self.inner.installations);
         if let Err(error) = std::thread::Builder::new()
             .name("seeky-pack-sweep".into())
-            .spawn(move || sweeping.sweep_left_packs())
+            .spawn(move || {
+                if let Some(_turn) = installations.background(&CancelToken::new()) {
+                    sweeping.sweep_left_packs();
+                }
+            })
         {
             tracing::warn!(kind = ?error.kind(), "left OCR packs stay for now");
         }
@@ -4584,6 +4603,26 @@ impl Engine {
             Err(_) => tracing::warn!("provisioning link lock poisoned"),
         }
         self.notify_model_assets_changed();
+        // SPEC-0013-R50: once after each start.
+        ocr_update::start(&self.inner);
+    }
+
+    /// Where the update of a replaced OCR pack stands (SPEC-0014-R157).
+    #[must_use]
+    pub fn ocr_update(&self) -> OcrUpdate {
+        ocr_update::status(&self.inner)
+    }
+
+    /// The button that updates a replaced OCR pack now, also one that this
+    /// version of the app has refused (SPEC-0014-R157). Returns when the update
+    /// has ended, or at once when there is none to make.
+    ///
+    /// # Errors
+    ///
+    /// `ModelUnavailable` when no provisioner is attached, and the
+    /// provisioner's typed failure token when the update did not happen.
+    pub fn update_ocr_pack(&self) -> Result<()> {
+        ocr_update::now(&self.inner)
     }
 
     /// Clear any lazy-load failure cooldown, re-arm semantic jobs that failed
@@ -5651,7 +5690,7 @@ impl Engine {
                 flag_setting(enabled).to_owned(),
             )]))?
             .wait()?;
-        self.inner.ocr_enabled.store(enabled, Ordering::Release);
+        let was_enabled = self.inner.ocr_enabled.swap(enabled, Ordering::AcqRel);
         self.inner.ocr.set_enabled(enabled);
         if enabled {
             // Loading an engine searches for the files that wait for OCR; one
@@ -5663,6 +5702,9 @@ impl Engine {
                     tracing::warn!(error = %error, "OCR candidates were not queued");
                 }
                 self.inner.control.wake();
+            }
+            if !was_enabled {
+                ocr_update::start(&self.inner);
             }
         }
         Ok(enabled)
@@ -5820,6 +5862,7 @@ impl Engine {
         let link = provisioning(&self.inner).ok_or_else(|| {
             EngineError::ModelUnavailable("no provisioner is attached".to_string())
         })?;
+        let _turn = self.inner.installations.user();
         if !self
             .optional_packs()
             .iter()
@@ -5848,6 +5891,7 @@ impl Engine {
         let link = provisioning(&self.inner).ok_or_else(|| {
             EngineError::ModelUnavailable("no provisioner is attached".to_string())
         })?;
+        let _turn = self.inner.installations.user();
         if !self
             .optional_packs()
             .iter()
@@ -5879,6 +5923,7 @@ impl Engine {
         let link = provisioning(&self.inner).ok_or_else(|| {
             EngineError::ModelUnavailable("no provisioner is attached".to_string())
         })?;
+        let _turn = self.inner.installations.user();
         let pack = self
             .optional_packs()
             .into_iter()
@@ -5935,6 +5980,7 @@ impl Engine {
         let link = provisioning(&self.inner).ok_or_else(|| {
             EngineError::ModelUnavailable("no provisioner is attached".to_string())
         })?;
+        let _turn = self.inner.installations.user();
         let profile = self.first_run_profile();
         let plan = link
             .plan_default_set(&profile)
@@ -6020,6 +6066,7 @@ impl Engine {
         let link = provisioning(&self.inner).ok_or_else(|| {
             EngineError::ModelUnavailable("no provisioner is attached".to_string())
         })?;
+        let _turn = self.inner.installations.user();
         let sink = link.operation_sink(ProvisionOperation::Repair);
         let outcome = link
             .repair(&sink)
@@ -6064,6 +6111,7 @@ impl Engine {
         let link = provisioning(&self.inner).ok_or_else(|| {
             EngineError::ModelUnavailable("no provisioner is attached".to_string())
         })?;
+        let _turn = self.inner.installations.user();
         let pack = self
             .optional_packs()
             .into_iter()
@@ -7644,6 +7692,8 @@ impl Engine {
             }
         }
         self.inner.class_changes.stop();
+        // SPEC-0013-R50: a download that runs by itself ends; nothing waits.
+        self.inner.installations.close();
         // SPEC-0017-R11: the searches of the last window, before the lanes stop.
         self.inner.sessions.flush_search_summary();
         clear_refined_handoff(&self.inner);
@@ -9831,6 +9881,9 @@ fn attach_benchmark_context(
     };
     report.routing = routing;
 }
+
+mod ocr_update;
+pub use ocr_update::OcrUpdate;
 
 #[cfg(test)]
 mod exit_tests;

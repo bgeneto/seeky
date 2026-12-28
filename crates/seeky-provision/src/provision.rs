@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use seeky_core::{
-    AssetClass, AssetEntry, AssetId, AssetManifest, CapabilityFailure, CapabilityKind,
+    AssetClass, AssetEntry, AssetId, AssetManifest, CancelToken, CapabilityFailure, CapabilityKind,
     CapabilityState, DependencyLicense, FileRole, ProvisionCapabilities, ThirdPartyNotices,
     sha256_hex,
 };
@@ -31,6 +31,7 @@ use crate::cache::{
     InstalledAsset, InstalledFile, PreviousSet, ProvisionedMetadata, asset_digest, file_matches,
     relative_file_path, remove_asset_version,
 };
+use crate::cancel::Cancellable;
 use crate::capability::{
     SemanticParity, capability_for_class, derive_capabilities, publish_transitions,
 };
@@ -242,6 +243,14 @@ fn ocr_pack_of(plan: &ProvisionPlan) -> Option<&AssetEntry> {
         .iter()
         .chain(&plan.to_download)
         .find(|asset| asset.class == AssetClass::OcrPack)
+}
+
+/// An update of a replaced OCR pack that may run by itself (SPEC-0013-R50).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OcrUpdateDue {
+    /// This version of the app has refused the new pack, so only a user action
+    /// downloads it again.
+    pub refused: bool,
 }
 
 /// The result for one asset of a repair run (SPEC-0013-R12).
@@ -972,6 +981,23 @@ impl Provisioner {
         self.plan_optional_pack(manifest, profile, AssetClass::RerankerModel, "cpu")
     }
 
+    /// The update that is due (SPEC-0013-R50): the installed set names a
+    /// replaced OCR pack, and the ONNX Runtime of the manifest.
+    #[must_use]
+    pub fn ocr_update_due(&self, profile: &TargetProfile) -> Option<OcrUpdateDue> {
+        let new = self.replaced_by(AssetClass::OcrPack)?.successor;
+        let runtime = select_assets(&self.manifest()?, profile)
+            .selected
+            .into_iter()
+            .find(|asset| asset.class == AssetClass::Runtime)?;
+        self.installed_set()
+            .asset(&runtime.id)
+            .is_some_and(|installed| installed.version == runtime.version)
+            .then(|| OcrUpdateDue {
+                refused: self.is_refused(&new.id, &new.version),
+            })
+    }
+
     /// Plan one opt-in pack of the given class and provider.
     pub fn plan_optional_pack(
         &self,
@@ -1069,6 +1095,31 @@ impl Provisioner {
         plan: &ProvisionPlan,
         sink: &dyn ProvisionEventSink,
     ) -> Result<ProvisionOutcome, ProvisionError> {
+        self.apply_until(plan, sink, None)
+    }
+
+    /// [`Self::apply`] that `cancel` ends while it downloads: before a request,
+    /// in a request or a read, and in the waits between tries. Once every file is
+    /// verified, the change is made (SPEC-0013-R50).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::apply`], and `Cancelled`.
+    pub fn apply_cancellable(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+        cancel: &CancelToken,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        self.apply_until(plan, sink, Some(cancel))
+    }
+
+    fn apply_until(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+        cancel: Option<&CancelToken>,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
         // SPEC-0013-R25: refuse an asset the gate rejects before the lock, the
         // first request, or any write.
         self.check_licences(plan.to_download.iter().chain(plan.already_valid.iter()))?;
@@ -1088,7 +1139,11 @@ impl Provisioner {
             bytes: plan.required_bytes,
         });
         let now = self.clock.now_unix_s();
-        let installed = self.install_all(&ordered, sink, now)?;
+        let cancel = cancel.map(|cancel| {
+            let inner = Arc::clone(&self.transport);
+            (cancel, Cancellable::new(inner, cancel.clone()))
+        });
+        let installed = self.install_all(&ordered, sink, now, cancel.as_ref())?;
 
         // SPEC-0013-R49: before the record names it, a new OCR pack proves
         // itself. One that does not stays out of the set, and the old one in it.
@@ -1905,6 +1960,7 @@ impl Provisioner {
             paths: &self.paths,
             after_body,
             replaced: &self.replaced,
+            cancel: None,
         }
     }
 
@@ -1973,6 +2029,7 @@ impl Provisioner {
         assets: &[AssetEntry],
         sink: &dyn ProvisionEventSink,
         now: u64,
+        cancel: Option<&(&CancelToken, Cancellable)>,
     ) -> Result<Vec<(InstalledAsset, u64)>, ProvisionError> {
         let results: Mutex<Vec<Result<(InstalledAsset, u64), ProvisionError>>> =
             Mutex::new(Vec::new());
@@ -1987,7 +2044,7 @@ impl Provisioner {
                 results
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(self.install_one(asset, sink, now));
+                    .push(self.install_one(asset, sink, now, cancel));
             }
         } else {
             let next = AtomicUsize::new(0);
@@ -1999,7 +2056,7 @@ impl Provisioner {
                             let Some(asset) = assets.get(index) else {
                                 break;
                             };
-                            let outcome = self.install_one(asset, sink, now);
+                            let outcome = self.install_one(asset, sink, now, cancel);
                             results
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2038,11 +2095,16 @@ impl Provisioner {
         asset: &AssetEntry,
         sink: &dyn ProvisionEventSink,
         now: u64,
+        cancel: Option<&(&CancelToken, Cancellable)>,
     ) -> Result<(InstalledAsset, u64), ProvisionError> {
         let after_body = || {
             self.hit(CrashPoint::AfterDownload);
         };
-        let context = self.download_context_with(Some(&after_body));
+        let mut context = self.download_context_with(Some(&after_body));
+        if let Some((token, transport)) = cancel {
+            context.cancel = Some(token);
+            context.transport = transport;
+        }
         let directory = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
         let mut files = Vec::with_capacity(asset.files.len());
         let mut downloaded = 0_u64;

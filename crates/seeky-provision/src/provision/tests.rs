@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use seeky_core::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetManifest,
-    CapabilityKind, CapabilityState, CpuIsaLevel, FileRole, LicenseStatus, PlatformArch,
-    PlatformOs,
+    CancelToken, CapabilityKind, CapabilityState, CpuIsaLevel, FileRole, LicenseStatus,
+    PlatformArch, PlatformOs,
 };
 
 use super::*;
@@ -3145,6 +3145,179 @@ fn another_version_of_the_app_tries_a_refused_pack_again() {
     proof.now(Proof::Works);
     apply_the_first_run_set(&harness, &provisioner);
     assert!(!note.exists());
+}
+
+/// A source that hangs, either before it answers or in the body, until the test
+/// drops the other end.
+struct Hanging {
+    in_body: bool,
+    reached: Mutex<std::sync::mpsc::Sender<()>>,
+    release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+}
+
+struct HangingBody(Arc<Mutex<std::sync::mpsc::Receiver<()>>>);
+
+impl std::io::Read for HangingBody {
+    fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+        let _ = self.0.lock().expect("release").recv();
+        Ok(0)
+    }
+}
+
+impl HttpTransport for Hanging {
+    fn get(&self, _url: &str, _request: GetRequest) -> Result<GetResponse, TransportError> {
+        self.reached
+            .lock()
+            .expect("reached")
+            .send(())
+            .expect("told");
+        if !self.in_body {
+            let _ = self.release.lock().expect("release").recv();
+        }
+        let mut response = GetResponse::from_bytes(200, Vec::new());
+        response.body = Box::new(HangingBody(Arc::clone(&self.release)));
+        Ok(response)
+    }
+}
+
+/// A provisioner of the harness that asks `transport` and waits with `sleeper`.
+fn provisioner_over(
+    harness: &Harness,
+    transport: Arc<dyn HttpTransport>,
+    sleeper: Arc<dyn Sleeper>,
+) -> Provisioner {
+    let config = ProvisionConfig::new(harness.directory.path(), BASE, APP_VERSION, "stable");
+    Provisioner::open(config, transport, harness.clock.clone())
+        .expect("the provisioner opens")
+        .with_test_manifest(harness.verified())
+        .with_free_space_probe(harness.free_space.clone())
+        .with_sleeper(sleeper)
+}
+
+// SPEC-0013-R50: an action of the user ends a download that runs by itself, also
+// while the source hangs.
+#[test]
+fn a_hanging_download_ends_with_the_token() {
+    for in_body in [false, true] {
+        let harness = Harness::new();
+        let (reached, at_source) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let provisioner = provisioner_over(
+            &harness,
+            Arc::new(Hanging {
+                in_body,
+                reached: Mutex::new(reached),
+                release: Arc::new(Mutex::new(held)),
+            }),
+            harness.sleeper.clone(),
+        );
+        let plan = harness.plan(&provisioner).expect("plan");
+        let cancel = CancelToken::new();
+        let (done, ended) = std::sync::mpsc::channel();
+        let apply = {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                let result = provisioner.apply_cancellable(&plan, &(), &cancel);
+                done.send(()).expect("told");
+                result
+            })
+        };
+        at_source
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the request");
+
+        cancel.cancel();
+
+        ended
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the apply ends while the source hangs");
+        drop(release);
+        let error = apply.join().expect("apply").expect_err("cancelled");
+        assert_eq!(
+            error.kind(),
+            ProvisionErrorKind::Cancelled,
+            "body {in_body}"
+        );
+    }
+}
+
+// SPEC-0013-R50
+#[test]
+fn a_set_token_allows_no_request() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    let plan = harness.plan(&provisioner).expect("plan");
+    let cancel = CancelToken::new();
+    cancel.cancel();
+
+    let error = provisioner
+        .apply_cancellable(&plan, &(), &cancel)
+        .expect_err("cancelled");
+
+    assert_eq!(error.kind(), ProvisionErrorKind::Cancelled);
+    assert!(harness.requests().is_empty());
+}
+
+// SPEC-0013-R50
+#[test]
+fn the_token_ends_the_wait_between_two_tries() {
+    struct Offline(std::sync::atomic::AtomicUsize);
+    impl HttpTransport for Offline {
+        fn get(&self, _url: &str, _request: GetRequest) -> Result<GetResponse, TransportError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(TransportError::Offline)
+        }
+    }
+    /// Sets the token in its first wait, and counts the waits.
+    struct Cancelling(CancelToken, std::sync::atomic::AtomicUsize);
+    impl Sleeper for Cancelling {
+        fn sleep(&self, _delay: std::time::Duration) {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.0.cancel();
+        }
+    }
+    let harness = Harness::new();
+    let cancel = CancelToken::new();
+    let source = Arc::new(Offline(std::sync::atomic::AtomicUsize::new(0)));
+    let sleeper = Arc::new(Cancelling(
+        cancel.clone(),
+        std::sync::atomic::AtomicUsize::new(0),
+    ));
+    let provisioner = provisioner_over(&harness, source.clone(), sleeper.clone());
+    let plan = harness.plan(&provisioner).expect("plan");
+
+    let error = provisioner
+        .apply_cancellable(&plan, &(), &cancel)
+        .expect_err("cancelled");
+
+    assert_eq!(error.kind(), ProvisionErrorKind::Cancelled);
+    assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(sleeper.1.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// SPEC-0013-R50: once every file is verified, the change is made.
+#[test]
+fn a_token_that_is_set_during_the_proof_ends_nothing() {
+    struct Cancelling(CancelToken);
+    impl OcrPackProof for Cancelling {
+        fn check(&self, _new: &Path, _installed: &Path) -> Proof {
+            self.0.cancel();
+            Proof::Works
+        }
+    }
+    let mut harness = Harness::new();
+    let proof = ScriptedProof::answering(Proof::Works);
+    let (_, new, provisioner) = an_update_of_the_ocr_pack(&mut harness, &proof);
+    let cancel = CancelToken::new();
+    provisioner.set_ocr_pack_proof(Arc::new(Cancelling(cancel.clone())));
+    let plan = harness.plan(&provisioner).expect("plan");
+
+    provisioner
+        .apply_cancellable(&plan, &(), &cancel)
+        .expect("apply");
+
+    assert!(cancel.is_cancelled());
+    assert_eq!(recorded_ocr_pack(&harness), vec![new.id]);
 }
 
 #[test]
