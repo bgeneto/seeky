@@ -1,6 +1,6 @@
 # SumoOCR tiny becomes the OCR model, and nothing is read again
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** llm:claude-sonnet-5-6@revision-unavailable (delegated, ADR-0029; same-model-family limitation), 2026-12-27, with
   ADR-0129 and ADR-0131, after two rounds of changes; ADR-0130 as a proposal
@@ -11,12 +11,12 @@
 
 ## Current state
 
-- **Next:** the maintainer publishes the files ([`publishing.md`](publishing.md)) and merges the pull request of S4.1 (branch `plan/2026-12-27-sumoocr-default-manifest`); then S4.2
-  ([`update-check.md`](update-check.md)). Everything else is done. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** nothing in this plan. The asset release is public, the new model is the default in `main`, and the update is proved in the real app with the
+  files from GitHub ([`update-check.md`](update-check.md)). Users get it with the next version of the app, which the maintainer publishes. The manual look at
+  the card in **Settings › Optional packs** (S2.5) waits in the [maintainer queue](../maintainer-queue.md)
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change --test ocr_pack_update`
-- **Notes for the next agent:** S4.1 is not merged before the maintainer
-  has published the asset release (see "Order of landing").
+- **Notes for the next agent:** never delete the release `assets-stable-2026.12.11.1`; every version up to 0.7.9 downloads from it.
 
 ## Context and goal
 
@@ -222,7 +222,7 @@ of documents, tables, several columns, and the damage of real old scans beyond t
 - [x] S4.1 The manifest: the new pack instead of the old one, a new `manifest_id`, `committed_manifest.rs`, the golden notices, the
   size of the download in the user guide and on the site, README (scripts that OCR reads), and the changelog. A pull request of
   its own; it waits for the asset release
-- [ ] S4.2 The proof in the real app, apart from the user's own (own identifier): an installation with the old pack and an index with
+- [x] S4.2 The proof in the real app, apart from the user's own (own identifier): an installation with the old pack and an index with
   scans gets the new build and the new pack from the release. No page is read again, old text is found, a new scan is read by the
   new model, on the processor and on the card; and a new installation gets only the new pack
 
@@ -287,7 +287,7 @@ Waves 1 to 3 can be reverted alone, and Wave 1 changes no stored data. Wave 4 ca
 |---|---|---|---|---|
 | Q1 | When is the asset release published? | with the next app version; at once | after Wave 3, just before the next app version | S4.1 |
 
-Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
+Q1 is answered: at once. The maintainer authorized an agent to publish it on 2026-12-28.
 
 ## Decisions
 
@@ -386,6 +386,10 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-28 — llm:claude-opus-5-6 — S4.2 done, and with it the plan. With the maintainer's authorization the agent published `assets-stable-2026.12.28.1` (36 files; all of them
+  downloaded again without a login, and each has its SHA-256) and merged pull requests 260, 261, and 262. In the real app the new pack came from GitHub 2.6 seconds after the engine
+  opened, without a click; the rows of jobs, pages, passages, and vectors were the same before and after, so nothing was queued, read, or embedded again. New scans were read by the
+  new model on the processor and on the card, and a first installation got only the new pack. The table is in [`update-check.md`](update-check.md).
 - 2026-12-28 — llm:claude-opus-5-6 — The update was tried in the real app before the release, with the files on a server on the same computer: it works, without a click, without
   a network too, and no page was read again. The table is in [`update-check.md`](update-check.md). S4.2 stays open for the files on GitHub.
 - 2026-12-28 — llm:claude-opus-5-6 — S4.1 done, on a branch of its own that waits for the asset release. Of the nine packs only the one of OCR changes; its seven files have the hashes and sizes of the
