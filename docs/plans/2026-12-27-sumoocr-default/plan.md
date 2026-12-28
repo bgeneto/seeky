@@ -82,8 +82,8 @@ comparison, which SPEC-0009-R20 owns; the function `OcrProvenance::requires_reoc
 an older app refuse the file. So the app gets a second embedded list, `manifests/replaced.json`, with the full entries of the
 packs that the manifest no longer names. It starts empty, the tests put their own entries in, and S4.1 moves PP-OCRv6 tiny from the
 manifest into it. The notices, Repair, the list of packs, and the rebuild of the
-record from the files (`rebuild_from_cache`) look there too; a rebuild takes a replaced pack only when no complete pack of the manifest
-has its class. Nothing is ever downloaded from this list. When the files of a replaced
+record from the files (`rebuild_from_cache`) look there too; a rebuild takes the replaced pack when both are complete, because the new
+one is not proved then (D6). Nothing is ever downloaded from this list. When the files of a replaced
 pack are damaged, Repair offers the new pack in its place. An asset in neither list stays an error.
 
 **The update without a click (ADR-0131).** After the start, when OCR is on and the installed OCR pack is a replaced one, the app plans
@@ -148,8 +148,8 @@ compares all rows). The two replaced tests state the rule that ADR-0129 ends; th
 
 ### Wave 2 — A replaced pack is not an error
 
-- [ ] S2.1 SPEC-0012, SPEC-0013, and SPEC-0014 get one requirement each (delegated review), `Open` until the step
-  that brings its tests
+- [x] S2.1 The requirements (delegated review), `Open` until the step that brings their tests: SPEC-0013-R48 (the list), R49 (the proof),
+  and R50 (the update by itself), SPEC-0012-R72 (the measurement), SPEC-0014-R157 (the interface; R46 gets the exception)
 - [ ] S2.6 The list of replaced packs; the notices and the list of packs in Settings use it
 - [ ] S2.7 Repair and the rebuild of the record use it; a damaged replaced pack offers the new one
 - [ ] S2.2 The change of the pack without a restart and without a gap: the proof before the activation, then the loaded model is
@@ -165,7 +165,8 @@ compares all rows). The two replaced tests state the rule that ADR-0129 ends; th
 - [ ] S2.10 The OCR part of the speed test can run alone, with the same guard, lock, and limits; no change for the whole test
 - [ ] S2.4 It runs once after a replacement, when the old model had a measurement
 - [ ] S2.5 The interface: the card for the first installation does not appear for a replaced pack; Settings shows the OCR pack as
-  installed, being updated, or with an update that waits, with a button that also tries a refused pack again. en and pt. The user guide says what is downloaded and when
+  installed, being updated, or with an update that waits, with a button that also tries a refused pack again. en and pt. The user guide says what is downloaded and when,
+  and the sentence "Optional components download only when you choose to install them" (`settings.packs.note`) gets the exception
 
 **Acceptance:** with an old OCR pack, OCR on, and a manifest that names a new pack: OCR reads scans before, during, and after the
 download; the next pass after it uses the new model; the old folder is gone or goes at a later start; the switches of the user are
@@ -175,7 +176,7 @@ pack works, and no later start downloads it again. A click on another download o
 notices are complete and Repair finds no fault while the old pack is installed. An asset that neither list knows is still an error.
 **Tests:** `seeky-provision`: `notices_cover_a_replaced_pack`, `repair_checks_a_replaced_pack_by_its_recorded_hashes`,
 `a_damaged_replaced_pack_offers_the_new_one`, `a_rebuild_finds_a_replaced_pack`, `a_replaced_pack_is_never_downloaded`,
-`a_rebuild_prefers_the_pack_of_the_manifest`, `an_unknown_asset_without_a_replacement_is_still_refused`,
+`a_rebuild_takes_the_old_pack_while_the_new_one_is_not_proved`, `an_unknown_asset_without_a_replacement_is_still_refused`,
 `a_locked_folder_of_a_replaced_ocr_pack_does_not_fail_the_update`, `a_left_folder_of_a_replaced_pack_goes_at_a_later_start`;
 engine, with a transport that counts requests: `a_replaced_ocr_pack_in_use_is_updated_after_the_start`,
 `ocr_reads_with_the_old_pack_until_the_new_one_has_read_a_page`,
@@ -186,6 +187,7 @@ engine, with a transport that counts requests: `a_replaced_ocr_pack_in_use_is_up
 `no_ocr_update_when_ocr_is_off_or_was_never_installed`, `turning_ocr_on_starts_the_waiting_update`,
 `an_ocr_update_waits_for_the_runtime_of_the_manifest`, `an_ocr_update_downloads_nothing_else`,
 `an_ocr_update_keeps_the_switches_of_the_user`, `a_new_ocr_model_is_measured_once_when_the_old_one_was`,
+`a_waiting_ocr_measurement_runs_when_ocr_is_turned_on_or_at_the_next_start`,
 `the_new_ocr_pack_reads_the_next_pass_without_a_restart`; frontend unit tests of the card and of the three states in Settings.
 
 ### Wave 3 — The pack and its evidence
@@ -251,7 +253,7 @@ Public contracts (AGENTS.md §4.2):
 | `DefaultSetPlan` payload (`plan_first_run`, the card) | a replaced pack counts as installed, so the card does not appear for it | no card after the update |
 | Network | one download of the OCR pack after an update of the app, without a click, only with OCR on (ADR-0131) | described in the user guide |
 | `ocr_files`, `ocr_pages` | no change of the schema; a file can have pages of two models | the old rows count as they are |
-| Settings | one internal key for the id of a pack that failed its proof and the version of the app that tried it; `ocr.preprocessing_version` stays 1 | an old file loads as it is |
+| Settings | two internal keys: the id of a pack that failed its proof with the version of the app that tried it, and a measurement of OCR that waits (SPEC-0012-R72); `ocr.preprocessing_version` stays 1 | an old file loads as it is |
 
 An older app that opens an index of the new one still has the old rule. With the new pack installed it reads all pages of the old
 model again and can lose text in other scripts; with the old pack, it reads those of the new model again. Going back to an older
@@ -284,6 +286,14 @@ Waves 1 to 3 can be reverted alone, and Wave 1 changes no stored data. Wave 4 ca
 Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Decisions
+
+### D6 — Which pack does a rebuild of the record take when both are complete? (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: the pack of the manifest; the replaced one
+- Chosen: the replaced one. A proved change deletes the old folder, so when both are there, the new one is not proved, and OCR must work.
+  The update then finds the files of the new pack and only has to prove them. The plan said the opposite before; the reviewer found the gap
+- Revert: one condition in `rebuild_from_cache`
 
 ### D5 — Whoever used OCR before the update gets the new model without a click (2026-12-27)
 
@@ -325,6 +335,9 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — the maintainer asked in chat for all waves of this plan, without a merge into `main`. S2.1 done:
+  SPEC-0012 v0.22, SPEC-0013 v0.13, SPEC-0014 v0.57. The reviewer refused the first texts (six findings of one sentence each) and
+  accepted the corrected ones.
 - 2026-12-27 — llm:claude-opus-5-6 — the maintainer asked in chat for this wave, at the same time as Wave 4 of
   `2026-12-27-economical-and-full-speed-modes`. S1.1 done: SPEC-0009 v0.20. The reviewer refused the first text (it contradicted R40
   when no engine is installed, and three places still had the old rule) and accepted the corrected one. Next: S1.2.
