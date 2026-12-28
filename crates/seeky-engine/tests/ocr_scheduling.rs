@@ -125,6 +125,9 @@ impl OcrPageSource for FakePages {
     }
 }
 
+/// What a test does inside the reading of a page; `true` fails the page.
+type OnRead = Arc<dyn Fn(u32, &CancelToken) -> bool + Send + Sync>;
+
 /// A counting OCR engine. `rgb[0]` selects the page's text; a blank page has
 /// none; `fail_on` returns a runtime error.
 struct FakeEngine {
@@ -133,6 +136,7 @@ struct FakeEngine {
     languages: Vec<String>,
     blank: Vec<u32>,
     fail_on: Option<u32>,
+    on_read: Option<OnRead>,
     provider: Mutex<ProviderKind>,
 }
 
@@ -147,6 +151,7 @@ impl FakeEngine {
             languages: vec!["pt".into(), "en".into()],
             blank: Vec::new(),
             fail_on: None,
+            on_read: None,
             provider: Mutex::new(ProviderKind::Cpu),
         }
     }
@@ -183,10 +188,11 @@ impl OcrEngine for FakeEngine {
         };
         let page = u32::from(*bytes.first().unwrap_or(&0));
         self.calls.lock().expect("calls").push(page);
+        let failed = self.on_read.as_ref().is_some_and(|hook| hook(page, cancel));
         if cancel.is_cancelled() {
             return Err(InferError::Cancelled);
         }
-        if self.fail_on == Some(page) {
+        if failed || self.fail_on == Some(page) {
             return Err(InferError::NonFiniteOutput);
         }
         if self.blank.contains(&page) {
@@ -2245,4 +2251,337 @@ fn a_page_without_readable_text_is_read_again() {
     finished(harness.run_with(1, &[1, 2], &[0, 0], Some("en"), &source, &store));
     assert!(store.writes().is_empty());
     assert!(source.rendered().is_empty());
+}
+
+// SPEC-0009-R22: the pages of a full-speed pass, whose next one is drawn while
+// the engine reads.
+
+/// A harness at full speed, or in `mode`'s mode, over an engine with a hook.
+fn harness_reading(
+    config: OcrRunConfig,
+    mode: Arc<dyn Fn() -> GovernorMode + Send + Sync>,
+    on_read: OnRead,
+) -> (Harness, Arc<FakeEngine>) {
+    let engine = Arc::new(FakeEngine {
+        on_read: Some(on_read),
+        ..FakeEngine::new()
+    });
+    let loaded = Arc::clone(&engine);
+    let loader: EngineLoader = Arc::new(move || Some(Arc::clone(&loaded) as Arc<dyn OcrEngine>));
+    let harness = Harness::with_mode_hooks(
+        config,
+        OcrAvailability::Ready,
+        mode,
+        OcrPassHooks::default(),
+        Some(loader),
+    );
+    (harness, engine)
+}
+
+/// A mode that a test can change.
+type Mode = Arc<Mutex<GovernorMode>>;
+
+fn switched(mode: &Mode) -> Arc<dyn Fn() -> GovernorMode + Send + Sync> {
+    let mode = Arc::clone(mode);
+    Arc::new(move || *mode.lock().expect("mode"))
+}
+
+/// Where each page was read, and which pages were drawn before the reading of
+/// the page before them had ended.
+#[derive(Default)]
+struct Seen {
+    read: Mutex<Vec<u32>>,
+    readers: Mutex<Vec<(u32, bool)>>,
+    drawn_ahead: Mutex<Vec<u32>>,
+}
+
+/// Pages 1 to 5 through a pass that records what runs beside what. `on_read` is
+/// called while the reading of a page lasts. A page that is read on a thread of
+/// its own lasts until the next page is drawn, so that the two meet.
+fn five_pages(
+    mode: &Mode,
+    pressure: bool,
+    on_read: impl Fn(u32) + Send + Sync + 'static,
+) -> (Vec<(u32, bool)>, Vec<u32>, OcrFinished) {
+    let seen = Arc::new(Seen::default());
+    let caller = std::thread::current().id();
+    let (drawn, next_drawn) = std::sync::mpsc::channel::<u32>();
+    let next_drawn = Mutex::new(next_drawn);
+    let (harness, _) = harness_reading(OcrRunConfig::default(), switched(mode), {
+        let seen = Arc::clone(&seen);
+        Arc::new(move |page, _| {
+            let elsewhere = std::thread::current().id() != caller;
+            seen.readers
+                .lock()
+                .expect("readers")
+                .push((page, elsewhere));
+            on_read(page);
+            if elsewhere && page < 5 {
+                let next_drawn = next_drawn.lock().expect("drawn");
+                let limit = std::time::Duration::from_secs(30);
+                while next_drawn.recv_timeout(limit).expect("the next page") <= page {}
+            }
+            seen.read.lock().expect("read").push(page);
+            false
+        })
+    });
+    harness.pressure.0.store(pressure, Ordering::SeqCst);
+    let source = FakePages::new().on_page({
+        let seen = Arc::clone(&seen);
+        Arc::new(move |page| {
+            if page > 1 && !seen.read.lock().expect("read").contains(&(page - 1)) {
+                seen.drawn_ahead.lock().expect("drawn").push(page);
+            }
+            let _ = drawn.send(page);
+        })
+    });
+    let outcome = finished(harness.run_with(
+        1,
+        &[1, 2, 3, 4, 5],
+        &[0; 5],
+        Some("en"),
+        &source,
+        &FakeStore::default(),
+    ));
+    let readers = seen.readers.lock().expect("readers").clone();
+    let ahead = seen.drawn_ahead.lock().expect("drawn").clone();
+    (readers, ahead, outcome)
+}
+
+// SPEC-0009-R22: the engine is held inside a page until the next one is drawn.
+#[test]
+fn full_speed_reads_two_pages_ahead() {
+    let mode = Mode::new(Mutex::new(GovernorMode::FullSpeed));
+    let (readers, beside, outcome) = five_pages(&mode, false, |_| {});
+
+    assert_eq!(
+        readers,
+        [(1, true), (2, true), (3, true), (4, true), (5, false)],
+        "each page but the last is read while the next is drawn"
+    );
+    assert_eq!(beside, [2, 3, 4, 5]);
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 5 });
+    assert_eq!(outcome.in_flight_high, 2);
+}
+
+// SPEC-0009-R22: after full speed, the pages are drawn and read one after the
+// other again.
+#[test]
+fn leaving_full_speed_ends_the_extra_workers() {
+    let mode = Mode::new(Mutex::new(GovernorMode::FullSpeed));
+    let leaving = Arc::clone(&mode);
+    let (readers, beside, outcome) = five_pages(&mode, false, move |page| {
+        if page == 2 {
+            *leaving.lock().expect("mode") = GovernorMode::Default;
+        }
+    });
+
+    assert_eq!(
+        readers,
+        [(1, true), (2, true), (3, false), (4, false), (5, false)]
+    );
+    assert_eq!(
+        beside,
+        [2, 3],
+        "page 3 was on its way when the mode changed"
+    );
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 5 });
+}
+
+// SPEC-0009-R22, R26: under memory pressure no second picture is made ahead.
+#[test]
+fn memory_pressure_stops_the_drawing_ahead() {
+    let mode = Mode::new(Mutex::new(GovernorMode::FullSpeed));
+    let (readers, beside, outcome) = five_pages(&mode, true, |_| {});
+
+    assert!(
+        readers.iter().all(|&(_, elsewhere)| !elsewhere),
+        "{readers:?}"
+    );
+    assert!(beside.is_empty(), "{beside:?}");
+    assert_eq!(outcome.in_flight_high, 1);
+}
+
+// SPEC-0009-R22, R32: a page that the cap of the pass would stop is not drawn.
+#[test]
+fn the_cap_of_a_pass_stops_the_drawing_ahead() {
+    let config = OcrRunConfig {
+        max_pages_per_pass: 2,
+        ..OcrRunConfig::default()
+    };
+    let (harness, engine) = harness_reading(
+        config,
+        steady(GovernorMode::FullSpeed),
+        Arc::new(|_, _| false),
+    );
+    let source = FakePages::new();
+    let outcome = finished(harness.run_with(
+        1,
+        &[1, 2, 3, 4],
+        &[0; 4],
+        Some("en"),
+        &source,
+        &FakeStore::default(),
+    ));
+    assert_eq!(source.rendered(), [1, 2]);
+    assert_eq!(engine.calls(), [1, 2]);
+    assert_eq!(outcome.summary.pages_deferred, 2);
+}
+
+/// How one page of a made-up file goes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Fate {
+    /// Its stored text counts.
+    Stored,
+    /// Its stored picture is of another version of the file and still the same.
+    SamePicture,
+    /// The same, and the picture changed.
+    ChangedPicture,
+    Text,
+    Empty,
+    EngineFails,
+    RenderFails,
+    Timeout,
+    TooLarge,
+    DrawPanics,
+    Unreadable,
+    CancelledInTheRead,
+    PausedInTheRead,
+}
+
+struct Fated {
+    fates: Vec<Fate>,
+    drawn: Mutex<Vec<u32>>,
+}
+
+impl OcrPageSource for Fated {
+    fn page(&self, page: u32) -> Result<PageImage, RasterError> {
+        self.drawn.lock().expect("drawn").push(page);
+        match self.fates[page as usize - 1] {
+            Fate::RenderFails => Err(RasterError::Render),
+            Fate::Timeout => Err(RasterError::Timeout),
+            Fate::TooLarge => Err(RasterError::TooLarge),
+            Fate::DrawPanics => panic!("the reader of a page panics"),
+            Fate::Unreadable => Err(RasterError::Unreadable(std::io::ErrorKind::NotFound)),
+            _ => Ok(page_image(page)),
+        }
+    }
+}
+
+/// One pass over pages of these fates: how it ended, what it stored, and the
+/// pages that it read and drew.
+fn pass_over(fates: &[Fate], cap: u32, mode: GovernorMode) -> (String, String, Vec<u32>, Vec<u32>) {
+    let pages: Vec<u32> = (1..=u32::try_from(fates.len()).expect("few pages")).collect();
+    let fate = {
+        let fates = fates.to_vec();
+        move |page: u32| fates[page as usize - 1]
+    };
+    let mode = Mode::new(Mutex::new(mode));
+    let on_read: OnRead = Arc::new({
+        let (fate, mode) = (fate.clone(), Arc::clone(&mode));
+        move |page, cancel| {
+            match fate(page) {
+                Fate::CancelledInTheRead => cancel.cancel(),
+                Fate::PausedInTheRead => *mode.lock().expect("mode") = GovernorMode::Paused,
+                _ => {}
+            }
+            fate(page) == Fate::EngineFails
+        }
+    });
+    let engine = Arc::new(FakeEngine {
+        on_read: Some(on_read),
+        blank: pages
+            .iter()
+            .copied()
+            .filter(|&page| fate(page) == Fate::Empty)
+            .collect(),
+        ..FakeEngine::new()
+    });
+    let loaded = Arc::clone(&engine);
+    let harness = Harness::with_mode_hooks(
+        OcrRunConfig {
+            max_pages_per_pass: cap,
+            ..OcrRunConfig::default()
+        },
+        OcrAvailability::Ready,
+        switched(&mode),
+        OcrPassHooks::default(),
+        Some(Arc::new(move || {
+            Some(Arc::clone(&loaded) as Arc<dyn OcrEngine>)
+        })),
+    );
+    let rows: Vec<RawOcrPageRow> = pages
+        .iter()
+        .filter_map(|&page| {
+            let row = page_row(page, raster_of(page), 20);
+            let old = RawOcrPageRow {
+                source: Some(CHANGED),
+                ..row.clone()
+            };
+            match fate(page) {
+                Fate::Stored => Some(row),
+                Fate::SamePicture => Some(old),
+                Fate::ChangedPicture => Some(RawOcrPageRow {
+                    raster_sha256: vec![4; 32],
+                    ..old
+                }),
+                _ => None,
+            }
+        })
+        .collect();
+    let store = FakeStore::with_provenance(provenance_row(pages.len() as i64), rows);
+    let source = Fated {
+        fates: fates.to_vec(),
+        drawn: Mutex::new(Vec::new()),
+    };
+    let cancel = CancelToken::new();
+    let mut outcome = harness.pass.run(OcrPassRequest {
+        file_id: 1,
+        pages: &pages,
+        chars_per_page: &vec![0; pages.len()],
+        language: Some("en"),
+        source: &source,
+        store: &store,
+        cancel: &cancel,
+    });
+    if let OcrOutcome::Finished(finished) = &mut outcome {
+        finished.in_flight_high = 0;
+    }
+    let drawn = source.drawn.lock().expect("drawn").clone();
+    (
+        format!("{outcome:?}"),
+        format!("{:?}", store.writes()),
+        engine.calls(),
+        drawn,
+    )
+}
+
+fn any_fate() -> impl proptest::strategy::Strategy<Value = Fate> {
+    use Fate::*;
+    // The ends of a pass come less often, so that most files are read far.
+    proptest::prop_oneof![
+        3 => proptest::sample::select(vec![Stored, SamePicture, ChangedPicture, Text, Text, Empty]),
+        2 => proptest::sample::select(vec![
+            EngineFails, RenderFails, Timeout, TooLarge, DrawPanics,
+        ]),
+        1 => proptest::sample::select(vec![Unreadable, CancelledInTheRead, PausedInTheRead]),
+    ]
+}
+
+proptest::proptest! {
+    // SPEC-0009-R22: drawing ahead changes when a page is drawn and nothing else.
+    #[test]
+    fn a_pass_that_draws_ahead_stores_what_one_that_does_not_stores(
+        fates in proptest::collection::vec(any_fate(), 1..9),
+        cap in 1_u32..9,
+    ) {
+        let one_by_one = pass_over(&fates, cap, GovernorMode::Default);
+        let ahead = pass_over(&fates, cap, GovernorMode::FullSpeed);
+        proptest::prop_assert_eq!(&ahead.0, &one_by_one.0, "the outcome");
+        proptest::prop_assert_eq!(&ahead.1, &one_by_one.1, "what was stored");
+        proptest::prop_assert_eq!(&ahead.2, &one_by_one.2, "the pages read");
+        // At most one picture is made that no turn comes for.
+        proptest::prop_assert!(ahead.3.starts_with(&one_by_one.3), "{:?}", ahead.3);
+        proptest::prop_assert!(ahead.3.len() <= one_by_one.3.len() + 1, "{:?}", ahead.3);
+    }
 }
