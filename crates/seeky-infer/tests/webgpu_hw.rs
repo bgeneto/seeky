@@ -142,7 +142,7 @@ fn explicit_webgpu_adapter_runs_on_selected_gpu() {
     drop(embedder);
     let report = registry
         .benchmark_providers(
-            &temp,
+            Some(&temp),
             env_path("SEEKY_RERANK_DIR").as_deref(),
             env_path("SEEKY_OCR_DIR").as_deref(),
             0.1,
@@ -513,7 +513,12 @@ fn webgpu_quick_benchmark_measures_and_persists_all_three_models() {
     )
     .expect("initialize ONNX Runtime");
     let report = registry
-        .benchmark_providers(&model_dir, rerank_dir.as_deref(), ocr_dir.as_deref(), 0.15)
+        .benchmark_providers(
+            Some(&model_dir),
+            rerank_dir.as_deref(),
+            ocr_dir.as_deref(),
+            0.15,
+        )
         .expect("quick provider benchmark");
     eprintln!("quick benchmark report: {report:#?}");
     assert!(!report.components.is_empty());

@@ -179,6 +179,8 @@ pub(crate) fn write_ocr_dir(root: &TestDir, manifest: &serde_json::Value) -> Pat
 #[derive(Clone, Copy)]
 enum DetScript {
     TwoBars,
+    /// Enough lines for the page of the speed test.
+    ManyBars,
     Blank,
 }
 
@@ -192,10 +194,16 @@ fn fake_detector(script: DetScript) -> FakeRunner {
                 _ => (0, 0),
             };
             let mut map = vec![0.0f32; width * height];
-            if matches!(script, DetScript::TwoBars) {
-                for (top, bottom, left, right) in
-                    [(0.55, 0.65, 0.10, 0.80), (0.15, 0.25, 0.10, 0.60)]
-                {
+            let bars = match script {
+                DetScript::TwoBars => vec![(0.55, 0.65, 0.10, 0.80), (0.15, 0.25, 0.10, 0.60)],
+                DetScript::ManyBars => (0..12)
+                    .map(|bar| f64::from(bar) * 0.075 + 0.05)
+                    .map(|top| (top, top + 0.02, 0.10, 0.80))
+                    .collect(),
+                DetScript::Blank => Vec::new(),
+            };
+            {
+                for &(top, bottom, left, right) in &bars {
                     let rows = (height as f64 * top) as usize..(height as f64 * bottom) as usize;
                     for y in rows {
                         let cols = (width as f64 * left) as usize..(width as f64 * right) as usize;
@@ -295,6 +303,22 @@ fn content_recognizer(class_count: usize) -> FakeRunner {
                 &outputs[0].name,
                 vec![rows, FAKE_FRAMES, class_count],
                 encoded,
+            )])
+        }),
+    )
+}
+
+/// Fake recognizer that reads the same text in every line, as often as asked.
+fn steady_recognizer() -> FakeRunner {
+    FakeRunner::new(
+        ProviderKind::Cpu,
+        Workload::Indexing,
+        Box::new(|inputs: &[NamedTensor], outputs: &[TensorSpec]| {
+            let rows = inputs[0].shape.first().copied().unwrap_or(1);
+            Ok(vec![NamedTensor::f32(
+                &outputs[0].name,
+                vec![rows, FAKE_FRAMES, classes()],
+                encode_frames("AB", 0.9, classes()).repeat(rows),
             )])
         }),
     )
@@ -1317,4 +1341,59 @@ fn ocr_non_cpu_rec_probe_failure_falls_back_to_cpu() {
         engine.descriptor().expect("descriptor").provider,
         ProviderKind::Cpu
     );
+}
+
+// SPEC-0012-R72: the OCR part of the speed test asks for no session of another
+// model and leaves the records of the others.
+#[test]
+fn the_ocr_speed_test_loads_no_other_model() {
+    let root = TestDir::new("ocr-speed-test");
+    let dir = write_ocr_dir(&root, &ocr_manifest_value());
+    let factory = Arc::new(FakeFactory::new(|spec: &SessionSpec| {
+        Ok(Box::new(if spec.file.ends_with("det.onnx") {
+            fake_detector(DetScript::ManyBars)
+        } else {
+            steady_recognizer()
+        }) as Box<dyn SessionRunner>)
+    }));
+    let registry = registry(&root, Arc::clone(&factory));
+    let of_the_text_model = seeky_core::WorkloadMeasurement {
+        schema_version: seeky_core::MEASUREMENT_SCHEMA_VERSION,
+        provider: seeky_core::ProviderId::cpu(),
+        workload: Workload::Query,
+        model_revision: "text-r1".into(),
+        variant_id: "fp32-cpu".into(),
+        ort_version: registry.ort_version().into(),
+        device_fingerprint: registry.device_fingerprint().into(),
+        driver_version: None,
+        metric: seeky_core::WorkloadMetric::QueryLatency {
+            p50_us: 1,
+            p95_us: 1,
+        },
+        peak_rss_bytes: None,
+        energy: seeky_core::EnergySample {
+            microjoules_per_item: None,
+        },
+        measured_at_unix_s: 1,
+        spread: None,
+        samples: 3,
+        capped: false,
+    };
+    registry
+        .record_measurement(of_the_text_model.clone())
+        .expect("record");
+
+    let report = registry
+        .benchmark_providers(None, None, Some(&dir), 0.2)
+        .expect("speed test");
+
+    let measured: Vec<_> = report.components.iter().map(|c| c.component).collect();
+    assert_eq!(measured, [seeky_core::BenchmarkComponentKind::Ocr]);
+    assert!(report.embedder_winners.is_none());
+    for spec in factory.specs() {
+        assert!(spec.file.ends_with("det.onnx") || spec.file.ends_with("rec.onnx"));
+    }
+    let records = registry.provider_measurements().records;
+    assert!(records.contains(&of_the_text_model));
+    assert!(records.iter().any(|r| r.model_revision == "det1-rec1"));
 }

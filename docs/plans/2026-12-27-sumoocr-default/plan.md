@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S2.10 and S2.4, and beside them the measurement of S3.3, which starts again with S3.5 in both programs. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S2.4, and beside it the measurement of S3.3, which runs again with S3.5 in both programs. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change --test ocr_pack_update`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -162,7 +162,7 @@ compares all rows). The two replaced tests state the rule that ADR-0129 ends; th
 - [x] S2.9 One installation at a time: an action of the user ends a download that runs by itself (the next start tries again) and
   waits only for the short change of the pack; the update waits for what the user started
 - [x] S2.3 The update by itself: after the start and when OCR is turned on, under the conditions of ADR-0131, once for each start
-- [ ] S2.10 The OCR part of the speed test can run alone, with the same guard, lock, and limits; no change for the whole test
+- [x] S2.10 The OCR part of the speed test can run alone, with the same guard, lock, and limits; no change for the whole test
 - [ ] S2.4 It runs once after a replacement, when the old model had a measurement
 - [x] S2.5 The interface: the card for the first installation does not appear for a replaced pack; Settings shows the OCR pack as
   installed, being updated, or with an update that waits, with a button that also tries a refused pack again. en and pt. The user guide says what is downloaded and when,
@@ -376,6 +376,8 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-28 — llm:claude-opus-5-6 — S2.10 done: the speed test takes the parts that it measures; without the text model it makes no session of it and leaves its records.
+  Only the whole test tries refused providers again, because that is the retry of the user (SPEC-0012 §5.6).
 - 2026-12-27 — llm:claude-opus-5-6 — S3.5 done (D7), with SPEC-0009 v0.21 accepted at the second review: R9 had promised the same text on every platform, which was
   never true. On the 420 test pages the processor and the card differ on 5 pages instead of 239 with SumoOCR, and on 9 instead of 278 with the
   current model. No language and no kind of page is worse beyond its interval; the card now reads as well as the processor. The cost, measured on a computer

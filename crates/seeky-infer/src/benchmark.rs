@@ -551,31 +551,24 @@ fn accelerator_record_allowed(
     })
 }
 
-/// Run the bounded CPU-vs-WebGPU speed check across installed components and
-/// persist the measured tuples into `registry`'s measurement table.
-pub(crate) fn run_provider_benchmark(
+/// What the embedder part measured: the CPU, and the card where it ran.
+struct EmbedderTimes {
+    model_id: String,
+    query: (Measurement, Option<Measurement>),
+    indexing: (Measurement, Option<Measurement>),
+}
+
+fn measure_embedder(
     registry: &ModelRegistry,
-    embedder_dir: &Path,
-    reranker_dir: Option<&Path>,
-    ocr_dir: Option<&Path>,
-    min_improvement: f64,
-    topology: &CpuTopology,
+    dir: &Path,
+    full_speed: &ThreadPlan,
     placer: &dyn ThreadPlacer,
-) -> Result<ProviderBenchmarkReport> {
-    let overall_start = Instant::now();
-    let full_speed = thread_plan(topology, GovernorMode::FullSpeed, Processor::Cpu);
-    let session = |kind| explicit_session(kind, &full_speed);
+) -> Result<EmbedderTimes> {
+    let session = |kind| explicit_session(kind, full_speed);
     let place = full_speed.placement;
     let cancel = CancelToken::new();
-    let mut samples: Vec<(BenchmarkComponentKind, ProbeTiming, Option<ProbeTiming>)> =
-        Vec::with_capacity(3);
-    let mut model_ids: Vec<(BenchmarkComponentKind, String)> = Vec::with_capacity(3);
-    let mut ocr_lines: Option<u32> = None;
-
-    // 1. Embedder (required)
-    let embed_manifest = registry.inspect_manifest(embedder_dir, false)?;
+    let embed_manifest = registry.inspect_manifest(dir, false)?;
     let embed_key = selection_key(embed_manifest.manifest(), SelectionComponent::TextEmbedder);
-    model_ids.push((BenchmarkComponentKind::Embedder, embed_key.model_id.clone()));
     let embed_rev = embed_key.revision;
     let embed_var = embed_key.variant_id;
     // The indexing probe is a full production micro-batch of stored-length
@@ -681,11 +674,46 @@ pub(crate) fn run_provider_benchmark(
             }
             _ => (None, None),
         };
-    samples.push((
-        BenchmarkComponentKind::Embedder,
-        probe_timing(&cpu_idx_ms),
-        gpu_idx_ms.as_ref().map(probe_timing),
-    ));
+    Ok(EmbedderTimes {
+        model_id: embed_key.model_id,
+        query: (cpu_q_ms, gpu_q_ms),
+        indexing: (cpu_idx_ms, gpu_idx_ms),
+    })
+}
+
+/// Run the bounded CPU-vs-WebGPU speed check across installed components and
+/// persist the measured tuples into `registry`'s measurement table.
+pub(crate) fn run_provider_benchmark(
+    registry: &ModelRegistry,
+    embedder_dir: Option<&Path>,
+    reranker_dir: Option<&Path>,
+    ocr_dir: Option<&Path>,
+    min_improvement: f64,
+    topology: &CpuTopology,
+    placer: &dyn ThreadPlacer,
+) -> Result<ProviderBenchmarkReport> {
+    let overall_start = Instant::now();
+    let full_speed = thread_plan(topology, GovernorMode::FullSpeed, Processor::Cpu);
+    let session = |kind| explicit_session(kind, &full_speed);
+    let place = full_speed.placement;
+    let cancel = CancelToken::new();
+    let mut samples: Vec<(BenchmarkComponentKind, ProbeTiming, Option<ProbeTiming>)> =
+        Vec::with_capacity(3);
+    let mut model_ids: Vec<(BenchmarkComponentKind, String)> = Vec::with_capacity(3);
+    let mut ocr_lines: Option<u32> = None;
+
+    // 1. Embedder (left out when OCR alone is measured, SPEC-0012-R72)
+    let embedder = embedder_dir
+        .map(|dir| measure_embedder(registry, dir, &full_speed, placer))
+        .transpose()?;
+    if let Some(embedder) = &embedder {
+        model_ids.push((BenchmarkComponentKind::Embedder, embedder.model_id.clone()));
+        samples.push((
+            BenchmarkComponentKind::Embedder,
+            probe_timing(&embedder.indexing.0),
+            embedder.indexing.1.as_ref().map(probe_timing),
+        ));
+    }
 
     // 2. Reranker (optional, only if installed)
     if let Some(rerank_dir) = reranker_dir
@@ -864,9 +892,9 @@ pub(crate) fn run_provider_benchmark(
     let winner = |cpu: &Measurement, gpu: Option<&Measurement>| {
         judge_provider_speed(probe_timing(cpu), gpu.map(probe_timing), min_improvement)
     };
-    report.embedder_winners = Some(EmbedderWorkloadWinners {
-        query: winner(&cpu_q_ms, gpu_q_ms.as_ref()),
-        indexing: winner(&cpu_idx_ms, gpu_idx_ms.as_ref()),
+    report.embedder_winners = embedder.map(|embedder| EmbedderWorkloadWinners {
+        query: winner(&embedder.query.0, embedder.query.1.as_ref()),
+        indexing: winner(&embedder.indexing.0, embedder.indexing.1.as_ref()),
     });
     Ok(report)
 }

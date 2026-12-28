@@ -3289,6 +3289,22 @@ fn measured_for_current_fingerprint_of(table: &MeasurementTable, workloads: &[Wo
     })
 }
 
+/// Whether the WebGPU pack is there, without which there is nothing to compare.
+fn has_webgpu(state: &Inner) -> bool {
+    state.webgpu_lib.is_some()
+        || provisioning(state)
+            .and_then(|link| link.webgpu_library())
+            .is_some()
+}
+
+/// The parts of the speed test that run.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SpeedTest {
+    Whole,
+    #[allow(dead_code)] // S2.4 runs it
+    Ocr,
+}
+
 /// Persisted provider measurement table path, matching `seeky_infer`'s
 /// `AssetCache::from_ort_cache(&cache_dir).measurements_path()`.
 fn measurements_path(cache_dir: &Path) -> PathBuf {
@@ -5252,6 +5268,13 @@ impl Engine {
     /// `AssetUnavailable` if the default embedder, runtime or WebGPU pack is not
     /// installed, or a typed runtime error if CPU inference fails.
     pub fn benchmark_providers(&self) -> Result<seeky_core::ProviderBenchmarkReport> {
+        self.speed_test(SpeedTest::Whole)
+    }
+
+    /// The speed test, or its OCR part alone, which loads no other model and
+    /// leaves the records of the others (SPEC-0012-R72).
+    fn speed_test(&self, parts: SpeedTest) -> Result<seeky_core::ProviderBenchmarkReport> {
+        let whole = parts == SpeedTest::Whole;
         let _benchmark_single_flight = self
             .inner
             .benchmark_lock
@@ -5263,12 +5286,8 @@ impl Engine {
         if let Ok(mut snapshot) = self.inner.calibration_snapshot.lock() {
             *snapshot = Some(pre_table.clone());
         }
-        let embedder_dir = text_model_dir(&self.inner)?;
-        let has_webgpu = self.inner.webgpu_lib.is_some()
-            || provisioning(&self.inner)
-                .and_then(|link| link.webgpu_library())
-                .is_some();
-        if !has_webgpu {
+        let embedder_dir = whole.then(|| text_model_dir(&self.inner)).transpose()?;
+        if !has_webgpu(&self.inner) {
             return Err(EngineError::AssetUnavailable(ASSET_WEBGPU));
         }
         let reranker_dir = self
@@ -5276,20 +5295,12 @@ impl Engine {
             .rerank_dir
             .read()
             .ok()
-            .and_then(|slot| slot.clone());
-        let ocr_dir = if self.ocr_enabled() {
-            let override_dir = self.inner.ocr_dir.read().ok().and_then(|slot| slot.clone());
-            let installed_dir = self
-                .inner
-                .db_path
-                .parent()
-                .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
-            override_dir
-                .or_else(seeky_infer::dev_ocr_dir_override)
-                .or(installed_dir)
-        } else {
-            None
-        };
+            .and_then(|slot| slot.clone())
+            .filter(|_| whole);
+        let ocr_dir = self
+            .ocr_enabled()
+            .then(|| named_ocr_dir(&self.inner))
+            .flatten();
         let registry = provider_registry(&self.inner)?;
         let min_improvement = self.provider_settings().auto_min_improvement;
         let (benchmark_guard, contended) = self
@@ -5297,10 +5308,12 @@ impl Engine {
             .scheduler
             .begin_benchmark(crate::indexing::BENCHMARK_QUIESCE_WAIT);
         // The test is the user's retry of a provider that failed (SPEC-0012 §5.6).
-        release_lost_accelerator(&self.inner);
-        registry.retry_refused_providers();
+        if whole {
+            release_lost_accelerator(&self.inner);
+            registry.retry_refused_providers();
+        }
         let measured = registry.benchmark_providers(
-            &embedder_dir,
+            embedder_dir.as_deref(),
             reranker_dir.as_deref(),
             ocr_dir.as_deref(),
             min_improvement,
@@ -5320,6 +5333,10 @@ impl Engine {
         }
         let report = measured?;
         crate::diagnostics::benchmark_report(&report);
+        if !whole {
+            self.reload_ocr();
+            return Ok(report);
+        }
         // Rebuild cached sessions while `benchmark_guard` still quiesces the
         // lanes so no indexing job runs against pre-benchmark sessions.
         let reranker_loaded = self
