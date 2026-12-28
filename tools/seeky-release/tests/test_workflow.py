@@ -304,11 +304,12 @@ class ReleaseWorkflowTest(unittest.TestCase):
         """R12, R19: what signs an installer never decides which download the program accepts."""
 
         # The program accepts only what the manifest names that is a part of the program itself.
+        # Nothing is downloaded from the list of replaced packs (SPEC-0013-R48).
         provision = support.REPO_ROOT / "crates" / "seeky-provision"
         trusted = (provision / "src" / "trusted.rs").read_text(encoding="utf-8")
         parts = re.findall(r'include_bytes!\("(.*?)"\)', trusted.split("#[cfg(test)]")[0])
-        self.assertEqual(parts, ["../manifests/stable.json"])
-        # That manifest has no place for a signature, a certificate, or a key.
+        self.assertEqual(parts, ["../manifests/stable.json", "../manifests/replaced.json"])
+        # Neither has a place for a signature, a certificate, or a key.
         fields: set[str] = set()
 
         def note(value: Any) -> None:
@@ -318,7 +319,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 if isinstance(part, (dict, list)):
                     note(part)
 
-        note(json.loads((provision / "manifests" / "stable.json").read_text(encoding="utf-8")))
+        for part in parts:
+            note(json.loads((provision / "src" / part).read_text(encoding="utf-8")))
         self.assertIn("sha256", fields)
         for field in fields:
             self.assertNotRegex(field, r"sign|cert|key|thumb")
