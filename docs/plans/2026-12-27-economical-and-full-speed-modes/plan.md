@@ -3,13 +3,13 @@
 - **Status:** in progress
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer, in chat, 2026-12-27 (with the recommended answers to Q1 and Q2; see D1 and D2)
-- **Updated:** 2026-12-27
+- **Updated:** 2026-12-28
 - **Branch:** plan/2026-12-27-economical-and-full-speed-modes
-- **Records:** ADR-0125 (the modes), ADR-0126 (the measure of I3), ADR-0127 (the time for a file), SPEC-0001 (§5.3), SPEC-0003 (the CLI), SPEC-0005 (the row of I3), SPEC-0006 (R83, §5.1), SPEC-0007 (R2, R3, R4, R32, R56, R77, R78, §4.3, §4.7, §5.8), SPEC-0008 (R10), SPEC-0009 (R22), SPEC-0012 (R8, R9, R56, R71), SPEC-0014 (R83), SPEC-0017 (R18)
+- **Records:** ADR-0125 (the modes), ADR-0126 (the measure of I3), ADR-0127 (the time for a file), ADR-0132 (the wait after a search), SPEC-0001 (§5.3), SPEC-0003 (the CLI), SPEC-0005 (the row of I3), SPEC-0006 (R83, §5.1), SPEC-0007 (R2, R3, R4, R6, R32, R56, R77, R78, §4.3, §4.7, §5.8), SPEC-0008 (R10), SPEC-0009 (R22), SPEC-0012 (R8, R9, R56, R71), SPEC-0014 (R83), SPEC-0017 (R18)
 
 ## Current state
 
-- **Next:** the measurement of S4.2 in a quiet window, before and after S4.7 and S4.8 (D9). Waves 1 to 3 are in `main`. The default is measured
+- **Next:** the measurement of S4.2 and S5.1 in a quiet window (D9, D10). Waves 1 to 3 are in `main`. The default is measured
   ([report](../../benchmarks/results/2026-12-27-economical-default/report.md)): it misses its target for the power (54 % instead of 40 %) and meets the
   others. Wave 2 chose the threads in its [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md), and
   [ADR-0125](../../adr/0125-the-default-is-economical-and-full-speed-is-fast.md), [ADR-0126](../../adr/0126-the-first-index-is-timed-at-full-speed.md), and
@@ -256,6 +256,8 @@ SPEC-0012-R9 names since v0.6 and nobody wrote: `webgpu_pack_allows_gpu_for_inde
 - [x] S4.4 OCR draws the next page while the current one is read (makes R22 true, F5)
 - [ ] S4.5 The fast lane extracts several files at a time
 - [x] S4.6 Remove the larger batch of full speed (F4)
+- [x] S4.9 Indexing gives way to somebody who is searching: a lane waits a moment after a search before it starts its next unit (D10, ADR-0132, SPEC-0007-R6).
+  `seeky-bench` can leave a gap between the searches of S5 and says what was indexed meanwhile
 
 **Order:** S4.7 and S4.8 come before S4.3 to S4.5, and S4.2 is measured again after them. What still shows a wait then decides whether S4.3 to S4.5 are needed.
 
@@ -268,7 +270,9 @@ away waits in both modes; the energy for 1,000 files does not rise in the defaul
 `a_cancellation_reaches_the_running_job_at_once`, `a_cancellation_during_the_start_of_a_job_is_not_lost`, `a_stop_cancels_every_running_job`; for S4.8
 `a_read_does_not_wait_for_an_index_outside_sqlite`, `a_submission_resolves_after_the_index_outside_sqlite`,
 `a_commit_is_published_after_an_apply_that_may_rebuild_the_index`, `the_word_sets_are_refreshed_before_a_commit_is_published`,
-`a_number_used_again_does_not_pass_the_filter_of_another_file`, `a_job_is_in_flight_until_its_commit_resolves`; the existing replay and crash tests of the lanes pass unchanged.
+`a_number_used_again_does_not_pass_the_filter_of_another_file`, `a_job_is_in_flight_until_its_commit_resolves`; for S4.9
+`a_lane_waits_a_moment_after_a_search`, `searches_without_a_break_do_not_stop_a_lane`, `a_stop_ends_the_pause_after_a_search`,
+`a_cancel_ends_the_pause_after_a_search`, `a_speed_test_ends_the_pause_after_a_search`, `a_speed_test_keeps_a_waiting_file_from_starting`, `the_first_page_of_a_pass_waits_for_a_search`; the existing replay and crash tests of the lanes pass unchanged.
 
 ### Wave 5 — Close
 
@@ -316,6 +320,23 @@ Rollback: Waves 1, 3, and 4 are reverts without data. The switch of the card bri
 None. Q1 and Q2 were answered with the approval (D1, D2).
 
 ## Decisions
+
+### D10 — What to do about the slower search of Wave 4? (2026-12-28)
+
+- By: llm:claude-opus-5-6
+- Found while S5.1 was measured: at full speed a search during indexing takes 20 ms at p95 instead of 16 (default: 15.4 instead of 14.1), so the target
+  "S5 not above today" is missed. Four builds in turns, 3 runs each, show one cause, S4.7: a job no longer waits 8 ms for nothing, so in the
+  same 1,200 searches full speed takes up 1,240 passages instead of 630, and the default 810 instead of 655 (counted when a file is taken up, not when
+  its vectors are there; the review found that, and `seeky-bench` counts the finished ones from S4.9 on)
+- Why it reaches the search at all: a lane does not start a unit while a query is active, but it did in the microseconds between two searches
+- Options: report the miss; take S4.7 back; let a lane wait a moment after each search
+- Chosen: the third. The waste of S4.7 helped the search only by accident. With a pause of 300 ms, at most 3 s for one unit, the first try gives 6 to 7 ms at
+  p95 and a ratio of 1.0 to 1.2, below the budget of 1.5 that was missed until now. 150 ms gave 1.0 to 1.4, and a limit of 1 s up to 1.6. The price: while somebody
+  searches without a break, the indexing nearly stops (37 to 50 passages taken up in 6 s); 0.3 s after the last search it goes on
+- The window searches only when somebody types or presses a key, never because of a commit, so an open window does not slow the indexing down
+- The review of the rule asked for an ADR (ADR-0132) and found that the first page of an OCR pass did not give way at all, and that a cancel and a speed test would have
+  had to wait for the pause
+- Revert: one commit; the two times are constants
 
 ### D9 — What comes first in Wave 4? (2026-12-27)
 
@@ -436,3 +457,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — `modes.py` can run another build for one case, so that before and now take turns in one session. First look after S4.7 and S4.8, one run each on a computer that was not quiet: the model works in 87 % to 93 % of the time with text and PDF files, on the processor and on the card; with scans the lane draws for 7 % of the time. So S4.4 is worth its work. S4.3 and S4.5 wait for the measurement of S4.2.
 - 2026-12-27 — llm:claude-opus-5-6 — S4.4 done; SPEC-0009-R22 is Implemented. A second thread of the pass reads a page while the lane draws the next one, because the opened document belongs to the thread that draws. The default mode, memory pressure, and the limits of a pass keep one page at a time. A property test compares everything that is stored with and without it, over made-up files whose pages fail, panic, or are cancelled. First look, on a computer that was not quiet: 12 scans with 120 pages take 6 % to 11 % less time in most pairs of runs. A new picture is also hashed once instead of twice.
 - 2026-12-27 — llm:claude-opus-5-6 — S5.2 done: the three checks are in the maintainer queue, with one [script](other-computers.md) for all of them.
+- 2026-12-28 — llm:claude-opus-5-6 — S4.9 done; SPEC-0007-R6 is amended ([ADR-0132](../../adr/0132-indexing-waits-a-moment-after-a-search.md)). After a search a lane waits for 300 ms without one, at most 3 s, before a file, a window, and each OCR page. The first page of an OCR pass did not give way at all before. A stop, a cancel, and a speed test end the wait. `seeky-bench perf --search-gap` spaces the searches, and the report counts the passages whose vector the model has returned. Tests that search every millisecond while they index take up to 6 s longer, because each unit now waits its 3 s. S5.1 measures the effect.

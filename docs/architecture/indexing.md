@@ -160,7 +160,8 @@ length statistics. After commit, the file is lexically searchable.
 - **Resource governor:** a thread plan for each mode
   ([ADR-0125](../adr/0125-the-default-is-economical-and-full-speed-is-fast.md)): a few
   threads on efficient cores by default, all cores at full speed; preemption
-  by interactive search (the query pool always wins); optional pause on battery;
+  by interactive search (the query pool always wins; after a search a
+  lane waits for 300 ms without one, at most 3 s, ADR-0132); optional pause on battery;
   memory ceiling.
 - Commit vectors in batches to the active generation's vector index.
 - **Data files get no vectors** (`json`, `xml`, `csv`, `log`, and others:

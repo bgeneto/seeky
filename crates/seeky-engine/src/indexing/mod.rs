@@ -617,6 +617,12 @@ pub(crate) struct Control {
     /// it is non-zero; a query never takes this as a token and never waits on
     /// it (SPEC-0007-R6, R18, R32).
     queries: Arc<std::sync::atomic::AtomicUsize>,
+    /// When the last query ended, for the pause after it (SPEC-0007-R6). Held
+    /// only to read or write the time, so no query waits for a lane.
+    last_query: Arc<Mutex<Option<std::time::Instant>>>,
+    /// How often a lane began to wait to give way.
+    #[cfg(test)]
+    waits: Arc<std::sync::atomic::AtomicUsize>,
     /// The jobs that wait in the queue and that a cancel holds back
     /// (SPEC-0007-R12).
     cancelled: Arc<Mutex<std::collections::HashSet<JobKey>>>,
@@ -673,6 +679,9 @@ impl Control {
             shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             signal: Arc::default(),
             queries: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            last_query: Arc::default(),
+            #[cfg(test)]
+            waits: Arc::default(),
             cancelled: Arc::new(Mutex::new(std::collections::HashSet::new())),
             cancels: Arc::default(),
             running: Arc::default(),
@@ -818,17 +827,41 @@ impl Control {
             > 0
     }
 
-    /// Yield to interactive queries between batch windows: while one is being
-    /// served the lane parks here, and the query's completion wakes it
-    /// (SPEC-0007-R6). Search never calls this, so it never waits for indexing.
-    pub(crate) fn yield_to_queries(&self, poll: Duration) {
+    /// Give way to interactive queries before the next unit of work: while one
+    /// is being served the lane parks here, and after one it stays until none
+    /// has run for [`QUERY_PAUSE`], because the next query of a person comes
+    /// soon. The pause ends [`QUERY_PAUSE_LIMIT`] after the call at the latest,
+    /// a park only with its query (SPEC-0007-R6). A stop, `over` (the lane's job
+    /// is cancelled), and a speed test end the wait at once (SPEC-0012-R60).
+    /// Search never calls this, so it never waits for indexing.
+    pub(crate) fn yield_to_queries(&self, poll: Duration, over: &dyn Fn() -> bool) {
+        self.give_way(poll, QUERY_PAUSE, QUERY_PAUSE_LIMIT, over);
+    }
+
+    fn give_way(&self, poll: Duration, pause: Duration, limit: Duration, over: &dyn Fn() -> bool) {
+        let called = std::time::Instant::now();
         loop {
             let heard = self.heard();
-            if !self.query_active() || self.is_stopping() {
+            let wait = if self.query_active() {
+                poll
+            } else {
+                // Read after the count: a query notes its end before it leaves.
+                let since_query = self.last_query().map(|ended| ended.elapsed());
+                pause_left(since_query, called.elapsed(), pause, limit)
+            };
+            if wait.is_zero() || self.is_stopping() || self.benchmark_quiesced() || over() {
                 return;
             }
-            self.wait_past(heard, poll);
+            #[cfg(test)]
+            self.waits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.wait_past(heard, wait);
         }
+    }
+
+    fn last_query(&self) -> std::sync::MutexGuard<'_, Option<std::time::Instant>> {
+        self.last_query
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn note_cancel(&self) {
@@ -861,6 +894,8 @@ impl Control {
                 token.cancel();
             }
         }
+        // A lane that gives way to a query has to see the cancel.
+        self.wake();
     }
 
     fn running(&self) -> std::sync::MutexGuard<'_, RunningJobs> {
@@ -983,6 +1018,29 @@ impl Control {
     pub(crate) fn signal(&self) -> Arc<Signal> {
         Arc::clone(&self.signal)
     }
+}
+
+/// How long no query may have run before a lane starts its next unit after one
+/// (SPEC-0007-R6).
+const QUERY_PAUSE: Duration = Duration::from_millis(300);
+/// How long after a lane is ready for a unit it stops waiting for that pause, so
+/// that queries without an end do not stop indexing (SPEC-0007-R6).
+const QUERY_PAUSE_LIMIT: Duration = Duration::from_secs(3);
+
+/// What is left of the pause after a query (SPEC-0007-R6): `since_query` is the
+/// time since the last one ended, `None` without one, and `waited` the time
+/// since the lane was ready.
+fn pause_left(
+    since_query: Option<Duration>,
+    waited: Duration,
+    pause: Duration,
+    limit: Duration,
+) -> Duration {
+    since_query.map_or(Duration::ZERO, |since| {
+        pause
+            .saturating_sub(since)
+            .min(limit.saturating_sub(waited))
+    })
 }
 
 /// How soon after its last look a lane looks again because of a commit. The
@@ -1206,10 +1264,13 @@ pub(crate) struct QueryGuard {
 
 impl Drop for QueryGuard {
     fn drop(&mut self) {
+        // Before the count goes down, so that a lane that sees no query sees
+        // when the last one ended (SPEC-0007-R6).
+        *self.control.last_query() = Some(std::time::Instant::now());
         self.control
             .queries
             .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        // A lane parked in `yield_to_queries` resumes now.
+        // A lane parked in `yield_to_queries` looks again now.
         self.control.wake();
     }
 }
@@ -1228,6 +1289,9 @@ pub(crate) struct IndexMetrics {
     pub(crate) hits: std::sync::atomic::AtomicU64,
     pub(crate) misses: std::sync::atomic::AtomicU64,
     pub(crate) reused: std::sync::atomic::AtomicU64,
+    /// Passages whose vector the model has returned. `misses` rises when the
+    /// cache is asked, before any of them is embedded. No status carries it.
+    pub(crate) embedded: std::sync::atomic::AtomicU64,
 }
 
 impl IndexMetrics {
@@ -1450,5 +1514,135 @@ mod activity_tests {
         let with_null = json.replacen('}', ",\"activity\":null}", 1);
         let parsed: LaneStatus = serde_json::from_str(&with_null).expect("a null loads");
         assert_eq!(parsed.activity, None);
+    }
+}
+
+#[cfg(test)]
+mod query_pause_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc::Receiver;
+
+    /// A pause and a limit that no test lives to see the end of.
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    fn ms(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    fn left(since_query: Option<u64>, waited: u64) -> Duration {
+        pause_left(
+            since_query.map(ms),
+            ms(waited),
+            QUERY_PAUSE,
+            QUERY_PAUSE_LIMIT,
+        )
+    }
+
+    /// A lane on its own thread that gives way; it sends how long it did.
+    fn lane(
+        control: &Control,
+        limit: Duration,
+        over: impl Fn() -> bool + Send + 'static,
+    ) -> Receiver<Duration> {
+        let (returned, done) = std::sync::mpsc::channel();
+        let control = control.clone();
+        std::thread::spawn(move || {
+            let called = std::time::Instant::now();
+            control.give_way(LANE_POLL, HOUR, limit, &over);
+            let _ = returned.send(called.elapsed());
+        });
+        done
+    }
+
+    fn until_it_waits(control: &Control, done: &Receiver<Duration>) {
+        while control.waits.load(Ordering::SeqCst) == 0 {
+            assert!(done.try_recv().is_err(), "returned without a wait");
+            std::thread::yield_now();
+        }
+    }
+
+    fn returns(done: &Receiver<Duration>) -> Duration {
+        done.recv_timeout(Duration::from_secs(30))
+            .expect("the lane returns")
+    }
+
+    // SPEC-0007-R6
+    #[test]
+    fn a_lane_waits_a_moment_after_a_search() {
+        assert_eq!(left(None, 0), Duration::ZERO, "no search");
+        assert_eq!(left(Some(0), 0), QUERY_PAUSE);
+        assert_eq!(left(Some(100), 0), ms(200), "the rest of the pause");
+        assert_eq!(left(Some(300), 0), Duration::ZERO);
+        assert_eq!(left(Some(10_000), 0), Duration::ZERO);
+        assert_eq!(left(Some(0), 1_000), QUERY_PAUSE, "a new search, anew");
+    }
+
+    // SPEC-0007-R6: the limit counts from the call, a search in it included.
+    #[test]
+    fn searches_without_a_break_do_not_stop_a_lane() {
+        assert_eq!(left(Some(0), 2_900), ms(100), "never beyond the limit");
+        assert_eq!(left(Some(0), 3_000), Duration::ZERO);
+        assert_eq!(left(Some(0), 10_000), Duration::ZERO);
+
+        // One search after the other: the lane starts when the limit is over.
+        let control = Control::new();
+        drop(control.query_guard());
+        let done = lane(&control, ms(20), || false);
+        let began = std::time::Instant::now();
+        let waited = loop {
+            if let Ok(waited) = done.try_recv() {
+                break waited;
+            }
+            assert!(began.elapsed() < Duration::from_secs(30), "stopped");
+            drop(control.query_guard());
+            std::thread::yield_now();
+        };
+        assert!(waited >= ms(20), "{waited:?}");
+
+        // A search that outlasts the limit still parks the lane, and no pause
+        // follows it.
+        let control = Control::new();
+        let search = control.query_guard();
+        let done = lane(&control, Duration::ZERO, || false);
+        until_it_waits(&control, &done);
+        assert!(done.try_recv().is_err(), "a search parks the lane");
+        drop(search);
+        returns(&done);
+    }
+
+    // SPEC-0007-R6: the pause after a search does not hold an exit.
+    #[test]
+    fn a_stop_ends_the_pause_after_a_search() {
+        let control = Control::new();
+        drop(control.query_guard());
+        let done = lane(&control, HOUR, || false);
+        until_it_waits(&control, &done);
+        control.stop();
+        returns(&done);
+    }
+
+    // SPEC-0007-R6, R12
+    #[test]
+    fn a_cancel_ends_the_pause_after_a_search() {
+        let control = Control::new();
+        let key = JobKey::new("root", &seeky_core::RelPath("a.txt".into()), Lane::Fast, 0);
+        drop(control.query_guard());
+        let (asked, cancelled) = (control.clone(), key.clone());
+        let done = lane(&control, HOUR, move || asked.is_cancelled(&cancelled));
+        until_it_waits(&control, &done);
+        control.cancel_keys([key]);
+        returns(&done);
+    }
+
+    // SPEC-0007-R6, SPEC-0012-R60
+    #[test]
+    fn a_speed_test_ends_the_pause_after_a_search() {
+        let control = Control::new();
+        drop(control.query_guard());
+        let done = lane(&control, HOUR, || false);
+        until_it_waits(&control, &done);
+        let _quiesce = control.begin_benchmark_quiesce();
+        returns(&done);
     }
 }

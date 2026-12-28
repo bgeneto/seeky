@@ -27,11 +27,13 @@ lines, the oldest released versions move to
 - For developers: `stage_pack --reuse <folder>` in `tools/model-export` takes files that are already published, so that an asset release can be prepared when some packs have no recipe.
 - For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.
 - For developers: `seeky-bench perf --indexing-mode full` measures searches while Seeky indexes at full speed.
+- For developers: `seeky-bench perf --search-gap` leaves a time between searches, and the report on searches while Seeky indexes says how much was indexed.
 - For developers: ADR-0125 says which threads, cores, and graphics card each speed mode of indexing uses, and ADR-0126 measures I3 at full speed. ADR-0127 gives a file 40 s instead of 20 s to be read in the default mode.
 
 ### Changed
 
 - Text recognition uses a new model, SumoOCR tiny. On the measured computer a page takes two thirds to three quarters of the time and about a quarter less energy, and scans are found more often ([report](docs/benchmarks/results/2026-12-28-ocr-search-effect/report.md)). It reads Latin script only: a scan in Chinese, Japanese, or Greek that is read from now on is found by its name only. What was read before stays.
+- Indexing gives way to you while you search: it goes on 0.3 seconds after the last search, or after 3 seconds if the searches do not end.
 - Another text recognition model no longer makes Seeky read scanned pages and pictures again. What was read stays, and the new model reads only new and changed pages. A new version of Seeky's own preparation of the pages still reads all of them again.
 - At full speed, text recognition draws the next page of a scan while the current one is read, so a scanned PDF is done sooner.
 - The default speed of indexing needs about half the power: a few threads, on the efficient cores where the processor has them, and no dedicated graphics card. On the measured computer a file costs a fifth less energy on top of what the idle computer needs, and a first index takes 1.4 times as long ([report](docs/benchmarks/results/2026-12-27-economical-default/report.md)); **Full speed** uses the whole computer ([ADR-0125](docs/adr/0125-the-default-is-economical-and-full-speed-is-fast.md)).

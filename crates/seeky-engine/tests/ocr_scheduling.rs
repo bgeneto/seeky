@@ -855,7 +855,7 @@ fn ocr_pass_yields_to_an_active_query_between_pages() {
     let hooks = OcrPassHooks {
         yield_to_queries: Arc::new({
             let yields = Arc::clone(&yields);
-            move || {
+            move |_| {
                 yields.fetch_add(1, Ordering::SeqCst);
             }
         }),
@@ -882,9 +882,48 @@ fn ocr_pass_yields_to_an_active_query_between_pages() {
     assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 3 });
     assert_eq!(
         yields.load(Ordering::SeqCst),
-        2,
-        "one yield before each page after the first"
+        3,
+        "one yield before each page"
     );
+}
+
+// SPEC-0007-R6, SPEC-0009-R32: the first page of a pass, and so each picture,
+// gives way too, and the pass still reads one page when its time is over.
+#[test]
+fn the_first_page_of_a_pass_waits_for_a_search() {
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let hooks = OcrPassHooks {
+        yield_to_queries: Arc::new({
+            let order = Arc::clone(&order);
+            move |_| order.lock().expect("order").push("wait".to_string())
+        }),
+        ..OcrPassHooks::default()
+    };
+    let harness = Harness::with_mode_hooks(
+        OcrRunConfig {
+            max_pass_ms: 0,
+            ..OcrRunConfig::default()
+        },
+        OcrAvailability::Ready,
+        steady(GovernorMode::Default),
+        hooks,
+        None,
+    );
+    let mut pages = FakePages::new();
+    pages.on_page = Some(Arc::new({
+        let order = Arc::clone(&order);
+        move |page| order.lock().expect("order").push(format!("draw {page}"))
+    }));
+    let outcome = finished(harness.run_with(
+        1,
+        &[1, 2, 3],
+        &[0, 0, 0],
+        Some("en"),
+        &pages,
+        &FakeStore::default(),
+    ));
+    assert_eq!(*order.lock().expect("order"), ["wait", "draw 1"]);
+    assert_eq!(outcome.summary.pages_deferred, 2);
 }
 
 // SPEC-0009-R34, ADR-0060 item 3: a pause after a page commits the pages done
@@ -1050,7 +1089,7 @@ fn ocr_pass_notes_its_core_after_each_page() {
 fn ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken() {
     let quiesced = Arc::new(AtomicBool::new(false));
     let hooks = OcrPassHooks {
-        yield_to_queries: Arc::new(|| {}),
+        yield_to_queries: Arc::new(|_| {}),
         report_activity: Arc::new(|_| {}),
         benchmark_quiesced: Arc::new({
             let quiesced = Arc::clone(&quiesced);
