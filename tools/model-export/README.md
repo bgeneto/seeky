@@ -149,6 +149,9 @@ source, `dequantize_published` (`url`, `sha256`), takes a published INT8 (QDQ)
 ONNX graph and stores it in FP32. `recipes/sumoocr-tiny` uses it for the OCR
 pack of ADR-0130.
 
+`ocr_reference` writes what RapidOCR reads on the OCR fixture pages of
+`seeky-infer` with the settings of a pack (their README has the command).
+
 ## Bake-off toolchain (v2, WP-2.2)
 
 The v2 subcommands implement the offline half of the SPEC-0005 bake-off

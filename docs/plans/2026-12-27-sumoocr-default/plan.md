@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S2.2 and S2.8, and beside them S3.2 and the measurement of S3.3. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S2.2 and S2.8, and beside them S3.5 (D7). The measurement of S3.3 starts again after S3.5. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -194,7 +194,7 @@ engine, with a transport that counts requests: `a_replaced_ocr_pack_in_use_is_up
 
 - [x] S3.1 The recipe `tools/model-export/recipes/sumoocr-tiny`: source, conversion with fixed versions, hashes of source and
   result, `model.json`, characters, LICENSE, and a NOTICE that names both origins and our change. `stage_pack` can build it
-- [ ] S3.2 The parity of the pack: FP32 against the published INT8 files, and the processor against the card, on the redistributable
+- [x] S3.2 The parity of the pack: FP32 against the published INT8 files, and the processor against the card, on the redistributable
   pages of the fixture; the test with the real model and its reference move from the old pack to the new one; the page of the
   speed test is read by the new model
 - [~] S3.3 The effect on search, with a new index for each model and nothing else different, on the processor, and a report:
@@ -202,6 +202,9 @@ engine, with a transport that counts requests: `a_replaced_ocr_pack_in_use_is_up
   `scan`, which were made by a rule from text that the old model had read, so they favor the old model); (b) two questions for each
   of the 120 printed pages of the comparison, made by a rule from the **true** text, which favors neither. The rule is written down
   before the first run
+- [~] S3.5 (before S3.3) The text of a line does not depend on the other lines of its batch (D7): only lines of one padded width share a
+  batch, so the processor (4 lines) and the card (16) see the same picture. An amendment of SPEC-0009-R35. Its cost and its effect on the
+  accuracy are measured on the 420 pages of the comparison, with both models, on the processor and the card
 - [ ] S3.4 ADR-0130 accepted with that result; the places of SPEC-0009 that name the old model; `candidates.md`; the queue
 
 **Acceptance:** two builds of the recipe on one computer give the same hashes. The pack meets O1 to O4. On `sdc-desk` no group with at
@@ -210,7 +213,7 @@ interval of the difference is above −2.0. With 52 questions (a) is weak eviden
 the two fails, S3.4 and Wave 4 stop and the maintainer decides. The report names what stays unmeasured from methodology §8.8: photos
 of documents, tables, several columns, and the damage of real old scans beyond the 300 forms.
 **Tests:** `tools/model-export`: the recipe refuses a source with another hash, and a result with another hash; `hw-tests`:
-`sumoocr_reads_the_reference_page`, `sumoocr_reads_the_same_on_processor_and_card`.
+`sumoocr_reads_the_reference_page`, `sumoocr_reads_the_same_on_processor_and_card`; for S3.5 `lines_of_another_padded_width_never_share_a_batch`.
 **Report:** `docs/benchmarks/results/<date>-ocr-search-effect/report.md`.
 
 ### Wave 4 — The switch
@@ -287,6 +290,19 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Decisions
 
+### D7 — The fault of the batches is repaired before the search is measured (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- What was found: Seeky pads the lines of a batch to the widest one, and the width of the padding changes what the model reads. The batches
+  are of 4 lines on the processor and of 16 on the card, so on the page of the speed test SumoOCR reads 3 of 24 lines with another letter
+  on the card. With equal batches there is no difference. SPEC-0009-R35 already asks for the same text as line by line. The model in use
+  has the same fault; there it changes only the confidence on that page
+- Options: leave it; the same batch size on both; only lines of one padded width in a batch
+- Chosen: the last. The text of a line then depends only on the line. The first run of S3.3 was stopped, because it measured the old way
+- `ocr.preprocessing_version` stays: raising it reads all pages of all users again, and the maintainer decided against that (D3). What was
+  read stays as it is
+- Revert: `line_batches`
+
 ### D6 — Which pack does a rebuild of the record take when both are complete? (2026-12-27)
 
 - By: llm:claude-opus-5-6
@@ -335,6 +351,9 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — S3.2 done. The converted FP32 pack reads the pages of the fixture as the published INT8 files do in another
+  runtime, and as they were written; the processor and the card give the same text there. The page of the speed test is read by both packs. It also
+  showed a fault that is older than the new model: D7 and the new step S3.5. O1 to O4 are measured with S3.5 and S3.3.
 - 2026-12-27 — llm:claude-opus-5-6 — S1.4 done, and with it Wave 1; SPEC-0009-R20 is Implemented. The test compares all rows of all tables before and after
   another model arrives, with a restart, OCR switched off and on, and a scan that the first model had only partly read. No fault of the app came up.
   `seeky-store` gets the feature `every-row` for it, which no program asks for, because only that crate may open the database (SPEC-0001-R13).
