@@ -11,9 +11,9 @@
 
 ## Current state
 
-- **Next:** S1.4, S3.2, and S2.2, which are being worked on in parallel (they touch other files). S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S2.2 and S2.8, and beside them S3.2 and the measurement of S3.3. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling`
+- **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
   has published the asset release (see "Order of landing").
 
@@ -132,7 +132,7 @@ recipe tool.
 - [x] S1.2 The store: `reocr_candidates` and the coverage of a partly read file do not look at the engine
 - [x] S1.3 The pass: a stored page counts, and an unchanged picture keeps its text, whichever model read it; no row is written
   only for a new model
-- [ ] S1.4 The whole way in one test of the engine: an index with scans gets another OCR model, restarts, and does nothing;
+- [x] S1.4 The whole way in one test of the engine: an index with scans gets another OCR model, restarts, and does nothing;
   then a new scan and a changed page are read by the new model
 - [x] S1.5 SPEC-0008-R23 without the comparison; `requires_reocr` and its test go in the same commit
 
@@ -335,6 +335,9 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — S1.4 done, and with it Wave 1; SPEC-0009-R20 is Implemented. The test compares all rows of all tables before and after
+  another model arrives, with a restart, OCR switched off and on, and a scan that the first model had only partly read. No fault of the app came up.
+  `seeky-store` gets the feature `every-row` for it, which no program asks for, because only that crate may open the database (SPEC-0001-R13).
 - 2026-12-27 — llm:claude-opus-5-6 — S2.7 done; R48 is Implemented. Repair checks a replaced pack by its record, the rebuild takes a complete
   one before the pack that replaces it, and a request for a pack of the list is refused in the one place that all downloads pass.
   Seen and left alone, older than this plan: no code of the application calls `rebuild_from_cache`, so a torn record is not rebuilt.
