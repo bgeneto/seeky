@@ -16,7 +16,8 @@
   the card in **Settings › Optional packs** (S2.5) waits in the [maintainer queue](../maintainer-queue.md)
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change --test ocr_pack_update`
-- **Notes for the next agent:** never delete the release `assets-stable-2026.12.11.1`; every version up to 0.7.9 downloads from it.
+- **Notes for the next agent:** never delete the release `assets-stable-2026.12.11.1`; every version up to 0.7.9 downloads from it, and so will 0.8.0,
+  whose build under test is older than S4.1.
 
 ## Context and goal
 
