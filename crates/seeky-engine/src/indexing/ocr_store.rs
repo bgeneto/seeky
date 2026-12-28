@@ -91,6 +91,7 @@ impl OcrProvenanceStore for StoreOcrProvenance {
     }
 
     fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+        let _span = tracing::debug_span!("index.ocr.commit").entered();
         let commit = OcrCommit {
             file_id: write.file_id,
             engine_id: write.file.engine_id,

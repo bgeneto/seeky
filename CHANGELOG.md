@@ -25,17 +25,24 @@ lines, the oldest released versions move to
 - For developers: the energy tool waits until the graphics card is at rest. The energy of the card in the [report on the speed modes](docs/benchmarks/results/2026-12-27-indexing-modes/report.md) was too small and is corrected; the decisions stay.
 - For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.
 - For developers: `seeky-bench perf --indexing-mode full` measures searches while Seeky indexes at full speed.
+- For developers: `seeky-bench perf --search-gap` leaves a time between searches, and the report on searches while Seeky indexes says how much was indexed.
 - For developers: ADR-0125 says which threads, cores, and graphics card each speed mode of indexing uses, and ADR-0126 measures I3 at full speed. ADR-0127 gives a file 40 s instead of 20 s to be read in the default mode.
 
 ### Changed
 
-- The default speed of indexing needs about half the power: a few threads, on the efficient cores where the processor has them, and no dedicated graphics card. On the measured computer a file costs a fifth less energy on top of what the idle computer needs, and a first index takes 1.4 times as long ([report](docs/benchmarks/results/2026-12-27-economical-default/report.md)); **Full speed** uses the whole computer ([ADR-0125](docs/adr/0125-the-default-is-economical-and-full-speed-is-fast.md)).
+- Indexing gives way to you while you search: it goes on 0.3 seconds after the last search, or after 3 seconds if the searches do not end.
+- At full speed, text recognition draws the next page of a scan while the current one is read, so a scanned PDF is done sooner.
+- **Full speed** now differs clearly from the default speed. On the measured computer small text files are indexed three times as fast as before with a graphics card and twice as fast without one; PDF files and scans gain 5 to 27 % ([report](docs/benchmarks/results/2026-12-28-two-speeds/report.md)).
+- The default speed of indexing needs about half the power: a few threads, on the efficient cores where the processor has them, and no dedicated graphics card. On the measured computer a file costs a fifth less energy on top of what the idle computer needs, and a first index takes 1.4 times as long for small files and 2.2 times for a folder with many PDF files ([report](docs/benchmarks/results/2026-12-28-two-speeds/report.md)); **Full speed** uses the whole computer ([ADR-0125](docs/adr/0125-the-default-is-economical-and-full-speed-is-fast.md)).
 - The switch **Use the GPU for background indexing** is now off unless you turned it on, and it also counts when WebGPU is chosen in Settings.
 - On a processor with two kinds of cores, Seeky checks that indexing really runs on the efficient ones, and names them to Windows when it does not. Diagnostics show the share.
+- The speed test measures the processor with the threads of full speed when it compares it with the graphics card for indexing. Earlier measurements stay valid.
 - Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.
 
 ### Fixed
 
+- A search during indexing no longer waits until the vectors of the last files are on the disk, and indexing no longer waits for it either.
+- Indexing no longer waits some milliseconds after each file for a check that nobody had cancelled it. A cancelled file now stops at once.
 - A PDF page that takes very long to draw for text recognition (a large map or plan) no longer blocks the indexing: Seeky gives it up after 20 seconds (40 in the default speed), reads the other pages, and goes on with other PDF files meanwhile. One huge drawing object is still finished first.
 - A search no longer waits about a second after you turn full speed on or off, and indexing leaves full speed completely when it ends by itself.
 - Turning **Use the GPU for background indexing** off, or another choice of the processor, now counts for the file that is being read, and OCR leaves the dedicated graphics card when the computer is unplugged.

@@ -280,7 +280,10 @@ fn blind_pairs_hide_which_side_is_new() {
     let (swapped, swapped_key) = pairs(work.path(), "two", &candidate, &baseline);
 
     for page in [&page, &swapped] {
-        let lower = page.to_lowercase();
+        // The identifier is random and can hold "2031" by chance, about
+        // once in 560 runs of this test.
+        let id = data(page)["id"].as_str().unwrap().to_string();
+        let lower = page.replace(&id, "").to_lowercase();
         for word in [
             "baseline",
             "candidate",

@@ -1023,13 +1023,15 @@ impl Scheduler {
         }
         control.scopes.tell(|tracker| {
             if scope_covers(scope, &tracker.scope) {
-                control.cancel_keys(tracker.cancel());
+                control.hold_back(tracker.cancel());
             }
         });
         // Another scope can wait for the same jobs.
         control.scopes.tell(|tracker| {
             tracker.unless_ended(|state| state.keys.iter().for_each(|key| control.uncancel(key)));
         });
+        // Only now: a job that another scope waits for runs on.
+        control.stop_held_back();
         control.wake();
     }
 
@@ -2300,7 +2302,7 @@ fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit
     let Some(commit) = slot.take() else {
         return;
     };
-    match commit.pending.wait() {
+    match tracing::debug_span!("index.commit.wait").in_scope(|| commit.pending.wait()) {
         Ok(_) => {
             if commit.partial {
                 give_back(inner, &commit.job);
@@ -2551,11 +2553,13 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         if lane != Lane::Fast && inner.control.query_active() {
             flush_commit(inner, lane, &mut in_flight_commit);
         }
+        let claiming = tracing::debug_span!("index.claim").entered();
         let claimed = if lane == Lane::Fast {
             claim_fast(inner, &mut fast_prefetch)
         } else {
             claim(inner, lane)
         };
+        drop(claiming);
         let job = match claimed {
             Ok(job) => job,
             Err(error) => {
@@ -2669,6 +2673,7 @@ struct Unannounced {
 /// longest sleep (SPEC-0007-R72). `heard` is from before the lane looked for
 /// work.
 fn rest(inner: &Inner, lane: Lane, heard: super::Heard, why: Rest) -> Option<Unannounced> {
+    let _span = tracing::debug_span!("index.rest").entered();
     // What goes on now is a wake-up that `heard` does not know.
     look_for_room(inner);
     let longest_ms = inner.config.longest_sleep_ms[lane_slot(lane)];
@@ -5824,6 +5829,140 @@ mod tests {
                 .contains_key(&job.id),
             "flushed partial commit must release in_flight id"
         );
+
+        store.shutdown()?;
+        Ok(())
+    }
+
+    // SPEC-0006-R83: what a commit wrote can be read before its submission
+    // resolves. The job is still the lane's then, and counts as such.
+    #[test]
+    fn a_job_is_in_flight_until_its_commit_resolves() -> seeky_store::Result<()> {
+        let dir = TestDir::new("visible-commit").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("corpus");
+        std::fs::create_dir_all(&root_path).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id: root_id.clone(),
+                rel_path: RelPath("note.txt".into()),
+                lane: Lane::Fast,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(0),
+                enqueued_at_ms: 1_000,
+            }]))?
+            .wait()?;
+        let job = store
+            .read()?
+            .job_row(&root_id, "note.txt", Lane::Fast, GenerationId(0))?
+            .expect("job enqueued");
+        let events = Arc::new(EventBus::default());
+        let control = Control::new();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None)),
+            events,
+            control,
+            clock,
+            SchedulerConfig::default(),
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+        scheduler
+            .inner
+            .in_flight
+            .lock()
+            .unwrap()
+            .insert(job.id, (Lane::Fast, JobKey::of(&job)));
+        let held = || {
+            scheduler
+                .inner
+                .in_flight
+                .lock()
+                .unwrap()
+                .contains_key(&job.id)
+        };
+
+        // The writer stays where the commit can be read and is not resolved.
+        let (visible, reached) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        store.on_commit(move |step| {
+            if step == seeky_store::CommitStep::Visible {
+                let _ = visible.send(());
+                let _ = released
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30));
+            }
+        });
+        let outcome = JobOutcome::Done {
+            passages: 1,
+            embedded: 0,
+            cached: 0,
+        };
+        let pending = store.writer().submit(WriteCommand::FinishJob {
+            id: job.id,
+            outcome,
+        })?;
+        let mut slot = Some(InFlightCommit {
+            pending,
+            job: job.clone(),
+            outcome,
+            ocr: None,
+            companions: Vec::new(),
+            partial: false,
+        });
+        std::thread::scope(|scope| {
+            scope.spawn(|| flush_commit(&scheduler.inner, Lane::Fast, &mut slot));
+            reached.recv_timeout(Duration::from_secs(30)).unwrap();
+            let row =
+                store
+                    .read()
+                    .unwrap()
+                    .job_row(&root_id, "note.txt", Lane::Fast, GenerationId(0));
+            assert!(
+                row.unwrap()
+                    .is_none_or(|row| row.state != seeky_core::JobState::Pending),
+                "the commit can be read"
+            );
+            assert!(held(), "not resolved, so the job is still in flight");
+            drop(release);
+        });
+        assert!(!held());
 
         store.shutdown()?;
         Ok(())

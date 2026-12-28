@@ -1815,16 +1815,15 @@ fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult 
 }
 
 // ---------------------------------------------------------------------------
-// R3: full speed lifts the bounds the pipeline actually uses
+// R3: full speed changes the threads, not the batch
 // ---------------------------------------------------------------------------
 
 // SPEC-0007-R3, R77: a user request for full speed gives indexing the threads of
-// its thread plan and raises the batch bounds the pipeline hands to the fake embedder, so the same file
-// continues in fewer, larger windows instead of finishing under the default
-// cap. The first window is computed before the mode change and is parked, which
-// makes the before/after bound observable without sleeps.
+// its thread plan and leaves the size of a batch alone. The first window is
+// computed before the mode change and is parked, so that the windows before and
+// after it can be compared without sleeps.
 #[test]
-fn full_speed_raises_thread_and_batch_bounds() -> common::TestResult {
+fn full_speed_does_not_change_the_batch() -> common::TestResult {
     let test_dir = TestDir::new("two-speed-r3")?;
     let corpus = test_dir.join("corpus");
     write(&corpus.join("long-a.txt"), &long_document(1600))?;
@@ -1870,13 +1869,9 @@ fn full_speed_raises_thread_and_batch_bounds() -> common::TestResult {
         first <= GovernorHint::default().indexing_max_batch_size,
         "the first window respects the default bound: {first}"
     );
-    assert!(
-        full_batch > first,
-        "full speed allows a larger window: first={first} full={full_batch}"
-    );
-    assert!(
-        full_batch <= full_hint.indexing_max_batch_size,
-        "the window stays inside the lifted bound: {full_batch}"
+    assert_eq!(
+        full_batch, first,
+        "the windows of full speed are those of the default"
     );
     for (mode, hint) in [
         (GovernorMode::Default, default_hint),
@@ -1889,9 +1884,15 @@ fn full_speed_raises_thread_and_batch_bounds() -> common::TestResult {
             "{mode:?} takes its threads from the plan"
         );
     }
-    assert!(
-        full_hint.indexing_max_batch_tokens > default_hint.indexing_max_batch_tokens,
-        "full speed raises the token bound"
+    assert_eq!(
+        (
+            full_hint.indexing_max_batch_size,
+            full_hint.indexing_max_batch_tokens
+        ),
+        (
+            default_hint.indexing_max_batch_size,
+            default_hint.indexing_max_batch_tokens
+        ),
     );
     assert!(full_hint.allow_discrete_gpu);
     assert!(!default_hint.allow_discrete_gpu);

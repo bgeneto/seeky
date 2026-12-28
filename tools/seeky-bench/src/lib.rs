@@ -25,6 +25,7 @@ pub mod ranking;
 mod score_fit;
 mod score_inputs;
 pub mod smoke_gate;
+mod stages;
 
 use artifact::ArtifactDir;
 use corpus::BenchPaths;
@@ -33,6 +34,7 @@ use seeky_eval::{MetricSelection, Split, StatsOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Default statistics seed (SPEC-0003 section 5.3).
 pub const DEFAULT_SEED: &str = "seeky-eval-v1";
@@ -147,7 +149,7 @@ impl Parsed {
     }
 }
 
-const BOOL_FLAGS: [&str; 9] = [
+const BOOL_FLAGS: [&str; 11] = [
     "--help",
     "--code-enabled",
     "--fresh",
@@ -157,6 +159,8 @@ const BOOL_FLAGS: [&str; 9] = [
     "--with-images",
     "--reranker",
     "--cpu-sets",
+    "--ocr",
+    "--stages",
 ];
 
 const REPEATABLE: [&str; 4] = ["--candidate", "--pair", "--gate-id", "--leave-out"];
@@ -246,7 +250,7 @@ fn print_usage() {
          Usage:\n\
            seeky-bench index   --corpus <id> --data-dir <dir> --config <path> --output <dir> [--code-enabled] [--fresh] [--without-pdf] [--with-images]\n\
            seeky-bench eval    --corpus <id> --split <dev|test> --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen|deploy|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean] [--seed <seed>]\n\
-           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--indexing-mode <default|full>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled] [--without-pdf]\n\
+           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--indexing-mode <default|full>] [--search-gap <ms>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled] [--without-pdf]\n\
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench compare --pair <baseline.json>,<candidate.json> [--pair ...] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--judgment-set <id>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
@@ -257,7 +261,7 @@ fn print_usage() {
                                --text-dir writes the recognized text of each page under its number, outside every Git repository; for public test pages only. Without it no text is written.\n\
            seeky-bench idle    --config <path> --data-dir <empty dir> --output <dir> [--seconds <n>] [--samples <n>] [--soak-seconds <n>]\n\
            seeky-bench modes   --work <text|ocr> --backend <cpu|webgpu> --threads <n> [--cores <any|efficient|performance>] [--quality <system|eco|high>] [--cpu-sets] [--seconds <1..=120>] [--pages <dir>] --output <dir>\n\
-           seeky-bench modes   --work engine --backend <cpu|webgpu> --mode <default|full> --folder <dir> --data-dir <empty dir> --output <dir>\n\
+           seeky-bench modes   --work engine --backend <cpu|webgpu> --mode <default|full> --folder <dir> --data-dir <empty dir> [--ocr] [--stages] --output <dir>\n\
            seeky-bench desk-check --index <dir> --output <dir> [--config <path>] [--per-kind <1..=1000>] [--baseline <desk-check.json>] [--allow-config-change <ADR-NNNN>] [--seed <seed>] [--questions-from <dir>] [--leave-out <folder> ...]\n\
            seeky-bench desk-questions --corpus <id> --per-kind <n> --output <file> [--seed <seed>] [--missing <file.jsonl>] [--changed <n>]\n\
            seeky-bench score-inputs --corpus <id> --split dev --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--limit <1..=1000>] [--seed <seed>] [--code-enabled] [--reranker]\n\
@@ -677,6 +681,7 @@ fn command_perf(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'_
         "--queries-file",
         "--interference-corpus",
         "--indexing-mode",
+        "--search-gap",
         "--tier",
         "--cpus",
         "--memory-limit",
@@ -714,6 +719,23 @@ fn command_perf(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'_
         None | Some("default") => GovernorMode::Default,
         Some("full") => GovernorMode::FullSpeed,
         Some(_) => return Err(Failure::usage("--indexing-mode must be default or full")),
+    };
+    let search_gap_ms = match parsed.value("--search-gap") {
+        Some(_) if !suites.interference => {
+            return Err(Failure::usage(
+                "--search-gap requires the interference suite",
+            ));
+        }
+        None => 0,
+        Some(value) => value
+            .parse::<u64>()
+            .ok()
+            .filter(|gap| *gap <= perf::MAX_SEARCH_GAP_MS)
+            .ok_or_else(|| {
+                Failure::usage(
+                    "--search-gap must be a whole number of milliseconds from 0 to 10000",
+                )
+            })?,
     };
     let stage = perf::parse_stage(parsed.value("--stage").unwrap_or("single"))?;
     let query_cache =
@@ -772,6 +794,7 @@ fn command_perf(paths: &BenchPaths, args: &[String], stand_in: Option<StandIn<'_
         without_pdf: parsed.flag("--without-pdf"),
         interference_corpus,
         indexing_mode,
+        search_gap: Duration::from_millis(search_gap_ms),
         repetitions,
         queries,
         declaration,

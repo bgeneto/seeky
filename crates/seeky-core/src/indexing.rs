@@ -815,27 +815,18 @@ impl GovernorStatus {
     /// on a processor with this `topology`.
     ///
     /// The threads and their place come from the thread plan of the mode
-    /// (SPEC-0007-R77). `full_speed` also lifts the batch bounds and allows a
-    /// discrete GPU; `paused` keeps the `default` bounds because no lane runs.
+    /// (SPEC-0007-R77). `full_speed` also allows a discrete GPU. No mode
+    /// changes the size of a batch (R3): a larger one gained no speed.
     #[must_use]
     pub fn hint(&self, topology: &CpuTopology) -> GovernorHint {
         // The number on the CPU: a session on an accelerator takes one thread,
         // whatever the hint says.
         let plan = thread_plan(topology, self.mode, Processor::Cpu);
-        let base = GovernorHint {
+        GovernorHint {
             indexing_threads: plan.threads,
             indexing_placement: plan.placement,
-            allow_discrete_gpu: self.allow_discrete_gpu,
+            allow_discrete_gpu: self.allow_discrete_gpu || self.mode == GovernorMode::FullSpeed,
             ..GovernorHint::default()
-        };
-        match self.mode {
-            GovernorMode::FullSpeed => GovernorHint {
-                indexing_max_batch_size: base.indexing_max_batch_size * 4,
-                indexing_max_batch_tokens: base.indexing_max_batch_tokens * 2,
-                allow_discrete_gpu: true,
-                ..base
-            },
-            GovernorMode::Default | GovernorMode::Paused => base,
         }
     }
 }
@@ -1387,7 +1378,7 @@ mod tests {
         );
     }
 
-    // SPEC-0007-R3/R4: full speed lifts the bounds; default keeps them.
+    // SPEC-0007-R3/R4: full speed adds threads and the card, not a larger batch.
     #[test]
     fn full_speed_hint_is_wider_than_default() {
         let default = GovernorStatus::default();
@@ -1402,7 +1393,13 @@ mod tests {
         };
         let topology = CpuTopology::unknown(12);
         let [default, full, paused] = [default, full, paused].map(|status| status.hint(&topology));
-        assert!(full.indexing_max_batch_size > default.indexing_max_batch_size);
+        assert_eq!(
+            (full.indexing_max_batch_size, full.indexing_max_batch_tokens),
+            (
+                default.indexing_max_batch_size,
+                default.indexing_max_batch_tokens
+            )
+        );
         assert!(full.indexing_threads > default.indexing_threads);
         assert!(full.allow_discrete_gpu);
         assert_eq!(

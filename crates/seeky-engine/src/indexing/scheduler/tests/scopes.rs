@@ -240,6 +240,29 @@ fn a_cancel_leaves_the_jobs_of_another_scope() -> TestResult {
     Ok(())
 }
 
+// SPEC-0007-R12: a job that runs for two scopes stops only with the last one.
+#[test]
+fn a_cancel_leaves_a_running_job_of_another_scope() -> TestResult {
+    let harness = paused("scope-running", &["a.txt"])?;
+    let folder = ReindexScope::Root(harness.root.clone());
+    let all = harness.scheduler.reindex(ReindexScope::All)?;
+    let one = harness.scheduler.reindex(folder.clone())?;
+    let snapshot = harness.store.read()?;
+    let running = snapshot.ready_jobs(Lane::Fast, None, 1)?.remove(0);
+    drop(snapshot);
+    let control = &harness.scheduler.inner.control;
+    let (token, _guard) = control.cancel_token(&running);
+
+    harness.scheduler.cancel(&folder);
+    assert!(answer(one).cancelled);
+    assert!(!token.is_cancelled(), "the other scope still waits");
+    harness.scheduler.cancel(&ReindexScope::All);
+    assert!(answer(all).cancelled);
+    assert!(token.is_cancelled());
+    harness.finish();
+    Ok(())
+}
+
 // SPEC-0007-R12: every choice of a job reads past the jobs that are held back.
 // The jobs of a folder that was removed during its first scan are gone, so they
 // may not slow down the folders that stay.

@@ -8,12 +8,17 @@ use crate::{Failure, Result};
 use seeky_engine::SearchStage;
 use seeky_eval::IndexingMetrics;
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Monotonic nanosecond clock.
 pub trait Clock: Send + Sync {
     /// Nanoseconds since an arbitrary fixed origin; never decreases.
     fn now_ns(&self) -> u64;
+
+    /// Wait between two searches; the wait is never inside a measured sample.
+    fn pause(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
 }
 
 /// Production clock backed by [`Instant`].
@@ -339,7 +344,7 @@ pub fn measure_search(
     target: &dyn SearchTarget,
     plan: &QueryPlan,
 ) -> Result<SearchSamples> {
-    measure_search_with(clock, target, plan, QueryCacheMode::Warm)
+    measure_search_with(clock, target, plan, QueryCacheMode::Warm, Duration::ZERO)
 }
 
 /// Warm-up pass (discarded), then `repetitions` timed passes under `cache`.
@@ -347,11 +352,15 @@ pub fn measure_search(
 /// In [`QueryCacheMode::Cold`] every execution, warm-up included, evicts the
 /// engine's cached query embeddings first, so a fixed set of at most 256
 /// queries measures an embedding per execution instead of a cache hit.
+///
+/// `gap` is the time between the end of a search and the start of each
+/// measured one (SPEC-0003-R25).
 pub fn measure_search_with(
     clock: &dyn Clock,
     target: &dyn SearchTarget,
     plan: &QueryPlan,
     cache: QueryCacheMode,
+    gap: Duration,
 ) -> Result<SearchSamples> {
     require_queries(plan)?;
     for query in &plan.queries {
@@ -363,6 +372,7 @@ pub fn measure_search_with(
     );
     for _ in 0..plan.repetitions {
         for query in &plan.queries {
+            pause(clock, gap);
             measure_one(target, query, clock, cache, &mut samples)?;
         }
     }
@@ -378,22 +388,37 @@ pub fn measure_search_while(
     plan: &QueryPlan,
     active: &dyn Fn() -> bool,
 ) -> Result<SearchSamples> {
-    measure_search_while_with(clock, target, plan, active, QueryCacheMode::Warm)
+    measure_search_while_with(
+        clock,
+        target,
+        plan,
+        active,
+        QueryCacheMode::Warm,
+        Duration::ZERO,
+    )
 }
 
-/// [`measure_search_while`] under an explicit query-cache condition.
+/// [`measure_search_while`] under an explicit query-cache condition, with
+/// `gap` between the end of a search and the start of the next one.
 pub fn measure_search_while_with(
     clock: &dyn Clock,
     target: &dyn SearchTarget,
     plan: &QueryPlan,
     active: &dyn Fn() -> bool,
     cache: QueryCacheMode,
+    gap: Duration,
 ) -> Result<SearchSamples> {
     require_queries(plan)?;
     let mut samples = SearchSamples::empty(0, 0);
     let mut repetitions = 0;
+    let mut searched = false;
     'outer: for _ in 0..plan.repetitions {
         for query in &plan.queries {
+            // Indexing may end during the gap, so ask after it.
+            if searched {
+                pause(clock, gap);
+            }
+            searched = true;
             if !active() {
                 break 'outer;
             }
@@ -413,6 +438,12 @@ pub fn measure_search_while_with(
         repetitions,
         ..samples.finish()
     })
+}
+
+fn pause(clock: &dyn Clock, gap: Duration) {
+    if !gap.is_zero() {
+        clock.pause(gap);
+    }
 }
 
 /// Batch-1 query-embedding latency over the fixed set: a discarded warm-up
@@ -542,6 +573,72 @@ mod tests {
         fn now_ns(&self) -> u64 {
             self.now.load(Ordering::SeqCst)
         }
+
+        fn pause(&self, duration: Duration) {
+            self.advance(u64::try_from(duration.as_nanos()).expect("short pause"));
+        }
+    }
+
+    /// Target whose every search takes 4 ms; it records when each one starts.
+    #[derive(Default)]
+    struct RecordingTarget {
+        clock: FakeClock,
+        starts_ms: Mutex<Vec<u64>>,
+    }
+
+    impl SearchTarget for RecordingTarget {
+        fn run_query(&self, _query: &str, clock: &dyn Clock) -> Result<Option<u64>> {
+            self.starts_ms
+                .lock()
+                .expect("starts")
+                .push(clock.now_ns() / MS);
+            self.clock.advance(4 * MS);
+            Ok(Some(clock.now_ns()))
+        }
+    }
+
+    #[test]
+    fn the_gap_between_searches_is_not_measured() {
+        // SPEC-0003-R25: the searches of the S5 ratio can be spaced, and the
+        // space is no part of a sample.
+        let gap = Duration::from_millis(300);
+        let idle = RecordingTarget::default();
+        let samples =
+            measure_search_with(&idle.clock, &idle, &plan(2, 2), QueryCacheMode::Warm, gap)
+                .expect("idle");
+        assert_eq!(samples.samples_ms, vec![4.0; 4]);
+        // Two warm-up searches back to back, then a gap before each sample.
+        assert_eq!(
+            *idle.starts_ms.lock().expect("starts"),
+            [0, 4, 308, 612, 916, 1220]
+        );
+
+        let busy = RecordingTarget::default();
+        let samples = measure_search_while_with(
+            &busy.clock,
+            &busy,
+            &plan(2, 2),
+            &|| true,
+            QueryCacheMode::Warm,
+            gap,
+        )
+        .expect("while indexing");
+        assert_eq!(samples.samples_ms, vec![4.0; 4]);
+        assert_eq!(*busy.starts_ms.lock().expect("starts"), [0, 304, 608, 912]);
+
+        // Indexing that ends during a gap ends the loop: no further search.
+        let ended = RecordingTarget::default();
+        let samples = measure_search_while_with(
+            &ended.clock,
+            &ended,
+            &plan(2, 2),
+            &|| ended.clock.now_ns() < 100 * MS,
+            QueryCacheMode::Warm,
+            gap,
+        )
+        .expect("ended");
+        assert_eq!(samples.samples_ms, vec![4.0]);
+        assert_eq!(*ended.starts_ms.lock().expect("starts"), [0]);
     }
 
     /// Target with the engine's query-cache semantics: the first execution of a
@@ -643,8 +740,14 @@ mod tests {
         // 256 queries; `--query-cache cold` must evict before every execution
         // so the sample is the uncached embedding, never a 0 ms hit.
         let target = CachingTarget::default();
-        let warm = measure_search_with(&target.clock, &target, &plan(3, 2), QueryCacheMode::Warm)
-            .expect("warm");
+        let warm = measure_search_with(
+            &target.clock,
+            &target,
+            &plan(3, 2),
+            QueryCacheMode::Warm,
+            Duration::ZERO,
+        )
+        .expect("warm");
         // Warm-up fills the cache, so every measured execution of the fixed set
         // is a hit: exactly the blind spot.
         assert!(warm.samples_ms.iter().all(|ms| *ms == 0.0));
@@ -655,8 +758,14 @@ mod tests {
         // execution, so each sample is a real embedding.
         target.cached.store(false, Ordering::SeqCst);
         target.executions.lock().expect("executions").clear();
-        let cold = measure_search_with(&target.clock, &target, &plan(3, 2), QueryCacheMode::Cold)
-            .expect("cold");
+        let cold = measure_search_with(
+            &target.clock,
+            &target,
+            &plan(3, 2),
+            QueryCacheMode::Cold,
+            Duration::ZERO,
+        )
+        .expect("cold");
         assert_eq!(cold.samples_ms.len(), 6);
         // Three warm-up executions plus six measured ones, every one a miss.
         assert_eq!(target.evictions(), 9);
@@ -682,8 +791,14 @@ mod tests {
             }
         }
         let clock = FakeClock::default();
-        let samples = measure_search_with(&clock, &AbsentStage, &plan(2, 3), QueryCacheMode::Cold)
-            .expect("samples");
+        let samples = measure_search_with(
+            &clock,
+            &AbsentStage,
+            &plan(2, 3),
+            QueryCacheMode::Cold,
+            Duration::ZERO,
+        )
+        .expect("samples");
         assert_eq!(samples.queries, 0);
         assert_eq!(samples.missing, 6);
         assert!(samples.stages_ms.is_empty());
@@ -722,8 +837,14 @@ mod tests {
             RerankerUse::Skipped("warm_up"),
         ]));
         let clock = FakeClock::default();
-        let samples = measure_search_with(&clock, &script, &plan(1, 6), QueryCacheMode::Warm)
-            .expect("samples");
+        let samples = measure_search_with(
+            &clock,
+            &script,
+            &plan(1, 6),
+            QueryCacheMode::Warm,
+            Duration::ZERO,
+        )
+        .expect("samples");
         assert_eq!(samples.queries, 3, "only the searches that the model read");
         assert_eq!(samples.samples_ms.len(), 3);
         assert_eq!(samples.missing, 3);
@@ -785,15 +906,27 @@ mod tests {
         }
 
         let target = RerankCachingTarget::default();
-        let warm = measure_search_with(&target.clock, &target, &plan(2, 2), QueryCacheMode::Warm)
-            .expect("warm");
+        let warm = measure_search_with(
+            &target.clock,
+            &target,
+            &plan(2, 2),
+            QueryCacheMode::Warm,
+            Duration::ZERO,
+        )
+        .expect("warm");
         assert!(warm.stages_ms["rerank"].iter().all(|ms| *ms == 0.0));
         assert_eq!(target.evictions.load(Ordering::SeqCst), 0);
 
         target.query_cached.store(false, Ordering::SeqCst);
         target.rerank_cached.store(false, Ordering::SeqCst);
-        let cold = measure_search_with(&target.clock, &target, &plan(2, 2), QueryCacheMode::Cold)
-            .expect("cold");
+        let cold = measure_search_with(
+            &target.clock,
+            &target,
+            &plan(2, 2),
+            QueryCacheMode::Cold,
+            Duration::ZERO,
+        )
+        .expect("cold");
         assert_eq!(target.evictions.load(Ordering::SeqCst), 6);
         assert_eq!(cold.stages_ms["rerank"].len(), 4);
         for ms in &cold.stages_ms["rerank"] {

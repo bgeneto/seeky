@@ -468,6 +468,11 @@ fn copy_reuses_vectors() -> common::TestResult {
     );
     assert_eq!(embedder.passages(), embedded, "a copy embeds no passage");
     assert_eq!(
+        engine.embedded_passages_for_diagnostics(),
+        u64::try_from(embedded)?,
+        "and counts none as embedded"
+    );
+    assert_eq!(
         embedder.calls(),
         calls,
         "a cache hit performs no inference call"

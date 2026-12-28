@@ -623,6 +623,8 @@ struct Inner {
     reranker_last_used_ms: std::sync::atomic::AtomicI64,
     /// Process-local reranker score cache, shared across sessions (R47).
     rerank_cache: seeky_search::RerankCache,
+    /// The counters of the indexing lanes, for the one the status does not carry.
+    index_metrics: Arc<crate::indexing::IndexMetrics>,
     /// Rolling per-pair rerank cost the adaptive budget predicts with (S3.4).
     rerank_cost: RerankCostEstimate,
     /// A rerank time source a test pins; `None` keeps the per-pass clock.
@@ -3920,7 +3922,11 @@ impl Engine {
                 crate::indexing::OcrPassHooks {
                     yield_to_queries: Arc::new({
                         let control = control_channel.clone();
-                        move || control.yield_to_queries(crate::indexing::LANE_POLL)
+                        move |cancel: &seeky_core::CancelToken| {
+                            control.yield_to_queries(crate::indexing::LANE_POLL, &|| {
+                                cancel.is_cancelled()
+                            });
+                        }
                     }),
                     report_activity: Arc::new({
                         let control = control_channel.clone();
@@ -4035,7 +4041,7 @@ impl Engine {
             clock.clone(),
             scheduler_config,
             code_indexing,
-            metrics,
+            metrics.clone(),
             memory,
             reconcile,
         ));
@@ -4109,6 +4115,7 @@ impl Engine {
             reranker_loading: AtomicBool::new(false),
             reranker_last_used_ms: std::sync::atomic::AtomicI64::new(0),
             rerank_cache: seeky_search::RerankCache::new(1024),
+            index_metrics: metrics,
             rerank_cost: RerankCostEstimate::default(),
             rerank_clock: RwLock::new(None),
             refined_handoff: Mutex::new(None),
@@ -6993,6 +7000,18 @@ impl Engine {
             .lock()
             .map(|cache| cache.len())
             .unwrap_or(0)
+    }
+
+    /// Passages whose vector the indexing model has returned since this engine
+    /// opened, those of files that shared a window included; hidden, for tests
+    /// and diagnostics.
+    ///
+    /// Not counted: a vector from the cache, and a model call that failed or
+    /// was cancelled. A counted vector may not be committed yet.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn embedded_passages_for_diagnostics(&self) -> u64 {
+        self.inner.index_metrics.embedded.load(Ordering::Relaxed)
     }
 
     /// Visible session count; hidden, for tests and diagnostics.

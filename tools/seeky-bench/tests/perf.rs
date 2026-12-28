@@ -493,6 +493,13 @@ fn perf_records_independent_interference_corpus() {
     assert_eq!(report["environment"]["interference_corpus"]["id"], "sdc-m");
     assert_eq!(report["environment"]["interference_corpus"]["hash"], hash);
     assert_eq!(report["environment"]["indexing_mode"], "full_speed");
+    // SPEC-0003-R25: no gap unless asked, and the run says what was indexed.
+    assert!(report["environment"]["search"].get("gap_ms").is_none());
+    let warnings = report["performance"]["warnings"].to_string();
+    assert!(
+        warnings.contains("indexing beside the searches: "),
+        "{warnings}"
+    );
     assert_eq!(
         std::fs::read_to_string(background.join("files/note.txt")).unwrap(),
         "An independently generated background document."
@@ -1013,4 +1020,48 @@ fn perf_queries_file_rejects_test_only_or_test_named_files() {
     )
     .expect_err("test-only queries file must be rejected");
     assert_eq!(err.code, 3);
+}
+
+/// SPEC-0003-R25: `--search-gap` is refused without the interference suite, and
+/// when it is no whole number from 0 to 10000, before any engine work.
+#[test]
+fn the_search_gap_needs_the_interference_suite() {
+    let fixture = support::build();
+    let data = fixture.data_dir("never-created-search-gap");
+    let refused = |suite: &str, gap: &str| {
+        let args = [
+            "perf",
+            "--corpus",
+            "tiny",
+            "--config",
+            fixture.config("default.json").to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--output",
+            fixture.work.join("never-out").to_str().unwrap(),
+            "--suite",
+            suite,
+            "--search-gap",
+            gap,
+        ]
+        .iter()
+        .map(|value| (*value).to_string())
+        .collect();
+        let failure =
+            run_with_paths(&BenchPaths::at(fixture.root.clone()), args).expect_err("a usage error");
+        assert_eq!(failure.code, 2, "{}", failure.message);
+        failure.message
+    };
+    assert_eq!(
+        refused("search", "400"),
+        "--search-gap requires the interference suite"
+    );
+    for gap in ["", "1.5", "-1", "10001", "soon"] {
+        assert_eq!(
+            refused("interference", gap),
+            "--search-gap must be a whole number of milliseconds from 0 to 10000",
+            "{gap:?}"
+        );
+    }
+    assert!(!data.exists(), "engine work started before validation");
 }

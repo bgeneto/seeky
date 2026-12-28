@@ -35,10 +35,12 @@ use seeky_extract::{
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{Receiver, SendError, Sender, channel};
+use std::thread::Scope;
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
@@ -455,6 +457,7 @@ pub struct RasterPages {
 
 impl OcrPageSource for RasterPages {
     fn page(&self, page: u32) -> Result<PageImage, RasterError> {
+        let _span = tracing::debug_span!("index.ocr.draw").entered();
         let mut request = self.config.request();
         request.time = (self.page_time)();
         self.rasterizer.render(page, &request)
@@ -649,7 +652,7 @@ pub struct OcrFinished {
     /// The file changed or went while it was read, so nothing was stored.
     pub stale: bool,
     /// The high-water mark of page images held at once; never above
-    /// `ocr.concurrency` (R22).
+    /// [`OcrPass::effective_concurrency`] (R22).
     pub in_flight_high: u32,
 }
 
@@ -689,12 +692,13 @@ pub enum OcrOutcome {
 }
 
 /// The side effects a pass reports through while it runs (SPEC-0007-R49,
-/// SPEC-0009-R32): yield to an interactive query between pages, and publish the
-/// page it is on. The defaults are no-ops for tests and the bench harness.
+/// SPEC-0009-R32): give way to an interactive query before each page, and publish
+/// the page it is on. The defaults are no-ops for tests and the bench harness.
 #[derive(Clone)]
 pub struct OcrPassHooks {
-    /// Park while an interactive query is served, before the next page.
-    pub yield_to_queries: Arc<dyn Fn() + Send + Sync>,
+    /// Give way to interactive queries before each page (SPEC-0007-R6); the
+    /// token is the job's cancel.
+    pub yield_to_queries: Arc<dyn Fn(&CancelToken) + Send + Sync>,
     /// Publish the pass's current page and where it is read, or clear both when
     /// the pass ends.
     pub report_activity: Arc<dyn Fn(Option<LaneWork>) + Send + Sync>,
@@ -717,7 +721,7 @@ pub struct OcrPassHooks {
 impl Default for OcrPassHooks {
     fn default() -> Self {
         Self {
-            yield_to_queries: Arc::new(|| {}),
+            yield_to_queries: Arc::new(|_| {}),
             report_activity: Arc::new(|_| {}),
             benchmark_quiesced: Arc::new(|| false),
             governor_changes: Arc::new(|| 0),
@@ -726,6 +730,118 @@ impl Default for OcrPassHooks {
             page_time: Arc::new(|| USUAL_PAGE_TIME),
         }
     }
+}
+
+/// The picture of one page, or why there is none.
+type Drawn = Result<PageImage, RasterError>;
+
+/// Draw one page. A panic ends this page only. Nothing half done is used after
+/// it: the pass has taken nothing of the page yet, and the renderer drops the
+/// document that it was reading.
+fn draw(source: &dyn OcrPageSource, page: u32) -> Drawn {
+    catch_unwind(AssertUnwindSafe(|| source.page(page))).unwrap_or(Err(RasterError::Render))
+}
+
+/// A page whose picture the engine is to read.
+struct PageToRead {
+    engine: Arc<dyn OcrEngine>,
+    page: u32,
+    image: PageImage,
+}
+
+/// The way to the thread of a pass that reads a page while the next is drawn.
+struct Beside {
+    pages: Sender<PageToRead>,
+    read: Receiver<std::thread::Result<Transcript>>,
+}
+
+/// What the engine made of one page.
+enum Transcript {
+    Read {
+        row: OcrPageProvenance,
+        /// The text, when it is kept.
+        text: Option<String>,
+    },
+    Failed {
+        raster_sha256: [u8; 32],
+    },
+    /// Cancelled inside the decoder: commit nothing (R25).
+    Cancelled,
+}
+
+/// Read one picture.
+fn transcribe(
+    engine: &dyn OcrEngine,
+    page: u32,
+    image: &PageImage,
+    cancel: &CancelToken,
+    image_filter: Option<&ImageOcrFilterConfig>,
+) -> Transcript {
+    let bits = ImageInput::Rgb8 {
+        width: image.width,
+        height: image.height,
+        bytes: &image.rgb,
+    };
+    let raster_sha256 = sha256_of(&image.rgb);
+    let page_text = match engine.recognize_page_detailed(bits, cancel) {
+        Ok(page_text) => page_text,
+        Err(InferError::Cancelled) => return Transcript::Cancelled,
+        // One attempt per page; the file reports one typed failure and never
+        // retries in a loop (R27).
+        Err(_) => return Transcript::Failed { raster_sha256 },
+    };
+    let text = nfc(&page_text.text);
+    let trimmed = text.trim();
+    // No recognised or relevant text is never a failure (R13, R38).
+    let accepted = !trimmed.is_empty()
+        && image_filter.is_none_or(|filter| {
+            is_relevant_image_ocr_text(trimmed, page_text.mean_confidence, filter)
+        });
+    let characters = if accepted {
+        u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
+    } else {
+        0
+    };
+    Transcript::Read {
+        row: OcrPageProvenance {
+            page,
+            mean_confidence: page_text.mean_confidence,
+            raster_sha256,
+            text_sha256: sha256_of(if accepted { text.as_bytes() } else { b"" }),
+            characters,
+        },
+        text: accepted.then_some(text),
+    }
+}
+
+/// How a candidate page stands without a picture of it, and whether its stored
+/// row goes. `None`: the pass has to draw it.
+fn without_a_picture(
+    stored: &Stored,
+    page: u32,
+    version: FileSignature,
+    identity: Option<&OcrActiveIdentity>,
+    reader: &Reader,
+) -> Option<(OcrPageOutcome, bool)> {
+    let record = stored.pages.get(&page);
+    let known = record.and_then(Option::as_ref);
+    if let Some(known) = known.filter(|known| known.counts(version, identity)) {
+        return Some((page_outcome_of_record(&known.record), false));
+    }
+    let Reader::Nothing { page: outcome, .. } = reader else {
+        return None;
+    };
+    // Without an engine a page whose text cannot be read is left alone: nothing
+    // can read it again.
+    if let Some(known) = known.filter(|known| known.unreadable) {
+        return Some((page_outcome_of_record(&known.record), false));
+    }
+    // A stored page whose text stays when its picture is the same has to be
+    // drawn. Any other can only go, and a page without a stored one stays as it
+    // is (R14).
+    known
+        .is_none_or(|known| !known.may_keep_text(identity))
+        .then(|| (outcome.clone(), record.is_some()))
 }
 
 /// The OCR pass over one file.
@@ -995,6 +1111,10 @@ impl OcrPass {
     }
 
     /// Look at every candidate page. `Err` is a pass that has nothing to store.
+    ///
+    /// At full speed a second thread of the pass reads a page while this one
+    /// draws the next (SPEC-0009-R22). All pictures are made here, so that one
+    /// thread keeps the document (R36).
     fn read_pages(
         &self,
         request: &OcrPassRequest<'_>,
@@ -1019,122 +1139,220 @@ impl OcrPass {
                 .collect(),
             ..Progress::default()
         };
-        for (index, page) in candidates.iter().enumerate() {
-            // Stop before the next page, never inside a committed file (R25).
-            if request.cancel.is_cancelled() {
-                return Err(self.interrupted(OcrInterrupt::Cancelled));
-            }
-            let record = stored.pages.get(page);
-            let known = record.and_then(Option::as_ref);
-            if let Some(known) = known.filter(|known| known.counts(version, identity)) {
-                progress
-                    .outcomes
-                    .push(page_outcome_of_record(&known.record));
-                continue;
-            }
-            // Without an engine a page whose text cannot be read is left alone:
-            // nothing can read it again.
-            if matches!(reader, Reader::Nothing { .. })
-                && let Some(known) = known.filter(|known| known.unreadable)
-            {
-                progress
-                    .outcomes
-                    .push(page_outcome_of_record(&known.record));
-                continue;
-            }
-            // A stored page whose text stays when its picture is the same.
-            let comparable = known.filter(|known| known.may_keep_text(identity));
-            if let Reader::Nothing { page: outcome, .. } = reader
-                && comparable.is_none()
-            {
-                // Without an engine it can only go, and a page without a stored
-                // one stays as it is (R14).
-                if record.is_some() {
-                    progress.replaced.push(*page);
+        std::thread::scope(|scope| {
+            // Started for the first page that is read beside a drawing.
+            let mut beside: Option<Beside> = None;
+            // The picture that was made ahead of its turn, and its page.
+            let mut ahead: Option<(u32, Drawn)> = None;
+            for (index, page) in candidates.iter().enumerate() {
+                // Stop before the next page, never inside a committed file (R25).
+                if request.cancel.is_cancelled() {
+                    return Err(self.interrupted(OcrInterrupt::Cancelled));
                 }
-                progress.outcomes.push(outcome.clone());
-                continue;
-            }
-            if !progress.stopped {
-                progress.stopped = !self.may_render(request, &progress, started, index > 0)?;
-            }
-            if progress.stopped {
-                progress.pending = progress.pending.saturating_add(1);
-                continue;
-            }
-            (self.hooks.place_thread)();
-            self.follow_the_governor(reader);
-            (self.hooks.report_activity)(Some(LaneWork {
-                activity: LaneActivity::Ocr {
-                    page: *page,
-                    total_pages: total,
-                },
-                processor: match reader {
-                    Reader::Engine { engine, .. } => engine.active_provider().processor(),
-                    Reader::Nothing { .. } => None,
-                },
-            }));
-            // A panic ends this page only. Nothing half done is used after it:
-            // the pass has taken nothing of the page yet, and the renderer drops
-            // the document that it was reading.
-            let drawn = catch_unwind(AssertUnwindSafe(|| request.source.page(*page)))
-                .unwrap_or(Err(RasterError::Render));
-            let image = match drawn {
-                Ok(image) => Ok(image),
-                Err(RasterError::Unreadable(kind)) => {
-                    // This says nothing about the page, so nothing is recorded
-                    // about it. The pages before it are stored.
-                    if progress.rendered == 0 {
-                        return Err(self.interrupted(OcrInterrupt::Unreadable(kind)));
+                if let Some((outcome, goes)) =
+                    without_a_picture(stored, *page, version, identity, reader)
+                {
+                    if goes {
+                        progress.replaced.push(*page);
                     }
-                    progress.stopped = true;
+                    progress.outcomes.push(outcome);
+                    continue;
+                }
+                if !progress.stopped {
+                    progress.stopped = !self.may_render(request, &progress, started)?;
+                }
+                if progress.stopped {
                     progress.pending = progress.pending.saturating_add(1);
                     continue;
                 }
-                Err(RasterError::NoReader) => {
-                    return Err(self.interrupted(OcrInterrupt::NoReader));
-                }
-                Err(RasterError::TooLarge) => Err(OcrFailure::MemoryLimit),
-                Err(RasterError::Render) => Err(OcrFailure::Render),
-                Err(RasterError::Timeout) => Err(OcrFailure::Timeout),
-            };
-            progress.rendered = progress.rendered.saturating_add(1);
-            let raster_sha256 = image.as_ref().ok().map(|image| sha256_of(&image.rgb));
-            if let Some(known) = comparable
-                && raster_sha256 == Some(known.record.raster_sha256)
-            {
-                progress.confirmed.push(*page);
-                progress
-                    .outcomes
-                    .push(page_outcome_of_record(&known.record));
-                continue;
-            }
-            if record.is_some() {
-                progress.replaced.push(*page);
-            }
-            match reader {
-                Reader::Nothing { page: outcome, .. } => progress.outcomes.push(outcome.clone()),
-                Reader::Engine { engine, .. } => {
-                    progress.recognized = progress.recognized.saturating_add(1);
-                    match image {
-                        Err(reason) => progress.failed(*page, reason, [0_u8; 32]),
-                        Ok(image) => self
-                            .recognize(
-                                engine.as_ref(),
-                                *page,
-                                &image,
-                                request.cancel,
-                                image_filter,
-                                &mut progress,
-                            )
-                            .map_err(|interrupt| self.interrupted(interrupt))?,
+                (self.hooks.place_thread)();
+                self.follow_the_governor(reader);
+                (self.hooks.report_activity)(Some(LaneWork {
+                    activity: LaneActivity::Ocr {
+                        page: *page,
+                        total_pages: total,
+                    },
+                    processor: match reader {
+                        Reader::Engine { engine, .. } => engine.active_provider().processor(),
+                        Reader::Nothing { .. } => None,
+                    },
+                }));
+                let drawn = match ahead.take() {
+                    Some((of, drawn)) if of == *page => drawn,
+                    _ => draw(request.source, *page),
+                };
+                let image = match drawn {
+                    Ok(image) => Ok(image),
+                    Err(RasterError::Unreadable(kind)) => {
+                        // This says nothing about the page, so nothing is recorded
+                        // about it. The pages before it are stored.
+                        if progress.rendered == 0 {
+                            return Err(self.interrupted(OcrInterrupt::Unreadable(kind)));
+                        }
+                        progress.stopped = true;
+                        progress.pending = progress.pending.saturating_add(1);
+                        continue;
                     }
-                    (self.hooks.note_core)();
+                    Err(RasterError::NoReader) => {
+                        return Err(self.interrupted(OcrInterrupt::NoReader));
+                    }
+                    Err(RasterError::TooLarge) => Err(OcrFailure::MemoryLimit),
+                    Err(RasterError::Render) => Err(OcrFailure::Render),
+                    Err(RasterError::Timeout) => Err(OcrFailure::Timeout),
+                };
+                progress.rendered = progress.rendered.saturating_add(1);
+                let record = stored.pages.get(page);
+                // A stored page whose text stays when its picture is the same.
+                if let Some(known) = record
+                    .and_then(Option::as_ref)
+                    .filter(|known| known.may_keep_text(identity))
+                    && image
+                        .as_ref()
+                        .is_ok_and(|image| sha256_of(&image.rgb) == known.record.raster_sha256)
+                {
+                    progress.confirmed.push(*page);
+                    progress
+                        .outcomes
+                        .push(page_outcome_of_record(&known.record));
+                    continue;
                 }
+                if record.is_some() {
+                    progress.replaced.push(*page);
+                }
+                let engine = match reader {
+                    Reader::Nothing { page: outcome, .. } => {
+                        progress.outcomes.push(outcome.clone());
+                        continue;
+                    }
+                    Reader::Engine { engine, .. } => Arc::clone(engine),
+                };
+                progress.recognized = progress.recognized.saturating_add(1);
+                let image = match image {
+                    Ok(image) => image,
+                    Err(reason) => {
+                        progress.failed(*page, reason, [0_u8; 32]);
+                        (self.hooks.note_core)();
+                        continue;
+                    }
+                };
+                let taken = PageToRead {
+                    engine,
+                    page: *page,
+                    image,
+                };
+                let next = self.to_draw_ahead(
+                    request,
+                    &candidates[index + 1..],
+                    &progress,
+                    started,
+                    |page| without_a_picture(stored, page, version, identity, reader).is_none(),
+                );
+                let transcript = match next {
+                    None => self.read_one(taken, request.cancel, image_filter),
+                    Some(next) => {
+                        let beside = beside.get_or_insert_with(|| {
+                            self.read_beside(scope, request.cancel, image_filter)
+                        });
+                        match beside.pages.send(taken) {
+                            // The thread could not be started.
+                            Err(SendError(taken)) => {
+                                self.read_one(taken, request.cancel, image_filter)
+                            }
+                            Ok(()) => {
+                                let drawn = draw(request.source, next);
+                                progress.two_held |= drawn.is_ok();
+                                ahead = Some((next, drawn));
+                                let read = tracing::debug_span!("index.ocr.wait")
+                                    .in_scope(|| beside.read.recv());
+                                match read {
+                                    Ok(Ok(transcript)) => transcript,
+                                    Ok(Err(panic)) => resume_unwind(panic),
+                                    // The thread ends with the pass only. If it
+                                    // is gone, nothing is stored.
+                                    Err(_) => Transcript::Cancelled,
+                                }
+                            }
+                        }
+                    }
+                };
+                progress
+                    .take(*page, transcript)
+                    .map_err(|interrupt| self.interrupted(interrupt))?;
             }
+            (self.hooks.report_activity)(None);
+            Ok(progress)
+        })
+    }
+
+    /// The page to draw while another is read: the next one that needs a picture,
+    /// when two pages may be in flight (SPEC-0009-R22) and the pass, as it stands
+    /// now, would get to it.
+    fn to_draw_ahead(
+        &self,
+        request: &OcrPassRequest<'_>,
+        after: &[u32],
+        progress: &Progress,
+        started: i64,
+        needs_a_picture: impl Fn(u32) -> bool,
+    ) -> Option<u32> {
+        let may = self.effective_concurrency() > 1
+            && !self.pressure.under_pressure()
+            && !request.cancel.is_cancelled()
+            && self.halted().is_none()
+            && !self.spent(progress, started);
+        may.then(|| after.iter().copied().find(|&page| needs_a_picture(page)))
+            .flatten()
+    }
+
+    /// Start the thread that reads pages while this one draws. It lasts until
+    /// the pass drops what this returns.
+    fn read_beside<'scope, 'env>(
+        &'env self,
+        scope: &'scope Scope<'scope, 'env>,
+        cancel: &'env CancelToken,
+        image_filter: Option<&'env ImageOcrFilterConfig>,
+    ) -> Beside {
+        let (pages, taken) = channel::<PageToRead>();
+        let (done, read) = channel();
+        let span = tracing::Span::current();
+        // A thread that cannot be started drops its end, and the pass reads the
+        // page itself.
+        let _ = std::thread::Builder::new()
+            .name("seeky-ocr-read".into())
+            .spawn_scoped(scope, move || {
+                for page in taken {
+                    // For each page, so that the wait for the next is not counted
+                    // as work of the job.
+                    let _entered = span.enter();
+                    let transcript = catch_unwind(AssertUnwindSafe(|| {
+                        (self.hooks.place_thread)();
+                        self.read_one(page, cancel, image_filter)
+                    }));
+                    if done.send(transcript).is_err() {
+                        break;
+                    }
+                }
+            });
+        Beside { pages, read }
+    }
+
+    /// Read one page on this thread. Its picture is dropped here.
+    fn read_one(
+        &self,
+        taken: PageToRead,
+        cancel: &CancelToken,
+        image_filter: Option<&ImageOcrFilterConfig>,
+    ) -> Transcript {
+        let PageToRead {
+            engine,
+            page,
+            image,
+        } = taken;
+        let transcript = transcribe(engine.as_ref(), page, &image, cancel, image_filter);
+        if !matches!(transcript, Transcript::Cancelled) {
+            (self.hooks.note_core)();
         }
-        (self.hooks.report_activity)(None);
-        Ok(progress)
+        transcript
     }
 
     /// A change of the mode can move the engine to another processor, so after
@@ -1176,16 +1394,7 @@ impl OcrPass {
         request: &OcrPassRequest<'_>,
         progress: &Progress,
         started: i64,
-        may_yield: bool,
     ) -> Result<bool, OcrInterrupt> {
-        let halted = || {
-            if (self.mode)() == GovernorMode::Paused {
-                Some(OcrInterrupt::Paused)
-            } else {
-                // The speed-test guard is not the user's pause (SPEC-0012-R60).
-                (self.hooks.benchmark_quiesced)().then_some(OcrInterrupt::Quiesced)
-            }
-        };
         let stop = |interrupt| {
             if progress.rendered == 0 {
                 Err(self.interrupted(interrupt))
@@ -1193,87 +1402,41 @@ impl OcrPass {
                 Ok(false)
             }
         };
-        let spent = || {
-            // The cap counts recognized pages and stops the pass before the next
-            // page, not after rendering it (R30, R32).
-            progress.recognized >= self.config.max_pages_per_pass.max(1)
-                || (progress.rendered > 0
-                    && self.clock.now_ms().saturating_sub(started)
-                        >= i64::from(self.config.max_pass_ms))
-        };
-        if let Some(interrupt) = halted() {
+        if let Some(interrupt) = self.halted() {
             return stop(interrupt);
         }
-        if spent() {
+        if self.spent(progress, started) {
             return Ok(false);
         }
-        if may_yield {
-            // Between pages, let an interactive query finish (R23, R32).
-            (self.hooks.yield_to_queries)();
-            if request.cancel.is_cancelled() {
-                return Err(self.interrupted(OcrInterrupt::Cancelled));
-            }
-            if let Some(interrupt) = halted() {
-                return stop(interrupt);
-            }
-            if spent() {
-                return Ok(false);
-            }
+        // Before each page, let an interactive query finish (R23, R32).
+        (self.hooks.yield_to_queries)(request.cancel);
+        if request.cancel.is_cancelled() {
+            return Err(self.interrupted(OcrInterrupt::Cancelled));
         }
-        Ok(true)
+        if let Some(interrupt) = self.halted() {
+            return stop(interrupt);
+        }
+        Ok(!self.spent(progress, started))
     }
 
-    /// Recognize one page and add what the engine said to the pass.
-    fn recognize(
-        &self,
-        engine: &dyn OcrEngine,
-        page: u32,
-        image: &PageImage,
-        cancel: &CancelToken,
-        image_filter: Option<&ImageOcrFilterConfig>,
-        progress: &mut Progress,
-    ) -> Result<(), OcrInterrupt> {
-        let bits = ImageInput::Rgb8 {
-            width: image.width,
-            height: image.height,
-            bytes: &image.rgb,
-        };
-        let raster_sha256 = sha256_of(&image.rgb);
-        let page_text = match engine.recognize_page_detailed(bits, cancel) {
-            Ok(page_text) => page_text,
-            // Cancelled inside the decoder: commit nothing (R25).
-            Err(InferError::Cancelled) => return Err(OcrInterrupt::Cancelled),
-            Err(_) => {
-                // One attempt per page; the file reports one typed failure and
-                // never retries in a loop (R27).
-                progress.failed(page, OcrFailure::EngineRuntime, raster_sha256);
-                return Ok(());
-            }
-        };
-        let text = nfc(&page_text.text);
-        let trimmed = text.trim();
-        // No recognised or relevant text is never a failure (R13, R38).
-        let accepted = !trimmed.is_empty()
-            && image_filter.is_none_or(|filter| {
-                is_relevant_image_ocr_text(trimmed, page_text.mean_confidence, filter)
-            });
-        let characters = if accepted {
-            u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
+    /// Why no page is started now: a pause, or the speed test, which is not the
+    /// user's pause (SPEC-0012-R60).
+    fn halted(&self) -> Option<OcrInterrupt> {
+        if (self.mode)() == GovernorMode::Paused {
+            Some(OcrInterrupt::Paused)
         } else {
-            0
-        };
-        progress.outcomes.push(page_outcome_of(characters));
-        progress.pages.push(OcrPageProvenance {
-            page,
-            mean_confidence: page_text.mean_confidence,
-            raster_sha256,
-            text_sha256: sha256_of(if accepted { text.as_bytes() } else { b"" }),
-            characters,
-        });
-        if accepted {
-            progress.passages.push(OcrPassage { page, text });
+            (self.hooks.benchmark_quiesced)().then_some(OcrInterrupt::Quiesced)
         }
-        Ok(())
+    }
+
+    /// Whether the pass has had its pages or its time.
+    fn spent(&self, progress: &Progress, started: i64) -> bool {
+        // The cap counts recognized pages and stops the pass before the next
+        // page, not after rendering it (R30, R32).
+        progress.recognized >= self.config.max_pages_per_pass.max(1)
+            || (progress.rendered > 0
+                && self.clock.now_ms().saturating_sub(started)
+                    >= i64::from(self.config.max_pass_ms))
     }
 
     /// Store what the pass found, and say how the file stands.
@@ -1366,7 +1529,11 @@ impl OcrPass {
             written,
             store_failed: write_error == Some(OcrWriteError::Store),
             stale: write_error == Some(OcrWriteError::Stale),
-            in_flight_high: u32::from(progress.rendered > 0),
+            in_flight_high: if progress.two_held {
+                2
+            } else {
+                u32::from(progress.rendered > 0)
+            },
         }
     }
 
@@ -1563,6 +1730,8 @@ struct Progress {
     recognized: u32,
     /// Pages that a later pass has to look at.
     pending: u32,
+    /// Two pictures were held at once.
+    two_held: bool,
     stopped: bool,
     failure: Option<OcrFailure>,
     /// The reason of each page that failed in this pass.
@@ -1570,6 +1739,24 @@ struct Progress {
 }
 
 impl Progress {
+    /// Add what the engine said of one page.
+    fn take(&mut self, page: u32, transcript: Transcript) -> Result<(), OcrInterrupt> {
+        match transcript {
+            Transcript::Read { row, text } => {
+                self.outcomes.push(page_outcome_of(row.characters));
+                self.pages.push(row);
+                if let Some(text) = text {
+                    self.passages.push(OcrPassage { page, text });
+                }
+            }
+            Transcript::Failed { raster_sha256 } => {
+                self.failed(page, OcrFailure::EngineRuntime, raster_sha256);
+            }
+            Transcript::Cancelled => return Err(OcrInterrupt::Cancelled),
+        }
+        Ok(())
+    }
+
     fn failed(&mut self, page: u32, reason: OcrFailure, raster_sha256: [u8; 32]) {
         self.failure = self.failure.or(Some(reason));
         self.newly_failed.push(reason);

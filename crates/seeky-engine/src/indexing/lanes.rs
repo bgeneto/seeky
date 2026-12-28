@@ -369,10 +369,11 @@ impl FileLaneExecutor {
         self.control.is_stopping() || self.control.is_cancelled(&JobKey::of(job))
     }
 
-    /// Park while an interactive query is being served (SPEC-0007-R6). Called
-    /// between batch windows, never while holding a store lock or a snapshot.
-    fn yield_to_queries(&self) {
-        self.control.yield_to_queries(LANE_POLL);
+    /// Give way to interactive queries (SPEC-0007-R6). Called before a file or a
+    /// window, never while holding a store lock or a snapshot.
+    fn yield_to_queries(&self, job: &IndexJob) {
+        self.control
+            .yield_to_queries(LANE_POLL, &|| self.interrupted(job));
     }
 
     /// Commit the filename-bearing file row of a permanent skip (ADR-0058,
@@ -384,6 +385,7 @@ impl FileLaneExecutor {
         path: &Path,
         metadata: &std::fs::Metadata,
     ) -> Result<(), seeky_store::StoreError> {
+        let _span = tracing::debug_span!("index.fast.commit").entered();
         let mut row = crate::indexer::file_row(path, metadata);
         // SPEC-0007-R62: a skip row carries its format's recipe, so a later
         // bump retries it once and an unchanged recipe does not.
@@ -413,8 +415,9 @@ impl FileLaneExecutor {
         if self.interrupted(job) {
             return JobExecution::interrupted();
         }
-        self.yield_to_queries();
-        if self.interrupted(job) {
+        self.yield_to_queries(job);
+        // A speed test that began meanwhile starts no file (SPEC-0012-R60).
+        if self.interrupted(job) || self.control.benchmark_quiesced() {
             return JobExecution::interrupted();
         }
         maybe_abort("fast-commit");
@@ -614,12 +617,13 @@ impl FileLaneExecutor {
                 jobs_done,
             }
         };
-        match self
-            .store
-            .writer()
-            .submit(command)
-            .and_then(seeky_store::Pending::wait)
-        {
+        let committed = tracing::debug_span!("index.fast.commit").in_scope(|| {
+            self.store
+                .writer()
+                .submit(command)
+                .and_then(seeky_store::Pending::wait)
+        });
+        match committed {
             Ok(_) => {
                 let outcome = JobOutcome::Done {
                     passages: count,
@@ -783,6 +787,8 @@ impl FileLaneExecutor {
         ocr: Option<seeky_core::OcrJobSummary>,
         skip_ids: &std::collections::HashSet<seeky_core::JobId>,
     ) -> super::BatchExecution {
+        // Up to the first window.
+        let preparing = tracing::debug_span!("index.semantic.prepare").entered();
         let ocr_partial = ocr
             .as_ref()
             .is_some_and(|summary| summary.pages_deferred > 0);
@@ -998,11 +1004,12 @@ impl FileLaneExecutor {
         let mut embedded = 0u32;
         let mut cursor = 0_usize;
         let activity = self.control.activity_guard(Lane::Semantic);
+        drop(preparing);
         while cursor < misses.len() {
             if self.interrupted(job) {
                 return super::BatchExecution::single(JobExecution::interrupted());
             }
-            self.yield_to_queries();
+            self.yield_to_queries(job);
             if self.interrupted(job) {
                 return super::BatchExecution::single(JobExecution::interrupted());
             }
@@ -1115,6 +1122,9 @@ impl FileLaneExecutor {
                     },
                 ));
             }
+            self.metrics
+                .embedded
+                .fetch_add(texts.len() as u64, Ordering::Relaxed);
             // The window ran with the indexing session loaded; only now may the
             // latched cap scale clear (ADR-0064 / ADR-0071). A cancelled or
             // failed window returns above and leaves the latch set.
@@ -1216,6 +1226,7 @@ impl FileLaneExecutor {
         combined_texts: &mut Vec<String>,
         skip_ids: &std::collections::HashSet<seeky_core::JobId>,
     ) -> Vec<CompanionJob> {
+        let _span = tracing::debug_span!("index.semantic.companions").entered();
         let Ok(snapshot) = self.store.read() else {
             return Vec::new();
         };
@@ -1377,6 +1388,7 @@ impl FileLaneExecutor {
         outcome: JobOutcome,
         ocr: Option<seeky_core::OcrJobSummary>,
     ) -> super::BatchExecution {
+        let _span = tracing::debug_span!("index.semantic.commit").entered();
         match self.store.writer().submit(WriteCommand::CommitEmbeddings {
             generation,
             entries,
@@ -1400,6 +1412,7 @@ impl FileLaneExecutor {
         companions: Vec<(IndexJob, JobOutcome)>,
         ocr: Option<seeky_core::OcrJobSummary>,
     ) -> super::BatchExecution {
+        let _span = tracing::debug_span!("index.semantic.commit").entered();
         let mut jobs_done = Vec::with_capacity(1 + companions.len());
         jobs_done.push(job.id);
         for (comp, _) in &companions {
@@ -1432,16 +1445,16 @@ impl FileLaneExecutor {
         abort_partial: bool,
     ) -> JobExecution {
         let jobs_done = outcome.as_ref().map(|_| vec![job.id]).unwrap_or_default();
-        match self
-            .store
-            .writer()
-            .submit(WriteCommand::CommitEmbeddings {
+        let submitted = tracing::debug_span!("index.semantic.commit").in_scope(|| {
+            self.store.writer().submit(WriteCommand::CommitEmbeddings {
                 generation,
                 entries,
                 jobs_done,
             })
-            .and_then(seeky_store::Pending::wait)
-        {
+        });
+        match submitted.and_then(|pending| {
+            tracing::debug_span!("index.commit.wait").in_scope(|| pending.wait())
+        }) {
             Ok(_) => match outcome {
                 Some(outcome) => JobExecution::committed(outcome),
                 None => {
@@ -1979,6 +1992,49 @@ mod tests {
             control,
             None,
         )
+    }
+
+    // SPEC-0007-R6, SPEC-0012-R60: a file that gives way to a search does not
+    // start when a speed test takes the lanes meanwhile.
+    #[test]
+    fn a_speed_test_keeps_a_waiting_file_from_starting() {
+        with_fast_lane_file(|store, control, job, _| {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&reads);
+            let executor = fast_lane_for_test(
+                store.clone(),
+                control.clone(),
+                Arc::new(ShortExtractionPasses(move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                })),
+            );
+            // A search parks the lane for as long as the test needs.
+            let search = control.query_guard();
+            let (interrupted, quiesce) = std::thread::scope(|scope| {
+                let waiting = scope.spawn(|| executor.fast(&job).interrupted);
+                while control.waits.load(Ordering::SeqCst) == 0 {
+                    assert!(!waiting.is_finished(), "started during a search");
+                    std::thread::yield_now();
+                }
+                let quiesce = control.begin_benchmark_quiesce();
+                (waiting.join().unwrap(), quiesce)
+            });
+            assert!(interrupted);
+            assert_eq!(reads.load(Ordering::SeqCst), 0, "the file was read");
+            let waiting = store.read().unwrap().ready_jobs(Lane::Fast, None, 1);
+            let waiting = waiting.unwrap().remove(0);
+            assert_eq!((waiting.id, waiting.attempts), (job.id, 0));
+
+            drop(search);
+            drop(quiesce);
+            let after = executor.fast(&job);
+            assert!(!after.interrupted);
+            assert!(matches!(
+                after.outcome,
+                JobOutcome::Done { passages: 1, .. }
+            ));
+            assert_eq!(reads.load(Ordering::SeqCst), 1);
+        });
     }
 
     // SPEC-0008-R25: the lane must append intermediate and final ranges, with
@@ -2937,10 +2993,13 @@ mod tests {
         executor.sync_embedder_hint(embedder.as_ref(), default_hint);
         assert_eq!(embedder.hints.lock().unwrap().as_slice(), &[default_hint]);
 
-        // Switching to FullSpeed pushes the enlarged batch/thread hint.
+        // Switching to FullSpeed pushes its hint: more threads, the same batch.
         governor.set_mode(GovernorMode::FullSpeed).unwrap();
         let full_hint = governor.hint();
-        assert!(full_hint.indexing_max_batch_size > default_hint.indexing_max_batch_size);
+        assert_eq!(
+            full_hint.indexing_max_batch_size,
+            default_hint.indexing_max_batch_size
+        );
         executor.sync_embedder_hint(embedder.as_ref(), full_hint);
         assert_eq!(
             embedder.hints.lock().unwrap().as_slice(),

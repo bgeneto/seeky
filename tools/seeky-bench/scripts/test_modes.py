@@ -241,11 +241,23 @@ class LoopTests(unittest.TestCase):
         models = {(run["case"], run["result"]["model"]) for run in runs}
         self.assertEqual(models, {("one", "packs/one"), ("none", None)})
 
+    def test_a_case_can_run_another_build(self):
+        other = self.folder / "other.py"
+        other.write_text(FAKE.replace('"provider": "cpu"', '"provider": "other build"'), encoding="utf-8")
+        cases = [
+            {"name": "before", "args": ["--work", "ocr"], "bench": [sys.executable, str(other)]},
+            {"name": "now", "args": ["--work", "ocr"]},
+        ]
+        runs = self.measure(cases)
+        served = {(run["case"], run["result"]["provider"]) for run in runs}
+        self.assertEqual(served, {("before", "other build"), ("now", "cpu")})
+
     def test_wrong_input_ends_with_2(self):
         cases = self.folder / "cases.json"
         for content in ("{", "[]", '[{"name": "a/b", "args": []}]',
                         '[{"name": "a", "args": ["--output", "x"]}]',
-                        '[{"name": "a", "args": [], "env": {"X": 1}}]'):
+                        '[{"name": "a", "args": [], "env": {"X": 1}}]',
+                        '[{"name": "a", "args": [], "bench": "old.exe"}]'):
             cases.write_text(content, encoding="utf-8")
             argv = ["--bench", str(self.fake), "--cases", str(cases), "--output", str(self.folder / "out")]
             with self.subTest(content):
