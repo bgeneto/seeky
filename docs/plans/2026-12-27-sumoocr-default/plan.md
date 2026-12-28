@@ -4,17 +4,18 @@
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** llm:claude-sonnet-5-6@revision-unavailable (delegated, ADR-0029; same-model-family limitation), 2026-12-27, with
   ADR-0129 and ADR-0131, after two rounds of changes; ADR-0130 as a proposal
-- **Updated:** 2026-12-27
+- **Updated:** 2026-12-28
 - **Branch:** `plan/2026-12-27-sumoocr-default`
 - **Records:** ADR-0129 (supersedes in part ADR-0060 and ADR-0128), ADR-0130 and ADR-0131 (each supersedes in part ADR-0049); SPEC-0009 (R19,
   R20, R31, R33), SPEC-0008-R23, SPEC-0012, SPEC-0013, SPEC-0014 (one new requirement each)
 
 ## Current state
 
-- **Next:** the measurement of S3.3, which runs again with S3.5 in both programs. Wave 2 is done. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S3.4 (ADR-0130 accepted, the places of SPEC-0009, `candidates.md`), then S4.1 in a pull request of its own. Waves 1 and 2 are done, and S3.3 has shown that search does not get
+  worse ([report](../../benchmarks/results/2026-12-28-ocr-search-effect/report.md)). S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change --test ocr_pack_update`
-- **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
+- **Notes for the next agent:** S4.1 is not merged before the maintainer
   has published the asset release (see "Order of landing").
 
 ## Context and goal
@@ -197,9 +198,9 @@ engine, with a transport that counts requests: `a_replaced_ocr_pack_in_use_is_up
 - [x] S3.2 The parity of the pack: FP32 against the published INT8 files, and the processor against the card, on the redistributable
   pages of the fixture; the test with the real model and its reference move from the old pack to the new one; the page of the
   speed test is read by the new model
-- [~] S3.3 The effect on search, with a new index for each model and nothing else different, on the processor, and a report:
+- [x] S3.3 The effect on search, with a new index for each model and nothing else different, on the processor, and a report:
   (a) the `dev` split of `sdc-desk` with pictures and code (45 scanned PDF files and 340 scanned pictures; 52 questions of the kind
-  `scan`, which were made by a rule from text that the old model had read, so they favor the old model); (b) two questions for each
+  `scan`, made by a rule from the true text of the files, which favors neither, D10); (b) two questions for each
   of the 120 printed pages of the comparison, made by a rule from the **true** text, which favors neither. The rule is written down
   before the first run
 - [x] S3.5 (before S3.3) The text of a line does not depend on the other lines of its batch (D7): only lines of one padded width share a
@@ -290,6 +291,15 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Decisions
 
+### D10 — The questions about scans on the desk favor no model (2026-12-28)
+
+- By: llm:claude-opus-5-6
+- The plan said that the 52 questions of the kind `scan` were made from text that the old model had read. That is wrong: `seeky-bench desk-questions` reads
+  the corpus, not an index, and its passages are the text that the generator wrote (SPEC-0004-R31). Found when the new model gained 19.9 points on them, which the
+  wrong sentence could not explain
+- Nothing changes in the questions, the limits, or the runs. The report says it
+- Revert: nothing to revert
+
 ### D9 — How an installation takes its turn (2026-12-27)
 
 - By: llm:claude-opus-5-6
@@ -376,6 +386,10 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-28 — llm:claude-opus-5-6 — S3.3 done; both conditions hold ([report](../../benchmarks/results/2026-12-28-ocr-search-effect/report.md)). (a) Over 988 questions nDCG@10 rises by 2.3 points,
+  and by 19.9 on the 52 about a scanned page, because the new model has 196 of their 234 words and the old one 141. No group loses more than 2.0. (b) On 240 questions about printed pages the
+  right page keeps its place in every one; the texts differ, but both models miss less than 0.3 % of the words there, so this set could only have shown a loss. Speed and energy were measured again with
+  S3.5 on a quiet computer: 30 % to 48 % more pages per second and 24 % to 31 % less energy for a page. O1 to O4 hold on T2.
 - 2026-12-28 — llm:claude-opus-5-6 — S2.4 done; SPEC-0012-R72 is Implemented and Wave 2 complete. A small file beside the measurements says that the test is due. It goes
   before the test begins, so a crash or a failure never repeats it, and an end of the app before it leaves it for the next start. Not covered by a test: the end of the app
   during the test, which behaves as in the manual one.
