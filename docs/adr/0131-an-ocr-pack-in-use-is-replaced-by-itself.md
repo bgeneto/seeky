@@ -1,6 +1,7 @@
 # ADR-0131 — An OCR pack that is in use is replaced by itself
 
-- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation)
+- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation);
+  decision 7 superseded in part by [ADR-0133](0133-a-text-pack-with-the-same-model-is-renewed-by-itself.md) for a text pack with the same model
 - **Date:** 2026-12-27
 - **Supersedes in part:** [ADR-0049](0049-cpu-ocr-default-ppocrv6-tiny.md) (decision 2, only the words "provisioned
   automatically … without a user action" for a first installation, which the app never did)
