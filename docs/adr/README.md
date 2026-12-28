@@ -153,3 +153,4 @@ Template: [`_template.md`](_template.md).
 | [0128](0128-a-scanned-page-has-its-own-time-limit.md) | A scanned page has its own time limit, and it follows the mode: 20 s or 40 s for one page, PDFium draws in slices (supersedes in part 0127 decision 3) | Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-27, ADR-0029; same-model-family limitation) |
 | [0129](0129-a-new-ocr-model-does-not-read-pages-again.md) | A new OCR model does not read pages again: stored text, passages, and vectors stay (supersedes in part 0060 decision 4 and 0128 decision 1) | Proposed |
 | [0130](0130-cpu-ocr-default-sumoocr-tiny.md) | OCR default: SumoOCR tiny in FP32 (supersedes in part 0049) | Proposed |
+| [0131](0131-an-ocr-pack-in-use-is-replaced-by-itself.md) | An OCR pack that is in use is replaced by itself after an update of the app, and the old one reads until then (supersedes in part 0049 decision 2) | Proposed |

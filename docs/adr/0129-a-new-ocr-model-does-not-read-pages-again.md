@@ -25,8 +25,8 @@ so that a second reading can lose text that is in the index today.
 1. **A page that was read stays as it is when the OCR model changes.** Its text, its passages, and its vectors stay. The
    engine id and the engine revision never decide whether a page counts, whether an unchanged picture keeps its text, or
    whether a file is queued.
-2. **The new model reads what has no text of this version of the file**: new files, pages that no pass has reached, pages
-   whose picture changed, and pages whose stored text cannot be read. The pages of one file may therefore come from two
+2. **The new model reads what has no record of this version of the file**: new files, pages that no pass has reached, pages
+   whose picture changed, and pages whose stored text cannot be read. A page without any text on it has a record too. The pages of one file may therefore come from two
    models. Within one pass they still come from one.
 3. **A page that failed is not tried again because the model changed.** The rules that try it again stay: the file changed,
    or an update raised the recipe version of the format (SPEC-0009-R33).
@@ -41,6 +41,8 @@ so that a second reading can lose text that is in the index today.
 - The index holds text of two models. The better reading of a new model reaches only pages that are read from then on, and
   mistakes in the old text stay until the file changes.
 - Text that the new model could not read, such as Chinese in a scan that is already indexed, stays searchable.
+- A page on which the old model failed for a reason of its own stays without text until decision 3 lets it be tried again.
+- Going back to the model before works in the same way: what the new model has read by then stays, also where it is wrong.
 - Whoever wants the new reading of an old file removes its folder from Seeky and adds it again. There is no switch for it.
 - A measurement that compares OCR models needs a new index for each of them; the old index would keep the old text.
 - Forbidden: a comparison of the engine id or revision that queues a file or drops the text of a page.
