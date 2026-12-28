@@ -25,10 +25,12 @@ lines, the oldest released versions move to
 - For developers: the energy tool waits until the graphics card is at rest. The energy of the card in the [report on the speed modes](docs/benchmarks/results/2026-12-27-indexing-modes/report.md) was too small and is corrected; the decisions stay.
 - For developers: `seeky-bench modes` and `tools/seeky-bench/scripts/modes.py` measure one way to use the processor while indexing: speed, processor time, kind of core, and energy.
 - For developers: `seeky-bench perf --indexing-mode full` measures searches while Seeky indexes at full speed.
+- For developers: `seeky-bench perf --search-gap` leaves a time between searches, and the report on searches while Seeky indexes says how much was indexed.
 - For developers: ADR-0125 says which threads, cores, and graphics card each speed mode of indexing uses, and ADR-0126 measures I3 at full speed. ADR-0127 gives a file 40 s instead of 20 s to be read in the default mode.
 
 ### Changed
 
+- Indexing gives way to you while you search: it goes on 0.3 seconds after the last search, or after 3 seconds if the searches do not end.
 - At full speed, text recognition draws the next page of a scan while the current one is read, so a scanned PDF is done sooner.
 - The default speed of indexing needs about half the power: a few threads, on the efficient cores where the processor has them, and no dedicated graphics card. On the measured computer a file costs a fifth less energy on top of what the idle computer needs, and a first index takes 1.4 times as long ([report](docs/benchmarks/results/2026-12-27-economical-default/report.md)); **Full speed** uses the whole computer ([ADR-0125](docs/adr/0125-the-default-is-economical-and-full-speed-is-fast.md)).
 - The switch **Use the GPU for background indexing** is now off unless you turned it on, and it also counts when WebGPU is chosen in Settings.

@@ -31,6 +31,7 @@ use seeky_eval::{
     ReportKind, ReportMetadata, ResourceMetrics, SCHEMA_VERSION, SearchMeasurement,
     SearchableLatency, Split, StageLatency, TimeToSearchable, ToolInfo,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,8 @@ use suites::{
     SearchTarget, StageSample,
 };
 
+/// Longest `--search-gap`, in milliseconds.
+pub const MAX_SEARCH_GAP_MS: u64 = 10_000;
 /// Maximum dev queries in the fixed set (SPEC-0003 section 4.8).
 pub const MAX_QUERIES: usize = 1_000;
 /// Default fixed-set repetitions (SPEC-0003 section 4.8).
@@ -187,6 +190,9 @@ pub struct PerfOptions {
     pub interference_corpus: Option<(Corpus, String)>,
     /// The governor mode in which the interference suite indexes.
     pub indexing_mode: GovernorMode,
+    /// Time between the end of a search and the start of the next one in the
+    /// interference suite, idle and while indexing alike.
+    pub search_gap: Duration,
     /// Fixed-set repetitions.
     pub repetitions: u64,
     /// Dev queries in the fixed set.
@@ -417,6 +423,7 @@ impl EngineEvents for ProgressCounter {
 struct Collected {
     performance: PerformanceReport,
     eligibility: Eligibility,
+    indexing_progress: Option<IndexingProgress>,
 }
 
 impl Collected {
@@ -462,10 +469,8 @@ pub(crate) fn run(
     }
     // A search latency is only comparable when the report names the query-cache
     // condition it was measured under (warm hits versus cold embeddings).
-    environment["search"] = json!({
-        "query_cache": options.query_cache.as_str(),
-        "stage": stage_label(options.stage),
-    });
+    environment["search"] =
+        search_environment(options.query_cache, options.stage, options.search_gap);
 
     let adapter = EngineAdapter::open_choosing_pdf(data_dir, config, options.without_pdf)?;
     require_rerank_reachable(
@@ -531,6 +536,7 @@ pub(crate) fn run(
     let mut collected = Collected {
         performance: empty_performance(options.declaration.tier.as_str()),
         eligibility: Eligibility::new(options.declaration.tier, &quiet, false),
+        indexing_progress: None,
     };
 
     // Warm-idle search and query embedding on the existing index.
@@ -539,7 +545,13 @@ pub(crate) fn run(
         stage: options.stage,
     };
     if options.suites.search {
-        let samples = suites::measure_search_with(&clock, &target, &plan, options.query_cache)?;
+        let samples = suites::measure_search_with(
+            &clock,
+            &target,
+            &plan,
+            options.query_cache,
+            Duration::ZERO,
+        )?;
         record_latency_samples(
             &mut collected,
             &samples,
@@ -662,6 +674,7 @@ pub(crate) fn run(
     let Collected {
         mut performance,
         eligibility,
+        indexing_progress,
     } = collected;
     performance.qualifies_for_budget = eligibility.qualifies();
     performance
@@ -720,7 +733,16 @@ pub(crate) fn run(
         .map_err(|error| Failure::report(error.to_string()))?;
 
     let artifacts = crate::artifact::ArtifactDir::new(output)?;
-    artifacts.write_report("results.json", &report)?;
+    // `write_json` does not validate the report; the call above did.
+    match indexing_progress {
+        Some(progress) if ratio_of(&report).is_some() => {
+            let mut record = serde_json::to_value(&report)
+                .map_err(|error| Failure::report(format!("results.json: {error}")))?;
+            add_indexing_progress(&mut record, progress)?;
+            artifacts.write_json("results.json", &record)?;
+        }
+        _ => artifacts.write_report("results.json", &report)?,
+    }
     artifacts.write_text("summary.md", &seeky_eval::render_markdown(&report))?;
     artifacts.write_text("config.snapshot.json", &snapshot_json)?;
     artifacts.write_json("environment.json", &report.environment)?;
@@ -1008,6 +1030,7 @@ fn fresh_index_suites(
             &options.seed,
             options.stage.map(|_| Emission::Hybrid),
             options.query_cache,
+            options.search_gap,
             config.semantic,
             &progress,
             &workspace.0,
@@ -1145,13 +1168,14 @@ fn interference_suite(
     seed: &str,
     stage: Option<Emission>,
     cache: QueryCacheMode,
+    gap: Duration,
     semantic: bool,
     progress: &ProgressCounter,
     workspace: &Path,
 ) -> Result<()> {
     let engine = adapter.engine();
     let target = EngineTarget { adapter, stage };
-    let idle = suites::measure_search_with(clock, &target, plan, cache)?;
+    let idle = suites::measure_search_with(clock, &target, plan, cache, gap)?;
     let mut copies = Vec::new();
     let roots = if let Some(background) = background {
         &background.roots
@@ -1177,7 +1201,7 @@ fn interference_suite(
     } else {
         0
     };
-    let indexing = std::thread::scope(|scope| -> Result<suites::SearchSamples> {
+    let (indexing, indexed) = std::thread::scope(|scope| -> Result<_> {
         let worker = scope.spawn(|| {
             let result = roots
                 .iter()
@@ -1190,14 +1214,25 @@ fn interference_suite(
             std::thread::yield_now();
         }
         let active = || !done.load(Ordering::SeqCst);
-        let samples = suites::measure_search_while_with(clock, &target, plan, &active, cache);
+        let embedded = || engine.embedded_passages_for_diagnostics();
+        let (first_ns, first_passages) = (clock.now_ns(), embedded());
+        let samples = suites::measure_search_while_with(clock, &target, plan, &active, cache, gap);
+        // Read before the cancel: only what was indexed beside the searches.
+        let indexed = IndexingProgress {
+            indexing_seconds: Some(
+                clock.now_ns().saturating_sub(first_ns) as f64 / 1_000_000_000.0,
+            ),
+            embedded_passages: semantic.then(|| embedded().saturating_sub(first_passages)),
+        };
         engine.cancel_indexing();
         let joined = worker
             .join()
             .map_err(|_| Failure::engine("interference indexing thread panicked"))?;
         joined.map_err(engine_failure)?;
-        samples
+        Ok((samples?, indexed))
     })?;
+    collected.warn(indexed.summary());
+    collected.indexing_progress = Some(indexed);
     if control.status().governor.mode != mode {
         collected.eligibility.reject(
             "not budget-eligible: the indexing mode changed while the searches were measured",
@@ -1239,9 +1274,112 @@ fn interference_suite(
     Ok(())
 }
 
+/// The `search` block of the environment: what a search latency was measured
+/// under. `gap_ms` is the gap of the interference suite only: the searches of
+/// the `search` suite always run back to back. A gap of 0 is not written.
+fn search_environment(cache: QueryCacheMode, stage: Option<Emission>, gap: Duration) -> Value {
+    let mut search = json!({
+        "query_cache": cache.as_str(),
+        "stage": stage_label(stage),
+    });
+    if !gap.is_zero() {
+        search["gap_ms"] = json!(u64::try_from(gap.as_millis()).unwrap_or(u64::MAX));
+    }
+    search
+}
+
+/// What was indexed while the searches of the S5 indexing part ran
+/// (SPEC-0003-R25): a ratio near 1 says little if almost nothing was indexed.
+///
+/// Written into `performance.interference_ratio`, beside the ratio. The keys
+/// are additive, as those of the run record: `seeky-eval` ignores them, and a
+/// result file from before has neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct IndexingProgress {
+    /// Seconds from the first to the last search of the indexing part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexing_seconds: Option<f64>,
+    /// Passages whose vector the model returned in that time; a vector from
+    /// the cache is none of them. Absent without a semantic model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded_passages: Option<u64>,
+}
+
+impl IndexingProgress {
+    /// The line under the performance table of `summary.md`.
+    fn summary(&self) -> String {
+        let seconds = self.indexing_seconds.unwrap_or(0.0);
+        let embedded = self.embedded_passages.map_or_else(
+            || "no semantic model".to_string(),
+            |count| format!("{count} passages embedded"),
+        );
+        format!("indexing beside the searches: {embedded} in {seconds:.1} s")
+    }
+}
+
+fn ratio_of(report: &Report) -> Option<&seeky_eval::InterferenceRatio> {
+    report.performance.as_ref()?.interference_ratio.as_ref()
+}
+
+/// Put `progress` beside the ratio of a serialized report, if it has one.
+fn add_indexing_progress(record: &mut Value, progress: IndexingProgress) -> Result<()> {
+    let fields = serde_json::to_value(progress)
+        .map_err(|error| Failure::report(format!("results.json: {error}")))?;
+    if let (Some(Value::Object(ratio)), Value::Object(fields)) = (
+        record.pointer_mut("/performance/interference_ratio"),
+        fields,
+    ) {
+        ratio.extend(fields);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_result_without_indexing_progress_still_loads() {
+        // SPEC-0003-R25: the two fields are optional beside the ratio.
+        let old = json!({
+            "value": 1.5, "idle_p95_ms": 2.0, "indexing_p95_ms": 3.0, "ci95": [1.0, 2.0],
+        });
+        let ratio: seeky_eval::InterferenceRatio =
+            serde_json::from_value(old.clone()).expect("an old ratio");
+        assert!((ratio.value - 1.5).abs() < f64::EPSILON);
+        let progress: IndexingProgress = serde_json::from_value(old.clone()).expect("progress");
+        assert_eq!(progress, IndexingProgress::default());
+
+        let measured = IndexingProgress {
+            indexing_seconds: Some(12.5),
+            embedded_passages: Some(40),
+        };
+        let mut record = json!({ "performance": { "interference_ratio": old } });
+        add_indexing_progress(&mut record, measured).expect("add");
+        let written = &record["performance"]["interference_ratio"];
+        assert_eq!(written["indexing_seconds"], 12.5);
+        assert_eq!(written["embedded_passages"], 40);
+        serde_json::from_value::<seeky_eval::InterferenceRatio>(written.clone())
+            .expect("the added fields are ignored");
+        let read: IndexingProgress = serde_json::from_value(written.clone()).expect("read");
+        assert_eq!(read, measured);
+
+        // Without a ratio there is nothing to put them beside.
+        let mut none = json!({ "performance": { "interference_ratio": null } });
+        add_indexing_progress(&mut none, measured).expect("add");
+        assert!(none["performance"]["interference_ratio"].is_null());
+    }
+
+    #[test]
+    fn the_search_gap_is_recorded_only_when_set() {
+        // SPEC-0003-R25.
+        let block = |gap| search_environment(QueryCacheMode::Cold, None, gap);
+        assert_eq!(
+            block(Duration::ZERO),
+            json!({ "query_cache": "cold", "stage": "single" })
+        );
+        assert_eq!(block(Duration::from_millis(400))["gap_ms"], 400);
+    }
 
     #[test]
     fn perf_accepts_reranked_stage_and_ranking_config() {
@@ -1384,6 +1522,7 @@ mod tests {
                 },
                 false,
             ),
+            indexing_progress: None,
         };
         record_latency_samples(
             &mut collected,
@@ -1432,6 +1571,7 @@ mod tests {
                 },
                 false,
             ),
+            indexing_progress: None,
         };
         record_latency_samples(
             &mut collected,
@@ -1466,6 +1606,7 @@ mod tests {
                 },
                 false,
             ),
+            indexing_progress: None,
         };
         record_latency_samples(
             &mut collected,

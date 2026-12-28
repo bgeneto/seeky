@@ -692,12 +692,13 @@ pub enum OcrOutcome {
 }
 
 /// The side effects a pass reports through while it runs (SPEC-0007-R49,
-/// SPEC-0009-R32): yield to an interactive query between pages, and publish the
-/// page it is on. The defaults are no-ops for tests and the bench harness.
+/// SPEC-0009-R32): give way to an interactive query before each page, and publish
+/// the page it is on. The defaults are no-ops for tests and the bench harness.
 #[derive(Clone)]
 pub struct OcrPassHooks {
-    /// Park while an interactive query is served, before the next page.
-    pub yield_to_queries: Arc<dyn Fn() + Send + Sync>,
+    /// Give way to interactive queries before each page (SPEC-0007-R6); the
+    /// token is the job's cancel.
+    pub yield_to_queries: Arc<dyn Fn(&CancelToken) + Send + Sync>,
     /// Publish the pass's current page and where it is read, or clear both when
     /// the pass ends.
     pub report_activity: Arc<dyn Fn(Option<LaneWork>) + Send + Sync>,
@@ -720,7 +721,7 @@ pub struct OcrPassHooks {
 impl Default for OcrPassHooks {
     fn default() -> Self {
         Self {
-            yield_to_queries: Arc::new(|| {}),
+            yield_to_queries: Arc::new(|_| {}),
             report_activity: Arc::new(|_| {}),
             benchmark_quiesced: Arc::new(|| false),
             governor_changes: Arc::new(|| 0),
@@ -1158,7 +1159,7 @@ impl OcrPass {
                     continue;
                 }
                 if !progress.stopped {
-                    progress.stopped = !self.may_render(request, &progress, started, index > 0)?;
+                    progress.stopped = !self.may_render(request, &progress, started)?;
                 }
                 if progress.stopped {
                     progress.pending = progress.pending.saturating_add(1);
@@ -1393,7 +1394,6 @@ impl OcrPass {
         request: &OcrPassRequest<'_>,
         progress: &Progress,
         started: i64,
-        may_yield: bool,
     ) -> Result<bool, OcrInterrupt> {
         let stop = |interrupt| {
             if progress.rendered == 0 {
@@ -1408,20 +1408,15 @@ impl OcrPass {
         if self.spent(progress, started) {
             return Ok(false);
         }
-        if may_yield {
-            // Between pages, let an interactive query finish (R23, R32).
-            (self.hooks.yield_to_queries)();
-            if request.cancel.is_cancelled() {
-                return Err(self.interrupted(OcrInterrupt::Cancelled));
-            }
-            if let Some(interrupt) = self.halted() {
-                return stop(interrupt);
-            }
-            if self.spent(progress, started) {
-                return Ok(false);
-            }
+        // Before each page, let an interactive query finish (R23, R32).
+        (self.hooks.yield_to_queries)(request.cancel);
+        if request.cancel.is_cancelled() {
+            return Err(self.interrupted(OcrInterrupt::Cancelled));
         }
-        Ok(true)
+        if let Some(interrupt) = self.halted() {
+            return stop(interrupt);
+        }
+        Ok(!self.spent(progress, started))
     }
 
     /// Why no page is started now: a pause, or the speed test, which is not the
