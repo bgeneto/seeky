@@ -1,7 +1,7 @@
 # The two speeds on other computers
 
 One script for the three checks of step S5.2. All measurements of this plan
-come from one computer: a hybrid processor with 8 performance and 12 efficient
+come from one computer: a hybrid processor with 8 performance and 16 efficient
 cores, a dedicated card, no battery, Windows 11. The rules for other computers
 have unit tests with made-up processors; nobody has seen them work.
 
