@@ -338,7 +338,7 @@ def rest_after(meters, before: Reading, drift: float, clock, sleep) -> Reading:
 def run_command(bench: list[str], case: dict, meters, timeout: float) -> tuple[Reading, dict]:
     """One run in empty temporary folders: the reading between the marks, and the JSON."""
     with tempfile.TemporaryDirectory(prefix="seeky-modes-", ignore_cleanup_errors=True) as folder:
-        command = [*bench, "modes", *case["args"]]
+        command = [*case.get("bench", bench), "modes", *case["args"]]
         for flag in ["--output"] + (["--data-dir"] if work_of(case["args"]) == "engine" else []):
             path = Path(folder, flag.strip("-"))
             path.mkdir()
@@ -433,6 +433,9 @@ def load_cases(path: Path) -> list[dict]:
         env = case.get("env", {})
         if not isinstance(env, dict) or not all(isinstance(value, str) for value in env.values()):
             raise ValueError(f"case {name}: env is not an object of texts")
+        bench = case.get("bench", ["-"])
+        if not isinstance(bench, list) or not bench or not all(isinstance(word, str) for word in bench):
+            raise ValueError(f"case {name}: bench is not a list of texts")
     if len({case["name"] for case in cases}) != len(cases):
         raise ValueError("two cases have the same name")
     return cases
@@ -441,7 +444,8 @@ def load_cases(path: Path) -> list[dict]:
 def main(argv: list[str] | None = None, meters=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bench", required=True, type=Path, help="seeky-bench.exe")
-    parser.add_argument("--cases", required=True, type=Path, help="JSON list of name, args, and variables of the environment (env, optional)")
+    parser.add_argument("--cases", required=True, type=Path, help="JSON list of name, args, variables of the environment (env, optional), and the command"
+                        " of another build to compare with (bench, a list, optional)")
     parser.add_argument("--output", required=True, type=Path, help="folder for runs.json and summary.md")
     parser.add_argument("--rounds", type=int, default=3, help="accepted runs of each case")
     parser.add_argument("--max-minutes", type=float, default=10)
